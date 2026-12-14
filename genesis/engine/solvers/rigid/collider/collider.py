@@ -681,8 +681,8 @@ class Collider:
                             )
                     _, _, bvh_a = geoms_inflated_meshes[i_ga]
                     _, _, bvh_b = geoms_inflated_meshes[i_gb]
-                    aabb_min_a, aabb_max_a = bvh_a.nodes_lower[-1], bvh_a.nodes_upper[-1]
-                    aabb_min_b, aabb_max_b = bvh_b.nodes_lower[-1], bvh_b.nodes_upper[-1]
+                    aabb_min_a, aabb_max_a = bvh_a.bvh.lower[0], bvh_a.bvh.upper[0]
+                    aabb_min_b, aabb_max_b = bvh_b.bvh.lower[0], bvh_b.bvh.upper[0]
                     if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
                         continue
                     # Dual-BVH triangle-triangle intersection, followed by an exact winding-number check on one vertex
@@ -695,7 +695,7 @@ class Collider:
                                 continue
                             verts_src, faces_src, bvh_src = geoms_inflated_meshes[i_g_src]
                             verts_dst, faces_dst, bvh_dst = geoms_inflated_meshes[i_g_dst]
-                            aabb_min_dst, aabb_max_dst = bvh_dst.nodes_lower[-1], bvh_dst.nodes_upper[-1]
+                            aabb_min_dst, aabb_max_dst = bvh_dst.bvh.lower[0], bvh_dst.bvh.upper[0]
                             if i_g_src not in geoms_shells_verts:
                                 n_shells, faces_shell_idx = igl.facet_components(faces_src)
                                 if n_shells == 1:
@@ -706,7 +706,7 @@ class Collider:
                                     geoms_shells_verts[i_g_src] = verts_src[faces_src[shells_face_idx, 0]]
                             shells_verts = geoms_shells_verts[i_g_src]
                             if len(shells_verts) == 1:
-                                aabb_min_src, aabb_max_src = bvh_src.nodes_lower[-1], bvh_src.nodes_upper[-1]
+                                aabb_min_src, aabb_max_src = bvh_src.bvh.lower[0], bvh_src.bvh.upper[0]
                                 if not ((aabb_min_src >= aabb_min_dst).all() and (aabb_max_src <= aabb_max_dst).all()):
                                     continue
                             else:

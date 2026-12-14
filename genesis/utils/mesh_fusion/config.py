@@ -13,13 +13,13 @@ class FusionConfig:
     """
 
     eps_rel: float = 0.5
-    """Outward mitred offset so touching parts overlap by >= eps instead of grazing (DESIGN.md L5)."""
+    """Outward mitred offset so touching parts overlap by at least eps instead of grazing."""
 
     mitre_max: float = 1.5
     """Cap on mitred vertex displacement to prevent sharp corners from spiking beyond accuracy."""
 
     shell_rel: float = 0.25
-    """Embed depth into mesh A and clearance before B so fill caps cross cleanly without seams (DESIGN.md L5)."""
+    """Embed depth into mesh A and clearance before B so fill caps cross cleanly without seams."""
 
     top_rel: float = 10.0
     """Far-end distance below which adjacent footprint cells share one corner vertex to avoid thin slits."""
@@ -37,7 +37,7 @@ class FusionConfig:
     """Vertex welding tolerance for footprint corners and pinch splitting, safely above float rounding."""
 
     sagitta_rel: float = 0.2
-    """Chordal deviation cap when polygonalizing curved Voronoi/cone arcs so gaps stay covered (DESIGN.md L3)."""
+    """Chordal deviation cap when polygonalizing curved Voronoi and cone arcs so gaps stay covered."""
 
     bend_depth: int = 8
     """Maximum bisection depth when bending a notch chord inside mesh B without crossing outside."""
@@ -49,13 +49,13 @@ class FusionConfig:
     """Upper bound on sub-edges per twisted sweep boundary edge to cap output face count."""
 
     sliver_rel: float = 0.1
-    """Half-thickness of sliver probes and local repairs, 10x below tol and outside part offsets (DESIGN.md L5)."""
+    """Half-thickness of sliver probes and local repairs, 10x below tolerance and outside part offsets."""
 
     fill_embed_rel: float = 0.25
-    """Embedding depth of convex-hull and box-enclosure fills into A and B to avoid coplanar caps (DESIGN.md L5)."""
+    """Embedding depth of convex-hull and box-enclosure fills into A and B to avoid coplanar caps."""
 
     enclosure_pad_rel: float = 0.125
-    """Outward padding of grid-aligned box enclosures so neighboring fallback cells overlap (DESIGN.md L5)."""
+    """Outward padding of grid-aligned box enclosures so neighboring fallback cells overlap."""
 
     enclosure_grid_div: int = 1024
     """Dyadic grid divisor of resolution for box enclosures so coordinates stay exact in float64."""
@@ -79,7 +79,7 @@ class FusionConfig:
     """Factor in sqrt(scale * eps / max_gap) bounding dihedral angle of a locally flat patch."""
 
     offset_spread_base: float = 0.5
-    """Base fraction of eps for staggering offsets so coplanar part faces separate into parallel planes (DESIGN.md L5)."""
+    """Base fraction of eps for staggering offsets so coplanar part faces separate into parallel planes."""
 
     def __post_init__(self) -> None:
         positive_floats = (
@@ -133,7 +133,7 @@ DEFAULT_CONFIG = FusionConfig()
 # Floor above float64 subnormal underflow so conservative interval error bounds stay strictly positive
 UNDERFLOW_EPS = 64.0 * float(np.finfo(np.float64).tiny)
 
-# Cosine of the 60-degree gap-segment cone around the face normal (DESIGN.md L1/L3)
+# Cosine of the 60-degree gap-segment cone around the face normal.
 COS_CONE = 0.5
 
 

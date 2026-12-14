@@ -3,7 +3,6 @@
 from fractions import Fraction
 from functools import cmp_to_key
 from math import gcd, ldexp
-from numbers import Integral
 from typing import NamedTuple
 
 import numba as nb
@@ -12,7 +11,6 @@ import numpy as np
 from ..needles import _union_find_min_rep
 from .predicates import (
     compare_points_exact,
-    integer_coordinates,
     orientation_2d_exact,
     orientation_interval_2d,
     unique_rows,

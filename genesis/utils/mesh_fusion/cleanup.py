@@ -3,8 +3,6 @@
 import bisect
 
 import numpy as np
-from scipy.sparse import coo_array
-from scipy.sparse.csgraph import connected_components
 
 from .bvh import build_bvh, faces_overlapping_boxes, winding_numbers
 from .cavities import fill_cavities
@@ -22,7 +20,7 @@ from .needles import (
 )
 from .types import RepairResult, SliverMasks
 
-# Sliver probe thresholds matching the independent manifold checker (checks.py:get_surface_side_failures)
+# Relative minimum triangle area and normal-probe offset used to detect thin slits and fins.
 _SLIVER_AREA_REL = 1e-9
 _SLIVER_PROBE_REL = 1e-3
 
@@ -53,6 +51,8 @@ def cleanup_surface(
     sliver_depth = config.sliver_rel * resolution
     check_lo = check_hi = None
     has_slivers = True
+    prev_n_sliv = -1
+    use_region_normals = False
     for i_pass in range(config.max_repair_passes + 1):
         if check_lo is None:
             slivers = find_slivers_subset(vertices, faces, sliver_depth, None)
@@ -74,7 +74,14 @@ def cleanup_surface(
                 break
         if i_pass == config.max_repair_passes:
             break
-        repair = local_repair_by_moves(vertices, faces, slivers, sliver_depth, resolution, config)
+        # If the previous pass did not reduce the sliver count, toggle between full-mesh and region-only normals so
+        # opposite-facing exterior walls cannot cancel or reverse the move on a folded sliver.
+        if prev_n_sliv > 0 and n_sliv >= prev_n_sliv:
+            use_region_normals = not use_region_normals
+        prev_n_sliv = n_sliv
+        repair = local_repair_by_moves(
+            vertices, faces, slivers, sliver_depth, resolution, config, use_region_normals=use_region_normals
+        )
         vertices, faces, check_lo, check_hi = repair.verts, repair.faces, repair.mod_lo, repair.mod_hi
     if not has_slivers:
         n_f_before = len(faces)
@@ -105,8 +112,8 @@ def check_manifold_surface(verts: np.ndarray, faces: np.ndarray, *, check_sliver
     twins = order[twins_pos]
     corners_next = twins - twins % 3 + (twins % 3 + 1) % 3
     n_corners = len(edges_key)
-    graph = coo_array((np.ones(n_corners), (np.arange(n_corners), corners_next)), shape=(n_corners, n_corners))
-    n_fans, _ = connected_components(graph, directed=True, connection="weak")
+    fan_labels = _union_find_min_rep(n_corners, np.arange(n_corners, dtype=np.int64), corners_next)
+    n_fans = len(np.unique(fan_labels))
     if n_fans != len(np.unique(faces)):
         return False, "a vertex is shared by several fans of faces (non-manifold vertex)"
     if not check_slivers:
@@ -335,18 +342,21 @@ def local_repair_by_moves(
     depth: float,
     resolution: float,
     config: FusionConfig = DEFAULT_CONFIG,
+    *,
+    use_region_normals: bool = False,
 ) -> RepairResult:
     """Move sliver regions outward/inward and locally remesh + clean self-intersections."""
     is_region = grow_regions(verts, faces, slivers.is_thin_solid, slivers.is_depth_solid) | grow_regions(
         verts, faces, slivers.is_thin_empty, slivers.is_depth_empty
     )
-    tris = verts[faces]
+    normal_faces = faces[is_region] if use_region_normals else faces
+    tris = verts[normal_faces]
     normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     vn = np.zeros_like(verts)
     va = np.zeros(len(verts))
     for k in range(3):
-        np.add.at(vn, faces[:, k], normals)
-        np.add.at(va, faces[:, k], np.linalg.norm(normals, axis=1))
+        np.add.at(vn, normal_faces[:, k], normals)
+        np.add.at(va, normal_faces[:, k], np.linalg.norm(normals, axis=1))
     idx = np.unique(faces[is_region])
     verts = verts.copy()
     va_idx = va[idx]
@@ -360,8 +370,6 @@ def local_repair_by_moves(
     tri_hi = verts[faces].max(axis=1)
     # Pad moved-face boxes at the weld scale so touching neighbors enter the active patch
     patch_bbox_pad = config.weld_rel * resolution
-    mod_lo = tri_lo[moved_f] - config.repair_box_pad_rel * resolution
-    mod_hi = tri_hi[moved_f] + config.repair_box_pad_rel * resolution
     active = faces_overlapping_boxes(tri_lo, tri_hi, tri_lo[moved_f] - patch_bbox_pad, tri_hi[moved_f] + patch_bbox_pad)
     # Large active sets or patches use the global exact union to bound local work
     active_face_frac = 0.35
@@ -377,7 +385,11 @@ def local_repair_by_moves(
             f_patch = inv.reshape((-1, 3))
             remesh_verts, remesh_faces, inter_pairs, birth = _exact_remesh_self_intersections(v_patch, f_patch)
             if len(inter_pairs) == 0:
-                return RepairResult(verts, faces, mod_lo, mod_hi)
+                # Moving the sliver vertices did not intersect any opposing wall: collapse/flip stuck needles within
+                # half the surface accuracy tolerance so acute-corner needles do not stall repair.
+                v_cand, f_cand = remove_needles(verts, faces, config.needle_rel * resolution, 0.5 * resolution)
+                v_cand, f_cand = split_pinches(v_cand, f_cand, config.weld_rel * resolution)
+                return RepairResult(v_cand, f_cand, None, None)
             active_in_patch = active[patch_mask]
             inter_local = np.zeros(len(f_patch), dtype=bool)
             inter_local[inter_pairs.ravel()] = True

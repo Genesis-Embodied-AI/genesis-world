@@ -23,6 +23,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
+from genesis.utils.mesh_fusion import fuse_meshes
+from genesis.utils.mesh_fusion.cleanup import check_manifold_surface
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
 from genesis.utils.urdf import compose_inertial_properties
@@ -727,6 +729,244 @@ def test_mesh_wall_thickness():
     wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
     assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+def test_mesh_fusion(tmp_path):
+    box_a = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+
+    # Narrow gap below max_gap is bridged into a single manifold with exact volume; wide gap stays open.
+    box_near = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_near.apply_translation((1.005, 0.0, 0.0))
+    verts_1, faces_1 = fuse_meshes([(box_a.vertices, box_a.faces), (box_near.vertices, box_near.faces)], max_gap=0.01)
+    verts_2, faces_2 = fuse_meshes([(box_a.vertices, box_a.faces), (box_near.vertices, box_near.faces)], max_gap=0.01)
+    assert_equal(verts_1, verts_2)
+    assert_equal(faces_1, faces_2)
+    bridged = trimesh.Trimesh(vertices=verts_1, faces=faces_1, process=False)
+    assert bridged.is_watertight and bridged.is_winding_consistent
+    assert len(bridged.split(only_watertight=False)) == 1
+    assert_allclose(bridged.volume, 2.005, rtol=1e-5)
+
+    box_far = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_far.apply_translation((1.05, 0.0, 0.0))
+    v_open, f_open = fuse_meshes([(box_a.vertices, box_a.faces), (box_far.vertices, box_far.faces)], max_gap=0.01)
+    unbridged = trimesh.Trimesh(vertices=v_open, faces=f_open, process=False)
+    assert unbridged.is_watertight and unbridged.is_winding_consistent
+    assert len(unbridged.split(only_watertight=False)) == 2
+    assert_allclose(unbridged.volume, 2.0, rtol=1e-5)
+
+    # Non-convex collision postprocessing fuses overlapping closed sub-geoms without alpha-wrap bloat.
+    box_overlap = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_overlap.apply_translation((0.5, 0.0, 0.0))
+    g_infos = [
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(box_a.copy(), surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(box_overlap.copy(), surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+    ]
+    fused_infos = mu.postprocess_collision_geoms(
+        g_infos,
+        decimate=False,
+        decimate_face_num=500,
+        decimate_aggressiveness=2,
+        convexify=False,
+        decompose_error_threshold=0.15,
+        coacd_options=gs.options.CoacdOptions(),
+        watertighten=5,
+    )
+    assert len(fused_infos) == 1
+    fused_tmesh = fused_infos[0]["mesh"].trimesh
+    assert fused_infos[0]["mesh"].metadata.get("merged", False)
+    assert fused_infos[0]["mesh"].metadata.get("watertightened", False)
+    assert fused_tmesh.is_watertight and fused_tmesh.is_winding_consistent
+    assert_allclose(fused_tmesh.volume, 1.5, rtol=1e-5)
+
+    # Mixed group with an open sub-mesh repairs the open part individually before exact fusion.
+    box_open = trimesh.Trimesh(vertices=box_overlap.vertices, faces=box_overlap.faces[1:], process=False)
+    mixed_infos = [
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(box_a.copy(), surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(box_open, surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+    ]
+    mixed_fused = mu.postprocess_collision_geoms(
+        mixed_infos,
+        decimate=False,
+        decimate_face_num=500,
+        decimate_aggressiveness=2,
+        convexify=False,
+        decompose_error_threshold=0.15,
+        coacd_options=gs.options.CoacdOptions(),
+        watertighten=5,
+    )
+    assert len(mixed_fused) == 1
+    mixed_tmesh = mixed_fused[0]["mesh"].trimesh
+    assert mixed_tmesh.is_watertight and mixed_tmesh.is_winding_consistent
+    assert mixed_tmesh.volume > 1.0
+
+    # Large enclosed cavity (> max_gap) is preserved as an inward-facing shell with exact enclosed volume.
+    wall = 0.25
+    slab_x = trimesh.creation.box(extents=(wall, 1.0, 1.0))
+    slab_y = trimesh.creation.box(extents=(1.0, wall, 1.0))
+    slab_z = trimesh.creation.box(extents=(1.0, 1.0, wall))
+    shell_parts = []
+    for base_slab, axis in ((slab_x, 0), (slab_y, 1), (slab_z, 2)):
+        for sign in (-1.0, 1.0):
+            part = base_slab.copy()
+            shift = np.zeros(3)
+            shift[axis] = sign * (0.5 - 0.5 * wall)
+            part.apply_translation(shift)
+            shell_parts.append((part.vertices, part.faces))
+    v_cav, f_cav = fuse_meshes(shell_parts, max_gap=0.01)
+    hollow = trimesh.Trimesh(vertices=v_cav, faces=f_cav, process=False)
+    assert hollow.is_watertight and hollow.is_winding_consistent
+    assert_allclose(hollow.volume, 1.0 - (1.0 - 2.0 * wall) ** 3, rtol=1e-5)
+
+    # Reject open or inconsistently oriented meshes upfront.
+    with pytest.raises(ValueError, match="closed"):
+        fuse_meshes([(box_open.vertices, box_open.faces), (box_a.vertices, box_a.faces)], max_gap=0.01)
+
+    # Multi-part mesh file with merge_submeshes_for_collision=True fuses submeshes via mesh_fusion.
+    glb_path = tmp_path / "two_boxes.glb"
+    scene_mesh = trimesh.Scene([box_a.copy(), box_overlap.copy()])
+    scene_mesh.export(glb_path)
+    scene = gs.Scene()
+    entity = scene.add_entity(
+        gs.morphs.Mesh(
+            file=str(glb_path),
+            fixed=True,
+            convexify=False,
+            merge_submeshes_for_collision=True,
+        )
+    )
+    scene.build()
+    assert len(entity.geoms) == 1
+    geom_tmesh = trimesh.Trimesh(vertices=entity.geoms[0].init_verts, faces=entity.geoms[0].init_faces, process=False)
+    assert geom_tmesh.is_watertight and geom_tmesh.is_winding_consistent
+    assert_allclose(geom_tmesh.volume, 1.5, rtol=1e-5)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    "kind, pattern, relpath, morph_kwargs, expected_geoms, check_slivers, max_hull_ratio",
+    [
+        ("mjcf", "apple_15/*", "apple_15/model.xml", {}, 1, True, 1.0),
+        ("mjcf", "cup_2/*", "cup_2/model.xml", {}, 1, True, 0.35),
+        ("urdf", "microwave/*", "microwave/microwave.urdf", {"fixed": True}, 2, True, 0.7),
+        (
+            "glb",
+            "glb/combined_transform.glb",
+            "glb/combined_transform.glb",
+            {"fixed": True, "merge_submeshes_for_collision": True},
+            1,
+            True,
+            0.3,
+        ),
+        (
+            "urdf",
+            "allegro_hand/*",
+            "allegro_hand/allegro_hand_left.urdf",
+            {"fixed": True, "recompute_inertia": True},
+            5,
+            True,
+            1.0,
+        ),
+        (
+            "glb",
+            "dex/drill_1.glb",
+            "dex/drill_1.glb",
+            {"fixed": True, "merge_submeshes_for_collision": True},
+            1,
+            False,
+            1.0,
+        ),
+    ],
+    ids=["apple_15", "cup_2", "microwave", "combined_transform", "allegro_hand", "drill_1"],
+)
+def test_mesh_fusion_assets(
+    tmp_path, monkeypatch, kind, pattern, relpath, morph_kwargs, expected_geoms, check_slivers, max_hull_ratio
+):
+    # Isolate mesh/fusion disk caches so every run exercises the live pipeline.
+    monkeypatch.setattr(mu, "get_wt_cache_dir", lambda: str(tmp_path))
+
+    asset_path = f"{get_hf_dataset(pattern=pattern)}/{relpath}"
+    morph_cls = {"glb": gs.morphs.Mesh, "urdf": gs.morphs.URDF, "mjcf": gs.morphs.MJCF}[kind]
+    scene = gs.Scene(show_viewer=False)
+    entity = scene.add_entity(morph_cls(file=asset_path, convexify=False, **morph_kwargs))
+    scene.build()
+    scene.step()
+
+    mesh_geoms = [g for g in entity.geoms if g.type == gs.GEOM_TYPE.MESH]
+    assert len(mesh_geoms) == expected_geoms
+    for geom in mesh_geoms:
+        verts = np.ascontiguousarray(geom.init_verts, dtype=np.float64)
+        faces = np.ascontiguousarray(geom.init_faces, dtype=np.int64)
+        is_ok, reason = check_manifold_surface(verts, faces, check_slivers=check_slivers)
+        assert is_ok, f"{relpath}: non-manifold collision geom ({reason})"
+        tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+        assert tmesh.is_watertight and tmesh.is_winding_consistent
+        assert tmesh.volume > 0.0
+        if max_hull_ratio < 1.0:
+            assert tmesh.volume / tmesh.convex_hull.volume < max_hull_ratio
+
+
+@pytest.mark.required
+def test_cpu_bvh_and_orthogonals():
+    box_a = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_overlap = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_overlap.apply_translation((0.5, 0.0, 0.0))
+    box_diag = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_diag.apply_translation((1.05, 1.05, 0.0))
+
+    tris_a = np.ascontiguousarray(box_a.vertices[box_a.faces], dtype=np.float64)
+    tris_overlap = np.ascontiguousarray(box_overlap.vertices[box_overlap.faces], dtype=np.float64)
+    tris_disjoint = np.ascontiguousarray(box_diag.vertices[box_diag.faces], dtype=np.float64)
+    bvh_a = mu.build_tris_bvh(tris_a)
+    bvh_overlap = mu.build_tris_bvh(tris_overlap)
+    bvh_disjoint = mu.build_tris_bvh(tris_disjoint)
+    bvh_empty = mu.build_tris_bvh(np.empty((0, 3, 3), dtype=np.float64))
+    assert_allclose(bvh_a.bvh.lower[0], (-0.5, -0.5, -0.5), tol=TOL_DOUBLE)
+    assert_allclose(bvh_a.bvh.upper[0], (0.5, 0.5, 0.5), tol=TOL_DOUBLE)
+    assert mu.check_bvh_intersection(bvh_a, bvh_overlap)
+    assert not mu.check_bvh_intersection(bvh_a, bvh_disjoint)
+    assert not mu.check_bvh_intersection(bvh_a, bvh_empty)
+    rays_o = np.array([[-2.0, 0.0, 0.0], [-2.0, 5.0, 0.0]], dtype=np.float64)
+    rays_d = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
+    dists = mu.cast_rays(tris_a, rays_o, rays_d, np.array([-1, -1], dtype=np.int64))
+    assert_allclose(dists[0], 1.5, tol=TOL_DOUBLE)
+    assert np.isinf(dists[1])
+
+    normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 2.0, 3.0]], dtype=np.float64)
+    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+    orth_a, orth_b = gu.orthogonals(normals)
+    assert_allclose(np.linalg.norm(orth_a, axis=-1), 1.0, tol=TOL_DOUBLE)
+    assert_allclose(np.linalg.norm(orth_b, axis=-1), 1.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_a, normals), 0.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_b, normals), 0.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_a, orth_b), 0.0, tol=TOL_DOUBLE)
+    for normal in normals:
+        oa, ob = gu.orthogonals(normal)
+        assert_allclose(np.linalg.norm(oa), 1.0, tol=TOL_DOUBLE)
+        assert_allclose(np.linalg.norm(ob), 1.0, tol=TOL_DOUBLE)
+        assert_allclose(oa @ normal, 0.0, tol=TOL_DOUBLE)
+        assert_allclose(ob @ normal, 0.0, tol=TOL_DOUBLE)
+        assert_allclose(oa @ ob, 0.0, tol=TOL_DOUBLE)
 
 
 @pytest.mark.required

@@ -7,7 +7,7 @@ import numba as nb
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
-from .bvh import overlapping_faces_bvh, winding_numbers
+from .bvh import all_points_within_dist_bvh, overlapping_faces_bvh, winding_numbers
 from .config import DEFAULT_CONFIG, UNDERFLOW_EPS, FusionConfig
 from .exact.intersections import intersect_triangle_pairs, triangle_intersection_candidates
 from .exact.predicates import (
@@ -23,16 +23,19 @@ from .prepare import PreparedMeshes
 from .types import FeatureKind, FootprintCell, MeshPrecomp
 
 _EMPTY_I64 = np.empty(0, dtype=np.int64)
+# Cap per-cell box-enclosure fallback to stay within the 2 GB peak-memory budget on dense CAD meshes.
+_MAX_ENCLOSURE_CELLS = 2000
 
 
-def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: FusionConfig) -> None:
-    """Append solids that bridge the gaps between the prepared meshes."""
+def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: FusionConfig) -> bool:
+    """Append solids that bridge the gaps between the prepared meshes, returning False if memory budget is exceeded."""
     infos, solids, depths, precomps, resolution, eps, sagitta, flat_angle = prepared
     grid = np.ldexp(1.0, int(np.floor(np.log2(resolution / config.enclosure_grid_div))))
     embed = config.fill_embed_rel * resolution
     pad = config.enclosure_pad_rel * resolution
     eps64 = np.finfo(float).eps
     tiny64 = np.finfo(float).tiny
+    n_enclosure_cells = 0
     for i_a, mesh_a in enumerate(infos):
         for i_b, mesh_b in enumerate(infos):
             if i_a == i_b or (mesh_a.lo > mesh_b.hi + max_gap).any() or (mesh_b.lo > mesh_a.hi + max_gap).any():
@@ -127,11 +130,15 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: Fus
                 if is_valid:
                     solids.append(sweep)
                 else:
+                    n_enclosure_cells += len(fallback_cells)
+                    if n_enclosure_cells > _MAX_ENCLOSURE_CELLS:
+                        return False
                     for cell in fallback_cells:
                         points = np.concatenate(
                             (cell.polygon - embed * cell.directions, cell.ends + embed * cell.directions)
                         )
                         solids.append(hull_mesh(box_enclosure(points, pad, grid)))
+    return True
 
 
 def exact_hull_mesh(points):
@@ -315,25 +322,40 @@ def hull_mesh(pts):
         is_flip[is_uncertain] = orientation > 0
     faces[is_flip] = faces[is_flip][:, ::-1]
     normals[is_flip] = -normals[is_flip]
-    # Vectorized float64 certified containment pre-check: only verify exact dot product on (point, facet) pairs
-    # where float64 dot + conservative rounding bound could be positive.
+    # Chunked float64 certified containment pre-check: bounds temporary memory on large point sets while
+    # verifying exact dot products only where float64 dot + conservative rounding bound could be positive.
     eps64 = np.finfo(float).eps
     tiny64 = np.finfo(float).tiny
     offsets = np.einsum("ij,ij->i", verts[faces[:, 0]], normals)
-    dots = pts @ normals.T - offsets[None, :]
-    abs_pts = np.abs(pts)
     abs_v1 = np.abs(verts[faces[:, 0]])
     abs_n = np.abs(normals)
-    dot_err = 64.0 * eps64 * (abs_pts @ abs_n.T + (abs_v1 * abs_n).sum(axis=1)[None, :])
-    normal_err = abs_pts @ error.T + (abs_v1 * error).sum(axis=1)[None, :]
-    bound = dot_err + normal_err + 64.0 * tiny64
-    is_susp = (dots + bound > 0.0) | ~np.isfinite(dots) | ~np.isfinite(bound)
+    v1_n_sum = (abs_v1 * abs_n).sum(axis=1)
+    v1_err_sum = (abs_v1 * error).sum(axis=1)
     fv_orig = hull.vertices[faces]
     col_idx = np.arange(len(faces))
-    is_susp[fv_orig[:, 0], col_idx] = False
-    is_susp[fv_orig[:, 1], col_idx] = False
-    is_susp[fv_orig[:, 2], col_idx] = False
-    p_idx, f_idx = np.nonzero(is_susp)
+    n_pts = len(pts)
+    chunk_size = max(1, 262144 // max(len(faces), 1))
+    p_chunks = []
+    f_chunks = []
+    for p_start in range(0, n_pts, chunk_size):
+        p_end = min(p_start + chunk_size, n_pts)
+        pts_chunk = pts[p_start:p_end]
+        abs_chunk = np.abs(pts_chunk)
+        dots = pts_chunk @ normals.T - offsets[None, :]
+        dot_err = 64.0 * eps64 * (abs_chunk @ abs_n.T + v1_n_sum[None, :])
+        normal_err = abs_chunk @ error.T + v1_err_sum[None, :]
+        bound = dot_err + normal_err + 64.0 * tiny64
+        is_susp = (dots + bound > 0.0) | ~np.isfinite(dots) | ~np.isfinite(bound)
+        for k in range(3):
+            in_chunk = (fv_orig[:, k] >= p_start) & (fv_orig[:, k] < p_end)
+            if in_chunk.any():
+                is_susp[fv_orig[in_chunk, k] - p_start, col_idx[in_chunk]] = False
+        pi, fi = np.nonzero(is_susp)
+        if len(pi):
+            p_chunks.append(pi + p_start)
+            f_chunks.append(fi)
+    p_idx = np.concatenate(p_chunks) if p_chunks else _EMPTY_I64
+    f_idx = np.concatenate(f_chunks) if f_chunks else _EMPTY_I64
     if len(p_idx):
         status = _exact_int64_containment(pts, hull.vertices, faces, p_idx, f_idx)
         # Qhull dropped an extreme point outside a facet: rebuild with exact visibility hull
@@ -851,9 +873,9 @@ def _is_safe_group_hull(
     hull_hi = hull_verts.max(axis=0) + bbox_pad
     centers = hull_verts[hull_faces].mean(axis=1)
     max_gap_sq = max_gap * max_gap
-    if igl.point_mesh_squared_distance(centers, mesh_a.verts, mesh_a.faces)[0].max() > max_gap_sq:
+    if not all_points_within_dist_bvh(centers, mesh_a.verts, mesh_a.faces, precomps[idx_a].bvh, max_gap_sq):
         return False
-    if igl.point_mesh_squared_distance(centers, mesh_b.verts, mesh_b.faces)[0].max() > max_gap_sq:
+    if not all_points_within_dist_bvh(centers, mesh_b.verts, mesh_b.faces, precomps[idx_b].bvh, max_gap_sq):
         return False
     gap_fa_idx = np.array(sorted({cell.face_a_idx for cell in group_cells}), dtype=np.int64)
     normal_a = mesh_a.faces_normal[group_cells[0].face_a_idx]
@@ -868,7 +890,7 @@ def _is_safe_group_hull(
         ),
         dtype=np.int64,
     )
-    # A hull of a cell and its feature image stays in Z (DESIGN.md L2) and must not bury outside surfaces (L4)
+    # A group hull stays within the gap zone and must not cut any mesh face outside its own gap patch.
     lo_x, lo_y, lo_z = float(hull_lo[0]), float(hull_lo[1]), float(hull_lo[2])
     hi_x, hi_y, hi_z = float(hull_hi[0]), float(hull_hi[1]), float(hull_hi[2])
     for i_m, (info, precomp) in enumerate(zip(infos, precomps)):
@@ -890,7 +912,7 @@ def _is_safe_group_hull(
         cand_idx = overlapping_faces_bvh(precomp.bvh, precomp.lower, precomp.upper, hull_lo, hull_hi, skip_idx)
         if not len(cand_idx):
             continue
-        # Hull cuts another mesh face outside its own gap patch: reject and fall back to per-cell fills (DESIGN.md L4)
+        # Hull cuts another mesh face outside its own gap patch: reject and fall back to per-cell fills.
         if _exact_tri_hits_hull(
             cand_idx, info.verts, info.faces, info.faces_normal, hull_verts, unit_normals, d_minus, exact_margin
         ):

@@ -5,7 +5,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .bvh import build_bvh, bvh_stack_depth
-from .geometry import cross3, point_triangle_dist_sq
+from .geometry import point_triangle_dist_sq
 
 
 @nb.njit(inline="always")

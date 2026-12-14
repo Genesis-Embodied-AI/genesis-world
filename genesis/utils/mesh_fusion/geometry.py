@@ -1,4 +1,4 @@
-"""Shared CPU Numba 3D geometry primitives for triangle distances, plane bases, and half-space clipping."""
+"""Shared CPU Numba 3D geometry primitives for triangle distances and half-space clipping."""
 
 import numba as nb
 import numpy as np
@@ -13,24 +13,6 @@ def _dot3(ux, uy, uz, vx, vy, vz):
 def cross3(a, b):
     """Return the 3D cross product of two length-3 vectors."""
     return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
-
-
-@nb.njit(cache=True)
-def plane_basis(normal):
-    """Return a (3, 2) orthonormal basis spanning the plane orthogonal to normal."""
-    # Choose a reference axis that stays away from the normal
-    axis_align_cos = 0.9
-    if abs(normal[0]) < axis_align_cos:
-        ref = np.array([1.0, 0.0, 0.0])
-    else:
-        ref = np.array([0.0, 1.0, 0.0])
-    e1 = cross3(normal, ref)
-    e1 /= np.sqrt(e1 @ e1)
-    e2 = cross3(normal, e1)
-    basis = np.empty((3, 2))
-    basis[:, 0] = e1
-    basis[:, 1] = e2
-    return basis
 
 
 @nb.njit(inline="always")

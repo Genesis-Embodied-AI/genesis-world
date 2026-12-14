@@ -1,19 +1,31 @@
 """Boundary region selection via filtered ray casting and exact symbolic winding."""
 
-from fractions import Fraction
-from math import gcd
 from typing import NamedTuple
 
 import numba as nb
 import numpy as np
 
-from ..bvh import build_bvh, bvh_stack_depth
+from ..bvh import BoxBVH, bvh_stack_depth
 from .predicates import (
-    integer_coordinates,
     orientation_interval_2d,
     plane_value,
-    triangle_planes,
 )
+
+
+class SelectionPrecomp(NamedTuple):
+    """Precomputed face planes, owner groupings, and bounding boxes shared by union_boundary and selection."""
+
+    tri_normals: np.ndarray
+    tri_products: np.ndarray
+    labels: np.ndarray
+    face_order: np.ndarray
+    starts: np.ndarray
+    ends: np.ndarray
+    face_lower: np.ndarray
+    face_upper: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    owner_bvh: BoxBVH
 
 
 def _symbolic_winding(triangles, normals, coefficients, denominator, initial=None, initial_count=0):
@@ -255,6 +267,68 @@ def _build_owner_face_bvhs(face_order, starts, ends, face_lower, face_upper):
     return owner_root, left, n_start, n_end, n_lo, n_hi, order, stack_depth
 
 
+@nb.njit(inline="always")
+def _ray_cross_face(
+    face,
+    verts,
+    faces,
+    normals,
+    products,
+    face_lower,
+    face_upper,
+    all_lo,
+    all_hi,
+    pt_idx,
+    point,
+    lo0,
+    lo1,
+    hi1,
+    lo2,
+    hi2,
+    rad0,
+    rad1,
+    rad2,
+    epsilon,
+    underflow,
+):
+    """Return +1/-1 for a certified ray crossing, 0 for a miss, or 2 when exact fallback is needed."""
+    if (
+        lo0 > face_upper[face, 0]
+        or lo1 > face_upper[face, 1]
+        or hi1 < face_lower[face, 1]
+        or lo2 > face_upper[face, 2]
+        or hi2 < face_lower[face, 2]
+    ):
+        return 0
+    positive = False
+    negative = False
+    uncertain = False
+    for edge in range(3):
+        a = faces[face, edge]
+        b = faces[face, (edge + 1) % 3]
+        low, high = orientation_interval_2d(all_lo, all_hi, pt_idx, a, b, 1, 2)
+        if low > 0.0:
+            positive = True
+        elif high < 0.0:
+            negative = True
+        else:
+            uncertain = True
+        if positive and negative:
+            return 0
+    if uncertain:
+        return 2
+    value, error = plane_value(verts[faces[face, 0]], normals[face], products[face], point, epsilon, underflow)
+    error += (abs(normals[face, 0]) + 64.0 * epsilon * products[face, 0] + underflow) * rad0
+    error += (abs(normals[face, 1]) + 64.0 * epsilon * products[face, 1] + underflow) * rad1
+    error += (abs(normals[face, 2]) + 64.0 * epsilon * products[face, 2] + underflow) * rad2
+    error = np.nextafter(2.0 * error, np.inf)
+    if not np.isfinite(value) or not np.isfinite(error) or abs(value) <= error:
+        return 2
+    if (value < 0.0) == positive:
+        return 1 if positive else -1
+    return 0
+
+
 @nb.njit(cache=True)
 def _select_early_exit(
     verts,
@@ -369,93 +443,65 @@ def _select_early_exit(
                             continue
                         for fslot in range(fb_start[nd], fb_end[nd]):
                             face = f_order[fslot]
-                            if (
-                                lo0 > face_upper[face, 0]
-                                or lo1 > face_upper[face, 1]
-                                or hi1 < face_lower[face, 1]
-                                or lo2 > face_upper[face, 2]
-                                or hi2 < face_lower[face, 2]
-                            ):
-                                continue
-                            positive = False
-                            negative = False
-                            uncertain = False
-                            for edge in range(3):
-                                a = faces[face, edge]
-                                b = faces[face, (edge + 1) % 3]
-                                low, high = orientation_interval_2d(all_lo, all_hi, pt_idx, a, b, 1, 2)
-                                if low > 0.0:
-                                    positive = True
-                                elif high < 0.0:
-                                    negative = True
-                                else:
-                                    uncertain = True
-                                if positive and negative:
-                                    break
-                            if positive and negative:
-                                continue
-                            if uncertain:
-                                has_unc = True
-                                unc_faces.append(face)
-                                continue
-                            value, error = plane_value(
-                                verts[faces[face, 0]], normals[face], products[face], points[query], epsilon, underflow
+                            delta = _ray_cross_face(
+                                face,
+                                verts,
+                                faces,
+                                normals,
+                                products,
+                                face_lower,
+                                face_upper,
+                                all_lo,
+                                all_hi,
+                                pt_idx,
+                                points[query],
+                                lo0,
+                                lo1,
+                                hi1,
+                                lo2,
+                                hi2,
+                                rad0,
+                                rad1,
+                                rad2,
+                                epsilon,
+                                underflow,
                             )
-                            error += (abs(normals[face, 0]) + 64.0 * epsilon * products[face, 0] + underflow) * rad0
-                            error += (abs(normals[face, 1]) + 64.0 * epsilon * products[face, 1] + underflow) * rad1
-                            error += (abs(normals[face, 2]) + 64.0 * epsilon * products[face, 2] + underflow) * rad2
-                            error = np.nextafter(2.0 * error, np.inf)
-                            if not np.isfinite(value) or not np.isfinite(error) or abs(value) <= error:
+                            if delta == 2:
                                 has_unc = True
                                 unc_faces.append(face)
-                                continue
-                            if (value < 0.0) == positive:
-                                count += 1 if positive else -1
+                            else:
+                                count += delta
                 else:
                     for fslot in range(starts[i_owner], ends[i_owner]):
                         face = f_order[fslot]
-                        if (
-                            lo0 > face_upper[face, 0]
-                            or lo1 > face_upper[face, 1]
-                            or hi1 < face_lower[face, 1]
-                            or lo2 > face_upper[face, 2]
-                            or hi2 < face_lower[face, 2]
-                        ):
-                            continue
-                        positive = False
-                        negative = False
-                        uncertain = False
-                        for edge in range(3):
-                            a = faces[face, edge]
-                            b = faces[face, (edge + 1) % 3]
-                            low, high = orientation_interval_2d(all_lo, all_hi, pt_idx, a, b, 1, 2)
-                            if low > 0.0:
-                                positive = True
-                            elif high < 0.0:
-                                negative = True
-                            else:
-                                uncertain = True
-                            if positive and negative:
-                                break
-                        if positive and negative:
-                            continue
-                        if uncertain:
-                            has_unc = True
-                            unc_faces.append(face)
-                            continue
-                        value, error = plane_value(
-                            verts[faces[face, 0]], normals[face], products[face], points[query], epsilon, underflow
+                        delta = _ray_cross_face(
+                            face,
+                            verts,
+                            faces,
+                            normals,
+                            products,
+                            face_lower,
+                            face_upper,
+                            all_lo,
+                            all_hi,
+                            pt_idx,
+                            points[query],
+                            lo0,
+                            lo1,
+                            hi1,
+                            lo2,
+                            hi2,
+                            rad0,
+                            rad1,
+                            rad2,
+                            epsilon,
+                            underflow,
                         )
-                        error += (abs(normals[face, 0]) + 64.0 * epsilon * products[face, 0] + underflow) * rad0
-                        error += (abs(normals[face, 1]) + 64.0 * epsilon * products[face, 1] + underflow) * rad1
-                        error += (abs(normals[face, 2]) + 64.0 * epsilon * products[face, 2] + underflow) * rad2
-                        error = np.nextafter(2.0 * error, np.inf)
-                        if not np.isfinite(value) or not np.isfinite(error) or abs(value) <= error:
+                        if delta == 2:
                             has_unc = True
                             unc_faces.append(face)
-                            continue
-                        if (value < 0.0) == positive:
-                            count += 1 if positive else -1
+                        else:
+                            count += delta
                 if not has_unc:
                     if count != 0:
                         is_keep[query] = False
@@ -505,7 +551,7 @@ def select_boundary_regions(
     *,
     exact_list=None,
     normals_list=None,
-    precomp=None,
+    precomp: SelectionPrecomp,
 ):
     """Select positive-orientation boundary regions lying on the outer surface of the union."""
     selected = np.flatnonzero(cycles.orientation > 0)
@@ -520,32 +566,19 @@ def select_boundary_regions(
     pts_lo = np.nextafter(0.5 * (np.nextafter(va_f, -np.inf) + np.nextafter(vb_f, -np.inf)), -np.inf)
     pts_hi = np.nextafter(0.5 * (np.nextafter(va_f, np.inf) + np.nextafter(vb_f, np.inf)), np.inf)
 
-    if precomp is not None:
-        (
-            tris_f,
-            tri_normals,
-            tri_products,
-            labels,
-            face_order,
-            starts,
-            ends,
-            face_lower,
-            face_upper,
-            lower,
-            upper,
-            owner_bvh,
-        ) = precomp
-    else:
-        labels, owner_inv_idx = np.unique(owners, return_inverse=True)
-        face_order = np.argsort(owner_inv_idx, kind="stable")
-        ends = np.cumsum(np.bincount(owner_inv_idx))
-        starts = np.concatenate((np.zeros(1, dtype=np.int64), ends[:-1]))
-        tris_f = verts[faces]
-        face_lower, face_upper = tris_f.min(axis=1), tris_f.max(axis=1)
-        lower = np.minimum.reduceat(face_lower[face_order], starts)
-        upper = np.maximum.reduceat(face_upper[face_order], starts)
-        owner_bvh = build_bvh(lower, upper)
-        tri_normals, tri_products = triangle_planes(tris_f)
+    (
+        tri_normals,
+        tri_products,
+        labels,
+        face_order,
+        starts,
+        ends,
+        face_lower,
+        face_upper,
+        lower,
+        upper,
+        owner_bvh,
+    ) = precomp
 
     is_keep, unc_q, unc_o, unc_cnt, unc_fs, unc_faces = _select_early_exit(
         verts,

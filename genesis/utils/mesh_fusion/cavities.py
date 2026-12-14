@@ -8,6 +8,7 @@ from typing import NamedTuple
 import igl
 import numpy as np
 
+from .bvh import build_bvh, squared_distance_bvh
 from .exact.predicates import integer_coordinates
 from .exact.selection import _symbolic_winding
 from .needles import face_components
@@ -127,8 +128,8 @@ def holds_ball(verts: np.ndarray, faces: np.ndarray, diameter: float, *, max_cel
     query_exponent = int(np.frexp(np.max(np.abs(verts)))[1])
     query_vertices = np.ldexp(verts, -query_exponent)
     query_radius_squared = radius * radius * Fraction(2) ** (-2 * query_exponent)
-    tree = igl.AABB()
-    tree.init(query_vertices, faces)
+    query_tris = query_vertices[faces]
+    query_bvh = build_bvh(query_tris.min(axis=1), query_tris.max(axis=1))
     pending = [SearchCell(-np.inf, 0, lower, upper)]
     serial = tested = 0
     checked_faces = set()
@@ -143,7 +144,7 @@ def holds_ball(verts: np.ndarray, faces: np.ndarray, diameter: float, *, max_cel
             ]
         )
         query_centers = np.ldexp(centers, -query_exponent)
-        dist_sq, closest_faces, _ = tree.squared_distance(query_vertices, faces, query_centers)
+        dist_sq, closest_faces = squared_distance_bvh(query_centers, query_vertices, faces, query_bvh)
         winding = igl.winding_number(query_vertices, faces, query_centers)
         for i_cell, cell in enumerate(cells):
             tested += 1

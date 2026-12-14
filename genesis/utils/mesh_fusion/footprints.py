@@ -4,9 +4,11 @@ import numba as nb
 import numpy as np
 from numba.typed import List
 
+from genesis.utils.geom import orthogonals
+
 from .config import COS_CONE
 from .exact.predicates import unique_rows
-from .geometry import _clip_plane_buf, clip_plane, cross3, plane_basis, point_triangle_dist_sq
+from .geometry import _clip_plane_buf, clip_plane, cross3, point_triangle_dist_sq
 from .types import FeatureKind, FootprintCell
 
 # Treat clipped edges and gap vectors below this fraction of their scale as zero
@@ -55,11 +57,17 @@ class FusionMesh:
         self.verts_is_sharp = np.ones(len(verts), dtype=bool)
         self.verts_is_sharp[edges[is_concave].ravel()] = False
         edges_normal = self.faces_normal[self.edges_face].sum(axis=1)
-        self.edges_inward = -edges_normal / np.linalg.norm(edges_normal, axis=1)[:, None]
+        edges_norm_len = np.linalg.norm(edges_normal, axis=1)
+        self.edges_inward = np.zeros_like(edges_normal)
+        is_edge_pos = edges_norm_len > 0.0
+        self.edges_inward[is_edge_pos] = -edges_normal[is_edge_pos] / edges_norm_len[is_edge_pos, None]
         verts_normal = np.zeros_like(verts)
         for k in range(3):
             np.add.at(verts_normal, faces[:, k], normals)
-        self.verts_inward = -verts_normal / np.linalg.norm(verts_normal, axis=1)[:, None]
+        verts_norm_len = np.linalg.norm(verts_normal, axis=1)
+        self.verts_inward = np.zeros_like(verts_normal)
+        is_vert_pos = verts_norm_len > 0.0
+        self.verts_inward[is_vert_pos] = -verts_normal[is_vert_pos] / verts_norm_len[is_vert_pos, None]
         self.lo, self.hi = verts.min(axis=0), verts.max(axis=0)
 
 
@@ -72,7 +80,10 @@ def clip_ellipse(poly, normal, quad, center, rest, sagitta, max_cuts=16384):
         raise ValueError("The ellipse cut budget must be nonnegative.")
     if len(poly) == 0:
         return poly
-    basis = plane_basis(normal)
+    e1, e2 = orthogonals(normal)
+    basis = np.empty((3, 2))
+    basis[:, 0] = e1
+    basis[:, 1] = e2
     origin = poly[0].copy()
     for i_cut in range(max_cuts + 1):
         if len(poly) == 0:
@@ -345,7 +356,10 @@ def _bridge_all(
             if n_p < 3:
                 continue
             poly = buf0[:n_p].copy()
-            basis = plane_basis(n_a)
+            e1, e2 = orthogonals(n_a)
+            basis = np.empty((3, 2))
+            basis[:, 0] = e1
+            basis[:, 1] = e2
             proj = np.eye(3) - np.outer(d, d)
             quad = basis.T @ proj @ basis
             lin = basis.T @ proj @ (poly[0] - u)
@@ -373,15 +387,13 @@ def _bridge_all(
         if n_p < 3:
             continue
         poly = buf0[:n_p].copy()
-        basis = plane_basis(n_a)
+        e1, e2 = orthogonals(n_a)
         p = v - height * n_a - poly[0]
-        center = np.array(
-            [
-                p[0] * basis[0, 0] + p[1] * basis[1, 0] + p[2] * basis[2, 0],
-                p[0] * basis[0, 1] + p[1] * basis[1, 1] + p[2] * basis[2, 1],
-            ]
-        )
-        poly = clip_ellipse(poly, n_a, eye2, center, max_gap**2 - height**2, sagitta)
+        center = np.array([p @ e1, p @ e2])
+        rest = max_gap**2 - height**2
+        if rest <= 0.0:
+            continue
+        poly = clip_ellipse(poly, n_a, eye2, center, rest, sagitta)
         if len(poly) >= 3:
             polys[i_feat] = poly
     return polys
@@ -635,9 +647,9 @@ def _clip_cone_one(poly, kind, idx, n_a, verts_b, normals_b, edges_b, cos_cone, 
     height = n_a @ (v - poly[0])
     if height <= 0.0:
         return poly[:0]
-    basis = plane_basis(n_a)
+    e1, e2 = orthogonals(n_a)
     p = v - height * n_a - poly[0]
-    center = np.array([p @ basis[:, 0], p @ basis[:, 1]])
+    center = np.array([p @ e1, p @ e2])
     return clip_ellipse(poly, n_a, np.eye(2), center, 3.0 * height**2, sagitta)
 
 
@@ -819,7 +831,7 @@ def footprint_cells(
         flat_angle,
         contact_reach,
     )
-    # Closest-feature Voronoi/cone cells tile F_AB so fills cover every gap segment (DESIGN.md L1, L3)
+    # Closest-feature Voronoi and cone cells tile the facing footprint so fills cover every gap segment.
     out_polys, out_feat = _resolve_cells(
         features, polys, mesh_a.faces_normal, mesh_b.verts, mesh_b.faces, mesh_b.faces_normal, mesh_b.edges, tol
     )

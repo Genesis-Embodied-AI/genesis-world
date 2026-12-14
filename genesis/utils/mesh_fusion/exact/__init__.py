@@ -19,7 +19,7 @@ from .intersections import (
     triangle_intersection_candidates,
 )
 from .predicates import exact_triangle_normals_and_axes, integer_coordinates, triangle_planes
-from .selection import select_boundary_regions
+from .selection import SelectionPrecomp, select_boundary_regions
 from .triangulation import coalesce_regions, triangulate_regions
 
 
@@ -141,19 +141,18 @@ def union_boundary(meshes: Sequence[tuple[np.ndarray, np.ndarray]]) -> ExactBoun
     lower = np.minimum.reduceat(face_lower[face_order], starts)
     upper = np.maximum.reduceat(face_upper[face_order], starts)
     owner_bvh = build_bvh(lower, upper)
-    precomp = (
-        triangles,
-        tri_normals,
-        tri_products,
-        labels,
-        face_order,
-        starts,
-        ends,
-        face_lower,
-        face_upper,
-        lower,
-        upper,
-        owner_bvh,
+    precomp = SelectionPrecomp(
+        tri_normals=tri_normals,
+        tri_products=tri_products,
+        labels=labels,
+        face_order=face_order,
+        starts=starts,
+        ends=ends,
+        face_lower=face_lower,
+        face_upper=face_upper,
+        lower=lower,
+        upper=upper,
+        owner_bvh=owner_bvh,
     )
     buried = buried_regions(
         triangles,

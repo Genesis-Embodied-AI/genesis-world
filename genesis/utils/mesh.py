@@ -49,8 +49,11 @@ if TYPE_CHECKING:
 # identical by the on-disk caches. Orders of magnitude below the spacing of genuinely distinct geometry, and orders of
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
-# Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
-WT_CACHE_VERSION = 8
+# Bumped when watertighten or mesh_fusion output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
+WT_CACHE_VERSION = 9
+# Gap-filling threshold for non-convex collision mesh fusion: 1% of group bounding-box diagonal, capped at 1 mm.
+FUSE_MAX_GAP_REL = 0.01
+FUSE_MAX_GAP_ABS = 1e-3
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
 # Bumped when the particles sampled for a fixed key change or when the layout of an entry does: forces a cache miss on
@@ -173,18 +176,20 @@ def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
 
 
 class BoxBVH(NamedTuple):
-    """Preorder binary bounding-volume hierarchy over 3D axis-aligned boxes.
-
-    Internal node i stores its two children at left[i] and left[i] + 1. A leaf has left[i] == -1 and owns
-    order[start[i] : end[i]].
-    """
+    """Preorder binary bounding-volume hierarchy over 3D axis-aligned boxes."""
 
     order: np.ndarray
+    """Permutation of input box indices of shape (n_boxes,)."""
     lower: np.ndarray
+    """Lower bounding-box corners of every node (root at index 0) of shape (n_nodes, 3)."""
     upper: np.ndarray
+    """Upper bounding-box corners of every node (root at index 0) of shape (n_nodes, 3)."""
     start: np.ndarray
+    """Inclusive start offset into ``order`` for each node of shape (n_nodes,)."""
     end: np.ndarray
+    """Exclusive end offset into ``order`` for each node of shape (n_nodes,)."""
     left: np.ndarray
+    """Left child index for each internal node (right child is ``left + 1``), or ``-1`` for leaves."""
 
 
 class TrisBVH(NamedTuple):
@@ -1139,6 +1144,63 @@ def postprocess_collision_geoms(
     return result
 
 
+def _is_valid_fusion_submesh(verts: np.ndarray, faces: np.ndarray, is_closed_oriented_edges) -> bool:
+    if len(faces) == 0 or len(verts) == 0 or not np.isfinite(verts).all():
+        return False
+    if (faces[:, 0] == faces[:, 1]).any() or (faces[:, 1] == faces[:, 2]).any() or (faces[:, 2] == faces[:, 0]).any():
+        return False
+    if not is_closed_oriented_edges(faces):
+        return False
+    normals = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
+    norm_len = np.linalg.norm(normals, axis=1)
+    return bool(np.isfinite(norm_len).all() and (norm_len > 0.0).all())
+
+
+def _fuse_collision_submeshes(
+    raw_submeshes: Sequence[tuple[np.ndarray, np.ndarray]], watertighten: int
+) -> tuple[np.ndarray, np.ndarray] | None:
+    from .mesh_fusion import fuse_meshes
+    from .mesh_fusion.needles import is_closed_oriented_edges
+    from .watertighten import watertighten_mesh
+
+    submeshes: list[tuple[np.ndarray, np.ndarray]] = []
+    for verts_raw, faces_raw in raw_submeshes:
+        if len(faces_raw) == 0:
+            continue
+        verts_sub = np.ascontiguousarray(verts_raw, dtype=np.float64)
+        faces_sub = np.ascontiguousarray(faces_raw, dtype=np.int64)
+        if not _is_valid_fusion_submesh(verts_sub, faces_sub, is_closed_oriented_edges):
+            cache_sub = get_wt_cache(verts_sub, faces_sub, watertighten)
+            cached_sub = cache_sub.load()
+            if cached_sub is None:
+                cached_sub = watertighten_mesh(verts_sub, faces_sub, aggressiveness=watertighten)
+                cache_sub.save(cached_sub)
+            verts_sub = np.ascontiguousarray(cached_sub[0], dtype=np.float64)
+            faces_sub = np.ascontiguousarray(cached_sub[1], dtype=np.int64)
+            if not _is_valid_fusion_submesh(verts_sub, faces_sub, is_closed_oriented_edges):
+                return None
+        if get_signed_volume(verts_sub, faces_sub) < 0.0:
+            faces_sub = faces_sub[:, [0, 2, 1]]
+        submeshes.append((verts_sub, faces_sub))
+
+    if len(submeshes) < 2:
+        return None
+    verts_all = np.concatenate([verts_sub for verts_sub, _ in submeshes])
+    offsets = np.cumsum([0, *(len(verts_sub) for verts_sub, _ in submeshes[:-1])])
+    faces_all = np.concatenate([faces_sub + offset for (_, faces_sub), offset in zip(submeshes, offsets)])
+    diag = float(np.linalg.norm(verts_all.max(axis=0) - verts_all.min(axis=0)))
+    max_gap = min(FUSE_MAX_GAP_REL * diag, FUSE_MAX_GAP_ABS)
+    if max_gap <= 0.0:
+        return None
+    cache = get_wt_cache(verts_all, faces_all, watertighten)
+    cached_fused = cache.load()
+    if cached_fused is None:
+        cached_fused = fuse_meshes(submeshes, max_gap=max_gap)
+        if cached_fused is not None:
+            cache.save(cached_fused)
+    return cached_fused
+
+
 def _postprocess_collision_geoms_impl(
     g_infos,
     decimate,
@@ -1170,9 +1232,12 @@ def _postprocess_collision_geoms_impl(
         for g_info in g_infos:
             if g_info["type"] != gs.GEOM_TYPE.MESH:
                 continue
-            welded = g_info["mesh"].trimesh.copy()
+            tmesh = g_info["mesh"].trimesh
+            if tmesh.is_watertight:
+                continue
+            welded = tmesh.copy()
             welded.merge_vertices()
-            if len(welded.vertices) < len(g_info["mesh"].trimesh.vertices):
+            if len(welded.vertices) < len(tmesh.vertices):
                 g_info["mesh"] = gs.Mesh.from_trimesh(
                     mesh=welded,
                     surface=gs.surfaces.Collision(),
@@ -1298,10 +1363,21 @@ def _postprocess_collision_geoms_impl(
                     tmesh.apply_transform(T_rel)
                 metadata &= set(mesh.metadata.items())
                 tmeshes.append(tmesh)
-            tmesh = trimesh.util.concatenate(tmeshes)
-            mesh = gs.Mesh.from_trimesh(
-                mesh=tmesh, surface=gs.surfaces.Collision(), metadata=dict(metadata) | {"merged": True}
+
+            geom_metadata = dict(metadata) | {"merged": True}
+            cached_fused = (
+                _fuse_collision_submeshes([(sub.vertices, sub.faces) for sub in tmeshes], watertighten)
+                if not convexify and watertighten is not None
+                else None
             )
+            if cached_fused is not None:
+                v_out, f_out = cached_fused
+                tmesh = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
+                geom_metadata["watertightened"] = True
+            else:
+                tmesh = trimesh.util.concatenate(tmeshes)
+
+            mesh = gs.Mesh.from_trimesh(mesh=tmesh, surface=gs.surfaces.Collision(), metadata=geom_metadata)
             sources_idx = tuple(i_s for i in fusion_group for i_s in g_infos[i]["sources_idx"])
             fused_infos.append(
                 {**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh, sources_idx=sources_idx)}
@@ -1324,15 +1400,44 @@ def _postprocess_collision_geoms_impl(
                 watertighten,
             )
 
-    # Nonconvex: watertighten each fused surface into a closed mesh so the grid SDF is reliable. The convex path skips
-    # this (its hull / decomposition replaces the surface anyway, so an alpha-wrap would be wasted work).
+    # Nonconvex: watertighten each remaining open or fallback-fused surface into a closed mesh so the grid SDF is
+    # reliable. Exact-fused groups are already closed manifold surfaces and skip this pass.
     if not convexify and watertighten is not None:
         from .watertighten import watertighten_mesh
 
         for g_info, is_fused in zip(g_infos, geoms_is_fused):
-            # Fused geoms are always watertightened, as their sub-meshes may overlap while being individually
-            # watertight. Other geoms are skipped if they are not generic meshes or already watertight or convex.
+            if g_info["mesh"].metadata.get("watertightened", False):
+                continue
             tmesh = g_info["mesh"].trimesh
+            if not is_fused and g_info["type"] == gs.GEOM_TYPE.MESH and len(tmesh.faces) > 0:
+                # A single mesh geom may contain multiple disconnected solid shells (for example, submeshes
+                # concatenated by merge_submeshes_for_collision or an authored multi-part OBJ/GLB). Fuse them
+                # when every shell has positive volume (leaving authored hollow meshes with inward cavities intact).
+                n_comp, comp_idx = igl.facet_components(tmesh.faces)
+                if n_comp > 1:
+                    comp_submeshes = []
+                    has_cavity_shell = False
+                    for i_c in range(n_comp):
+                        comp_faces = tmesh.faces[comp_idx == i_c]
+                        used_v, inv_v = np.unique(comp_faces, return_inverse=True)
+                        comp_v = tmesh.vertices[used_v]
+                        comp_f = inv_v.reshape((-1, 3))
+                        if get_signed_volume(comp_v, comp_f) < 0.0:
+                            has_cavity_shell = True
+                            break
+                        comp_submeshes.append((comp_v, comp_f))
+                    if not has_cavity_shell:
+                        cached_fused = _fuse_collision_submeshes(comp_submeshes, watertighten)
+                        if cached_fused is not None:
+                            v_out, f_out = cached_fused
+                            fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
+                            metadata = g_info["mesh"].metadata.copy()
+                            metadata["merged"] = True
+                            metadata["watertightened"] = True
+                            g_info["mesh"] = gs.Mesh.from_trimesh(
+                                mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
+                            )
+                            continue
             if not is_fused and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex):
                 continue
 

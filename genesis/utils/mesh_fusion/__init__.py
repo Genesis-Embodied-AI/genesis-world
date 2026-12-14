@@ -6,18 +6,17 @@ import numpy as np
 
 from .cavities import fill_thin_exact_cavities
 from .cleanup import cleanup_surface
-from .config import DEFAULT_CONFIG, FusionConfig, get_resolution
+from .config import DEFAULT_CONFIG, get_resolution
 from .exact import union_boundary
 from .gap_fill import append_gap_fill_solids
 from .prepare import prepare_meshes
 
-__all__ = ["DEFAULT_CONFIG", "FusionConfig", "fuse_meshes", "get_resolution"]
+__all__ = ["fuse_meshes", "get_resolution"]
 
 
 def fuse_meshes(
     meshes: Sequence[tuple[np.ndarray, np.ndarray]],
     max_gap: float,
-    config: FusionConfig = DEFAULT_CONFIG,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Fuse closed triangle meshes into one manifold surface, filling gaps narrower than max_gap.
 
@@ -27,8 +26,6 @@ def fuse_meshes(
         Input closed triangle meshes, each with float vertex positions and integer triangle indices.
     max_gap : float
         Maximum gap width to bridge between distinct input meshes, in the same length units as vertices.
-    config : FusionConfig, optional
-        Geometry tolerances and limits for this fusion. Defaults to DEFAULT_CONFIG.
 
     Returns
     -------
@@ -48,8 +45,10 @@ def fuse_meshes(
     4. **Clean up the surface.** Split pinches, remove needle triangles, repair slivers, and fill remaining undersized
        cavities. Check that the resulting boundary is manifold.
     """
+    config = DEFAULT_CONFIG
     prepared = prepare_meshes(meshes, max_gap, config)
-    append_gap_fill_solids(prepared, max_gap, config)
+    if not append_gap_fill_solids(prepared, max_gap, config):
+        return None
 
     boundary = union_boundary(prepared.solids)
     # Classify thin cavities before rounding can change their connectivity.

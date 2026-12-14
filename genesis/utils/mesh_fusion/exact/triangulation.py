@@ -8,8 +8,6 @@ import numpy as np
 
 from ..config import UNDERFLOW_EPS
 from .arrangement import (
-    BoundaryCycles,
-    BoundaryRegions,
     SegmentArrangement,
     boundary_cycles,
     boundary_regions,

@@ -6,6 +6,8 @@ import numpy as np
 
 from genesis.utils.mesh import BoxBVH, build_bvh, bvh_stack_depth
 
+from .geometry import point_triangle_dist_sq
+
 
 @nb.njit(cache=True)
 def overlapping_triangle_pairs(triangles, owner_idx):
@@ -13,6 +15,8 @@ def overlapping_triangle_pairs(triangles, owner_idx):
     if len(owner_idx) != len(triangles):
         raise ValueError("Each triangle must have one surface owner.")
     n = len(triangles)
+    if n == 0:
+        return np.empty((0, 2), dtype=np.int64)
     lo = np.empty((n, 3))
     hi = np.empty((n, 3))
     for i_t in range(n):
@@ -74,6 +78,8 @@ def overlapping_faces_bvh(bvh, lo, hi, box_lo, box_hi, skip_faces):
     hx1, hy1, hz1 = box_hi[0], box_hi[1], box_hi[2]
     n_skip = len(skip_faces)
     out = nb.typed.List.empty_list(nb.int64)
+    if len(bvh.lower) == 0:
+        return np.empty(0, dtype=np.int64)
     stack = np.empty(bvh_stack_depth(len(bvh.order)), dtype=np.int64)
     stack[0] = 0
     sp = 1
@@ -193,6 +199,8 @@ def ray_winding(triangles, bvh, points):
     n_pts = len(points)
     result = np.zeros(n_pts, dtype=np.float64)
     is_uncertain = np.zeros(n_pts, dtype=np.bool_)
+    if len(bvh.lower) == 0:
+        return result, is_uncertain
     epsilon = np.finfo(np.float64).eps
     underflow = 16.0 * np.finfo(np.float64).tiny
     stack = np.empty(bvh_stack_depth(len(bvh.order)), dtype=np.int64)
@@ -283,9 +291,6 @@ def ray_winding(triangles, bvh, points):
 
 def winding_numbers(verts, faces, points, *, assume_closed=False, bvh=None, triangles=None):
     """Return winding numbers, accelerating closed surfaces with filtered oriented ray crossings."""
-    verts = np.asarray(verts, dtype=np.float64)
-    faces = np.asarray(faces, dtype=np.int64)
-    points = np.asarray(points, dtype=np.float64)
     if len(faces) == 0:
         return np.zeros(len(points))
     if not assume_closed:
@@ -304,3 +309,148 @@ def winding_numbers(verts, faces, points, *, assume_closed=False, bvh=None, tria
     if is_uncertain.any():
         result[is_uncertain] = igl.winding_number(verts, faces, points[is_uncertain])
     return result
+
+
+@nb.njit(cache=True)
+def all_points_within_dist_bvh(
+    points: np.ndarray, verts: np.ndarray, faces: np.ndarray, bvh: BoxBVH, max_dist_sq: float
+) -> bool:
+    """Return whether every query point lies within sqrt(max_dist_sq) of at least one mesh triangle."""
+    order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left = bvh
+    if len(nodes_lower) == 0:
+        return len(points) == 0
+    stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
+    for i_p in range(len(points)):
+        px, py, pz = points[i_p, 0], points[i_p, 1], points[i_p, 2]
+        is_found = False
+        stack[0] = 0
+        n_stack = 1
+        while n_stack > 0:
+            n_stack -= 1
+            i_n = stack[n_stack]
+            dx = 0.0
+            if px < nodes_lower[i_n, 0]:
+                dx = nodes_lower[i_n, 0] - px
+            elif px > nodes_upper[i_n, 0]:
+                dx = px - nodes_upper[i_n, 0]
+            dy = 0.0
+            if py < nodes_lower[i_n, 1]:
+                dy = nodes_lower[i_n, 1] - py
+            elif py > nodes_upper[i_n, 1]:
+                dy = py - nodes_upper[i_n, 1]
+            dz = 0.0
+            if pz < nodes_lower[i_n, 2]:
+                dz = nodes_lower[i_n, 2] - pz
+            elif pz > nodes_upper[i_n, 2]:
+                dz = pz - nodes_upper[i_n, 2]
+            if dx * dx + dy * dy + dz * dz > max_dist_sq:
+                continue
+            i_l = nodes_left[i_n]
+            if i_l < 0:
+                for i_k in range(nodes_start[i_n], nodes_end[i_n]):
+                    i_f = order[i_k]
+                    v1, v2, v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+                    if point_triangle_dist_sq(points[i_p], verts[v1], verts[v2], verts[v3]) <= max_dist_sq:
+                        is_found = True
+                        break
+                if is_found:
+                    break
+            else:
+                stack[n_stack] = i_l
+                stack[n_stack + 1] = i_l + 1
+                n_stack += 2
+        if not is_found:
+            return False
+    return True
+
+
+@nb.njit(cache=True)
+def squared_distance_bvh(
+    points: np.ndarray, verts: np.ndarray, faces: np.ndarray, bvh: BoxBVH
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return squared distance and closest face index for each query point using a BoxBVH."""
+    n_pts = len(points)
+    out_dist_sq = np.full(n_pts, np.inf, dtype=np.float64)
+    out_face = np.full(n_pts, -1, dtype=np.int64)
+    order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left = bvh
+    if len(nodes_lower) == 0:
+        return out_dist_sq, out_face
+    stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
+    for i_p in range(n_pts):
+        px, py, pz = points[i_p, 0], points[i_p, 1], points[i_p, 2]
+        best_d2 = np.inf
+        best_f = -1
+        stack[0] = 0
+        n_stack = 1
+        while n_stack > 0:
+            n_stack -= 1
+            i_n = stack[n_stack]
+            dx = 0.0
+            if px < nodes_lower[i_n, 0]:
+                dx = nodes_lower[i_n, 0] - px
+            elif px > nodes_upper[i_n, 0]:
+                dx = px - nodes_upper[i_n, 0]
+            dy = 0.0
+            if py < nodes_lower[i_n, 1]:
+                dy = nodes_lower[i_n, 1] - py
+            elif py > nodes_upper[i_n, 1]:
+                dy = py - nodes_upper[i_n, 1]
+            dz = 0.0
+            if pz < nodes_lower[i_n, 2]:
+                dz = nodes_lower[i_n, 2] - pz
+            elif pz > nodes_upper[i_n, 2]:
+                dz = pz - nodes_upper[i_n, 2]
+            if dx * dx + dy * dy + dz * dz >= best_d2:
+                continue
+            i_l = nodes_left[i_n]
+            if i_l < 0:
+                for i_k in range(nodes_start[i_n], nodes_end[i_n]):
+                    i_f = order[i_k]
+                    v1, v2, v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+                    d2 = point_triangle_dist_sq(points[i_p], verts[v1], verts[v2], verts[v3])
+                    if d2 < best_d2:
+                        best_d2 = d2
+                        best_f = i_f
+            else:
+                # Visit closer child first to tighten best_d2 quickly.
+                r = i_l + 1
+                dlx = 0.0
+                if px < nodes_lower[i_l, 0]:
+                    dlx = nodes_lower[i_l, 0] - px
+                elif px > nodes_upper[i_l, 0]:
+                    dlx = px - nodes_upper[i_l, 0]
+                dly = 0.0
+                if py < nodes_lower[i_l, 1]:
+                    dly = nodes_lower[i_l, 1] - py
+                elif py > nodes_upper[i_l, 1]:
+                    dly = py - nodes_upper[i_l, 1]
+                dlz = 0.0
+                if pz < nodes_lower[i_l, 2]:
+                    dlz = nodes_lower[i_l, 2] - pz
+                elif pz > nodes_upper[i_l, 2]:
+                    dlz = pz - nodes_upper[i_l, 2]
+                drx = 0.0
+                if px < nodes_lower[r, 0]:
+                    drx = nodes_lower[r, 0] - px
+                elif px > nodes_upper[r, 0]:
+                    drx = px - nodes_upper[r, 0]
+                dry = 0.0
+                if py < nodes_lower[r, 1]:
+                    dry = nodes_lower[r, 1] - py
+                elif py > nodes_upper[r, 1]:
+                    dry = py - nodes_upper[r, 1]
+                drz = 0.0
+                if pz < nodes_lower[r, 2]:
+                    drz = nodes_lower[r, 2] - pz
+                elif pz > nodes_upper[r, 2]:
+                    drz = pz - nodes_upper[r, 2]
+                if dlx * dlx + dly * dly + dlz * dlz <= drx * drx + dry * dry + drz * drz:
+                    stack[n_stack] = r
+                    stack[n_stack + 1] = i_l
+                else:
+                    stack[n_stack] = i_l
+                    stack[n_stack + 1] = r
+                n_stack += 2
+        out_dist_sq[i_p] = best_d2
+        out_face[i_p] = best_f
+    return out_dist_sq, out_face

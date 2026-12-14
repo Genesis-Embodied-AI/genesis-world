@@ -934,6 +934,11 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
         assert len(geoms_merged) == 3
         assert len(entity.geoms) == 6
         assert all(geom.metadata.get("watertightened", False) for geom in geoms_merged)
+        for geom in geoms_merged:
+            tmesh = trimesh.Trimesh(vertices=geom.init_verts, faces=geom.init_faces, process=False)
+            assert tmesh.is_watertight
+            assert tmesh.is_winding_consistent
+            assert tmesh.volume > 0.0
     else:
         # Disabling watertightening on the nonconvex path opts out of fusion entirely: every geom passes through.
         assert len(entity.geoms) == 9

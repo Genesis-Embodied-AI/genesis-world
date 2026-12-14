@@ -9,7 +9,7 @@ import numpy as np
 from .bvh import build_bvh
 from .config import DEFAULT_CONFIG, FusionConfig, get_resolution
 from .footprints import FusionMesh
-from .needles import face_components
+from .needles import face_components, is_closed_oriented_edges
 from .types import MeshPrecomp
 
 
@@ -59,6 +59,8 @@ def prepare_meshes(
             or (faces_arr[:, 2] == faces_arr[:, 0]).any()
         ):
             raise ValueError(f"meshes[{i_m}] contains a triangle with duplicate vertex indices.")
+        if not is_closed_oriented_edges(faces_arr):
+            raise ValueError(f"meshes[{i_m}] must be a closed, consistently oriented edge-manifold mesh.")
         normalized.append((verts_arr, faces_arr))
 
     verts_all = np.concatenate([verts for verts, _ in normalized])
@@ -153,7 +155,7 @@ def localized_offset_outward(
     config: FusionConfig = DEFAULT_CONFIG,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Offset positive-volume shells that interact with another mesh within contact_band."""
-    # Staggered outward offsets separate coplanar touching faces into parallel planes (DESIGN.md L5)
+    # Staggered outward offsets separate coplanar touching faces into parallel planes.
     n_meshes = len(infos)
     tri_lo = [info.verts[info.faces].min(axis=1) for info in infos]
     tri_hi = [info.verts[info.faces].max(axis=1) for info in infos]
