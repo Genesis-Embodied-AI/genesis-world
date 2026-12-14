@@ -8,6 +8,7 @@ import numpy as np
 import torch
 
 import genesis as gs
+from genesis.options.surfaces import _resolve_albedo
 from genesis.utils.misc import tensor_to_array
 
 if TYPE_CHECKING:
@@ -118,7 +119,7 @@ class SpatialRTBatchRendererAdapter:
 
                     if vgeom.surface.transmission_factor > gs.EPS:
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                    raw_tex_spec = vgeom.surface.texture
+                    raw_tex_spec = _resolve_albedo(vgeom.surface.texture, vgeom.surface.emission)
                     raw_textures = (
                         raw_tex_spec.textures
                         if isinstance(raw_tex_spec, gs.textures.BatchTexture)
@@ -128,8 +129,8 @@ class SpatialRTBatchRendererAdapter:
                         if isinstance(raw_tex, gs.textures.ImageTexture) and raw_tex.channel == 2:
                             raw_tint = np.atleast_1d(raw_tex.image_color)
                             has_la_alpha = (
-                                raw_tex.image_array is not None and int(raw_tex.image_array[..., 1].min()) < 255
-                            ) or (raw_tint.size >= 2 and float(raw_tint[1]) < 1.0 - gs.EPS)
+                                raw_tex.image_array is not None and raw_tex.image_array[..., 1].min() < 255
+                            ) or (raw_tint.size >= 2 and raw_tint[1] < 1.0 - gs.EPS)
                             if has_la_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
 
@@ -151,9 +152,9 @@ class SpatialRTBatchRendererAdapter:
                                 geom_texture.image_array is not None
                                 and geom_texture.image_array.ndim == 3
                                 and geom_texture.image_array.shape[2] in (2, 4)
-                                and int(geom_texture.image_array[..., -1].min()) < 255
+                                and geom_texture.image_array[..., -1].min() < 255
                             )
-                            has_tint_alpha = tint_1d.size in (2, 4) and float(tint_1d[-1]) < 1.0 - gs.EPS
+                            has_tint_alpha = tint_1d.size in (2, 4) and tint_1d[-1] < 1.0 - gs.EPS
                             if has_tex_alpha or has_tint_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                             if isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
@@ -168,7 +169,7 @@ class SpatialRTBatchRendererAdapter:
                             geom_rgbs.append((float(shaded[0]), float(shaded[1]), float(shaded[2])))
                         elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
                             color_1d = np.atleast_1d(geom_texture.color)
-                            if color_1d.size in (2, 4) and float(color_1d[-1]) < 1.0 - gs.EPS:
+                            if color_1d.size in (2, 4) and color_1d[-1] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                             rgb_arr = np.broadcast_to(color_1d[:1] if color_1d.size < 3 else color_1d[:3], (3,))
                             geom_rgbs.append((float(rgb_arr[0]), float(rgb_arr[1]), float(rgb_arr[2])))
