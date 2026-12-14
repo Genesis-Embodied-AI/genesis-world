@@ -21,10 +21,13 @@ EXAMPLE_DEPENDENCIES = {
     "usd": ["pxr"],  # USD examples require the usd-core package (provides pxr module)
     "ipc": ["uipc"],  # Requires pyuipc package (provides uipc module)
     "single_franka_batch_render.py": ["gs_madrona"],
+    "spatialrt_speed_test.py": ["spatialrt"],
     "demo.py": ["LuisaRenderPy"],
 }
 # Examples running on a CUDA GPU alone, which the CPU fallback of 'gs.gpu' cannot stand in for
 CUDA_SCRIPT_NAMES = {"single_franka_batch_render.py"}
+# Examples requiring a GPU backend (CUDA or Metal), which the CPU fallback of 'gs.gpu' cannot stand in for
+GPU_SCRIPT_NAMES = {"spatialrt_speed_test.py"}
 
 TIMEOUT = 600
 
@@ -59,7 +62,10 @@ def test_example(file: Path):
     for module_name in module_deps:
         pytest.importorskip(module_name, reason=f"Python module '{module_name}' not installed.")
     # A ROCm build of torch reports its AMD GPUs through the CUDA API too
-    if file.name in CUDA_SCRIPT_NAMES and not (torch.cuda.is_available() and torch.version.cuda is not None):
+    has_cuda = torch.cuda.is_available() and torch.version.cuda is not None
+    if file.name in CUDA_SCRIPT_NAMES and not has_cuda:
+        pytest.skip(SKIP_NO_GPU)
+    if file.name in GPU_SCRIPT_NAMES and not (has_cuda or torch.backends.mps.is_available()):
         pytest.skip(SKIP_NO_GPU)
 
     # Disable keyboard control and monitoring when running the unit tests
