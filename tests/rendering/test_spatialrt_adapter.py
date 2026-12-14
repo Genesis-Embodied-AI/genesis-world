@@ -173,6 +173,13 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
             ),
         ),
     )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(1.0, -0.23, 0.50),
+            size=(0.14, 0.14, 0.14),
+        ),
+        surface=gs.surfaces.Gold(),
+    )
     scene.build(n_envs=n_envs)
 
     adapter = SpatialRTBatchRendererAdapter(n_envs=n_views, width=32, height=32, entities=scene.entities, face_res=48)
@@ -191,6 +198,9 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
             assert_allclose(frame_near.depth[1, 16, 16] - frame_near.depth[0, 16, 16], 0.30, atol=0.05)
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 1] + 0.20).all()
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 0.20).all()
+        gold_px = frame_near.rgb[:, 16, -1]
+        assert (gold_px[:, 0] > gold_px[:, 2] + 0.25).all()
+        assert (gold_px[:, 1] > gold_px[:, 2] + 0.15).all()
         floor_px = frame_near.rgb[:, -1, 0]
         assert (floor_px[:, 0] > 0.20).all()
         assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=0.03)
