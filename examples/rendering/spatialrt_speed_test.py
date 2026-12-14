@@ -1,9 +1,9 @@
 import argparse
-import importlib
 import os
+from importlib.util import find_spec
 from time import perf_counter
 
-import numpy as np
+import torch
 
 import genesis as gs
 from genesis.vis.spatialrt_adapter import SpatialRTBatchRendererAdapter
@@ -16,31 +16,44 @@ def main():
     parser.add_argument("-s", "--steps", type=int, default=100, help="Number of benchmark render iterations")
     args = parser.parse_args()
 
-    in_pytest = "PYTEST_VERSION" in os.environ
-    num_envs = 4 if in_pytest else args.num_envs
-    steps = 2 if in_pytest else args.steps
+    is_in_pytest = "PYTEST_VERSION" in os.environ
+    num_envs = 4 if is_in_pytest else args.num_envs
+    steps = 2 if is_in_pytest else args.steps
 
-    gs.init(backend=gs.gpu if (args.gpu and not in_pytest) else gs.cpu)
+    gs.init(backend=gs.gpu if (args.gpu and not is_in_pytest) else gs.cpu)
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(dt=0.01),
+        sim_options=gs.options.SimOptions(
+            dt=0.01,
+        ),
         show_viewer=False,
     )
-    scene.add_entity(gs.morphs.Plane())
-    scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.6, 0.0, 0.1)))
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(8.0, 8.0),
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.9, 0.0, 0.45),
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
     scene.build(n_envs=num_envs)
 
-    if in_pytest and importlib.util.find_spec("spatialrt") is None:
+    if is_in_pytest and (find_spec("spatialrt") is None or gs.backend != gs.cuda):
+        for _ in range(steps):
+            scene.step()
         return
 
     adapter = SpatialRTBatchRendererAdapter(
         n_envs=num_envs,
         width=128,
         height=128,
-        device="cuda:0" if args.gpu else "auto",
+        entities=scene.entities,
     )
-    cam_pos = np.tile(np.array([[0.0, 0.0, 0.65]], dtype=np.float32), (num_envs, 1))
-    cam_quat = np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (num_envs, 1))
+    cam_pos = torch.tensor([[0.0, 0.0, 0.45]], dtype=torch.float32, device=adapter.device).expand(num_envs, -1)
+    cam_quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=adapter.device).expand(num_envs, -1)
 
     for _ in range(3):
         scene.step()
