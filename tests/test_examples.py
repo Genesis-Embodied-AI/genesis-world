@@ -26,8 +26,6 @@ EXAMPLE_DEPENDENCIES = {
 }
 # Examples running on a CUDA GPU alone, which the CPU fallback of 'gs.gpu' cannot stand in for
 CUDA_SCRIPT_NAMES = {"single_franka_batch_render.py"}
-# Examples requiring a GPU backend (CUDA or Metal), which the CPU fallback of 'gs.gpu' cannot stand in for
-GPU_SCRIPT_NAMES = {"spatialrt_speed_test.py"}
 
 TIMEOUT = 600
 
@@ -65,7 +63,7 @@ def test_example(file: Path):
     has_cuda = torch.cuda.is_available() and torch.version.cuda is not None
     if file.name in CUDA_SCRIPT_NAMES and not has_cuda:
         pytest.skip(SKIP_NO_GPU)
-    if file.name in GPU_SCRIPT_NAMES and not (has_cuda or torch.backends.mps.is_available()):
+    if file.name == "spatialrt_speed_test.py" and not (has_cuda or torch.backends.mps.is_available()):
         pytest.skip(SKIP_NO_GPU)
 
     # Disable keyboard control and monitoring when running the unit tests
