@@ -118,7 +118,7 @@ class Collider:
                         )
 
         self._init_config()
-        self._is_split_narrowphase = gs.backend != gs.cpu and not self._solver._requires_grad
+        self._is_split_narrowphase = gs.backend != gs.cpu and not self._solver.rigid_config.requires_grad
 
         # Two threads per core fill the warp slots the register use of the terrain pass leaves
         self._n_terrain_threads = 1
@@ -367,7 +367,7 @@ class Collider:
         max_contacts = max_raw_contacts
         if (
             self.collider_config.has_prunable_contacts
-            and not self._solver._requires_grad
+            and not self._solver.rigid_config.requires_grad
             and self._options.contact_pruning_tolerance is not None
         ):
             geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=np.int64)
@@ -812,7 +812,7 @@ class Collider:
             np.any((valid_type_a == gs.GEOM_TYPE.TERRAIN) | (valid_type_b == gs.GEOM_TYPE.TERRAIN))
         )
         both_convex = valid_convex_a & valid_convex_b
-        if self._solver._requires_grad and np.any(both_convex):
+        if self._solver.rigid_config.requires_grad and np.any(both_convex):
             is_box_a = valid_type_a == gs.GEOM_TYPE.BOX
             is_box_b = valid_type_b == gs.GEOM_TYPE.BOX
             is_plane_a = valid_type_a == gs.GEOM_TYPE.PLANE

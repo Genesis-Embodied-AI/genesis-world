@@ -272,15 +272,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
         is_mujoco_compatible = sim_options.enable_mujoco_compatibility
 
-        self._enable_collision = options.enable_collision
-        self._enable_joint_limit = options.enable_joint_limit
         self._disable_constraint = options.disable_constraint
-        self._integrator = options.integrator
         self._requires_grad = sim_options.requires_grad
-
-        # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see the
-        # use_hibernation option).
-        self._use_hibernation = options.use_hibernation and not self._requires_grad
         self._is_mass_mat_reusable = False
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
@@ -377,6 +370,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         self._options = options.model_copy(
             update=dict(
+                # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see
+                # the use_hibernation option)
+                use_hibernation=options.use_hibernation and not self._requires_grad,
                 collider=collider_options.model_copy(
                     update=dict(
                         contact_pruning_tolerance=contact_pruning_tolerance,
@@ -505,7 +501,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 contacts=self.collider.max_contacts,
             ),
             env_first=dict(cooperative=self.rigid_config.enable_constraint_env_first),
-            unused=dict(hibernation=not self._use_hibernation, rcm=not self.rigid_config.sparse_solve),
+            unused=dict(hibernation=not self._options.use_hibernation, rcm=not self.rigid_config.sparse_solve),
         )
         self.changelog.register_arrays(iter_data(self, "island_state"))
         self.constraint_solver = ConstraintSolver(self, self._options.constraint_solver)
@@ -514,7 +510,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # of the sleeping islands starts empty (-1, no successor). It persists across steps, written when an island
         # falls asleep and cleared when it wakes.
         self.island_state.links_island_idx.fill(-1)
-        if self._use_hibernation:
+        if self._options.use_hibernation:
             self.island_state.hibernated_next_link_idx.fill(-1)
         # A single-island scene keeps one island holding the links of its one tree. The labels of these links, and under
         # hibernation the list of the links of the island that the sleep and wake paths read, are written once here. The
@@ -525,7 +521,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_island_idx = qd_to_numpy(self.island_state.links_island_idx, copy=True)
             links_island_idx[links_idx] = 0
             self.island_state.links_island_idx.from_numpy(links_island_idx)
-            if self._use_hibernation:
+            if self._options.use_hibernation:
                 island_links_idx = qd_to_numpy(self.island_state.links_idx, copy=True)
                 island_links_idx[: len(links_idx)] = links_idx[:, None]
                 self.island_state.links_idx.from_numpy(island_links_idx)
@@ -686,7 +682,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The external wrench applied to the links holds over the next step, then stays as the step left it until the
         # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
         self.changelog.register_refresh(self.clear_external_force)
-        if self._use_hibernation:
+        if self._options.use_hibernation:
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
@@ -889,7 +885,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             backend=gs.backend,
             para_level=self.sim.para_level,
             requires_grad=self._requires_grad,
-            use_hibernation=self._use_hibernation,
+            use_hibernation=self._options.use_hibernation,
             batch_links_info=self._options.batch_links_info or self._has_heterogeneous_entities,
             batch_dofs_info=self._options.batch_dofs_info or self._has_heterogeneous_entities,
             batch_joints_info=self._options.batch_joints_info or self._has_heterogeneous_entities,
@@ -899,12 +895,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_torsional_friction=constraint_solver_options.enable_torsional_friction,
             enable_rolling_friction=constraint_solver_options.enable_rolling_friction,
             enable_multi_contact=self._options.collider.enable_multi_contact,
-            enable_collision=self._enable_collision,
-            enable_joint_limit=self._enable_joint_limit,
+            enable_collision=self._options.enable_collision,
+            enable_joint_limit=self._options.enable_joint_limit,
             box_box_detection=self._options.collider.box_box_detection,
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse,
-            integrator=self._integrator,
+            integrator=self._options.integrator,
             solver_type=constraint_solver_options.solver_type,
             broadphase_traversal=self._resolve_broadphase_traversal(),
             # Parallelize init over (rows, envs) when envs alone don't saturate the GPU.
@@ -1115,7 +1111,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.dyn_info = self.data_manager.dyn_info
         self.dyn_state = self.data_manager.dyn_state
         self.kinematics_scratch = self.data_manager.kinematics_scratch
-        if self._use_hibernation:
+        if self._options.use_hibernation:
             self.n_awake_dofs = self.rigid_info.n_awake_dofs
 
         # Gravity lives with the rigid arrays, which the kernels read, so that array is the one handed over to hold it.
@@ -1481,7 +1477,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # velocities in the hibernation rest test. Computed here, after geom dispatch, because a heterogeneous entity's
         # per-variant geoms (and hence the swept radius) are only assigned to environments at that point. Only needed
         # when hibernation is on.
-        if not self._use_hibernation:
+        if not self._options.use_hibernation:
             return
 
         joints = self.joints
@@ -1604,7 +1600,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # * The replay of a substep for its backward pass starts from a checkpoint, which holds no derived quantity, so
         #   it recomputes the cartesian space as the previous substep did. It launches each stage alone, reversed by the
         #   autodiff of its kernel or by its own backward (see LaunchRecorder), while the forward pass fuses them all.
-        is_recording = self._requires_grad and is_recording_launches()
+        is_recording = self.rigid_config.requires_grad and is_recording_launches()
         if self.changelog.is_committed:
             substep_status = self._committed_substep_status
         else:
@@ -1642,7 +1638,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
         # its own bodies.
         is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
-        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
+        if self._options.use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1658,7 +1654,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
             # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
             # its contacts (see reverse_detection in collider/collider.py).
-            if self._enable_collision:
+            if self._options.enable_collision:
                 self.collider.detection()
             if self._disable_constraint:
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
@@ -1697,7 +1693,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 substep_status,
                 enable_constraint,
             )
-            if self._enable_collision:
+            if self._options.enable_collision:
                 collider.detection()
             if enable_constraint:
                 kernel_substep_inequality(
@@ -1804,13 +1800,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.dyn_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
         )
 
-        if self._enable_collision:
+        if self._options.enable_collision:
             collider_state = self.collider.collider_state
             kernel_manual_add_contact_constraints_bw(
                 self.dyn_state, collider_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
 
-        if self._enable_joint_limit:
+        if self._options.enable_joint_limit:
             kernel_manual_add_joint_limit_constraints_bw(
                 self.dyn_state,
                 self.collider.collider_state,
@@ -1818,7 +1814,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_info,
                 self.rigid_info,
                 self.rigid_config,
-                enable_collision=self._enable_collision,
+                enable_collision=self._options.enable_collision,
             )
 
     @register_custom_backward(_constraint_force_grad)
@@ -1995,14 +1991,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
         # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
-        if gs.use_zerocopy and (has_dynamic_constraints or self._use_hibernation):
+        if gs.use_zerocopy and (has_dynamic_constraints or self._options.use_hibernation):
             envs_mask = indices_to_mask(envs_idx)
             if has_dynamic_constraints:
                 n_dynamic_constraints = qd_to_torch(
                     self.dyn_info.equalities.n_dynamic_constraints, transpose=True, copy=False
                 )
                 assign_indexed_tensor(n_dynamic_constraints, envs_mask, 0)
-            if self._use_hibernation:
+            if self._options.use_hibernation:
                 links_state = self.dyn_state.links
                 for array, value in (
                     (links_state.is_hibernated, 0),
@@ -2037,7 +2033,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
             if is_full_reset:
                 self._dynamic_constraints_tracker.pull()
-        if self._use_hibernation and not gs.use_zerocopy:
+        if self._options.use_hibernation and not gs.use_zerocopy:
             kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
             kernel_reset(envs_idx, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config)
         self.collider.clear(envs_idx, reset_warm_start=False)
@@ -2100,7 +2096,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Zero-copy fast path: single base link, non-relative. Write the position buffer in place instead of
         # launching a kernel. The kernel path below handles relative or multi-link updates, as well as waking up
         # hibernated entities, which is required whenever hibernation is enabled.
-        if gs.use_zerocopy and not relative and isinstance(links_idx, int) and not self._use_hibernation:
+        if gs.use_zerocopy and not relative and isinstance(links_idx, int) and not self._options.use_hibernation:
             link = self.links[links_idx]
             i_fr = self._links_fixed_root_idx[links_idx]
             if i_fr >= 0:
@@ -2189,7 +2185,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Zero-copy fast path: single base link, non-relative. Write the quaternion buffer in place instead of
         # launching a kernel. The kernel path below handles relative or multi-link updates, as well as waking up
         # hibernated entities, which is required whenever hibernation is enabled.
-        if gs.use_zerocopy and not relative and isinstance(links_idx, int) and not self._use_hibernation:
+        if gs.use_zerocopy and not relative and isinstance(links_idx, int) and not self._options.use_hibernation:
             link = self.links[links_idx]
             i_fr = self._links_fixed_root_idx[links_idx]
             if i_fr >= 0:
@@ -3430,7 +3426,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        if self._requires_grad:
+        if self.rigid_config.requires_grad:
             gs.raise_exception("Screw constraints are not supported yet when requires_grad is True.")
         if limit is not None or frictionloss > 0.0:
             from genesis.engine.couplers import SAPCoupler
