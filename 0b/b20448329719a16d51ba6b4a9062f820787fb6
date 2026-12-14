@@ -1,0 +1,25 @@
+genesis/utils/mesh.py
+  s_c03af9ab6190de::t_c50a26f6257088 1133,1138-1139,1158,1166,1398,1417,1429-1433
+genesis/utils/mesh_fusion/__init__.py
+  s_c03af9ab6190de::t_6ff014b3cca259 14,57-58
+genesis/utils/mesh_fusion/cleanup.py
+  s_c03af9ab6190de::t_783c2e0de701e1 51-52,59-60,90
+genesis/utils/mesh_fusion/gap_fill.py
+  s_c03af9ab6190de::t_a97dd7f9328b37 685
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0bb20448329719a16d51ba6b4a9062f820787fb6",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
