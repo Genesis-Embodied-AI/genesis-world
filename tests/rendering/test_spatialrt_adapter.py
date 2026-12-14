@@ -193,6 +193,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
             file=vert_box_path,
             pos=(1.0, 0.23, 0.50),
         ),
+        surface=gs.surfaces.Emission(),
     )
     scene.build(n_envs=n_envs)
 
@@ -207,9 +208,9 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         frame_far = adapter.render(cam_pos_far, cam_quat)
 
         # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.50 m farther from cam_pos_far
-        assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=0.05)
+        assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=5e-2)
         if n_views > 1:
-            assert_allclose(frame_near.depth[1, 16, 16] - frame_near.depth[0, 16, 16], 0.30, atol=0.05)
+            assert_allclose(frame_near.depth[1, 16, 16] - frame_near.depth[0, 16, 16], 0.30, atol=5e-2)
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 1] + 0.20).all()
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 0.20).all()
         gold_px = frame_near.rgb[:, 16, -1]
@@ -219,8 +220,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         assert (blue_px[:, 2] > blue_px[:, 0] + 0.40).all()
         floor_px = frame_near.rgb[:, -1, 0]
         assert (floor_px[:, 0] > 0.20).all()
-        assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=0.03)
-        assert_allclose(floor_px[:, 0], floor_px[:, 2], atol=0.03)
+        assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=2e-2)
+        assert_allclose(floor_px[:, 0], floor_px[:, 2], atol=2e-2)
 
         # Step simulation so the box falls below the z=0.50 optical axis, revealing background behind the center ray
         for _ in range(18):
