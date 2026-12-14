@@ -594,7 +594,7 @@ def test_weld_coupling(show_viewer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_sparsity(show_viewer, n_envs):
+def test_sparsity(show_viewer, n_envs, tol):
     # On CPU the sparse Jacobian and the per-island solve exploit the same block-diagonal structure and must compose
     # (islands own the per-block factorization, the sparse jac makes products and the constraint-to-island lookup
     # O(nonzeros)). On GPU the dense tiled path wins, so sparse is dropped and islands stand alone.
@@ -651,7 +651,9 @@ def test_sparsity(show_viewer, n_envs):
     assert_allclose(box_a.get_pos()[..., 2], 0.05, atol=2e-3)
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
     for i, box in enumerate(weld_chain):
-        assert_allclose(box.get_pos()[..., 2], 1.2 - 0.3 * i, atol=0.1)
+        assert_allclose(box.get_pos()[..., :2], (2.0, 0.0), tol=tol)
+        assert_allclose(box.get_pos()[..., 2], 1.2 - 0.3 * i, atol=5e-3)
+        assert_allclose(box.get_quat(), (1.0, 0.0, 0.0, 0.0), tol=tol)
 
 
 @pytest.mark.required

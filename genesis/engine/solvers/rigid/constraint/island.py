@@ -140,8 +140,8 @@ def func_group_rows_by_island_per_env(
 
     # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
     # the backward pass reads. It stands still from the seed on (see kernel_solve_init in solver.py). Where the solve
-    # factors its islands by size class, each awake island is listed in its class work-list here. A hibernated or
-    # row-free island is left off the lists and skipped for the whole step.
+    # factors its islands by size class, each awake island is listed in its class work-list here. A hibernated island,
+    # or an environment with no rows, is left off the lists and skipped for the whole step.
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
         if i_island < n_islands:
