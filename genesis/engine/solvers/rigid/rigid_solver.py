@@ -615,7 +615,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if is_default.any():
                 dofs_idx = np.array(dofs_idx)[is_default]
                 default_armature = np.stack(dofs_default, axis=1)[:, is_default]
-                dofs_armature[dofs_idx] = default_armature.T if self._is_dofs_info_batched else default_armature[0]
+                dofs_armature[dofs_idx] = (
+                    default_armature.T if self.rigid_config.batch_dofs_info else default_armature[0]
+                )
                 self.dyn_info.dofs.armature.from_numpy(dofs_armature)
                 roots_idx = {link.root_idx for link, is_dof_default in zip(dofs_link, is_default) if is_dof_default}
                 roots_links = [link for link in self.links if link.root_idx in roots_idx]
@@ -899,9 +901,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             para_level=self.sim.para_level,
             requires_grad=self._requires_grad,
             use_hibernation=self._use_hibernation,
-            batch_links_info=self._is_links_info_batched,
-            batch_dofs_info=self._is_dofs_info_batched,
-            batch_joints_info=self._is_joints_info_batched,
+            batch_links_info=self._options.batch_links_info or self._has_heterogeneous_entities,
+            batch_dofs_info=self._options.batch_dofs_info or self._has_heterogeneous_entities,
+            batch_joints_info=self._options.batch_joints_info or self._has_heterogeneous_entities,
             enable_mujoco_compatibility=is_mujoco_compatible,
             enable_elliptic_friction=constraint_solver_options.friction_cone == gs.friction_cone.elliptic,
             enable_signorini_contact=constraint_solver_options.contact_resolution == gs.contact_resolution.signorini,
@@ -1274,7 +1276,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return
 
         # Handling default arguments
-        batched = self._is_dofs_info_batched or self._is_links_info_batched
+        batched = self.rigid_config.batch_dofs_info or self.rigid_config.batch_links_info
         if not batched and envs_idx is not None:
             gs.raise_exception(
                 "Links and dofs must be batched to selectively update invweight and meaninertia for some environment."
@@ -1500,7 +1502,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # dofs_length is per-env only for a heterogeneous entity; broadcast the shared row across envs when dofs_info
         # is batched (always so for a heterogeneous entity, optionally for a homogeneous one).
         dof_length = np.concatenate([joint.dofs_length for joint in joints], axis=0)
-        if self._is_dofs_info_batched and dof_length.ndim == 1:
+        if self.rigid_config.batch_dofs_info and dof_length.ndim == 1:
             dof_length = np.broadcast_to(dof_length[:, None], (len(dof_length), self.n_envs_))
         self.dyn_info.dofs.dof_length.from_numpy(dof_length)
 
@@ -2290,7 +2292,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         environment even when the property itself is shared by the whole batch, so writing shared link info recomputes
         them for every environment.
         """
-        if not self._is_links_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_links_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched links info.")
         shape = {"mass": (), "COM": (3,), "inertia": (3, 3)}[name]
         # A value of fewer dimensions than the property holds would be spread over it, which for an inertia means a
@@ -2317,7 +2319,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "links_idx",
             envs_idx,
             element_shape=shape,
-            is_batched=self._is_links_info_batched,
+            is_batched=self.rigid_config.batch_links_info,
             skip_allocation=True,
         )
         if links_idx_ is not None:
@@ -2362,8 +2364,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     f"{remedy}"
                 )
 
-        envs_idx = envs_idx if self._is_links_info_batched else self._envs_idx
-        if not self._is_links_info_batched or self.n_envs == 0:
+        envs_idx = envs_idx if self.rigid_config.batch_links_info else self._envs_idx
+        if not self.rigid_config.batch_links_info or self.n_envs == 0:
             values = values[None]
         # The weights are solved at the neutral configuration, after which the kernel brings back the current one, which
         # forward kinematics has to have computed for every environment the kernel overwrites.
@@ -2534,7 +2536,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             idx_name = "joints_idx"
             inputs_idx = joints_idx
             inputs_length = self.n_joints
-            batched = self._is_joints_info_batched
+            batched = self.rigid_config.batch_joints_info
         else:
             constraint_type = CONSTRAINT_TYPE.GEOM
             idx_name = "geoms_idx"
@@ -2574,7 +2576,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "limit",
             "vel_limit",
         }:
-            mask = indices_to_mask(*((envs_idx, dofs_idx) if self._is_dofs_info_batched else (dofs_idx,)))
+            mask = indices_to_mask(*((envs_idx, dofs_idx) if self.rigid_config.batch_dofs_info else (dofs_idx,)))
             if name == "kp":
                 # kp sets act_gain, act_bias[0] = 0, act_bias[1] = -kp (full PD reset)
                 kp = torch.as_tensor(tensor_list[0], dtype=gs.tc_float, device=gs.device)
@@ -2605,10 +2607,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.n_dofs,
                 "dofs_idx",
                 envs_idx,
-                is_batched=self._is_dofs_info_batched,
+                is_batched=self.rigid_config.batch_dofs_info,
                 skip_allocation=True,
             )
-            if self.n_envs == 0 and self._is_dofs_info_batched:
+            if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
                 tensor = tensor[None]
             tensor_list[j] = tensor
         if name == "kp":
@@ -2788,10 +2790,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         elif joints_idx is not None:
             # Conditionally batched
             assert envs_idx is None
-            # batch_shape = (envs_idx, joints_idx) if self._is_joints_info_batched else (joints_idx,) tensor =
+            # batch_shape = (envs_idx, joints_idx) if self.rigid_config.batch_joints_info else (joints_idx,) tensor =
             # qd_to_torch(self.dyn_info.joints.sol_params, *batch_shape, transpose=True)
             tensor = qd_to_torch(self.dyn_info.joints.sol_params, envs_idx, joints_idx, transpose=True, copy=copy)
-            if self.n_envs == 0 and self._is_joints_info_batched:
+            if self.n_envs == 0 and self.rigid_config.batch_joints_info:
                 tensor = tensor[0]
         else:  # geoms_idx is not None
             # Never batched
@@ -2984,30 +2986,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def get_links_COM(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         """The center of mass (COM) of each link, as an offset from the origin of its local frame."""
-        if not self._is_links_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_links_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched links info.")
         tensor = qd_to_torch(self.dyn_info.links.inertial_pos, envs_idx, links_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_links_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_links_info else tensor
 
     def get_links_mass(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         """The mass of each link, as the solver currently uses it."""
-        if not self._is_links_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_links_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched links info.")
         tensor = qd_to_torch(self.dyn_info.links.inertial_mass, envs_idx, links_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_links_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_links_info else tensor
 
     def get_links_inertia(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         """The inertia matrix of each link, in its inertial frame, as the solver currently uses it."""
-        if not self._is_links_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_links_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched links info.")
         tensor = qd_to_torch(self.dyn_info.links.inertial_i, envs_idx, links_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_links_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_links_info else tensor
 
     def get_links_invweight(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_links_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_links_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched links info.")
         tensor = qd_to_torch(self.dyn_info.links.invweight, envs_idx, links_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_links_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_links_info else tensor
 
     def get_geoms_friction_ratio(self, geoms_idx=None, envs_idx=None, *, copy: bool | None = True):
         tensor = qd_to_torch(self.dyn_state.geoms.friction_ratio, envs_idx, geoms_idx, transpose=True, copy=copy)
@@ -3051,7 +3053,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if data is None:
             return None
         qf_applied, qf_passive, dofs_acc, efc_force = data
-        info_envs_idx = envs_idx if self._is_dofs_info_batched else None
+        info_envs_idx = envs_idx if self.rigid_config.batch_dofs_info else None
         armature, frictionloss = [
             qd_to_torch(field, info_envs_idx, transpose=True)
             for field in (self.dyn_info.dofs.armature, self.dyn_info.dofs.frictionloss)
@@ -3085,11 +3087,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
     def get_dofs_kp(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         act_gain = qd_to_torch(self.dyn_info.dofs.act_gain, envs_idx, dofs_idx, transpose=True, copy=copy)
         act_bias = qd_to_torch(self.dyn_info.dofs.act_bias, envs_idx, dofs_idx, transpose=True)
-        if self.n_envs == 0 and self._is_dofs_info_batched:
+        if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
             act_gain, act_bias = act_gain[0], act_bias[0]
         if not (torch.abs(act_gain + act_bias[..., 1]) < gs.EPS * torch.clamp(torch.abs(act_gain), min=1.0)).all():
             gs.raise_exception(
@@ -3104,11 +3106,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return act_gain
 
     def get_dofs_kv(self, dofs_idx=None, envs_idx=None):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         act_gain = qd_to_torch(self.dyn_info.dofs.act_gain, envs_idx, dofs_idx, transpose=True)
         act_bias = qd_to_torch(self.dyn_info.dofs.act_bias, envs_idx, dofs_idx, transpose=True)
-        if self.n_envs == 0 and self._is_dofs_info_batched:
+        if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
             act_gain, act_bias = act_gain[0], act_bias[0]
         if not (torch.abs(act_gain + act_bias[..., 1]) < gs.EPS * torch.clamp(torch.abs(act_gain), min=1.0)).all():
             gs.raise_exception(
@@ -3123,56 +3125,56 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return -act_bias[..., 2]
 
     def get_dofs_act_gain(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.act_gain, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     def get_dofs_act_bias(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.act_bias, envs_idx, dofs_idx, transpose=True, copy=copy)
-        if self.n_envs == 0 and self._is_dofs_info_batched:
+        if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
             tensor = tensor[0]
         return tensor[..., 0], tensor[..., 1], tensor[..., 2]
 
     def get_dofs_force_range(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.force_range, envs_idx, dofs_idx, transpose=True, copy=copy)
-        if self.n_envs == 0 and self._is_dofs_info_batched:
+        if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
             tensor = tensor[0]
         return tensor[..., 0], tensor[..., 1]
 
     def get_dofs_stiffness(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.stiffness, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     def get_dofs_invweight(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.invweight, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     def get_dofs_armature(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.armature, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     def get_dofs_damping(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.damping, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     def get_dofs_frictionloss(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._is_dofs_info_batched and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         tensor = qd_to_torch(self.dyn_info.dofs.frictionloss, envs_idx, dofs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 and self._is_dofs_info_batched else tensor
+        return tensor[0] if self.n_envs == 0 and self.rigid_config.batch_dofs_info else tensor
 
     # The mass matrix and its factor are the working buffers of the step, which the getter reads as the refresh computes
     # them at the current configuration.
@@ -3250,7 +3252,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         kinetic_energy = torch.sum(0.5 * (translational_term + rotational_term) + coupling_term, dim=-1)
 
         dofs_vel = qd_to_torch(self.dyn_state.dofs.vel, envs_idx, dofs_idx, transpose=True)
-        armature = self.get_dofs_armature(dofs_idx, envs_idx if self._is_dofs_info_batched else None)
+        armature = self.get_dofs_armature(dofs_idx, envs_idx if self.rigid_config.batch_dofs_info else None)
         kinetic_energy += 0.5 * torch.sum(armature * dofs_vel * dofs_vel, dim=-1)
 
         return kinetic_energy[0] if self.n_envs == 0 else kinetic_energy
@@ -3282,11 +3284,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         gravity = self.get_gravity(envs_idx=envs_idx)  # (3,) or (n_envs, 3)
         links_pos = self.get_links_pos(links_idx, envs_idx, ref=link_ref_frame.link_COM)  # (..., n_links, 3)
-        links_envs_idx = envs_idx if self._is_links_info_batched else None
+        links_envs_idx = envs_idx if self.rigid_config.batch_links_info else None
         links_mass = qd_to_torch(self.dyn_info.links.inertial_mass, links_envs_idx, links_idx, transpose=True)
         links_is_fixed = qd_to_torch(self.dyn_info.links.is_fixed, links_envs_idx, links_idx, transpose=True)
         links_mass = links_mass.masked_fill(links_is_fixed.to(torch.bool), 0.0)
-        if self.n_envs == 0 and self._is_links_info_batched:
+        if self.n_envs == 0 and self.rigid_config.batch_links_info:
             links_mass = links_mass[0]
 
         # PE_i = m_i * g^T * p_i => PE = sum_i(m_i * (g . p_i))
@@ -3297,7 +3299,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
         # energy integrates directly against it whatever the neutral configuration.
         dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
-        stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._is_dofs_info_batched else None)
+        stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self.rigid_config.batch_dofs_info else None)
         spring_energy = 0.5 * torch.sum(stiffness * dofs_pos * dofs_pos, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]

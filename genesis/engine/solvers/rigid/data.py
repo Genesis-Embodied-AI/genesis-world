@@ -721,11 +721,11 @@ class RigidData(Data):
             link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
             entity_dofs=max_entity_dofs,
         )
-        if not solver._is_dofs_info_batched:
+        if not solver.rigid_config.batch_dofs_info:
             sizes[RigidData.dyn_info.dofs] = dict(envs=())
-        if not solver._is_links_info_batched:
+        if not solver.rigid_config.batch_links_info:
             sizes[RigidData.dyn_info.links] = dict(envs=())
-        if not solver._is_joints_info_batched:
+        if not solver.rigid_config.batch_joints_info:
             sizes[RigidData.dyn_info.joints] = dict(envs=())
         values = dict(EPS=gs.EPS)
         if is_dynamic:
