@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidEntity
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
+# Vertical clearance [m] above the upper static Z bound for auto-generated light-field probes so cubemap rays
+# originate in free space above horizontal floor or tabletop triangles rather than coplanar with their faces.
+DEFAULT_PROBE_CLEARANCE_Z = 0.65
+
 
 class SpatialRTRenderResult(NamedTuple):
     """Batched color and metric depth tensors returned by ``SpatialRTBatchRendererAdapter.render``."""
@@ -48,8 +52,9 @@ class SpatialRTBatchRendererAdapter:
         temporary capsule from ``entities`` (or a demo arena when no fixed geometry is supplied).
     probe_positions : np.ndarray | None, optional
         World-space light-field probe coordinates in meters with shape ``(n_probes, 3)`` used when
-        auto-baking static geometry. Defaults to ``None``, which derives a 3x3 probe grid spanning
-        the static geometry bounds.
+        auto-baking static geometry. Defaults to ``None``, which places a 3x3 horizontal probe grid
+        across the static XY bounds at ``DEFAULT_PROBE_CLEARANCE_Z`` meters above the upper static
+        Z bound.
     face_res : int, optional
         Cubemap probe face resolution in pixels when baking a temporary capsule. Defaults to 160.
     device : str | torch.device | None, optional
@@ -103,28 +108,50 @@ class SpatialRTBatchRendererAdapter:
                         gs.raise_exception(
                             "SpatialRTBatchRendererAdapter requires homogeneous entities active in all environments."
                         )
-                    rgba = vgeom.surface.get_rgba().color
-                    rgb = (
-                        (0.75, 0.77, 0.80)
-                        if rgba is None
-                        else (float(rgba[0]), float(rgba[1]), float(rgba[2]))
-                    )
+                    if vgeom.desc.dynamic_vertices is not None:
+                        gs.raise_exception(
+                            "SpatialRTBatchRendererAdapter draws rigid visual meshes posed by their geometry frame "
+                            "and rejects 'gs.surfaces.DynamicVertices'."
+                        )
+
+                    geom_texture = vgeom.surface.get_rgba()
+                    if isinstance(geom_texture, gs.textures.BatchTexture):
+                        geom_texture = geom_texture.textures[0] if geom_texture.textures else None
+                    if isinstance(geom_texture, gs.textures.DynamicTexture):
+                        gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
+                    if isinstance(geom_texture, gs.textures.ImageTexture):
+                        base_rgb = np.broadcast_to(geom_texture.mean_color[:3], (3,))
+                        tint_rgb = np.broadcast_to(geom_texture.image_color[:3], (3,))
+                        shaded = base_rgb * tint_rgb
+                        rgb = (float(shaded[0]), float(shaded[1]), float(shaded[2]))
+                    elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
+                        rgb = (
+                            float(geom_texture.color[0]),
+                            float(geom_texture.color[1]),
+                            float(geom_texture.color[2]),
+                        )
+                    else:
+                        rgb = (0.75, 0.77, 0.80)
+
                     if vgeom.is_fixed:
-                        world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
-                        if world_verts.ndim == 3:
-                            if world_verts.shape[0] > 1 and not np.allclose(world_verts, world_verts[:1], atol=gs.EPS):
-                                gs.raise_exception(
-                                    "SpatialRTBatchRendererAdapter shares one static scene capsule across "
-                                    "environments. Fixed visual geometry with per-environment vertex differences "
-                                    "is unsupported."
-                                )
-                            world_verts = world_verts[0]
-                        faces = vgeom.init_vfaces
-                        if len(world_verts) > 0 and len(faces) > 0:
-                            static_verts_parts.append(world_verts)
-                            static_faces_parts.append(faces + vert_offset)
-                            static_colors_parts.append(np.tile(np.array(rgb, dtype=np.float32), (len(faces), 1)))
-                            vert_offset += len(world_verts)
+                        if capsule_path is None:
+                            world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
+                            if world_verts.ndim == 3:
+                                if world_verts.shape[0] > 1 and not np.allclose(
+                                    world_verts, world_verts[:1], atol=gs.EPS
+                                ):
+                                    gs.raise_exception(
+                                        "SpatialRTBatchRendererAdapter shares one static scene capsule across "
+                                        "environments. Fixed visual geometry with per-environment vertex "
+                                        "differences is unsupported."
+                                    )
+                                world_verts = world_verts[0]
+                            faces = vgeom.init_vfaces
+                            if len(world_verts) > 0 and len(faces) > 0:
+                                static_verts_parts.append(world_verts)
+                                static_faces_parts.append(faces + vert_offset)
+                                static_colors_parts.append(np.tile(np.array(rgb, dtype=np.float32), (len(faces), 1)))
+                                vert_offset += len(world_verts)
                     else:
                         dyn_vgeoms.append((vgeom, rgb))
 
@@ -151,13 +178,22 @@ class SpatialRTBatchRendererAdapter:
                     xs = np.linspace(bounds_min[0], bounds_max[0], 3, dtype=np.float32)
                     ys = np.linspace(bounds_min[1], bounds_max[1], 3, dtype=np.float32)
                     grid_x, grid_y = np.meshgrid(xs, ys, indexing="ij")
-                    probe_z = np.full((grid_x.size,), bounds_max[2] + 0.65, dtype=np.float32)
+                    probe_z = np.full(
+                        (grid_x.size,),
+                        bounds_max[2] + DEFAULT_PROBE_CLEARANCE_Z,
+                        dtype=np.float32,
+                    )
                     resolved_probes = np.stack((grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
                 else:
                     resolved_probes = np.asarray(probe_positions, dtype=np.float32)
-                    if resolved_probes.ndim != 2 or resolved_probes.shape[1] != 3 or len(resolved_probes) == 0:
+                    if (
+                        resolved_probes.ndim != 2
+                        or resolved_probes.shape[1] != 3
+                        or len(resolved_probes) == 0
+                        or not np.isfinite(resolved_probes).all()
+                    ):
                         gs.raise_exception(
-                            f"Expected probe_positions with shape (n_probes, 3), got {resolved_probes.shape}."
+                            f"Expected finite probe_positions with shape (n_probes, 3), got {resolved_probes.shape}."
                         )
                 srt.bake_capsule_from_mesh_gpu(
                     static_verts,
