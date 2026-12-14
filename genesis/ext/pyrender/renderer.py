@@ -863,7 +863,10 @@ class Renderer:
                 if material.base_color_texture.data_format == GL_HALF_FLOAT:
                     base_color_defines["BASE_COLOR_TEX_LINEAR"] = 1
         if program_flags & (ProgramFlags.SHADOW | ProgramFlags.POINT_SHADOW):
-            if primitive.is_transparent or "BASE_COLOR_TEX_ARRAY" in base_color_defines:
+            if primitive.is_transparent or (
+                "BASE_COLOR_TEX_ARRAY" in base_color_defines
+                and material.base_color_texture.source_channels == TexChannels.RGBA
+            ):
                 defines["TRANSPARENT_SHADOW"] = 1
                 defines.update(base_color_defines)
                 if program_flags & ProgramFlags.TRANSMITTANCE:

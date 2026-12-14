@@ -101,13 +101,21 @@ def test_surface_shortcut_resolution(tmp_path):
     assert dyn_trans.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     assert dyn_trans.opacity_texture is None
 
-    mesh = Mesh.from_trimesh(trimesh.creation.box(), surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0)))
+    box = trimesh.creation.box()
+    box.visual = trimesh.visual.TextureVisuals(uv=np.zeros((len(box.vertices), 2)))
+    mesh = Mesh.from_trimesh(box, surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0)))
     assert mesh.surface.opacity_mode is gs.OPACITY_MODE.OPAQUE
     mesh.set_color((1.0, 0.0, 0.0, 0.5))
     assert mesh.surface.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     mesh.set_surface(gs.surfaces.Default(opacity="transparent"))
     assert mesh.surface.opacity_mode == "transparent"
     assert_allclose(mesh.surface.opacity_texture.color, (0.5,), tol=gs.EPS)
+    mesh.set_surface(gs.surfaces.Default(diffuse_texture=DynamicTexture(resolution=(2, 2))))
+    assert mesh.surface.opacity_texture is None
+    assert mesh.surface.opacity_mode is None
+    mesh.set_surface(gs.surfaces.Default(opacity=0.8))
+    mesh.set_surface(gs.surfaces.Default(roughness=0.2))
+    assert_allclose(mesh.surface.opacity_texture.color, (0.8,), tol=gs.EPS)
 
     # Nesting an already-resolved surface in another Pydantic model must not re-trigger resolution.
     class Wrapper(BaseModel):

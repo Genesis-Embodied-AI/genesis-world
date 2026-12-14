@@ -324,7 +324,7 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
     screen.set_texture(envs_idx=1, variant="red")
     label.set_texture([GREEN, YELLOW])
     lamp.set_texture(gs.textures.ColorTexture(color=GREEN))
-    assert_equal(screen.get_texture()[:, 4, 4], [(*BLUE, 1.0), (*RED, 1.0)])
+    assert_equal(screen.get_texture()[:, 4, 4], [BLUE, RED])
     assert_equal(label.get_texture(envs_idx=1)[:, 4, 4], (255, 255, 0, 255))
     # The camera shows the changes at its next render, while the sensor renders them at the next step. The lamp renders
     # as a static surface of the same base color and emission.
@@ -504,7 +504,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
     # The emissive map holds float16 values, rounded to a relative 2^-11
     assert_allclose(vgeom.get_texture()[..., 0, 0, :3], ((0.5 + 0.055) / 1.055) ** 2.4, rtol=5e-4)
     vgeom.set_texture(variant=[0, 1][:n_envs_])
-    assert_equal(vgeom.get_texture()[..., 0, 0, :], [(*RED, 1.0), (*BLUE, 1.0)][:n_envs_])
+    assert_equal(vgeom.get_texture()[..., 0, 0, :], [RED, BLUE][:n_envs_])
     colors = get_masks_mean_color(camera.render(rgb=True)[0], masks)
     assert_equal(get_shown_color(colors[:, 0], colors[:, 3], colors[:, 4]), [RED, BLUE][:n_envs_])
     vgeom.set_texture([GREEN, YELLOW][:n_envs_])
@@ -527,8 +527,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
     boxes_masks = (segmentation == boxes_seg_idx[:, None, None, None]) & envs_rows_mask[:, :, None]
     boxes_colors = get_masks_mean_color(deformable_camera.render(rgb=True)[0], boxes_masks)
     assert_equal(get_shown_color(boxes_colors[:2], boxes_colors[2], boxes_colors[3]), [BLUE, RED][:n_envs_])
-    assert_equal(block.vgeoms[0].get_texture()[..., 0, 0, :], [(*BLUE, 1.0), (*RED, 1.0)][:n_envs_])
-    assert_equal(block.get_texture()[..., 0, 0, :], [(*BLUE, 1.0), (*RED, 1.0)][:n_envs_])
+    assert_equal(block.vgeoms[0].get_texture()[..., 0, 0, :], [BLUE, RED][:n_envs_])
+    assert_equal(block.get_texture()[..., 0, 0, :], [BLUE, RED][:n_envs_])
 
 
 @pytest.mark.required

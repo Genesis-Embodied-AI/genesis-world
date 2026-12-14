@@ -919,9 +919,9 @@ class DynamicTextures:
                     )
                 # The images are those of the variants declared other than None, then the texture the asset gives the
                 # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
-                # multiplies the alpha of every variant and batched write, while OPACITY_MODE.OPAQUE discards it.
+                # multiplies the alpha of every variant and batched write, while an opaque base color discards it.
                 is_diffuse = is_base_color and isinstance(vmesh.surface, DiffuseSurface)
-                is_opaque = is_diffuse and vmesh.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
+                is_opaque = is_base_color and vmesh.surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
                 surface_opacity = None if (not is_diffuse or is_opaque) else vmesh.surface.opacity_texture
                 if (
                     isinstance(surface_opacity, ColorTexture)
@@ -1157,7 +1157,7 @@ class DynamicTextureMixin(BuildableMixin):
         Returns
         -------
         torch.Tensor
-            The RGB (for forced-opaque diffuse surfaces) or RGBA images, 8-bit sRGB values for the diffuse map and
+            The RGB (for opaque base color surfaces) or RGBA images, 8-bit sRGB values for the diffuse map and
             16-bit linear values for the emissive map.
         """
         return self.solver.render_context.dynamic_textures.get_texture(self, envs_idx, texture_map_type)

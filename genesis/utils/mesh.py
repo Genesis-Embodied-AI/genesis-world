@@ -765,7 +765,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
             is_diffuse_base = map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
-            is_opaque = is_diffuse_base and surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
+            is_opaque = map_texture is texture and surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
             opacity_scale = None if (not is_diffuse_base or is_opaque) else surface.opacity_texture
             seed = texture_to_rgba(
                 first_variant,
