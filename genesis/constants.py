@@ -1,8 +1,4 @@
 import enum
-from typing import Any
-
-from pydantic import GetCoreSchemaHandler
-from pydantic_core import core_schema
 
 URDF_FORMAT = ".urdf"
 XACRO_FORMAT = ".xacro"
@@ -35,21 +31,6 @@ class StrEnum(enum.StrEnum):
 
     def __repr__(self):
         return f"<gs.{self.__class__.__name__}.{self.name}>"
-
-    @classmethod
-    def _coerce(cls, v: Any) -> Any:
-        if isinstance(v, str) and not isinstance(v, cls):
-            if v in cls._value2member_map_:
-                return cls(v)
-            lower = v.lower()
-            if lower in cls._value2member_map_:
-                return cls(lower)
-        return v
-
-    @classmethod
-    def __get_pydantic_core_schema__(cls, source_type: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
-        # Accept member strings under strict Options validation for backward compatibility with Literal options
-        return core_schema.no_info_before_validator_function(cls._coerce, handler(source_type))
 
 
 # geom type in rigid solver

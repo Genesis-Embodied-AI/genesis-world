@@ -339,9 +339,11 @@ class DiffuseSurface(Surface):
         Emissive texture of the surface.
     """
 
-    opacity: UnitInterval | gs.OPACITY_MODE | None = Field(default=None, exclude=True, repr=False)
+    opacity: UnitInterval | Annotated[gs.OPACITY_MODE, Field(strict=False)] | None = Field(
+        default=None, exclude=True, repr=False
+    )
 
-    opacity_mode: gs.OPACITY_MODE | None = None
+    opacity_mode: gs.OPACITY_MODE | None = Field(default=None, strict=False)
     diffuse_texture: Texture | None = None
     opacity_texture: Texture | None = None
     roughness_texture: Texture | None = None
@@ -360,8 +362,8 @@ class DiffuseSurface(Surface):
         if isinstance(value, (bool, np.bool_)):
             gs.raise_exception("'opacity' must be a float in [0, 1], 'opaque', or 'transparent', not bool.")
         if isinstance(value, str):
-            mode = gs.OPACITY_MODE._coerce(value)
-            if isinstance(mode, gs.OPACITY_MODE):
+            if value in gs.OPACITY_MODE:
+                mode = gs.OPACITY_MODE(value)
                 if data.get("opacity_mode") is not None:
                     gs.raise_exception("'opacity' and 'opacity_mode' cannot both be set.")
                 data["opacity_mode"] = mode
@@ -760,7 +762,7 @@ class Metal(DiffuseSurface):
 
     roughness: UnitInterval | None = Field(default=0.1, exclude=True, repr=False)
 
-    metal_type: gs.METAL_TYPE = gs.METAL_TYPE.IRON
+    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.IRON, strict=False)
 
     @property
     def metallic_factor(self) -> float:
@@ -988,7 +990,7 @@ class Aluminium(Metal):
     Shortcut for a metallic surface with `metal_type = 'aluminium'`.
     """
 
-    metal_type: gs.METAL_TYPE = gs.METAL_TYPE.ALUMINIUM
+    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.ALUMINIUM, strict=False)
 
 
 class Copper(Metal):
@@ -996,7 +998,7 @@ class Copper(Metal):
     Shortcut for a metallic surface with `metal_type = 'copper'`.
     """
 
-    metal_type: gs.METAL_TYPE = gs.METAL_TYPE.COPPER
+    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.COPPER, strict=False)
 
 
 class Gold(Metal):
@@ -1004,4 +1006,4 @@ class Gold(Metal):
     Shortcut for a metallic surface with `metal_type = 'gold'`.
     """
 
-    metal_type: gs.METAL_TYPE = gs.METAL_TYPE.GOLD
+    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.GOLD, strict=False)
