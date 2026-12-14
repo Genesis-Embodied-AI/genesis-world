@@ -175,9 +175,6 @@ EDGES = Size("edges")
 FREE_VERTS = Size("free_verts")
 FIXED_VERTS = Size("fixed_verts")
 EQUALITIES = Size("equalities")
-DOFS_INFO_ENVS = Size("dofs_info_envs")
-LINKS_INFO_ENVS = Size("links_info_envs")
-JOINTS_INFO_ENVS = Size("joints_info_envs")
 # The backward slots of a link, one per joint plus the link itself
 LINK_BW_SLOTS = Size("link_bw_slots")
 
@@ -185,7 +182,7 @@ LINK_BW_SLOTS = Size("link_bw_slots")
 MIDPOINT = "midpoint"
 
 
-class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, DOFS_INFO_ENVS)):
+class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
     """The model parameters of each dof of the rigid solver, per environment where the options batch them."""
 
     stiffness: qd.Tensor = field(float)
@@ -236,7 +233,7 @@ class DofsState(Data, kind=DataKind.DERIVED, shape=(DOFS, ENVS)):
     is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
 
 
-class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, LINKS_INFO_ENVS)):
+class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, ENVS)):
     """The model parameters of each link, per environment where batched: tree, ranges, pose and inertia."""
 
     parent_idx: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -329,7 +326,7 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.STATE, labels=DYNAMICS)
 
 
-class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, JOINTS_INFO_ENVS)):
+class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):
     """The model parameters of each joint, per environment where batched: type, ranges, position, solver."""
 
     type: qd.Tensor = field(int, kind=DataKind.CONSTANT)
@@ -641,12 +638,15 @@ class RigidData(Data):
             fixed_roots=solver.n_fixed_roots_,
             trees=solver.n_trees_,
             entities=solver.n_entities_,
-            dofs_info_envs=solver.n_envs_ if options.batch_dofs_info else (),
-            links_info_envs=solver.n_envs_ if options.batch_links_info else (),
-            joints_info_envs=solver.n_envs_ if options.batch_joints_info else (),
             link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
             entity_dofs=max_entity_dofs,
         )
+        if not options.batch_dofs_info:
+            sizes[RigidData.dyn_info.dofs] = dict(envs=())
+        if not options.batch_links_info:
+            sizes[RigidData.dyn_info.links] = dict(envs=())
+        if not options.batch_joints_info:
+            sizes[RigidData.dyn_info.joints] = dict(envs=())
         values = dict(EPS=gs.EPS)
         if is_dynamic:
             sizes.update(
