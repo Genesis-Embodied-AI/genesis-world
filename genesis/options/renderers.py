@@ -154,3 +154,7 @@ class BatchRenderer(RendererOptions):
     """
 
     use_rasterizer: StrictBool = False
+
+
+class SpatialRT(RendererOptions):
+    """Renderer option for scenes rendered through ``SpatialRTBatchRendererAdapter`` without an OpenGL rasterizer."""
