@@ -6,14 +6,14 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import torch
 
-import genesis as gs
-from genesis.options.surfaces import _resolve_albedo
-from genesis.utils.misc import tensor_to_array
-
 try:
     import spatialrt
 except ImportError:
     spatialrt = None
+
+import genesis as gs
+from genesis.options.surfaces import _resolve_albedo
+from genesis.utils.misc import tensor_to_array
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidEntity
@@ -126,6 +126,45 @@ class SpatialRTBatchRendererAdapter:
                     if vgeom.surface.transmission_factor > gs.EPS:
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                     raw_tex_spec = _resolve_albedo(vgeom.surface.texture, vgeom.surface.emission)
+                    mesh_face_rgbs: np.ndarray | None = None
+                    mesh_mean_rgb: tuple[float, float, float] | None = None
+                    if raw_tex_spec is None:
+                        opacity_tex = vgeom.surface.opacity_texture
+                        if isinstance(opacity_tex, gs.textures.ImageTexture):
+                            op_tint = np.atleast_1d(opacity_tex.image_color)
+                            has_op_alpha = (
+                                opacity_tex.image_array is not None and opacity_tex.image_array.min() < 255
+                            ) or (op_tint.size > 0 and op_tint[0] < 1.0 - gs.EPS)
+                            if has_op_alpha:
+                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                        elif isinstance(opacity_tex, gs.textures.ColorTexture) and opacity_tex.color is not None:
+                            op_col = np.atleast_1d(opacity_tex.color)
+                            if op_col.size > 0 and op_col[0] < 1.0 - gs.EPS:
+                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                        visual = vgeom.trimesh.visual
+                        if visual.defined and visual.kind in ("vertex", "face"):
+                            raw_colors = visual.vertex_colors if visual.kind == "vertex" else visual.face_colors
+                            if len(raw_colors) > 0:
+                                raw_f = np.array(raw_colors, dtype=np.float32)
+                                is_unit = np.issubdtype(raw_colors.dtype, np.floating) and raw_f.max() <= 1.0 + gs.EPS
+                                colors_f = raw_f if is_unit else raw_f / np.float32(255.0)
+                                if colors_f.ndim == 1:
+                                    colors_f = colors_f[None]
+                                if colors_f.shape[-1] in (2, 4) and (colors_f[..., -1] < 1.0 - gs.EPS).any():
+                                    gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                                authored_rgb = (
+                                    np.broadcast_to(colors_f[..., :1], shape=(len(colors_f), 3))
+                                    if colors_f.shape[-1] < 3
+                                    else colors_f[..., :3]
+                                )
+                                faces = vgeom.init_vfaces
+                                if visual.kind == "vertex" and len(faces) > 0 and len(authored_rgb) > faces.max():
+                                    mesh_face_rgbs = authored_rgb[faces].mean(axis=1)
+                                elif visual.kind == "face" and len(authored_rgb) == len(faces):
+                                    mesh_face_rgbs = authored_rgb
+                                mean_src = mesh_face_rgbs if mesh_face_rgbs is not None else authored_rgb
+                                mean_rgb = mean_src.mean(axis=0)
+                                mesh_mean_rgb = (float(mean_rgb[0]), float(mean_rgb[1]), float(mean_rgb[2]))
                     raw_textures = (
                         raw_tex_spec.textures
                         if isinstance(raw_tex_spec, gs.textures.BatchTexture)
@@ -181,9 +220,12 @@ class SpatialRTBatchRendererAdapter:
                             color_1d = np.atleast_1d(geom_texture.color)
                             if color_1d.size in (2, 4) and color_1d[-1] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            color_ch = color_1d[:1] if color_1d.size < 3 else color_1d[:3]
-                            rgb_arr = np.broadcast_to(color_ch, shape=(3,))
-                            geom_rgbs.append((float(rgb_arr[0]), float(rgb_arr[1]), float(rgb_arr[2])))
+                            if raw_cand is None and mesh_mean_rgb is not None:
+                                geom_rgbs.append(mesh_mean_rgb)
+                            else:
+                                color_ch = color_1d[:1] if color_1d.size < 3 else color_1d[:3]
+                                rgb_arr = np.broadcast_to(color_ch, shape=(3,))
+                                geom_rgbs.append((float(rgb_arr[0]), float(rgb_arr[1]), float(rgb_arr[2])))
                         else:
                             geom_rgbs.append((0.75, 0.77, 0.80))
                     if len(geom_rgbs) > 1 and any(
@@ -213,8 +255,12 @@ class SpatialRTBatchRendererAdapter:
                         if len(world_verts) > 0 and len(faces) > 0:
                             static_verts_parts.append(world_verts)
                             static_faces_parts.append(faces + vert_offset)
-                            face_rgb = np.array(rgb, dtype=np.float32)
-                            static_colors_parts.append(np.tile(face_rgb, reps=(len(faces), 1)))
+                            if mesh_face_rgbs is not None and len(mesh_face_rgbs) == len(faces):
+                                factor_arr = np.array(factor, dtype=np.float32)
+                                static_colors_parts.append(mesh_face_rgbs * factor_arr)
+                            else:
+                                face_rgb = np.array(rgb, dtype=np.float32)
+                                static_colors_parts.append(np.tile(face_rgb, reps=(len(faces), 1)))
                             vert_offset += len(world_verts)
                     else:
                         dyn_vgeoms.append((vgeom, rgb))
@@ -314,8 +360,8 @@ class SpatialRTBatchRendererAdapter:
 
         dyn_states = None
         if self._rigid_solver is not None and self._dyn_vgeoms_idx:
-            vgeom_pos = self._rigid_solver.get_vgeoms_pos(self._dyn_vgeoms_idx)
-            vgeom_quat = self._rigid_solver.get_vgeoms_quat(self._dyn_vgeoms_idx)
+            vgeom_pos = self._rigid_solver.get_vgeoms_pos(self._dyn_vgeoms_idx, copy=None)
+            vgeom_quat = self._rigid_solver.get_vgeoms_quat(self._dyn_vgeoms_idx, copy=None)
             if vgeom_pos.ndim == 2:
                 vgeom_pos = vgeom_pos[None]
                 vgeom_quat = vgeom_quat[None]
