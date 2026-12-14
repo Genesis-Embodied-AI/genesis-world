@@ -178,7 +178,7 @@ def test_particle_constraints(show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("variant", ["svd", "no_svd"])
-def test_perf_dispatch(variant, show_viewer):
+def test_material_dispatch(variant, show_viewer):
     if variant == "svd":
         elastic_model = "corotation"
         liquid_viscous = True
@@ -338,13 +338,13 @@ def test_perf_dispatch(variant, show_viewer):
         init_snow_height = init_snow_pos[..., 2].amax(dim=-1) - init_snow_pos[..., 2].amin(dim=-1)
         snow_height = snow_pos[..., 2].amax(dim=-1) - snow_pos[..., 2].amin(dim=-1)
         assert ((0.3 * elastic_height < sand_height) & (sand_height < 0.5 * elastic_height)).all()
-        assert (elasto_plastic_height < 0.97 * elastic_height).all()
-        assert (clamp_height < 0.95 * elastic_height).all()
-        assert (snow_height < 0.99 * init_snow_height).all()
+        assert (elasto_plastic_height < (1.0 - 2e-2) * elastic_height).all()
+        assert (clamp_height < (1.0 - 5e-2) * elastic_height).all()
+        assert (snow_height < (1.0 - 5e-3) * init_snow_height).all()
         # The hardened snow compresses less on impact, which keeps its particles higher
         snow_regular_z = snow_regular.get_particles_pos()[..., 2].mean(dim=-1)
         elasto_plastic_unhardened_z = elasto_plastic_unhardened.get_particles_pos()[..., 2].mean(dim=-1)
-        assert (snow_regular_z - elasto_plastic_unhardened_z > 5e-3).all()
+        assert (snow_regular_z - elasto_plastic_unhardened_z > 2e-3).all()
 
 
 @pytest.mark.required

@@ -48,7 +48,7 @@ class Sand(Base):
 
 @qd.func
 def func_sand_projection(mu: float, lam: float, alpha: float, S: qd.types.matrix(3, 3), Jp: float, eps: float):
-    """Return the singular values and the plastic volume ratio once projected back onto the Drucker-Prager yield surface."""
+    """Return the singular values and the plastic volume ratio projected back onto the Drucker-Prager yield surface."""
     S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
     epsilon = qd.Vector.zero(gs.qd_float, 3)
     for i in qd.static(range(3)):

@@ -416,9 +416,9 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         materials = tuple(self._materials_idx)
         models = {material.model_id for material in materials}
         # When no material reads U, S, V, the transfer to the grid takes J from the determinant of the advected
-        # deformation gradient, which spares the singular value decomposition. The neo-Hookean stress reads the
-        # advected deformation gradient alone, and an inviscid liquid its pressure alone. The backward pass reverses
-        # the decomposition alone.
+        # deformation gradient, which spares the singular value decomposition. The neo-Hookean model and the inviscid
+        # liquid alone leave U, S, V unread (see func_particle_material). The backward pass reverses the decomposition
+        # alone.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
         self.mpm_config = MPMConfig(
             is_svd_needed=self._requires_grad or bool(models - {MPM_MODEL.NEOHOOKEAN, MPM_MODEL.LIQUID}),
@@ -900,12 +900,9 @@ def func_particle_material(
     mpm_config: qd.template(),
     eps: float,
 ):
-    """
-    Return the deformation gradient and the plastic volume ratio of a particle once plasticity applies, and its stress.
+    """Return the deformation gradient and plastic volume ratio of a particle once plasticity applies, and its stress.
 
-    The particle is of the material `i_mat` and has the advected deformation gradient `F_tmp`, of determinant `J` and
-    of singular value decomposition `U`, `S`, `V`. `Jp` is its plastic volume ratio at the start of the substep, `actu`
-    its actuation and `muscle_direction` the direction of its muscle fibers. The stress is the Kirchhoff stress.
+    The stress is the Kirchhoff stress, and the plastic volume ratio given is the one the substep starts from.
     """
     model = mpm_info.materials.model[i_mat]
     mu = mpm_info.materials.mu[i_mat]
