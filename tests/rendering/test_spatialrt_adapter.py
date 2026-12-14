@@ -164,8 +164,15 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         ),
         surface=gs.surfaces.Default(
             color=(0.0, 0.0, 0.0),
-            emissive_texture=gs.textures.ImageTexture(
-                image_array=plane_la,
+            emissive_texture=gs.textures.BatchTexture(
+                textures=[
+                    gs.textures.ImageTexture(
+                        image_array=plane_la,
+                    ),
+                    gs.textures.ColorTexture(
+                        color=(128 / 255, 1.0),
+                    ),
+                ],
             ),
         ),
     )
