@@ -21,8 +21,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         spatialrt_mod = types.ModuleType("spatialrt")
 
         class _MeshRecord(NamedTuple):
-            half_extents: np.ndarray
-            color_rgb: np.ndarray
+            half_extents: list[float]
+            color_rgb: tuple[float, ...]
 
         class _DynamicMeshRegistry:
             def __init__(self):
@@ -30,8 +30,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
 
             def add_link_mesh(self, verts_m, tris, color_rgb=(0.8, 0.8, 0.8)):
                 del tris
-                half_extents = 0.5 * (verts_m.max(axis=0) - verts_m.min(axis=0))
-                self.meshes.append(_MeshRecord(half_extents=half_extents, color_rgb=np.array(color_rgb)))
+                half_extents = (0.5 * (verts_m.max(axis=0) - verts_m.min(axis=0))).tolist()
+                self.meshes.append(_MeshRecord(half_extents=half_extents, color_rgb=color_rgb))
                 return len(self.meshes) - 1
 
         def _bake_capsule_from_mesh_gpu(
@@ -52,8 +52,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
 
         def _build_demo_arena_capsule(out_capsule_path, device="cpu", face_res=160):
             del device, face_res
-            floor_rgb = np.array(object=[0.5, 0.5, 0.5], dtype=np.float32)
-            np.savez(out_capsule_path, floor_z=np.float32(0.0), floor_rgb=floor_rgb, n_tris=np.int32(0))
+            floor_rgb = np.array(object=[0.5, 0.5, 0.5])
+            np.savez(out_capsule_path, floor_z=0.0, floor_rgb=floor_rgb, n_tris=0)
             return out_capsule_path
 
         class _SplitSpaceCameraCfg:
@@ -79,15 +79,15 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                 self.dynamic_meshes = dynamic_meshes
                 with np.load(cfg.capsule_path) as cap:
                     self.floor_z = cap["floor_z"].item()
-                    self.floor_rgb = torch.tensor(cap["floor_rgb"], dtype=torch.float32, device=self.device)
+                    self.floor_rgb = torch.tensor(cap["floor_rgb"].tolist(), device=self.device)
                     self.n_static_tris = cap["n_tris"].item()
 
             def render_from_isaac_states(self, base_pos_w, base_quat_wxyz, dynamic_link_states_w=None):
                 """Raycast a pinhole view along +X against the static floor plane and dynamic rigid boxes."""
                 n_cams = base_pos_w.shape[0]
                 h, w = self.cfg.height, self.cfg.width
-                v_coords = torch.linspace(start=0.25, end=-0.25, steps=h, dtype=torch.float32, device=self.device)
-                u_coords = torch.linspace(start=0.25, end=-0.25, steps=w, dtype=torch.float32, device=self.device)
+                v_coords = torch.linspace(start=0.25, end=-0.25, steps=h, device=self.device)
+                u_coords = torch.linspace(start=0.25, end=-0.25, steps=w, device=self.device)
                 grid_v, grid_u = torch.meshgrid(v_coords, u_coords, indexing="ij")
                 local_dirs = torch.nn.functional.normalize(
                     torch.stack((torch.ones_like(grid_u), grid_u, grid_v), dim=-1), dim=-1
@@ -98,8 +98,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                 ray_dirs = gu.transform_by_quat(dirs_b, quats_b)
                 ray_orig = torch.broadcast_to(base_pos_w[:, None, None, :], size=(n_cams, h, w, 3))
 
-                depth_m = torch.full(size=(n_cams, h, w), fill_value=20.0, dtype=torch.float32, device=self.device)
-                sky_rgb = torch.tensor(data=[0.55, 0.70, 0.90], dtype=torch.float32, device=self.device)
+                depth_m = torch.full(size=(n_cams, h, w), fill_value=20.0, device=self.device)
+                sky_rgb = torch.tensor(data=[0.55, 0.70, 0.90], device=self.device)
                 rgb_img = torch.broadcast_to(sky_rgb, size=(n_cams, h, w, 3)).clone()
 
                 if self.n_static_tris > 0:
@@ -117,8 +117,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                     inv_dirs = torch.where(nonzero_dirs_mask, input=1.0 / safe_dirs, other=far_inv)
                     for link_idx, mesh_rec in enumerate(self.dynamic_meshes.meshes):
                         box_center = dynamic_link_states_w[:, link_idx, :3][:, None, None, :]
-                        half_t = torch.tensor(mesh_rec.half_extents, dtype=torch.float32, device=self.device)
-                        box_rgb = torch.tensor(mesh_rec.color_rgb, dtype=torch.float32, device=self.device)
+                        half_t = torch.tensor(mesh_rec.half_extents, device=self.device)
+                        box_rgb = torch.tensor(mesh_rec.color_rgb, device=self.device)
                         t0 = (box_center - half_t - ray_orig) * inv_dirs
                         t1 = (box_center + half_t - ray_orig) * inv_dirs
                         t_enter = torch.minimum(t0, t1).amax(dim=-1)
@@ -141,6 +141,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
     plane_la = np.empty(shape=(8, 8, 2), dtype=np.uint8)
     plane_la[::2] = (100, 255)
     plane_la[1::2] = (156, 255)
+    box_emit_rgb = np.empty(shape=(2, 2, 3), dtype=np.uint8)
+    box_emit_rgb[:] = (230, 64, 38)
     vert_box_path = asset_tmp_path / "spatialrt_vertex_blue_box.ply"
     if not vert_box_path.exists():
         blue_box = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
@@ -175,13 +177,20 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         ),
         surface=gs.surfaces.Default(
             diffuse_texture=gs.textures.BatchTexture.from_colors(
-                colors=((0.90, 0.25, 0.15), (0.0, 0.0, 0.0)),
+                colors=((230 / 255, 64 / 255, 38 / 255), (0.0, 0.0, 0.0)),
             ),
             opacity_texture=gs.textures.BatchTexture.from_colors(
                 colors=((1.0,), (1.0,)),
             ),
-            emissive_texture=gs.textures.BatchTexture.from_colors(
-                colors=((0.10, 0.80, 0.20), (0.90, 0.25, 0.15)),
+            emissive_texture=gs.textures.BatchTexture(
+                textures=[
+                    gs.textures.ColorTexture(
+                        color=(0.10, 0.80, 0.20),
+                    ),
+                    gs.textures.ImageTexture(
+                        image_array=box_emit_rgb,
+                    ),
+                ],
             ),
         ),
     )
@@ -204,10 +213,10 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
     adapter = SpatialRTBatchRendererAdapter(n_envs=n_views, width=32, height=32, entities=scene.entities, face_res=48)
     try:
         near_coords = [[0.20 - 0.30 * env_idx, 0.0, 0.50] for env_idx in range(n_views)]
-        cam_pos_near = torch.tensor(near_coords, dtype=torch.float32, device=adapter.device)
-        back_shift = torch.tensor(data=[0.50, 0.0, 0.0], dtype=torch.float32, device=adapter.device)
+        cam_pos_near = torch.tensor(near_coords, device=adapter.device)
+        back_shift = torch.tensor(data=[0.50, 0.0, 0.0], device=adapter.device)
         cam_pos_far = cam_pos_near - back_shift
-        zero_euler = torch.zeros(size=(1, 3), dtype=torch.float32, device=adapter.device)
+        zero_euler = torch.zeros(size=(1, 3), device=adapter.device)
         cam_quat = torch.broadcast_to(gu.xyz_to_quat(zero_euler), size=(n_views, 4))
 
         frame_near = adapter.render(cam_pos_near, cam_quat)
