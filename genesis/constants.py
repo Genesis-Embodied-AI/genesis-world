@@ -37,12 +37,19 @@ class StrEnum(enum.StrEnum):
         return f"<gs.{self.__class__.__name__}.{self.name}>"
 
     @classmethod
+    def _coerce(cls, v: Any) -> Any:
+        if isinstance(v, str) and not isinstance(v, cls):
+            if v in cls._value2member_map_:
+                return cls(v)
+            lower = v.lower()
+            if lower in cls._value2member_map_:
+                return cls(lower)
+        return v
+
+    @classmethod
     def __get_pydantic_core_schema__(cls, source_type: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
-        # Accept plain member strings under strict Options validation for backward compatibility with Literal options
-        return core_schema.no_info_before_validator_function(
-            lambda v: cls(v) if isinstance(v, str) and not isinstance(v, cls) and v in cls._value2member_map_ else v,
-            handler(source_type),
-        )
+        # Accept member strings under strict Options validation for backward compatibility with Literal options
+        return core_schema.no_info_before_validator_function(cls._coerce, handler(source_type))
 
 
 # geom type in rigid solver
@@ -215,24 +222,24 @@ class link_ref_frame(IntEnum):
     link_origin = 2
 
 
-class metal_type(StrEnum):
+class METAL_TYPE(StrEnum):
     """Metal alloy preset selecting the index of refraction and base reflectance of a Metal surface."""
 
-    aluminium = enum.auto()
-    gold = enum.auto()
-    copper = enum.auto()
-    brass = enum.auto()
-    iron = enum.auto()
-    titanium = enum.auto()
-    vanadium = enum.auto()
-    lithium = enum.auto()
+    ALUMINIUM = "aluminium"
+    GOLD = "gold"
+    COPPER = "copper"
+    BRASS = "brass"
+    IRON = "iron"
+    TITANIUM = "titanium"
+    VANADIUM = "vanadium"
+    LITHIUM = "lithium"
 
 
-class opacity_mode(StrEnum):
+class OPACITY_MODE(StrEnum):
     """Static opacity mode forcing a DiffuseSurface onto the opaque or transparent render path for its lifetime."""
 
-    opaque = enum.auto()
-    transparent = enum.auto()
+    OPAQUE = "opaque"
+    TRANSPARENT = "transparent"
 
 
 # backend
