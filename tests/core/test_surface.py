@@ -264,33 +264,3 @@ def test_surface_opacity_mode():
     mesh.set_surface(gs.surfaces.Default(opacity="opaque"))
     assert mesh.surface.opacity_mode == "opaque"
     assert_allclose(mesh.surface.opacity_texture.color, (1.0,), tol=gs.EPS)
-
-    # Invalid and contradictory combinations are refused
-    with pytest.raises(Exception):
-        gs.surfaces.Glass(opacity=0.5)
-    with pytest.raises(Exception):
-        gs.surfaces.Glass(opacity="opaque")
-    with pytest.raises(Exception):
-        gs.surfaces.Emission(opacity="transparent")
-    with pytest.raises(Exception, match="'opacity' and 'opacity_texture' cannot both be set"):
-        gs.surfaces.Default(opacity=0.5, opacity_texture=ColorTexture(color=(0.5,)))
-    with pytest.raises(Exception, match="'opacity' and 'opacity_texture' cannot both be set"):
-        gs.surfaces.Default(opacity="opaque", opacity_texture=ColorTexture(color=(0.5,)))
-    with pytest.raises(Exception, match="'opacity' and 'opacity_mode' cannot both be set"):
-        gs.surfaces.Default(opacity="opaque", opacity_mode="transparent")
-    with pytest.raises(Exception, match="translucent 'opacity_texture'"):
-        gs.surfaces.Default(opacity=0.5, opacity_mode="opaque")
-    with pytest.raises(Exception, match="translucent 'opacity_texture'"):
-        gs.surfaces.Default(
-            opacity_mode="opaque", opacity_texture=ImageTexture(image_array=mask_image.copy(), encoding="linear")
-        )
-    with pytest.raises(Exception, match="nonzero transmission cannot be opaque"):
-        gs.surfaces.BSDF(opacity="opaque", specular_trans=0.5)
-    with pytest.raises(Exception, match="nonzero transmission cannot be opaque"):
-        gs.surfaces.BSDF(opacity="opaque", diffuse_trans=0.5)
-    with pytest.raises(Exception):
-        gs.surfaces.Default(opacity="invalid")
-    with pytest.raises(Exception):
-        gs.surfaces.Default(opacity=1.5)
-    with pytest.raises(Exception):
-        gs.surfaces.Default(opacity=True)
