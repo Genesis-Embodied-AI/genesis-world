@@ -67,11 +67,15 @@ def test_surface_shortcut_resolution(tmp_path):
     override = gs.surfaces.Rough(roughness=0.7, default_roughness=0.5)
     assert override.default_roughness == 0.5
 
-    # Polymorphic opacity on DiffuseSurface: float overrides static RGBA alpha, 'opaque' discards alpha even on
-    # forced updates, and 'transparent' sets opacity_mode while leaving DynamicTexture.opacity_texture unset.
+    # Polymorphic opacity on DiffuseSurface: float multiplies static RGBA alpha (glTF baseColorFactor.a), 'opaque'
+    # discards alpha even on forced updates, and 'transparent' sets opacity_mode while leaving DynamicTexture unset.
     rgba = np.full((2, 2, 4), (200, 100, 50, 128), dtype=np.uint8)
-    forced_float = gs.surfaces.Default(opacity=0.4, diffuse_texture=ImageTexture(image_array=rgba.copy()))
-    assert_allclose(forced_float.opacity_texture.color, (0.4,), tol=gs.EPS)
+    rgba[0, 0, 3] = 200
+    scaled = gs.surfaces.Default(opacity=0.5, diffuse_texture=ImageTexture(image_array=rgba.copy()))
+    scaled_rgba = scaled.get_rgba()
+    assert_allclose(scaled_rgba.image_array[..., 3] * scaled_rgba.image_color[3], rgba[..., 3] * 0.5, tol=gs.EPS)
+    scaled_color = gs.surfaces.Default(color=(1.0, 0.0, 0.0, 0.8), opacity=0.5)
+    assert_allclose(scaled_color.opacity_texture.color, (0.4,), tol=gs.EPS)
     opaque = gs.surfaces.Metal(
         metal_type="copper", opacity="opaque", diffuse_texture=ImageTexture(image_array=rgba.copy())
     )

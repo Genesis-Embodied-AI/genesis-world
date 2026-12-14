@@ -1,3 +1,4 @@
+import enum
 import math
 import sys
 from collections.abc import Mapping, Sequence
@@ -86,6 +87,7 @@ class _FrozenDictValidator:
 
 _K = TypeVar("_K")
 _V = TypeVar("_V")
+_E = TypeVar("_E", bound=enum.StrEnum)
 
 
 # type aliases
@@ -138,6 +140,7 @@ if TYPE_CHECKING:
     NDArrayType = np.ndarray
     PathType = str | PurePath
     FrozenDictType = frozendict[_K, _V]
+    StrEnumType = _E | str
 else:
     ValidFloat = Annotated[float, Field(allow_inf_nan=False, strict=False)]
     NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=False)]
@@ -232,6 +235,7 @@ else:
     FGridArrayType = Annotated[NDArrayType, BeforeValidator(_to_float_grid)]
     PathType = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, PurePath) else v)]
     FrozenDictType = Annotated[frozendict[_K, _V], _FrozenDictValidator]
+    StrEnumType = Annotated[_E, Field(strict=False)]
 
 
 # An index of environments, or of the elements of an entity, as the runtime getters and setters take it

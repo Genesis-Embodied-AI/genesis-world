@@ -447,9 +447,9 @@ class DynamicTexture(Texture):
     files keep the declaration alone. Only the rasterizer draws it.
 
     The diffuse map holds 8-bit sRGB images whose alpha is the opacity. A float ``opacity`` or ``opacity_texture``
-    replaces that alpha, ``opacity="opaque"`` discards it, and ``opacity="transparent"`` forces the transparent render
-    path without changing it. The emissive map holds 16-bit linear images, at twice the memory, so that an emission
-    may exceed 1.
+    multiplies that alpha, ``opacity="opaque"`` discards it, and ``opacity="transparent"`` forces the transparent
+    render path without changing it. The emissive map holds 16-bit linear images, at twice the memory, so that an
+    emission may exceed 1.
 
     Parameters
     ----------

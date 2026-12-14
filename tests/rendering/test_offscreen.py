@@ -2445,8 +2445,8 @@ def test_surface_opacity_and_transmission(
         show_viewer=show_viewer,
     )
     # The red box of a dynamic texture shows an opaque variant from build (auto opacity), while the blue one exercises
-    # numeric opacity overriding an opaque batched write (n_envs == 0) and forced transparent mode preserving per-env
-    # dynamic alpha (n_envs == 2).
+    # numeric opacity multiplying RGBA alpha (static image_texture and dynamic_texture at n_envs == 0) and forced
+    # transparent mode preserving per-env dynamic alpha (n_envs == 2).
     if alpha_source == "color":
         surfaces = [
             gs.surfaces.Default(
@@ -2457,11 +2457,12 @@ def test_surface_opacity_and_transmission(
     elif alpha_source == "image_texture":
         surfaces = [
             gs.surfaces.Default(
+                opacity=opacity,
                 diffuse_texture=gs.textures.ImageTexture(
                     image_array=np.array([[color]]),
                 ),
             )
-            for color in (RED, BLUE)
+            for color, opacity in ((RED, 1.0), ((*BLUE[:3], 160 / 255), 0.8))
         ]
     else:
         surfaces = [
@@ -2474,8 +2475,8 @@ def test_surface_opacity_and_transmission(
                 ),
             )
             for colors, is_batched, opacity in (
-                ((RED[:3], RED), False, None),
-                ((BLUE[:3],), True, BLUE[3] if n_envs == 0 else "transparent"),
+                ((RED[:3], RED), False, 1.0),
+                ((BLUE[:3],), True, 0.8 if n_envs == 0 else "transparent"),
             )
         ]
     # A slab receiving the shadow of the red box, wholly in view of every camera: software rendering backends
@@ -2574,8 +2575,8 @@ def test_surface_opacity_and_transmission(
     # afterwards it fails the depth test and vanishes, leaving the near box alone.
     patch_red = centre_patch((0.6, 0.0, 0.5), PARKED)
     if alpha_source == "dynamic_texture":
-        # When n_envs == 0, blue forces opacity=BLUE[3] over an opaque RGB write; otherwise per-env RGBA alpha applies
-        blue.set_texture(BLUE[:3] if n_envs == 0 else blues_color)
+        # When n_envs == 0, opacity=0.8 multiplies the batched RGBA alpha (160/255 * 0.8 == 128/255 == BLUE[3])
+        blue.set_texture((*BLUE[:3], 160 / 255) if n_envs == 0 else blues_color)
         occluder.set_texture(RED)
     patch_blue = centre_patch(PARKED, (-0.6, 0.0, 0.5))
     patch_pair = centre_patch((0.6, 0.0, 0.5), (-0.6, 0.0, 0.5))

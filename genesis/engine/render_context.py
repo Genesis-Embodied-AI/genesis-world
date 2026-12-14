@@ -4,6 +4,7 @@ import dataclasses
 import enum
 import functools
 import itertools
+import math
 import types
 import warnings
 from collections.abc import Callable, Iterable, Sequence
@@ -19,7 +20,7 @@ import genesis as gs
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
-from genesis.options.surfaces import DiffuseSurface
+from genesis.options.surfaces import DiffuseSurface, multiply_opacity
 from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
 from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
 from genesis.utils.misc import (
@@ -861,8 +862,10 @@ class _TextureRecord(NamedTuple):
     # The image each variant declared shows, then the image of the texture of the asset
     images_idx: np.ndarray
     entity: "Entity"
-    # Precomputed (height, width, 1) alpha override when the surface sets 'opacity' or 'opacity_texture'
-    opacity_alpha: torch.Tensor | None = None
+    # Per-pixel (height, width, 1) float32 alpha multiplier when the surface sets 'opacity' or 'opacity_texture'
+    opacity_scale: torch.Tensor | None = None
+    # Whether the surface forces OPACITY_MODE.OPAQUE, discarding alpha on batched writes
+    discard_alpha: bool = False
 
 
 class DynamicTextures:
@@ -917,37 +920,55 @@ class DynamicTextures:
                     )
                 # The images are those of the variants declared other than None, then the texture the asset gives the
                 # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
-                # overrides the alpha of every variant and batched write, as for a static RGBA texture.
-                surface_opacity = (
-                    vmesh.surface.opacity_texture
-                    if is_base_color and isinstance(vmesh.surface, DiffuseSurface)
-                    else None
-                )
+                # multiplies the alpha of every variant and batched write, while OPACITY_MODE.OPAQUE discards it.
+                is_diffuse = is_base_color and isinstance(vmesh.surface, DiffuseSurface)
+                discard_alpha = is_diffuse and vmesh.surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+                surface_opacity = None if (not is_diffuse or discard_alpha) else vmesh.surface.opacity_texture
+                if (
+                    isinstance(surface_opacity, ColorTexture)
+                    and len(surface_opacity.color) == 1
+                    and math.isclose(surface_opacity.color[0], 1.0)
+                ):
+                    surface_opacity = None
                 images_idx = np.cumsum(~is_asset) - 1
                 images_idx[is_asset] = np.count_nonzero(~is_asset)
                 sources = [(variant, surface_opacity) for variant in variants if variant is not None]
                 if asset_texture is not None:
-                    sources.append((asset_texture, asset_opacity if surface_opacity is None else surface_opacity))
+                    if discard_alpha:
+                        combined_opacity = None
+                    elif asset_opacity is not None and surface_opacity is not None:
+                        combined_opacity = multiply_opacity(surface_opacity, asset_opacity)
+                    else:
+                        combined_opacity = surface_opacity if surface_opacity is not None else asset_opacity
+                    sources.append((asset_texture, combined_opacity))
                 images_rgba = [
                     mu.texture_to_rgba(
-                        source, options.resolution, map_type, as_base_color=is_base_color, opacity=opacity
+                        source,
+                        options.resolution,
+                        map_type,
+                        as_base_color=is_base_color,
+                        opacity=opacity,
+                        discard_alpha=discard_alpha,
                     )
                     for source, opacity in sources
                 ]
                 images = torch.as_tensor(np.stack(images_rgba), device=gs.device)
                 batched = None
-                opacity_alpha = None
+                opacity_scale = None
                 if options.is_batched:
                     batched = torch.zeros((max(n_envs, 1), *images.shape[1:]), dtype=images.dtype, device=gs.device)
                     if surface_opacity is not None:
-                        opacity_alpha = images[0, ..., 3:4]
+                        scale_rgba = mu.texture_to_rgba(
+                            surface_opacity, options.resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False
+                        )
+                        opacity_scale = torch.as_tensor(scale_rgba[..., :1], dtype=torch.float32, device=gs.device)
                 variants_idx = torch.full((max(n_envs, 1),), images_idx[0], dtype=gs.tc_int, device=gs.device)
                 texture = TextureVariants(
                     map_type, images, batched, variants_idx, is_base_color, ChangeLog(max(n_envs, 1))
                 )
                 asset_image_idx = len(images) - 1 if asset_texture is not None else NO_ASSET_IMAGE_IDX
                 self._textures_record[texture] = _TextureRecord(
-                    options, np.append(images_idx, asset_image_idx), entity, opacity_alpha
+                    options, np.append(images_idx, asset_image_idx), entity, opacity_scale, discard_alpha
                 )
                 textures.append(texture)
             if textures:
@@ -1049,10 +1070,16 @@ class DynamicTextures:
                     image = image.mul(255.0).clamp_(0.0, 255.0).round_()
                 else:
                     image = image.clamp(0, 255)
-            if record.opacity_alpha is not None:
-                image = torch.cat((image[..., :3], record.opacity_alpha.expand(*image.shape[:-1], 1)), dim=-1)
-            elif n_channels == 3:
-                image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+            if record.discard_alpha:
+                image = torch.cat((image[..., :3], image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+            else:
+                if n_channels == 3:
+                    image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+                if record.opacity_scale is not None:
+                    scaled_alpha = image[..., 3:4].to(torch.float32) * record.opacity_scale
+                    if texture_variants.map_type == TEXTURE_MAP_TYPE.DIFFUSE:
+                        scaled_alpha = scaled_alpha.round_().clamp_(0.0, 255.0)
+                    image = torch.cat((image[..., :3], scaled_alpha.to(image.dtype)), dim=-1)
             assign_indexed_tensor(texture_variants.batched, mask, image)
             assign_indexed_tensor(texture_variants.variants_idx, mask, -1)
         # The change log keeps the selection until a renderer reads it (see 'ChangeLog.add'), so it records the mask,

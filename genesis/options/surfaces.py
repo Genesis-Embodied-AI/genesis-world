@@ -2,11 +2,12 @@ import math
 from typing import Annotated, Any, ClassVar, Literal, Self
 
 import numpy as np
+from PIL import Image
 
 from pydantic import Field, StrictBool, field_validator, model_validator
 
 import genesis as gs
-from genesis.typing import FArrayType, FGridArrayType, UnitInterval, ValidFloat
+from genesis.typing import FArrayType, FGridArrayType, StrEnumType, UnitInterval, ValidFloat
 from genesis.utils import mesh as mu
 from genesis.utils.cache import OwnedCache, get_hashkey
 
@@ -313,12 +314,13 @@ class DiffuseSurface(Surface):
 
     Parameters
     ----------
-    opacity : float | gs.OPACITY_MODE | None, optional
-        Opacity of the surface. A float in [0, 1] sets a uniform opacity (shortcut for `opacity_texture`), overriding
-        any alpha carried by `diffuse_texture` or `emissive_texture`. ``gs.OPACITY_MODE.OPAQUE`` (or ``"opaque"``)
-        forces the opaque render path and discards alpha for the lifetime of the surface.
-        ``gs.OPACITY_MODE.TRANSPARENT`` (or ``"transparent"``) forces the transparent render path without overwriting
-        the texture's alpha channel. ``None`` (the default) resolves opacity automatically from the surface's alpha.
+    opacity : float | gs.OPACITY_MODE, optional
+        Opacity of the surface. A float in [0, 1] sets a uniform opacity factor (shortcut for `opacity_texture`),
+        multiplying any alpha carried by `diffuse_texture` or `emissive_texture` (matching glTF ``baseColorFactor.a``).
+        ``gs.OPACITY_MODE.OPAQUE`` (or ``"opaque"``) forces the opaque render path and discards alpha for the lifetime
+        of the surface. ``gs.OPACITY_MODE.TRANSPARENT`` (or ``"transparent"``) forces the transparent render path
+        without modifying the texture's alpha channel. Defaults to 1.0 (preserves texture alpha and resolves opacity
+        mode automatically).
     opacity_mode : gs.OPACITY_MODE | None, optional
         Static opacity mode forcing the opaque or transparent render path for the lifetime of the surface, or None to
         resolve automatically from the surface's alpha. Populated automatically when ``opacity`` is
@@ -326,7 +328,7 @@ class DiffuseSurface(Surface):
     diffuse_texture : gs.textures.Texture | None, optional
         Diffuse (basic color) texture of the surface.
     opacity_texture : gs.textures.Texture | None, optional
-        Opacity texture of the surface. Overrides any alpha carried by `diffuse_texture`, including a dynamic texture.
+        Opacity texture of the surface. Multiplies any alpha carried by `diffuse_texture`, including a dynamic texture.
     roughness_texture : gs.textures.Texture | None, optional
         Roughness texture of the surface.
     normal_texture : gs.textures.Texture | None, optional
@@ -339,11 +341,9 @@ class DiffuseSurface(Surface):
         Emissive texture of the surface.
     """
 
-    opacity: UnitInterval | Annotated[gs.OPACITY_MODE, Field(strict=False)] | None = Field(
-        default=None, exclude=True, repr=False
-    )
+    opacity: UnitInterval | StrEnumType[gs.OPACITY_MODE] = Field(default=1.0, exclude=True, repr=False)
 
-    opacity_mode: gs.OPACITY_MODE | None = Field(default=None, strict=False)
+    opacity_mode: StrEnumType[gs.OPACITY_MODE] | None = None
     diffuse_texture: Texture | None = None
     opacity_texture: Texture | None = None
     roughness_texture: Texture | None = None
@@ -379,7 +379,8 @@ class DiffuseSurface(Surface):
 
     @model_validator(mode="after")
     def _post_init(self) -> Self:
-        if self.opacity_mode == gs.OPACITY_MODE.OPAQUE:
+        discard_alpha = self.opacity_mode == gs.OPACITY_MODE.OPAQUE
+        if discard_alpha:
             if self.opacity_texture is not None and not (
                 isinstance(self.opacity_texture, ColorTexture)
                 and len(self.opacity_texture.color) == 1
@@ -387,7 +388,9 @@ class DiffuseSurface(Surface):
             ):
                 gs.raise_exception("An opaque surface cannot have a translucent 'opacity_texture'.")
             self.opacity_texture = ColorTexture(color=(1.0,))
-        extracted = self._extract_opacity_from(self.diffuse_texture, self.emissive_texture, self.opacity_texture)
+        extracted = self._extract_opacity_from(
+            self.diffuse_texture, self.emissive_texture, self.opacity_texture, discard_alpha=discard_alpha
+        )
         if extracted is not self.opacity_texture:
             self.opacity_texture = extracted
         return self
@@ -436,6 +439,7 @@ class DiffuseSurface(Surface):
         force: bool = False,
         **kwargs,
     ) -> None:
+        has_diffuse = self.diffuse_texture is not None
         super().update_texture(force=force, **kwargs)
         is_dynamic_color = isinstance(self.diffuse_texture, DynamicTexture) or (
             isinstance(self.emissive_texture, DynamicTexture) and isinstance(self.get_rgba(), DynamicTexture)
@@ -443,9 +447,12 @@ class DiffuseSurface(Surface):
         if self.opacity_mode == gs.OPACITY_MODE.OPAQUE:
             self.opacity_texture = ColorTexture(color=(1.0,))
         elif not is_dynamic_color:
-            self.opacity_texture = self._update_field(
-                self.opacity_texture, opacity_texture, ColorTexture(color=(1.0,)), force
-            )
+            if not force and not has_diffuse and self.opacity_texture is not None and opacity_texture is not None:
+                self.opacity_texture = multiply_opacity(self.opacity_texture, opacity_texture)
+            else:
+                self.opacity_texture = self._update_field(
+                    self.opacity_texture, opacity_texture, ColorTexture(color=(1.0,)), force
+                )
         elif force and opacity_texture is not None:
             self.opacity_texture = opacity_texture
         self.roughness_texture = self._update_field(
@@ -457,18 +464,62 @@ class DiffuseSurface(Surface):
 
     @staticmethod
     def _extract_opacity_from(
-        texture: Texture | None, emissive: Texture | None, opacity: Texture | None
+        texture: Texture | None,
+        emissive: Texture | None,
+        opacity: Texture | None,
+        *,
+        discard_alpha: bool = False,
     ) -> Texture | None:
+        extracted = None
         if isinstance(texture, StaticTexture):
-            tex = texture.check_dim(3)
-            if opacity is None and tex is not None:
-                opacity = tex
+            extracted = texture.check_dim(3)
         if isinstance(emissive, StaticTexture):
-            tex = emissive.check_dim(3)
+            emissive_alpha = emissive.check_dim(3)
             # The image of a dynamic diffuse texture holds its own opacity, so the alpha of the emission is dropped
-            if opacity is None and tex is not None and not isinstance(texture, DynamicTexture):
-                opacity = tex
-        return opacity
+            if extracted is None and not isinstance(texture, DynamicTexture):
+                extracted = emissive_alpha
+        if discard_alpha or extracted is None:
+            return opacity
+        if opacity is None:
+            return extracted
+        return multiply_opacity(opacity, extracted)
+
+
+def multiply_opacity(a: StaticTexture, b: StaticTexture) -> StaticTexture:
+    """Multiply two single-channel static opacity textures (e.g. surface opacity factor and diffuse texture alpha)."""
+    if isinstance(a, BatchTexture) or isinstance(b, BatchTexture):
+        list_a = a.textures if isinstance(a, BatchTexture) else [a]
+        list_b = b.textures if isinstance(b, BatchTexture) else [b]
+        n = len(list_a) * len(list_b) // math.gcd(len(list_a), len(list_b))
+        textures = []
+        for i in range(n):
+            tex_a, tex_b = list_a[i % len(list_a)], list_b[i % len(list_b)]
+            if tex_a is None or tex_b is None:
+                textures.append(tex_a if tex_a is not None else tex_b)
+            else:
+                textures.append(multiply_opacity(tex_a, tex_b))
+        return BatchTexture(textures=textures).check_simplify()
+    if isinstance(a, ColorTexture) and isinstance(b, ColorTexture):
+        return ColorTexture(color=(a.color[0] * b.color[0],))
+    if isinstance(a, ColorTexture) or isinstance(b, ColorTexture):
+        color_tex, img_tex = (a, b) if isinstance(a, ColorTexture) else (b, a)
+        scale = (img_tex.image_color[0] * color_tex.color[0],)
+        if img_tex.image_array is None:
+            return ImageTexture(image_path=img_tex.image_path, image_color=scale, encoding=img_tex.encoding)
+        arr = img_tex.image_array[..., 0] if img_tex.image_array.ndim == 3 else img_tex.image_array
+        return ImageTexture(image_array=arr, image_color=scale, encoding=img_tex.encoding).check_simplify()
+    assert isinstance(a, ImageTexture) and isinstance(b, ImageTexture)
+    if a.image_array is None or b.image_array is None:
+        return a if a.image_array is not None else b
+    a_arr = a.image_array[..., 0] if a.image_array.ndim == 3 else a.image_array
+    b_arr = b.image_array[..., 0] if b.image_array.ndim == 3 else b.image_array
+    if a_arr.shape != b_arr.shape:
+        a_arr = mu.PIL_to_array(
+            Image.fromarray(a_arr).resize((b_arr.shape[1], b_arr.shape[0]), Image.Resampling.BILINEAR)
+        )
+    prod = (a_arr.astype(np.float32) * b_arr.astype(np.float32) / 255.0).round().astype(np.uint8)
+    scale = (a.image_color[0] * b.image_color[0],)
+    return ImageTexture(image_array=prod, image_color=scale, encoding="linear").check_simplify()
 
 
 # RGBA textures merged by '_make_rgba' from the color and opacity textures of the surfaces, keyed on the content of
@@ -762,7 +813,7 @@ class Metal(DiffuseSurface):
 
     roughness: UnitInterval | None = Field(default=0.1, exclude=True, repr=False)
 
-    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.IRON, strict=False)
+    metal_type: StrEnumType[gs.METAL_TYPE] = gs.METAL_TYPE.IRON
 
     @property
     def metallic_factor(self) -> float:
@@ -990,7 +1041,7 @@ class Aluminium(Metal):
     Shortcut for a metallic surface with `metal_type = 'aluminium'`.
     """
 
-    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.ALUMINIUM, strict=False)
+    metal_type: StrEnumType[gs.METAL_TYPE] = gs.METAL_TYPE.ALUMINIUM
 
 
 class Copper(Metal):
@@ -998,7 +1049,7 @@ class Copper(Metal):
     Shortcut for a metallic surface with `metal_type = 'copper'`.
     """
 
-    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.COPPER, strict=False)
+    metal_type: StrEnumType[gs.METAL_TYPE] = gs.METAL_TYPE.COPPER
 
 
 class Gold(Metal):
@@ -1006,4 +1057,4 @@ class Gold(Metal):
     Shortcut for a metallic surface with `metal_type = 'gold'`.
     """
 
-    metal_type: gs.METAL_TYPE = Field(default=gs.METAL_TYPE.GOLD, strict=False)
+    metal_type: StrEnumType[gs.METAL_TYPE] = gs.METAL_TYPE.GOLD
