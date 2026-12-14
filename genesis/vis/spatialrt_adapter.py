@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-import importlib
 import pathlib
 import tempfile
 from typing import TYPE_CHECKING, NamedTuple
@@ -11,11 +10,16 @@ import genesis as gs
 from genesis.options.surfaces import _resolve_albedo
 from genesis.utils.misc import tensor_to_array
 
+try:
+    import spatialrt
+except ImportError:
+    spatialrt = None
+
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidEntity
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
-# Vertical clearance [m] above the upper static Z bound for auto-generated light-field probes so cubemap rays
+# Vertical clearance [m] above the upper static z bound for auto-generated light-field probes so cubemap rays
 # originate in free space above horizontal floor or tabletop triangles rather than coplanar with their faces.
 DEFAULT_PROBE_CLEARANCE_Z = 0.65
 
@@ -31,12 +35,11 @@ class SpatialRTRenderResult(NamedTuple):
 
 @gs.assert_initialized
 class SpatialRTBatchRendererAdapter:
-    """Batched RGB-D renderer adapter backed by the optional ``spatialrt`` package.
+    """Batched red, green, blue, and depth (RGB-D) renderer adapter backed by the optional ``spatialrt`` package.
 
-    Exports fixed rigid visual geometry into a shared SpatialRT scene capsule and streams live poses
-    of movable rigid visual geometries into ``SplitSpaceSensor`` across parallel environments.
-    Image-textured surfaces (``gs.textures.ImageTexture``) are shaded uniformly using their mean
-    texel color tinted by ``image_color``.
+    Exports fixed rigid visual geometry into a shared SpatialRT scene capsule and streams live poses of movable rigid
+    visual geometries into ``SplitSpaceSensor`` across parallel environments. Image-textured surfaces
+    (``gs.textures.ImageTexture``) are shaded uniformly using their mean texel color tinted by ``image_color``.
 
     Parameters
     ----------
@@ -47,17 +50,16 @@ class SpatialRTBatchRendererAdapter:
     height : int, optional
         Rendered image height in pixels. Defaults to 128.
     entities : Sequence[RigidEntity], optional
-        Built Genesis rigid entities whose fixed visual geometries populate the static scene capsule
-        when ``capsule_path`` is omitted and whose movable visual geometries update dynamically at
-        each ``render`` call. Defaults to ``()``.
+        Built Genesis rigid entities whose fixed visual geometries populate the static scene capsule when
+        ``capsule_path`` is omitted and whose movable visual geometries update dynamically at each ``render`` call.
+        Defaults to ``()``.
     capsule_path : str | pathlib.Path | None, optional
-        Path to a pre-baked SpatialRT ``.npz`` scene capsule. Defaults to ``None``, which bakes a
-        temporary capsule from ``entities`` (or a demo arena when no fixed geometry is supplied).
+        Path to a pre-baked SpatialRT ``.npz`` scene capsule. Defaults to ``None``, which bakes a temporary capsule
+        from ``entities`` (or a demo arena when no fixed geometry is supplied).
     probe_positions : np.ndarray | None, optional
-        World-space light-field probe coordinates in meters with shape ``(n_probes, 3)`` used when
-        auto-baking static geometry. Defaults to ``None``, which places a 3x3 horizontal probe grid
-        across the static XY bounds at ``DEFAULT_PROBE_CLEARANCE_Z`` meters above the upper static
-        Z bound.
+        World-space light-field probe coordinates in meters with shape ``(n_probes, 3)`` used when auto-baking static
+        geometry. Defaults to ``None``, which places a 3x3 horizontal probe grid across the static x-y bounds at
+        ``DEFAULT_PROBE_CLEARANCE_Z`` meters above the upper static z bound.
     face_res : int, optional
         Cubemap probe face resolution in pixels when baking a temporary capsule. Defaults to 160.
     device : str | torch.device | None, optional
@@ -81,10 +83,7 @@ class SpatialRTBatchRendererAdapter:
             gs.raise_exception(f"n_envs must be positive, got {n_envs}.")
         if face_res <= 0:
             gs.raise_exception(f"face_res must be positive, got {face_res}.")
-
-        try:
-            srt = importlib.import_module("spatialrt")
-        except ModuleNotFoundError:
+        if spatialrt is None:
             gs.raise_exception(
                 "SpatialRTBatchRendererAdapter requires the optional 'spatialrt' package. "
                 "Install via: pip install git+https://github.com/xkqin/SpatialRT.git"
@@ -103,11 +102,16 @@ class SpatialRTBatchRendererAdapter:
         static_colors_parts: list[np.ndarray] = []
         vert_offset = 0
         dyn_vgeoms = []
+        seen_solver: "RigidSolver | None" = None
 
         for entity in entities:
             for link in entity.links:
                 for vgeom in link.vgeoms:
-                    if vgeom.active_envs_mask is not None and not bool(vgeom.active_envs_mask.all()):
+                    if seen_solver is None:
+                        seen_solver = vgeom.solver
+                    elif vgeom.solver is not seen_solver:
+                        gs.raise_exception("SpatialRTBatchRendererAdapter requires entities from a single scene.")
+                    if vgeom.active_envs_mask is not None and not vgeom.active_envs_mask.all():
                         gs.raise_exception(
                             "SpatialRTBatchRendererAdapter requires homogeneous entities active in all environments."
                         )
@@ -148,30 +152,35 @@ class SpatialRTBatchRendererAdapter:
                         if isinstance(geom_texture, gs.textures.ImageTexture):
                             mean_1d = np.atleast_1d(geom_texture.mean_color)
                             tint_1d = np.atleast_1d(geom_texture.image_color)
+                            if isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
+                                alpha_channels = (3,)
+                                raw_m = np.atleast_1d(raw_cand.mean_color)
+                                raw_t = np.atleast_1d(raw_cand.image_color)
+                                base_rgb = np.broadcast_to(raw_m[:1], shape=(3,))
+                                tint_rgb = np.broadcast_to(raw_t[:1], shape=(3,))
+                            else:
+                                alpha_channels = (2, 4)
+                                base_ch = mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3]
+                                tint_ch = tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3]
+                                base_rgb = np.broadcast_to(base_ch, shape=(3,))
+                                tint_rgb = np.broadcast_to(tint_ch, shape=(3,))
                             has_tex_alpha = (
                                 geom_texture.image_array is not None
                                 and geom_texture.image_array.ndim == 3
-                                and geom_texture.image_array.shape[2] in (2, 4)
+                                and geom_texture.image_array.shape[2] in alpha_channels
                                 and geom_texture.image_array[..., -1].min() < 255
                             )
-                            has_tint_alpha = tint_1d.size in (2, 4) and tint_1d[-1] < 1.0 - gs.EPS
+                            has_tint_alpha = tint_1d.size in alpha_channels and tint_1d[-1] < 1.0 - gs.EPS
                             if has_tex_alpha or has_tint_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            if isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
-                                raw_m = np.atleast_1d(raw_cand.mean_color)
-                                raw_t = np.atleast_1d(raw_cand.image_color)
-                                base_rgb = np.broadcast_to(raw_m[:1], (3,))
-                                tint_rgb = np.broadcast_to(raw_t[:1], (3,))
-                            else:
-                                base_rgb = np.broadcast_to(mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3], (3,))
-                                tint_rgb = np.broadcast_to(tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3], (3,))
                             shaded = base_rgb * tint_rgb
                             geom_rgbs.append((float(shaded[0]), float(shaded[1]), float(shaded[2])))
                         elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
                             color_1d = np.atleast_1d(geom_texture.color)
                             if color_1d.size in (2, 4) and color_1d[-1] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            rgb_arr = np.broadcast_to(color_1d[:1] if color_1d.size < 3 else color_1d[:3], (3,))
+                            color_ch = color_1d[:1] if color_1d.size < 3 else color_1d[:3]
+                            rgb_arr = np.broadcast_to(color_ch, shape=(3,))
                             geom_rgbs.append((float(rgb_arr[0]), float(rgb_arr[1]), float(rgb_arr[2])))
                         else:
                             geom_rgbs.append((0.75, 0.77, 0.80))
@@ -201,19 +210,20 @@ class SpatialRTBatchRendererAdapter:
                             if len(world_verts) > 0 and len(faces) > 0:
                                 static_verts_parts.append(world_verts)
                                 static_faces_parts.append(faces + vert_offset)
-                                static_colors_parts.append(np.tile(np.array(rgb, dtype=np.float32), (len(faces), 1)))
+                                face_rgb = np.array(rgb, dtype=np.float32)
+                                static_colors_parts.append(np.tile(face_rgb, reps=(len(faces), 1)))
                                 vert_offset += len(world_verts)
                     else:
                         dyn_vgeoms.append((vgeom, rgb))
 
         dyn_registry = None
         if dyn_vgeoms:
-            dyn_registry = srt.DynamicMeshRegistry()
+            dyn_registry = spatialrt.DynamicMeshRegistry()
             dyn_indices: list[int] = []
             for vgeom, rgb in dyn_vgeoms:
                 dyn_registry.add_link_mesh(vgeom.init_vverts, vgeom.init_vfaces, color_rgb=rgb)
                 dyn_indices.append(vgeom.idx)
-            self._rigid_solver = dyn_vgeoms[0][0].solver
+            self._rigid_solver = seen_solver
             self._dyn_vgeoms_idx = tuple(dyn_indices)
 
         if capsule_path is None:
@@ -226,14 +236,11 @@ class SpatialRTBatchRendererAdapter:
                 if probe_positions is None:
                     bounds_min = static_verts.min(axis=0)
                     bounds_max = static_verts.max(axis=0)
-                    xs = np.linspace(bounds_min[0], bounds_max[0], 3, dtype=np.float32)
-                    ys = np.linspace(bounds_min[1], bounds_max[1], 3, dtype=np.float32)
+                    xs = np.linspace(bounds_min[0], bounds_max[0], num=3, dtype=np.float32)
+                    ys = np.linspace(bounds_min[1], bounds_max[1], num=3, dtype=np.float32)
                     grid_x, grid_y = np.meshgrid(xs, ys, indexing="ij")
-                    probe_z = np.full(
-                        (grid_x.size,),
-                        bounds_max[2] + DEFAULT_PROBE_CLEARANCE_Z,
-                        dtype=np.float32,
-                    )
+                    clearance_z = bounds_max[2] + DEFAULT_PROBE_CLEARANCE_Z
+                    probe_z = np.full((grid_x.size,), fill_value=clearance_z, dtype=np.float32)
                     resolved_probes = np.stack((grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
                 else:
                     resolved_probes = np.asarray(probe_positions, dtype=np.float32)
@@ -246,7 +253,7 @@ class SpatialRTBatchRendererAdapter:
                         gs.raise_exception(
                             f"Expected finite probe_positions with shape (n_probes, 3), got {resolved_probes.shape}."
                         )
-                srt.bake_capsule_from_mesh_gpu(
+                spatialrt.bake_capsule_from_mesh_gpu(
                     static_verts,
                     static_faces,
                     resolved_probes,
@@ -256,23 +263,20 @@ class SpatialRTBatchRendererAdapter:
                     device=self.device,
                 )
             else:
-                srt.build_demo_arena_capsule(auto_cap, device=self.device, face_res=face_res)
+                spatialrt.build_demo_arena_capsule(auto_cap, device=self.device, face_res=face_res)
             resolved_cap = str(auto_cap)
         else:
             resolved_cap = str(capsule_path)
 
-        cfg = srt.SplitSpaceCameraCfg(
+        cfg = spatialrt.SplitSpaceCameraCfg(
             capsule_path=resolved_cap,
             width=width,
             height=height,
             offset_pos=(0.0, 0.0, 0.0),
             offset_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
         )
-        self._sensor = srt.SplitSpaceSensor(
-            cfg=cfg,
-            num_envs=n_envs,
-            device=self.device,
-            dynamic_meshes=dyn_registry,
+        self._sensor = spatialrt.SplitSpaceSensor(
+            cfg=cfg, num_envs=n_envs, device=self.device, dynamic_meshes=dyn_registry
         )
 
     def render(
@@ -295,8 +299,8 @@ class SpatialRTBatchRendererAdapter:
         Returns
         -------
         SpatialRTRenderResult
-            Named result containing ``rgb`` ``(n_envs, height, width, 3)`` and ``depth``
-            ``(n_envs, height, width)`` (or ``None`` when ``depth=False``).
+            Named result containing ``rgb`` ``(n_envs, height, width, 3)`` and ``depth`` ``(n_envs, height, width)``
+            (or ``None`` when ``depth=False``).
         """
         pos_t = torch.as_tensor(cam_pos, dtype=torch.float32, device=self.device)
         quat_t = torch.as_tensor(cam_quat_wxyz, dtype=torch.float32, device=self.device)
@@ -312,25 +316,16 @@ class SpatialRTBatchRendererAdapter:
             if vgeom_pos.ndim == 2:
                 vgeom_pos = vgeom_pos[None]
                 vgeom_quat = vgeom_quat[None]
-            dyn_states = torch.cat(
-                (
-                    torch.as_tensor(vgeom_pos, dtype=torch.float32, device=self.device),
-                    torch.as_tensor(vgeom_quat, dtype=torch.float32, device=self.device),
-                ),
-                dim=-1,
-            )
+            pos_w = torch.as_tensor(vgeom_pos, dtype=torch.float32, device=self.device)
+            quat_w = torch.as_tensor(vgeom_quat, dtype=torch.float32, device=self.device)
+            dyn_states = torch.cat((pos_w, quat_w), dim=-1)
 
         rgbd = self._sensor.render_from_isaac_states(
-            base_pos_w=pos_t,
-            base_quat_wxyz=quat_t,
-            dynamic_link_states_w=dyn_states,
+            base_pos_w=pos_t, base_quat_wxyz=quat_t, dynamic_link_states_w=dyn_states
         )
         if not isinstance(rgbd, torch.Tensor):
             rgbd = torch.as_tensor(rgbd, device=self.device)
-        return SpatialRTRenderResult(
-            rgb=rgbd[..., :3],
-            depth=rgbd[..., 3] if depth else None,
-        )
+        return SpatialRTRenderResult(rgb=rgbd[..., :3], depth=rgbd[..., 3] if depth else None)
 
     def close(self) -> None:
         """Remove any temporary auto-baked scene capsule directory."""
