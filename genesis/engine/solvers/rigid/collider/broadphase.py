@@ -10,7 +10,6 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, EqualitiesInfo, RigidInfo
 from genesis.utils.data import eoa
 
@@ -20,20 +19,14 @@ from .utils import func_is_geom_boxes_overlap
 
 
 @qd.func
-def func_is_link_pair_bound(
-    i_la: int,
-    i_lb: int,
-    i_b: int,
-    constraint_state: ConstraintState,
-    equalities_info: EqualitiesInfo,
-    rigid_info: RigidInfo,
-):
+def func_is_link_pair_bound(i_la: int, i_lb: int, i_b: int, equalities_info: EqualitiesInfo, rigid_info: RigidInfo):
     """Return whether a dynamic weld or screw constraint holds two links in an environment.
 
     The geometries of two links held that way may overlap by design (a nut on its bolt), so that they do not collide.
     """
     is_bound = False
-    for i_eq in range(rigid_info.n_equalities[None], constraint_state.n_equalities[i_b]):
+    i_eq_start = rigid_info.n_equalities[None]
+    for i_eq in range(i_eq_start, i_eq_start + equalities_info.n_dynamic_constraints[i_b]):
         eq_type = equalities_info.eq_type[i_eq, i_b]
         if eq_type == gs.EQUALITY_TYPE.WELD or eq_type == gs.EQUALITY_TYPE.SCREW:
             i_l1 = equalities_info.eq_obj1id[i_eq, i_b]
@@ -49,7 +42,6 @@ def func_is_link_pair_collidable(
     i_lb: int,
     i_b: int,
     dyn_state: DynState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -59,7 +51,7 @@ def func_is_link_pair_collidable(
     The link pair is dropped when a dynamic weld or screw constraint holds the two links (see func_is_link_pair_bound),
     and with hibernation when both links stand still.
     """
-    is_valid = not func_is_link_pair_bound(i_la, i_lb, i_b, constraint_state, dyn_info.equalities, rigid_info)
+    is_valid = not func_is_link_pair_bound(i_la, i_lb, i_b, dyn_info.equalities, rigid_info)
 
     # A pair standing still keeps its contacts from the last awake solve (see func_collider_clear_per_env), and an awake
     # link striking either one is the only motion that reaches them.
@@ -137,7 +129,6 @@ def func_add_broad_link_pair(
     i_b: int,
     dyn_state: DynState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -151,9 +142,7 @@ def func_add_broad_link_pair(
             or (collider_state.links_aabb_min[i_la, i_b] >= collider_state.links_aabb_max[i_lb, i_b]).any()
         )
         if is_link_aabbs_overlapping:
-            if func_is_link_pair_collidable(
-                i_la, i_lb, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
-            ):
+            if func_is_link_pair_collidable(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                 # The list holds every valid link pair, so it cannot overflow
                 i_lp_ = qd.atomic_add(collider_state.n_broad_link_pairs[i_b], 1)
                 collider_state.broad_link_pairs_idx[i_lp_, i_b] = i_lp
@@ -163,7 +152,6 @@ def func_add_broad_link_pair(
 def _func_broad_phase_links_sap(
     dyn_state: DynState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -219,16 +207,7 @@ def _func_broad_phase_links_sap(
                 for j_l_ in range(n_active):
                     j_l = collider_state.active_links_idx[j_l_, i_b]
                     func_add_broad_link_pair(
-                        i_l,
-                        j_l,
-                        i_b,
-                        dyn_state,
-                        collider_state,
-                        constraint_state,
-                        dyn_info,
-                        rigid_info,
-                        collider_info,
-                        rigid_config,
+                        i_l, j_l, i_b, dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config
                     )
                 collider_state.active_links_idx[n_active, i_b] = i_l
                 n_active = n_active + 1
@@ -248,7 +227,6 @@ def _func_broad_phase_links_sap(
 def _func_broad_phase_links_all_vs_all(
     dyn_state: DynState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -270,7 +248,6 @@ def _func_broad_phase_links_all_vs_all(
             i_b,
             dyn_state,
             collider_state,
-            constraint_state,
             dyn_info,
             rigid_info,
             collider_info,
@@ -350,7 +327,6 @@ def func_broad_phase_geoms(
 def func_broad_phase(
     dyn_state: DynState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -361,13 +337,9 @@ def func_broad_phase(
     """Run the broad phase, sweeping the links with the traversal the rigid config selects then testing their geoms."""
     func_collision_clear(dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config)
     if qd.static(rigid_config.broadphase_traversal == gs.broadphase_traversal.ALL_VS_ALL):
-        _func_broad_phase_links_all_vs_all(
-            dyn_state, collider_state, constraint_state, dyn_info, rigid_info, collider_info, rigid_config
-        )
+        _func_broad_phase_links_all_vs_all(dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config)
     else:
-        _func_broad_phase_links_sap(
-            dyn_state, collider_state, constraint_state, dyn_info, rigid_info, collider_info, rigid_config
-        )
+        _func_broad_phase_links_sap(dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config)
     func_broad_phase_geoms(
         dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
     )

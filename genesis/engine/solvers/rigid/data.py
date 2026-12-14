@@ -432,6 +432,9 @@ class EqualitiesInfo(Data, kind=DataKind.INFO, shape=(EQUALITIES, ENVS)):
     eq_data: qd.Tensor = field((float, 18))
     eq_type: qd.Tensor = field(int)
     sol_params: qd.Tensor = field((float, 7))
+    # The dynamic equality constraints added since the build in each environment, which follow those of the scene
+    # (see n_equalities in RigidInfo)
+    n_dynamic_constraints: qd.Tensor = field(int, shape=(ENVS,))
 
 
 class EntitiesInfo(Data, kind=DataKind.INFO, shape=(ENTITIES,)):

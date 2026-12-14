@@ -465,6 +465,26 @@ def kernel_masked_reset_hibernation(
 
 
 @qd.kernel(fastcache=True)
+def kernel_reset_dynamic_constraints(envs_idx: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()):
+    """Remove the dynamic equality constraints added since the build from the given envs."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_b_]
+        dyn_info.equalities.n_dynamic_constraints[i_b] = 0
+
+
+@qd.kernel(fastcache=True)
+def kernel_masked_reset_dynamic_constraints(
+    envs_mask: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()
+):
+    """Remove the dynamic equality constraints added since the build from the envs the mask selects."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(envs_mask.shape[0]):
+        if envs_mask[i_b]:
+            dyn_info.equalities.n_dynamic_constraints[i_b] = 0
+
+
+@qd.kernel(fastcache=True)
 def kernel_init_link_fields(
     links_parent_idx: qd.types.ndarray(),
     links_root_idx: qd.types.ndarray(),

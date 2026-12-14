@@ -143,7 +143,9 @@ from .abd.misc import (
     kernel_init_geom_fields,
     kernel_init_link_dynamics,
     kernel_init_vert_fields,
+    kernel_masked_reset_dynamic_constraints,
     kernel_masked_reset_hibernation,
+    kernel_reset_dynamic_constraints,
     kernel_reset_hibernation,
     kernel_update_heterogeneous_link_info,
     kernel_wake_up_coupled_links,
@@ -328,6 +330,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.constraint_solver = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
+        # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
+        self._dynamic_constraints_tracker = None
 
         self.qpos: qd.Tensor | qd.Field | qd.Ndarray | None = None
 
@@ -572,6 +576,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 items_changes=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT),
             )
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
+        self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
+        self._dynamic_constraints_tracker.pull()
 
     def refresh_forward_kinematics(self, envs_idx: torch.Tensor | None) -> None:
         # The geoms are refreshed alongside the links, collision and ray casting reading the poses of the geoms
@@ -1833,8 +1839,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Write back the state 'get_state' returned, in some environments.
 
-        A restored state resumes fully awake (see kernel_reset_hibernation), its contacts and constraints cleared, with
-        the warm starts of the collision detection and of the constraint solve as saved.
+        A restored state resumes fully awake (see kernel_reset_hibernation), its contacts, its constraints and the
+        equality constraints added since the build cleared, with the warm starts of the collision detection and of the
+        constraint solve as saved.
 
         Parameters
         ----------
@@ -1844,32 +1851,54 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
         super().set_state(state, envs_idx)
-        if self._use_hibernation and gs.use_zerocopy:
+        is_full_reset = envs_idx is None
+        has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
+        # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
+        # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
+        if gs.use_zerocopy and (has_dynamic_constraints or self._use_hibernation):
             envs_mask = indices_to_mask(envs_idx)
-            links_state = self.dyn_state.links
-            for array, value in (
-                (links_state.is_hibernated, 0),
-                (links_state.n_settled_steps, 0),
-                (self.dyn_state.dofs.is_hibernated, 0),
-                (self.dyn_state.geoms.is_hibernated, 0),
-                (self.dyn_state.entities.is_hibernated, 0),
-                (self.constraint_solver.constraint_state.island.is_hibernated, 0),
-                (self.constraint_solver.constraint_state.island.hibernated_next_link_idx, -1),
-            ):
-                view = qd_to_torch(array, transpose=True, copy=False)
-                assign_indexed_tensor(view, envs_mask, value)
-            n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=False)
-            assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
+            if has_dynamic_constraints:
+                n_dynamic_constraints = qd_to_torch(
+                    self.dyn_info.equalities.n_dynamic_constraints, transpose=True, copy=False
+                )
+                assign_indexed_tensor(n_dynamic_constraints, envs_mask, 0)
+            if self._use_hibernation:
+                links_state = self.dyn_state.links
+                for array, value in (
+                    (links_state.is_hibernated, 0),
+                    (links_state.n_settled_steps, 0),
+                    (self.dyn_state.dofs.is_hibernated, 0),
+                    (self.dyn_state.geoms.is_hibernated, 0),
+                    (self.dyn_state.entities.is_hibernated, 0),
+                    (self.constraint_solver.constraint_state.island.is_hibernated, 0),
+                    (self.constraint_solver.constraint_state.island.hibernated_next_link_idx, -1),
+                ):
+                    view = qd_to_torch(array, transpose=True, copy=False)
+                    assign_indexed_tensor(view, envs_mask, value)
+                n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, transpose=True, copy=False)
+                assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
-        if self._use_hibernation and not gs.use_zerocopy:
-            if envs_idx.dtype == torch.bool:
-                kernel_reset = kernel_masked_reset_hibernation
+        if has_dynamic_constraints:
+            if gs.use_zerocopy:
+                # The launches of this call record their own writes alone, so a write through a view records itself,
+                # for the trackers of the model to see the reset (see 'ChangeLog.add')
+                self.changelog.add(
+                    self.dyn_info.equalities.n_dynamic_constraints, envs_idx=None if is_full_reset else envs_idx
+                )
             else:
-                kernel_reset = kernel_reset_hibernation
+                is_masked = envs_idx.dtype == torch.bool
+                kernel_reset_constraints = (
+                    kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
+                )
+                kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
+            if is_full_reset:
+                self._dynamic_constraints_tracker.pull()
+        if self._use_hibernation and not gs.use_zerocopy:
+            kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
             kernel_reset(
                 envs_idx,
                 self.dyn_state,
@@ -3218,6 +3247,23 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def add_weld_constraint(self, link1_idx, link2_idx, envs_idx=None):
+        """
+        Weld two links together, holding their current relative pose.
+
+        The two links stop colliding with each other while the constraint holds, until 'delete_weld_constraint' or a
+        'scene.reset()' of the environment removes it. While runtime constraints are in use, a reset changes the model
+        parameters, which a trajectory recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint
+        restores the constraints held when it was saved (see 'Scene.save_checkpoint').
+
+        Parameters
+        ----------
+        link1_idx : int
+            The global index of the first link.
+        link2_idx : int
+            The global index of the second link.
+        envs_idx : None | array_like, optional
+            The indices of the environments. If None, all environments will be considered. Defaults to None.
+        """
         # The only type-specific entry is the torque scale of the rotation rows.
         self.constraint_solver.add_dynamic_constraint(
             gs.EQUALITY_TYPE.WELD,
@@ -3231,6 +3277,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def delete_weld_constraint(self, link1_idx, link2_idx, envs_idx=None):
+        """
+        Remove the weld constraint that 'add_weld_constraint' put between two links, given in either order.
+
+        An environment holding no such constraint is left as it is.
+
+        Parameters
+        ----------
+        link1_idx : int
+            The global index of the first link.
+        link2_idx : int
+            The global index of the second link.
+        envs_idx : None | array_like, optional
+            The indices of the environments. If None, all environments will be considered. Defaults to None.
+        """
         self.constraint_solver.delete_dynamic_constraint(gs.EQUALITY_TYPE.WELD, link1_idx, link2_idx, envs_idx)
 
     @mutates
@@ -3248,7 +3308,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Constrain a link to screw along an axis attached to another link, starting from their current relative pose.
 
-        The two links stop colliding with each other while the constraint holds.
+        The two links stop colliding with each other while the constraint holds, until 'delete_screw_constraint' or a
+        'scene.reset()' of the environment removes it. While runtime constraints are in use, a reset changes the model
+        parameters, which a trajectory recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint
+        restores the constraints held when it was saved (see 'Scene.save_checkpoint').
 
         Parameters
         ----------
@@ -3340,6 +3403,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def delete_screw_constraint(self, link1_idx: int, link2_idx: int, envs_idx=None):
+        """
+        Remove the screw constraint that 'add_screw_constraint' put between two links, given in either order.
+
+        An environment holding no such constraint is left as it is.
+
+        Parameters
+        ----------
+        link1_idx : int
+            The global index of the first link.
+        link2_idx : int
+            The global index of the second link.
+        envs_idx : None | array_like, optional
+            The indices of the environments. If None, all environments will be considered. Defaults to None.
+        """
         self.constraint_solver.delete_dynamic_constraint(gs.EQUALITY_TYPE.SCREW, link1_idx, link2_idx, envs_idx)
 
     def get_weld_constraints(self, as_tensor: bool = True, to_torch: bool = True):

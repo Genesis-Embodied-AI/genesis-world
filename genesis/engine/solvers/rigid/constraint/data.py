@@ -132,7 +132,6 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
 
     # /!\ The declaration order is the allocation order, which changing may reduce runtime speed by >10% /!\
     n_rows: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,

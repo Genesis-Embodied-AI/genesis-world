@@ -287,7 +287,7 @@ def func_build_islands_per_env(
     # The live contacts follow the kept ones of the sleepers (see n_contacts_hibernated in collider/data.py)
     i_c_live_start = collider_state.n_contacts_hibernated[i_b]
     n_contacts_live = collider_state.n_contacts[i_b] - i_c_live_start
-    n_equalities = constraint_state.n_equalities[i_b]
+    n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
     n_edges = n_contacts_live + n_equalities
     # An env with no sleeper (see n_awake_dofs in rigid/data.py) has no chain edge to union, no island flag to derive
     # and no sleeper to wake
@@ -512,7 +512,7 @@ def func_build_islands_coop_per_env(
     # The live contacts follow the kept ones of the sleepers (see n_contacts_hibernated in collider/data.py)
     i_c_live_start = collider_state.n_contacts_hibernated[i_b]
     n_contacts_live = collider_state.n_contacts[i_b] - i_c_live_start
-    n_equalities = constraint_state.n_equalities[i_b]
+    n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
     n_edges = n_contacts_live + n_equalities
     # Every lane reads the env's sleeper gate, see func_build_islands_per_env
     has_sleepers = False
