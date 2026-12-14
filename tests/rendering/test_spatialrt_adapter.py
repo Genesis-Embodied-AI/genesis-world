@@ -1,6 +1,7 @@
 from importlib.util import find_spec
 import sys
 import types
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -17,13 +18,18 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
     if find_spec("spatialrt") is None:
         spatialrt_mod = types.ModuleType("spatialrt")
 
+        class _MeshRecord(NamedTuple):
+            half_extents: np.ndarray
+            color_rgb: np.ndarray
+
         class _DynamicMeshRegistry:
             def __init__(self):
-                self.meshes = []
+                self.meshes: list[_MeshRecord] = []
 
             def add_link_mesh(self, verts_m, tris, color_rgb=(0.8, 0.8, 0.8)):
+                del tris
                 half_extents = 0.5 * (verts_m.max(axis=0) - verts_m.min(axis=0))
-                self.meshes.append((half_extents.astype(np.float32), np.array(color_rgb, dtype=np.float32), len(tris)))
+                self.meshes.append(_MeshRecord(half_extents=half_extents, color_rgb=np.array(color_rgb)))
                 return len(self.meshes) - 1
 
         def _bake_capsule_from_mesh_gpu(
@@ -36,13 +42,9 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
             device="cpu",
         ):
             del probe_positions_m, face_res, device
-            floor_z = float(verts_m[:, 2].mean())
-            floor_rgb = (
-                np.array([0.4, 0.5, 0.6], dtype=np.float32)
-                if tri_colors_rgb is None
-                else tri_colors_rgb.mean(axis=0).astype(np.float32)
-            )
-            np.savez(out_capsule_path, floor_z=np.float32(floor_z), floor_rgb=floor_rgb, n_tris=np.int32(len(tris)))
+            floor_z = verts_m[:, 2].mean()
+            floor_rgb = np.array([0.4, 0.5, 0.6]) if tri_colors_rgb is None else tri_colors_rgb.mean(axis=0)
+            np.savez(out_capsule_path, floor_z=floor_z, floor_rgb=floor_rgb, n_tris=len(tris))
             return out_capsule_path
 
         def _build_demo_arena_capsule(out_capsule_path, device="cpu", face_res=160):
@@ -123,10 +125,10 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
                         1.0 / torch.where(ray_dirs.abs() > 1e-6, ray_dirs, torch.ones_like(ray_dirs)),
                         torch.full_like(ray_dirs, 1e6),
                     )
-                    for link_idx, (half_ext, box_rgb_np, _) in enumerate(self.dynamic_meshes.meshes):
+                    for link_idx, mesh_rec in enumerate(self.dynamic_meshes.meshes):
                         box_center = dynamic_link_states_w[:, link_idx, :3][:, None, None, :]
-                        half_t = torch.tensor(half_ext, dtype=torch.float32, device=self.device)
-                        box_rgb = torch.tensor(box_rgb_np, dtype=torch.float32, device=self.device)
+                        half_t = torch.tensor(mesh_rec.half_extents, dtype=torch.float32, device=self.device)
+                        box_rgb = torch.tensor(mesh_rec.color_rgb, dtype=torch.float32, device=self.device)
                         t0 = (box_center - half_t - ray_orig) * inv_dirs
                         t1 = (box_center + half_t - ray_orig) * inv_dirs
                         t_enter = torch.minimum(t0, t1).amax(dim=-1)
