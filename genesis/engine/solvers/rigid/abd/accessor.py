@@ -86,7 +86,7 @@ def kernel_wake_up_entities_by_links(
     in collider/data.py) and the equality constraints.
     """
     n_links = links_is_reached.shape[0]
-    # The links written, then their descendants, the parents preceding the children; topology is shared across envs.
+    # The links written, then their descendants, the parents preceding the children. Topology is shared across envs.
     qd.loop_config(serialize=True)
     for _ in range(1):
         for i_l in range(n_links):

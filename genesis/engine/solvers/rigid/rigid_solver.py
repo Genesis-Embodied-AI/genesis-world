@@ -349,6 +349,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.constraint_solver = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
+        # Scratch mask marking the links a link-level write reaches (see 'wake_up_entities')
+        self._links_is_reached: torch.Tensor | None = None
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
@@ -633,6 +635,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
         self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
+            self._links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
                 dofs_link_idx = np.repeat(joints_link_idx, [joint.n_dofs for joint in self.joints])
@@ -2602,11 +2605,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             for name, items_idx in items or (("links_idx", None),):
                 if name == "links_idx":
                     links_idx_t = sanitize_index(items_idx, expected_size=-1, max_size=self.n_links, dim=0, name=name)
-                    links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
                     kernel_wake_up_entities_by_links(
                         links_idx_t,
                         envs_idx_t,
-                        links_is_reached,
+                        self._links_is_reached,
                         self.dyn_state,
                         self.island_state,
                         self.collider.collider_state,
