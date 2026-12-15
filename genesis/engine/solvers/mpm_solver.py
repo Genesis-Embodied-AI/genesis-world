@@ -1799,7 +1799,8 @@ def kernel_apply_particle_constraints(
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
     ):
-        if particle_constraints.is_constrained[i_p, i_b]:
+        # A particle that its entity holds inactive in the environment stays where it is
+        if particle_constraints.is_constrained[i_p, i_b] and mpm_state.particles.is_active[i_p, i_b]:
             vel_delta, _ = func_particle_constraint_vel_delta(
                 i_p, i_b, mpm_state, links_state, particle_constraints, mpm_info
             )

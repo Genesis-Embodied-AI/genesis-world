@@ -252,9 +252,10 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
-# SVD backward near repeated singular values at F = I).
-@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision), kernel_svd (approximate SVD
+# backward near repeated singular values at F = I) and kernel_apply_particle_constraint_reactions, whose launch adds its
+# wrenches to the exact sums of the links where its reversed variant adds them to the external wrenches directly.
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd", "kernel_apply_particle_constraint_reactions")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
