@@ -1,5 +1,5 @@
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import torch
@@ -12,12 +12,29 @@ from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
 from genesis.typing import IndexType, NumericType
-from genesis.utils.misc import BuildableMixin, indices_to_mask, tensor_to_array
+from genesis.utils.data import ENVS, Data, DataKind, Size, field
+from genesis.utils.misc import BuildableMixin, indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 
-from .base_sensor import _select_layout_elems
+from .base_sensor import SENSORS, _select_layout_elems
 
 if TYPE_CHECKING:
     from genesis.options.sensors.options import SensorOptions
+
+
+PROBES = Size("probes")
+
+
+class ProbesInfo(Data, kind=DataKind.CONSTANT):
+    """Per-probe geometry, sensor ownership, and per-environment measured-branch gain of a probe sensor array."""
+
+    probes_sensor_idx: qd.Tensor = field(int, shape=(PROBES,))
+    sensors_probe_start: qd.Tensor = field(int, shape=(SENSORS,))
+    sensors_n_probes: qd.Tensor = field(int, shape=(SENSORS,))
+    positions: qd.Tensor = field((float, 3), shape=(PROBES,))
+    radii: qd.Tensor = field(float, shape=(PROBES,))
+    radii_noise: qd.Tensor = field(float, shape=(PROBES,))
+    normals: qd.Tensor = field((float, 3), shape=(PROBES,))
+    gains: qd.Tensor = field(float, shape=(PROBES, ENVS), kind=DataKind.INFO)
 
 
 @qd.func
@@ -33,6 +50,8 @@ def func_noised_probe_radius(probe_radius: float, probe_radius_noise: float, eps
 
 class ProbeSensorArrayMixin:
     """Array mixin for sensors that register multiple probes in a fused layout."""
+
+    _has_probe_normals: ClassVar[bool] = False
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -115,13 +134,28 @@ class ProbeSensorArrayMixin:
 
         self.total_n_probes = total_n_probes
         self._sensor_probe_start_list = probe_starts
-        self.sensor_probe_start = torch.tensor(probe_starts, dtype=gs.tc_int, device=gs.device)
-        self.n_probes_per_sensor = torch.tensor(probe_layout.sensor_counts, dtype=gs.tc_int, device=gs.device)
-        self.probe_sensor_idx = probe_layout.elem_sensor_idx.to(dtype=gs.tc_int)
-        self.probe_positions = torch.cat(probe_positions_list, dim=0)
-        self.probe_radii = torch.cat(probe_radii_list, dim=0)
-        self.probe_radii_noise = torch.cat(probe_radii_noise_list, dim=0)
-        self.probe_gains = torch.cat(init_gains_list, dim=1)
+        self.probes_info = ProbesInfo(
+            sizes={"probes": total_n_probes, "sensors": self.n_sensors, "envs": n_envs_},
+            unused={ProbesInfo.normals: not self._has_probe_normals},
+        )
+        probes_sensor_idx = probe_layout.elem_sensor_idx.to(dtype=gs.tc_int)
+        positions = torch.cat(probe_positions_list, dim=0)
+        radii = torch.cat(probe_radii_list, dim=0)
+        radii_noise = torch.cat(probe_radii_noise_list, dim=0)
+        init_gains = torch.cat(init_gains_list, dim=1).T.contiguous()
+        qd_from_torch(self.probes_info.probes_sensor_idx, probes_sensor_idx)
+        self.probes_info.sensors_probe_start.from_numpy(np.array(probe_starts, dtype=gs.np_int))
+        self.probes_info.sensors_n_probes.from_numpy(np.array(probe_layout.sensor_counts, dtype=gs.np_int))
+        qd_from_torch(self.probes_info.positions, positions)
+        qd_from_torch(self.probes_info.radii, radii)
+        qd_from_torch(self.probes_info.radii_noise, radii_noise)
+
+        self.probe_sensor_idx = qd_to_torch(self.probes_info.probes_sensor_idx, copy=None)
+        self.probe_positions = qd_to_torch(self.probes_info.positions, copy=None)
+        self.probe_radii = qd_to_torch(self.probes_info.radii, copy=None)
+        qd_from_torch(self.probes_info.gains, init_gains)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
         if self.has_any_gain_resample:
             self.probe_gain_resample_low = torch.cat(gain_low_list, dim=0)
             self.probe_gain_resample_high = torch.cat(gain_high_list, dim=0)
@@ -138,14 +172,19 @@ class ProbeSensorArrayMixin:
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         envs_mask = indices_to_mask(envs_idx)
-        # Resample per-(env, probe) gain for probes whose sensor configured a resample range.
-        if self.has_any_gain_resample and self.probe_gains.numel() > 0:
-            mask = self.probe_has_gain_resample.unsqueeze(0)  # (1, total_n_probes)
-            gain_low = self.probe_gain_resample_low.unsqueeze(0)
-            gain_high = self.probe_gain_resample_high.unsqueeze(0)
-            sub = self.probe_gains[envs_mask]
-            new_gain = torch.rand_like(sub) * (gain_high - gain_low) + gain_low
-            self.probe_gains[envs_mask] = torch.where(mask, new_gain, sub)
+        # Resample per-(env, probe) gain for probes whose sensor configured a resample range
+        if self.has_any_gain_resample and self.total_n_probes > 0:
+            sub = qd_to_torch(self.probes_info.gains, envs_idx, keepdim=False, transpose=True)
+            new_gain = (
+                torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
+                + self.probe_gain_resample_low
+            )
+            self._write_qd_field(
+                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
+            )
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
         # Resample dead mask + values per env for affected probes.
         if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
             prob = self.dead_taxel_probability.unsqueeze(0)  # (1, total_n_probes)
@@ -179,7 +218,7 @@ class ProbeSensorArrayMixin:
                 value = t.reshape((t.shape[0], total_sel))
             else:
                 gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
-        self._set_field(value, self.probe_gains, envs_idx=envs_idx, col_idx=probe_sel)
+        self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self.has_any_probe_gain = True
 
@@ -359,9 +398,14 @@ class ProbeSensorArrayMixin:
 class ProbesWithNormalSensorArrayMixin(ProbeSensorArrayMixin):
     """Array mixin for probe sensors whose probes carry a per-probe outward normal in link-local frame."""
 
+    _has_probe_normals: ClassVar[bool] = True
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        self.probe_local_normal = torch.cat([sensor._probe_local_normal for sensor in self._sensors], dim=0)
+        normals = torch.cat([sensor._probe_local_normal for sensor in self._sensors], dim=0)
+        qd_from_torch(self.probes_info.normals, normals)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
 
 class ProbeSensorMixin(BuildableMixin):

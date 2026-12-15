@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
 import quadrants as qd
@@ -8,16 +9,19 @@ import genesis as gs
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Arrows, Points, Shape
 from genesis.engine.state_change import StateChange
-from genesis.options.sensors import Contact as ContactSensorOptions
-from genesis.options.sensors import ContactForce as ContactForceSensorOptions
+from genesis.options.sensors import Contact as ContactSensorOptions, ContactForce as ContactForceSensorOptions
+from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
 from genesis.utils.geom import inv_transform_by_quat, qd_inv_transform_by_quat, transform_by_quat
+from genesis.utils.misc import qd_to_torch
 
 from .base_sensor import (
+    SENSORS,
     FieldSpec,
     LinkAttachedSensorMixin,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorAttachmentInfo,
     SimpleSensor,
     SimpleSensorArray,
     _resolve_link_selectors,
@@ -29,15 +33,24 @@ if TYPE_CHECKING:
     from genesis.utils.ring_buffer import TensorRingBuffer
 
 
+FILTER_LINKS = Size("filter_links")
+
+
+class ContactFilterInfo(Data, kind=DataKind.CONSTANT):
+    """Per-sensor counterpart-link filter table, padded with -1 so kernels scan unconditionally."""
+
+    filter_links_idx: qd.Tensor = field(int, shape=(SENSORS, FILTER_LINKS))
+
+
 @qd.func
-def _func_is_link_filtered(i_s: int, i_l: int, filter_links_idx: qd.types.ndarray()) -> bool:
+def _func_is_link_filtered(i_s: int, i_l: int, filter_info: ContactFilterInfo) -> bool:
     """Whether link ``i_l`` is in the filter row of sensor ``i_s``.
 
     The -1 padding never matches a real (non-negative) link, so every column can be scanned unconditionally.
     """
     is_filtered = False
-    for j_l_ in range(filter_links_idx.shape[-1]):
-        if filter_links_idx[i_s, j_l_] == i_l:
+    for j_l_ in range(filter_info.filter_links_idx.shape[-1]):
+        if filter_info.filter_links_idx[i_s, j_l_] == i_l:
             is_filtered = True
     return is_filtered
 
@@ -63,20 +76,31 @@ def _drop_filtered_counterpart_contacts(
     is_b[:, filtered_sensor_idx, :] &= ~(link_a[:, None, :, None] == filter_rows).any(dim=-1)
 
 
+class ContactForceState(Data, kind=DataKind.DERIVED):
+    """Per-step raw ground-truth local contact forces of a contact force sensor array."""
+
+    force: qd.Tensor = field((float, 3), shape=(SENSORS, ENVS))
+
+
 @qd.kernel(fastcache=True)
 def _kernel_get_contacts_forces(
-    sensors_link_idx: qd.types.ndarray(),
-    filter_links_idx: qd.types.ndarray(),
-    contact_forces: qd.types.ndarray(),
     contacts_link_a_idx: qd.types.ndarray(),
     contacts_link_b_idx: qd.types.ndarray(),
+    contact_forces: qd.types.ndarray(),
     links_quat: qd.types.ndarray(),
-    output: qd.types.ndarray(),
+    contact_force_state: ContactForceState,
+    attachment_info: SensorAttachmentInfo,
+    filter_info: ContactFilterInfo,
 ):
-    for i_c, i_s, i_b in qd.ndrange(contacts_link_a_idx.shape[-1], sensors_link_idx.shape[-1], output.shape[1]):
+    B = contact_force_state.force.shape[1]
+    for i_s, i_b in qd.ndrange(attachment_info.links_idx.shape[0], B, axes=qd.static(eoa(contact_force_state.force))):
+        contact_force_state.force[i_s, i_b] = qd.Vector.zero(gs.qd_float, 3)
+
+    for i_c, i_s, i_b in qd.ndrange(contacts_link_a_idx.shape[-1], attachment_info.links_idx.shape[0], B):
         i_la = contacts_link_a_idx[i_b, i_c]
         i_lb = contacts_link_b_idx[i_b, i_c]
-        if i_la == sensors_link_idx[i_s] or i_lb == sensors_link_idx[i_s]:
+        i_l = attachment_info.links_idx[i_s]
+        if i_la == i_l or i_lb == i_l:
             quat_a = qd.Vector.zero(gs.qd_float, 4)
             quat_b = qd.Vector.zero(gs.qd_float, 4)
             for i in qd.static(range(4)):
@@ -91,12 +115,10 @@ def _kernel_get_contacts_forces(
             force_b = qd_inv_transform_by_quat(force_vec, quat_b)
 
             # Accumulate the force on whichever side is the sensor link, dropping it when the counterpart is filtered.
-            if i_la == sensors_link_idx[i_s] and not _func_is_link_filtered(i_s, i_lb, filter_links_idx):
-                for i in qd.static(range(3)):
-                    qd.atomic_add(output[i_s, i_b, i], force_a[i])
-            if i_lb == sensors_link_idx[i_s] and not _func_is_link_filtered(i_s, i_la, filter_links_idx):
-                for i in qd.static(range(3)):
-                    qd.atomic_add(output[i_s, i_b, i], force_b[i])
+            if i_la == i_l and not _func_is_link_filtered(i_s, i_lb, filter_info):
+                qd.atomic_add(contact_force_state.force[i_s, i_b], force_a)
+            if i_lb == i_l and not _func_is_link_filtered(i_s, i_la, filter_info):
+                qd.atomic_add(contact_force_state.force[i_s, i_b], force_b)
 
 
 class ContactFilterArrayMixin:
@@ -123,11 +145,13 @@ class ContactFilterArrayMixin:
 
         max_cols = max((len(row) for row in rows), default=0)
         max_cols = max(max_cols, 1)
-        table = torch.full((self.n_sensors, max_cols), -1, dtype=gs.tc_int, device=gs.device)
+        table_np = np.full((self.n_sensors, max_cols), -1, dtype=gs.np_int)
         for i_s, row in enumerate(rows):
             if row:
-                table[i_s, : len(row)] = torch.tensor(row, dtype=gs.tc_int, device=gs.device)
-        self.filter_links_idx = table
+                table_np[i_s, : len(row)] = row
+        self.filter_info = ContactFilterInfo(sizes={"sensors": self.n_sensors, "filter_links": max_cols})
+        self.filter_info.filter_links_idx.from_numpy(table_np)
+        self.filter_links_idx = qd_to_torch(self.filter_info.filter_links_idx, copy=None)
         self.filtered_sensor_idx = torch.tensor(filtered_sensors, dtype=gs.tc_int, device=gs.device)
 
 
@@ -224,6 +248,13 @@ class ContactForceSensorArray(
 ):
     """Array of all rigid contact force sensors."""
 
+    def _build_field_storage(self):
+        if gs.use_zerocopy:
+            self.contact_force_state = None
+            return None
+        self.contact_force_state = ContactForceState(sizes={"sensors": self.n_sensors, "envs": self.n_envs_})
+        return (self.contact_force_state.force,), (None,), (None,)
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
@@ -265,16 +296,16 @@ class ContactForceSensorArray(
             sensors_quat = links_quat[:, self.links_idx]
             raw_data.copy_(inv_transform_by_quat(sensors_force, sensors_quat))
         else:
-            raw_data.zero_()
             _kernel_get_contacts_forces(
-                self.links_idx,
-                self.filter_links_idx,
-                force.contiguous(),
                 link_a.contiguous(),
                 link_b.contiguous(),
+                force.contiguous(),
                 links_quat.contiguous(),
-                raw_data.transpose(0, 1),
+                self.contact_force_state,
+                self.attachment_info,
+                self.filter_info,
             )
+            raw_data.copy_(qd_to_torch(self.contact_force_state.force, transpose=True))
 
     def _post_process(self, tensor: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> torch.Tensor:
         # Saturate at max_force and zero out values below the min_force dead band. Applied after quantization (which
