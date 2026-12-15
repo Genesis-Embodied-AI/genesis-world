@@ -73,11 +73,6 @@ def get_geoms_mesh(link, prefer_visual: bool) -> list[tuple[object, np.ndarray, 
     return geoms_mesh
 
 
-@qd.func
-def func_vec3_at(i_item: int, values: qd.types.ndarray()) -> qd.types.vector(3):
-    return qd.Vector([values[i_item, 0], values[i_item, 1], values[i_item, 2]], dt=float)
-
-
 @dataclass(eq=True, kw_only=False, frozen=True)
 class SensorTrees:
     """The trees of the sensors of a class, as one traversal-kernel argument (see BVHMetadata)."""

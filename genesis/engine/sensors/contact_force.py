@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
 import quadrants as qd
@@ -10,9 +12,12 @@ from genesis.engine.render_context import Arrows, Points, Shape
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Contact as ContactSensorOptions
 from genesis.options.sensors import ContactForce as ContactForceSensorOptions
+from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
 from genesis.utils.geom import inv_transform_by_quat, transform_by_quat
+from genesis.utils.misc import qd_to_torch
 
 from .base_sensor import (
+    SENSORS,
     LinkAttachedSensorMixin,
     RigidSensorArrayMixin,
     RigidSensorMixin,
@@ -26,17 +31,25 @@ if TYPE_CHECKING:
     from genesis.utils.ring_buffer import TensorRingBuffer
 
 
+MAX_FILTER_LINKS = Size("max_filter_links")
+
+
+class ContactFilterInfo(Data, kind=DataKind.CONSTANT):
+    """Per-sensor counterpart link filter table, padded with -1."""
+
+    filter_links_idx: qd.Tensor = field(int, shape=(SENSORS, MAX_FILTER_LINKS))
+
+
 @qd.func
-def _func_is_link_filtered(i_s: int, i_l: int, filter_links_idx: qd.types.ndarray()):
+def _func_is_link_filtered(i_s: int, i_l: int, contact_filter_info: ContactFilterInfo) -> bool:
     """Whether link ``i_l`` is in the filter row of sensor ``i_s``.
 
-    The -1 padding never matches a real (non-negative) link, so every column can be scanned unconditionally.
+    The -1 padding never matches a real (non-negative) link, so every column is scanned unconditionally.
     """
     is_filtered = False
-    for j_l_ in range(filter_links_idx.shape[-1]):
-        if filter_links_idx[i_s, j_l_] == i_l:
+    for j_l_ in range(contact_filter_info.filter_links_idx.shape[1]):
+        if contact_filter_info.filter_links_idx[i_s, j_l_] == i_l:
             is_filtered = True
-            break
     return is_filtered
 
 
@@ -90,12 +103,19 @@ class ContactFilterArrayMixin:
 
         max_cols = max((len(row) for row in rows), default=0)
         max_cols = max(max_cols, 1)
-        table = torch.full((self.n_sensors, max_cols), -1, dtype=gs.tc_int, device=gs.device)
+        table_np = np.full((self.n_sensors, max_cols), -1, dtype=gs.np_int)
         for i_s, row in enumerate(rows):
             if row:
-                table[i_s, : len(row)] = torch.tensor(row, dtype=gs.tc_int, device=gs.device)
-        self.filter_links_idx = table
+                table_np[i_s, : len(row)] = row
+        self.contact_filter_info = ContactFilterInfo(sizes={"sensors": self.n_sensors, "max_filter_links": max_cols})
+        self.contact_filter_info.filter_links_idx.from_numpy(table_np)
+        self.filter_links_idx = qd_to_torch(self.contact_filter_info.filter_links_idx, copy=False)
         self.filtered_sensor_idx = torch.tensor(filtered_sensors, dtype=gs.tc_int, device=gs.device)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "contact_filter_info")
 
 
 class ContactSensorArray(ContactFilterArrayMixin, SimpleSensorArray[ContactSensorOptions, torch.Tensor]):

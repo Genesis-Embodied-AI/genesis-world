@@ -231,15 +231,30 @@ def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.Tensor, eps:
     return area
 
 
+@qd.func
+def _func_conductivity_eff(conductivity_a: float, conductivity_b: float, eps: float) -> float:
+    """Return the effective conductivity of two conductors in series, their harmonic mean regularized by eps."""
+    return gs.qd_float(2.0) * conductivity_a * conductivity_b / (conductivity_a + conductivity_b + eps)
+
+
 @qd.kernel(fastcache=True)
-def _kernel_compute_contact_areas(
+def _kernel_contact_heat(
+    dt: float,
+    output: qd.Tensor,
     dyn_state: DynState,
     collider_state: ColliderState,
     temperature_state: TemperatureGridState,
+    sensors_cache_info: SensorsCacheInfo,
+    links_info: SensorsLinksInfo,
+    temperature_info: TemperatureGridInfo,
     eps: float,
+    has_links_temp: qd.template(),
 ):
-    """Compute the contact patch area for each active contact, shared equally among contacts of the same link pair."""
-    B = temperature_state.contact_area.shape[1]
+    """Compute per-contact areas and apply conductive contact heat transfer to sensor grids and links in one launch."""
+    B = output.shape[1]
+    n_sensors = links_info.links_idx.shape[0]
+
+    # Contact patch area per active contact, shared equally among contacts of the same link pair
     for i_b in range(B):
         for i_c in range(temperature_state.contact_area.shape[0]):
             temperature_state.contact_area[i_c, i_b] = gs.qd_float(0.0)
@@ -323,30 +338,6 @@ def _kernel_compute_contact_areas(
                 for i_v in range(n_contacts_group):
                     j_c_ = gs.qd_int(temperature_state.contact_area_scratch[i_v, _SCRATCH_IDX.GROUP_CONTACT_IDX, i_b])
                     temperature_state.contact_area[j_c_, i_b] = area_per_contact
-
-
-@qd.func
-def _func_conductivity_eff(conductivity_a: float, conductivity_b: float, eps: float) -> float:
-    """Return the effective conductivity of two conductors in series, their harmonic mean regularized by eps."""
-    return gs.qd_float(2.0) * conductivity_a * conductivity_b / (conductivity_a + conductivity_b + eps)
-
-
-@qd.kernel(fastcache=True)
-def _kernel_contact_heat(
-    dt: float,
-    output: qd.Tensor,
-    dyn_state: DynState,
-    collider_state: ColliderState,
-    temperature_state: TemperatureGridState,
-    sensors_cache_info: SensorsCacheInfo,
-    links_info: SensorsLinksInfo,
-    temperature_info: TemperatureGridInfo,
-    eps: float,
-    has_links_temp: qd.template(),
-):
-    """Apply conductive contact heat transfer to every sensor voxel grid and, when enabled, every link."""
-    B = output.shape[1]
-    n_sensors = links_info.links_idx.shape[0]
 
     # Grid update: only for contacts that involve a sensorized link
     for i_s, i_b in qd.ndrange(n_sensors, B):
@@ -733,14 +724,8 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         # Flush torch writes to raw_data before Quadrants kernels read it on Metal
         if gs.backend == gs.metal:
             torch.mps.synchronize()
-        # 3) Contact heat transfer
+        # 3) Contact heat transfer (contact patch areas and conduction packed in one launch)
         collider_state = solver.collider.collider_state
-        _kernel_compute_contact_areas(
-            solver.dyn_state,
-            collider_state,
-            self.temperature_state,
-            gs.EPS,
-        )
         _kernel_contact_heat(
             dt,
             self.sensors_state.ground_truth_cache,

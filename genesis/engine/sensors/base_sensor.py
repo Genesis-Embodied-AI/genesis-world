@@ -689,12 +689,10 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 measured_return_buf, idx=self._ground_truth_return_timeline.idx
             )
             self._return_cache = torch.zeros(cache_shape, dtype=return_dtype, device=gs.device)
-            self._ground_truth_return_cache = torch.zeros(cache_shape, dtype=return_dtype, device=gs.device)
         else:
             self._ground_truth_return_timeline = None
             self._measured_return_timeline = None
             self._return_cache = self._intermediate_cache
-            self._ground_truth_return_cache = self._ground_truth_cache
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
 
     @property
@@ -722,7 +720,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             )
             yield ScalarItem("return_timeline_idx", DataKind.STATE, self._ground_truth_return_timeline, "cursor")
             yield ArrayItem("return_cache", DataKind.STATE, self._return_cache, envs_axis=0)
-            yield ArrayItem("ground_truth_return_cache", DataKind.STATE, self._ground_truth_return_cache, envs_axis=0)
 
     def load_checkpoint(
         self,
@@ -753,7 +750,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 self._ground_truth_return_timeline.rotate()
                 self._measured_return_timeline.set(measured_projected)
                 self._ground_truth_return_timeline.set(ground_truth_projected)
-                self._ground_truth_return_cache.copy_(self._ground_truth_return_timeline.at(0, copy=False))
                 self._apply_delay(self._measured_return_timeline, self._return_cache)
         # The readings sample the sensors as they stand (see 'Shape.invalidated_by')
         for sensor in self._sensors:
@@ -788,7 +784,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 ring.buffer[(slice(None), *envs_mask)] = 0
         if self._return_cache is not self._intermediate_cache:
             self._return_cache[envs_mask] = 0
-            self._ground_truth_return_cache[envs_mask] = 0
 
     def destroy(self) -> None:
         """Release the resources of the type, when the scene is destroyed."""
@@ -813,8 +808,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             tensor = blocks[0] if len(blocks) == 1 else torch.cat(blocks, dim=1)
         else:
             # The return cache `step` populated; _get_formatted_data selects the environments from it
-            return_cache = self._ground_truth_return_cache if is_ground_truth else self._return_cache
-            tensor = return_cache[:, cache_slice]
+            tensor = self._ground_truth_return(is_ground_truth)[:, cache_slice]
         return self._get_formatted_data(i_s, tensor, envs_idx, is_fresh=history_length > 0)
 
     def read_all(
@@ -838,7 +832,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         if max_history > 0:
             tensor = self._gather_history(max_history, is_ground_truth)[indices_to_mask(envs_idx, None, cols)]
         else:
-            return_cache = self._ground_truth_return_cache if is_ground_truth else self._return_cache
+            return_cache = self._ground_truth_return(is_ground_truth)
             mask = indices_to_mask(envs_idx, cols)
             tensor = return_cache[mask]
             # Advanced indexing already returns a fresh tensor, so only basic slicing aliases the cached buffer.
@@ -848,6 +842,17 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             tensor = tensor[0]
         return tensor
 
+    def _ground_truth_return(self, is_ground_truth: bool) -> torch.Tensor:
+        """Return the cache of the requested branch, as the last step left it.
+
+        The measured branch reads the return cache that delay sampling fills. The ground-truth branch has no delay and
+        reads slot 0 of its return ring directly, or the ground-truth cache when the type allocates no return ring.
+        """
+        if not is_ground_truth:
+            return self._return_cache
+        if self._ground_truth_return_timeline is not None:
+            return self._ground_truth_return_timeline.at(0, copy=False)
+        return self._ground_truth_cache
     def _gather_history(self, history_length: int, is_ground_truth: bool) -> torch.Tensor:
         """The last ``history_length`` post-everything snapshots of the type, as a fresh ``(B, H, cols)`` tensor."""
         # The return-space ring records the final value observed at each step; the intermediate ring holds
