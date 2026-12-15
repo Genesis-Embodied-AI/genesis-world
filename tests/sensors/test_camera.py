@@ -238,6 +238,18 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     assert_equal(raster_cam0.read().rgb, default_frame)
     scene.reset(state=shifted_state)
     assert_equal(raster_cam0.read().rgb, shifted_frame)
+    scene.reset(state=default_state)
+    assert_equal(raster_cam0.read().rgb, default_frame)
+
+    # A checkpoint carries the frames, so a scene put back in it serves them as they were rendered, and the frame of a
+    # camera that had not rendered when the checkpoint was read is rendered from the state put back
+    checkpoint = scene.__getstate__()
+    sphere.set_pos(pos=(0.0, 1.0, 2.0))
+    assert_equal(raster_cam0.read().rgb, shifted_frame)
+    shifted_frame_cam1 = raster_cam1.read().rgb.clone()
+    scene.__setstate__(checkpoint)
+    assert_equal(raster_cam0.read().rgb, default_frame)
+    assert (raster_cam1.read().rgb != shifted_frame_cam1).any()
 
 
 @pytest.mark.required

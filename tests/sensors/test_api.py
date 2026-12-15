@@ -187,11 +187,11 @@ def test_pipeline_contract(tol):
             super().reset(envs_idx)
             self.step_counter = 0
 
-        def _update_raw_data(self, raw_data):
+        def _update_raw_data(self):
             # Same scalar raw value across all components and envs; per-component divergence is introduced by the
             # downstream hook vectors. 1-indexed step.
             self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
+            self._ground_truth_cache.fill_(float(self.step_counter))
 
         def _apply_physics_imperfections(self, slot_0, timeline):
             slot_0.add_(self.physics_imp)
@@ -247,9 +247,9 @@ def test_pipeline_contract(tol):
             super().reset(envs_idx)
             self.step_counter = 0
 
-        def _update_raw_data(self, raw_data):
+        def _update_raw_data(self):
             self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
+            self._ground_truth_cache.fill_(float(self.step_counter))
 
     class FakeSimpleSensor(SimpleSensor[FakeSimpleOptions, FakeSimpleSensorArray]):
         pass
@@ -416,9 +416,9 @@ def test_pipeline_contract_uint8_delay(tol):
             super().reset(envs_idx)
             self.step_counter = 0
 
-        def _update_raw_data(self, raw_data):
+        def _update_raw_data(self):
             self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
+            self._ground_truth_cache.fill_(float(self.step_counter))
 
         def _post_process(self, tensor, timeline, *, is_measured):
             return tensor.clamp(0, 255).to(torch.uint8)

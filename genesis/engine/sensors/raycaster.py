@@ -1,6 +1,8 @@
 import math
+from collections.abc import Iterator
 from typing import NamedTuple
 
+import numpy as np
 import torch
 
 import genesis as gs
@@ -8,8 +10,17 @@ from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Raycaster as RaycasterOptions
 from genesis.typing import IndexType
+from genesis.utils.data import ConfigItem, DataItem, iter_data
 from genesis.utils.geom import normalize, transform_by_quat, transform_by_trans_quat
-from genesis.utils.raycast_qd import RaycastTarget, RaycastWorldTarget, get_raycast_targets, kernel_cast_rays
+from genesis.utils.misc import qd_to_torch, tensor_to_array
+from genesis.utils.raycast_qd import (
+    RaycasterInfo,
+    RaycasterScratch,
+    RaycastTarget,
+    RaycastWorldTarget,
+    get_raycast_targets,
+    kernel_cast_rays,
+)
 
 from .base_sensor import (
     KinematicSensorArrayMixin,
@@ -117,33 +128,47 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             points_to_sensor_idx.extend([i_s] * num_rays)
             total_n_rays += num_rays
 
-        self.ray_starts = torch.cat(ray_starts_list, dim=0)
-        self.ray_dirs = torch.cat(ray_dirs_list, dim=0)
         self._sensors_rays_slices = [
             slice(start, start + count) for start, count in zip(sensor_point_offsets, sensor_point_counts)
         ]
-        self.points_to_sensor_idx = torch.tensor(points_to_sensor_idx, dtype=gs.tc_int, device=gs.device)
-        self.sensor_cache_offsets = torch.tensor(self._sensors_cache_offset, dtype=gs.tc_int, device=gs.device)
-        self.sensor_point_offsets = torch.tensor(sensor_point_offsets, dtype=gs.tc_int, device=gs.device)
-        self.sensor_point_counts = torch.tensor(sensor_point_counts, dtype=gs.tc_int, device=gs.device)
-        self.sensor_return_points = torch.tensor(
-            [sensor.options.return_points for sensor in self._sensors], dtype=gs.tc_bool, device=gs.device
+        self.raycaster_info = RaycasterInfo(sizes={"raycaster_rays": total_n_rays, "raycaster_sensors": self.n_sensors})
+        self.raycaster_info.rays_sensor_idx.from_numpy(np.array(points_to_sensor_idx, dtype=gs.np_int))
+        self.raycaster_info.ray_starts.from_numpy(tensor_to_array(torch.cat(ray_starts_list, dim=0), dtype=gs.np_float))
+        self.raycaster_info.ray_dirs.from_numpy(tensor_to_array(torch.cat(ray_dirs_list, dim=0), dtype=gs.np_float))
+        self.raycaster_info.max_ranges.from_numpy(
+            np.array([sensor.options.max_range for sensor in self._sensors], dtype=gs.np_float)
         )
-        self.return_world_frame = torch.tensor(
-            [sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.tc_bool, device=gs.device
+        self.raycaster_info.no_hit_values.from_numpy(
+            np.array([sensor.options.no_hit_value for sensor in self._sensors], dtype=gs.np_float)
         )
-        self.max_ranges = torch.tensor(
-            [sensor.options.max_range for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        self.raycaster_info.return_world_frame.from_numpy(
+            np.array([sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.np_bool)
         )
-        self.no_hit_values = torch.tensor(
-            [sensor.options.no_hit_value for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        self.raycaster_info.sensor_cache_offsets.from_numpy(np.array(self._sensors_cache_offset, dtype=gs.np_int))
+        self.raycaster_info.sensor_point_offsets.from_numpy(np.array(sensor_point_offsets, dtype=gs.np_int))
+        self.raycaster_info.sensor_point_counts.from_numpy(np.array(sensor_point_counts, dtype=gs.np_int))
+        self.raycaster_info.sensor_return_points.from_numpy(
+            np.array([sensor.options.return_points for sensor in self._sensors], dtype=gs.np_bool)
         )
+        self.ray_starts = qd_to_torch(self.raycaster_info.ray_starts, copy=False)
+        self.ray_dirs = qd_to_torch(self.raycaster_info.ray_dirs, copy=False)
 
         # Link-pose scratch buffers filled per step from solver_groups. Identity quat is baked in so static sensors
         # keep identity poses and the cast kernel applies their pos_offset / euler_offset in world frame.
-        self.links_pos = torch.zeros((self.n_envs_, self.n_sensors, 3), dtype=gs.tc_float, device=gs.device)
-        self.links_quat = torch.zeros((self.n_envs_, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
+        self.raycaster_scratch = RaycasterScratch(
+            sizes={"raycaster_sensors": self.n_sensors, "envs": self.n_envs_}, env_first=True
+        )
+        self.links_pos = qd_to_torch(self.raycaster_scratch.links_pos, transpose=True, copy=False)
+        self.links_quat = qd_to_torch(self.raycaster_scratch.links_quat, transpose=True, copy=False)
         self.links_quat[:, :, 0] = 1.0
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "raycaster_info")
+        yield from iter_data(self, "raycaster_scratch")
 
     def _get_return_format(self, sensor: Sensor) -> tuple[tuple[int, ...], ...]:
         shape = sensor.options.pattern.return_shape
@@ -168,7 +193,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
     def _sensor_rays_slice(self, i_s: int) -> slice:
         return self._sensors_rays_slices[i_s]
 
-    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+    def _update_raw_data(self) -> None:
         # The targets were already refreshed once this step by SensorManager (see RaycastContext.update)
         targets = self._raycast_context.targets
 
@@ -183,23 +208,16 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 quat = quat[None]
             links_pos[:, group.sensor_cols, :] = pos
             links_quat[:, group.sensor_cols, :] = quat
+        # On Metal, the pose writes stay on the torch stream until synced before the cast kernels read them
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
         # The targets cast in one launch each, chained into one output buffer (see kernel_cast_rays)
         for i_target, target in enumerate(targets):
             kernel_cast_rays(
-                self.points_to_sensor_idx,
-                links_pos,
-                links_quat,
-                self.ray_starts,
-                self.ray_dirs,
-                self.max_ranges,
-                self.no_hit_values,
-                self.return_world_frame,
-                self.sensor_cache_offsets,
-                self.sensor_point_offsets,
-                self.sensor_point_counts,
-                self.sensor_return_points,
-                raw_data,
+                self.sensors_state.ground_truth_cache,
+                self.raycaster_scratch,
+                self.raycaster_info,
                 target,
                 eps=gs.EPS,
                 is_merge=i_target > 0,

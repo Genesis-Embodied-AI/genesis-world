@@ -929,6 +929,15 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
             max_size=1,
         ),
     )
+    # A sensor with a delay, a history and noise, so its rings, random measured values and INFO mutations are part of
+    # the recorded state
+    imu = box.add_sensor(
+        gs.sensors.IMU(
+            delay=2 * scene.sim.dt,
+            history_length=3,
+            acc_noise=(0.1, 0.1, 0.1),
+        )
+    )
     scene.build(n_envs=n_envs)
     # The inputs of a step are recorded whether a setter or a pre-step callback writes them
     # The target follows the count of steps the loop below completed, which a vetoed step leaves as it is
@@ -940,7 +949,7 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     scene.register_pre_step_callback(lambda: is_paused)
     # A frame is the state a step starts from, so the record of frame i is read right before step i. A model parameter
     # changed by a setter halfway is recorded with the frames from there on.
-    states, links_poses, ghosts_pos, times, kps, contacts, dofs_accs = [], [], [], [], [], [], []
+    states, links_poses, ghosts_pos, times, kps, contacts, dofs_accs, imu_reads = [], [], [], [], [], [], [], []
     for i_step in range(N_STEPS):
         steps_count[0] = i_step
         if i_step == VETO_STEP:
@@ -950,6 +959,7 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         ghost.set_dofs_position([0.01 * i_step, 0.0, 0.0, 0.0, 0.0, 0.0])
         if i_step == N_STEPS // 2:
             arm.set_dofs_kp(2.0 * arm.get_dofs_kp())
+            imu.set_bias((1.5, -2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
         states.append(scene.rigid_solver.get_state())
         links_poses.append((scene.rigid_solver.get_links_pos(), scene.rigid_solver.get_links_quat()))
         kps.append(arm.get_dofs_kp())
@@ -957,10 +967,12 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         times.append(scene.get_time())
         contacts.append(box.get_contacts())
         dofs_accs.append(scene.rigid_solver.get_dofs_acc())
+        imu_reads.append((imu.read(), imu.read_ground_truth()))
         # The last frame follows the step consuming this wrench, so a replay from it steps without
         if i_step == N_STEPS - 2:
             box.base_link.apply_external_force((0.0, 0.0, 5.0))
         scene.step()
+    final_imu_read = imu.read_ground_truth()
     final_state = scene.rigid_solver.get_state()
     final_force = box.get_contacts()["force_a"]
     scene.reset()
@@ -981,16 +993,29 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     # A frame holds the wall time of every phase of the step that reached its state, which a vetoed step in between
     # leaves as it is. No step led to the first frame, and no step ran between the reset and the stop, which leave the
     # timings as they were.
+    expected_phases = {
+        "step",
+        "period",
+        "physics",
+        "sensors",
+        "sensors/IMUSensor",
+        "recorders",
+        "rendering",
+        "video",
+    }
     for trajectory in trajectories:
-        assert set(trajectory.timings(0)) == {"step", "period", "physics", "sensors", "recorders", "rendering", "video"}
+        assert set(trajectory.timings(0)) == expected_phases
         assert np.isnan(list(trajectory.timings(0).values())).all()
         assert_equal(list(trajectory.timings(-1).values()), list(trajectory.timings(-2).values()))
         for index in range(1, N_STEPS + 1):
             timings = trajectory.timings(index)
-            assert set(timings) == {"step", "period", "physics", "sensors", "recorders", "rendering", "video"}
+            assert set(timings) == expected_phases
             assert (
-                timings["step"] >= sum(time for phase, time in timings.items() if phase not in ("step", "period")) > 0
+                timings["step"]
+                >= sum(time for phase, time in timings.items() if phase not in ("step", "period") and "/" not in phase)
+                > 0
             )
+            assert timings["sensors"] >= timings["sensors/IMUSensor"] >= 0
             # The first step has no previous one to measure its period from
             assert np.isnan(timings["period"]) == (index == 1)
     for index, (state, (links_pos, links_quat), ghost_pos, time, kp, box_contacts, dofs_acc) in enumerate(
@@ -1062,6 +1087,27 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     for name in DOFS_NAMES:
         assert_equal(replayed_state.arrays[name], final_state.arrays[name])
     assert_equal(replay_scene.entities[1].get_contacts()["force_a"], final_force)
+    # The description carries no sensor, so the scene loaded from the file reads none, and the frames put the sensors
+    # of the scene that recorded them back where they stood, delayed and noisy measured values and INFO setters
+    # included, in both modes
+    assert not replay_scene.sim._sensor_manager.sensors
+    for trajectory in (Trajectory(exact_path, scene=scene), Trajectory(minimal_path, scene=scene)):
+        for index, (measured, ground_truth) in enumerate(imu_reads):
+            trajectory.seek(index)
+            for replayed, recorded in zip((*imu.read(), *imu.read_ground_truth()), (*measured, *ground_truth)):
+                assert_equal(replayed, recorded)
+            expected_bias = (1.5, -2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0) if index >= N_STEPS // 2 else 0.0
+            assert_equal(imu._array.bias, expected_bias)
+        # The ground truth of the step after a frame follows from the state put back (bit-for-bit in exact mode, within
+        # tol in minimal mode where forward kinematics recomputes the derived link poses); the measured value draws new
+        # noise
+        trajectory.seek(N_STEPS - 1)
+        scene.step()
+        for replayed, recorded in zip(imu.read_ground_truth(), final_imu_read):
+            if trajectory.mode == "exact":
+                assert_equal(replayed, recorded)
+            else:
+                assert_allclose(replayed, recorded, tol=tol)
     # A minimal frame derives the poses of every environment from the state it restores, whichever environments a
     # setter changed before.
     replay_scene.entities[1].set_pos((0.0, 0.0, 5.0), envs_idx=[0] if n_envs else None)

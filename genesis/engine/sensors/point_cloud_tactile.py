@@ -1,5 +1,6 @@
 import dataclasses
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Final, NamedTuple
 
@@ -20,7 +21,7 @@ from genesis.options.sensors import (
     ProximityTaxel as ProximityTaxelOptions,
 )
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
 from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from genesis.utils.point_cloud import sample_mesh_point_cloud
 from genesis.utils.raycast_qd import CandidateGeoms, ClosestQuery, func_sphere_intersects_aabb
@@ -1752,6 +1753,12 @@ class ElastomerTaxelSensorArray(
                 sdf_info=None if is_raycast else solver.collider.sdf.sdf_info,
                 closest_query=closest_queries[1] if is_raycast else None,
             )
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        if self.surface_query is not None:
+            yield from iter_data(self.surface_query, "surface")
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)

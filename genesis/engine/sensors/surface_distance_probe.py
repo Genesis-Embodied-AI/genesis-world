@@ -1,4 +1,5 @@
 import dataclasses
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -15,20 +16,23 @@ from genesis.engine.solvers.rigid.data import DynState
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import SurfaceDistanceProbe as SurfaceDistanceProbeOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, field
-from genesis.utils.misc import indices_to_mask
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
+from genesis.utils.misc import indices_to_mask, qd_to_torch
 from genesis.utils.raycast_qd import closest_point_on_triangle, func_sphere_intersects_aabb
 
 from .base_sensor import (
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorsCacheInfo,
+    SensorsLinksInfo,
+    SensorsState,
     SimpleSensor,
     SimpleSensorArray,
     func_sensor_link_pose,
 )
-from .probe import ProbeSensorArrayMixin, ProbeSensorMixin, func_noised_probe_radius
-from .tactile_shared import BVHMetadata, SensorTrees, func_vec3_at, get_geoms_mesh
+from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, func_noised_probe_radius
+from .tactile_shared import BVHMetadata, SensorTrees, get_geoms_mesh
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
@@ -52,6 +56,13 @@ class ClosestPoints(Data, kind=DataKind.SCRATCH, shape=(SURFACE_PROBES, ENVS)):
     """The closest point of the triangles of a tree to each probe, in the frame of the tree."""
 
     point: qd.Tensor = field((float, 3))
+
+
+class SurfaceDistanceState(Data, kind=DataKind.STATE, shape=(PROBES, ENVS)):
+    """World-frame nearest surface points of every probe, for the nominal and noisy-radius queries."""
+
+    nearest_positions: qd.Tensor = field((float, 3))
+    nearest_positions_measured: qd.Tensor = field((float, 3))
 
 
 @qd.data_oriented
@@ -141,20 +152,15 @@ class TriangleMeshBVH(BVHMetadata):
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def _kernel_surface_distance_probe_bvh(
-    probes_sensor_idx: qd.types.ndarray(),
-    sensors_link_idx: qd.types.ndarray(),
-    sensors_cache_start: qd.types.ndarray(),
-    sensors_probe_start: qd.types.ndarray(),
-    probes_pos_local: qd.types.ndarray(),
-    probes_radius: qd.types.ndarray(),
-    probes_radius_noise: qd.types.ndarray(),
+    i_slot: int,
+    dyn_state: DynState,
+    sensors_state: SensorsState,
+    surface_state: SurfaceDistanceState,
+    sensors_cache_info: SensorsCacheInfo,
+    links_info: SensorsLinksInfo,
+    probes_info: ProbesInfo,
     bvh: SensorTrees,
     closest_query: qd.template(),
-    positions_gt: qd.types.ndarray(),
-    positions_measured: qd.types.ndarray(),
-    output_gt: qd.types.ndarray(),
-    output_measured: qd.types.ndarray(),
-    dyn_state: DynState,
     eps: float,
 ):
     """Find the closest point of the tracked triangles to each probe in every environment, within its radius.
@@ -162,18 +168,18 @@ def _kernel_surface_distance_probe_bvh(
     The probe goes into the frame of the tracked link of each tree of its sensor, which the search walks (see
     ClosestTriangle). A single search within the larger of the nominal radius and the noised one serves both: a branch
     whose radius holds no triangle reads its radius as distance and the probe as closest point. The closest points
-    in the world are written to `positions_*` and the distances to `output_*`.
+    in the world are written to ``surface_state`` and the distances to slot ``i_slot`` of ``sensors_state`` timelines.
     """
-    for i_p, i_b in qd.ndrange(probes_pos_local.shape[0], output_gt.shape[0]):
-        i_s = probes_sensor_idx[i_p]
-        i_l_sensor = sensors_link_idx[i_s]
+    for i_p, i_b in qd.ndrange(probes_info.positions.shape[0], surface_state.nearest_positions.shape[1]):
+        i_s = probes_info.sensor_idx[i_p]
+        i_l_sensor = links_info.links_idx[i_s]
         link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-        probe_pos = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probes_pos_local), link_pos, link_quat)
+        probe_pos = gu.qd_transform_by_trans_quat(probes_info.positions[i_p], link_pos, link_quat)
 
-        radius_gt = probes_radius[i_p]
+        radius_gt = probes_info.radii[i_p]
         radius_m = radius_gt
-        if probes_radius_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probes_radius_noise[i_p], eps)
+        if probes_info.radii_noise[i_p] > eps:
+            radius_m = func_noised_probe_radius(radius_gt, probes_info.radii_noise[i_p], eps)
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
@@ -202,18 +208,17 @@ def _kernel_surface_distance_probe_bvh(
                 dist_sq = dist_sq_tree
                 point = gu.qd_transform_by_trans_quat(closest_query.points.point[i_p, i_b], track_pos, track_quat)
 
-        i_cache = sensors_cache_start[i_s] + i_p - sensors_probe_start[i_s]
+        i_cache = sensors_cache_info.cache_start[i_s] + i_p - probes_info.sensor_probe_start[i_s]
         point_gt = probe_pos
         if dist_sq < radius_gt * radius_gt:
             point_gt = point
         point_m = probe_pos
         if dist_sq < radius_m * radius_m:
             point_m = point
-        output_gt[i_b, i_cache] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
-        output_measured[i_b, i_cache] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
-        for i in qd.static(range(3)):
-            positions_gt[i_b, i_p, i] = point_gt[i]
-            positions_measured[i_b, i_p, i] = point_m[i]
+        sensors_state.ground_truth_timeline[i_slot, i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
+        sensors_state.measured_timeline[i_slot, i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
+        surface_state.nearest_positions[i_p, i_b] = point_gt
+        surface_state.nearest_positions_measured[i_p, i_b] = point_m
 
 
 class SurfaceDistanceProbeSensorArray(
@@ -243,13 +248,18 @@ class SurfaceDistanceProbeSensorArray(
             self.bvh.append_sensor(np.asarray(tracked_links_idx, dtype=gs.np_int), self.solver)
 
         self.bvh.build_closest_query(self.total_n_probes, self.n_envs_)
+        self.surface_state = SurfaceDistanceState(
+            sizes={"probes": self.total_n_probes, "envs": self.n_envs_}, env_first=True
+        )
+        self.nearest_positions = qd_to_torch(self.surface_state.nearest_positions, transpose=True, copy=False)
+        self.nearest_positions_measured = qd_to_torch(
+            self.surface_state.nearest_positions_measured, transpose=True, copy=False
+        )
 
-        self.nearest_positions = torch.zeros(
-            (self.n_envs_, self.total_n_probes, 3), dtype=gs.tc_float, device=gs.device
-        )
-        self.nearest_positions_measured = torch.zeros(
-            (self.n_envs_, self.total_n_probes, 3), dtype=gs.tc_float, device=gs.device
-        )
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "surface_state")
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
@@ -260,25 +270,20 @@ class SurfaceDistanceProbeSensorArray(
         self.nearest_positions_measured[envs_mask] = 0.0
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
-        ground_truth_slot_0.zero_()
-        measured_slot_0.zero_()
         _kernel_surface_distance_probe_bvh(
-            self.probe_sensor_idx,
-            self.links_idx,
-            self.sensor_cache_start,
-            self.sensor_probe_start,
-            self.probe_positions,
-            self.probe_radii,
-            self.probe_radii_noise,
+            int(self._measured_timeline.idx),
+            self.solver.dyn_state,
+            self.sensors_state,
+            self.surface_state,
+            self.sensors_cache_info,
+            self.links_info,
+            self.probes_info,
             self.bvh.sensor_trees,
             self.bvh.closest_query,
-            self.nearest_positions,
-            self.nearest_positions_measured,
-            ground_truth_slot_0,
-            measured_slot_0,
-            self.solver.dyn_state,
             eps=gs.EPS,
         )
+        if gs.backend == gs.metal:
+            qd.sync()
 
     def _nearest_points_slice(self, i_s: int) -> slice:
         start = self._sensor_probe_start_list[i_s]

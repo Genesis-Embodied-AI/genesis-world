@@ -1,5 +1,5 @@
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -14,7 +14,7 @@ import genesis.utils.geom as gu
 from genesis.engine.bvh import BVHPackedTrees, build_packed_bvh
 from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin, SensorOptions
 from genesis.typing import IndexType
-from genesis.utils.data import opt_in
+from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, opt_in
 from genesis.utils.misc import gaussian_crosstalk_kernel, indices_to_mask
 from genesis.utils.sdf import SDFInfo
 
@@ -370,6 +370,13 @@ class ViscoelasticHysteresisArrayMixin:
             self.viscoelastic_alpha_row = torch.empty((0,), dtype=gs.tc_float, device=gs.device)
             self.viscoelastic_xi = torch.empty((0, 0), dtype=gs.tc_float, device=gs.device)
             self.viscoelastic_prev_input = torch.empty((0, 0), dtype=gs.tc_float, device=gs.device)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        if self.has_any_hysteresis:
+            yield ArrayItem("viscoelastic_xi", DataKind.STATE, self.viscoelastic_xi, envs_axis=0)
+            yield ArrayItem("viscoelastic_prev_input", DataKind.STATE, self.viscoelastic_prev_input, envs_axis=0)
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)

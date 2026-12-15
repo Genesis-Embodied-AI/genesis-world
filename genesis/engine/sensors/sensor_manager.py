@@ -159,6 +159,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
             array.reset(envs_idx)
 
     def step(self) -> None:
+        if not self._arrays:
+            return
+        # Flush any torch zero-copy writes made by sensor setters between steps before the sensor kernels read them
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
         # Each shared context is refreshed once per step, before the arrays read it
         for context in self._shared_contexts.values():
             context.update()
@@ -208,6 +213,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
     def sim(self) -> "Simulator":
         """The simulator the sensors of the manager read."""
         return self._sim
+
+    @property
+    def arrays(self) -> dict[str, SensorArray]:
+        """The sensor arrays of the scene, keyed by the class name of the sensor type each owns."""
+        return {sensor_cls.__name__: array for sensor_cls, array in self._arrays.items()}
 
     @property
     def sensors(self) -> "gs.List[Sensor]":

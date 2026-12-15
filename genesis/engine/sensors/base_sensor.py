@@ -16,12 +16,25 @@ import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
+from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumArrayType, NumericType
+from genesis.utils.data import (
+    ENVS,
+    ArrayItem,
+    ConfigItem,
+    Data,
+    DataItem,
+    DataKind,
+    ScalarItem,
+    Size,
+    field,
+    iter_data,
+)
 from genesis.utils.geom import euler_to_quat
-from genesis.utils.misc import BatchedMixin, BuildableMixin, assign_indexed_tensor, indices_to_mask
+from genesis.utils.misc import BatchedMixin, BuildableMixin, assign_indexed_tensor, indices_to_mask, qd_to_torch
 from genesis.utils.ring_buffer import TensorRingBuffer
 
 if TYPE_CHECKING:
@@ -29,10 +42,42 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
+    from genesis.engine.states.solvers import SolverCheckpoint
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
     from .sensor_manager import SensorManager
+
+
+SENSORS = Size("sensors")
+COLS = Size("cols")
+TIMELINE_DEPTH = Size("timeline_depth")
+
+
+class SensorsState(Data, kind=DataKind.STATE):
+    """Ground-truth cache and intermediate timeline rings of a sensor array.
+
+    The environment is the last index in kernels and outermost in memory (via ``env_first`` / ``layout``), so zero-copy
+    torch views have C-contiguous ``(B, cols)`` and ``(depth, B, cols)`` shapes.
+    """
+
+    ground_truth_cache: qd.Tensor = field(float, shape=(COLS, ENVS))
+    ground_truth_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, COLS, ENVS))
+    measured_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, COLS, ENVS))
+
+
+class SensorsCacheInfo(Data, kind=DataKind.CONSTANT):
+    """Per-sensor starting column in the flat cache of a sensor array."""
+
+    cache_start: qd.Tensor = field(int, shape=(SENSORS,))
+
+
+class SensorsLinksInfo(Data, kind=DataKind.INFO):
+    """Link attachment indices and per-environment local pose offsets of a link-attached sensor array."""
+
+    links_idx: qd.Tensor = field(int, shape=(SENSORS,), kind=DataKind.CONSTANT)
+    offsets_pos: qd.Tensor = field((float, 3), shape=(SENSORS, ENVS))
+    offsets_quat: qd.Tensor = field((float, 4), shape=(SENSORS, ENVS))
 
 
 def _to_tuple(*values: NumArrayType, length_per_value: int = 3) -> tuple[NumericType, ...]:
@@ -310,7 +355,7 @@ class SensorScopedRenderContext(ScopedRenderContext[Sensor]):
         )
 
 
-class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
+class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
     """
     Array of every sensor of one type in the scene: it owns their tensors and simulates all of them at once.
 
@@ -324,8 +369,14 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
     SharedSensorContext); SensorManager constructs the context on the first request and refreshes it before the arrays
     step.
 
+    Data read or written by Quadrants kernels lives in declarative `Data` structs (`sensors_state`, `sensors_cache_info`,
+    `links_info`) with zero-copy torch views bound once in `build`. Data touched by torch alone stays as torch tensors.
+    `data` yields both for scene checkpoints and `.gstraj` trajectories (see `CheckpointMixin`).
+
     Every attribute is created in `build`. The constructor holds only what `destroy` releases after an aborted build.
     """
+
+    is_checkpointable: bool = True
 
     # Whether the sensors of this type go through the per-step ring pipeline (caches, delay sampling, transform
     # recurrence, history snapshots). A type computing its data on read (cameras) opts out: it owns its storage,
@@ -491,7 +542,13 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
         Subclasses call `super().build(n_envs)` first, then compute their own tables from `self._sensors` at once.
         """
         super().build(n_envs)
+        if not gs.use_zerocopy.is_supported:
+            gs.raise_exception(
+                "Sensors require zero-copy views between Quadrants and PyTorch, which this backend or "
+                "GS_ENABLE_ZEROCOPY=0 disables."
+            )
         self._dt = self._sim.dt
+        self.changelog = ChangeLog(self.n_envs_)
 
         # Sort by entity index so sensors attached to one entity occupy one contiguous slice of the flat cache. Static
         # sensors take -1 and group together. Python's sort is stable, keeping registration order within each entity.
@@ -552,6 +609,10 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
         self._entity_slices: dict[int, slice] = {
             entity_idx: slice(start, stop) for entity_idx, (start, stop) in entity_spans.items()
         }
+        self.n_cols = total_cache_size
+        self.sensors_cache_info = SensorsCacheInfo(sizes={"sensors": self.n_sensors})
+        self.sensors_cache_info.cache_start.from_numpy(np.array(self._sensors_cache_offset, dtype=gs.np_int))
+        self.sensors_state: SensorsState | None = None
 
         if not self.has_ring_pipeline:
             return
@@ -588,26 +649,44 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
         intermediate_dtype = self._get_intermediate_dtype()
         return_dtype = self._get_cache_dtype()
         cache_shape = (n_envs_, total_cache_size)
-        self._ground_truth_cache = torch.zeros(cache_shape, dtype=intermediate_dtype, device=gs.device)
-        self._intermediate_cache = torch.zeros(cache_shape, dtype=intermediate_dtype, device=gs.device)
-
         max_history = max(self.history_lengths, default=0)
         timeline_depth = max(2, max_history)
-        self._measured_timeline = TensorRingBuffer(timeline_depth, cache_shape, dtype=intermediate_dtype)
-        self._ground_truth_timeline = TensorRingBuffer(
-            timeline_depth, cache_shape, dtype=intermediate_dtype, idx=self._measured_timeline._idx
-        )
+        if intermediate_dtype == gs.tc_float:
+            self.sensors_state = SensorsState(
+                sizes={"cols": total_cache_size, "timeline_depth": timeline_depth, "envs": n_envs_},
+                env_first={SensorsState.ground_truth_cache: True},
+                layout={
+                    SensorsState.ground_truth_timeline: (0, 2, 1),
+                    SensorsState.measured_timeline: (0, 2, 1),
+                },
+            )
+            self._ground_truth_cache = qd_to_torch(self.sensors_state.ground_truth_cache, transpose=True, copy=False)
+            gt_timeline_buf = qd_to_torch(
+                self.sensors_state.ground_truth_timeline, transpose=True, copy=False
+            ).transpose(0, 1)
+            measured_timeline_buf = qd_to_torch(
+                self.sensors_state.measured_timeline, transpose=True, copy=False
+            ).transpose(0, 1)
+        else:
+            self._ground_truth_cache = torch.zeros(cache_shape, dtype=intermediate_dtype, device=gs.device)
+            gt_timeline_buf = torch.zeros((timeline_depth, *cache_shape), dtype=intermediate_dtype, device=gs.device)
+            measured_timeline_buf = torch.zeros(
+                (timeline_depth, *cache_shape), dtype=intermediate_dtype, device=gs.device
+            )
+        self._intermediate_cache = torch.zeros(cache_shape, dtype=intermediate_dtype, device=gs.device)
+        self._measured_timeline = TensorRingBuffer(measured_timeline_buf)
+        self._ground_truth_timeline = TensorRingBuffer(gt_timeline_buf, idx=self._measured_timeline.idx)
 
         # Return-space caches and rings: allocated when delay, history or an overridden `_post_process` needs them;
         # otherwise the return caches alias the intermediate ones directly with no extra buffer or copy.
         is_post_process_overridden = type(self)._post_process is not SensorArray._post_process
         if delay_depth > 1 or max_history > 0 or is_post_process_overridden:
             return_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1)
-            self._ground_truth_return_timeline: TensorRingBuffer | None = TensorRingBuffer(
-                return_depth, cache_shape, dtype=return_dtype
-            )
+            gt_return_buf = torch.zeros((return_depth, *cache_shape), dtype=return_dtype, device=gs.device)
+            measured_return_buf = torch.zeros((return_depth, *cache_shape), dtype=return_dtype, device=gs.device)
+            self._ground_truth_return_timeline: TensorRingBuffer | None = TensorRingBuffer(gt_return_buf)
             self._measured_return_timeline: TensorRingBuffer | None = TensorRingBuffer(
-                return_depth, cache_shape, dtype=return_dtype, idx=self._ground_truth_return_timeline._idx
+                measured_return_buf, idx=self._ground_truth_return_timeline.idx
             )
             self._return_cache = torch.zeros(cache_shape, dtype=return_dtype, device=gs.device)
             self._ground_truth_return_cache = torch.zeros(cache_shape, dtype=return_dtype, device=gs.device)
@@ -617,6 +696,45 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
             self._return_cache = self._intermediate_cache
             self._ground_truth_return_cache = self._ground_truth_cache
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        """Yield every array and scalar of the sensor array for checkpoints and trajectories."""
+        yield from iter_data(self, "sensors_cache_info")
+        if not self.has_ring_pipeline:
+            return
+        yield ArrayItem("delays_ts", DataKind.CONSTANT, self.delays_ts, envs_axis=0)
+        yield ArrayItem("jitter_ts", DataKind.INFO, self.jitter_ts, envs_axis=0)
+        if self.sensors_state is not None:
+            yield from iter_data(self, "sensors_state")
+        else:
+            yield ArrayItem("ground_truth_cache", DataKind.STATE, self._ground_truth_cache, envs_axis=0)
+            yield ArrayItem("ground_truth_timeline", DataKind.STATE, self._ground_truth_timeline.buffer, envs_axis=1)
+            yield ArrayItem("measured_timeline", DataKind.STATE, self._measured_timeline.buffer, envs_axis=1)
+        yield ArrayItem("intermediate_cache", DataKind.STATE, self._intermediate_cache, envs_axis=0)
+        yield ScalarItem("timeline_idx", DataKind.STATE, self._measured_timeline, "cursor")
+        if self._measured_return_timeline is not None:
+            yield ArrayItem(
+                "ground_truth_return_timeline", DataKind.STATE, self._ground_truth_return_timeline.buffer, envs_axis=1
+            )
+            yield ArrayItem(
+                "measured_return_timeline", DataKind.STATE, self._measured_return_timeline.buffer, envs_axis=1
+            )
+            yield ScalarItem("return_timeline_idx", DataKind.STATE, self._ground_truth_return_timeline, "cursor")
+            yield ArrayItem("return_cache", DataKind.STATE, self._return_cache, envs_axis=0)
+            yield ArrayItem("ground_truth_return_cache", DataKind.STATE, self._ground_truth_return_cache, envs_axis=0)
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        if self.has_ring_pipeline and DataKind.INFO in checkpoint.kinds:
+            self.has_any_jitter = bool((self.jitter_ts > gs.EPS).any().item())
+        return items
 
     def step(self) -> None:
         """Advance the sensors of this type by one simulation step."""
@@ -776,7 +894,8 @@ class SensorArray(BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
             value,
             ("envs_idx", *("" for _ in range(n_trailing))),
         )
-        # The parameters of a sensor are its model, whose changes its markers follow (see 'Shape.invalidated_by')
+        # The parameters of a sensor are its model, whose changes its markers and trajectory recorder follow
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
         self._sensors[i_s].changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def set_jitter(self, i_s: int, jitter: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
@@ -846,7 +965,7 @@ class _SolverLinkGroup(NamedTuple):
 
 
 class LinkAttachedSensorArrayMixin:
-    """Array of sensors attached to a link, holding their pose offsets per environment.
+    """Array of sensors attached to a link, holding their link indices and pose offsets in ``links_info``.
 
     A sensor attached to no entity is static, with link index -1.
     """
@@ -855,10 +974,25 @@ class LinkAttachedSensorArrayMixin:
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
+        self.links_info = SensorsLinksInfo(
+            sizes={"sensors": self.n_sensors, "envs": n_envs_},
+            env_first={SensorsLinksInfo.offsets_pos: True, SensorsLinksInfo.offsets_quat: True},
+        )
+        self.links_info.links_idx.from_numpy(np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int))
+        self.links_idx = qd_to_torch(self.links_info.links_idx, copy=False)
         offsets_pos = [sensor.options.pos_offset for sensor in self._sensors]
         offsets_quat = euler_to_quat([sensor.options.euler_offset for sensor in self._sensors])
-        self.offsets_pos = torch.stack([torch.as_tensor(offsets_pos, dtype=gs.tc_float, device=gs.device)] * n_envs_)
-        self.offsets_quat = torch.stack([torch.as_tensor(offsets_quat, dtype=gs.tc_float, device=gs.device)] * n_envs_)
+        self.offsets_pos = qd_to_torch(self.links_info.offsets_pos, transpose=True, copy=False)
+        self.offsets_quat = qd_to_torch(self.links_info.offsets_quat, transpose=True, copy=False)
+        self.offsets_pos[:] = torch.as_tensor(offsets_pos, dtype=gs.tc_float, device=gs.device)
+        self.offsets_quat[:] = torch.as_tensor(offsets_quat, dtype=gs.tc_float, device=gs.device)
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "links_info")
 
     def set_pos_offset(self, i_s: int, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         self._set_field(i_s, pos_offset, self.offsets_pos, i_s, envs_idx)
@@ -902,10 +1036,7 @@ class RigidSensorArrayMixin(LinkAttachedSensorArrayMixin):
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-
         self.solver: "RigidSolver" = self._sim.rigid_solver
-        # A static sensor takes link -1, which the kernels read as the world frame at rest (see 'func_sensor_link_pose')
-        self.links_idx = torch.tensor([sensor.link_idx for sensor in self._sensors], dtype=gs.tc_int, device=gs.device)
 
 
 class LinkAttachedSensorMixin:
@@ -1006,6 +1137,30 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         self.has_any_bias = any(abs(v) > gs.EPS for v in bias)
         self.has_any_resolution = any(v > gs.EPS for v in resolution)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield ArrayItem("resolution", DataKind.INFO, self.resolution, envs_axis=0)
+        yield ArrayItem("bias", DataKind.INFO, self.bias, envs_axis=0)
+        yield ArrayItem("random_walk", DataKind.INFO, self.random_walk, envs_axis=0)
+        yield ArrayItem("noise", DataKind.INFO, self.noise, envs_axis=0)
+        yield ArrayItem("cur_random_walk", DataKind.STATE, self._cur_random_walk, envs_axis=0)
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        if DataKind.INFO in checkpoint.kinds:
+            self.has_any_resolution = bool((self.resolution > gs.EPS).any().item())
+            self.has_any_bias = bool((self.bias.abs() > gs.EPS).any().item())
+            self.has_any_random_walk = bool((self.random_walk > gs.EPS).any().item())
+            self.has_any_noise = bool((self.noise > gs.EPS).any().item())
+        return items
+
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         envs_mask = indices_to_mask(slice(None) if envs_idx is None else envs_idx)
@@ -1059,21 +1214,18 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         measured_slot_0 : torch.Tensor
             Slot 0 of the measured timeline ring, to fill with the perturbed signal.
         """
-        self._update_raw_data(self._ground_truth_cache)
+        self._update_raw_data()
+        # On Metal, torch reads the zero-copy view of ground_truth_cache after the Quadrants kernel wrote it
+        if gs.backend == gs.metal:
+            qd.sync()
         ground_truth_slot_0.copy_(self._ground_truth_cache)
         measured_slot_0.copy_(self._ground_truth_cache)
         self._apply_physics_imperfections(measured_slot_0, self._measured_timeline)
 
-    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+    def _update_raw_data(self) -> None:
         """
-        Compute the raw signal of every sensor of the type.
-
-        Each sensor type implements this hook with its kernel.
-
-        Parameters
-        ----------
-        raw_data : torch.Tensor
-            The ground-truth cache to fill, holding the previous step's raw signal on entry.
+        Compute the raw signal of every sensor of the type into ``sensors_state.ground_truth_cache`` (or its torch view
+        ``_ground_truth_cache``), which holds the previous step's raw signal on entry.
         """
         raise NotImplementedError(f"{type(self).__name__} has not implemented `_update_raw_data()`.")
 

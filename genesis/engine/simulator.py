@@ -410,8 +410,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
 
-    def _restart(self, envs_idx=None):
-        """Restart the coupler, the autograd graph of the rollout and the sensors."""
+    def _restart(self, envs_idx=None, *, reset_sensors: bool = True):
+        """Restart the coupler, the autograd graph of the rollout and (unless restoring them) the sensors."""
         self._coupler.reset(envs_idx=envs_idx)
 
         # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
@@ -425,13 +425,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._cur_substep_global = 0
 
         # reset sensors state
-        self._sensor_manager.reset(envs_idx=envs_idx)
+        if reset_sensors:
+            self._sensor_manager.reset(envs_idx=envs_idx)
         self._render_context.invalidate()
 
     def data(self, kinds: frozenset[DataKind]) -> Iterator[DataItem]:
-        """Yield every item of the requested kinds that the simulator and its active systems hold.
+        """Yield every item of the requested kinds that the simulator, its active systems and its sensors hold.
 
-        The items of the simulator are named under 'Simulator', those of a solver or the coupler under its class name.
+        The items of the simulator are named under 'Simulator', those of a solver or the coupler under its class name,
+        and those of a sensor array under the class name of the sensor type it owns.
         """
         for item in iter_data(self, "steps", DataKind.STATE):
             if item.kind in kinds:
@@ -441,6 +443,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             for item in system.data:
                 if isinstance(item, DataItem) and item.kind in kinds:
                     yield item._replace(name=f"{prefix}.{item.name}")
+        for name, array in self._sensor_manager.arrays.items():
+            for item in array.data:
+                if isinstance(item, DataItem) and item.kind in kinds:
+                    yield item._replace(name=f"{name}.{item.name}")
         if DataKind.DERIVED in kinds:
             for solver in self._active_solvers:
                 yield ScalarItem(
@@ -470,13 +476,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solvers_is_input_stale={
                 type(solver).__name__: solver.changelog.is_stale(StateChange.INPUT) for solver in self._active_solvers
             },
+            sensors={name: array.__getstate__() for name, array in self._sensor_manager.arrays.items()},
         )
 
     def check_checkpoint(self, state: SimulatorCheckpoint) -> None:
-        """Raise unless a record holds the arrays of every active system as this simulation lays them out.
+        """Raise unless a record holds the arrays of every active system and sensor array as this simulation lays them
+        out.
 
-        Every system checks its record before anything is touched, so a record from another scene leaves the simulation
-        as it was.
+        Every system and sensor array checks its record before anything is touched, so a record from another scene
+        leaves the simulation as it was.
         """
         systems = {type(system).__name__: system for system in self._active_systems}
         if set(state.solvers) != set(systems):
@@ -487,21 +495,29 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             record = state.solvers[name]
             items = (item for item in system.data if isinstance(item, DataItem) and item.kind in record.kinds)
             check_data(items, record.arrays)
+        sensor_arrays = self._sensor_manager.arrays
+        if set(state.sensors) != set(sensor_arrays):
+            gs.raise_exception(
+                f"The checkpoint holds sensors {sorted(state.sensors)} where this scene has {sorted(sensor_arrays)}."
+            )
+        for name, array in sensor_arrays.items():
+            record = state.sensors[name]
+            items = (item for item in array.data if isinstance(item, DataItem) and item.kind in record.kinds)
+            check_data(items, record.arrays)
 
     def __setstate__(self, state: SimulatorCheckpoint) -> None:
         """Put the built simulation back in a state '__getstate__' read.
 
-        Everything around the state restarts as under a reset.
-
-        The clock of each environment comes back as recorded, since simulated time is state. The autograd graph of the
-        rollout, the gradients, the coupler and the sensors are restarted (see 'reset'): they describe the run that led
-        here.
+        The clock of each environment and the sensors come back as recorded. Everything else around the state restarts
+        as under a reset: the autograd graph of the rollout, the gradients and the coupler forget the run that led here.
         """
-        # The record was checked against every solver by the scene (see 'Scene.__setstate__'). The restart precedes the
-        # state, whose gradients it would zero otherwise.
-        self._restart()
+        # The record was checked against every solver and sensor by the scene (see 'Scene.__setstate__'). The restart
+        # precedes the state, whose gradients it would zero otherwise.
+        self._restart(reset_sensors=False)
         for system in self._active_systems:
             system.__setstate__(state.solvers[type(system).__name__])
+        for name, array in self._sensor_manager.arrays.items():
+            array.__setstate__(state.sensors[name])
         self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
         for solver in self._active_solvers:
             name = type(solver).__name__

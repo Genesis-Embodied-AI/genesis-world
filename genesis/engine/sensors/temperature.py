@@ -1,5 +1,7 @@
+from collections.abc import Iterator
 from enum import IntEnum
 
+import numpy as np
 import torch
 
 import quadrants as qd
@@ -10,16 +12,20 @@ from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import DynamicMesh, Shape
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import DynState
-from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors import TemperatureGrid as TemperatureGridOptions, TemperatureProperties
 from genesis.typing import IndexType
-from genesis.utils.misc import indices_to_mask
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
+from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from genesis.utils.ring_buffer import TensorRingBuffer
 
 from .base_sensor import (
+    SENSORS,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorsCacheInfo,
+    SensorsLinksInfo,
     SimpleSensor,
     SimpleSensorArray,
 )
@@ -56,6 +62,32 @@ class _SCRATCH_IDX(IntEnum):
     GROUP_DEPTH = 16
     GROUP_POS2_X = 17
     GROUP_POS2_Y = 18
+
+
+LINKS = Size("links")
+MATERIALS = Size("materials")
+MAX_CONTACTS = Size("max_contacts")
+
+
+class TemperatureGridInfo(Data, kind=DataKind.CONSTANT):
+    """Thermal material properties and voxel-grid geometry of a temperature grid sensor array."""
+
+    link_to_material_idx: qd.Tensor = field(int, shape=(LINKS,))
+    material_properties: qd.Tensor = field(float, shape=(len(_PROP_IDX), MATERIALS))
+    link_volume: qd.Tensor = field(float, shape=(LINKS,))
+    aabb_min: qd.Tensor = field((float, 3), shape=(SENSORS,))
+    grid_size: qd.Tensor = field((int, 3), shape=(SENSORS,))
+    voxel_size: qd.Tensor = field((float, 3), shape=(SENSORS,))
+    voxel_volume: qd.Tensor = field(float, shape=(SENSORS,))
+    contact_depth_weight: qd.Tensor = field(float, shape=(SENSORS,))
+
+
+class TemperatureGridState(Data, kind=DataKind.STATE):
+    """Per-link temperatures (when simulated) and contact-area scratch of a temperature grid sensor array."""
+
+    link_temps: qd.Tensor = field(float, shape=(LINKS, ENVS))
+    contact_area: qd.Tensor = field(float, shape=(MAX_CONTACTS, ENVS), kind=DataKind.SCRATCH)
+    contact_area_scratch: qd.Tensor = field(float, shape=(MAX_CONTACTS, len(_SCRATCH_IDX), ENVS), kind=DataKind.SCRATCH)
 
 
 def _compute_K2_rfft3(
@@ -127,7 +159,7 @@ def _apply_diffusion_and_heat_generation(
 
 
 @qd.func
-def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarray(), eps: float) -> float:
+def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.Tensor, eps: float) -> float:
     """Area of polygon from scratch buffer."""
     area = gs.qd_float(0.0)
     if n >= 3:
@@ -138,12 +170,12 @@ def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarra
         ny = gs.qd_float(0.0)
         nz = gs.qd_float(0.0)
         for i_v in range(n):
-            cx = cx + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_X], gs.qd_float)
-            cy = cy + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_Y], gs.qd_float)
-            cz = cz + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_Z], gs.qd_float)
-            nx = nx + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_NORMAL_X], gs.qd_float)
-            ny = ny + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_NORMAL_Y], gs.qd_float)
-            nz = nz + qd.cast(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_NORMAL_Z], gs.qd_float)
+            cx = cx + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_POS_X, i_b], gs.qd_float)
+            cy = cy + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_POS_Y, i_b], gs.qd_float)
+            cz = cz + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_POS_Z, i_b], gs.qd_float)
+            nx = nx + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_NORMAL_X, i_b], gs.qd_float)
+            ny = ny + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_NORMAL_Y, i_b], gs.qd_float)
+            nz = nz + qd.cast(scratch[i_v, _SCRATCH_IDX.GROUP_NORMAL_Z, i_b], gs.qd_float)
         n_inv = gs.qd_float(1.0) / gs.qd_float(n)
         cx, cy, cz = cx * n_inv, cy * n_inv, cz * n_inv
         nx, ny, nz = nx * n_inv, ny * n_inv, nz * n_inv
@@ -167,32 +199,32 @@ def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarra
         v_norm = qd.sqrt(vx * vx + vy * vy + vz * vz) + eps
         vx, vy, vz = vx / v_norm, vy / v_norm, vz / v_norm
         for i_v in range(n):
-            rx = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_X] - cx
-            ry = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_Y] - cy
-            rz = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS_Z] - cz
-            scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_X] = rx * ux + ry * uy + rz * uz
-            scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_Y] = rx * vx + ry * vy + rz * vz
+            rx = scratch[i_v, _SCRATCH_IDX.GROUP_POS_X, i_b] - cx
+            ry = scratch[i_v, _SCRATCH_IDX.GROUP_POS_Y, i_b] - cy
+            rz = scratch[i_v, _SCRATCH_IDX.GROUP_POS_Z, i_b] - cz
+            scratch[i_v, _SCRATCH_IDX.GROUP_POS2_X, i_b] = rx * ux + ry * uy + rz * uz
+            scratch[i_v, _SCRATCH_IDX.GROUP_POS2_Y, i_b] = rx * vx + ry * vy + rz * vz
         for i_v in range(1, n):
-            key_x = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_X]
-            key_y = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_Y]
+            key_x = scratch[i_v, _SCRATCH_IDX.GROUP_POS2_X, i_b]
+            key_y = scratch[i_v, _SCRATCH_IDX.GROUP_POS2_Y, i_b]
             j_v = i_v - 1
             key_angle = qd.atan2(key_y, key_x)
             while (
                 j_v >= 0
-                and qd.atan2(scratch[i_b, j_v, _SCRATCH_IDX.GROUP_POS2_Y], scratch[i_b, j_v, _SCRATCH_IDX.GROUP_POS2_X])
+                and qd.atan2(scratch[j_v, _SCRATCH_IDX.GROUP_POS2_Y, i_b], scratch[j_v, _SCRATCH_IDX.GROUP_POS2_X, i_b])
                 > key_angle
             ):
-                scratch[i_b, j_v + 1, _SCRATCH_IDX.GROUP_POS2_X] = scratch[i_b, j_v, _SCRATCH_IDX.GROUP_POS2_X]
-                scratch[i_b, j_v + 1, _SCRATCH_IDX.GROUP_POS2_Y] = scratch[i_b, j_v, _SCRATCH_IDX.GROUP_POS2_Y]
+                scratch[j_v + 1, _SCRATCH_IDX.GROUP_POS2_X, i_b] = scratch[j_v, _SCRATCH_IDX.GROUP_POS2_X, i_b]
+                scratch[j_v + 1, _SCRATCH_IDX.GROUP_POS2_Y, i_b] = scratch[j_v, _SCRATCH_IDX.GROUP_POS2_Y, i_b]
                 j_v = j_v - 1
-            scratch[i_b, j_v + 1, _SCRATCH_IDX.GROUP_POS2_X] = key_x
-            scratch[i_b, j_v + 1, _SCRATCH_IDX.GROUP_POS2_Y] = key_y
+            scratch[j_v + 1, _SCRATCH_IDX.GROUP_POS2_X, i_b] = key_x
+            scratch[j_v + 1, _SCRATCH_IDX.GROUP_POS2_Y, i_b] = key_y
         for i_v in range(n):
             i_v_next = (i_v + 1) % n
             area = (
                 area
-                + scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_X] * scratch[i_b, i_v_next, _SCRATCH_IDX.GROUP_POS2_Y]
-                - scratch[i_b, i_v_next, _SCRATCH_IDX.GROUP_POS2_X] * scratch[i_b, i_v, _SCRATCH_IDX.GROUP_POS2_Y]
+                + scratch[i_v, _SCRATCH_IDX.GROUP_POS2_X, i_b] * scratch[i_v_next, _SCRATCH_IDX.GROUP_POS2_Y, i_b]
+                - scratch[i_v_next, _SCRATCH_IDX.GROUP_POS2_X, i_b] * scratch[i_v, _SCRATCH_IDX.GROUP_POS2_Y, i_b]
             )
         area = qd.abs(area) * gs.qd_float(0.5)
 
@@ -201,34 +233,37 @@ def _func_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarra
 
 @qd.kernel(fastcache=True)
 def _kernel_compute_contact_areas(
-    contact_area: qd.types.ndarray(),
-    scratch: qd.types.ndarray(),
     dyn_state: DynState,
     collider_state: ColliderState,
+    temperature_state: TemperatureGridState,
     eps: float,
 ):
-    # contact_area shape (max_raw_contacts, B). scratch (B, max_raw_contacts, len(_SCRATCH_IDX)).
-    B = contact_area.shape[1]
+    """Compute the contact patch area for each active contact, shared equally among contacts of the same link pair."""
+    B = temperature_state.contact_area.shape[1]
     for i_b in range(B):
+        for i_c in range(temperature_state.contact_area.shape[0]):
+            temperature_state.contact_area[i_c, i_b] = gs.qd_float(0.0)
         n_contacts = collider_state.n_contacts[i_b]
         for i_c_ in range(n_contacts):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
             i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
             i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
-            scratch[i_b, i_c_, _SCRATCH_IDX.OTHER_LINK] = gs.qd_float(i_lb)
-            scratch[i_b, i_c_, _SCRATCH_IDX.CONTACT_IDX] = gs.qd_float(i_c_)
-            scratch[i_b, i_c_, _SCRATCH_IDX.DEPTH] = collider_state.contact_data.penetration[i_c, i_b]
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.OTHER_LINK, i_b] = gs.qd_float(i_lb)
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.CONTACT_IDX, i_b] = gs.qd_float(i_c_)
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.DEPTH, i_b] = (
+                collider_state.contact_data.penetration[i_c, i_b]
+            )
             contact_pos = collider_state.contact_data.pos[i_c, i_b]
             link_pos = dyn_state.links.pos[i_la, i_b]
             link_quat = dyn_state.links.quat[i_la, i_b]
             contact_pos_local = gu.qd_inv_transform_by_trans_quat(contact_pos, link_pos, link_quat)
-            scratch[i_b, i_c_, _SCRATCH_IDX.POS_X] = contact_pos_local.x
-            scratch[i_b, i_c_, _SCRATCH_IDX.POS_Y] = contact_pos_local.y
-            scratch[i_b, i_c_, _SCRATCH_IDX.POS_Z] = contact_pos_local.z
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.POS_X, i_b] = contact_pos_local.x
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.POS_Y, i_b] = contact_pos_local.y
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.POS_Z, i_b] = contact_pos_local.z
             normal = collider_state.contact_data.normal[i_c, i_b]
-            scratch[i_b, i_c_, _SCRATCH_IDX.NORMAL_X] = normal.x
-            scratch[i_b, i_c_, _SCRATCH_IDX.NORMAL_Y] = normal.y
-            scratch[i_b, i_c_, _SCRATCH_IDX.NORMAL_Z] = normal.z
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.NORMAL_X, i_b] = normal.x
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.NORMAL_Y, i_b] = normal.y
+            temperature_state.contact_area_scratch[i_c_, _SCRATCH_IDX.NORMAL_Z, i_b] = normal.z
 
         for i_c_ in range(n_contacts):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
@@ -241,45 +276,53 @@ def _kernel_compute_contact_areas(
                 j_lb = collider_state.contact_data.link_b_idx[j_c, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     is_first = False
-            if not is_first:
-                continue
+            if is_first:
+                n_contacts_group = 0
+                for j_c_ in range(n_contacts):
+                    j_c = collider_state.contact_sort_idx[j_c_, i_b]
+                    j_la = collider_state.contact_data.link_a_idx[j_c, i_b]
+                    j_lb = collider_state.contact_data.link_b_idx[j_c, i_b]
+                    if j_la == i_la and j_lb == i_lb:
+                        temperature_state.contact_area_scratch[
+                            n_contacts_group, _SCRATCH_IDX.GROUP_CONTACT_IDX, i_b
+                        ] = temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.CONTACT_IDX, i_b]
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_POS_X, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.POS_X, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_POS_Y, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.POS_Y, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_POS_Z, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.POS_Z, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_X, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.NORMAL_X, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_Y, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.NORMAL_Y, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_Z, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.NORMAL_Z, i_b]
+                        )
+                        temperature_state.contact_area_scratch[n_contacts_group, _SCRATCH_IDX.GROUP_DEPTH, i_b] = (
+                            temperature_state.contact_area_scratch[j_c_, _SCRATCH_IDX.DEPTH, i_b]
+                        )
+                        n_contacts_group = n_contacts_group + 1
 
-            n_contacts_group = 0
-            for j_c_ in range(n_contacts):
-                j_c = collider_state.contact_sort_idx[j_c_, i_b]
-                j_la = collider_state.contact_data.link_a_idx[j_c, i_b]
-                j_lb = collider_state.contact_data.link_b_idx[j_c, i_b]
-                if j_la == i_la and j_lb == i_lb:
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_CONTACT_IDX] = scratch[
-                        i_b, j_c_, _SCRATCH_IDX.CONTACT_IDX
-                    ]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_POS_X] = scratch[i_b, j_c_, _SCRATCH_IDX.POS_X]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_POS_Y] = scratch[i_b, j_c_, _SCRATCH_IDX.POS_Y]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_POS_Z] = scratch[i_b, j_c_, _SCRATCH_IDX.POS_Z]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_X] = scratch[
-                        i_b, j_c_, _SCRATCH_IDX.NORMAL_X
-                    ]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_Y] = scratch[
-                        i_b, j_c_, _SCRATCH_IDX.NORMAL_Y
-                    ]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_NORMAL_Z] = scratch[
-                        i_b, j_c_, _SCRATCH_IDX.NORMAL_Z
-                    ]
-                    scratch[i_b, n_contacts_group, _SCRATCH_IDX.GROUP_DEPTH] = scratch[i_b, j_c_, _SCRATCH_IDX.DEPTH]
-                    n_contacts_group = n_contacts_group + 1
+                group_area = eps
+                if n_contacts_group >= 3:
+                    group_area = _func_polygon_area_from_points_3d(
+                        i_b, n_contacts_group, temperature_state.contact_area_scratch, eps
+                    )
+                else:
+                    for i_v in range(n_contacts_group):
+                        depth = temperature_state.contact_area_scratch[i_v, _SCRATCH_IDX.GROUP_DEPTH, i_b]
+                        group_area = group_area + depth * qd.cast(qd.math.pi, gs.qd_float)
 
-            group_area = eps
-            if n_contacts_group >= 3:
-                group_area = _func_polygon_area_from_points_3d(i_b, n_contacts_group, scratch, eps)
-            else:
+                area_per_contact = group_area / (gs.qd_float(n_contacts_group) + eps)
                 for i_v in range(n_contacts_group):
-                    depth = scratch[i_b, i_v, _SCRATCH_IDX.GROUP_DEPTH]
-                    group_area = group_area + depth * qd.cast(qd.math.pi, gs.qd_float)
-
-            area_per_contact = group_area / (gs.qd_float(n_contacts_group) + eps)
-            for i_v in range(n_contacts_group):
-                j_c_ = gs.qd_int(scratch[i_b, i_v, _SCRATCH_IDX.GROUP_CONTACT_IDX])
-                contact_area[j_c_, i_b] = area_per_contact
+                    j_c_ = gs.qd_int(temperature_state.contact_area_scratch[i_v, _SCRATCH_IDX.GROUP_CONTACT_IDX, i_b])
+                    temperature_state.contact_area[j_c_, i_b] = area_per_contact
 
 
 @qd.func
@@ -290,114 +333,99 @@ def _func_conductivity_eff(conductivity_a: float, conductivity_b: float, eps: fl
 
 @qd.kernel(fastcache=True)
 def _kernel_contact_heat(
-    sensors_link_idx: qd.types.ndarray(),
-    sensors_cache_start: qd.types.ndarray(),
-    links_material_idx: qd.types.ndarray(),
-    aabb_min: qd.types.ndarray(),
-    grid_size: qd.types.ndarray(),
-    voxel_size: qd.types.ndarray(),
-    voxel_volume: qd.types.ndarray(),
-    depth_weight: qd.types.ndarray(),
-    links_temp: qd.types.ndarray(),
-    links_volume: qd.types.ndarray(),
-    materials_base_temp: qd.types.ndarray(),
-    materials_conductivity: qd.types.ndarray(),
-    materials_rho_cp: qd.types.ndarray(),
-    contact_area: qd.types.ndarray(),
-    output: qd.types.ndarray(),
+    dt: float,
+    output: qd.Tensor,
     dyn_state: DynState,
     collider_state: ColliderState,
-    dt: float,
+    temperature_state: TemperatureGridState,
+    sensors_cache_info: SensorsCacheInfo,
+    links_info: SensorsLinksInfo,
+    temperature_info: TemperatureGridInfo,
     eps: float,
+    has_links_temp: qd.template(),
 ):
-    # contact_area shape (max_raw_contacts, B), output shape (B, total_cache_size)
-    B = output.shape[0]
-    n_sensors = sensors_link_idx.shape[0]
-    has_links_temp = links_temp.shape[0] > 0
+    """Apply conductive contact heat transfer to every sensor voxel grid and, when enabled, every link."""
+    B = output.shape[1]
+    n_sensors = links_info.links_idx.shape[0]
 
-    # Grid update: only for contacts that involve a sensorized link; use contact_area[i_c_, i_b]
+    # Grid update: only for contacts that involve a sensorized link
     for i_s, i_b in qd.ndrange(n_sensors, B):
-        i_l_sensor = sensors_link_idx[i_s]
-        depth_weight_i = depth_weight[i_s]
-        i_cache_start = sensors_cache_start[i_s]
-        n_cells_x = grid_size[i_s, 0]
-        n_cells_y = grid_size[i_s, 1]
-        n_cells_z = grid_size[i_s, 2]
-        vol = voxel_volume[i_s] + eps
-        i_mat_sensor = links_material_idx[i_l_sensor]
-        if i_mat_sensor < 0:
-            continue
-        rho_cp = materials_rho_cp[i_mat_sensor] + eps
-
-        conductivity_sensor = materials_conductivity[i_mat_sensor]
-        aabb_min_i = qd.math.vec3(aabb_min[i_s, 0], aabb_min[i_s, 1], aabb_min[i_s, 2])
-        voxel_size_i = qd.math.vec3(voxel_size[i_s, 0] + eps, voxel_size[i_s, 1] + eps, voxel_size[i_s, 2] + eps)
-        n_contacts = collider_state.n_contacts[i_b]
-        for i_c_ in range(n_contacts):
-            i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
-            if i_la != i_l_sensor and i_lb != i_l_sensor:
-                continue
-            i_l_other = i_lb if i_la == i_l_sensor else i_la
-            i_mat_other = links_material_idx[i_l_other]
-            if i_mat_other >= 0:
-                T_other = materials_base_temp[i_mat_other]
-                if has_links_temp:
-                    T_other = links_temp[i_b, i_l_other]
-                conductivity_other = materials_conductivity[i_mat_other]
-                conductivity_eff = _func_conductivity_eff(conductivity_sensor, conductivity_other, eps)
-                contact_pos = collider_state.contact_data.pos[i_c, i_b]
-                link_pos = dyn_state.links.pos[i_l_sensor, i_b]
-                link_quat = dyn_state.links.quat[i_l_sensor, i_b]
-                contact_pos_local = gu.qd_inv_transform_by_trans_quat(contact_pos, link_pos, link_quat)
-                cell_coords = (contact_pos_local - aabb_min_i) / voxel_size_i
-                i_x = min(max(0, int(cell_coords.x)), n_cells_x - 1)
-                i_y = min(max(0, int(cell_coords.y)), n_cells_y - 1)
-                i_z = min(max(0, int(cell_coords.z)), n_cells_z - 1)
-                i_cell_ = i_x * (n_cells_y * n_cells_z) + i_y * n_cells_z + i_z
-                T_cell = output[i_b, i_cache_start + i_cell_]
-                area_base = contact_area[i_c_, i_b] + eps
-                area = qd.max(
-                    area_base,
-                    qd.cast(qd.math.pi, gs.qd_float)
-                    * depth_weight_i
-                    * collider_state.contact_data.penetration[i_c, i_b],
-                )
-                flux = conductivity_eff * (T_other - T_cell) / (vol / area + eps)
-                Q_vol = flux * area / vol
-                delta_T = dt * Q_vol / rho_cp
-                output[i_b, i_cache_start + i_cell_] = T_cell + delta_T
+        i_l_sensor = links_info.links_idx[i_s]
+        depth_weight_i = temperature_info.contact_depth_weight[i_s]
+        i_cache_start = sensors_cache_info.cache_start[i_s]
+        grid_size_i = temperature_info.grid_size[i_s]
+        n_cells_x, n_cells_y, n_cells_z = grid_size_i[0], grid_size_i[1], grid_size_i[2]
+        vol = temperature_info.voxel_volume[i_s] + eps
+        i_mat_sensor = temperature_info.link_to_material_idx[i_l_sensor]
+        if i_mat_sensor >= 0:
+            rho_cp = temperature_info.material_properties[_PROP_IDX.RHO_CP, i_mat_sensor] + eps
+            conductivity_sensor = temperature_info.material_properties[_PROP_IDX.CONDUCTIVITY, i_mat_sensor]
+            aabb_min_i = temperature_info.aabb_min[i_s]
+            voxel_size_i = temperature_info.voxel_size[i_s] + eps
+            n_contacts = collider_state.n_contacts[i_b]
+            for i_c_ in range(n_contacts):
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
+                i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+                i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
+                if i_la == i_l_sensor or i_lb == i_l_sensor:
+                    i_l_other = i_lb if i_la == i_l_sensor else i_la
+                    i_mat_other = temperature_info.link_to_material_idx[i_l_other]
+                    if i_mat_other >= 0:
+                        T_other = temperature_info.material_properties[_PROP_IDX.BASE_TEMP, i_mat_other]
+                        if qd.static(has_links_temp):
+                            T_other = temperature_state.link_temps[i_l_other, i_b]
+                        conductivity_other = temperature_info.material_properties[_PROP_IDX.CONDUCTIVITY, i_mat_other]
+                        conductivity_eff = _func_conductivity_eff(conductivity_sensor, conductivity_other, eps)
+                        contact_pos = collider_state.contact_data.pos[i_c, i_b]
+                        link_pos = dyn_state.links.pos[i_l_sensor, i_b]
+                        link_quat = dyn_state.links.quat[i_l_sensor, i_b]
+                        contact_pos_local = gu.qd_inv_transform_by_trans_quat(contact_pos, link_pos, link_quat)
+                        cell_coords = (contact_pos_local - aabb_min_i) / voxel_size_i
+                        i_x = min(max(0, int(cell_coords.x)), n_cells_x - 1)
+                        i_y = min(max(0, int(cell_coords.y)), n_cells_y - 1)
+                        i_z = min(max(0, int(cell_coords.z)), n_cells_z - 1)
+                        i_cell_ = i_x * (n_cells_y * n_cells_z) + i_y * n_cells_z + i_z
+                        T_cell = output[i_cache_start + i_cell_, i_b]
+                        area_base = temperature_state.contact_area[i_c_, i_b] + eps
+                        area = qd.max(
+                            area_base,
+                            qd.cast(qd.math.pi, gs.qd_float)
+                            * depth_weight_i
+                            * collider_state.contact_data.penetration[i_c, i_b],
+                        )
+                        flux = conductivity_eff * (T_other - T_cell) / (vol / area + eps)
+                        Q_vol = flux * area / vol
+                        delta_T = dt * Q_vol / rho_cp
+                        output[i_cache_start + i_cell_, i_b] = T_cell + delta_T
 
     # Link temps update for all contacts (both links) when has_links_temp
-    if has_links_temp:
+    if qd.static(has_links_temp):
         for i_b in range(B):
             n_contacts = collider_state.n_contacts[i_b]
             for i_c_ in range(n_contacts):
                 i_c = collider_state.contact_sort_idx[i_c_, i_b]
                 i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
                 i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
-                i_mat_a = links_material_idx[i_la]
-                i_mat_b = links_material_idx[i_lb]
-                if i_mat_a < 0 or i_mat_b < 0:
-                    continue
-                T_a = links_temp[i_b, i_la]
-                T_b = links_temp[i_b, i_lb]
-                conductivity_a = materials_conductivity[i_mat_a] + eps
-                conductivity_b = materials_conductivity[i_mat_b] + eps
-                conductivity_eff = _func_conductivity_eff(conductivity_a, conductivity_b, eps)
-                area = contact_area[i_c_, i_b] + eps
-                vol_a = links_volume[i_la] + eps
-                vol_b = links_volume[i_lb] + eps
-                length_scale = (vol_a + vol_b) / (gs.qd_float(2.0) * area)
-                flux = conductivity_eff * (T_a - T_b) / length_scale
-                power = flux * area
-                rho_cp_vol_a = materials_rho_cp[i_mat_a] * vol_a + eps
-                rho_cp_vol_b = materials_rho_cp[i_mat_b] * vol_b + eps
-                delta_T_a = gs.qd_float(-1.0) * dt * power / rho_cp_vol_a
-                delta_T_b = dt * power / rho_cp_vol_b
-                links_temp[i_b, i_la] = links_temp[i_b, i_la] + delta_T_a
-                links_temp[i_b, i_lb] = links_temp[i_b, i_lb] + delta_T_b
+                i_mat_a = temperature_info.link_to_material_idx[i_la]
+                i_mat_b = temperature_info.link_to_material_idx[i_lb]
+                if i_mat_a >= 0 and i_mat_b >= 0:
+                    T_a = temperature_state.link_temps[i_la, i_b]
+                    T_b = temperature_state.link_temps[i_lb, i_b]
+                    conductivity_a = temperature_info.material_properties[_PROP_IDX.CONDUCTIVITY, i_mat_a] + eps
+                    conductivity_b = temperature_info.material_properties[_PROP_IDX.CONDUCTIVITY, i_mat_b] + eps
+                    conductivity_eff = _func_conductivity_eff(conductivity_a, conductivity_b, eps)
+                    area = temperature_state.contact_area[i_c_, i_b] + eps
+                    vol_a = temperature_info.link_volume[i_la] + eps
+                    vol_b = temperature_info.link_volume[i_lb] + eps
+                    length_scale = (vol_a + vol_b) / (gs.qd_float(2.0) * area)
+                    flux = conductivity_eff * (T_a - T_b) / length_scale
+                    power = flux * area
+                    rho_cp_vol_a = temperature_info.material_properties[_PROP_IDX.RHO_CP, i_mat_a] * vol_a + eps
+                    rho_cp_vol_b = temperature_info.material_properties[_PROP_IDX.RHO_CP, i_mat_b] * vol_b + eps
+                    delta_T_a = gs.qd_float(-1.0) * dt * power / rho_cp_vol_a
+                    delta_T_b = dt * power / rho_cp_vol_b
+                    temperature_state.link_temps[i_la, i_b] = temperature_state.link_temps[i_la, i_b] + delta_T_a
+                    temperature_state.link_temps[i_lb, i_b] = temperature_state.link_temps[i_lb, i_b] + delta_T_b
 
 
 def _radiation_convection_delta_T(
@@ -481,9 +509,7 @@ def _apply_T_measured_filter(
         cache_start += size
 
 
-class TemperatureGridSensorArray(
-    TrackableMixin, RigidSensorArrayMixin, SimpleSensorArray[TemperatureGridOptions, torch.Tensor]
-):
+class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[TemperatureGridOptions, torch.Tensor]):
     """Array of all temperature grid sensors in a scene.
 
     Its change log records the changes of the temperatures, the state of the sensors that each measurement advances.
@@ -497,7 +523,6 @@ class TemperatureGridSensorArray(
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        self.changelog = ChangeLog(self.n_envs_)
 
         solver = self.solver
         self.ambient_temperature = 21.0
@@ -535,33 +560,46 @@ class TemperatureGridSensorArray(
                 )
 
         # -1 in link_to_material_idx means invalid, 0 uses the default properties
-        self.link_to_material_idx = torch.full(
-            (solver.n_links,), 0 if -1 in properties_dict else -1, dtype=gs.tc_int, device=gs.device
-        )
-        self.link_material_properties = torch.empty(
-            (len(_PROP_IDX), len(properties_dict)), dtype=gs.tc_float, device=gs.device
-        )
+        link_to_material_idx_np = np.full((solver.n_links,), 0 if -1 in properties_dict else -1, dtype=gs.np_int)
+        material_props_np = np.empty((len(_PROP_IDX), len(properties_dict)), dtype=gs.np_float)
         # Sort by link index so default properties (-1) sit at column 0
         for i, (prop_idx, props) in enumerate(sorted(properties_dict.items(), key=lambda x: x[0])):
-            self.link_material_properties[:, i] = torch.tensor(
-                # order matches _PROP_IDX
-                [props.base_temperature, props.conductivity, props.emissivity, props.density * props.specific_heat],
-                dtype=gs.tc_float,
-                device=gs.device,
+            material_props_np[:, i] = (
+                props.base_temperature,
+                props.conductivity,
+                props.emissivity,
+                props.density * props.specific_heat,
             )
             if prop_idx >= 0:
-                self.link_to_material_idx[prop_idx] = i
+                link_to_material_idx_np[prop_idx] = i
+
+        max_raw_contacts = int(solver.collider.collider_info.max_raw_contacts[None])
+        self.temperature_info = TemperatureGridInfo(
+            sizes={"links": solver.n_links, "materials": len(properties_dict), "sensors": self.n_sensors},
+            unused={TemperatureGridInfo.link_volume: not self.simulate_all_link_temps},
+        )
+        self.temperature_state = TemperatureGridState(
+            sizes={"links": solver.n_links, "max_contacts": max_raw_contacts, "envs": solver.n_envs_},
+            unused={TemperatureGridState.link_temps: not self.simulate_all_link_temps},
+            env_first={TemperatureGridState.link_temps: True},
+        )
+        self.temperature_info.link_to_material_idx.from_numpy(link_to_material_idx_np)
+        self.temperature_info.material_properties.from_numpy(material_props_np)
+        self.link_to_material_idx = qd_to_torch(self.temperature_info.link_to_material_idx, copy=False)
+        self.link_material_properties = qd_to_torch(self.temperature_info.material_properties, copy=False)
 
         if self.simulate_all_link_temps:
-            self.link_temps = torch.empty((solver.n_envs_, solver.n_links), dtype=gs.tc_float, device=gs.device)
-            self.link_volume = torch.empty(solver.n_links, dtype=gs.tc_float, device=gs.device)
+            self.link_temps = qd_to_torch(self.temperature_state.link_temps, transpose=True, copy=False)
+            link_volume_np = np.zeros((solver.n_links,), dtype=gs.np_float)
             for entity in solver._entities:
                 for link in entity.links:
                     if link.n_geoms > 0:
                         aabb = link.get_AABB()
                         if aabb.ndim == 3:
                             aabb = aabb[0]
-                        self.link_volume[link.idx] = (aabb[1] - aabb[0]).prod().clamp(min=gs.EPS)
+                        link_volume_np[link.idx] = float((aabb[1] - aabb[0]).prod().clamp(min=gs.EPS).item())
+            self.temperature_info.link_volume.from_numpy(link_volume_np)
+            self.link_volume = qd_to_torch(self.temperature_info.link_volume, copy=False)
             link_base_T = self.link_material_properties[_PROP_IDX.BASE_TEMP]
             base_T_per_link = torch.where(
                 self.link_to_material_idx >= 0,
@@ -620,26 +658,33 @@ class TemperatureGridSensorArray(
             else:
                 self.heat_generation.append(None)
 
-        self.aabb_min = torch.stack(aabb_min_list)
+        self.temperature_info.aabb_min.from_numpy(tensor_to_array(torch.stack(aabb_min_list), dtype=gs.np_float))
+        self.temperature_info.grid_size.from_numpy(tensor_to_array(torch.stack(grid_size_list), dtype=gs.np_int))
+        self.temperature_info.voxel_size.from_numpy(tensor_to_array(torch.stack(voxel_size_list), dtype=gs.np_float))
+        self.temperature_info.voxel_volume.from_numpy(
+            tensor_to_array(torch.stack(voxel_volume_list), dtype=gs.np_float)
+        )
+        self.temperature_info.contact_depth_weight.from_numpy(
+            np.array([sensor.options.contact_depth_weight for sensor in self._sensors], dtype=gs.np_float)
+        )
+        self.aabb_min = qd_to_torch(self.temperature_info.aabb_min, copy=False)
         self.aabb_extent = torch.stack(aabb_extent_list)
-        self.grid_size = torch.stack(grid_size_list)
-        self.voxel_size = torch.stack(voxel_size_list)
-        self.voxel_volume = torch.stack(voxel_volume_list)
+        self.grid_size = qd_to_torch(self.temperature_info.grid_size, copy=False)
+        self.voxel_size = qd_to_torch(self.temperature_info.voxel_size, copy=False)
+        self.voxel_volume = qd_to_torch(self.temperature_info.voxel_volume, copy=False)
         self.sensor_time_const = torch.tensor(
             [sensor.options.sensor_time_constant for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
         )
-        self.contact_depth_weight = torch.tensor(
-            [sensor.options.contact_depth_weight for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
-        )
-        self.sensor_cache_start = torch.tensor(self._sensors_cache_offset, dtype=gs.tc_int, device=gs.device)
-
-        max_raw_contacts = int(solver.collider.collider_info.max_raw_contacts[None])
-        self.contact_area_buffer = torch.zeros((max_raw_contacts, solver.n_envs_), device=gs.device, dtype=gs.tc_float)
-        self.contact_area_scratch = torch.empty(
-            (solver.n_envs_, max_raw_contacts, len(_SCRATCH_IDX)), device=gs.device, dtype=gs.tc_float
-        )
         # Cached cell vertices for debug markers, built lazily on first marker update
         self._debug_cells_verts: list[torch.Tensor | None] = [None] * self.n_sensors
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "temperature_info")
+        yield from iter_data(self, "temperature_state")
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
@@ -660,14 +705,14 @@ class TemperatureGridSensorArray(
             self.link_temps[envs_mask] = base_T_per_link
         self.changelog.add(StateChange.DYNAMICS, envs_idx=envs_idx)
 
-    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+    def _update_raw_data(self) -> None:
         solver = self.solver
         dt = self._dt
+        raw_data = self._ground_truth_cache
         # The measurement advances the temperatures, which the readings it makes sample as they stand
         self.changelog.commit()
         props = self.link_material_properties
         materials_conductivity = props[_PROP_IDX.CONDUCTIVITY]
-        materials_base_temp = props[_PROP_IDX.BASE_TEMP]
         materials_emissivity = props[_PROP_IDX.EMISSIVITY]
         materials_rho_cp = props[_PROP_IDX.RHO_CP]
 
@@ -685,37 +730,31 @@ class TemperatureGridSensorArray(
             gs.EPS,
             raw_data,
         )
+        # Flush torch writes to raw_data before Quadrants kernels read it on Metal
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
         # 3) Contact heat transfer
         collider_state = solver.collider.collider_state
-        self.contact_area_buffer.zero_()
         _kernel_compute_contact_areas(
-            self.contact_area_buffer,
-            self.contact_area_scratch,
             solver.dyn_state,
             collider_state,
+            self.temperature_state,
             gs.EPS,
         )
         _kernel_contact_heat(
-            self.links_idx,
-            self.sensor_cache_start,
-            self.link_to_material_idx,
-            self.aabb_min,
-            self.grid_size,
-            self.voxel_size,
-            self.voxel_volume,
-            self.contact_depth_weight,
-            self.link_temps,
-            self.link_volume,
-            materials_base_temp,
-            materials_conductivity,
-            materials_rho_cp,
-            self.contact_area_buffer,
-            raw_data,
+            dt,
+            self.sensors_state.ground_truth_cache,
             solver.dyn_state,
             collider_state,
-            dt,
+            self.temperature_state,
+            self.sensors_cache_info,
+            self.links_info,
+            self.temperature_info,
             gs.EPS,
+            has_links_temp=self.simulate_all_link_temps,
         )
+        if gs.backend == gs.metal:
+            qd.sync()
         raw_data.clamp_(-MAX_TEMP, MAX_TEMP)
         # 4) Radiation and convection
         _apply_radiation_convection(

@@ -1,6 +1,8 @@
+from collections.abc import Iterator
 from enum import IntEnum
 from typing import TYPE_CHECKING, NamedTuple
 
+import numpy as np
 import torch
 
 import quadrants as qd
@@ -12,12 +14,15 @@ from genesis.engine.solvers.rigid.data import DynState, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import IMU as IMUOptions, CrossCouplingAxisType
 from genesis.typing import IndexType
+from genesis.utils.data import ArrayItem, ConfigItem, Data, DataItem, DataKind, field, iter_data
 from genesis.utils.misc import assign_indexed_tensor, indices_to_mask
 
 from .base_sensor import (
+    SENSORS,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorsLinksInfo,
     SimpleSensor,
     SimpleSensorArray,
     func_sensor_link_motion,
@@ -35,15 +40,19 @@ class _Instrument(IntEnum):
     MAGNETOMETER = 2
 
 
+class IMUInfo(Data, kind=DataKind.CONSTANT):
+    """Per-sensor ambient magnetic field read by the IMU kernel."""
+
+    magnetic_field: qd.Tensor = field((float, 3), shape=(SENSORS,))
+
+
 @qd.kernel(fastcache=True)
 def _kernel_update_imu_raw_data(
-    sensors_link_idx: qd.types.ndarray(),
-    offsets_pos: qd.types.ndarray(),
-    offsets_quat: qd.types.ndarray(),
-    magnetic_field_vector: qd.types.ndarray(),
-    raw_data: qd.types.ndarray(),
+    raw_data: qd.Tensor,
     dyn_state: DynState,
     rigid_info: RigidInfo,
+    links_info: SensorsLinksInfo,
+    imu_info: IMUInfo,
 ):
     """
     Compute the raw (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame.
@@ -51,17 +60,11 @@ def _kernel_update_imu_raw_data(
     Reading the link state directly keeps the whole per-step update to a single launch, which is what the cost of the
     sensor is made of: the arithmetic itself is negligible next to a simulation step.
     """
-    for i_s, i_b in qd.ndrange(sensors_link_idx.shape[0], raw_data.shape[0]):
-        i_l = sensors_link_idx[i_s]
-
-        offset_pos = qd.Vector.zero(gs.qd_float, 3)
-        mag = qd.Vector.zero(gs.qd_float, 3)
-        for i in qd.static(range(3)):
-            offset_pos[i] = offsets_pos[i_b, i_s, i]
-            mag[i] = magnetic_field_vector[i_b, i_s, i]
-        offset_quat = qd.Vector.zero(gs.qd_float, 4)
-        for i in qd.static(range(4)):
-            offset_quat[i] = offsets_quat[i_b, i_s, i]
+    for i_s, i_b in qd.ndrange(links_info.links_idx.shape[0], raw_data.shape[1]):
+        i_l = links_info.links_idx[i_s]
+        offset_pos = links_info.offsets_pos[i_s, i_b]
+        offset_quat = links_info.offsets_quat[i_s, i_b]
+        mag = imu_info.magnetic_field[i_s]
 
         # Spatial velocity and acceleration are expressed at the root of the kinematic tree, hence the transport to the
         # link origin before converting the spatial acceleration to the classical one.
@@ -82,12 +85,12 @@ def _kernel_update_imu_raw_data(
         local_ang = gu.qd_inv_transform_by_quat(ang, sensor_quat)
         local_mag = gu.qd_inv_transform_by_quat(mag, sensor_quat)
 
-        # Raw buffer layout: (B, n_imus * 9), one contiguous (acc, ang, mag) triplet per sensor
+        # Raw buffer layout: (n_imus * 9, B), one contiguous (acc, ang, mag) triplet per sensor
         i_cache_start = i_s * 9
         for i in qd.static(range(3)):
-            raw_data[i_b, i_cache_start + i] = local_acc[i]
-            raw_data[i_b, i_cache_start + 3 + i] = local_ang[i]
-            raw_data[i_b, i_cache_start + 6 + i] = local_mag[i]
+            raw_data[i_cache_start + i, i_b] = local_acc[i]
+            raw_data[i_cache_start + 3 + i, i_b] = local_ang[i]
+            raw_data[i_cache_start + 6 + i, i_b] = local_mag[i]
 
 
 def _get_cross_axis_coupling_to_alignment_matrix(
@@ -138,9 +141,14 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         self.alignment_rot_matrix = torch.stack([torch.stack(matrices)] * n_envs_)
 
         magnetic_fields = [sensor.options.magnetic_field for sensor in self._sensors]
-        self.magnetic_field_vector = torch.stack(
-            [torch.as_tensor(magnetic_fields, dtype=gs.tc_float, device=gs.device)] * n_envs_
-        )
+        self.imu_info = IMUInfo(sizes={"sensors": self.n_sensors})
+        self.imu_info.magnetic_field.from_numpy(np.array(magnetic_fields, dtype=gs.np_float))
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "imu_info")
+        yield ArrayItem("alignment_rot_matrix", DataKind.INFO, self.alignment_rot_matrix, envs_axis=0)
 
     def _get_return_format(self, sensor: Sensor) -> tuple[tuple[int, ...], ...]:
         return ((3,), (3,), (3,))
@@ -158,15 +166,13 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         self._set_field(i_s, rot_matrix, self.alignment_rot_matrix, i_s * 3 + instrument, envs_idx)
 
-    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+    def _update_raw_data(self) -> None:
         _kernel_update_imu_raw_data(
-            self.links_idx,
-            self.offsets_pos,
-            self.offsets_quat,
-            self.magnetic_field_vector,
-            raw_data,
+            self.sensors_state.ground_truth_cache,
             self.solver.dyn_state,
             self.solver.rigid_info,
+            self.links_info,
+            self.imu_info,
         )
 
     def _apply_transform(self, data: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> None:

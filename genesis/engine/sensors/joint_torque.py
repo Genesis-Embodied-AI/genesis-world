@@ -23,11 +23,11 @@ class JointTorqueSensorArray(SimpleSensorArray[JointTorqueOptions, torch.Tensor]
     def _get_cache_dtype(self) -> torch.dtype:
         return gs.tc_float
 
-    def _update_raw_data(self, raw_data: torch.Tensor) -> None:
+    def _update_raw_data(self) -> None:
         actuator_force = self.solver.get_dofs_actuator_force(self.dofs_idx)
         if self.solver.n_envs == 0:
             actuator_force = actuator_force[None]
-        raw_data.copy_(actuator_force)
+        self._ground_truth_cache.copy_(actuator_force)
 
 
 class JointTorqueSensor(SimpleSensor[JointTorqueOptions, JointTorqueSensorArray]):

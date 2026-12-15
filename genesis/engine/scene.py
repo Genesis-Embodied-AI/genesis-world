@@ -2034,6 +2034,9 @@ class Scene(BuildableMixin, RBC):
         """Create, build and restore the scene a checkpoint describes. '__reduce__' names it as the loader."""
         scene = cls._from_description(state.scene)
         scene.build(**dataclasses.asdict(state.layout))
+        # A description carries no sensor, so a scene recreated from it holds none to restore
+        if state.sim.sensors:
+            state = dataclasses.replace(state, sim=dataclasses.replace(state.sim, sensors={}))
         scene.__setstate__(state)
         return scene
 
@@ -2043,9 +2046,10 @@ class Scene(BuildableMixin, RBC):
 
         The scene must be built from the description the state was read from, with the same environment layout, since
         the arrays written back are the ones that build allocates. A state from another layout is rejected, and a state
-        from another build by the names of the arrays that differ. Everything around the state restarts as under
-        'reset': the autograd graph of the rollout, the sensors and the recorders forget the run that led here, and the
-        visualizer redraws, the interactive viewer when a refresh is due.
+        from another build by the names of the arrays that differ. The sensors come back as recorded, caches and frames
+        included. Everything else around the state restarts as under 'reset': the autograd graph of the rollout and the
+        recorders forget the run that led here, and the visualizer redraws, the interactive viewer when a refresh is
+        due.
 
         Parameters
         ----------

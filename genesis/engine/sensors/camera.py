@@ -2,6 +2,7 @@
 Camera sensors for rendering: Rasterizer, Raytracer, and Batch Renderer.
 """
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
@@ -16,6 +17,7 @@ from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
 from genesis.options.vis import DirectionalLight, FisheyeLens, PointLight, ThinLens, VisOptions
 from genesis.typing import IndexType
+from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, ScalarItem
 from genesis.utils.geom import (
     T_to_quat,
     T_to_trans,
@@ -44,6 +46,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
+    from genesis.engine.states.solvers import SolverCheckpoint
 
     from .sensor_manager import SensorManager
 
@@ -185,14 +188,38 @@ class CameraSensorArray(LinkAttachedSensorArrayMixin, SensorArray[OptionsT, Came
             self.images.append(torch.zeros((n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device))
 
         # Track whether each camera's cached frame matches the current scene state
-        self._is_rendered = [False] * self.n_sensors
-        # Track solver geometry changes lazily (zero per-setter overhead, no back-reference on solvers) and subscribe
-        # to visual changes on render_context so setters outside a step invalidate cached frames automatically.
-        self._geometry_trackers = [solver.changelog.track(StateChange.GEOMETRY) for solver in self._sim.active_solvers]
+        for sensor in self._sensors:
+            sensor._is_rendered = False
+        # Track solver geometry and sensor model changes lazily (zero per-setter overhead, no back-reference on solvers)
+        # and subscribe to visual changes on render_context so setters outside a step invalidate cached frames.
+        self._geometry_trackers = [
+            solver.changelog.track(StateChange.GEOMETRY) for solver in self._sim.active_solvers
+        ] + [self.changelog.track(StateChange.MODEL)]
         self._visual_subscriber = Subscriber(
             to=frozenset((StateChange.VISUAL,)), callback=lambda *args, **kwargs: self.forget_frames()
         )
         self._sim.render_context.subscribe(self._visual_subscriber)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        """Yield the tables of the type, then each camera's cached frame and freshness flag."""
+        yield from super().data
+        for i_s, (sensor, images) in enumerate(zip(self._sensors, self.images)):
+            yield ArrayItem(f"images.{i_s}", DataKind.STATE, images, envs_axis=0)
+            yield ScalarItem(f"is_rendered.{i_s}", DataKind.STATE, sensor, "_is_rendered")
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        # The restored frames match the restored scene state, so drop pending geometry changes from the restore itself
+        for tracker in self._geometry_trackers:
+            tracker.pull()
+        return items
 
     def destroy(self) -> None:
         if self._visual_subscriber is not None:
@@ -381,7 +408,8 @@ class CameraSensorArray(LinkAttachedSensorArrayMixin, SensorArray[OptionsT, Came
 
         The next read renders them again. A reset, a geometry/visual change, or a backend whose camera moved calls it.
         """
-        self._is_rendered[:] = [False] * self.n_sensors
+        for sensor in self._sensors:
+            sensor._is_rendered = False
 
     def _render(self, i_s: int, envs_idx: IndexType | None, *, copy: bool = True) -> torch.Tensor:
         """
@@ -394,7 +422,7 @@ class CameraSensorArray(LinkAttachedSensorArrayMixin, SensorArray[OptionsT, Came
                 tracker.pull()
             self.forget_frames()
 
-        if not self._is_rendered[i_s]:
+        if not self._sensors[i_s]._is_rendered:
             cameras_idx = range(self.n_sensors) if self.has_batch_render else (i_s,)
             # Only an attached camera moves here. A detached one keeps its last world pose
             for j_s in cameras_idx:
@@ -402,7 +430,7 @@ class CameraSensorArray(LinkAttachedSensorArrayMixin, SensorArray[OptionsT, Came
                     self.move_to_attach(j_s)
             self._render_current_state(i_s)
             for j_s in cameras_idx:
-                self._is_rendered[j_s] = True
+                self._sensors[j_s]._is_rendered = True
         images = self.images[i_s]
         mask = indices_to_mask(envs_idx)
         frames = images[mask]
@@ -521,6 +549,19 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
         # The context syncs with the simulation once per step, so a reset or setter change must clear that
         if self.context is not None:
             self.context.reset()
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        # Clear the rasterizer context sync cache so any unrendered camera renders the restored scene state
+        if self.context is not None:
+            self.context.reset()
+        return items
 
     def destroy(self) -> None:
         if self.renderer is not None:

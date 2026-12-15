@@ -591,7 +591,8 @@ class _InfoRecorder:
             (len(array_fields) + i, item, field) for i, (item, field) in enumerate(zip(scalars, scalar_fields))
         ]
         solver_by_name = {type(solver).__name__: solver for solver in sim.active_solvers}
-        solver_sources: dict[str, list[InfoFieldSource]] = {name: [] for name in solver_by_name}
+        sensor_by_name = sim._sensor_manager.arrays
+        owner_sources: dict[str, list[InfoFieldSource]] = {name: [] for name in (*solver_by_name, *sensor_by_name)}
         self._untracked_sources: list[InfoFieldSource] = []
         for i_field, field in enumerate(array_fields):
             if not field.nbytes:
@@ -599,18 +600,20 @@ class _InfoRecorder:
             item = self._arrays[field.name]
             view = data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy else None
             owner_name = field.name.split(".", 1)[0]
+            stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else None
             solver = solver_by_name.get(owner_name)
             if solver is not None and not isinstance(item.array, torch.Tensor):
-                stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else None
-                solver_sources[owner_name].append(
+                owner_sources[owner_name].append(
                     InfoFieldSource(i_field, field, item, solver.changelog.track(item.array), view, stored_envs_axis)
                 )
+            elif owner_name in sensor_by_name:
+                owner_sources[owner_name].append(InfoFieldSource(i_field, field, item, None, view, stored_envs_axis))
             else:
                 self._untracked_sources.append(InfoFieldSource(i_field, field, item, None, view, None))
-        # Gate per-array checks behind each solver's coarse MODEL tracker so unchanged steps pay one integer compare
+        # Gate per-array checks behind each owner's coarse MODEL tracker so unchanged steps pay one integer compare
         self._solvers_sources = [
-            (solver.changelog.track(StateChange.MODEL), solver_sources[type(solver).__name__])
-            for solver in sim.active_solvers
+            (owner.changelog.track(StateChange.MODEL), owner_sources[name])
+            for name, owner in (*solver_by_name.items(), *sensor_by_name.items())
         ]
         self._compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
         self._state: np.ndarray | None = None
@@ -626,7 +629,8 @@ class _InfoRecorder:
             for model_tracker, sources in self._solvers_sources:
                 model_tracker.pull()
                 for source in sources:
-                    source.tracker.pull()
+                    if source.tracker is not None:
+                        source.tracker.pull()
             info_arrays = _read_arrays(self._arrays, self.fields)
             info = np.empty((self.size,), dtype=np.uint8)
             info[: info_arrays.size] = info_arrays
@@ -639,11 +643,14 @@ class _InfoRecorder:
         for model_tracker, sources in self._solvers_sources:
             if not model_tracker.is_modified():
                 continue
-            model_tracker.pull()
+            model_record = model_tracker.pull()
             for source in sources:
-                record = source.tracker.pull()
-                if record is not None:
-                    dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
+                if source.tracker is not None:
+                    record = source.tracker.pull()
+                    if record is not None:
+                        dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
+                else:
+                    dirty.append((source, model_record.envs if source.stored_envs_axis is not None else None))
         for source in self._untracked_sources:
             dirty.append((source, None))
 
@@ -1535,8 +1542,17 @@ class Trajectory:
                 owner_name, array_name = name.split(".", 1)
                 arrays.setdefault(owner_name, {})[array_name] = value
         sim_values = arrays.pop("Simulator")
+        systems = {type(system).__name__ for system in self._scene.sim._active_systems}
+        sensors_arrays = self._scene.sim._sensor_manager.arrays
         solvers = {
-            solver_name: SolverCheckpoint(solver_arrays, {}, kinds) for solver_name, solver_arrays in arrays.items()
+            owner_name: SolverCheckpoint(owner_arrays, {}, kinds)
+            for owner_name, owner_arrays in arrays.items()
+            if owner_name in systems
+        }
+        sensors = {
+            owner_name: SolverCheckpoint(owner_arrays, {}, kinds)
+            for owner_name, owner_arrays in arrays.items()
+            if owner_name in sensors_arrays
         }
         # A minimal frame holds no results of the step (see 'Simulator.data')
         solvers_is_modified = {
@@ -1546,7 +1562,7 @@ class Trajectory:
         solvers_is_input_stale = {
             solver_name: sim_values.get(f"{solver_name}.is_input_stale", False) for solver_name in solvers
         }
-        sim = SimulatorCheckpoint(sim_values["steps"], solvers, solvers_is_modified, solvers_is_input_stale)
+        sim = SimulatorCheckpoint(sim_values["steps"], solvers, solvers_is_modified, solvers_is_input_stale, sensors)
         self._scene.__setstate__(
             self._checkpoint_class(scene=self._scene.desc, digest=self._digest, layout=self._layout, sim=sim)
         )
