@@ -1,5 +1,41 @@
 # Genesis Release Note
 
+## 1.6.0
+
+This release brings significant performance gains for the Rigid solver on both GPU and CPU. The Newton constraint solver no longer hits a steep performance cliff on large contact islands on GPU, convex collision detection is up to 30% faster with half the GJK memory on GPU, and branched kinematic trees with many contacts scale much better on CPU. It also speeds up interactive scene reloads and trajectory recording, alongside reliability fixes across collision detection, differentiable simulation, hibernation, resets, and checkpoints.
+
+### Breaking / Changing
+
+* [FEATURE] Add DiffuseSurface with static opacity modes and dynamic texture opacity overrides. (@duburcqa) (#4097)
+
+### New Features
+
+* Support per-environment contact queries via 'envs_idx' in 'get_contacts'. (@duburcqa) (#4089)
+
+### Bug Fixes
+
+* Fix warm-started MPR staying trapped on non-minimal contact normals. (@duburcqa) (#4083)
+* Fix spurious deep contacts on grazing offset geoms under GJK collision. (@duburcqa) (#4080)
+* Fix contact gradients of geoms resting nearly flat on a plane. (@duburcqa) (#4084)
+* Fix missing and inaccurate gradients in differentiable rigid and implicit FEM solvers. (@duburcqa) (#4086)
+* Fix rigid getters returning stale state after setters modify hibernated entities. (@Milotrince) (#4072)
+* Fix hibernated entities not waking when child links move. (@duburcqa) (#4100, #4102)
+* Fix partial resets affecting unrelated environments. (@duburcqa) (#4091)
+* Fix runtime weld and screw constraints mismatching across resets and checkpoints. (@duburcqa) (#4092)
+* Fix solver error flags lost on state restore or hidden by per-step partial resets on GPU. (@duburcqa) (#4100)
+* Fix unnecessary GPU sync after single-environment setter calls. (@duburcqa) (#4076)
+* Fix missing source asset provenance for MJCF meshes specified with relative paths. (@alelievr) (#4101)
+
+### Miscellaneous
+
+* Speed up rigid Newton solver for large contact islands on GPU. (@duburcqa) (#4078, #4079)
+* Speed up rigid solver for branched kinematic trees with many contacts on CPU. (@duburcqa) (#4090)
+* Speed up rigid steps by computing link net contact forces lazily. (@duburcqa) (#4089)
+* Speed up rigid convex collision detection and halve GJK collider memory on GPU. (@duburcqa) (#4080)
+* Speed up rigid broadphase on GPU. (@duburcqa) (#4077)
+* Speed up interactive scene reloads and neutral self-collision filtering. (@duburcqa) (#4071)
+* Speed up trajectory recording and reduce file size when updating model parameters. (@duburcqa) (#4093)
+
 ## 1.5.1
 
 This release brings a major visual overhaul to the rasterizer while making it faster and adding richer debug views. Scene export and trajectory recording now cover all entity types. Terrain collision has been reworked to fix drifting, chattering, and sinking. On the performance side, differentiable rigid simulation is ~1.8x faster, scene resets and contact queries are faster and free of GPU syncs, and migrating to Quadrants 1.5.0 cuts compilation time by up to 30% across the board.
