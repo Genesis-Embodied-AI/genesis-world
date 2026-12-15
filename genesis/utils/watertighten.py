@@ -118,6 +118,21 @@ def _gaussian_axis_inplace(field: np.ndarray, kernel: np.ndarray, axis: int, lin
                     field[i, j, k] = buf[k]
 
 
+def _dilate_mask_2d(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Dilate a 2D boolean line mask by `radius` cells along both axes."""
+    if radius <= 0 or not mask.any():
+        return mask
+    out = mask.copy()
+    for shift in range(1, radius + 1):
+        out[shift:] |= mask[:-shift]
+        out[:-shift] |= mask[shift:]
+    tmp = out.copy()
+    for shift in range(1, radius + 1):
+        out[:, shift:] |= tmp[:, :-shift]
+        out[:, :-shift] |= tmp[:, shift:]
+    return out
+
+
 def gaussian_blur_3d(
     field: np.ndarray,
     sigma: float,
@@ -138,9 +153,12 @@ def gaussian_blur_3d(
         mask_1 = np.ones((out.shape[0], out.shape[2]), dtype=np.bool_)
         mask_2 = np.ones((out.shape[0], out.shape[1]), dtype=np.bool_)
     else:
-        mask_0 = active_mask.any(axis=0)
-        mask_1 = active_mask.any(axis=1)
-        mask_2 = active_mask.any(axis=2)
+        # Pad 2D line masks by radius + 1 so downstream axes and 1-voxel central-difference gradients always read
+        # fully blurred values.
+        pad = radius + 1
+        mask_0 = _dilate_mask_2d(active_mask.any(axis=0), pad)
+        mask_1 = _dilate_mask_2d(active_mask.any(axis=1), pad)
+        mask_2 = _dilate_mask_2d(active_mask.any(axis=2), pad)
     _gaussian_axis_inplace(out, kernel, 0, mask_0)
     _gaussian_axis_inplace(out, kernel, 1, mask_1)
     _gaussian_axis_inplace(out, kernel, 2, mask_2)
@@ -264,6 +282,21 @@ def _build_edge_component_table() -> tuple[np.ndarray, np.ndarray]:
 _EDGE_COMPONENT, _N_COMPONENTS = _build_edge_component_table()
 
 
+@nb.jit(nopython=True, inline="always")
+def _cell_sign_config(field: np.ndarray, i: int, j: int, k: int, level: float) -> int:
+    """Return the 8-bit inside/outside corner bitmask of cell `(i, j, k)` against `level`."""
+    return (
+        (1 if field[i, j, k] < level else 0)
+        | ((1 if field[i + 1, j, k] < level else 0) << 1)
+        | ((1 if field[i + 1, j + 1, k] < level else 0) << 2)
+        | ((1 if field[i, j + 1, k] < level else 0) << 3)
+        | ((1 if field[i, j, k + 1] < level else 0) << 4)
+        | ((1 if field[i + 1, j, k + 1] < level else 0) << 5)
+        | ((1 if field[i + 1, j + 1, k + 1] < level else 0) << 6)
+        | ((1 if field[i, j + 1, k + 1] < level else 0) << 7)
+    )
+
+
 @nb.jit(nopython=True, cache=True)
 def _find_active_cells(field: np.ndarray, level: float) -> tuple[np.ndarray, np.ndarray]:
     """Scan `field` in two passes to collect sign-changing cells and their 8-bit corner configs without grid temporaries."""
@@ -273,16 +306,7 @@ def _find_active_cells(field: np.ndarray, level: float) -> tuple[np.ndarray, np.
     for i in range(cx):
         for j in range(cy):
             for k in range(cz):
-                cfg = (
-                    (1 if field[i, j, k] < level else 0)
-                    | ((1 if field[i + 1, j, k] < level else 0) << 1)
-                    | ((1 if field[i + 1, j + 1, k] < level else 0) << 2)
-                    | ((1 if field[i, j + 1, k] < level else 0) << 3)
-                    | ((1 if field[i, j, k + 1] < level else 0) << 4)
-                    | ((1 if field[i + 1, j, k + 1] < level else 0) << 5)
-                    | ((1 if field[i + 1, j + 1, k + 1] < level else 0) << 6)
-                    | ((1 if field[i, j + 1, k + 1] < level else 0) << 7)
-                )
+                cfg = _cell_sign_config(field, i, j, k, level)
                 if cfg != 0 and cfg != 255:
                     count += 1
     cell = np.empty((count, 3), dtype=np.int32)
@@ -291,16 +315,7 @@ def _find_active_cells(field: np.ndarray, level: float) -> tuple[np.ndarray, np.
     for i in range(cx):
         for j in range(cy):
             for k in range(cz):
-                cfg = (
-                    (1 if field[i, j, k] < level else 0)
-                    | ((1 if field[i + 1, j, k] < level else 0) << 1)
-                    | ((1 if field[i + 1, j + 1, k] < level else 0) << 2)
-                    | ((1 if field[i, j + 1, k] < level else 0) << 3)
-                    | ((1 if field[i, j, k + 1] < level else 0) << 4)
-                    | ((1 if field[i + 1, j, k + 1] < level else 0) << 5)
-                    | ((1 if field[i + 1, j + 1, k + 1] < level else 0) << 6)
-                    | ((1 if field[i, j + 1, k + 1] < level else 0) << 7)
-                )
+                cfg = _cell_sign_config(field, i, j, k, level)
                 if cfg != 0 and cfg != 255:
                     cell[idx, 0] = i
                     cell[idx, 1] = j
@@ -942,8 +957,8 @@ def _quadric_decimate_loop(
 def _decimate_quadric_error(verts: np.ndarray, faces: np.ndarray, target_faces: int, max_cost: float):
     """Garland-Heckbert decimation with manifold preservation + feature-preserving cost cutoff.
 
-    Seed quadrics + bucket heap are computed once (they only depend on the input geometry) and restored via
-    `numpy.copyto` on each retry of the `max_deg` doubling loop.
+    Starts at `max_deg = 64` (doubling only if an input vertex or collapse overflows it) and seeds the bucket heap in
+    place so peak memory holds a single heap table rather than a duplicate backup copy.
     """
     verts = np.ascontiguousarray(verts, dtype=np.float64)
     faces = np.ascontiguousarray(faces, dtype=np.int32)
