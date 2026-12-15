@@ -979,45 +979,156 @@ def test_mesh_fusion_assets(
 
 @pytest.mark.required
 def test_cpu_bvh_and_orthogonals():
-    box_a = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_overlap = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_overlap.apply_translation((0.5, 0.0, 0.0))
-    box_diag = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_diag.apply_translation((1.05, 1.05, 0.0))
+    rng = np.random.default_rng(0)
 
-    tris_a = box_a.vertices[box_a.faces]
-    tris_overlap = box_overlap.vertices[box_overlap.faces]
-    tris_disjoint = box_diag.vertices[box_diag.faces]
-    bvh_a = mu.build_tris_bvh(tris_a)
-    bvh_overlap = mu.build_tris_bvh(tris_overlap)
-    bvh_disjoint = mu.build_tris_bvh(tris_disjoint)
+    # BoxBVH structural invariants across empty, leaf-boundary, and deep trees (including identical-center boxes).
+    for n_boxes in (0, 1, 4, 5, 17, 257):
+        centers = rng.uniform(-5.0, 5.0, size=(n_boxes, 3))
+        if n_boxes >= 17:
+            centers[:8] = 0.0  # force duplicate centers through quickselect
+        half = rng.uniform(0.01, 0.5, size=(n_boxes, 3))
+        lower, upper = centers - half, centers + half
+        bvh = mu.build_bvh(lower, upper)
+        assert_equal(np.sort(bvh.order), np.arange(n_boxes, dtype=np.int64))
+        if n_boxes == 0:
+            assert len(bvh.lower) == 0
+            continue
+        assert_allclose(bvh.lower[0], lower.min(0), tol=TOL_DOUBLE)
+        assert_allclose(bvh.upper[0], upper.max(0), tol=TOL_DOUBLE)
+        # Walk every node: verify parent bounds enclose children, leaves cover all boxes, and DFS fits stack bound.
+        stack = [0]
+        max_stack = 1
+        covered = np.zeros(n_boxes, dtype=bool)
+        while stack:
+            i_n = stack.pop()
+            i_l = bvh.left[i_n]
+            if i_l >= 0:
+                for i_c in (i_l, i_l + 1):
+                    assert (bvh.lower[i_n] <= bvh.lower[i_c] + TOL_DOUBLE).all()
+                    assert (bvh.upper[i_n] >= bvh.upper[i_c] - TOL_DOUBLE).all()
+                    stack.append(i_c)
+                max_stack = max(max_stack, len(stack))
+            else:
+                idx = bvh.order[bvh.start[i_n] : bvh.end[i_n]]
+                assert 0 < len(idx) <= mu.BVH_LEAF_SIZE
+                assert not covered[idx].any()
+                covered[idx] = True
+                assert_allclose(bvh.lower[i_n], lower[idx].min(0), tol=TOL_DOUBLE)
+                assert_allclose(bvh.upper[i_n], upper[idx].max(0), tol=TOL_DOUBLE)
+        assert covered.all()
+        assert max_stack <= mu.bvh_stack_depth(n_boxes)
+
+    # check_bvh_intersection: overlapping AABBs with disjoint concave geometry (sphere inside hollow shell),
+    # near-contact boundary (touching vs barely separated), symmetry, and empty tree.
+    sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.5)
+    tris_sphere = np.ascontiguousarray(sphere.vertices[sphere.faces], dtype=np.float64)
+    bvh_sphere = mu.build_tris_bvh(tris_sphere)
     bvh_empty = mu.build_tris_bvh(np.empty((0, 3, 3), dtype=np.float64))
-    assert_allclose(bvh_a.bvh.lower[0], (-0.5, -0.5, -0.5), tol=TOL_DOUBLE)
-    assert_allclose(bvh_a.bvh.upper[0], (0.5, 0.5, 0.5), tol=TOL_DOUBLE)
-    assert mu.check_bvh_intersection(bvh_a, bvh_overlap)
-    assert not mu.check_bvh_intersection(bvh_a, bvh_disjoint)
-    assert not mu.check_bvh_intersection(bvh_a, bvh_empty)
-    rays_o = np.array([[-2.0, 0.0, 0.0], [-2.0, 5.0, 0.0]], dtype=np.float64)
-    rays_d = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float64)
-    dists = mu.cast_rays(tris_a, rays_o, rays_d, np.array([-1, -1], dtype=np.int64))
-    assert_allclose(dists[0], 1.5, tol=TOL_DOUBLE)
-    assert np.isinf(dists[1])
+    assert not mu.check_bvh_intersection(bvh_sphere, bvh_empty)
+    assert not mu.check_bvh_intersection(bvh_empty, bvh_sphere)
 
-    normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 2.0, 3.0]], dtype=np.float64)
-    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
-    orth_a, orth_b = gu.orthogonals(normals)
-    assert_allclose(np.linalg.norm(orth_a, axis=-1), 1.0, tol=TOL_DOUBLE)
+    # Small sphere strictly inside a larger hollow sphere: root AABBs overlap completely, surfaces do not intersect.
+    inner_sphere = trimesh.creation.icosphere(subdivisions=2, radius=0.2)
+    bvh_inner = mu.build_tris_bvh(np.ascontiguousarray(inner_sphere.vertices[inner_sphere.faces], dtype=np.float64))
+    assert not mu.check_bvh_intersection(bvh_sphere, bvh_inner)
+    assert not mu.check_bvh_intersection(bvh_inner, bvh_sphere)
+
+    # Translated sphere just inside vs just outside contact (2 * radius = 1.0).
+    bvh_hit = mu.build_tris_bvh(tris_sphere + np.array([0.98, 0.0, 0.0]))
+    bvh_miss = mu.build_tris_bvh(tris_sphere + np.array([1.02, 0.0, 0.0]))
+    assert mu.check_bvh_intersection(bvh_sphere, bvh_hit)
+    assert mu.check_bvh_intersection(bvh_hit, bvh_sphere)
+    assert not mu.check_bvh_intersection(bvh_sphere, bvh_miss)
+    assert not mu.check_bvh_intersection(bvh_miss, bvh_sphere)
+
+    # cast_rays: randomized oblique/negative/interior rays checked against igl.ray_mesh_intersect,
+    # plus shared-edge watertightness, zero-direction ray, skip-triangle, and empty mesh.
+    n_rays = 200
+    rays_o = rng.uniform(-1.5, 1.5, size=(n_rays, 3))
+    rays_d = rng.standard_normal(size=(n_rays, 3))
+    rays_d /= np.linalg.norm(rays_d, axis=-1, keepdims=True)
+    # Include a zero-length ray, an interior ray, and rays aimed directly at triangle vertices/edges.
+    rays_d[0] = 0.0
+    rays_o[1] = 0.0
+    rays_d[1] = (1.0, 0.0, 0.0)
+    edge_mid = 0.5 * (tris_sphere[0, 0] + tris_sphere[0, 1])
+    rays_o[2] = edge_mid * 3.0
+    rays_d[2] = -edge_mid / np.linalg.norm(edge_mid)
+    rays_o[3] = tris_sphere[0, 0] * 3.0
+    rays_d[3] = -tris_sphere[0, 0] / np.linalg.norm(tris_sphere[0, 0])
+
+    skip_none = np.full(n_rays, -1, dtype=np.int64)
+    dists_bvh = mu.cast_rays(tris_sphere, rays_o, rays_d, skip_none)
+    assert np.isinf(dists_bvh[0])
+    assert_allclose(dists_bvh[1], 0.5, tol=TOL_DOUBLE)
+    # Watertightness: rays aimed directly at a shared edge midpoint and a shared vertex must hit at exact 2 * |p|.
+    assert_allclose(dists_bvh[2], 2.0 * np.linalg.norm(edge_mid), tol=TOL_DOUBLE)
+    assert_allclose(dists_bvh[3], 2.0 * np.linalg.norm(tris_sphere[0, 0]), tol=TOL_DOUBLE)
+    assert np.isinf(mu.cast_rays(np.empty((0, 3, 3), dtype=np.float64), rays_o[:4], rays_d[:4], skip_none[:4])).all()
+
+    # Cross-check randomized rays against igl.ray_mesh_intersect (internally float32, so 1e-6 tolerance).
+    v_sphere = np.ascontiguousarray(sphere.vertices, dtype=np.float64)
+    f_sphere = np.ascontiguousarray(sphere.faces, dtype=np.int64)
+    ref_dists = np.full(n_rays, np.inf)
+    hit_tri = np.full(n_rays, -1, dtype=np.int64)
+    for i_r in range(4, n_rays):
+        hits = igl.ray_mesh_intersect(rays_o[i_r], rays_d[i_r], v_sphere, f_sphere)
+        pos_hits = [(h[1], h[0]) for h in hits if h[1] > 0.0]
+        if pos_hits:
+            ref_dists[i_r], hit_tri[i_r] = min(pos_hits)
+    rand_bvh, rand_ref = dists_bvh[4:], ref_dists[4:]
+    both_fin = np.isfinite(rand_bvh) & np.isfinite(rand_ref)
+    assert_equal(np.isfinite(rand_bvh), np.isfinite(rand_ref))
+    assert_allclose(rand_bvh[both_fin], rand_ref[both_fin], atol=1e-6, rtol=1e-6)
+
+    # Skipping the first-hit triangle on an exterior random ray through the sphere must hit the far wall instead.
+    far_mask = (np.arange(n_rays) >= 4) & (np.linalg.norm(rays_o, axis=1) > 0.6) & (hit_tri >= 0)
+    idx_far = np.flatnonzero(far_mask)[:20]
+    assert len(idx_far) > 0
+    dists_skip = mu.cast_rays(tris_sphere, rays_o[idx_far], rays_d[idx_far], hit_tri[idx_far])
+    assert (dists_skip > dists_bvh[idx_far] + 1e-6).all()
+    assert np.isfinite(dists_skip).all()
+
+    # orthogonals: poles, +/-0.5 branch boundary, random sphere batch, higher-rank batch, float32 dtype, empty batch.
+    boundary_normals = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.5, math.sqrt(0.75)],
+            [0.0, -0.5, -math.sqrt(0.75)],
+            [math.sqrt(0.75), 0.5, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    rand_normals = rng.standard_normal((256, 3))
+    rand_normals /= np.linalg.norm(rand_normals, axis=-1, keepdims=True)
+    all_normals = np.vstack([boundary_normals, rand_normals])
+
+    orth_c, orth_b = gu.orthogonals(all_normals)
+    assert_allclose(np.linalg.norm(orth_c, axis=-1), 1.0, tol=TOL_DOUBLE)
     assert_allclose(np.linalg.norm(orth_b, axis=-1), 1.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_a, normals), 0.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_b, normals), 0.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_a, orth_b), 0.0, tol=TOL_DOUBLE)
-    for normal in normals:
-        oa, ob = gu.orthogonals(normal)
-        assert_allclose(np.linalg.norm(oa), 1.0, tol=TOL_DOUBLE)
-        assert_allclose(np.linalg.norm(ob), 1.0, tol=TOL_DOUBLE)
-        assert_allclose(oa @ normal, 0.0, tol=TOL_DOUBLE)
-        assert_allclose(ob @ normal, 0.0, tol=TOL_DOUBLE)
-        assert_allclose(oa @ ob, 0.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_c, all_normals), 0.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_b, all_normals), 0.0, tol=TOL_DOUBLE)
+    assert_allclose(np.einsum("ij,ij->i", orth_c, orth_b), 0.0, tol=TOL_DOUBLE)
+    # Right-handed frame: c = b x a => c x b = a.
+    assert_allclose(np.cross(orth_c, orth_b), all_normals, tol=TOL_DOUBLE)
+
+    # Single-vector, multi-dim batch, float32 dtype preservation, and empty batch.
+    for normal in boundary_normals:
+        oc, ob = gu.orthogonals(normal)
+        assert oc.shape == (3,) and ob.shape == (3,)
+        assert_allclose(np.cross(oc, ob), normal, tol=TOL_DOUBLE)
+    batch_3d = rand_normals[:24].reshape(2, 3, 4, 3).astype(np.float32)
+    oc_3d, ob_3d = gu.orthogonals(batch_3d)
+    assert oc_3d.shape == (2, 3, 4, 3) and oc_3d.dtype == np.float32
+    assert ob_3d.shape == (2, 3, 4, 3) and ob_3d.dtype == np.float32
+    assert_allclose(np.cross(oc_3d, ob_3d), batch_3d, atol=1e-6)
+    oc_empty, ob_empty = gu.orthogonals(np.empty((0, 3), dtype=np.float64))
+    assert oc_empty.shape == (0, 3) and ob_empty.shape == (0, 3)
 
 
 @pytest.mark.required
