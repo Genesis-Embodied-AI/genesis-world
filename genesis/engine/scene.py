@@ -701,11 +701,13 @@ class Scene(BuildableMixin, RBC):
         return sensor
 
     @gs.assert_built
-    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
+    def read_sensors(
+        self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False
+    ) -> "dict[int, NamedTuple | torch.Tensor]":
         """
-        Read every sensor in the scene, or every sensor attached to an entity, as a tensor per sensor class.
+        Read every sensor in the scene, or every sensor attached to an entity, as one structured value per sensor type.
 
-        Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
+        Always returns fresh tensors independent of the internal sensor storage; the caller is free to mutate the
         result.
 
         Parameters
@@ -715,13 +717,17 @@ class Scene(BuildableMixin, RBC):
         entity_idx : int | None
             The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
             sensor of the scene.
+        is_ground_truth : bool
+            When True, return ground-truth readings instead of measured readings.
 
         Returns
         -------
-        dict[type[Sensor], torch.Tensor]
-            For each sensor class present in the selection, a tensor of shape (B, [history,] cache_size).
+        dict[int, NamedTuple | torch.Tensor]
+            For each sensor type present in the selection (keyed by ``gs.sensors.types.<Name>``), its structured
+            ``DataT`` aggregate with shape ``([B,] [history,] count, *elem_shape)`` per field (omitting ``B`` when
+            ``n_envs == 0``).
         """
-        return self._sim.read_sensors(envs_idx, entity_idx)
+        return self._sim.read_sensors(envs_idx, entity_idx, is_ground_truth)
 
     @gs.assert_unbuilt
     def add_recorder(self, data_func: Callable, rec_options: "RecorderOptions") -> "Recorder":

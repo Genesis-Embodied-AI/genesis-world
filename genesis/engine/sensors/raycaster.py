@@ -1,5 +1,3 @@
-import math
-from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import torch
@@ -7,17 +5,21 @@ import torch
 import genesis as gs
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange
-from genesis.options.sensors import RaycastPattern, Raycaster as RaycasterOptions
-from genesis.utils.geom import normalize, transform_by_quat, transform_by_trans_quat
-from genesis.utils.misc import concat_with_tensor, make_tensor_field
+from genesis.options.sensors import Raycaster as RaycasterOptions
+from genesis.typing import IndexType
+from genesis.utils.geom import normalize, transform_by_trans_quat, transform_quat_by_quat
 from genesis.utils.raycast_qd import RaycastTarget, RaycastWorldTarget, get_raycast_targets, kernel_cast_rays
 
 from .base_sensor import (
-    KinematicSensorMetadataMixin,
-    KinematicSensorMixin,
+    FieldSpec,
+    KinematicSensorArrayMixin,
+    LinkPoseSensorMixin,
+    OptionsT,
+    Sensor,
     SharedSensorContext,
     SimpleSensor,
-    SimpleSensorMetadata,
+    SimpleSensorArray,
+    _uniform_or_tensor,
 )
 
 
@@ -48,7 +50,7 @@ class RaycastContext(SharedSensorContext):
         """The target of the collision geoms of the rigid solver, None without collision face."""
         return next(iter([target for target in self.targets if not target.is_visual]), None)
 
-    def activate(self):
+    def activate(self) -> None:
         """Build the targets of the scene at the first activation, and nothing at the next ones."""
         if self._active:
             return
@@ -60,50 +62,18 @@ class RaycastContext(SharedSensorContext):
         self._targets.extend(get_raycast_targets(visual_contexts, is_visual=True))
         self.update()
 
-    def update(self):
+    def update(self) -> None:
         """Fit the top-level tree of every target to the current poses of its geoms."""
         if not self._active:
             return
         for target in self._targets:
             target.update()
 
-    def reset(self, envs_idx):
+    def reset(self, envs_idx: IndexType | None) -> None:
         self.update()
 
-    def destroy(self):
+    def destroy(self) -> None:
         self._targets.clear()
-
-
-@dataclass
-class RaycasterSharedMetadata(KinematicSensorMetadataMixin, SimpleSensorMetadata):
-    # The targets cast against each frame live on the shared RaycastContext (see get_raycast_targets), so a Raycaster
-    # and a DepthCamera share one set of trees. The casts chain into the output cache (see kernel_cast_rays). The link
-    # poses of the sensors are gathered per solver (see KinematicSensorMetadataMixin.solver_groups).
-
-    # Per-step scratch tensors for sensor link poses, lazily allocated on the first cast (B and n_sensors known).
-    links_pos: torch.Tensor | None = None
-    links_quat: torch.Tensor | None = None
-
-    sensors_ray_start_idx: list[int] = field(default_factory=list)
-    total_n_rays: int = 0
-    total_cache_size: int = 0
-
-    min_ranges: torch.Tensor = make_tensor_field((0,))
-    max_ranges: torch.Tensor = make_tensor_field((0,))
-    no_hit_values: torch.Tensor = make_tensor_field((0,))
-    return_world_frame: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_bool)
-
-    patterns: list[RaycastPattern] = field(default_factory=list)
-    ray_dirs: torch.Tensor = make_tensor_field((0, 3))
-    ray_starts: torch.Tensor = make_tensor_field((0, 3))
-    ray_starts_world: torch.Tensor = make_tensor_field((0, 3))
-    ray_dirs_world: torch.Tensor = make_tensor_field((0, 3))
-
-    points_to_sensor_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensor_cache_offsets: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensor_point_offsets: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensor_point_counts: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensor_return_points: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_bool)
 
 
 class RaycasterReturnType(NamedTuple):
@@ -111,198 +81,243 @@ class RaycasterReturnType(NamedTuple):
     distances: torch.Tensor
 
 
-class RaycasterSensor(
-    KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
-):
-    def __init__(self, options: RaycasterOptions):
-        super().__init__(options)
-        self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
-        self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
+class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT, RaycasterReturnType]):
+    """Array of all raycaster sensors of one type."""
 
-    @gs.assert_unbuilt
-    def build(self):
-        super().build()
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
 
-        # A raycaster always casts, so activate the shared ``RaycastContext`` now: the first consumer's activation
-        # builds the targets. Every raycaster then validates there is geometry to cast against.
-        self._shared_context.activate()
-        # The first raycaster seeds the leading boundary (0) of the per-sensor offsets into the shared cache tensor.
-        if self._idx == 0:
-            self._shared_metadata.sensor_cache_offsets = concat_with_tensor(
-                self._shared_metadata.sensor_cache_offsets, 0
-            )
-        if not self._shared_context.targets:
+        # A raycaster always casts, so fetch and activate the shared RaycastContext now: the first consumer builds the
+        # targets, and every raycaster validates there is geometry to cast against.
+        self._raycast_context: RaycastContext = self._manager.get_context(RaycastContext)
+        self._raycast_context.activate()
+        if not self._raycast_context.targets:
             gs.raise_exception(
                 "Raycaster sensor has no geometry to raycast against: rigid_solver is inactive and no entity "
                 "sets use_visual_raycasting=True on its spec."
             )
 
-        self._shared_metadata.patterns.append(self._options.pattern)
+        # Keep rays in the sensor's own pattern frame so runtime set_pos_offset / set_quat_offset take effect
+        # per environment without rebuilding the ray buffers.
+        self.ray_starts = torch.cat([s.options.pattern.ray_starts.reshape(-1, 3) for s in self._sensors], dim=0)
+        self.ray_dirs = torch.cat([s.options.pattern.ray_dirs.reshape(-1, 3) for s in self._sensors], dim=0)
 
-        ray_starts = self._options.pattern.ray_starts.reshape(-1, 3)
-        self.ray_starts = transform_by_trans_quat(
-            ray_starts, self._shared_metadata.offsets_pos[0, -1, :], self._shared_metadata.offsets_quat[0, -1, :]
+        points_layout, dist_layout = self._return_layouts
+        self._sensors_rays_slices = dist_layout.sensor_slices
+        self.points_to_sensor_idx = dist_layout.elem_sensor_idx.to(dtype=gs.tc_int)
+        self.sensor_ray_starts = torch.tensor(
+            [sl.start for sl in dist_layout.sensor_slices], dtype=gs.tc_int, device=gs.device
         )
-        self._shared_metadata.ray_starts = torch.cat([self._shared_metadata.ray_starts, self.ray_starts])
-
-        ray_dirs = self._options.pattern.ray_dirs.reshape(-1, 3)
-        self.ray_dirs = transform_by_quat(ray_dirs, self._shared_metadata.offsets_quat[0, -1, :])
-        self._shared_metadata.ray_dirs = torch.cat([self._shared_metadata.ray_dirs, self.ray_dirs])
-
-        num_rays = math.prod(self._options.pattern.return_shape)
-        self._shared_metadata.sensors_ray_start_idx.append(self._shared_metadata.total_n_rays)
-
-        # Cache offsets are a running cumulative sum of the per-sensor cache sizes, so sensors with different sizes
-        # (e.g. a points lidar next to a distances-only depth camera) pack without gaps or overlap.
-        self._shared_metadata.total_cache_size += self._cache_size
-        self._shared_metadata.sensor_cache_offsets = concat_with_tensor(
-            self._shared_metadata.sensor_cache_offsets, self._shared_metadata.total_cache_size
+        self.sensor_point_starts = torch.tensor(
+            [-1 if sl is None else sl.start for sl in points_layout.sensor_slices], dtype=gs.tc_int, device=gs.device
         )
-        self._shared_metadata.sensor_point_offsets = concat_with_tensor(
-            self._shared_metadata.sensor_point_offsets, self._shared_metadata.total_n_rays
+        self._has_any_points: bool = points_layout.total_count > 0
+        # The kernel takes a points buffer even when no sensor returns points
+        self._dummy_points = (
+            None if self._has_any_points else torch.empty((1, 1, 3), dtype=gs.tc_float, device=gs.device)
         )
-        self._shared_metadata.sensor_point_counts = concat_with_tensor(
-            self._shared_metadata.sensor_point_counts, num_rays
+        self.return_world_frame = torch.tensor(
+            [sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.tc_bool, device=gs.device
         )
-        self._shared_metadata.sensor_return_points = concat_with_tensor(
-            self._shared_metadata.sensor_return_points, self._options.return_points
+        self.max_ranges = torch.tensor(
+            [sensor.options.max_range for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
         )
-        self._shared_metadata.total_n_rays += num_rays
-
-        self._shared_metadata.points_to_sensor_idx = concat_with_tensor(
-            self._shared_metadata.points_to_sensor_idx, [self._idx] * num_rays, flatten=True
-        )
-        self._shared_metadata.return_world_frame = concat_with_tensor(
-            self._shared_metadata.return_world_frame, self._options.return_world_frame
-        )
-        self._shared_metadata.min_ranges = concat_with_tensor(self._shared_metadata.min_ranges, self._options.min_range)
-        self._shared_metadata.max_ranges = concat_with_tensor(self._shared_metadata.max_ranges, self._options.max_range)
-        self._shared_metadata.no_hit_values = concat_with_tensor(
-            self._shared_metadata.no_hit_values, self._options.no_hit_value
+        self.no_hit_values = torch.tensor(
+            [sensor.options.no_hit_value for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
         )
 
-    def _get_return_format(self) -> tuple[tuple[int, ...], ...]:
-        shape = self._options.pattern.return_shape
-        # Distances-only: drop the (*shape, 3) points field so the cache holds just the distances.
-        if not self._options.return_points:
-            return (shape,)
-        return ((*shape, 3), shape)
+        # Link-pose scratch buffers filled per step from solver_groups. Identity quat is baked in so static sensors
+        # keep identity poses and the cast kernel applies their pos_offset / euler_offset in world frame.
+        self.links_pos = torch.zeros((self.n_envs_, self.n_sensors, 3), dtype=gs.tc_float, device=gs.device)
+        self.links_quat = torch.zeros((self.n_envs_, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
+        self.links_quat[:, :, 0] = 1.0
 
-    def _get_formatted_data(self, tensor: torch.Tensor, envs_idx=None) -> RaycasterReturnType:
-        # With points disabled the base class returns a bare distances tensor; re-wrap it as RaycasterReturnType so
-        # the (points, distances) NamedTuple contract holds, with points=None.
-        data = super()._get_formatted_data(tensor, envs_idx)
-        if self._options.return_points:
-            return data
-        return RaycasterReturnType(points=None, distances=data)
+    def _get_field_specs(self, sensor: Sensor) -> RaycasterReturnType:
+        shape = sensor.options.pattern.return_shape
+        return RaycasterReturnType(
+            points=FieldSpec((*shape, 3), elem_ndim=1) if sensor.options.return_points else None,
+            distances=FieldSpec(shape, elem_ndim=0),
+        )
 
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return gs.tc_float
-
-    @classmethod
-    def _update_raw_data(
-        cls, shared_context: RaycastContext, shared_metadata: RaycasterSharedMetadata, raw_data_T: torch.Tensor
-    ):
+    def _update_raw_data(self, raw_data: RaycasterReturnType) -> None:
         # The targets were already refreshed once this step by SensorManager (see RaycastContext.update)
-        targets = shared_context.targets
+        targets = self._raycast_context.targets
 
-        # Allocate the link-pose scratch buffers on first cast (B and n_sensors are known here). Identity quat is baked
-        # into the initial allocation so static sensors leave their rows at identity, letting the cast kernel apply
-        # pos_offset / euler_offset in world frame.
-        if shared_metadata.links_pos is None:
-            B = raw_data_T.shape[-1]
-            shared_metadata.links_pos = torch.zeros(
-                B, shared_metadata.n_sensors, 3, device=gs.device, dtype=gs.tc_float
-            )
-            shared_metadata.links_quat = torch.zeros(
-                B, shared_metadata.n_sensors, 4, device=gs.device, dtype=gs.tc_float
-            )
-            shared_metadata.links_quat[:, :, 0] = 1.0
-
-        # Gather link poses per sensor. Sensors are pre-bucketed into shared_metadata.solver_groups at build time so
-        # this loop issues one bulk get_links_pos / get_links_quat per solver with already-tensor-typed indices.
-        links_pos = shared_metadata.links_pos
-        links_quat = shared_metadata.links_quat
-        for group in shared_metadata.solver_groups:
-            pos = group.solver.get_links_pos(links_idx=group.links_idx)
-            quat = group.solver.get_links_quat(links_idx=group.links_idx)
+        # Gather link poses per sensor, one bulk read per solver.
+        links_pos = self.links_pos
+        links_quat = self.links_quat
+        for group in self.solver_groups:
+            pos = group.solver.get_links_pos(links_idx=group.links_idx, copy=None)
+            quat = group.solver.get_links_quat(links_idx=group.links_idx, copy=None)
             if group.solver.n_envs == 0:
                 pos = pos[None]
                 quat = quat[None]
             links_pos[:, group.sensor_cols, :] = pos
             links_quat[:, group.sensor_cols, :] = quat
 
-        # The targets cast in one launch each, chained into one output buffer (see kernel_cast_rays)
+        # Compose link poses with per-environment sensor offsets so static and attached raycasters follow runtime
+        # offset updates.
+        sensors_pos = transform_by_trans_quat(self.offsets_pos, links_pos, links_quat)
+        sensors_quat = transform_quat_by_quat(self.offsets_quat, links_quat)
+
+        output_points = self._dummy_points if raw_data.points is None else raw_data.points.transpose(0, 1)
+        output_distances = raw_data.distances.transpose(0, 1)
+
+        # The targets cast in one launch each, chained into the typed output buffers (see kernel_cast_rays)
         for i_target, target in enumerate(targets):
             kernel_cast_rays(
-                shared_metadata.points_to_sensor_idx,
-                links_pos,
-                links_quat,
-                shared_metadata.ray_starts,
-                shared_metadata.ray_dirs,
-                shared_metadata.max_ranges,
-                shared_metadata.no_hit_values,
-                shared_metadata.return_world_frame,
-                shared_metadata.sensor_cache_offsets,
-                shared_metadata.sensor_point_offsets,
-                shared_metadata.sensor_point_counts,
-                shared_metadata.sensor_return_points,
-                raw_data_T,
+                self.points_to_sensor_idx,
+                sensors_pos,
+                sensors_quat,
+                self.ray_starts,
+                self.ray_dirs,
+                self.max_ranges,
+                self.no_hit_values,
+                self.return_world_frame,
+                self.sensor_ray_starts,
+                self.sensor_point_starts,
+                output_points,
+                output_distances,
                 target,
                 eps=gs.EPS,
+                has_any_points=self._has_any_points,
                 is_merge=i_target > 0,
                 is_last=i_target == len(targets) - 1,
             )
 
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points, Points]:
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points, ...]:
+        debug_idx = self._debug_sensors_idx
         if not markers:
-            # The spheres at the start and at the hit point of every ray
-            pos = torch.zeros((self._manager.n_envs_, len(self.ray_starts), 3), dtype=gs.tc_float, device=gs.device)
-            radius = self._options.debug_sphere_radius
-            # The hit points follow the configurations of the solvers of the targets and of the link of the sensor, the
-            # starts of the rays being drawn where the link stands.
-            solvers = (
-                *(target.scoped_context.owner for target in self._shared_context.targets),
-                self.link.entity.solver,
-            )
-            invalidated_by = {**dict.fromkeys(solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
-            markers = (
-                Points(
-                    pos,
-                    radius,
-                    self._options.debug_ray_start_color,
-                    is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by={self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
-                ),
-                Points(
-                    torch.zeros_like(pos),
-                    radius,
-                    self._options.debug_ray_hit_color,
-                    is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by=invalidated_by,
-                ),
-            )
-        data = self.read(envs_idx)
-        link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
-        if self._options.return_points:
-            points = data.points.reshape((*link_pos.shape[:-2], -1, 3))
-            hit_points = (
-                points
-                if self._options.return_world_frame
-                else transform_by_trans_quat(pos=points + self.ray_starts, trans=link_pos, quat=link_quat)
-            )
-        else:
-            # Reconstruct the local-frame hit points as distance * unit ray_dir. Missed rays carry exactly
-            # no_hit_value as distance (which may lie below max_range, so an ordering test cannot discriminate) and
-            # collapse onto the ray start, matching the (0, 0, 0) stored for them when points are enabled.
-            distances = data.distances.reshape((*link_pos.shape[:-2], -1, 1))
-            hit_points_local = torch.where(
-                distances != self._options.no_hit_value, distances * normalize(self.ray_dirs), 0.0
-            )
-            hit_points = transform_by_trans_quat(pos=hit_points_local + self.ray_starts, trans=link_pos, quat=link_quat)
-        starts_pos, hits_pos = markers[0].pos, markers[1].pos
-        starts_pos[envs_idx] = transform_by_trans_quat(self.ray_starts, link_pos, link_quat)
-        hits_pos[envs_idx] = hit_points
+            # Group debug raycasters by sphere radius so each radius emits one (starts, hits) Points pair.
+            groups_by_radius: dict[float, list[int]] = {}
+            link_solvers: list = []
+            for i_s in debug_idx:
+                sensor = self._sensors[i_s]
+                groups_by_radius.setdefault(sensor.options.debug_sphere_radius, []).append(i_s)
+                if sensor.link is not None and sensor.link.entity.solver not in link_solvers:
+                    link_solvers.append(sensor.link.entity.solver)
+            # The hit points follow the configurations of the solvers of the targets and of the links of the sensors,
+            # the starts of the rays being drawn where the links stand.
+            target_solvers = tuple(target.scoped_context.owner for target in self._raycast_context.targets)
+            invalidated_by = {
+                **dict.fromkeys((*target_solvers, *link_solvers), (StateChange.GEOMETRY,)),
+                self: (StateChange.MODEL,),
+            }
+            starts_invalidated_by = {
+                **dict.fromkeys(link_solvers, (StateChange.GEOMETRY,)),
+                self: (StateChange.MODEL,),
+            }
+            self._debug_ray_groups: list[list[tuple[int, slice]]] = []
+            built: list[Points] = []
+            for radius, group_sensors in groups_by_radius.items():
+                start_colors: list[tuple[float, float, float, float]] = []
+                hit_colors: list[tuple[float, float, float, float]] = []
+                group_entries: list[tuple[int, slice]] = []
+                offset = 0
+                for i_s in group_sensors:
+                    ray_slice = self._sensors_rays_slices[i_s]
+                    n_rays = ray_slice.stop - ray_slice.start
+                    opts = self._sensors[i_s].options
+                    start_colors.extend([opts.debug_ray_start_color] * n_rays)
+                    hit_colors.extend([opts.debug_ray_hit_color] * n_rays)
+                    group_entries.append((i_s, slice(offset, offset + n_rays)))
+                    offset += n_rays
+                self._debug_ray_groups.append(group_entries)
+                start_color = _uniform_or_tensor(start_colors)
+                hit_color = _uniform_or_tensor(hit_colors)
+                pos = torch.zeros((self.n_envs_, offset, 3), dtype=gs.tc_float, device=gs.device)
+                is_active = torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device)
+                built.append(
+                    Points(pos, radius, start_color, is_active=is_active, invalidated_by=starts_invalidated_by)
+                )
+                built.append(
+                    Points(
+                        torch.zeros_like(pos),
+                        radius,
+                        hit_color,
+                        is_active=is_active.clone(),
+                        invalidated_by=invalidated_by,
+                    )
+                )
+            markers = tuple(built)
+
+        data = self.read(debug_idx, envs_idx, copy=None)
+        envs_shape = () if envs_idx is None else (len(envs_idx),)
+        points_all = data.points
+        distances_all = data.distances
+        if distances_all.ndim > len(envs_shape) + 1:
+            distances_all = distances_all[..., 0, :]
+            if points_all is not None:
+                points_all = points_all[..., 0, :, :]
+
+        # Map each debug sensor to its slice within the batched `points_all` / `distances_all` tensors.
+        pt_slices: dict[int, slice] = {}
+        dist_slices: dict[int, slice] = {}
+        pt_off = 0
+        dist_off = 0
+        for i_s in debug_idx:
+            ray_slice = self._sensors_rays_slices[i_s]
+            n_rays = ray_slice.stop - ray_slice.start
+            dist_slices[i_s] = slice(dist_off, dist_off + n_rays)
+            dist_off += n_rays
+            if self._sensors[i_s].options.return_points:
+                pt_slices[i_s] = slice(pt_off, pt_off + n_rays)
+                pt_off += n_rays
+
+        env_sel = slice(None) if envs_idx is None else envs_idx
+        for i_g, group_entries in enumerate(self._debug_ray_groups):
+            starts_pos, hits_pos = markers[2 * i_g].pos, markers[2 * i_g + 1].pos
+            for i_s, local_slice in group_entries:
+                sensor = self._sensors[i_s]
+                options = sensor.options
+                ray_slice = self._sensors_rays_slices[i_s]
+                ray_starts = self.ray_starts[ray_slice]
+                ray_dirs = self.ray_dirs[ray_slice]
+                link = sensor.link
+                offset_pos = self.offsets_pos[env_sel, i_s : i_s + 1]
+                offset_quat = self.offsets_quat[env_sel, i_s : i_s + 1]
+                if self.n_envs == 0:
+                    offset_pos = offset_pos[0]
+                    offset_quat = offset_quat[0]
+                if link is None:
+                    sensor_pos, sensor_quat = offset_pos, offset_quat
+                else:
+                    link_pos = link.get_pos(envs_idx, relative=False)[..., None, :]
+                    link_quat = link.get_quat(envs_idx, relative=False)[..., None, :]
+                    sensor_pos = transform_by_trans_quat(offset_pos, link_pos, link_quat)
+                    sensor_quat = transform_quat_by_quat(offset_quat, link_quat)
+                if options.return_points:
+                    points = points_all[..., pt_slices[i_s], :]
+                    hit_points = (
+                        points
+                        if options.return_world_frame
+                        else transform_by_trans_quat(pos=points + ray_starts, trans=sensor_pos, quat=sensor_quat)
+                    )
+                else:
+                    # Reconstruct the local-frame hit points as distance * unit ray_dir. Missed rays carry exactly
+                    # no_hit_value as distance (which may lie below max_range, so an ordering test cannot discriminate)
+                    # and collapse onto the ray start, matching the (0, 0, 0) stored for them when points are enabled.
+                    distances = distances_all[..., dist_slices[i_s], None]
+                    hit_points_local = torch.where(
+                        distances != options.no_hit_value, distances * normalize(ray_dirs), 0.0
+                    )
+                    hit_points = transform_by_trans_quat(
+                        pos=hit_points_local + ray_starts, trans=sensor_pos, quat=sensor_quat
+                    )
+                starts_pos[env_sel, local_slice] = transform_by_trans_quat(ray_starts, sensor_pos, sensor_quat)
+                hits_pos[env_sel, local_slice] = hit_points
         return markers
+
+
+class RaycasterSensor(LinkPoseSensorMixin, SimpleSensor[RaycasterOptions, RaycasterSensorArray]):
+    """Handle of a raycaster sensor."""
+
+    @gs.assert_built
+    @property
+    def ray_starts(self) -> torch.Tensor:
+        return self._array.ray_starts[self._array._sensors_rays_slices[self._idx_local]].clone()
+
+    @gs.assert_built
+    @property
+    def ray_dirs(self) -> torch.Tensor:
+        return self._array.ray_dirs[self._array._sensors_rays_slices[self._idx_local]].clone()

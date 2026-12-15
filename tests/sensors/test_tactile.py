@@ -1855,10 +1855,10 @@ def test_heterogeneous_object(show_viewer, tol):
     # Per-variant sampling: each heterogeneous variant must receive the full n_sample_points budget so
     # every parallel env sees the requested point count regardless of which variant is active there.
     for pc_sensor, n_requested in ((proximity_taxel, 800), (elastomer_taxel, 800)):
-        meta = pc_sensor._shared_metadata
-        pc_start = int(meta.sensor_pc_start[pc_sensor._idx].item())
-        pc_end = pc_start + int(meta.sensor_pc_n[pc_sensor._idx].item())
-        per_env_active = meta.pc_active_envs_mask[pc_start:pc_end].sum(dim=0)
+        array = pc_sensor._array
+        pc_start = int(array.sensor_pc_start[pc_sensor.idx_local].item())
+        pc_end = pc_start + int(array.sensor_pc_n[pc_sensor.idx_local].item())
+        per_env_active = array.pc_active_envs_mask[pc_start:pc_end].sum(dim=0)
         assert_equal(per_env_active, torch.full_like(per_env_active, n_requested))
 
     obj.set_pos(

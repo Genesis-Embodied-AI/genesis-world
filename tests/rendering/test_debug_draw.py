@@ -281,6 +281,105 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_tactile_debug_markers(show_viewer, n_envs, tol):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.25, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+        name="plane",
+    )
+    box_a = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.10),
+        )
+    )
+    box_b = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.5, 0.0, 0.10),
+        )
+    )
+
+    # Probe 0 sits on the bottom face (touching the plane); probe 1 sits on the top face (not in contact).
+    probes_bottom_top = ((0.0, 0.0, -0.1), (0.0, 0.0, 0.1))
+    normals_bottom_top = ((0.0, 0.0, -1.0), (0.0, 0.0, 1.0))
+    depth_rgb = (0.2, 0.8, 0.4)
+    prox_rgb = (0.9, 0.4, 0.1)
+
+    depth_sensor = box_a.add_sensor(
+        gs.sensors.ContactDepthProbe(
+            probe_local_pos=probes_bottom_top,
+            probe_radius=0.02,
+            debug_probe_color=depth_rgb,
+            debug_contact_color=depth_rgb,
+            draw_debug=True,
+        )
+    )
+    box_a.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+            draw_debug=True,
+        )
+    )
+    box_a.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+        )
+    )
+    box_b.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+            draw_debug=True,
+        )
+    )
+
+    scene.build(n_envs=n_envs)
+    for _ in range(3):
+        scene.step()
+
+    # Confirm mixed contact state so the union check catches overwriting probe activity with contact activity.
+    depths = depth_sensor.read()
+    assert (depths[..., 0] > 0.0).all()
+    assert_equal(depths[..., 1], 0.0)
+
+    scene.sim.render_context.get_markers()
+    scene.step()
+    markers = scene.sim.render_context.get_markers()
+
+    # Matching probe and contact colors share one Points marker whose activity is the union of both groups.
+    (depth_centers,) = (m for m in markers if isinstance(m, Points) and m.color == (*depth_rgb, 1.0))
+    assert depth_centers.is_active.all()
+
+    # Non-contiguous ProximityTaxel debug selection [0, 2] draws 4 probes (2 on box_a + 2 on box_b), skipping sensor 1.
+    (prox_centers,) = (m for m in markers if isinstance(m, Points) and m.color == (*prox_rgb, 1.0))
+    local_probes = torch.tensor(probes_bottom_top, dtype=gs.tc_float, device=gs.device)
+    expected_a = gu.transform_by_trans_quat(local_probes, box_a.get_pos()[..., None, :], box_a.get_quat()[..., None, :])
+    expected_b = gu.transform_by_trans_quat(local_probes, box_b.get_pos()[..., None, :], box_b.get_quat()[..., None, :])
+    expected_pos = torch.cat((expected_a, expected_b), dim=-2)
+    actual_pos = prox_centers.pos[0] if n_envs == 0 else prox_centers.pos
+    assert_allclose(actual_pos, expected_pos, tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)

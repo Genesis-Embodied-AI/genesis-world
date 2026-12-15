@@ -18,7 +18,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
 from genesis.engine.interactive_scene import InteractiveScene
-from genesis.engine.sensors.camera import RasterizerCameraSensor
+from genesis.engine.sensors.camera import RasterizerCameraSensorArray
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, Tracker
@@ -282,44 +282,42 @@ def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
         )
     )
 
-    # The shared metadata outlives its entry in the sensor manager through this reference, so its fields stay readable
-    shared_metadata = camera._shared_metadata
+    # The array outlives its entry in the sensor manager through this reference, so its fields stay readable
+    array = camera._array
 
-    # Inject a bug either at build entry (no metadata population) or after the original build populated the renderer,
-    # the context, the sensors and the image cache.
-    original_build = RasterizerCameraSensor.build
+    # Inject a bug either at build entry (no renderer yet) or after the original build populated renderer and context.
+    original_build = RasterizerCameraSensorArray.build
 
-    def buggy_build(self):
+    def buggy_build(self, n_envs):
         if not raise_before_build:
-            original_build(self)
+            original_build(self, n_envs)
         raise RuntimeError("injected camera build failure")
 
-    monkeypatch.setattr(RasterizerCameraSensor, "build", buggy_build)
+    monkeypatch.setattr(RasterizerCameraSensorArray, "build", buggy_build)
 
-    # Count the teardowns of the shared metadata through an instance-level shadow, which leaves the class and every other
-    # metadata instance untouched, and is removed before any finalizer can fire.
-    original_destroy = shared_metadata.destroy
+    # Count the teardowns of the array through an instance-level shadow, which leaves the class and every other array
+    # untouched, and is removed before any finalizer can fire.
+    original_destroy = array.destroy
     destroy_call_count = [0]
 
     def tracked_destroy():
         destroy_call_count[0] += 1
         original_destroy()
 
-    shared_metadata.destroy = tracked_destroy
+    array.destroy = tracked_destroy
     try:
         # The aborted build is torn down at once, from whatever state it reached
         with pytest.raises(RuntimeError, match="injected camera build failure"):
             scene.build()
         assert destroy_call_count[0] == 1
-        assert shared_metadata.renderer is None
-        assert shared_metadata.context is None
-        assert shared_metadata.sensors is None
-        assert shared_metadata.image_cache is None
+        assert array.renderer is None
+        assert array.context is None
+        assert not array.images
 
         # Destroying the scene afterwards tears nothing down twice
         scene.destroy()
     finally:
-        del shared_metadata.destroy
+        del array.destroy
     assert destroy_call_count[0] == 1
 
 

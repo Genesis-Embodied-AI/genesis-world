@@ -110,9 +110,9 @@ class SensorOptions[SensorT: "Sensor"](Options):
     """
     Base class for all sensor options.
 
-    Each sensor should have their own options class that inherits from this class.
-    The associated sensor class registers itself via ``Sensor.__init_subclass__`` when parameterized
-    with this options class, e.g. ``class MySensor(Sensor[MyOptions, MyMetadata, MyData]): ...``
+    Each sensor type has its own options class that inherits from this class. The sensor handle class registers
+    itself via ``Sensor.__init_subclass__`` when parameterized with this options class and its array, e.g.
+    ``class MySensor(Sensor[MyOptions, MySensorArray]): ...``
 
     Parameters
     ----------
@@ -633,7 +633,7 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
     no_hit_value : float, optional
         The value to return for no hit. Defaults to max_range if not specified.
     return_world_frame : bool, optional
-        Whether to return points in the world frame. Defaults to False (local frame).
+        Whether to return points in the world frame. Defaults to False (sensor local frame).
     return_points : bool, optional
         Whether to return the per-ray hit points. Defaults to True. When False, ``read().points`` is None and only
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.

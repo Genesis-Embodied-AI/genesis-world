@@ -212,7 +212,6 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         super().__init__(idx, scene, solver, desc)
 
         # Where this entity's links, joints and geoms begin in the solver: right after those of the entities it holds
-        self._idx_in_solver = solver.n_entities
         self._link_start: int = solver.n_links
         self._joint_start: int = solver.n_joints
         self._q_start = solver.n_qs
@@ -489,7 +488,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             self._solver._n_qs -= n_base_qs
             self._solver._n_dofs -= n_base_dofs
             # Indexed within the solver, since a scene index counts the entities of every solver.
-            for entity in self._solver.entities[(self._idx_in_solver + 1) :]:
+            for entity in self._solver.entities[(self._idx_local + 1) :]:
                 entity._joint_start -= n_base_joints
                 entity._dof_start -= n_base_dofs
                 entity._q_start -= n_base_qs
@@ -1577,7 +1576,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         links_idx = torch.tensor([link.idx for link in links], dtype=gs.tc_int, device=gs.device)
 
         qpos, err_pose = self._solver.inverse_kinematics(
-            self._idx_in_solver,
+            self._idx_local,
             self._q_start,
             self._link_start,
             self._joint_start,
@@ -1770,7 +1769,7 @@ class RigidEntity(KinematicEntity):
         # shift behind them, the totals of the solver following
         n_free_verts = self._free_verts_state_start
         n_fixed_verts = self._fixed_verts_state_start
-        for entity in self._solver.entities[self._idx_in_solver :]:
+        for entity in self._solver.entities[self._idx_local :]:
             if isinstance(entity, RigidEntity):
                 entity._free_verts_state_start = n_free_verts
                 entity._fixed_verts_state_start = n_fixed_verts
@@ -2046,7 +2045,7 @@ class RigidEntity(KinematicEntity):
 
         # Already computed internally by the solver. Let's access it directly for efficiency.
         if allow_fast_approx:
-            return self._solver.get_AABB(entities_idx=[self._idx_in_solver], envs_idx=envs_idx)[..., 0, :]
+            return self._solver.get_AABB(entities_idx=[self._idx_local], envs_idx=envs_idx)[..., 0, :]
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
