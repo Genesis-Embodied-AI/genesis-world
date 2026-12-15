@@ -84,8 +84,7 @@ def step_overwrites(backend, monkeypatch):
                             if (
                                 flat_names_used is None
                                 or array_path in flat_names_used
-                                # FIXME: Remove string formats once Genesis requires tuple argument paths.
-                                or ".".join(array_path) in flat_names_used
+                                # FIXME: Remove the __qd_ format once Genesis requires tuple argument paths.
                                 or "__qd_" + "__qd_".join(array_path) in flat_names_used
                             ):
                                 yield array_path, value
@@ -377,8 +376,7 @@ def adjoint_check(request, precision, monkeypatch):
                         if (
                             flat_names_used is None
                             or path in flat_names_used
-                            # FIXME: Remove string formats once Genesis requires Quadrants with tuple argument paths.
-                            or ".".join(path) in flat_names_used
+                            # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
                             or "__qd_" + "__qd_".join(path) in flat_names_used
                         ):
                             if array.has_grad():
