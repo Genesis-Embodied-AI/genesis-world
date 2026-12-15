@@ -1,0 +1,24 @@
+genesis/utils/mesh_fusion/exact/__init__.py
+  h_6855cd90ab4e09 23
+genesis/utils/mesh_fusion/exact/arrangement.py
+  h_6855cd90ab4e09 11-12
+genesis/utils/mesh_fusion/exact/triangulation.py
+  h_6855cd90ab4e09 9-10,167-192,396,409-411
+genesis/utils/mesh_fusion/footprints.py
+  h_6855cd90ab4e09 9
+genesis/utils/mesh_fusion/gap_fill.py
+  h_6855cd90ab4e09 10-11
+tests/core/test_utils.py
+  h_6855cd90ab4e09 918,934-936
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d3520671c4a01ba37f9d5d0a04884aec719dccf8",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
