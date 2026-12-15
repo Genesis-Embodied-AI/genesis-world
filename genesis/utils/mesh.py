@@ -1192,7 +1192,9 @@ def _fuse_collision_submeshes(
     max_gap = min(FUSE_MAX_GAP_REL * diag, FUSE_MAX_GAP_ABS)
     if max_gap <= 0.0:
         return None
-    cache = MeshCache(get_wt_cache_dir(), "fuse", verts_all, faces_all, float(max_gap), WT_CACHE_VERSION)
+    cache = MeshCache(
+        get_wt_cache_dir(), "fuse", verts_all, faces_all, FUSE_MAX_GAP_REL, FUSE_MAX_GAP_ABS, WT_CACHE_VERSION
+    )
     cached_fused = cache.load()
     if cached_fused is None:
         cached_fused = fuse_meshes(submeshes, max_gap=max_gap)
