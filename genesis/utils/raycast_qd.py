@@ -375,7 +375,7 @@ def kernel_cast_rays(
     the slot with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on
     the slots still holding the range.
     """
-    B = output_hits.shape[-1]
+    B = output_hits.shape[0]
     # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
     for i_ray, i_b in qd.ndrange(rays_start.shape[0], B):
         i_s = rays_sensor_idx[i_ray]
@@ -396,22 +396,22 @@ def kernel_cast_rays(
         i_cache_dist = i_cache_start + i_ray_
         if sensors_return_points[i_s]:
             i_cache_dist += sensors_n_rays[i_s] * 3
-        if is_hit and (not is_merge or distance < output_hits[i_cache_dist, i_b]):
-            output_hits[i_cache_dist, i_b] = distance
+        if is_hit and (not is_merge or distance < output_hits[i_b, i_cache_dist]):
+            output_hits[i_b, i_cache_dist] = distance
             if sensors_return_points[i_s]:
                 hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
                 if sensors_return_world_frame[i_s]:
                     hit_point = ray_start + distance * ray_dir
                 for i in qd.static(range(3)):
-                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = hit_point[i]
+                    output_hits[i_b, i_cache_start + i_ray_ * 3 + i] = hit_point[i]
         elif not is_merge:
             if sensors_return_points[i_s]:
                 for i in qd.static(range(3)):
-                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = 0.0
-            output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
+                    output_hits[i_b, i_cache_start + i_ray_ * 3 + i] = 0.0
+            output_hits[i_b, i_cache_dist] = sensors_no_hit_value[i_s] if is_last else max_range
         elif is_last:
-            if output_hits[i_cache_dist, i_b] >= max_range:
-                output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s]
+            if output_hits[i_b, i_cache_dist] >= max_range:
+                output_hits[i_b, i_cache_dist] = sensors_no_hit_value[i_s]
 
 
 @qd.kernel(fastcache=True)

@@ -1,25 +1,16 @@
 import torch
 
-import genesis as gs
 from genesis.options.sensors import DepthCamera as DepthCameraOptions
+from genesis.typing import IndexType
 
-from .base_sensor import Sensor
-from .raycaster import RaycastContext, RaycasterReturnType, RaycasterSensor, RaycasterSharedMetadata
+from .base_sensor import SimpleSensor
+from .raycaster import RaycasterSensor, RaycasterSensorArray
 
 
-# DepthCamera declares no fourth (context) parameter, so it inherits RaycasterSensor's ``_shared_context_cls``
-# (RaycastContext) and shares the one BVH set with any Raycaster in the scene.
-class DepthCameraSensor(
-    RaycasterSensor, Sensor[DepthCameraOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
-):
-    @gs.assert_unbuilt
-    def build(self):
-        super().build()
+class DepthCameraSensor(RaycasterSensor, SimpleSensor[DepthCameraOptions, RaycasterSensorArray]):
+    """Handle of a depth camera sensor, reshaping raycast distances into a depth image."""
 
-        batch_shape = (self._manager.n_envs_,) if self._manager.n_envs > 0 else ()
-        self._shape = (*batch_shape, self._options.pattern.height, self._options.pattern.width)
-
-    def read_image(self) -> torch.Tensor:
+    def read_image(self, envs_idx: IndexType | None = None) -> torch.Tensor:
         """
         Read the depth image from the sensor.
 
@@ -28,6 +19,8 @@ class DepthCameraSensor(
         Returns
         -------
         torch.Tensor
-            The depth image with shape (height, width).
+            The depth image with shape ([B,] [history,] height, width).
         """
-        return self.read().distances.reshape(*self._shape)
+        distances = self.read(envs_idx).distances
+        height, width = self._options.pattern.height, self._options.pattern.width
+        return distances.reshape((*distances.shape[:-2], height, width))

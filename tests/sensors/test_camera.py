@@ -159,14 +159,20 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         assert 1.0 < mean < 254.0
         variance = np.var(rgb_np)
         assert variance > 1.0
-    data_env0 = raster_cam0.read(envs_idx=0)
-    assert data_env0.rgb.shape == (512, 512, 3)
+    # A read is a snapshot: writing into it leaves the frames the next read serves intact
+    rgb_cam0 = data_cam0.rgb.clone()
+    data_cam0.rgb.zero_()
+    assert_equal(raster_cam0.read().rgb, rgb_cam0)
+    if n_envs > 0:
+        data_env0 = raster_cam0.read(envs_idx=0)
+        assert data_env0.rgb.shape == (512, 512, 3)
+    else:
+        with pytest.raises(gs.GenesisException, match="non-parallelized"):
+            raster_cam0.read(envs_idx=0)
 
     def _get_camera_world_T(sensor):
-        renderer = sensor._shared_metadata.renderer
-        context = sensor._shared_metadata.context
-        node = renderer._camera_nodes[sensor._idx]
-        pose = context._scene.get_pose(node)
+        node = sensor._array.renderer._camera_nodes[sensor._idx]
+        pose = sensor._array.context._scene.get_pose(node)
         if pose.ndim == 3:
             pose = pose[0]
         return pose.copy()
@@ -209,18 +215,24 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     assert cam_move_dist_offset_T > 1e-2
     assert_allclose(cam_move_dist_offset_T, cam_move_dist, atol=1e-2)
 
-    # A reset restores state but rewinds the timestep, which the frame cache keys on; the cached frame must follow the
-    # restored state, not the timestep. Render two visibly-distinct states, each fresh after a reset, then confirm that
-    # resetting back to either one reproduces its frame exactly rather than returning the other cached frame. Both
-    # resets pass an explicit state because reset with a state argument also overwrites the registered initial state.
+    # A reset restores state, so the cached frame must follow the restored state. Render two visibly-distinct states,
+    # each fresh after a reset, then confirm that resetting back to either one reproduces its frame exactly rather than
+    # returning the other cached frame. Both resets pass an explicit state because reset with a state argument also
+    # overwrites the registered initial state.
     scene.reset()
     default_state = scene.get_state()
     default_frame = raster_cam0.read().rgb.clone()
+    # read_sensors() renders every camera of the type and packs their frames end-to-end per environment
+    bulk_frames = scene.read_sensors()[gs.sensors.types.RasterizerCameraOptions]
+    flat_frame = default_frame.reshape((*default_frame.shape[:-3], -1))
+    assert_equal(bulk_frames[..., : flat_frame.shape[-1]], flat_frame)
+    # Moving an entity without stepping invalidates the cached frame through the solver's geometry tracker
     sphere.set_pos(pos=(0.0, 1.0, 2.0))
-    shifted_state = scene.get_state()
-    scene.reset(state=shifted_state)
     shifted_frame = raster_cam0.read().rgb.clone()
     assert (shifted_frame != default_frame).any()
+    shifted_state = scene.get_state()
+    scene.reset(state=shifted_state)
+    assert_equal(raster_cam0.read().rgb, shifted_frame)
 
     scene.reset(state=default_state)
     assert_equal(raster_cam0.read().rgb, default_frame)
@@ -341,8 +353,8 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     link_T = trans_quat_to_T(sphere_pos, sphere_quat)
     expected_T = link_T @ offset_T
 
-    camera_node = camera._shared_metadata.renderer._camera_nodes[camera._idx]
-    actual_pose = camera._shared_metadata.context._scene.get_pose(camera_node)
+    camera_node = camera._array.renderer._camera_nodes[camera._idx]
+    actual_pose = camera._array.context._scene.get_pose(camera_node)
     assert_allclose(actual_pose, expected_T, tol=tol)
 
     for i in range(scene.n_envs):
@@ -372,7 +384,7 @@ def test_rasterizer_destroy():
     cam1.read()
     cam2.read()
 
-    offscreen_renderer_ref = weakref.ref(cam1._shared_metadata.renderer._renderer)
+    offscreen_renderer_ref = weakref.ref(cam1._array.renderer._renderer)
     scene.destroy()
     gc.collect()
 
@@ -483,15 +495,14 @@ def test_batch_renderer_destroy():
     cam1.read()
     cam2.read()
 
-    shared_metadata = cam1._shared_metadata
-    assert cam1._shared_metadata is cam2._shared_metadata
-    assert len(shared_metadata.sensors) == 2
-    assert shared_metadata.renderer is not None
-
+    # The renderer and the frames die with the scene, whatever handle survives it
+    renderer_ref = weakref.ref(cam1._array.renderer)
+    image_ref = weakref.ref(cam1._array.images[0])
     scene.destroy()
+    gc.collect()
 
-    assert shared_metadata.sensors is None
-    assert shared_metadata.renderer is None
+    assert renderer_ref() is None
+    assert image_ref() is None
 
 
 @pytest.mark.required
@@ -716,15 +727,12 @@ def test_raytracer_destroy():
     cam1.read()
     cam2.read()
 
-    shared_metadata = cam1._shared_metadata
-    assert cam1._shared_metadata is cam2._shared_metadata
-    assert len(shared_metadata.sensors) == 2
-    assert shared_metadata.renderer is not None
-
+    # The frames die with the scene, whatever handle survives it
+    image_ref = weakref.ref(cam1._array.images[0])
     scene.destroy()
+    gc.collect()
 
-    assert shared_metadata.sensors is None
-    assert shared_metadata.renderer is None
+    assert image_ref() is None
 
 
 @pytest.mark.required
