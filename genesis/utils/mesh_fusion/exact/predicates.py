@@ -3,8 +3,6 @@
 import numba as nb
 import numpy as np
 
-from genesis.utils.misc import unique_rows
-
 
 def integer_coordinates(coordinates: np.ndarray) -> tuple[np.ndarray, int]:
     """Represent finite binary float coordinates by integer numerators and one positive denominator."""

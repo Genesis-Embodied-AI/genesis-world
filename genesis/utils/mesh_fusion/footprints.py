@@ -6,10 +6,10 @@ from numba.typed import List
 
 from genesis.utils.geom import orthogonals
 from genesis.utils.mesh import BoxBVH, build_bvh
+from genesis.utils.misc import unique_rows
 
 from .bvh import overlapping_box_pairs
 from .config import COS_CONE
-from .exact.predicates import unique_rows
 from .geometry import _clip_plane_buf, clip_plane, cross3, point_triangle_dist_sq
 from .types import FeatureKind, FootprintCell
 

@@ -8,12 +8,13 @@ from typing import NamedTuple
 import numba as nb
 import numpy as np
 
+from genesis.utils.misc import unique_rows
+
 from ..needles import _union_find_min_rep
 from .predicates import (
     compare_points_exact,
     orientation_2d_exact,
     orientation_interval_2d,
-    unique_rows,
 )
 
 

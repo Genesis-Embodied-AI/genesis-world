@@ -20,7 +20,7 @@ from .intersections import (
 )
 from .predicates import exact_triangle_normals_and_axes, integer_coordinates, triangle_planes
 from .selection import SelectionPrecomp, select_boundary_regions
-from .triangulation import coalesce_regions, triangulate_regions
+from .triangulation import coalesce_regions
 
 
 def union_boundary(meshes: Sequence[tuple[np.ndarray, np.ndarray]]) -> ExactBoundary:

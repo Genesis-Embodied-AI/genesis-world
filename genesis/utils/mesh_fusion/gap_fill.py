@@ -7,6 +7,8 @@ import numba as nb
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
+from genesis.utils.misc import unique_rows
+
 from .bvh import all_points_within_dist_bvh, overlapping_faces_bvh, winding_numbers
 from .config import (
     BEND_DEPTH,
@@ -29,7 +31,6 @@ from .exact.predicates import (
     integer_coordinates,
     intersection_defects,
     triangle_planes,
-    unique_rows,
 )
 from .footprints import FusionMesh, feature_closest, footprint_cells
 from .geometry import clip_plane

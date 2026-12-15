@@ -861,7 +861,6 @@ def test_mesh_fusion(tmp_path):
     assert_allclose(geom_tmesh.volume, 1.5, rtol=1e-5)
 
 
-@pytest.mark.required
 @pytest.mark.parametrize(
     "kind, pattern, relpath, morph_kwargs, expected_geoms, max_hull_ratio",
     [
@@ -915,9 +914,8 @@ def test_mesh_fusion_assets(
     mesh_geoms = [g for g in entity.geoms if g.type == gs.GEOM_TYPE.MESH]
     assert len(mesh_geoms) == expected_geoms
     for geom in mesh_geoms:
-        verts = np.ascontiguousarray(geom.init_verts, dtype=np.float64)
         faces = np.ascontiguousarray(geom.init_faces, dtype=np.int64)
-        tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+        tmesh = trimesh.Trimesh(vertices=geom.init_verts, faces=faces, process=False)
         assert tmesh.is_watertight and tmesh.is_winding_consistent
         assert igl.is_vertex_manifold(faces).all()
         assert tmesh.volume > 0.0
@@ -933,9 +931,9 @@ def test_cpu_bvh_and_orthogonals():
     box_diag = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
     box_diag.apply_translation((1.05, 1.05, 0.0))
 
-    tris_a = np.ascontiguousarray(box_a.vertices[box_a.faces], dtype=np.float64)
-    tris_overlap = np.ascontiguousarray(box_overlap.vertices[box_overlap.faces], dtype=np.float64)
-    tris_disjoint = np.ascontiguousarray(box_diag.vertices[box_diag.faces], dtype=np.float64)
+    tris_a = box_a.vertices[box_a.faces]
+    tris_overlap = box_overlap.vertices[box_overlap.faces]
+    tris_disjoint = box_diag.vertices[box_diag.faces]
     bvh_a = mu.build_tris_bvh(tris_a)
     bvh_overlap = mu.build_tris_bvh(tris_overlap)
     bvh_disjoint = mu.build_tris_bvh(tris_disjoint)

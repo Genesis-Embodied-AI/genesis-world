@@ -6,6 +6,8 @@ from typing import NamedTuple
 import numba as nb
 import numpy as np
 
+from genesis.utils.misc import unique_rows
+
 from ..config import UNDERFLOW_EPS
 from .arrangement import (
     SegmentArrangement,
@@ -16,7 +18,6 @@ from .predicates import (
     compare_points_exact,
     orientation_2d_exact,
     orientation_interval_2d,
-    unique_rows,
 )
 
 
@@ -163,6 +164,32 @@ def _ear_clip_simple_batch(lower, upper, poly_verts, poly_offsets, poly_axes):
     return tris[:out], tri_poly[:out], rem_len
 
 
+def _fast_orient_sign(ia, ib, ic, x, y, lx, hx, ly, hy, points):
+    # Interval filter resolves non-degenerate ears in float64 without exact big-int overhead
+    orient_filter_eps = 1e-12
+    ax0, ax1 = lx[ia], hx[ia]
+    ay0, ay1 = ly[ia], hy[ia]
+    bx0, bx1 = lx[ib], hx[ib]
+    by0, by1 = ly[ib], hy[ib]
+    cx0, cx1 = lx[ic], hx[ic]
+    cy0, cy1 = ly[ic], hy[ic]
+    dx1 = 0.5 * ((bx0 + bx1) - (ax0 + ax1))
+    dy1 = 0.5 * ((by0 + by1) - (ay0 + ay1))
+    dx2 = 0.5 * ((cx0 + cx1) - (ax0 + ax1))
+    dy2 = 0.5 * ((cy0 + cy1) - (ay0 + ay1))
+    val = dx1 * dy2 - dy1 * dx2
+    mag = (abs(bx0) + abs(bx1) + abs(ax0) + abs(ax1)) * (abs(cy0) + abs(cy1) + abs(ay0) + abs(ay1)) + (
+        abs(by0) + abs(by1) + abs(ay0) + abs(ay1)
+    ) * (abs(cx0) + abs(cx1) + abs(ax0) + abs(ax1))
+    err = orient_filter_eps * mag + UNDERFLOW_EPS
+    if val > err:
+        return 1
+    if val < -err:
+        return -1
+    o = orientation_2d_exact(points[ia], points[ib], points[ic], x, y)
+    return 1 if o > 0 else (-1 if o < 0 else 0)
+
+
 def triangulate_regions(arrangement, arr_rounded, cycles, regions, axes, selected):
     """Triangulate selected regions using interval-certified Numba ear-clipping with exact Python fallback."""
     if not len(selected):
@@ -258,32 +285,6 @@ def triangulate_regions(arrangement, arr_rounded, cycles, regions, axes, selecte
         hi_z_all = upper[:, 2].tolist()
         lo_axes = (lo_x_all, lo_y_all, lo_z_all)
         hi_axes = (hi_x_all, hi_y_all, hi_z_all)
-
-        orient_filter_eps = 1e-12
-
-        def _fast_orient_sign(ia, ib, ic, x, y, lx, hx, ly, hy):
-            # Interval filter resolves non-degenerate ears in float64 without exact big-int overhead
-            ax0, ax1 = lx[ia], hx[ia]
-            ay0, ay1 = ly[ia], hy[ia]
-            bx0, bx1 = lx[ib], hx[ib]
-            by0, by1 = ly[ib], hy[ib]
-            cx0, cx1 = lx[ic], hx[ic]
-            cy0, cy1 = ly[ic], hy[ic]
-            dx1 = 0.5 * ((bx0 + bx1) - (ax0 + ax1))
-            dy1 = 0.5 * ((by0 + by1) - (ay0 + ay1))
-            dx2 = 0.5 * ((cx0 + cx1) - (ax0 + ax1))
-            dy2 = 0.5 * ((cy0 + cy1) - (ay0 + ay1))
-            val = dx1 * dy2 - dy1 * dx2
-            mag = (abs(bx0) + abs(bx1) + abs(ax0) + abs(ax1)) * (abs(cy0) + abs(cy1) + abs(ay0) + abs(ay1)) + (
-                abs(by0) + abs(by1) + abs(ay0) + abs(ay1)
-            ) * (abs(cx0) + abs(cx1) + abs(ax0) + abs(ax1))
-            err = orient_filter_eps * mag + UNDERFLOW_EPS
-            if val > err:
-                return 1
-            if val < -err:
-                return -1
-            o = orientation_2d_exact(points[ia], points[ib], points[ic], x, y)
-            return 1 if o > 0 else (-1 if o < 0 else 0)
 
         bridged_polys = []
         bridged_regions = []
@@ -392,7 +393,7 @@ def triangulate_regions(arrangement, arr_rounded, cycles, regions, axes, selecte
                         current = polygon[index]
                         first = polygon[index - 1]
                         last = polygon[0 if index + 1 == n_p else index + 1]
-                        if _fast_orient_sign(first, current, last, x, y, lx, hx, ly, hy) <= 0:
+                        if _fast_orient_sign(first, current, last, x, y, lx, hx, ly, hy, points) <= 0:
                             continue
                         elo_x = min(lx[first], lx[current], lx[last])
                         ehi_x = max(hx[first], hx[current], hx[last])
@@ -405,9 +406,9 @@ def triangulate_regions(arrangement, arr_rounded, cycles, regions, axes, selecte
                             if hx[vertex] < elo_x or lx[vertex] > ehi_x or hy[vertex] < elo_y or ly[vertex] > ehi_y:
                                 continue
                             if (
-                                _fast_orient_sign(first, current, vertex, x, y, lx, hx, ly, hy) >= 0
-                                and _fast_orient_sign(current, last, vertex, x, y, lx, hx, ly, hy) >= 0
-                                and _fast_orient_sign(last, first, vertex, x, y, lx, hx, ly, hy) >= 0
+                                _fast_orient_sign(first, current, vertex, x, y, lx, hx, ly, hy, points) >= 0
+                                and _fast_orient_sign(current, last, vertex, x, y, lx, hx, ly, hy, points) >= 0
+                                and _fast_orient_sign(last, first, vertex, x, y, lx, hx, ly, hy, points) >= 0
                             ):
                                 blocked = True
                                 break
