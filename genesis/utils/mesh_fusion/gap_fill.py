@@ -8,7 +8,22 @@ import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
 from .bvh import all_points_within_dist_bvh, overlapping_faces_bvh, winding_numbers
-from .config import DEFAULT_CONFIG, UNDERFLOW_EPS, FusionConfig
+from .config import (
+    BEND_DEPTH,
+    ENCLOSURE_GRID_DIV,
+    ENCLOSURE_PAD_REL,
+    FILL_EMBED_REL,
+    HULL_BBOX_PAD_REL,
+    HULL_EXACT_MARGIN_REL,
+    MAX_SPLIT,
+    NOTCH_REL,
+    PLANAR_COS_TOL,
+    SHELL_REL,
+    TOP_REL,
+    TWIST_REL,
+    UNDERFLOW_EPS,
+    WELD_REL,
+)
 from .exact.intersections import intersect_triangle_pairs, triangle_intersection_candidates
 from .exact.predicates import (
     integer_coordinates,
@@ -27,12 +42,12 @@ _EMPTY_I64 = np.empty(0, dtype=np.int64)
 _MAX_ENCLOSURE_CELLS = 2000
 
 
-def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: FusionConfig) -> bool:
+def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
     """Append solids that bridge the gaps between the prepared meshes, returning False if memory budget is exceeded."""
     infos, solids, depths, precomps, resolution, eps, sagitta, flat_angle = prepared
-    grid = np.ldexp(1.0, int(np.floor(np.log2(resolution / config.enclosure_grid_div))))
-    embed = config.fill_embed_rel * resolution
-    pad = config.enclosure_pad_rel * resolution
+    grid = np.ldexp(1.0, int(np.floor(np.log2(resolution / ENCLOSURE_GRID_DIV))))
+    embed = FILL_EMBED_REL * resolution
+    pad = ENCLOSURE_PAD_REL * resolution
     eps64 = np.finfo(float).eps
     tiny64 = np.finfo(float).tiny
     n_enclosure_cells = 0
@@ -47,12 +62,14 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: Fus
                 sagitta,
                 flat_angle,
                 is_second=i_a > i_b,
-                tol=config.weld_rel * resolution,
+                tol=WELD_REL * resolution,
                 min_len=eps,
                 lo_a=precomps[i_a].lower,
                 hi_a=precomps[i_a].upper,
                 lo_b=precomps[i_b].lower,
                 hi_b=precomps[i_b].upper,
+                bvh_a=precomps[i_a].bvh,
+                bvh_b=precomps[i_b].bvh,
             )
             if not cells:
                 continue
@@ -61,7 +78,7 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: Fus
             for cell in cells:
                 normal = mesh_a.faces_normal[cell.face_a_idx]
                 for i_g, group_normal in enumerate(group_normals):
-                    if float(normal @ group_normal) > config.planar_cos_tol:
+                    if float(normal @ group_normal) > PLANAR_COS_TOL:
                         groups[i_g].append(cell)
                         break
                 else:
@@ -99,7 +116,6 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: Fus
                         i_b,
                         max_gap,
                         resolution,
-                        config,
                     ):
                         solids.append((hull_verts, hull_faces))
                         is_used_hull = True
@@ -110,12 +126,11 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float, config: Fus
                     fallback_cells,
                     mesh_b,
                     depths[i_b],
-                    config.shell_rel * eps,
-                    config.weld_rel * resolution,
-                    config.top_rel * resolution,
-                    config.notch_rel * resolution,
-                    config.twist_rel * resolution,
-                    config=config,
+                    SHELL_REL * eps,
+                    WELD_REL * resolution,
+                    TOP_REL * resolution,
+                    NOTCH_REL * resolution,
+                    TWIST_REL * resolution,
                 )
                 if sweep is None:
                     continue
@@ -477,7 +492,6 @@ def build_sweep(
     top_tol: float,
     notch_tol: float,
     twist_tol: float,
-    config: FusionConfig = DEFAULT_CONFIG,
 ):
     """Closed mesh swept by the gap segments starting on the footprint cells.
 
@@ -598,7 +612,7 @@ def build_sweep(
                 twist = abs(dx * nx + dy * ny + dz * nz) / norm
             else:
                 twist = 0.0
-            n_split = min(int(np.ceil(twist / twist_tol)), config.max_split)
+            n_split = min(int(np.ceil(twist / twist_tol)), MAX_SPLIT)
             if n_split < 2:
                 continue
             split = points[a] + (np.arange(1, n_split) / n_split)[:, None] * (points[b] - points[a])
@@ -703,7 +717,7 @@ def build_sweep(
         c_pending = [[(0, 1)] for _ in chord_keys]
         c_done = [[] for _ in chord_keys]
         shell_sq = shell * shell
-        for _ in range(config.bend_depth):
+        for _ in range(BEND_DEPTH):
             flat_ci = []
             flat_ij = []
             mids_list = []
@@ -856,18 +870,17 @@ def _is_safe_group_hull(
     idx_b: int,
     max_gap: float,
     resolution: float,
-    config: FusionConfig = DEFAULT_CONFIG,
 ) -> bool:
     """Certify that a planar-group convex hull stays within the gap limit without intruding on other surfaces."""
     normal_lens = np.linalg.norm(hull_normals, axis=1)
     # Reject hulls with degenerate sliver facets at the squared weld scale
-    hull_normal_eps = (config.weld_rel * resolution) ** 2
+    hull_normal_eps = (WELD_REL * resolution) ** 2
     if np.any(normal_lens <= hull_normal_eps):
         return False
     unit_normals = hull_normals / normal_lens[:, None]
     offsets = np.einsum("ij,ij->i", hull_verts[hull_faces[:, 0]], unit_normals)
-    exact_margin = config.hull_exact_margin_rel * resolution
-    bbox_pad = config.hull_bbox_pad_rel * resolution
+    exact_margin = HULL_EXACT_MARGIN_REL * resolution
+    bbox_pad = HULL_BBOX_PAD_REL * resolution
     d_minus = offsets - exact_margin
     hull_lo = hull_verts.min(axis=0) - bbox_pad
     hull_hi = hull_verts.max(axis=0) + bbox_pad
@@ -885,7 +898,7 @@ def _is_safe_group_hull(
                 cell.feature_idx
                 for cell in group_cells
                 if cell.feature_kind == FeatureKind.FACE
-                and float(mesh_b.faces_normal[cell.feature_idx] @ normal_a) < -config.planar_cos_tol
+                and float(mesh_b.faces_normal[cell.feature_idx] @ normal_a) < -PLANAR_COS_TOL
             }
         ),
         dtype=np.int64,

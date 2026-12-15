@@ -5,7 +5,9 @@ import numpy as np
 from numba.typed import List
 
 from genesis.utils.geom import orthogonals
+from genesis.utils.mesh import BoxBVH, build_bvh
 
+from .bvh import overlapping_box_pairs
 from .config import COS_CONE
 from .exact.predicates import unique_rows
 from .geometry import _clip_plane_buf, clip_plane, cross3, point_triangle_dist_sq
@@ -106,67 +108,6 @@ def clip_ellipse(poly, normal, quad, center, rest, sagitta, max_cuts=16384):
             raise RuntimeError("Ellipse approximation reached floating-point resolution before sagitta.")
         poly = clipped
     return poly
-
-
-@nb.njit(cache=True)
-def overlapping_boxes(lo_a, hi_a, lo_b, hi_b):
-    """Return intersecting box pairs using an active-interval sweep."""
-    lo = np.concatenate((lo_a, lo_b))
-    hi = np.concatenate((hi_a, hi_b))
-    n_a = len(lo_a)
-    if len(lo) == 0:
-        return np.empty((0, 2), dtype=np.int64)
-    axis = 0
-    extent = -np.inf
-    for i_axis in range(3):
-        span = np.max(hi[:, i_axis]) - np.min(lo[:, i_axis])
-        if span > extent:
-            axis, extent = i_axis, span
-    starts = np.argsort(lo[:, axis])
-    ends = np.argsort(hi[:, axis])
-    heads = np.full(2, -1)
-    previous = np.full(len(lo), -1)
-    following = np.full(len(lo), -1)
-    i_end = 0
-    pairs = []
-    for i_box in starts:
-        # Endpoints at the new lower bound remain active, preserving face and edge contacts.
-        while i_end < len(ends) and hi[ends[i_end], axis] < lo[i_box, axis]:
-            i_old = ends[i_end]
-            group = int(i_old >= n_a)
-            i_prev, i_next = previous[i_old], following[i_old]
-            if i_prev < 0:
-                heads[group] = i_next
-            else:
-                following[i_prev] = i_next
-            if i_next >= 0:
-                previous[i_next] = i_prev
-            i_end += 1
-        group = int(i_box >= n_a)
-        j_box = heads[1 - group]
-        while j_box >= 0:
-            if (
-                lo[i_box, 0] <= hi[j_box, 0]
-                and hi[i_box, 0] >= lo[j_box, 0]
-                and lo[i_box, 1] <= hi[j_box, 1]
-                and hi[i_box, 1] >= lo[j_box, 1]
-                and lo[i_box, 2] <= hi[j_box, 2]
-                and hi[i_box, 2] >= lo[j_box, 2]
-            ):
-                if group == 0:
-                    pairs.append((i_box, j_box - n_a))
-                else:
-                    pairs.append((j_box, i_box - n_a))
-            j_box = following[j_box]
-        i_next = heads[group]
-        following[i_box] = i_next
-        if i_next >= 0:
-            previous[i_next] = i_box
-        heads[group] = i_box
-    result = np.empty((len(pairs), 2), dtype=np.int64)
-    for i_p in range(len(pairs)):
-        result[i_p, 0], result[i_p, 1] = pairs[i_p]
-    return result
 
 
 @nb.njit(cache=True)
@@ -774,6 +715,8 @@ def footprint_cells(
     hi_a: np.ndarray | None = None,
     lo_b: np.ndarray | None = None,
     hi_b: np.ndarray | None = None,
+    bvh_a: BoxBVH | None = None,
+    bvh_b: BoxBVH | None = None,
 ) -> list[FootprintCell]:
     """Compute convex footprint cells on mesh A reaching features of mesh B within max_gap."""
     if lo_a is None or hi_a is None:
@@ -782,8 +725,12 @@ def footprint_cells(
     if lo_b is None or hi_b is None:
         tris_b = mesh_b.verts[mesh_b.faces]
         lo_b, hi_b = tris_b.min(axis=1), tris_b.max(axis=1)
+    if bvh_a is None:
+        bvh_a = build_bvh(lo_a, hi_a)
+    if bvh_b is None:
+        bvh_b = build_bvh(lo_b, hi_b)
     band = max(max_gap, contact_reach)
-    pairs = overlapping_boxes(lo_a - band, hi_a + band, lo_b, hi_b)
+    pairs = overlapping_box_pairs(lo_a, hi_a, bvh_a, lo_b, hi_b, bvh_b, band)
     if not len(pairs):
         return []
     fa_col = np.repeat(pairs[:, 0], 7)

@@ -7,6 +7,59 @@ import numpy as np
 from genesis.utils.mesh import BoxBVH, build_bvh, bvh_stack_depth
 
 from .geometry import point_triangle_dist_sq
+from .needles import is_closed_oriented_edges
+
+
+@nb.njit(cache=True)
+def overlapping_box_pairs(lo_a, hi_a, bvh_a, lo_b, hi_b, bvh_b, pad, stop_at_first=False):
+    """Return (i_a, i_b) pairs whose AABBs overlap when boxes of A are expanded by pad."""
+    if len(bvh_a.lower) == 0 or len(bvh_b.lower) == 0:
+        return np.empty((0, 2), dtype=np.int64)
+    pending = [(0, 0)]
+    pairs = []
+    while pending:
+        a, b = pending.pop()
+        if (
+            bvh_a.lower[a, 0] - pad > bvh_b.upper[b, 0]
+            or bvh_b.lower[b, 0] > bvh_a.upper[a, 0] + pad
+            or bvh_a.lower[a, 1] - pad > bvh_b.upper[b, 1]
+            or bvh_b.lower[b, 1] > bvh_a.upper[a, 1] + pad
+            or bvh_a.lower[a, 2] - pad > bvh_b.upper[b, 2]
+            or bvh_b.lower[b, 2] > bvh_a.upper[a, 2] + pad
+        ):
+            continue
+        left_a, left_b = bvh_a.left[a], bvh_b.left[b]
+        if left_a >= 0 or left_b >= 0:
+            if left_a >= 0 and (left_b < 0 or bvh_a.end[a] - bvh_a.start[a] >= bvh_b.end[b] - bvh_b.start[b]):
+                pending.append((left_a, b))
+                pending.append((left_a + 1, b))
+            else:
+                pending.append((a, left_b))
+                pending.append((a, left_b + 1))
+            continue
+        for i_order in range(bvh_a.start[a], bvh_a.end[a]):
+            i_a = bvh_a.order[i_order]
+            lo_x, lo_y, lo_z = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
+            hi_x, hi_y, hi_z = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
+            for j_order in range(bvh_b.start[b], bvh_b.end[b]):
+                i_b = bvh_b.order[j_order]
+                if (
+                    lo_x <= hi_b[i_b, 0]
+                    and hi_x >= lo_b[i_b, 0]
+                    and lo_y <= hi_b[i_b, 1]
+                    and hi_y >= lo_b[i_b, 1]
+                    and lo_z <= hi_b[i_b, 2]
+                    and hi_z >= lo_b[i_b, 2]
+                ):
+                    pairs.append((i_a, i_b))
+                    if stop_at_first:
+                        out = np.empty((1, 2), dtype=np.int64)
+                        out[0, 0], out[0, 1] = i_a, i_b
+                        return out
+    result = np.empty((len(pairs), 2), dtype=np.int64)
+    for i_p in range(len(pairs)):
+        result[i_p, 0], result[i_p, 1] = pairs[i_p]
+    return result
 
 
 @nb.njit(cache=True)
@@ -295,11 +348,7 @@ def winding_numbers(verts, faces, points, *, assume_closed=False, bvh=None, tria
         return np.zeros(len(points))
     if not assume_closed:
         _, inverse = np.unique(verts, axis=0, return_inverse=True)
-        mapped = inverse[faces]
-        n = len(verts)
-        forward = (mapped * n + np.roll(mapped, -1, axis=1)).reshape(-1)
-        reverse = (np.roll(mapped, -1, axis=1) * n + mapped).reshape(-1)
-        if not np.array_equal(np.sort(forward), np.sort(reverse)):
+        if not is_closed_oriented_edges(inverse[faces]):
             return igl.winding_number(verts, faces, points)
     if triangles is None:
         triangles = verts[faces]

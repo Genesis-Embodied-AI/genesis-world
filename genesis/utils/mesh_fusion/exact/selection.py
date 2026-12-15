@@ -5,7 +5,8 @@ from typing import NamedTuple
 import numba as nb
 import numpy as np
 
-from ..bvh import BoxBVH, bvh_stack_depth
+from genesis.utils.mesh import BoxBVH, build_bvh, bvh_stack_depth
+
 from .predicates import (
     orientation_interval_2d,
     plane_value,
@@ -143,128 +144,50 @@ def _symbolic_winding(triangles, normals, coefficients, denominator, initial=Non
     raise AssertionError("No generic ray direction found for a symbolic sample.")
 
 
-class _OwnerBVHNode(NamedTuple):
-    start: int
-    end: int
-    left: int
-    lo_x: float
-    lo_y: float
-    lo_z: float
-    hi_x: float
-    hi_y: float
-    hi_z: float
-
-
-_OWNER_BVH_NODE_TYPE = nb.typeof(_OwnerBVHNode(0, 0, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-
-
-@nb.njit(cache=True)
-def _build_owner_face_bvhs(face_order, starts, ends, face_lower, face_upper):
-    """Build one compact flat BVH array covering every owner with > 16 faces."""
+def _pack_owner_face_bvhs(face_order, starts, ends, face_lower, face_upper):
+    """Build one compact flat BVH array covering every owner with > 16 faces using build_bvh."""
     n_owners = len(starts)
-    max_owner_faces = 0
-    for o in range(n_owners):
-        cnt_o = ends[o] - starts[o]
-        if cnt_o > 16:
-            max_owner_faces = max(max_owner_faces, cnt_o)
-    # Each split leaves at least cnt // 8 on each side (or median), bounding tree depth
-    stack_depth = 4
-    rem = max_owner_faces
-    while rem > 8:
-        rem = rem - max(rem // 8, 1)
-        stack_depth += 1
-    nodes = nb.typed.List.empty_list(_OWNER_BVH_NODE_TYPE)
     order = face_order.copy()
     owner_root = np.full(n_owners, -1, dtype=np.int64)
-    stack = np.empty(stack_depth, dtype=np.int64)
-    centers = np.empty(max(max_owner_faces, 1), dtype=np.float64)
-
-    for o in range(n_owners):
-        s0 = starts[o]
-        e0 = ends[o]
-        if e0 - s0 <= 16:
+    left_parts: list[np.ndarray] = []
+    start_parts: list[np.ndarray] = []
+    end_parts: list[np.ndarray] = []
+    lo_parts: list[np.ndarray] = []
+    hi_parts: list[np.ndarray] = []
+    node_offset = 0
+    max_owner_faces = 0
+    for i_o in range(n_owners):
+        s0 = int(starts[i_o])
+        e0 = int(ends[i_o])
+        cnt_o = e0 - s0
+        if cnt_o <= 16:
             continue
-        root = len(nodes)
-        owner_root[o] = root
-        nodes.append(_OwnerBVHNode(s0, e0, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-        sp = 1
-        stack[0] = root
-        while sp > 0:
-            sp -= 1
-            nd = stack[sp]
-            s = nodes[nd].start
-            e = nodes[nd].end
-            lo_x = lo_y = lo_z = np.inf
-            hi_x = hi_y = hi_z = -np.inf
-            for i_f_ in range(s, e):
-                i_f = order[i_f_]
-                lo_x = min(lo_x, face_lower[i_f, 0])
-                lo_y = min(lo_y, face_lower[i_f, 1])
-                lo_z = min(lo_z, face_lower[i_f, 2])
-                hi_x = max(hi_x, face_upper[i_f, 0])
-                hi_y = max(hi_y, face_upper[i_f, 1])
-                hi_z = max(hi_z, face_upper[i_f, 2])
-            cnt = e - s
-            if cnt <= 8:
-                nodes[nd] = _OwnerBVHNode(s, e, -1, lo_x, lo_y, lo_z, hi_x, hi_y, hi_z)
-                continue
-            dx = hi_x - lo_x
-            dy = hi_y - lo_y
-            dz = hi_z - lo_z
-            axis = 0
-            if dy > dx and dy >= dz:
-                axis = 1
-            elif dz > dx and dz > dy:
-                axis = 2
-            mid_val = 0.5 * ((lo_x + hi_x) if axis == 0 else ((lo_y + hi_y) if axis == 1 else (lo_z + hi_z)))
-            i_l = s
-            i_r = e - 1
-            while i_l <= i_r:
-                f = order[i_l]
-                c = 0.5 * (face_lower[f, axis] + face_upper[f, axis])
-                if c <= mid_val:
-                    i_l += 1
-                else:
-                    order[i_l], order[i_r] = order[i_r], order[i_l]
-                    i_r -= 1
-            split = i_l
-            if split - s < cnt // 8 or e - split < cnt // 8:
-                # Fall back to balanced median split to guarantee O(log N) BVH depth (< 64)
-                for i_f_ in range(s, e):
-                    i_f = order[i_f_]
-                    centers[i_f_ - s] = 0.5 * (face_lower[i_f, axis] + face_upper[i_f, axis])
-                local_perm = np.argsort(centers[:cnt])
-                tmp = order[s:e].copy()
-                for i_f_ in range(cnt):
-                    order[s + i_f_] = tmp[local_perm[i_f_]]
-                split = (s + e) // 2
-            c_left = len(nodes)
-            c_right = c_left + 1
-            nodes[nd] = _OwnerBVHNode(s, e, c_left, lo_x, lo_y, lo_z, hi_x, hi_y, hi_z)
-            nodes.append(_OwnerBVHNode(s, split, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-            nodes.append(_OwnerBVHNode(split, e, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
-            stack[sp] = c_left
-            stack[sp + 1] = c_right
-            sp += 2
-
-    node_count = len(nodes)
-    left = np.empty(node_count, dtype=np.int64)
-    n_start = np.empty(node_count, dtype=np.int64)
-    n_end = np.empty(node_count, dtype=np.int64)
-    n_lo = np.empty((node_count, 3), dtype=np.float64)
-    n_hi = np.empty((node_count, 3), dtype=np.float64)
-    for i_n in range(node_count):
-        node = nodes[i_n]
-        left[i_n] = node.left
-        n_start[i_n] = node.start
-        n_end[i_n] = node.end
-        n_lo[i_n, 0] = node.lo_x
-        n_lo[i_n, 1] = node.lo_y
-        n_lo[i_n, 2] = node.lo_z
-        n_hi[i_n, 0] = node.hi_x
-        n_hi[i_n, 1] = node.hi_y
-        n_hi[i_n, 2] = node.hi_z
-    return owner_root, left, n_start, n_end, n_lo, n_hi, order, stack_depth
+        max_owner_faces = max(max_owner_faces, cnt_o)
+        owner_faces = face_order[s0:e0]
+        bvh = build_bvh(face_lower[owner_faces], face_upper[owner_faces])
+        owner_root[i_o] = node_offset
+        left_shifted = np.where(bvh.left >= 0, bvh.left + node_offset, -1)
+        left_parts.append(left_shifted)
+        start_parts.append(bvh.start + s0)
+        end_parts.append(bvh.end + s0)
+        lo_parts.append(bvh.lower)
+        hi_parts.append(bvh.upper)
+        order[s0:e0] = owner_faces[bvh.order]
+        node_offset += len(bvh.left)
+    if node_offset == 0:
+        empty_i64 = np.empty(0, dtype=np.int64)
+        empty_f64 = np.empty((0, 3), dtype=np.float64)
+        return owner_root, empty_i64, empty_i64, empty_i64, empty_f64, empty_f64, order, 1
+    return (
+        owner_root,
+        np.concatenate(left_parts),
+        np.concatenate(start_parts),
+        np.concatenate(end_parts),
+        np.concatenate(lo_parts),
+        np.concatenate(hi_parts),
+        order,
+        int(bvh_stack_depth(max_owner_faces)),
+    )
 
 
 @nb.njit(inline="always")
@@ -348,6 +271,14 @@ def _select_early_exit(
     face_lower,
     face_upper,
     owner_bvh,
+    owner_root,
+    fb_left,
+    fb_start,
+    fb_end,
+    fb_lo,
+    fb_hi,
+    f_order,
+    fstack_depth,
 ):
     """Per-owner BVH + per-owner face-BVH ray classification with +x/+y retries in Numba."""
     n_verts = len(verts)
@@ -360,10 +291,6 @@ def _select_early_exit(
     all_hi[n_verts:] = pts_hi
     epsilon = np.finfo(np.float64).eps
     underflow = 64.0 * np.finfo(np.float64).tiny
-
-    owner_root, fb_left, fb_start, fb_end, fb_lo, fb_hi, f_order, fstack_depth = _build_owner_face_bvhs(
-        face_order, starts, ends, face_lower, face_upper
-    )
 
     is_keep = np.ones(n_queries, dtype=np.bool_)
     unc_q = nb.typed.List.empty_list(nb.int64)
@@ -580,6 +507,9 @@ def select_boundary_regions(
         owner_bvh,
     ) = precomp
 
+    owner_root, fb_left, fb_start, fb_end, fb_lo, fb_hi, f_order, fstack_depth = _pack_owner_face_bvhs(
+        face_order, starts, ends, face_lower, face_upper
+    )
     is_keep, unc_q, unc_o, unc_cnt, unc_fs, unc_faces = _select_early_exit(
         verts,
         faces,
@@ -598,6 +528,14 @@ def select_boundary_regions(
         face_lower,
         face_upper,
         owner_bvh,
+        owner_root,
+        fb_left,
+        fb_start,
+        fb_end,
+        fb_lo,
+        fb_hi,
+        f_order,
+        fstack_depth,
     )
     if not len(unc_q):
         return selected[is_keep]

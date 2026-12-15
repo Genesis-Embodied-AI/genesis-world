@@ -6,7 +6,7 @@ import numpy as np
 
 from .cavities import fill_thin_exact_cavities
 from .cleanup import cleanup_surface
-from .config import DEFAULT_CONFIG, get_resolution
+from .config import get_resolution
 from .exact import union_boundary
 from .gap_fill import append_gap_fill_solids
 from .prepare import prepare_meshes
@@ -46,9 +46,8 @@ def fuse_meshes(
     4. **Clean up the surface.** Split pinches, remove needle triangles, repair slivers, and fill remaining undersized
        cavities. Check that the resulting boundary is manifold.
     """
-    config = DEFAULT_CONFIG
-    prepared = prepare_meshes(meshes, max_gap, config)
-    if not append_gap_fill_solids(prepared, max_gap, config):
+    prepared = prepare_meshes(meshes, max_gap)
+    if not append_gap_fill_solids(prepared, max_gap):
         return None
 
     boundary = union_boundary(prepared.solids)
@@ -62,4 +61,4 @@ def fuse_meshes(
     faces_init = inverse_idx.reshape((-1, 3))
 
     out_resolution = get_resolution(np.linalg.norm(np.ptp(verts_init, axis=0)))
-    return cleanup_surface(verts_init, faces_init, max_gap, out_resolution, config)
+    return cleanup_surface(verts_init, faces_init, max_gap, out_resolution)

@@ -6,8 +6,15 @@ from typing import NamedTuple
 import numba as nb
 import numpy as np
 
-from .bvh import build_bvh
-from .config import DEFAULT_CONFIG, FusionConfig, get_resolution
+from .bvh import build_bvh, overlapping_box_pairs
+from .config import (
+    EPS_REL,
+    FLAT_ANGLE_SCALE,
+    MITRE_MAX,
+    OFFSET_SPREAD_BASE,
+    SAGITTA_REL,
+    get_resolution,
+)
 from .footprints import FusionMesh
 from .needles import face_components, is_closed_oriented_edges
 from .types import MeshPrecomp
@@ -26,9 +33,7 @@ class PreparedMeshes(NamedTuple):
     flat_angle: float
 
 
-def prepare_meshes(
-    meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float, config: FusionConfig
-) -> PreparedMeshes:
+def prepare_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float) -> PreparedMeshes:
     """Validate the input meshes and prepare their offsets, face bounds, and gap tolerances."""
     if not meshes:
         raise ValueError("meshes must contain at least one mesh.")
@@ -66,19 +71,24 @@ def prepare_meshes(
     verts_all = np.concatenate([verts for verts, _ in normalized])
     diag = np.linalg.norm(np.ptp(verts_all, axis=0))
     resolution = get_resolution(diag)
-    eps = config.eps_rel * resolution
-    sagitta = config.sagitta_rel * resolution
-    flat_angle = np.sqrt(config.flat_angle_scale * eps / max_gap)
+    eps = EPS_REL * resolution
+    sagitta = SAGITTA_REL * resolution
+    flat_angle = np.sqrt(FLAT_ANGLE_SCALE * eps / max_gap)
 
     infos = [
         FusionMesh(verts, faces, flat_angle, mesh_label=f"meshes[{i_m}]")
         for i_m, (verts, faces) in enumerate(normalized)
     ]
-    spread = 1.0 - config.offset_spread_base
-    offsets = eps * (config.offset_spread_base + spread * np.arange(len(infos)) / max(len(infos) - 1, 1))
-    solids = localized_offset_outward(infos, offsets, max_gap, config)
-    depths: list[np.ndarray] = []
     precomps: list[MeshPrecomp] = []
+    for mesh_info in infos:
+        face_tris = mesh_info.verts[mesh_info.faces]
+        box_lo = face_tris.min(axis=1)
+        box_hi = face_tris.max(axis=1)
+        precomps.append(MeshPrecomp(box_lo, box_hi, build_bvh(box_lo, box_hi)))
+    spread = 1.0 - OFFSET_SPREAD_BASE
+    offsets = eps * (OFFSET_SPREAD_BASE + spread * np.arange(len(infos)) / max(len(infos) - 1, 1))
+    solids = localized_offset_outward(infos, precomps, offsets, max_gap)
+    depths: list[np.ndarray] = []
     for mesh_info, (verts_off, _) in zip(infos, solids):
         faces_depth = np.einsum(
             "fkd,fd->fk", (verts_off - mesh_info.verts)[mesh_info.faces], mesh_info.faces_normal
@@ -87,29 +97,7 @@ def prepare_meshes(
         for i_corner in range(3):
             np.minimum.at(verts_depth, mesh_info.faces[:, i_corner], faces_depth)
         depths.append(verts_depth[mesh_info.faces].min(axis=1))
-        face_tris = mesh_info.verts[mesh_info.faces]
-        box_lo = face_tris.min(axis=1)
-        box_hi = face_tris.max(axis=1)
-        precomps.append(MeshPrecomp(box_lo, box_hi, build_bvh(box_lo, box_hi)))
     return PreparedMeshes(infos, solids, depths, precomps, resolution, eps, sagitta, flat_angle)
-
-
-@nb.njit(cache=True)
-def _has_close_tri_pair(lo_a, hi_a, lo_b, hi_b, pad):
-    for i_a in range(len(lo_a)):
-        lo_x, lo_y, lo_z = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
-        hi_x, hi_y, hi_z = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
-        for i_b in range(len(lo_b)):
-            if (
-                lo_x <= hi_b[i_b, 0]
-                and hi_x >= lo_b[i_b, 0]
-                and lo_y <= hi_b[i_b, 1]
-                and hi_y >= lo_b[i_b, 1]
-                and lo_z <= hi_b[i_b, 2]
-                and hi_z >= lo_b[i_b, 2]
-            ):
-                return True
-    return False
 
 
 def get_shells(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -130,7 +118,7 @@ def offset_outward(
     faces: np.ndarray,
     normals: np.ndarray,
     eps: float,
-    mitre_max: float = DEFAULT_CONFIG.mitre_max,
+    mitre_max: float = MITRE_MAX,
 ) -> np.ndarray:
     """Move each vertex so that the planes of its faces move outward by about eps."""
     lhs = np.zeros((len(verts), 3, 3))
@@ -150,15 +138,13 @@ def offset_outward(
 
 def localized_offset_outward(
     infos: list[FusionMesh],
+    precomps: list[MeshPrecomp],
     offsets: np.ndarray,
     contact_band: float,
-    config: FusionConfig = DEFAULT_CONFIG,
 ) -> list[tuple[np.ndarray, np.ndarray]]:
     """Offset positive-volume shells that interact with another mesh within contact_band."""
     # Staggered outward offsets separate coplanar touching faces into parallel planes.
     n_meshes = len(infos)
-    tri_lo = [info.verts[info.faces].min(axis=1) for info in infos]
-    tri_hi = [info.verts[info.faces].max(axis=1) for info in infos]
     has_contact = np.zeros(n_meshes, dtype=bool)
     for i_a in range(n_meshes):
         for i_b in range(i_a + 1, n_meshes):
@@ -166,7 +152,18 @@ def localized_offset_outward(
                 infos[i_b].lo > infos[i_a].hi + contact_band
             ):
                 continue
-            if _has_close_tri_pair(tri_lo[i_a], tri_hi[i_a], tri_lo[i_b], tri_hi[i_b], contact_band):
+            if len(
+                overlapping_box_pairs(
+                    precomps[i_a].lower,
+                    precomps[i_a].upper,
+                    precomps[i_a].bvh,
+                    precomps[i_b].lower,
+                    precomps[i_b].upper,
+                    precomps[i_b].bvh,
+                    contact_band,
+                    True,
+                )
+            ):
                 has_contact[i_a] = True
                 has_contact[i_b] = True
     solids = []
@@ -175,7 +172,7 @@ def localized_offset_outward(
             solids.append((info.verts.copy(), info.faces))
             continue
         faces_shell, shells_vol = get_shells(info.verts, info.faces)
-        verts_off = offset_outward(info.verts, info.faces, info.faces_normal, offset, config.mitre_max)
+        verts_off = offset_outward(info.verts, info.faces, info.faces_normal, offset, MITRE_MAX)
         if np.all(shells_vol > 0.0):
             solids.append((verts_off, info.faces))
             continue

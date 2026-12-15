@@ -4,7 +4,8 @@ import numba as nb
 import numpy as np
 from scipy.spatial import cKDTree
 
-from .bvh import build_bvh, bvh_stack_depth
+from genesis.utils.mesh import build_bvh, bvh_stack_depth
+
 from .geometry import point_triangle_dist_sq
 
 

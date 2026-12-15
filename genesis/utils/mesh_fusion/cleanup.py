@@ -6,7 +6,16 @@ import numpy as np
 
 from .bvh import build_bvh, faces_overlapping_boxes, winding_numbers
 from .cavities import fill_cavities
-from .config import DEFAULT_CONFIG, FusionConfig, get_resolution
+from .config import (
+    FALLBACK_MOVE_REL,
+    MAX_REPAIR_PASSES,
+    MOVE_REL,
+    NEEDLE_REL,
+    REPAIR_BOX_PAD_REL,
+    SLIVER_REL,
+    WELD_REL,
+    get_resolution,
+)
 from .exact.arrangement import arrange_intersections, boundary_cycles, boundary_regions
 from .exact.intersections import intersect_triangle_pairs, triangle_intersection_candidates
 from .exact.predicates import exact_triangle_normals_and_axes, integer_coordinates, intersection_defects
@@ -30,15 +39,11 @@ def cleanup_surface(
     initial_f: np.ndarray,
     max_gap: float,
     resolution: float,
-    config: FusionConfig = DEFAULT_CONFIG,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Split pinches, remove needles, repair thin slivers, and fill cavities until manifold."""
     verts_split, faces_split = split_pinches(initial_v.copy(), initial_f.copy(), 0.0)
-    clean_v, clean_f = remove_needles(
-        verts_split, faces_split, config.needle_rel * resolution, config.move_rel * resolution
-    )
-    weld = config.weld_rel
-    vertices, faces = split_pinches(clean_v.copy(), clean_f.copy(), weld * resolution)
+    clean_v, clean_f = remove_needles(verts_split, faces_split, NEEDLE_REL * resolution, MOVE_REL * resolution)
+    vertices, faces = split_pinches(clean_v.copy(), clean_f.copy(), WELD_REL * resolution)
     is_unchanged = (
         len(vertices) == len(clean_v)
         and len(faces) == len(clean_f)
@@ -46,16 +51,16 @@ def cleanup_surface(
         and np.array_equal(vertices, clean_v)
     )
     if not is_unchanged:
-        vertices, faces = remove_needles(vertices, faces, config.needle_rel * resolution, config.move_rel * resolution)
-    vertices, faces = split_pinches(vertices, faces, weld * resolution)
+        vertices, faces = remove_needles(vertices, faces, NEEDLE_REL * resolution, MOVE_REL * resolution)
+    vertices, faces = split_pinches(vertices, faces, WELD_REL * resolution)
     if len(faces) == 0:
         return None
-    sliver_depth = config.sliver_rel * resolution
+    sliver_depth = SLIVER_REL * resolution
     check_lo = check_hi = None
     has_slivers = True
     prev_n_sliv = -1
     use_region_normals = False
-    for i_pass in range(config.max_repair_passes + 1):
+    for i_pass in range(MAX_REPAIR_PASSES + 1):
         if len(faces) == 0:
             return None
         if check_lo is None:
@@ -76,7 +81,7 @@ def cleanup_surface(
             if n_sliv == 0:
                 has_slivers = False
                 break
-        if i_pass == config.max_repair_passes:
+        if i_pass == MAX_REPAIR_PASSES:
             break
         # If the previous pass did not reduce the sliver count, toggle between full-mesh and region-only normals so
         # opposite-facing exterior walls cannot cancel or reverse the move on a folded sliver.
@@ -84,7 +89,7 @@ def cleanup_surface(
             use_region_normals = not use_region_normals
         prev_n_sliv = n_sliv
         repair = local_repair_by_moves(
-            vertices, faces, slivers, sliver_depth, resolution, config, use_region_normals=use_region_normals
+            vertices, faces, slivers, sliver_depth, resolution, use_region_normals=use_region_normals
         )
         vertices, faces, check_lo, check_hi = repair.verts, repair.faces, repair.mod_lo, repair.mod_hi
     if not has_slivers and len(faces) > 0 and is_closed_oriented_edges(faces):
@@ -345,7 +350,6 @@ def local_repair_by_moves(
     slivers: SliverMasks,
     depth: float,
     resolution: float,
-    config: FusionConfig = DEFAULT_CONFIG,
     *,
     use_region_normals: bool = False,
 ) -> RepairResult:
@@ -373,7 +377,7 @@ def local_repair_by_moves(
     tri_lo = verts[faces].min(axis=1)
     tri_hi = verts[faces].max(axis=1)
     # Pad moved-face boxes at the weld scale so touching neighbors enter the active patch
-    patch_bbox_pad = config.weld_rel * resolution
+    patch_bbox_pad = WELD_REL * resolution
     active = faces_overlapping_boxes(tri_lo, tri_hi, tri_lo[moved_f] - patch_bbox_pad, tri_hi[moved_f] + patch_bbox_pad)
     # Large active sets or patches use the global exact union to bound local work
     active_face_frac = 0.35
@@ -391,10 +395,8 @@ def local_repair_by_moves(
             if len(inter_pairs) == 0:
                 # Moving the sliver vertices did not intersect any opposing wall: collapse/flip stuck needles within
                 # the fallback displacement budget so acute-corner needles do not stall repair.
-                v_cand, f_cand = remove_needles(
-                    verts, faces, config.needle_rel * resolution, config.fallback_move_rel * resolution
-                )
-                v_cand, f_cand = split_pinches(v_cand, f_cand, config.weld_rel * resolution)
+                v_cand, f_cand = remove_needles(verts, faces, NEEDLE_REL * resolution, FALLBACK_MOVE_REL * resolution)
+                v_cand, f_cand = split_pinches(v_cand, f_cand, WELD_REL * resolution)
                 return RepairResult(v_cand, f_cand, None, None)
             active_in_patch = active[patch_mask]
             inter_local = np.zeros(len(f_patch), dtype=bool)
@@ -416,7 +418,7 @@ def local_repair_by_moves(
                 else:
                     v_comb = verts
                 f_comb = np.concatenate([faces[~patch_mask], remap[kept_patch]])
-                v_cand, f_cand = split_pinches(v_comb, f_comb, config.weld_rel * resolution)
+                v_cand, f_cand = split_pinches(v_comb, f_comb, WELD_REL * resolution)
                 if is_closed_oriented_edges(f_cand):
                     kp_tris = v_comb[remap[kept_patch]]
                     kp_lo = kp_tris.min(axis=1)
@@ -424,16 +426,16 @@ def local_repair_by_moves(
                     v_cand, f_cand = remove_needles(
                         v_cand,
                         f_cand,
-                        config.needle_rel * resolution,
-                        config.move_rel * resolution,
+                        NEEDLE_REL * resolution,
+                        MOVE_REL * resolution,
                     )
-                    v_cand, f_cand = split_pinches(v_cand, f_cand, config.weld_rel * resolution)
+                    v_cand, f_cand = split_pinches(v_cand, f_cand, WELD_REL * resolution)
                     if is_closed_oriented_edges(f_cand):
                         return RepairResult(
                             v_cand,
                             f_cand,
-                            kp_lo - config.repair_box_pad_rel * resolution,
-                            kp_hi + config.repair_box_pad_rel * resolution,
+                            kp_lo - REPAIR_BOX_PAD_REL * resolution,
+                            kp_hi + REPAIR_BOX_PAD_REL * resolution,
                         )
     # Local patch repair left self-intersections or exceeded the patch cap: escalate to global exact self-union
     remesh_verts, remesh_faces, inter_pairs, _ = _exact_remesh_self_intersections(verts, faces)
@@ -444,7 +446,7 @@ def local_repair_by_moves(
         v_full, f_full = remesh_verts[used_idx], inv_idx.reshape((-1, 3))
     else:
         v_full, f_full = verts, faces
-    v_full, f_full = split_pinches(v_full, f_full, config.weld_rel * resolution)
-    v_full, f_full = remove_needles(v_full, f_full, config.needle_rel * resolution, config.move_rel * resolution)
-    v_full, f_full = split_pinches(v_full, f_full, config.weld_rel * resolution)
+    v_full, f_full = split_pinches(v_full, f_full, WELD_REL * resolution)
+    v_full, f_full = remove_needles(v_full, f_full, NEEDLE_REL * resolution, MOVE_REL * resolution)
+    v_full, f_full = split_pinches(v_full, f_full, WELD_REL * resolution)
     return RepairResult(v_full, f_full, None, None)
