@@ -28,7 +28,7 @@ from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
 from genesis.utils.urdf import compose_inertial_properties
 from genesis.utils.warnings import warn_once
-from genesis.utils.watertighten import watertighten_mesh
+from genesis.utils.watertighten import decimate_mesh, watertighten_mesh
 
 from ..conftest import TOL_DOUBLE
 from ..utils.assertions import assert_allclose, assert_equal
@@ -728,6 +728,61 @@ def test_mesh_wall_thickness():
     wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
     assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    "pattern, relpath, max_hull_ratio",
+    [
+        ("cup_2/visual/*", "cup_2/visual/model_normalized_0.obj", 0.25),
+        ("mug_1/visual/*", "mug_1/visual/model_normalized_0.obj", 0.35),
+        ("donut_0/visual/*", "donut_0/visual/model_normalized_0.obj", 0.20),
+        ("apple_15/visual/*", "apple_15/visual/model_normalized_0.obj", 1.0),
+        ("glb/combined_transform.glb", "glb/combined_transform.glb", 0.25),
+        ("dex/drill_1.glb", "dex/drill_1.glb", 0.65),
+    ],
+)
+def test_watertighten_mesh(pattern, relpath, max_hull_ratio):
+    mesh_path = f"{get_hf_dataset(pattern=pattern)}/{relpath}"
+    source = trimesh.load(mesh_path, force="mesh")
+    src_verts = np.ascontiguousarray(source.vertices, dtype=np.float64)
+    src_faces = np.ascontiguousarray(source.faces, dtype=np.int64)
+    diag = float(np.linalg.norm(src_verts.max(0) - src_verts.min(0)))
+
+    verts, faces = watertighten_mesh(src_verts, src_faces)
+    wrap = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    assert len(wrap.faces) > 0
+    assert wrap.is_watertight
+    assert wrap.is_winding_consistent
+    assert igl.is_edge_manifold(np.ascontiguousarray(faces, dtype=np.int64))[0]
+    assert wrap.volume > 0.0
+    if max_hull_ratio < 1.0:
+        assert wrap.volume / wrap.convex_hull.volume < max_hull_ratio
+    sq_dist = igl.point_mesh_squared_distance(verts, src_verts, src_faces)[0]
+    assert np.sqrt(sq_dist.max()) / diag < 1e-3
+
+    # Exercise bypass, determinism, aggressiveness monotonicity, and standalone decimation on one fast real asset.
+    if relpath == "dex/drill_1.glb":
+        verts_bypass, faces_bypass = watertighten_mesh(src_verts, src_faces, aggressiveness=0)
+        assert_equal(verts_bypass, src_verts)
+        assert_equal(faces_bypass, src_faces)
+        assert not np.shares_memory(verts_bypass, src_verts)
+        assert not np.shares_memory(faces_bypass, src_faces)
+
+        verts_repeat, faces_repeat = watertighten_mesh(src_verts, src_faces)
+        assert_equal(verts_repeat, verts)
+        assert_equal(faces_repeat, faces)
+
+        v_low, f_low = watertighten_mesh(src_verts, src_faces, aggressiveness=2)
+        v_high, f_high = watertighten_mesh(src_verts, src_faces, aggressiveness=8)
+        assert len(f_high) <= len(f_low)
+        assert trimesh.Trimesh(vertices=v_high, faces=f_high, process=False).is_watertight
+
+        dec_v, dec_f = decimate_mesh(v_low, f_low, target_face_num=400, aggressiveness=6)
+        dec_mesh = trimesh.Trimesh(vertices=dec_v, faces=dec_f, process=False)
+        assert len(dec_mesh.faces) <= len(f_low)
+        assert dec_mesh.is_watertight and dec_mesh.is_winding_consistent
+        assert igl.is_edge_manifold(np.ascontiguousarray(dec_f, dtype=np.int64))[0]
 
 
 @pytest.mark.required
@@ -1451,11 +1506,15 @@ def test_genuine_interpenetration(show_viewer):
             assert 0.3e-3 < c.depth <= 0.12
         assert 0.5e-3 < max_depth <= 0.12
 
+        def bbox_center(geoms):
+            verts_all = np.concatenate([verts for verts, _ in geoms])
+            return 0.5 * (verts_all.min(0) + verts_all.max(0))
+
         # Mug pressed into the cup: approach from separation, bisect to first contact, press further - two
         # lateral wall presses, plus the axial approach that telescopes the cup into the mug's opening before
         # touching, pressed both shallow and deep (a jammed cup-in-mug with large penetration).
-        cup_center = np.concatenate([verts for verts, _ in cup_geoms]).mean(0)
-        mug_center = np.concatenate([verts for verts, _ in mug_geoms]).mean(0)
+        cup_center = bbox_center(cup_geoms)
+        mug_center = bbox_center(mug_geoms)
         for direction, press in (
             ((-1.0, 0.0, 0.0), 3e-3),
             ((-1.0, 0.0, 0.0), 12e-3),
@@ -1488,8 +1547,8 @@ def test_genuine_interpenetration(show_viewer):
             # Oversized and wedged: an apple scaled 1.25x stuffed into the cup (jammed against the walls,
             # poking out of the opening: extraction-scale escape) and a unit apple centred in the donut's hole
             # (wedged on the ring like the analytical sphere-in-torus seat), placed by co-centring centroids.
-            apple_center = np.concatenate([verts for verts, _ in apple_geoms]).mean(0)
-            donut_center = np.concatenate([verts for verts, _ in donut_geoms]).mean(0)
+            apple_center = bbox_center(apple_geoms)
+            donut_center = bbox_center(donut_geoms)
             # Essential enclosure: the oversized apple swallows most of the cup, so the depth is the burial
             # overlap, not an extraction distance.
             apple_in_cup = [((verts - apple_center) * 1.25 + cup_center, faces) for verts, faces in apple_geoms]

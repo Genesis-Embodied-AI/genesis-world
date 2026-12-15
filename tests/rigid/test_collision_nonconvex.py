@@ -259,6 +259,8 @@ def test_smooth_primitive_rest_depth(show_viewer):
             files=(trimesh.util.concatenate([floor, bump]),),
             decimate=False,
             convexify=False,
+            # Keep the synthetic floor mesh at exact FLOOR_Z so it matches the analytical Plane within 2e-7 m.
+            watertighten=None,
             fixed=True,
         ),
     )
