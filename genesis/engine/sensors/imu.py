@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import NamedTuple
 
 import torch
@@ -21,6 +22,13 @@ from .base_sensor import (
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
+
+
+# The instruments of an IMU, in the order their triplets take in its measurement
+class _Instrument(IntEnum):
+    ACCELEROMETER = 0
+    GYROSCOPE = 1
+    MAGNETOMETER = 2
 
 
 @qd.kernel(fastcache=True)
@@ -121,34 +129,29 @@ class IMUReturnType(NamedTuple):
 
 
 class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, None, IMUSharedMetadata, IMUReturnType]):
-    def __init__(self, options: IMUOptions):
-        # FIXME: Resolution should be made private in mixin, so that it cannot be set by the user directly.
-        options.resolution = options.acc_resolution + options.gyro_resolution + options.mag_resolution
-        options.bias = options.acc_bias + options.gyro_bias + options.mag_bias
-        options.random_walk = options.acc_random_walk + options.gyro_random_walk + options.mag_random_walk
-        options.noise = options.acc_noise + options.gyro_noise + options.mag_noise
-
-        super().__init__(options)
-
     @gs.assert_built
     def set_acc_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
-        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3, :, :] = rot_matrix
+        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + _Instrument.ACCELEROMETER, :, :] = (
+            rot_matrix
+        )
         self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     @gs.assert_built
     def set_gyro_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
-        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + 1, :, :] = rot_matrix
+        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + _Instrument.GYROSCOPE, :, :] = rot_matrix
         self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     @gs.assert_built
     def set_mag_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
-        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + 2, :, :] = rot_matrix
+        self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + _Instrument.MAGNETOMETER, :, :] = (
+            rot_matrix
+        )
         self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     # ================================ internal methods ================================
