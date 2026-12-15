@@ -368,7 +368,12 @@ def adjoint_check(request, precision, monkeypatch):
                 if dataclasses.is_dataclass(arg):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
-                        if flat_names_used is None or "__qd_" + "__qd_".join(path) in flat_names_used:
+                        if (
+                            flat_names_used is None
+                            or ".".join(path) in flat_names_used
+                            # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
+                            or "__qd_" + "__qd_".join(path) in flat_names_used
+                        ):
                             if array.has_grad():
                                 arrays_with_grad[id(array)] = _CheckedArray(array, ".".join(path))
                             if path in paths_written:
