@@ -1383,7 +1383,6 @@ def _elastomer_taxel_grid_fft_dilate(
     grid_normal: torch.Tensor,
     grid_tangent_u: torch.Tensor,
     grid_tangent_v: torch.Tensor,
-    grid_dilate_out_buffer: torch.Tensor,
     output: torch.Tensor,
 ) -> None:
     """
@@ -1437,7 +1436,7 @@ def _elastomer_taxel_grid_fft_dilate(
         disp_v_flat = disp_v.reshape(B, -1)
         disp_n_flat = disp_n.reshape(B, -1)
         grid_size = g_ny * g_nx * 3
-        out_block = grid_dilate_out_buffer[:, :grid_size]
+        out_block = output[:, cache_start : cache_start + grid_size]
         tangent_u = grid_tangent_u[sensor_idx]
         tangent_v = grid_tangent_v[sensor_idx]
         normal = grid_normal[sensor_idx]
@@ -1448,7 +1447,6 @@ def _elastomer_taxel_grid_fft_dilate(
             out_block[:, i:grid_size:3] = (
                 disp_u_flat * tangent_u[i] + disp_v_flat * tangent_v[i] + disp_n_flat * normal[i]
             ) * active
-        output[:, cache_start : cache_start + grid_size].copy_(out_block)
 
 
 class ElastomerTaxelSensorArray(
@@ -1498,7 +1496,6 @@ class ElastomerTaxelSensorArray(
         grid_tangent_v_list: list[torch.Tensor] = []
         grid_fft_meta: list[GridFFTMeta] = []
         grid_fft_sizes: list[tuple[int, int]] = []
-        max_grid_size = 0
 
         elastomer_row = 0
         track_row = 0
@@ -1576,7 +1573,6 @@ class ElastomerTaxelSensorArray(
                     )
                 )
                 grid_fft_sizes.append((next_pow2(2 * ny - 1), next_pow2(2 * nx - 1)))
-                max_grid_size = max(max_grid_size, nx * ny * 3)
             else:
                 zeros3 = torch.zeros(3, dtype=gs.tc_float, device=gs.device)
                 grid_normal_list.append(zeros3)
@@ -1635,7 +1631,6 @@ class ElastomerTaxelSensorArray(
         self.grid_fft_kernels_stacked, self.grid_fft_buffer, _ = build_grid_fft_state(
             grid_fft_meta, grid_fft_sizes, _dilate_kernel_builder, n_buffer_channels=0, batch_size=n_envs_
         )
-        self.grid_dilate_out_buffer = torch.empty((n_envs_, max_grid_size), dtype=gs.tc_float, device=gs.device)
 
         self.elastomer_scratch = ElastomerScratch(
             sizes={
@@ -1776,7 +1771,6 @@ class ElastomerTaxelSensorArray(
                 self.grid_normal,
                 self.grid_tangent_u,
                 self.grid_tangent_v,
-                self.grid_dilate_out_buffer,
                 ground_truth_slot_0,
             )
             if self.any_shear and gs.backend == gs.metal:

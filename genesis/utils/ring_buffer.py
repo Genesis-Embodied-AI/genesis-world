@@ -48,16 +48,14 @@ class TensorRingBuffer:
         """
         Return the slot ``idx`` steps back (0 for the most recent), optionally sliced by ``others_idx``.
 
-        When ``per_row`` is True, ``idx`` is a 1-d tensor of length ``buffer.shape[1]`` selecting one slot per row of
-        the second dimension, returning a fresh tensor of shape ``(buffer.shape[1], *trailing_slice_shape)``.
+        When ``per_row`` is True, ``idx`` is a tensor of shape ``buffer.shape[1:]`` selecting one slot per entry of the
+        remaining dimensions, returning a fresh tensor of that shape.
         """
-        # 'idx' is free to be a device tensor: a 0-dim host tensor is a valid scalar operand of a device tensor, so the
-        # result follows the device of 'idx' and the selection below stays where the buffer lives
-        rel_idx = (self.idx - idx) % self.N
+        # 'idx' is free to be a device tensor: an int operand keeps the result on 'idx''s device so the selection stays
+        # where the buffer lives
+        rel_idx = (int(self.idx) - idx) % self.N
         if per_row:
-            sub = self.buffer[(slice(None), slice(None), *others_idx)] if others_idx else self.buffer
-            idx_expanded = rel_idx.view(1, -1, *([1] * (sub.ndim - 2))).expand(1, *sub.shape[1:])
-            return sub.gather(0, idx_expanded).squeeze(0)
+            return self.buffer.gather(0, rel_idx[None])[0]
 
         assert len(others_idx) < self.buffer.ndim
         tensor = self.buffer[(rel_idx, *others_idx)]
@@ -74,8 +72,8 @@ class TensorRingBuffer:
 
     def set(self, tensor: torch.Tensor) -> None:
         """Write ``tensor`` into the current slot."""
-        self.buffer[self.idx] = tensor
+        self.buffer[int(self.idx)] = tensor
 
     def rotate(self) -> None:
         """Advance the cursor to the next slot, wrapping around the ring."""
-        self.idx[()] = (self.idx + 1) % self.N
+        self.idx.add_(1).remainder_(self.N)

@@ -495,25 +495,19 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             return
 
         if self.has_any_jitter:
-            # Uniform jitter in [0, jitter_ts) per env per sensor. Combined with the `jitter <= delay` and `jitter < dt`
-            # option constraints, the effective per-step shift cannot wrap the ring.
+            # Uniform jitter in [0, jitter_ts) per env per sensor, one draw shared by the columns of a sensor. Combined
+            # with the `jitter <= delay` and `jitter < dt` option constraints, the effective per-step shift cannot wrap
+            # the ring. Probabilistic rounding of the continuous-time delay onto integer ring slots: with `jitter < dt`
+            # (one slot), the realized jitter sample `j` is in `[0, 1)`; adding `uniform[0, 1)` then flooring picks the
+            # next slot (`D + 1`) with probability `j`, preserving the expected jitter shift while staying dtype-safe
+            # (no interpolation between adjacent slots).
             cur_jitter_ts = torch.rand_like(self.jitter_ts).mul_(self.jitter_ts)
+            cur_delays_ts = self.delays_ts + cur_jitter_ts + torch.rand_like(cur_jitter_ts)
+            # The gather of the ring takes an int64 index
+            delays_cols = cur_delays_ts.to(dtype=torch.int64)[:, self._cols_sensor_idx]
         else:
-            cur_jitter_ts = None
-
-        tensor_start = 0
-        for i_s, tensor_size in enumerate(self.cache_sizes):
-            cur_delay_ts = self.delays_ts[:, i_s]
-            if cur_jitter_ts is not None:
-                # Probabilistic rounding of the continuous-time delay onto integer ring slots: with `jitter < dt` (one
-                # slot), the realized jitter sample `j` is in `[0, 1)`; adding `uniform[0, 1)` then flooring picks the
-                # next slot (`D + 1`) with probability `j`, preserving the expected jitter shift while staying
-                # dtype-safe (no interpolation between adjacent slots).
-                cur_delay_ts = cur_delay_ts + cur_jitter_ts[:, i_s] + torch.rand_like(cur_jitter_ts[:, i_s])
-            cur_delay_ts_int = cur_delay_ts.to(dtype=torch.int64)
-            tensor_slice = slice(tensor_start, tensor_start + tensor_size)
-            return_cache[:, tensor_slice].copy_(return_ring.at(cur_delay_ts_int, tensor_slice, per_row=True))
-            tensor_start += tensor_size
+            delays_cols = self._delays_cols
+        return_cache.copy_(return_ring.at(delays_cols, per_row=True))
 
     def _post_process(self, tensor: torch.Tensor, timeline: TensorRingBuffer, *, is_measured: bool) -> torch.Tensor:
         """
@@ -694,6 +688,20 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             self._measured_return_timeline = None
             self._return_cache = self._intermediate_cache
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
+        # The sensor of each column of the flat cache, and the read delay of each column per environment, so delay
+        # sampling gathers every sensor in one pass (allocated only when at least one sensor declares a delay).
+        if delay_depth > 1:
+            self._cols_sensor_idx: torch.Tensor | None = torch.repeat_interleave(
+                torch.arange(self.n_sensors, dtype=torch.int64, device=gs.device),
+                torch.tensor(self.cache_sizes, dtype=torch.int64, device=gs.device),
+            )
+            delays_cols = [delay_ts for delay_ts, size in zip(delays_ts, self.cache_sizes) for _ in range(size)]
+            self._delays_cols: torch.Tensor | None = torch.stack(
+                [torch.as_tensor(delays_cols, dtype=torch.int64, device=gs.device)] * n_envs_
+            )
+        else:
+            self._cols_sensor_idx = None
+            self._delays_cols = None
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -853,6 +861,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         if self._ground_truth_return_timeline is not None:
             return self._ground_truth_return_timeline.at(0, copy=False)
         return self._ground_truth_cache
+
     def _gather_history(self, history_length: int, is_ground_truth: bool) -> torch.Tensor:
         """The last ``history_length`` post-everything snapshots of the type, as a fresh ``(B, H, cols)`` tensor."""
         # The return-space ring records the final value observed at each step; the intermediate ring holds
@@ -920,9 +929,8 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 f"Sensor jitter must not exceed the read delay={delay}; got jitter={jitter_np.tolist()}."
             )
         self._set_field(i_s, jitter_np / self._dt, self.jitter_ts, slice(i_s, i_s + 1), envs_idx)
-        # Recompute the slow-path flag from the freshly-written table. The check covers partial envs_idx writes and
-        # other sensors.
-        self.has_any_jitter = bool((self.jitter_ts > gs.EPS).any().item())
+        # Latch the slow-path flag without a GPU->CPU sync (load_checkpoint recomputes it exactly on restore)
+        self.has_any_jitter = True
 
 
 @qd.func
@@ -1174,22 +1182,22 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     def set_resolution(self, i_s: int, resolution: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         start = self._sensors_cache_offset[i_s]
         self._set_field(i_s, resolution, self.resolution, slice(start, start + self.cache_sizes[i_s]), envs_idx)
-        self.has_any_resolution = bool((self.resolution > gs.EPS).any().item())
+        self.has_any_resolution = True
 
     def set_bias(self, i_s: int, bias: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         start = self._sensors_cache_offset[i_s]
         self._set_field(i_s, bias, self.bias, slice(start, start + self.cache_sizes[i_s]), envs_idx)
-        self.has_any_bias = bool((self.bias.abs() > gs.EPS).any().item())
+        self.has_any_bias = True
 
     def set_random_walk(self, i_s: int, random_walk: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         start = self._sensors_cache_offset[i_s]
         self._set_field(i_s, random_walk, self.random_walk, slice(start, start + self.cache_sizes[i_s]), envs_idx)
-        self.has_any_random_walk = bool((self.random_walk > gs.EPS).any().item())
+        self.has_any_random_walk = True
 
     def set_noise(self, i_s: int, noise: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         start = self._sensors_cache_offset[i_s]
         self._set_field(i_s, noise, self.noise, slice(start, start + self.cache_sizes[i_s]), envs_idx)
-        self.has_any_noise = bool((self.noise > gs.EPS).any().item())
+        self.has_any_noise = True
 
     def _update_cache(self) -> None:
         # Both branches start from the same raw signal; the ring contract is in the class docstring

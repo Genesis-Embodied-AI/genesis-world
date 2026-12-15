@@ -30,6 +30,7 @@ from .base_sensor import (
 )
 
 if TYPE_CHECKING:
+    from genesis.engine.states import SolverCheckpoint
     from genesis.utils.ring_buffer import TensorRingBuffer
 
 
@@ -138,7 +139,11 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
                 sensor.options.mag_cross_axis_coupling,
             )
         ]
-        self.alignment_rot_matrix = torch.stack([torch.stack(matrices)] * n_envs_)
+        alignment_rot_matrix = torch.stack(matrices)
+        self.alignment_rot_matrix = torch.stack([alignment_rot_matrix] * n_envs_)
+        # Python flag gating the alignment without a GPU sync, latched True by set_cross_axis_coupling
+        identity = torch.eye(3, dtype=gs.tc_float, device=gs.device)
+        self.has_any_alignment = bool(((alignment_rot_matrix - identity).abs() > gs.EPS).any().item())
 
         magnetic_fields = [sensor.options.magnetic_field for sensor in self._sensors]
         self.imu_info = IMUInfo(sizes={"sensors": self.n_sensors})
@@ -149,6 +154,19 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         yield from super().data
         yield from iter_data(self, "imu_info")
         yield ArrayItem("alignment_rot_matrix", DataKind.INFO, self.alignment_rot_matrix, envs_axis=0)
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        if DataKind.INFO in checkpoint.kinds:
+            identity = torch.eye(3, dtype=gs.tc_float, device=gs.device)
+            self.has_any_alignment = bool(((self.alignment_rot_matrix - identity).abs() > gs.EPS).any().item())
+        return items
 
     def _get_return_format(self, sensor: Sensor) -> tuple[tuple[int, ...], ...]:
         return ((3,), (3,), (3,))
@@ -165,6 +183,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
     ) -> None:
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         self._set_field(i_s, rot_matrix, self.alignment_rot_matrix, i_s * 3 + instrument, envs_idx)
+        self.has_any_alignment = True
 
     def _update_raw_data(self) -> None:
         _kernel_update_imu_raw_data(
@@ -177,10 +196,12 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
 
     def _apply_transform(self, data: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> None:
         # Apply alignment rotation to the (lin_acc, ang_vel, mag) triplet. View the flat cache as a stack of 3-vectors
-        # and rotate them in place with the per-sensor `alignment_rot_matrix`. Branch-symmetric stateless transform:
-        # `timeline` and `is_measured` are received for API uniformity but not read.
+        # and rotate them in place with the per-sensor `alignment_rot_matrix`. A product-sum over the last axis is two
+        # elementwise kernels, where a batched matmul on 3x3 blocks pays one library call per block.
+        if not self.has_any_alignment:
+            return
         data_xyz = data.view(data.shape[0], -1, 3)
-        data_xyz.copy_(torch.matmul(self.alignment_rot_matrix, data_xyz.unsqueeze(-1)).squeeze(-1))
+        data_xyz.copy_((self.alignment_rot_matrix * data_xyz.unsqueeze(-2)).sum(dim=-1))
 
     def _update_markers(
         self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
