@@ -1953,6 +1953,8 @@ def _resolve_paths(
                 if (
                     flat_names_used is None
                     or not is_dataclass_root
+                    or ".".join(value_path) in flat_names_used
+                    # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
                     or "__qd_" + "__qd_".join(value_path) in flat_names_used
                 ):
                     arrays[entry] = None

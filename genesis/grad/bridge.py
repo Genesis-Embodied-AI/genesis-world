@@ -435,7 +435,12 @@ class LaunchRecorder:
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
                         array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
-                        is_compiled_used = flat_names_used is None or "__qd_" + "__qd_".join(path) in flat_names_used
+                        is_compiled_used = (
+                            flat_names_used is None
+                            or ".".join(path) in flat_names_used
+                            # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
+                            or "__qd_" + "__qd_".join(path) in flat_names_used
+                        )
                         if is_compiled_used:
                             arrays_used.add(array_id)
                             if path in paths_written:
