@@ -9,7 +9,7 @@ import numba as nb
 import numpy as np
 
 import genesis as gs
-from genesis.utils.mesh import get_wall_thickness
+from genesis.utils.mesh import get_shell_volumes, get_wall_thickness
 from genesis.utils.misc import unique_rows
 
 # SDF grid `pitch` is picked as `max(feature_size * PITCH_FEATURE_FRACTION, bbox_diag / MAX_CELLS_AXIS)`, clamped to the
@@ -1219,16 +1219,9 @@ def _keep_outer_shell(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray,
     """
     if faces.shape[0] == 0:
         return verts, faces
-    n_comp, comp_idx = igl.facet_components(faces)
-    if n_comp <= 1:
+    comp_idx, comp_vols = get_shell_volumes(verts, faces)
+    if len(comp_vols) <= 1:
         return verts, faces
-    tris = verts[faces]
-    centers = np.zeros((n_comp, 3), dtype=np.float64)
-    np.add.at(centers, comp_idx, tris.mean(axis=1))
-    centers /= np.bincount(comp_idx, minlength=n_comp)[:, None]
-    rel = tris - centers[comp_idx, None]
-    vols = np.einsum("ij,ij->i", rel[:, 0], np.cross(rel[:, 1], rel[:, 2])) / 6.0
-    comp_vols = np.bincount(comp_idx, weights=vols, minlength=n_comp)
     keep_comp = comp_vols > 0.0
     if not keep_comp.any() or keep_comp.all():
         return verts, faces

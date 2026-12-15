@@ -6,7 +6,7 @@ from scipy.spatial import cKDTree
 
 from genesis.utils.mesh import build_bvh, bvh_stack_depth
 
-from .geometry import point_triangle_dist_sq
+from .geometry import box_gap2, point_triangle_dist_sq
 
 
 @nb.njit(inline="always")
@@ -67,16 +67,6 @@ def is_point_near(x, y, z, tris, bvh, tol_sq, p_buf, h_x, h_y, h_z, h_val, h_mas
     h_z[slot] = z
     h_val[slot] = np.int8(1 if is_near else -1)
     return is_near
-
-
-@nb.njit(inline="always")
-def box_gap2(p, lo, hi):
-    """Return the squared Euclidean distance from a point to an axis-aligned bounding box."""
-    gap_sq = 0.0
-    for i_axis in range(3):
-        gap = max(lo[i_axis] - p[i_axis], p[i_axis] - hi[i_axis], 0.0)
-        gap_sq += gap * gap
-    return gap_sq
 
 
 @nb.njit(cache=True)

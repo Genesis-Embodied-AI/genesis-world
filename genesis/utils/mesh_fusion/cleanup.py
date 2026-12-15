@@ -2,6 +2,7 @@
 
 import bisect
 
+import igl
 import numpy as np
 
 from .bvh import build_bvh, faces_overlapping_boxes, winding_numbers
@@ -118,12 +119,7 @@ def check_manifold_surface(verts: np.ndarray, faces: np.ndarray, *, check_sliver
     twins_pos = np.minimum(np.searchsorted(keys_sorted, twins_key), len(edges_key) - 1)
     if (keys_sorted[twins_pos] != twins_key).any():
         return False, "an edge is shared by a single face (open surface)"
-    twins = order[twins_pos]
-    corners_next = twins - twins % 3 + (twins % 3 + 1) % 3
-    n_corners = len(edges_key)
-    fan_labels = _union_find_min_rep(n_corners, np.arange(n_corners, dtype=np.int64), corners_next)
-    n_fans = len(np.unique(fan_labels))
-    if n_fans != len(np.unique(faces)):
+    if not igl.is_vertex_manifold(faces).all():
         return False, "a vertex is shared by several fans of faces (non-manifold vertex)"
     if not check_slivers:
         return True, ""

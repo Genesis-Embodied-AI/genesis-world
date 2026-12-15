@@ -6,7 +6,7 @@ import numpy as np
 
 from genesis.utils.mesh import BoxBVH, build_bvh, bvh_stack_depth
 
-from .geometry import point_triangle_dist_sq
+from .geometry import box_gap2, point_triangle_dist_sq
 from .needles import is_closed_oriented_edges
 
 
@@ -370,36 +370,21 @@ def all_points_within_dist_bvh(
         return len(points) == 0
     stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
     for i_p in range(len(points)):
-        px, py, pz = points[i_p, 0], points[i_p, 1], points[i_p, 2]
+        p = points[i_p]
         is_found = False
         stack[0] = 0
         n_stack = 1
         while n_stack > 0:
             n_stack -= 1
             i_n = stack[n_stack]
-            dx = 0.0
-            if px < nodes_lower[i_n, 0]:
-                dx = nodes_lower[i_n, 0] - px
-            elif px > nodes_upper[i_n, 0]:
-                dx = px - nodes_upper[i_n, 0]
-            dy = 0.0
-            if py < nodes_lower[i_n, 1]:
-                dy = nodes_lower[i_n, 1] - py
-            elif py > nodes_upper[i_n, 1]:
-                dy = py - nodes_upper[i_n, 1]
-            dz = 0.0
-            if pz < nodes_lower[i_n, 2]:
-                dz = nodes_lower[i_n, 2] - pz
-            elif pz > nodes_upper[i_n, 2]:
-                dz = pz - nodes_upper[i_n, 2]
-            if dx * dx + dy * dy + dz * dz > max_dist_sq:
+            if box_gap2(p, nodes_lower[i_n], nodes_upper[i_n]) > max_dist_sq:
                 continue
             i_l = nodes_left[i_n]
             if i_l < 0:
                 for i_k in range(nodes_start[i_n], nodes_end[i_n]):
                     i_f = order[i_k]
                     v1, v2, v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
-                    if point_triangle_dist_sq(points[i_p], verts[v1], verts[v2], verts[v3]) <= max_dist_sq:
+                    if point_triangle_dist_sq(p, verts[v1], verts[v2], verts[v3]) <= max_dist_sq:
                         is_found = True
                         break
                 if is_found:
@@ -426,7 +411,7 @@ def squared_distance_bvh(
         return out_dist_sq, out_face
     stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
     for i_p in range(n_pts):
-        px, py, pz = points[i_p, 0], points[i_p, 1], points[i_p, 2]
+        p = points[i_p]
         best_d2 = np.inf
         best_f = -1
         stack[0] = 0
@@ -434,66 +419,21 @@ def squared_distance_bvh(
         while n_stack > 0:
             n_stack -= 1
             i_n = stack[n_stack]
-            dx = 0.0
-            if px < nodes_lower[i_n, 0]:
-                dx = nodes_lower[i_n, 0] - px
-            elif px > nodes_upper[i_n, 0]:
-                dx = px - nodes_upper[i_n, 0]
-            dy = 0.0
-            if py < nodes_lower[i_n, 1]:
-                dy = nodes_lower[i_n, 1] - py
-            elif py > nodes_upper[i_n, 1]:
-                dy = py - nodes_upper[i_n, 1]
-            dz = 0.0
-            if pz < nodes_lower[i_n, 2]:
-                dz = nodes_lower[i_n, 2] - pz
-            elif pz > nodes_upper[i_n, 2]:
-                dz = pz - nodes_upper[i_n, 2]
-            if dx * dx + dy * dy + dz * dz >= best_d2:
+            if box_gap2(p, nodes_lower[i_n], nodes_upper[i_n]) >= best_d2:
                 continue
             i_l = nodes_left[i_n]
             if i_l < 0:
                 for i_k in range(nodes_start[i_n], nodes_end[i_n]):
                     i_f = order[i_k]
                     v1, v2, v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
-                    d2 = point_triangle_dist_sq(points[i_p], verts[v1], verts[v2], verts[v3])
+                    d2 = point_triangle_dist_sq(p, verts[v1], verts[v2], verts[v3])
                     if d2 < best_d2:
                         best_d2 = d2
                         best_f = i_f
             else:
                 # Visit closer child first to tighten best_d2 quickly.
                 r = i_l + 1
-                dlx = 0.0
-                if px < nodes_lower[i_l, 0]:
-                    dlx = nodes_lower[i_l, 0] - px
-                elif px > nodes_upper[i_l, 0]:
-                    dlx = px - nodes_upper[i_l, 0]
-                dly = 0.0
-                if py < nodes_lower[i_l, 1]:
-                    dly = nodes_lower[i_l, 1] - py
-                elif py > nodes_upper[i_l, 1]:
-                    dly = py - nodes_upper[i_l, 1]
-                dlz = 0.0
-                if pz < nodes_lower[i_l, 2]:
-                    dlz = nodes_lower[i_l, 2] - pz
-                elif pz > nodes_upper[i_l, 2]:
-                    dlz = pz - nodes_upper[i_l, 2]
-                drx = 0.0
-                if px < nodes_lower[r, 0]:
-                    drx = nodes_lower[r, 0] - px
-                elif px > nodes_upper[r, 0]:
-                    drx = px - nodes_upper[r, 0]
-                dry = 0.0
-                if py < nodes_lower[r, 1]:
-                    dry = nodes_lower[r, 1] - py
-                elif py > nodes_upper[r, 1]:
-                    dry = py - nodes_upper[r, 1]
-                drz = 0.0
-                if pz < nodes_lower[r, 2]:
-                    drz = nodes_lower[r, 2] - pz
-                elif pz > nodes_upper[r, 2]:
-                    drz = pz - nodes_upper[r, 2]
-                if dlx * dlx + dly * dly + dlz * dlz <= drx * drx + dry * dry + drz * drz:
+                if box_gap2(p, nodes_lower[i_l], nodes_upper[i_l]) <= box_gap2(p, nodes_lower[r], nodes_upper[r]):
                     stack[n_stack] = r
                     stack[n_stack + 1] = i_l
                 else:

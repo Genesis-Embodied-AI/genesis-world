@@ -5,6 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from genesis.utils.mesh import get_shell_volumes
+
 from .bvh import build_bvh, overlapping_box_pairs
 from .config import (
     EPS_REL,
@@ -15,7 +17,7 @@ from .config import (
     get_resolution,
 )
 from .footprints import FusionMesh
-from .needles import face_components, is_closed_oriented_edges
+from .needles import is_closed_oriented_edges
 from .types import MeshPrecomp
 
 
@@ -99,19 +101,6 @@ def prepare_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: flo
     return PreparedMeshes(infos, solids, depths, precomps, resolution, eps, sagitta, flat_angle)
 
 
-def get_shells(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return per-face shell component labels and signed volumes."""
-    faces_shell = face_components(faces)
-    n_shells = int(faces_shell.max()) + 1
-    tris = verts[faces]
-    centers = np.zeros((n_shells, 3))
-    np.add.at(centers, faces_shell, tris.mean(axis=1))
-    centers /= np.bincount(faces_shell, minlength=n_shells)[:, None]
-    tris = tris - centers[faces_shell, None]
-    vols = np.einsum("ij,ij->i", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])) / 6.0
-    return faces_shell, np.bincount(faces_shell, weights=vols, minlength=n_shells)
-
-
 def offset_outward(
     verts: np.ndarray,
     faces: np.ndarray,
@@ -170,7 +159,7 @@ def localized_offset_outward(
         if not has_contact[i_m]:
             solids.append((info.verts.copy(), info.faces))
             continue
-        faces_shell, shells_vol = get_shells(info.verts, info.faces)
+        faces_shell, shells_vol = get_shell_volumes(info.verts, info.faces)
         verts_off = offset_outward(info.verts, info.faces, info.faces_normal, offset, MITRE_MAX)
         if np.all(shells_vol > 0.0):
             solids.append((verts_off, info.faces))

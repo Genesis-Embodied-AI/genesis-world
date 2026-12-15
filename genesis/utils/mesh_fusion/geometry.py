@@ -16,6 +16,16 @@ def cross3(a, b):
 
 
 @nb.njit(inline="always")
+def box_gap2(p, lo, hi):
+    """Return the squared Euclidean distance from a point to an axis-aligned bounding box."""
+    gap_sq = 0.0
+    for i_axis in range(3):
+        gap = max(lo[i_axis] - p[i_axis], p[i_axis] - hi[i_axis], 0.0)
+        gap_sq += gap * gap
+    return gap_sq
+
+
+@nb.njit(inline="always")
 def _clip_plane_count(src, n, dist_buf, nx, ny, nz, offset):
     for i_v in range(n):
         dist_buf[i_v] = src[i_v, 0] * nx + src[i_v, 1] * ny + src[i_v, 2] * nz - offset

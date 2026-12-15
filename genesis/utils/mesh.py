@@ -159,6 +159,20 @@ def get_signed_volume(verts: np.ndarray, faces: np.ndarray) -> float:
     return np.einsum("ij,ij->", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])) / 6.0
 
 
+def get_shell_volumes(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-face connected-component labels and per-component signed volumes."""
+    n_comp, comp_idx = igl.facet_components(faces)
+    if n_comp == 0:
+        return comp_idx, np.empty(0, dtype=np.float64)
+    tris = verts[faces]
+    centers = np.zeros((n_comp, 3), dtype=np.float64)
+    np.add.at(centers, comp_idx, tris.mean(axis=1))
+    centers /= np.bincount(comp_idx, minlength=n_comp)[:, None]
+    rel = tris - centers[comp_idx, None]
+    vols = np.einsum("ij,ij->i", rel[:, 0], np.cross(rel[:, 1], rel[:, 2])) / 6.0
+    return comp_idx, np.bincount(comp_idx, weights=vols, minlength=n_comp)
+
+
 def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
     """Compute the convex hull of a mesh, with its faces wound outward unless the vertices are coplanar.
 
