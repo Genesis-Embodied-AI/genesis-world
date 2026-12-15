@@ -438,8 +438,9 @@ class LaunchRecorder:
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
                         is_compiled_used = (
                             flat_names_used is None
+                            or path in flat_names_used
+                            # FIXME: Remove string formats once Genesis requires Quadrants with tuple argument paths.
                             or ".".join(path) in flat_names_used
-                            # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
                             or "__qd_" + "__qd_".join(path) in flat_names_used
                         )
                         if is_compiled_used:

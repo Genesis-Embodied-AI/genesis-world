@@ -81,7 +81,13 @@ def step_overwrites(backend, monkeypatch):
                         value = getattr(struct, field.name)
                         if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
                             array_path = (*path, field.name)
-                            if flat_names_used is None or "__qd_" + "__qd_".join(array_path) in flat_names_used:
+                            if (
+                                flat_names_used is None
+                                or array_path in flat_names_used
+                                # FIXME: Remove string formats once Genesis requires tuple argument paths.
+                                or ".".join(array_path) in flat_names_used
+                                or "__qd_" + "__qd_".join(array_path) in flat_names_used
+                            ):
                                 yield array_path, value
                         elif dataclasses.is_dataclass(value):
                             stack.append(((*path, field.name), value))
@@ -370,8 +376,9 @@ def adjoint_check(request, precision, monkeypatch):
                         path = (arg_meta.name, *path)
                         if (
                             flat_names_used is None
+                            or path in flat_names_used
+                            # FIXME: Remove string formats once Genesis requires Quadrants with tuple argument paths.
                             or ".".join(path) in flat_names_used
-                            # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
                             or "__qd_" + "__qd_".join(path) in flat_names_used
                         ):
                             if array.has_grad():

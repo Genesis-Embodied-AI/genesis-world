@@ -1920,7 +1920,7 @@ def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
 def _resolve_paths(
     paths: Iterable[tuple[str, ...]],
     objects: dict[str, Any],
-    flat_names_used: set[str] | None = None,
+    flat_names_used: set[str | tuple[str | int, ...]] | None = None,
 ) -> list[tuple[ChangeLog, int]]:
     """Return the tracked arrays some paths reach from the objects their first names stand for.
 
@@ -1955,8 +1955,9 @@ def _resolve_paths(
                 if (
                     flat_names_used is None
                     or not is_dataclass_root
+                    or value_path in flat_names_used
+                    # FIXME: Remove string formats once Genesis requires Quadrants with tuple argument paths.
                     or ".".join(value_path) in flat_names_used
-                    # FIXME: Remove the old format once Genesis requires Quadrants with dotted argument paths.
                     or "__qd_" + "__qd_".join(value_path) in flat_names_used
                 ):
                     arrays[entry] = None
