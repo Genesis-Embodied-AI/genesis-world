@@ -4,16 +4,13 @@ The main entrypoint is `watertighten_mesh`; see its docstring for the algorithm 
 adaptive defaults.
 """
 
-import numpy as np
-
 import igl
 import numba as nb
-import trimesh
+import numpy as np
 
 import genesis as gs
 from genesis.utils.mesh import get_wall_thickness
 from genesis.utils.misc import unique_rows
-
 
 # SDF grid `pitch` is picked as `max(feature_size * PITCH_FEATURE_FRACTION, bbox_diag / MAX_CELLS_AXIS)`, clamped to the
 # `[MIN_PITCH_ABS, MAX_ALPHA / PITCH_RATIO]` interval. When the bbox-ratio cap fires we warn that sub-pitch features are
@@ -44,31 +41,6 @@ _EDGE_ENDPOINTS = np.array(
 )
 
 
-@nb.jit(nopython=True, cache=True)
-def _solve3x3(A: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, float]:
-    """Solve a symmetric 3x3 system `A x = b` via cofactor expansion; returns `(x, det)` with caller fallback near zero.
-
-    The cofactor form skips the LU factorisation `np.linalg.solve` would do, which pays off on the millions of single
-    solves the quadric-error decimation inner loop runs through `_quadric_optimal_vertex`.
-    """
-    cof = np.empty(3, dtype=A.dtype)
-    cof[0] = A[1, 1] * A[2, 2] - A[1, 2] * A[1, 2]
-    cof[1] = A[0, 2] * A[1, 2] - A[0, 1] * A[2, 2]
-    cof[2] = A[0, 1] * A[1, 2] - A[0, 2] * A[1, 1]
-    det = A[0, 0] * cof[0] + A[0, 1] * cof[1] + A[0, 2] * cof[2]
-    if abs(det) < 1e-12:
-        return np.zeros(3, dtype=A.dtype), det
-    inv_det = 1.0 / det
-    diag_aa = A[0, 0] * A[2, 2] - A[0, 2] * A[0, 2]
-    diag_bb = A[0, 0] * A[1, 1] - A[0, 1] * A[0, 1]
-    cross = A[0, 1] * A[0, 2] - A[0, 0] * A[1, 2]
-    x = np.empty(3, dtype=A.dtype)
-    x[0] = (cof[0] * b[0] + cof[1] * b[1] + cof[2] * b[2]) * inv_det
-    x[1] = (cof[1] * b[0] + diag_aa * b[1] + cross * b[2]) * inv_det
-    x[2] = (cof[2] * b[0] + cross * b[1] + diag_bb * b[2]) * inv_det
-    return x, det
-
-
 def _batched_solve3x3(A: np.ndarray, b: np.ndarray, fallback: np.ndarray) -> np.ndarray:
     """Solve a batch of symmetric 3x3 systems with per-row fallback on singular blocks.
 
@@ -90,75 +62,126 @@ def _batched_solve3x3(A: np.ndarray, b: np.ndarray, fallback: np.ndarray) -> np.
 
 
 @nb.jit(nopython=True, cache=True)
-def _gaussian_axis(field: np.ndarray, kernel: np.ndarray, axis: int, out: np.ndarray) -> None:
-    """Separable 1D Gaussian convolution along `axis` with `nearest` boundary.
+def _gaussian_axis_inplace(field: np.ndarray, kernel: np.ndarray, axis: int, line_mask: np.ndarray) -> None:
+    """In-place separable 1D Gaussian convolution along `axis` with `nearest` boundary, skipping inactive lines.
 
-    Three branches because numba does not lift the axis index out of the inner loop.
+    Uses a 1D line buffer instead of a full-grid copy, cutting peak memory from 3x grid size to 1x grid size while
+    producing bit-identical output on every active line.
     """
     shape = field.shape
     half = kernel.shape[0] // 2
+    n_k = kernel.shape[0]
     if axis == 0:
+        n = shape[0]
+        buf = np.empty(n, dtype=field.dtype)
         for j in range(shape[1]):
             for k in range(shape[2]):
-                for i in range(shape[0]):
+                if not line_mask[j, k]:
+                    continue
+                for i in range(n):
                     acc = 0.0
-                    for t in range(kernel.shape[0]):
-                        idx = min(max(i + t - half, 0), shape[0] - 1)
+                    for t in range(n_k):
+                        idx = min(max(i + t - half, 0), n - 1)
                         acc += field[idx, j, k] * kernel[t]
-                    out[i, j, k] = acc
+                    buf[i] = acc
+                for i in range(n):
+                    field[i, j, k] = buf[i]
     elif axis == 1:
+        n = shape[1]
+        buf = np.empty(n, dtype=field.dtype)
         for i in range(shape[0]):
             for k in range(shape[2]):
-                for j in range(shape[1]):
+                if not line_mask[i, k]:
+                    continue
+                for j in range(n):
                     acc = 0.0
-                    for t in range(kernel.shape[0]):
-                        idx = min(max(j + t - half, 0), shape[1] - 1)
+                    for t in range(n_k):
+                        idx = min(max(j + t - half, 0), n - 1)
                         acc += field[i, idx, k] * kernel[t]
-                    out[i, j, k] = acc
+                    buf[j] = acc
+                for j in range(n):
+                    field[i, j, k] = buf[j]
     else:
+        n = shape[2]
+        buf = np.empty(n, dtype=field.dtype)
         for i in range(shape[0]):
             for j in range(shape[1]):
-                for k in range(shape[2]):
+                if not line_mask[i, j]:
+                    continue
+                for k in range(n):
                     acc = 0.0
-                    for t in range(kernel.shape[0]):
-                        idx = min(max(k + t - half, 0), shape[2] - 1)
+                    for t in range(n_k):
+                        idx = min(max(k + t - half, 0), n - 1)
                         acc += field[i, j, idx] * kernel[t]
-                    out[i, j, k] = acc
+                    buf[k] = acc
+                for k in range(n):
+                    field[i, j, k] = buf[k]
 
 
-def gaussian_blur_3d(field: np.ndarray, sigma: float) -> np.ndarray:
-    """Separable 3D Gaussian blur. Returns a freshly-allocated array."""
+def gaussian_blur_3d(
+    field: np.ndarray,
+    sigma: float,
+    *,
+    in_place: bool = False,
+    active_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    """Separable 3D Gaussian blur using 1D line buffers. Optionally modifies `field` in place and skips inactive lines."""
+    out = field if in_place else field.copy()
     if sigma <= 0.0:
-        return field.copy()
+        return out
     radius = max(1, int(4.0 * sigma + 0.5))
-    x = np.arange(-radius, radius + 1, dtype=field.dtype)
+    x = np.arange(-radius, radius + 1, dtype=out.dtype)
     kernel = np.exp(-(x * x) / (2.0 * sigma * sigma))
     kernel /= kernel.sum()
-    a = np.empty_like(field)
-    b = np.empty_like(field)
-    _gaussian_axis(field, kernel, 0, a)
-    _gaussian_axis(a, kernel, 1, b)
-    _gaussian_axis(b, kernel, 2, a)
-    return a
+    if active_mask is None:
+        mask_0 = np.ones((out.shape[1], out.shape[2]), dtype=np.bool_)
+        mask_1 = np.ones((out.shape[0], out.shape[2]), dtype=np.bool_)
+        mask_2 = np.ones((out.shape[0], out.shape[1]), dtype=np.bool_)
+    else:
+        mask_0 = active_mask.any(axis=0)
+        mask_1 = active_mask.any(axis=1)
+        mask_2 = active_mask.any(axis=2)
+    _gaussian_axis_inplace(out, kernel, 0, mask_0)
+    _gaussian_axis_inplace(out, kernel, 1, mask_1)
+    _gaussian_axis_inplace(out, kernel, 2, mask_2)
+    return out
 
 
 # ===============================================================================================================
-# SDF gradient (central differences)
+# On-demand SDF gradient (central differences at active corners only)
 # ===============================================================================================================
 
 
-def _sdf_gradient(field: np.ndarray, pitch: float) -> np.ndarray:
-    """Central-difference gradient of `field` packed as `(3, *field.shape)`, with forward/backward at the boundary."""
-    grad = np.empty((3,) + field.shape, dtype=field.dtype)
+@nb.jit(nopython=True, cache=True)
+def _sample_gradient(field: np.ndarray, idx: np.ndarray, pitch: float) -> np.ndarray:
+    """Central-difference gradient of `field` at `(M, 3)` integer grid indices, with forward/backward at boundaries."""
+    nx, ny, nz = field.shape
     inv = 1.0 / pitch
     half = 0.5 * inv
-    for axis in range(3):
-        moved = np.moveaxis(field, axis, 0)
-        grad_axis = np.empty_like(moved)
-        grad_axis[1:-1] = (moved[2:] - moved[:-2]) * half
-        grad_axis[0] = (moved[1] - moved[0]) * inv
-        grad_axis[-1] = (moved[-1] - moved[-2]) * inv
-        grad[axis] = np.moveaxis(grad_axis, 0, axis)
+    m = idx.shape[0]
+    grad = np.empty((m, 3), dtype=field.dtype)
+    for r in range(m):
+        i = idx[r, 0]
+        j = idx[r, 1]
+        k = idx[r, 2]
+        if i == 0:
+            grad[r, 0] = (field[1, j, k] - field[0, j, k]) * inv
+        elif i == nx - 1:
+            grad[r, 0] = (field[nx - 1, j, k] - field[nx - 2, j, k]) * inv
+        else:
+            grad[r, 0] = (field[i + 1, j, k] - field[i - 1, j, k]) * half
+        if j == 0:
+            grad[r, 1] = (field[i, 1, k] - field[i, 0, k]) * inv
+        elif j == ny - 1:
+            grad[r, 1] = (field[i, ny - 1, k] - field[i, ny - 2, k]) * inv
+        else:
+            grad[r, 1] = (field[i, j + 1, k] - field[i, j - 1, k]) * half
+        if k == 0:
+            grad[r, 2] = (field[i, j, 1] - field[i, j, 0]) * inv
+        elif k == nz - 1:
+            grad[r, 2] = (field[i, j, nz - 1] - field[i, j, nz - 2]) * inv
+        else:
+            grad[r, 2] = (field[i, j, k + 1] - field[i, j, k - 1]) * half
     return grad
 
 
@@ -241,8 +264,54 @@ def _build_edge_component_table() -> tuple[np.ndarray, np.ndarray]:
 _EDGE_COMPONENT, _N_COMPONENTS = _build_edge_component_table()
 
 
+@nb.jit(nopython=True, cache=True)
+def _find_active_cells(field: np.ndarray, level: float) -> tuple[np.ndarray, np.ndarray]:
+    """Scan `field` in two passes to collect sign-changing cells and their 8-bit corner configs without grid temporaries."""
+    nx, ny, nz = field.shape
+    cx, cy, cz = nx - 1, ny - 1, nz - 1
+    count = 0
+    for i in range(cx):
+        for j in range(cy):
+            for k in range(cz):
+                cfg = (
+                    (1 if field[i, j, k] < level else 0)
+                    | ((1 if field[i + 1, j, k] < level else 0) << 1)
+                    | ((1 if field[i + 1, j + 1, k] < level else 0) << 2)
+                    | ((1 if field[i, j + 1, k] < level else 0) << 3)
+                    | ((1 if field[i, j, k + 1] < level else 0) << 4)
+                    | ((1 if field[i + 1, j, k + 1] < level else 0) << 5)
+                    | ((1 if field[i + 1, j + 1, k + 1] < level else 0) << 6)
+                    | ((1 if field[i, j + 1, k + 1] < level else 0) << 7)
+                )
+                if cfg != 0 and cfg != 255:
+                    count += 1
+    cell = np.empty((count, 3), dtype=np.int32)
+    cell_config = np.empty(count, dtype=np.int64)
+    idx = 0
+    for i in range(cx):
+        for j in range(cy):
+            for k in range(cz):
+                cfg = (
+                    (1 if field[i, j, k] < level else 0)
+                    | ((1 if field[i + 1, j, k] < level else 0) << 1)
+                    | ((1 if field[i + 1, j + 1, k] < level else 0) << 2)
+                    | ((1 if field[i, j + 1, k] < level else 0) << 3)
+                    | ((1 if field[i, j, k + 1] < level else 0) << 4)
+                    | ((1 if field[i + 1, j, k + 1] < level else 0) << 5)
+                    | ((1 if field[i + 1, j + 1, k + 1] < level else 0) << 6)
+                    | ((1 if field[i, j + 1, k + 1] < level else 0) << 7)
+                )
+                if cfg != 0 and cfg != 255:
+                    cell[idx, 0] = i
+                    cell[idx, 1] = j
+                    cell[idx, 2] = k
+                    cell_config[idx] = cfg
+                    idx += 1
+    return cell, cell_config
+
+
 def _extract_dual_contour_mesh(
-    field: np.ndarray, grad: np.ndarray, level: float, pitch: float, origin: np.ndarray
+    field: np.ndarray, level: float, pitch: float, origin: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Manifold dual contouring: one QEF-solved vertex per connected surface component in each active cell + quads per
     sign-changing axis-aligned grid edge.
@@ -256,21 +325,10 @@ def _extract_dual_contour_mesh(
     surface nets, which jitters on diagonal walls).
     """
     shape = field.shape
-    sign = field < level
-    cube_idx = sign[:-1, :-1, :-1].astype(np.uint8)
-    cube_idx |= sign[1:, :-1, :-1].astype(np.uint8) << 1
-    cube_idx |= sign[1:, 1:, :-1].astype(np.uint8) << 2
-    cube_idx |= sign[:-1, 1:, :-1].astype(np.uint8) << 3
-    cube_idx |= sign[:-1, :-1, 1:].astype(np.uint8) << 4
-    cube_idx |= sign[1:, :-1, 1:].astype(np.uint8) << 5
-    cube_idx |= sign[1:, 1:, 1:].astype(np.uint8) << 6
-    cube_idx |= sign[:-1, 1:, 1:].astype(np.uint8) << 7
-    active = (cube_idx != 0) & (cube_idx != 255)
-    cell = np.stack(np.where(active), axis=1).astype(np.int32)
+    cell, cell_config = _find_active_cells(field, level)
     n_active = cell.shape[0]
     if n_active == 0:
         return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
-    cell_config = cube_idx[active].astype(np.int64)
     # Each active cell owns one vertex per surface component. `cell_vertex_base` is a cell's first global vertex index;
     # `_EDGE_COMPONENT` maps an active cube edge to its cell-local component, so base + component is the global vertex.
     component_count = _N_COMPONENTS[cell_config]
@@ -306,19 +364,21 @@ def _extract_dual_contour_mesh(
         t = np.where(mask, (level - f0) / denom, 0.0)
         # Iso-crossing position in world units: origin + (grid_index + offset0 + t * (offset1 - offset0)) * pitch.
         position = origin + (idx0 + t[:, None] * (off1 - off0)) * pitch
-        # Gradient linearly interpolated between the two corners.
-        g0 = grad[:, idx0[:, 0], idx0[:, 1], idx0[:, 2]].T
-        g1 = grad[:, idx1[:, 0], idx1[:, 1], idx1[:, 2]].T
-        normal = g0 + t[:, None] * (g1 - g0)
+        # Gradient linearly interpolated between the two corners (sampled only at crossing endpoints).
+        g0 = _sample_gradient(field, idx0[mask], pitch)
+        g1 = _sample_gradient(field, idx1[mask], pitch)
+        t_m = t[mask]
+        normal = g0 + t_m[:, None] * (g1 - g0)
         gnorm = np.linalg.norm(normal, axis=1)
-        valid = mask & (gnorm > 1e-12)
-        if not valid.any():
+        valid_m = gnorm > 1e-12
+        if not valid_m.any():
             continue
-        normal[valid] /= gnorm[valid, None]
-        # Active edges have a non-negative component, so `cell_edge_vertex` is a real global vertex where `valid`.
-        edge_vertex_parts.append(cell_edge_vertex[valid, edge])
-        edge_normal_parts.append(normal[valid])
-        edge_position_parts.append(position[valid])
+        normal = normal[valid_m] / gnorm[valid_m, None]
+        # Active edges have a non-negative component, so `cell_edge_vertex` is a real global vertex where `valid_m`.
+        mask_idx = np.flatnonzero(mask)[valid_m]
+        edge_vertex_parts.append(cell_edge_vertex[mask_idx, edge])
+        edge_normal_parts.append(normal)
+        edge_position_parts.append(position[mask_idx])
 
     A = np.zeros((n_verts, 3, 3), dtype=np.float64)
     b = np.zeros((n_verts, 3), dtype=np.float64)
@@ -418,43 +478,42 @@ def _emit_quads(c0: np.ndarray, c1: np.ndarray, c2: np.ndarray, c3: np.ndarray, 
 
 
 @nb.jit(nopython=True, cache=True)
-def _quadric_cost(q: np.ndarray, vertex: np.ndarray) -> float:
-    """Quadric cost `[vertex; 1]^T Q [vertex; 1]` for the packed 10-element upper-triangular `q`."""
-    return (
-        q[0] * vertex[0] * vertex[0]
-        + 2.0 * q[1] * vertex[0] * vertex[1]
-        + 2.0 * q[2] * vertex[0] * vertex[2]
-        + 2.0 * q[3] * vertex[0]
-        + q[4] * vertex[1] * vertex[1]
-        + 2.0 * q[5] * vertex[1] * vertex[2]
-        + 2.0 * q[6] * vertex[1]
-        + q[7] * vertex[2] * vertex[2]
-        + 2.0 * q[8] * vertex[2]
-        + q[9]
-    )
+def _quadric_optimal_vertex_xyz(q: np.ndarray, fx: float, fy: float, fz: float) -> tuple[float, float, float]:
+    """Vertex `(x, y, z)` minimising `v^T Q v` over packed-10 quadric `q`, with scalar fallback on singular 3x3."""
+    a00, a01, a02 = q[0], q[1], q[2]
+    a11, a12, a22 = q[4], q[5], q[7]
+    cof0 = a11 * a22 - a12 * a12
+    cof1 = a02 * a12 - a01 * a22
+    cof2 = a01 * a12 - a02 * a11
+    det = a00 * cof0 + a01 * cof1 + a02 * cof2
+    if abs(det) < 1e-12:
+        return fx, fy, fz
+    inv_det = 1.0 / det
+    diag_aa = a00 * a22 - a02 * a02
+    diag_bb = a00 * a11 - a01 * a01
+    cross = a01 * a02 - a00 * a12
+    b0, b1, b2 = -q[3], -q[6], -q[8]
+    x = (cof0 * b0 + cof1 * b1 + cof2 * b2) * inv_det
+    y = (cof1 * b0 + diag_aa * b1 + cross * b2) * inv_det
+    z = (cof2 * b0 + cross * b1 + diag_bb * b2) * inv_det
+    return x, y, z
 
 
 @nb.jit(nopython=True, cache=True)
-def _quadric_optimal_vertex(q: np.ndarray, fallback: np.ndarray) -> np.ndarray:
-    """Vertex that minimises `v^T Q v` over the packed-10 quadric; falls back to `fallback` on a singular 3x3 block."""
-    A = np.empty((3, 3), dtype=q.dtype)
-    A[0, 0] = q[0]
-    A[0, 1] = q[1]
-    A[0, 2] = q[2]
-    A[1, 0] = q[1]
-    A[1, 1] = q[4]
-    A[1, 2] = q[5]
-    A[2, 0] = q[2]
-    A[2, 1] = q[5]
-    A[2, 2] = q[7]
-    rhs = np.empty(3, dtype=q.dtype)
-    rhs[0] = -q[3]
-    rhs[1] = -q[6]
-    rhs[2] = -q[8]
-    x, det = _solve3x3(A, rhs)
-    if abs(det) < 1e-12:
-        return fallback
-    return x
+def _quadric_cost_xyz(q: np.ndarray, x: float, y: float, z: float) -> float:
+    """Quadric cost `[x, y, z, 1]^T Q [x, y, z, 1]` for the packed 10-element upper-triangular `q`."""
+    return (
+        q[0] * x * x
+        + 2.0 * q[1] * x * y
+        + 2.0 * q[2] * x * z
+        + 2.0 * q[3] * x
+        + q[4] * y * y
+        + 2.0 * q[5] * y * z
+        + 2.0 * q[6] * y
+        + q[7] * z * z
+        + 2.0 * q[8] * z
+        + q[9]
+    )
 
 
 # Log-spaced bucket heap for quadric-error candidate edges. Push and pop are O(1) (pop scans `bucket_heap_heads`
@@ -594,7 +653,9 @@ def _neighbors(v: int, faces: np.ndarray, vf: np.ndarray, n_per: np.ndarray, out
 def _collapse_safe(
     u: int,
     v: int,
-    target: np.ndarray,
+    tx: float,
+    ty: float,
+    tz: float,
     verts: np.ndarray,
     faces: np.ndarray,
     vf: np.ndarray,
@@ -602,7 +663,7 @@ def _collapse_safe(
     ring_u: np.ndarray,
     ring_v: np.ndarray,
 ) -> bool:
-    """Return True iff collapsing edge (u, v) to `target` preserves manifold topology and triangle orientation.
+    """Return True iff collapsing edge (u, v) to `(tx, ty, tz)` preserves manifold topology and triangle orientation.
 
     The link condition (Edelsbrunner) requires exactly two common neighbours of u and v (the wings of the two triangles
     incident on the edge); anything else creates non-manifold topology. Each surviving incident face is then checked
@@ -630,30 +691,26 @@ def _collapse_safe(
             c = faces[f, 2]
             if (a == u or b_ == u or c == u) and (a == v or b_ == v or c == v):
                 continue  # vanishes on collapse
-            # Triangle vertices stacked as a (3, 3) array, then patched with the target position.
-            tri = np.empty((3, 3), dtype=verts.dtype)
-            tri[0] = verts[a]
-            tri[1] = verts[b_]
-            tri[2] = verts[c]
-            normal = np.empty(3, dtype=verts.dtype)
-            edge1 = tri[1] - tri[0]
-            edge2 = tri[2] - tri[0]
-            normal[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
-            normal[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
-            normal[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
+            ax, ay, az = verts[a, 0], verts[a, 1], verts[a, 2]
+            bx, by, bz = verts[b_, 0], verts[b_, 1], verts[b_, 2]
+            cx, cy, cz = verts[c, 0], verts[c, 1], verts[c, 2]
+            e1x, e1y, e1z = bx - ax, by - ay, bz - az
+            e2x, e2y, e2z = cx - ax, cy - ay, cz - az
+            nx = e1y * e2z - e1z * e2y
+            ny = e1z * e2x - e1x * e2z
+            nz = e1x * e2y - e1y * e2x
             if a == replaced:
-                tri[0] = target
+                ax, ay, az = tx, ty, tz
             if b_ == replaced:
-                tri[1] = target
+                bx, by, bz = tx, ty, tz
             if c == replaced:
-                tri[2] = target
-            edge1 = tri[1] - tri[0]
-            edge2 = tri[2] - tri[0]
-            normal_collapsed = np.empty(3, dtype=verts.dtype)
-            normal_collapsed[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
-            normal_collapsed[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
-            normal_collapsed[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
-            if normal @ normal_collapsed <= 0.0:
+                cx, cy, cz = tx, ty, tz
+            e1x, e1y, e1z = bx - ax, by - ay, bz - az
+            e2x, e2y, e2z = cx - ax, cy - ay, cz - az
+            cnx = e1y * e2z - e1z * e2y
+            cny = e1z * e2x - e1x * e2z
+            cnz = e1x * e2y - e1y * e2x
+            if nx * cnx + ny * cny + nz * cnz <= 0.0:
                 return False
     return True
 
@@ -795,17 +852,25 @@ def _quadric_decimate_loop(
             continue
         if vu != v_version[u] or vv != v_version[v]:
             continue
-        q_sum[:] = v_Q[u] + v_Q[v]
-        mid = 0.5 * (verts[u] + verts[v])
-        opt = _quadric_optimal_vertex(q_sum, mid)
-        new_cost = _quadric_cost(q_sum, opt)
+        for t in range(10):
+            q_sum[t] = v_Q[u, t] + v_Q[v, t]
+        ox, oy, oz = _quadric_optimal_vertex_xyz(
+            q_sum,
+            0.5 * (verts[u, 0] + verts[v, 0]),
+            0.5 * (verts[u, 1] + verts[v, 1]),
+            0.5 * (verts[u, 2] + verts[v, 2]),
+        )
+        new_cost = _quadric_cost_xyz(q_sum, ox, oy, oz)
         if new_cost > max_cost:
             continue
-        if not _collapse_safe(u, v, opt, verts, faces, vf, n_per, ring_u, ring_v):
+        if not _collapse_safe(u, v, ox, oy, oz, verts, faces, vf, n_per, ring_u, ring_v):
             continue
 
-        verts[u] = opt
-        v_Q[u] = q_sum
+        verts[u, 0] = ox
+        verts[u, 1] = oy
+        verts[u, 2] = oz
+        for t in range(10):
+            v_Q[u, t] = q_sum[t]
         v_alive[v] = False
         v_version[u] += 1
         v_version[v] += 1
@@ -848,10 +913,15 @@ def _quadric_decimate_loop(
             w = ring_u[k]
             if not v_alive[w]:
                 continue
-            q_sum[:] = v_Q[u] + v_Q[w]
-            mid = 0.5 * (verts[u] + verts[w])
-            opt = _quadric_optimal_vertex(q_sum, mid)
-            new_cost = _quadric_cost(q_sum, opt)
+            for t in range(10):
+                q_sum[t] = v_Q[u, t] + v_Q[w, t]
+            ox, oy, oz = _quadric_optimal_vertex_xyz(
+                q_sum,
+                0.5 * (verts[u, 0] + verts[w, 0]),
+                0.5 * (verts[u, 1] + verts[w, 1]),
+                0.5 * (verts[u, 2] + verts[w, 2]),
+            )
+            new_cost = _quadric_cost_xyz(q_sum, ox, oy, oz)
             # Skip re-seeds already past the cost cutoff - they would only be popped and immediately discarded.
             if new_cost <= max_cost:
                 _bucket_heap_push(
@@ -885,31 +955,18 @@ def _decimate_quadric_error(verts: np.ndarray, faces: np.ndarray, target_faces: 
     # (~6 neighbours * n_faces / 2) on every input we've tried; the 1M floor keeps small assets usable.
     capacity = max(6 * n_faces, 1_000_000)
     bucket_heap_entries = np.zeros((capacity, 6), dtype=np.float64)
-    bucket_heap_heads_pristine = np.full(QUADRIC_HEAP_BUCKETS, -1, dtype=np.int64)
-    bucket_heap_state_pristine = np.zeros(3, dtype=np.int64)
+    bucket_heap_heads = np.full(QUADRIC_HEAP_BUCKETS, -1, dtype=np.int64)
+    bucket_heap_state = np.zeros(3, dtype=np.int64)
     # ~15 decades of log span below `max_cost` matches the quadric-error dynamic range on the reference assets.
     log_max = np.log(max(max_cost, QUADRIC_HEAP_COST_FLOOR)) + 1e-3
     log_min = log_max - 15.0 * np.log(10.0)
     bucket_heap_params = np.array(
         [log_min, QUADRIC_HEAP_BUCKETS / (log_max - log_min), QUADRIC_HEAP_BUCKETS], dtype=np.float64
     )
-    v_Q_pristine = np.zeros((n_verts, 10), dtype=np.float64)
-    entries_pristine = np.empty_like(bucket_heap_entries)
-    _seed_quadrics_and_heap(
-        verts,
-        faces,
-        v_Q_pristine,
-        bucket_heap_entries,
-        bucket_heap_heads_pristine,
-        bucket_heap_state_pristine,
-        bucket_heap_params,
-        max_cost,
-    )
-    np.copyto(entries_pristine, bucket_heap_entries)
-    bucket_heap_heads = np.empty_like(bucket_heap_heads_pristine)
-    bucket_heap_state = np.empty_like(bucket_heap_state_pristine)
-    v_Q = np.empty_like(v_Q_pristine)
-    max_deg = 32
+    v_Q = np.zeros((n_verts, 10), dtype=np.float64)
+    max_deg = 64
+    while n_per_overflows(faces, n_verts, max_deg):
+        max_deg *= 2
     while True:
         verts_w = verts.copy()
         faces_w = faces.copy()
@@ -918,14 +975,18 @@ def _decimate_quadric_error(verts: np.ndarray, faces: np.ndarray, target_faces: 
         v_alive = np.ones(n_verts, dtype=np.bool_)
         v_version = np.zeros(n_verts, dtype=np.int32)
         f_alive = np.ones(n_faces, dtype=np.bool_)
-        if n_per_overflows(faces_w, n_verts, max_deg):
-            max_deg *= 2
-            continue
         _init_vf(faces_w, vf, n_per)
-        np.copyto(bucket_heap_entries, entries_pristine)
-        np.copyto(bucket_heap_heads, bucket_heap_heads_pristine)
-        np.copyto(bucket_heap_state, bucket_heap_state_pristine)
-        np.copyto(v_Q, v_Q_pristine)
+        v_Q.fill(0.0)
+        _seed_quadrics_and_heap(
+            verts_w,
+            faces_w,
+            v_Q,
+            bucket_heap_entries,
+            bucket_heap_heads,
+            bucket_heap_state,
+            bucket_heap_params,
+            max_cost,
+        )
         result = _quadric_decimate_loop(
             verts_w,
             faces_w,
@@ -983,7 +1044,61 @@ def _init_vf(faces: np.ndarray, vf: np.ndarray, n_per: np.ndarray) -> None:
 SDF_REFINE_FACTOR = 4
 
 
-def _sdf_field(verts: np.ndarray, faces: np.ndarray, alpha: float, pitch: float, blur_radius: int):
+@nb.jit(nopython=True, cache=True)
+def _trilinear_upsample(coarse: np.ndarray, refine: int, nx: int, ny: int, nz: int) -> np.ndarray:
+    """Separable trilinear upsampling from `coarse` directly into `(nx, ny, nz)` without intermediate 3D arrays."""
+    cx, cy, cz = coarse.shape
+    inv_r = 1.0 / refine
+    out = np.empty((nx, ny, nz), dtype=np.float64)
+    for i in range(nx):
+        px = i * inv_r
+        ix0 = int(px)
+        if ix0 >= cx - 1:
+            ix0 = cx - 1
+            ix1 = cx - 1
+        else:
+            ix1 = ix0 + 1
+        wx = px - ix0
+        wx0 = 1.0 - wx
+        for j in range(ny):
+            py = j * inv_r
+            iy0 = int(py)
+            if iy0 >= cy - 1:
+                iy0 = cy - 1
+                iy1 = cy - 1
+            else:
+                iy1 = iy0 + 1
+            wy = py - iy0
+            wy0 = 1.0 - wy
+            for k in range(nz):
+                pz = k * inv_r
+                iz0 = int(pz)
+                if iz0 >= cz - 1:
+                    iz0 = cz - 1
+                    iz1 = cz - 1
+                else:
+                    iz1 = iz0 + 1
+                wz = pz - iz0
+                wz0 = 1.0 - wz
+                # Match separable x -> y -> z interpolation order.
+                v00 = wx0 * coarse[ix0, iy0, iz0] + wx * coarse[ix1, iy0, iz0]
+                v10 = wx0 * coarse[ix0, iy1, iz0] + wx * coarse[ix1, iy1, iz0]
+                v01 = wx0 * coarse[ix0, iy0, iz1] + wx * coarse[ix1, iy0, iz1]
+                v11 = wx0 * coarse[ix0, iy1, iz1] + wx * coarse[ix1, iy1, iz1]
+                v0 = wy0 * v00 + wy * v10
+                v1 = wy0 * v01 + wy * v11
+                out[i, j, k] = wz0 * v0 + wz * v1
+    return out
+
+
+def _sdf_field(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    tree: igl.AABB,
+    alpha: float,
+    pitch: float,
+    blur_radius: int,
+):
     """Two-pass unsigned distance field: coarse SDF identifies the iso band, fine SDF is computed only inside it.
 
     The 1-Lipschitz property of the unsigned distance proves any coarse block whose `[block_min, block_max]` does not
@@ -993,12 +1108,11 @@ def _sdf_field(verts: np.ndarray, faces: np.ndarray, alpha: float, pitch: float,
     sensitive enough to fail). Far cells (outside the dilated band) get trilinear-upsampled coarse values; their sign
     relative to `alpha` is correct by Lipschitz so DC does not emit a vertex there, and their exact value is irrelevant.
 
-    Returns the field (shape `(n_x, n_y, n_z)`) and the world-space origin of the `(0, 0, 0)` corner.
+    Returns the field (shape `(n_x, n_y, n_z)`), the world-space origin of the `(0, 0, 0)` corner, and the dilated
+    narrow-band mask `near_fine`.
     """
     refine = SDF_REFINE_FACTOR
     coarse_pitch = refine * pitch
-    verts = verts.astype(np.float64, copy=False)
-    faces = faces.astype(np.int32, copy=False)
     aabb_min = verts.min(axis=0) - (alpha + 2.0 * pitch)
     aabb_max = verts.max(axis=0) + (alpha + 2.0 * pitch)
     n_fine = np.ceil((aabb_max - aabb_min) / pitch).astype(np.int64) + 1
@@ -1006,7 +1120,7 @@ def _sdf_field(verts: np.ndarray, faces: np.ndarray, alpha: float, pitch: float,
     n_coarse = (n_fine + refine - 1) // refine + 1
     coarse_axes = [aabb_min[d] + np.arange(n_coarse[d]) * coarse_pitch for d in range(3)]
     coarse_grid = np.stack(np.meshgrid(*coarse_axes, indexing="ij"), axis=-1)
-    sqd_coarse, _, _ = igl.point_mesh_squared_distance(coarse_grid.reshape(-1, 3), verts, faces)
+    sqd_coarse, _, _ = tree.squared_distance(verts, faces, coarse_grid.reshape(-1, 3))
     coarse_field = np.sqrt(sqd_coarse).reshape(n_coarse)
 
     # Per-coarse-block min/max across the eight cube corners via a 2x2x2 sliding window.
@@ -1027,25 +1141,17 @@ def _sdf_field(verts: np.ndarray, faces: np.ndarray, alpha: float, pitch: float,
                 dilated[shift:] |= moved[:-shift]
                 dilated[:-shift] |= moved[shift:]
             near_fine = np.moveaxis(dilated, 0, axis)
-    # Trilinear upsample of `coarse_field` for the far region (samples at fine[::refine] match coarse exactly; the last
-    # `refine - 1` cells along each axis nearest-extrapolate).
-    field = coarse_field
-    for axis in range(3):
-        moved = np.moveaxis(field, axis, 0)
-        n_axis = moved.shape[0] * refine
-        positions = np.arange(n_axis) * (1.0 / refine)
-        k_lo = np.minimum(np.floor(positions).astype(np.int64), moved.shape[0] - 1)
-        k_hi = np.minimum(k_lo + 1, moved.shape[0] - 1)
-        weight_hi = (positions - k_lo).reshape((-1,) + (1,) * (moved.ndim - 1))
-        field = np.moveaxis((1.0 - weight_hi) * moved[k_lo] + weight_hi * moved[k_hi], 0, axis)
-    field = field[: n_fine[0], : n_fine[1], : n_fine[2]].astype(np.float64, copy=False)
+    # Trilinear upsample of `coarse_field` directly into one `(n_x, n_y, n_z)` buffer without 3D temporaries.
+    field = _trilinear_upsample(coarse_field, refine, int(n_fine[0]), int(n_fine[1]), int(n_fine[2]))
     if near_fine.any():
-        fine_axes = [aabb_min[d] + np.arange(n_fine[d]) * pitch for d in range(3)]
-        fine_grid = np.stack(np.meshgrid(*fine_axes, indexing="ij"), axis=-1)
-        near_pts = fine_grid[near_fine]
-        sqd_fine, _, _ = igl.point_mesh_squared_distance(near_pts, verts, faces)
-        field[near_fine] = np.sqrt(sqd_fine)
-    return field, aabb_min
+        ii, jj, kk = np.nonzero(near_fine)
+        near_pts = np.empty((len(ii), 3), dtype=np.float64)
+        near_pts[:, 0] = aabb_min[0] + ii * pitch
+        near_pts[:, 1] = aabb_min[1] + jj * pitch
+        near_pts[:, 2] = aabb_min[2] + kk * pitch
+        sqd_fine, _, _ = tree.squared_distance(verts, faces, near_pts)
+        field[ii, jj, kk] = np.sqrt(sqd_fine)
+    return field, aabb_min, near_fine
 
 
 def _adaptive_params(verts: np.ndarray, faces: np.ndarray, aggressiveness: int):
@@ -1098,17 +1204,24 @@ def _keep_outer_shell(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray,
     """
     if faces.shape[0] == 0:
         return verts, faces
-    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-    components = mesh.split(only_watertight=False)
-    if len(components) <= 1:
+    n_comp, comp_idx = igl.facet_components(faces)
+    if n_comp <= 1:
         return verts, faces
-    keep = [c for c in components if c.volume > 0.0]
-    if not keep or len(keep) == len(components):
+    tris = verts[faces]
+    centers = np.zeros((n_comp, 3), dtype=np.float64)
+    np.add.at(centers, comp_idx, tris.mean(axis=1))
+    centers /= np.bincount(comp_idx, minlength=n_comp)[:, None]
+    rel = tris - centers[comp_idx, None]
+    vols = np.einsum("ij,ij->i", rel[:, 0], np.cross(rel[:, 1], rel[:, 2])) / 6.0
+    comp_vols = np.bincount(comp_idx, weights=vols, minlength=n_comp)
+    keep_comp = comp_vols > 0.0
+    if not keep_comp.any() or keep_comp.all():
         return verts, faces
-    combined = trimesh.util.concatenate(keep)
+    kept_faces = faces[keep_comp[comp_idx]]
+    used, inv = np.unique(kept_faces, return_inverse=True)
     return (
-        np.ascontiguousarray(combined.vertices, dtype=np.float64),
-        np.ascontiguousarray(combined.faces, dtype=np.int32),
+        np.ascontiguousarray(verts[used], dtype=np.float64),
+        np.ascontiguousarray(inv.reshape((-1, 3)), dtype=np.int32),
     )
 
 
@@ -1245,19 +1358,22 @@ def watertighten_mesh(
     faces = np.ascontiguousarray(faces, dtype=np.int32)
     alpha, pitch, max_cost = _adaptive_params(verts, faces, aggressiveness)
     blur_radius = max(1, int(4.0 * sigma + 0.5)) if sigma > 0.0 else 0
-    field, origin = _sdf_field(verts, faces, alpha, pitch, blur_radius=blur_radius)
-    field = gaussian_blur_3d(field, sigma)
-    grad = _sdf_gradient(field, pitch)
-    v, f = _extract_dual_contour_mesh(field, grad, alpha, pitch, origin)
+    tree = igl.AABB()
+    tree.init(verts, faces)
+    field, origin, near_fine = _sdf_field(verts, faces, tree, alpha, pitch, blur_radius=blur_radius)
+    field = gaussian_blur_3d(field, sigma, in_place=True, active_mask=near_fine)
+    del near_fine
+    v, f = _extract_dual_contour_mesh(field, alpha, pitch, origin)
+    del field
     v, f = _keep_outer_shell(v, f)
     v, f = _resolve_nonmanifold_edges(v, f)
     # One Newton step on the unsigned distance: snap each wrap vertex to the analytical `alpha`-isosurface of the source
     # mesh. Erases SDF-grid discretisation noise without changing topology - flat source regions stay flat in the wrap.
-    _, _, closest = igl.point_mesh_squared_distance(v, verts, faces)
+    _, _, closest = tree.squared_distance(verts, faces, v)
     outward = v - closest
     out_norm = np.linalg.norm(outward, axis=1, keepdims=True)
     moved = out_norm[:, 0] > 1e-9
     v[moved] = (closest + alpha * (outward / np.maximum(out_norm, 1e-12)))[moved]
     v, f = _decimate_quadric_error(v, f, target_faces=max(2 * target_face_num, 1), max_cost=max_cost)
-    _, _, closest = igl.point_mesh_squared_distance(v, verts, faces)
+    _, _, closest = tree.squared_distance(verts, faces, v)
     return closest, f
