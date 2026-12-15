@@ -14,8 +14,8 @@ from genesis.engine.solvers.rigid.data import DynState, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import IMU as IMUOptions, CrossCouplingAxisType
 from genesis.typing import IndexType
-from genesis.utils.data import ArrayItem, ConfigItem, Data, DataItem, DataKind, field, iter_data
-from genesis.utils.misc import assign_indexed_tensor, indices_to_mask
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
+from genesis.utils.misc import qd_to_torch
 
 from .base_sensor import (
     SENSORS,
@@ -23,6 +23,7 @@ from .base_sensor import (
     RigidSensorMixin,
     Sensor,
     SensorsLinksInfo,
+    SensorsState,
     SimpleSensor,
     SimpleSensorArray,
     func_sensor_link_motion,
@@ -41,27 +42,33 @@ class _Instrument(IntEnum):
     MAGNETOMETER = 2
 
 
-class IMUInfo(Data, kind=DataKind.CONSTANT):
-    """Per-sensor ambient magnetic field read by the IMU kernel."""
+IMU_INSTRUMENTS = Size("imu_instruments")
 
-    magnetic_field: qd.Tensor = field((float, 3), shape=(SENSORS,))
+
+class IMUInfo(Data, kind=DataKind.INFO):
+    """Per-sensor ambient magnetic field and per-instrument alignment rotation matrices."""
+
+    magnetic_field: qd.Tensor = field((float, 3), shape=(SENSORS,), kind=DataKind.CONSTANT)
+    alignment_rot_matrix: qd.Tensor = field((float, (3, 3)), shape=(IMU_INSTRUMENTS, ENVS))
 
 
 @qd.kernel(fastcache=True)
 def _kernel_update_imu_raw_data(
-    raw_data: qd.Tensor,
+    i_slot: int,
     dyn_state: DynState,
+    sensors_state: SensorsState,
     rigid_info: RigidInfo,
     links_info: SensorsLinksInfo,
     imu_info: IMUInfo,
+    has_alignment: qd.template(),
 ):
     """
-    Compute the raw (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame.
-
-    Reading the link state directly keeps the whole per-step update to a single launch, which is what the cost of the
-    sensor is made of: the arithmetic itself is negligible next to a simulation step.
+    Compute the (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame, apply
+    optional cross-axis alignment rotation, and write both intermediate timeline slots in one coalesced launch.
     """
-    for i_s, i_b in qd.ndrange(links_info.links_idx.shape[0], raw_data.shape[1]):
+    n_sensors = links_info.links_idx.shape[0]
+    B = sensors_state.ground_truth_timeline.shape[2]
+    for i_s, i_b in qd.ndrange(n_sensors, B):
         i_l = links_info.links_idx[i_s]
         offset_pos = links_info.offsets_pos[i_s, i_b]
         offset_quat = links_info.offsets_quat[i_s, i_b]
@@ -86,12 +93,21 @@ def _kernel_update_imu_raw_data(
         local_ang = gu.qd_inv_transform_by_quat(ang, sensor_quat)
         local_mag = gu.qd_inv_transform_by_quat(mag, sensor_quat)
 
-        # Raw buffer layout: (n_imus * 9, B), one contiguous (acc, ang, mag) triplet per sensor
+        if qd.static(has_alignment):
+            i_inst = i_s * 3
+            local_acc = imu_info.alignment_rot_matrix[i_inst, i_b] @ local_acc
+            local_ang = imu_info.alignment_rot_matrix[i_inst + 1, i_b] @ local_ang
+            local_mag = imu_info.alignment_rot_matrix[i_inst + 2, i_b] @ local_mag
+
+        # Timeline layout: (depth, n_imus * 9, B), one contiguous (acc, ang, mag) triplet per sensor
         i_cache_start = i_s * 9
         for i in qd.static(range(3)):
-            raw_data[i_cache_start + i, i_b] = local_acc[i]
-            raw_data[i_cache_start + 3 + i, i_b] = local_ang[i]
-            raw_data[i_cache_start + 6 + i, i_b] = local_mag[i]
+            sensors_state.ground_truth_timeline[i_slot, i_cache_start + i, i_b] = local_acc[i]
+            sensors_state.ground_truth_timeline[i_slot, i_cache_start + 3 + i, i_b] = local_ang[i]
+            sensors_state.ground_truth_timeline[i_slot, i_cache_start + 6 + i, i_b] = local_mag[i]
+            sensors_state.measured_timeline[i_slot, i_cache_start + i, i_b] = local_acc[i]
+            sensors_state.measured_timeline[i_slot, i_cache_start + 3 + i, i_b] = local_ang[i]
+            sensors_state.measured_timeline[i_slot, i_cache_start + 6 + i, i_b] = local_mag[i]
 
 
 def _get_cross_axis_coupling_to_alignment_matrix(
@@ -140,20 +156,24 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
             )
         ]
         alignment_rot_matrix = torch.stack(matrices)
-        self.alignment_rot_matrix = torch.stack([alignment_rot_matrix] * n_envs_)
         # Python flag gating the alignment without a GPU sync, latched True by set_cross_axis_coupling
         identity = torch.eye(3, dtype=gs.tc_float, device=gs.device)
         self.has_any_alignment = bool(((alignment_rot_matrix - identity).abs() > gs.EPS).any().item())
 
         magnetic_fields = [sensor.options.magnetic_field for sensor in self._sensors]
-        self.imu_info = IMUInfo(sizes={"sensors": self.n_sensors})
+        self.imu_info = IMUInfo(
+            sizes={"sensors": self.n_sensors, "imu_instruments": 3 * self.n_sensors, "envs": n_envs_}
+        )
         self.imu_info.magnetic_field.from_numpy(np.array(magnetic_fields, dtype=gs.np_float))
+        self.alignment_rot_matrix = qd_to_torch(self.imu_info.alignment_rot_matrix, transpose=True, copy=False)
+        self.alignment_rot_matrix[:] = alignment_rot_matrix
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         yield from iter_data(self, "imu_info")
-        yield ArrayItem("alignment_rot_matrix", DataKind.INFO, self.alignment_rot_matrix, envs_axis=0)
 
     def load_checkpoint(
         self,
@@ -185,23 +205,16 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         self._set_field(i_s, rot_matrix, self.alignment_rot_matrix, i_s * 3 + instrument, envs_idx)
         self.has_any_alignment = True
 
-    def _update_raw_data(self) -> None:
+    def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         _kernel_update_imu_raw_data(
-            self.sensors_state.ground_truth_cache,
+            int(self._measured_timeline.idx),
             self.solver.dyn_state,
+            self.sensors_state,
             self.solver.rigid_info,
             self.links_info,
             self.imu_info,
+            has_alignment=self.has_any_alignment,
         )
-
-    def _apply_transform(self, data: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> None:
-        # Apply alignment rotation to the (lin_acc, ang_vel, mag) triplet. View the flat cache as a stack of 3-vectors
-        # and rotate them in place with the per-sensor `alignment_rot_matrix`. A product-sum over the last axis is two
-        # elementwise kernels, where a batched matmul on 3x3 blocks pays one library call per block.
-        if not self.has_any_alignment:
-            return
-        data_xyz = data.view(data.shape[0], -1, 3)
-        data_xyz.copy_((self.alignment_rot_matrix * data_xyz.unsqueeze(-2)).sum(dim=-1))
 
     def _update_markers(
         self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None

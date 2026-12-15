@@ -20,20 +20,26 @@ from genesis.options.sensors import (
     KinematicTaxel as KinematicTaxelOptions,
 )
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.utils.raycast_qd import CandidateGeoms
 from genesis.utils.sdf import SDFInfo
 
 from .base_sensor import (
+    COLS,
     SENSORS,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorsBoolReturnState,
     SensorsCacheInfo,
+    SensorsDelayInfo,
+    SensorsJitterInfo,
     SensorsLinksInfo,
     SensorsState,
     SimpleSensor,
     SimpleSensorArray,
+    func_draw_jitter_shift,
+    func_push_return_and_delay_col,
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
@@ -86,6 +92,57 @@ class KinematicTaxelInfo(Data, kind=DataKind.CONSTANT):
     twist_scalar: qd.Tensor = field(float, shape=(SENSORS,))
 
 
+class ContactProbeInfo(Data, kind=DataKind.CONSTANT):
+    """Per-column Schmitt-trigger enter and release thresholds of a contact probe array."""
+
+    enter_threshold: qd.Tensor = field(float, shape=(COLS,))
+    exit_threshold: qd.Tensor = field(float, shape=(COLS,))
+
+
+@qd.kernel(fastcache=True)
+def _kernel_contact_probe_push_return_and_delay(
+    i_ret_slot: int,
+    i_prev_ret_slot: int,
+    sensors_state: SensorsState,
+    return_state: SensorsBoolReturnState,
+    jitter_info: SensorsJitterInfo,
+    delay_info: SensorsDelayInfo,
+    probe_thresh_info: ContactProbeInfo,
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Evaluate Schmitt-trigger boolean latch, push to return rings, and sample delayed outputs in one launch."""
+    n_cols = sensors_state.ground_truth_cache.shape[0]
+    B = sensors_state.ground_truth_cache.shape[1]
+    n_sensors = jitter_info.jitter_ts.shape[0]
+
+    if qd.static(has_jitter):
+        for i_s, i_b in qd.ndrange(n_sensors, B):
+            func_draw_jitter_shift(i_s, i_b, jitter_info)
+
+    for i_c, i_b in qd.ndrange(n_cols, B):
+        enter_t = probe_thresh_info.enter_threshold[i_c]
+        exit_t = probe_thresh_info.exit_threshold[i_c]
+        gt_in = sensors_state.ground_truth_cache[i_c, i_b]
+        gt_prev = return_state.ground_truth_return_timeline[i_prev_ret_slot, i_c, i_b]
+        gt_val = gs.qd_bool((gt_in > enter_t) or (bool(gt_prev) and (gt_in > exit_t)))
+        meas_in = sensors_state.intermediate_cache[i_c, i_b]
+        meas_prev = return_state.measured_return_timeline[i_prev_ret_slot, i_c, i_b]
+        meas_val = gs.qd_bool((meas_in > enter_t) or (bool(meas_prev) and (meas_in > exit_t)))
+        func_push_return_and_delay_col(
+            i_ret_slot,
+            i_c,
+            i_b,
+            gt_val,
+            meas_val,
+            return_state,
+            jitter_info,
+            delay_info,
+            has_delay=has_delay,
+            has_jitter=has_jitter,
+        )
+
+
 @qd.func
 def _func_build_sensor_geom_idx(
     i_s: int,
@@ -136,8 +193,6 @@ def _func_build_sensor_candidate_geoms(
     """Prefilter sensor ``i_s``'s contacts in env ``i_b`` and scatter its candidate opposing-geom mask."""
     max_contacts_per_sensor = prefilter_scratch.contacts_idx.shape[1]
     n_geoms = candidate_geoms.is_candidate.shape[1]
-    for i_g in range(n_geoms):
-        candidate_geoms.is_candidate[i_s, i_g, i_b] = False
 
     i_l = links_info.links_idx[i_s]
     n_contacts_added = gs.qd_int(0)
@@ -153,14 +208,17 @@ def _func_build_sensor_candidate_geoms(
                 n_contacts_added = n_contacts_added + 1
     prefilter_scratch.n_contacts[i_s, i_b] = n_contacts_added
 
-    for i_c_ in range(n_contacts_added):
-        i_c = prefilter_scratch.contacts_idx[i_s, i_c_, i_b]
-        if collider_state.contact_data.link_a_idx[i_c, i_b] == i_l:
-            i_g = collider_state.contact_data.geom_b_idx[i_c, i_b]
-            candidate_geoms.is_candidate[i_s, i_g, i_b] = True
-        if collider_state.contact_data.link_b_idx[i_c, i_b] == i_l:
-            i_g = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            candidate_geoms.is_candidate[i_s, i_g, i_b] = True
+    if n_contacts_added > 0:
+        for i_g in range(n_geoms):
+            candidate_geoms.is_candidate[i_s, i_g, i_b] = False
+        for i_c_ in range(n_contacts_added):
+            i_c = prefilter_scratch.contacts_idx[i_s, i_c_, i_b]
+            if collider_state.contact_data.link_a_idx[i_c, i_b] == i_l:
+                i_g = collider_state.contact_data.geom_b_idx[i_c, i_b]
+                candidate_geoms.is_candidate[i_s, i_g, i_b] = True
+            if collider_state.contact_data.link_b_idx[i_c, i_b] == i_l:
+                i_g = collider_state.contact_data.geom_a_idx[i_c, i_b]
+                candidate_geoms.is_candidate[i_s, i_g, i_b] = True
 
 
 @qd.func
@@ -331,7 +389,8 @@ def _kernel_kinematic_taxel(
     taxel_info: KinematicTaxelInfo,
     collider_config: qd.template(),
     eps: float,
-    is_measured_equal_gt: bool,
+    has_radius_noise: qd.template(),
+    is_measured_equal_gt: qd.template(),
 ):
     """Prefilter opposing contacting geoms and evaluate kinematic spring-damper taxels in one launch (SDF path)."""
     n_sensors = links_info.links_idx.shape[0]
@@ -354,20 +413,19 @@ def _kernel_kinematic_taxel(
         force_local_m = qd.Vector.zero(gs.qd_float, 3)
         torque_local_m = qd.Vector.zero(gs.qd_float, 3)
 
-        # Inactive filler probe (probe_radius == 0) reads zero force/torque without querying contacts.
+        # Inactive filler probe (probe_radius == 0) or sensor with no contacting geoms skips queries entirely.
         probe_radius = probes_info.radii[i_p]
-        if probe_radius > gs.qd_float(0.0):
+        if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_geoms[i_s, i_b] > 0:
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = links_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
             probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_noise = probes_info.radii_noise[i_p]
-            probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
-                if probe_radius_noise > eps
-                else probe_radius
-            )
+            probe_radius_m = probe_radius
+            if qd.static(has_radius_noise):
+                probe_radius_noise = probes_info.radii_noise[i_p]
+                if probe_radius_noise > eps:
+                    probe_radius_m = func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
 
             (
                 penetration_gt_max,
@@ -410,7 +468,7 @@ def _kernel_kinematic_taxel(
 
             force_local_m = force_local_gt
             torque_local_m = torque_local_gt
-            if not is_measured_equal_gt:
+            if qd.static(not is_measured_equal_gt):
                 penetration_m_gained = penetration_m_max * probes_info.gains[i_p, i_b]
                 force_local_m, torque_local_m = _func_kinematic_spring_damper(
                     i_b,
@@ -450,6 +508,7 @@ def _kernel_contact_depth_probe(
     contact_filter_info: ContactFilterInfo,
     probes_info: ProbesInfo,
     eps: float,
+    has_radius_noise: qd.template(),
 ):
     """Prefilter opposing contacting geoms and evaluate contact depth probes in one launch (SDF path)."""
     n_sensors = links_info.links_idx.shape[0]
@@ -466,18 +525,17 @@ def _kernel_contact_depth_probe(
         penetration_m_gained = gs.qd_float(0.0)
 
         probe_radius = probes_info.radii[i_p]
-        if probe_radius > gs.qd_float(0.0):
+        if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_geoms[i_s, i_b] > 0:
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = links_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
             probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_noise = probes_info.radii_noise[i_p]
-            probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
-                if probe_radius_noise > eps
-                else probe_radius
-            )
+            probe_radius_m = probe_radius
+            if qd.static(has_radius_noise):
+                probe_radius_noise = probes_info.radii_noise[i_p]
+                if probe_radius_noise > eps:
+                    probe_radius_m = func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
 
             penetration_gt_max, penetration_m_max = _func_query_contact_depth_penetration(
                 i_s,
@@ -515,6 +573,7 @@ def _kernel_contact_depth_probe_bvh(
     probes_info: ProbesInfo,
     closest_query: qd.template(),
     eps: float,
+    has_radius_noise: qd.template(),
 ):
     """Build candidate-geom masks and evaluate contact depth probes via BVH closest-point query in one launch."""
     n_sensors = links_info.links_idx.shape[0]
@@ -533,18 +592,17 @@ def _kernel_contact_depth_probe_bvh(
         penetration_m_gained = gs.qd_float(0.0)
 
         probe_radius = probes_info.radii[i_p]
-        if probe_radius > gs.qd_float(0.0):
+        if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_contacts[i_s, i_b] > 0:
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = links_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
             probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_noise = probes_info.radii_noise[i_p]
-            probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
-                if probe_radius_noise > eps
-                else probe_radius
-            )
+            probe_radius_m = probe_radius
+            if qd.static(has_radius_noise):
+                probe_radius_noise = probes_info.radii_noise[i_p]
+                if probe_radius_noise > eps:
+                    probe_radius_m = func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
 
             sd, _i_g_closest, _normal_closest = closest_query.func_closest(
                 i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
@@ -575,7 +633,8 @@ def _kernel_kinematic_taxel_bvh(
     taxel_info: KinematicTaxelInfo,
     closest_query: qd.template(),
     eps: float,
-    is_measured_equal_gt: bool,
+    has_radius_noise: qd.template(),
+    is_measured_equal_gt: qd.template(),
 ):
     """Build candidate-geom masks and evaluate kinematic spring-damper taxels via BVH closest-point query."""
     n_sensors = links_info.links_idx.shape[0]
@@ -601,18 +660,17 @@ def _kernel_kinematic_taxel_bvh(
         torque_local_m = qd.Vector.zero(gs.qd_float, 3)
 
         probe_radius = probes_info.radii[i_p]
-        if probe_radius > gs.qd_float(0.0):
+        if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_contacts[i_s, i_b] > 0:
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = links_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
             probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_noise = probes_info.radii_noise[i_p]
-            probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
-                if probe_radius_noise > eps
-                else probe_radius
-            )
+            probe_radius_m = probe_radius
+            if qd.static(has_radius_noise):
+                probe_radius_noise = probes_info.radii_noise[i_p]
+                if probe_radius_noise > eps:
+                    probe_radius_m = func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
 
             sd, i_g_closest, normal_closest = closest_query.func_closest(
                 i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
@@ -646,7 +704,7 @@ def _kernel_kinematic_taxel_bvh(
 
             force_local_m = force_local_gt
             torque_local_m = torque_local_gt
-            if not is_measured_equal_gt:
+            if qd.static(not is_measured_equal_gt):
                 penetration_m_gained = penetration_m * probes_info.gains[i_p, i_b]
                 force_local_m, torque_local_m = _func_kinematic_spring_damper(
                     i_b,
@@ -737,6 +795,7 @@ class ContactDepthProbeSensorArray(
                 self.contact_filter_info,
                 self.probes_info,
                 eps=gs.EPS,
+                has_radius_noise=self.has_any_probe_radius_noise,
             )
         else:
             _kernel_contact_depth_probe_bvh(
@@ -752,9 +811,8 @@ class ContactDepthProbeSensorArray(
                 self.probes_info,
                 self.closest_query,
                 eps=gs.EPS,
+                has_radius_noise=self.has_any_probe_radius_noise,
             )
-        if gs.backend == gs.metal:
-            qd.sync()
 
     def _update_markers(self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         sensor = self._sensors[i_s]
@@ -800,10 +858,20 @@ class ContactProbeSensorArray(ContactDepthProbeSensorArray):
         i_p = torch.arange(self.total_n_probes, device=gs.device, dtype=gs.tc_int)
         i_s = self.probe_sensor_idx
         cache_idx = (self.sensor_cache_start[i_s] + i_p - self.sensor_probe_start[i_s]).to(dtype=torch.int64)
-        self.enter_row = torch.zeros((n_cols,), dtype=gs.tc_float, device=gs.device)
+        self.contact_probe_info = ContactProbeInfo(sizes={"cols": n_cols})
+        self.enter_row = qd_to_torch(self.contact_probe_info.enter_threshold, copy=False)
+        self.exit_row = qd_to_torch(self.contact_probe_info.exit_threshold, copy=False)
+        self.enter_row.zero_()
         self.enter_row.scatter_(0, cache_idx, contact_threshold[i_s])
-        self.exit_row = torch.zeros((n_cols,), dtype=gs.tc_float, device=gs.device)
+        self.exit_row.zero_()
         self.exit_row.scatter_(0, cache_idx, release_threshold[i_s])
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "contact_probe_info")
 
     def _get_cache_dtype(self) -> torch.dtype:
         return gs.tc_bool
@@ -816,6 +884,22 @@ class ContactProbeSensorArray(ContactDepthProbeSensorArray):
         above_exit = tensor > self.exit_row.unsqueeze(0)
         prev_state = timeline.at(0, copy=False)
         return above_enter | (prev_state & above_exit)
+
+    def _step_return_pipeline(self) -> None:
+        self._ground_truth_return_timeline.rotate()
+        i_ret_slot = int(self._ground_truth_return_timeline.idx)
+        i_prev_ret_slot = (i_ret_slot - 1) % self._ground_truth_return_timeline.N
+        _kernel_contact_probe_push_return_and_delay(
+            i_ret_slot,
+            i_prev_ret_slot,
+            self.sensors_state,
+            self.sensors_return_state,
+            self.sensors_jitter_info,
+            self.sensors_delay_info,
+            self.contact_probe_info,
+            has_delay=self.has_any_delay,
+            has_jitter=self.has_any_jitter,
+        )
 
     def _update_markers(self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         sensor = self._sensors[i_s]
@@ -909,6 +993,7 @@ class KinematicTaxelSensorArray(
                 self.taxel_info,
                 solver.collider.collider_config,
                 eps=gs.EPS,
+                has_radius_noise=self.has_any_probe_radius_noise,
                 is_measured_equal_gt=is_measured_equal_gt,
             )
         else:
@@ -927,10 +1012,9 @@ class KinematicTaxelSensorArray(
                 self.taxel_info,
                 self.closest_query,
                 eps=gs.EPS,
+                has_radius_noise=self.has_any_probe_radius_noise,
                 is_measured_equal_gt=is_measured_equal_gt,
             )
-        if gs.backend == gs.metal:
-            qd.sync()
 
     def _update_markers(self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         sensor = self._sensors[i_s]

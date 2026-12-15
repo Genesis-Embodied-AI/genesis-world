@@ -1,7 +1,7 @@
 import math
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -335,6 +335,8 @@ class ViscoelasticHysteresisArrayMixin:
         x_prev <- x
     """
 
+    _sync_torch_transform: ClassVar[bool] = False
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
         strengths: list[float] = []
@@ -384,12 +386,16 @@ class ViscoelasticHysteresisArrayMixin:
         super()._apply_transform(data, timeline, is_measured=is_measured)
         if not is_measured or not self.has_any_hysteresis:
             return
+        if gs.backend == gs.metal:
+            qd.sync()
         xi = self.viscoelastic_xi
         prev = self.viscoelastic_prev_input
         xi.mul_(self.viscoelastic_alpha_row.unsqueeze(0))
         xi.add_(data).sub_(prev)
         prev.copy_(data)
         data.addcmul_(xi, self.viscoelastic_strength_row.unsqueeze(0))
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
 
 # ============================ Spatial crosstalk ============================
@@ -525,6 +531,8 @@ def apply_spatial_crosstalk(
 class SpatialCrosstalkArrayMixin:
     """Array mixin adding grid spatial crosstalk to a taxel sensor on the measured branch."""
 
+    _sync_torch_transform: ClassVar[bool] = False
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
         self.crosstalk_meta: list[CrosstalkMeta] = []
@@ -553,6 +561,8 @@ class SpatialCrosstalkArrayMixin:
         super()._apply_transform(data, timeline, is_measured=is_measured)
         if not is_measured or not self.any_crosstalk:
             return
+        if gs.backend == gs.metal:
+            qd.sync()
         apply_spatial_crosstalk(
             self.crosstalk_meta,
             self.crosstalk_kernels,
@@ -560,6 +570,8 @@ class SpatialCrosstalkArrayMixin:
             data,
             self.probe_radii,
         )
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
 
 class SpatialCrosstalkSensorMixin:

@@ -156,7 +156,6 @@ class ProbeSensorArrayMixin:
         self._sensor_probe_start_list = probe_starts
         self.probes_info = self._probes_info_cls(
             sizes={"probes": total_n_probes, "sensors": self.n_sensors, "envs": n_envs_},
-            env_first={ProbesInfo.gains: True},
         )
         self.probes_info.sensor_idx.from_numpy(np.array(probe_sensor_idx, dtype=gs.np_int))
         self.probes_info.sensor_probe_start.from_numpy(np.array(probe_starts, dtype=gs.np_int))
@@ -271,6 +270,10 @@ class ProbeSensorArrayMixin:
         self._set_field(i_s, value, self.probe_gains, probe_slice, envs_idx)
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self.has_any_probe_gain = True
+
+    @property
+    def _has_extra_hardware_imperfections(self) -> bool:
+        return self.any_dead_taxel
 
     def _apply_hardware_imperfections(self, measured_slot_0: torch.Tensor) -> None:
         super()._apply_hardware_imperfections(measured_slot_0)

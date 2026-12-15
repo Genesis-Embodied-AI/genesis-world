@@ -162,6 +162,7 @@ def _kernel_surface_distance_probe_bvh(
     bvh: SensorTrees,
     closest_query: qd.template(),
     eps: float,
+    has_radius_noise: qd.template(),
 ):
     """Find the closest point of the tracked triangles to each probe in every environment, within its radius.
 
@@ -178,8 +179,9 @@ def _kernel_surface_distance_probe_bvh(
 
         radius_gt = probes_info.radii[i_p]
         radius_m = radius_gt
-        if probes_info.radii_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probes_info.radii_noise[i_p], eps)
+        if qd.static(has_radius_noise):
+            if probes_info.radii_noise[i_p] > eps:
+                radius_m = func_noised_probe_radius(radius_gt, probes_info.radii_noise[i_p], eps)
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
@@ -249,7 +251,7 @@ class SurfaceDistanceProbeSensorArray(
 
         self.bvh.build_closest_query(self.total_n_probes, self.n_envs_)
         self.surface_state = SurfaceDistanceState(
-            sizes={"probes": self.total_n_probes, "envs": self.n_envs_}, env_first=True
+            sizes={"probes": self.total_n_probes, "envs": self.n_envs_},
         )
         self.nearest_positions = qd_to_torch(self.surface_state.nearest_positions, transpose=True, copy=False)
         self.nearest_positions_measured = qd_to_torch(
@@ -268,6 +270,8 @@ class SurfaceDistanceProbeSensorArray(
         # uninitialized read returns zeros rather than misleading link-local positions.
         self.nearest_positions[envs_mask] = 0.0
         self.nearest_positions_measured[envs_mask] = 0.0
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         _kernel_surface_distance_probe_bvh(
@@ -281,15 +285,16 @@ class SurfaceDistanceProbeSensorArray(
             self.bvh.sensor_trees,
             self.bvh.closest_query,
             eps=gs.EPS,
+            has_radius_noise=self.has_any_probe_radius_noise,
         )
-        if gs.backend == gs.metal:
-            qd.sync()
 
     def _nearest_points_slice(self, i_s: int) -> slice:
         start = self._sensor_probe_start_list[i_s]
         return slice(start, start + self._sensors[i_s]._n_probes)
 
     def get_nearest_points(self, i_s: int, is_ground_truth: bool = False) -> torch.Tensor:
+        if gs.backend == gs.metal:
+            qd.sync()
         buf = self.nearest_positions if is_ground_truth else self.nearest_positions_measured
         points = buf[..., self._nearest_points_slice(i_s), :]
         return points.reshape((*points.shape[:-2], *self._sensors[i_s]._probe_layout_shape, 3))
@@ -322,6 +327,8 @@ class SurfaceDistanceProbeSensorArray(
                 is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
                 invalidated_by=invalidated_by,
             )
+        if gs.backend == gs.metal:
+            qd.sync()
         nearest_pos = nearest_marker.pos
         row_idx = slice(None) if envs_idx is None else envs_idx
         nearest_pos[envs_idx] = self.nearest_positions_measured[row_idx, self._nearest_points_slice(i_s)]

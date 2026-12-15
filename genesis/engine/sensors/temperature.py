@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from enum import IntEnum
+from typing import ClassVar
 
 import numpy as np
 import torch
@@ -20,12 +21,14 @@ from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from genesis.utils.ring_buffer import TensorRingBuffer
 
 from .base_sensor import (
+    COLS,
     SENSORS,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
     SensorsCacheInfo,
     SensorsLinksInfo,
+    SensorsState,
     SimpleSensor,
     SimpleSensorArray,
 )
@@ -80,6 +83,9 @@ class TemperatureGridInfo(Data, kind=DataKind.CONSTANT):
     voxel_size: qd.Tensor = field((float, 3), shape=(SENSORS,))
     voxel_volume: qd.Tensor = field(float, shape=(SENSORS,))
     contact_depth_weight: qd.Tensor = field(float, shape=(SENSORS,))
+    sensor_time_const: qd.Tensor = field(float, shape=(SENSORS,))
+    col_sensor_idx: qd.Tensor = field(int, shape=(COLS,))
+    col_is_surface: qd.Tensor = field(bool, shape=(COLS,))
 
 
 class TemperatureGridState(Data, kind=DataKind.STATE):
@@ -115,45 +121,30 @@ def _compute_surface_mask(nx: int, ny: int, nz: int, device: torch.device) -> to
 
 def _apply_diffusion_and_heat_generation(
     cache_sizes: list[int],
-    heat_generation: list[torch.Tensor | None],
-    voxel_size: torch.Tensor,
-    sensors_link_idx: torch.Tensor,
-    links_material_idx: torch.Tensor,
-    materials_rho_cp: torch.Tensor,
-    materials_conductivity: torch.Tensor,
-    K2_spectral: list[torch.Tensor],
-    dt: float,
-    eps: float,
+    grid_shapes: list[tuple[int, int, int]],
+    diffusion_inv_denom: list[torch.Tensor],
+    heat_gen_delta_T: list[torch.Tensor | None],
     output: torch.Tensor,
 ) -> None:
     """Batched FFT semi-implicit diffusion with mirror padding (Neumann BC, no wrap-around)."""
     B = output.shape[0]
     cache_start = 0
-    for i_s in range(len(cache_sizes)):
-        size = cache_sizes[i_s]
-        # The spectrum spans the mirror-padded grid (2 * nx, 2 * ny, 2 * nz), halved along z by the real FFT
-        nx, ny, nz = K2_spectral[i_s].shape[0] // 2, K2_spectral[i_s].shape[1] // 2, K2_spectral[i_s].shape[2] - 1
-        mat_idx = links_material_idx[sensors_link_idx[i_s]]
-        rho_cp = materials_rho_cp[mat_idx]
-        conductivity = materials_conductivity[mat_idx]
-        alpha = conductivity / rho_cp
+    for i_s, size in enumerate(cache_sizes):
+        nx, ny, nz = grid_shapes[i_s]
         T = output[:, cache_start : cache_start + size].reshape((B, nx, ny, nz))
         # Mirror-pad to (2*nx, 2*ny, 2*nz) for zero-flux (Neumann) boundaries; avoids FFT wrap-around.
         T_x = torch.cat([T, torch.flip(T, dims=(1,))], dim=1)
         T_xy = torch.cat([T_x, torch.flip(T_x, dims=(2,))], dim=2)
         T_pad = torch.cat([T_xy, torch.flip(T_xy, dims=(3,))], dim=3)
         T_hat = torch.fft.rfftn(T_pad, dim=(1, 2, 3))
-        T_hat = T_hat / (1.0 + dt * alpha * K2_spectral[i_s])
+        T_hat = T_hat * diffusion_inv_denom[i_s]
         T_pad = torch.fft.irfftn(T_hat, s=(2 * nx, 2 * ny, 2 * nz), dim=(1, 2, 3))
         T = T_pad[:, :nx, :ny, :nz]
         output[:, cache_start : cache_start + size] = T.reshape((B, -1))
 
-        # Add internal heat generation (W/m^2 -> Q_vol = Q_surface / dz).
-        q = heat_generation[i_s]
-        if q is not None:
-            dz = voxel_size[i_s, 2].clamp(min=eps)
-            Q_vol = q.reshape(-1) / dz
-            delta_T = dt * Q_vol / rho_cp
+        # Add precomputed internal heat generation delta_T = dt * (Q_surface / dz) / rho_cp.
+        delta_T = heat_gen_delta_T[i_s]
+        if delta_T is not None:
             output[:, cache_start : cache_start + size] += delta_T
         cache_start += size
 
@@ -419,85 +410,101 @@ def _kernel_contact_heat(
                     temperature_state.link_temps[i_lb, i_b] = temperature_state.link_temps[i_lb, i_b] + delta_T_b
 
 
-def _radiation_convection_delta_T(
-    T: torch.Tensor,
-    emissivity: torch.Tensor | float,
+@qd.func
+def _func_radiation_convection_delta_T(
+    T: float,
+    emissivity: float,
     convection_coeff: float,
     ambient_temp: float,
-    rho_cp_vol: torch.Tensor | float,
+    rho_cp_vol: float,
     dt: float,
-) -> torch.Tensor:
-    """Temperature change (to subtract) from radiation + convection: -dt * (q_rad + q_conv) / (rho_cp * vol)."""
-    T_K = T + KELVIN_OFFSET
-    T_amb_K = ambient_temp + KELVIN_OFFSET
-    q_rad = emissivity * STEFAN_BOLTZMANN * (T_K**4 - T_amb_K**4)
+    stefan_boltzmann: float,
+    kelvin_offset: float,
+    eps: float,
+) -> float:
+    """Temperature change (to subtract) from radiation + convection: dt * (q_rad + q_conv) / (rho_cp * vol)."""
+    T_K = T + kelvin_offset
+    T_amb_K = ambient_temp + kelvin_offset
+    T_K2 = T_K * T_K
+    T_amb_K2 = T_amb_K * T_amb_K
+    q_rad = emissivity * stefan_boltzmann * (T_K2 * T_K2 - T_amb_K2 * T_amb_K2)
     q_conv = convection_coeff * (T - ambient_temp)
-    return dt * (q_rad + q_conv) / (rho_cp_vol + gs.EPS)
+    return dt * (q_rad + q_conv) / (rho_cp_vol + eps)
 
 
-def _apply_radiation_convection(
-    cache_sizes: list[int],
-    sensor_surface_mask: list[torch.Tensor],
-    voxel_volume: torch.Tensor,
-    sensors_link_idx: torch.Tensor,
-    links_temp: torch.Tensor,
-    links_volume: torch.Tensor,
-    links_material_idx: torch.Tensor,
-    materials_emissivity: torch.Tensor,
-    materials_rho_cp: torch.Tensor,
+@qd.kernel(fastcache=True)
+def _kernel_radiation_convection(
+    dt: float,
     ambient_temp: float,
     convection_coeff: float,
+    stefan_boltzmann: float,
+    kelvin_offset: float,
+    max_temp: float,
+    sensors_state: SensorsState,
+    temperature_state: TemperatureGridState,
+    links_info: SensorsLinksInfo,
+    temperature_info: TemperatureGridInfo,
+    eps: float,
+    has_links_temp: qd.template(),
+):
+    """Clamp grid temperatures and apply radiation + convection to surface voxels and (when simulated) link temps."""
+    n_cols = sensors_state.ground_truth_cache.shape[0]
+    B = sensors_state.ground_truth_cache.shape[1]
+
+    for i_col, i_b in qd.ndrange(n_cols, B):
+        T = qd.max(-max_temp, qd.min(max_temp, sensors_state.ground_truth_cache[i_col, i_b]))
+        if temperature_info.col_is_surface[i_col]:
+            i_s = temperature_info.col_sensor_idx[i_col]
+            i_l = links_info.links_idx[i_s]
+            i_mat = temperature_info.link_to_material_idx[i_l]
+            vol = qd.max(temperature_info.voxel_volume[i_s], eps)
+            emissivity = temperature_info.material_properties[_PROP_IDX.EMISSIVITY, i_mat]
+            rho_cp = temperature_info.material_properties[_PROP_IDX.RHO_CP, i_mat]
+            T = T - _func_radiation_convection_delta_T(
+                T, emissivity, convection_coeff, ambient_temp, rho_cp * vol, dt, stefan_boltzmann, kelvin_offset, eps
+            )
+        sensors_state.ground_truth_cache[i_col, i_b] = T
+
+    if qd.static(has_links_temp):
+        n_links = temperature_state.link_temps.shape[0]
+        for i_l, i_b in qd.ndrange(n_links, B):
+            i_mat = temperature_info.link_to_material_idx[i_l]
+            if i_mat >= 0:
+                T = temperature_state.link_temps[i_l, i_b]
+                emissivity = temperature_info.material_properties[_PROP_IDX.EMISSIVITY, i_mat]
+                rho_cp = temperature_info.material_properties[_PROP_IDX.RHO_CP, i_mat]
+                vol = temperature_info.link_volume[i_l]
+                temperature_state.link_temps[i_l, i_b] = T - _func_radiation_convection_delta_T(
+                    T,
+                    emissivity,
+                    convection_coeff,
+                    ambient_temp,
+                    rho_cp * vol,
+                    dt,
+                    stefan_boltzmann,
+                    kelvin_offset,
+                    eps,
+                )
+
+
+@qd.kernel(fastcache=True)
+def _kernel_temperature_rc_filter(
+    i_slot: int,
+    i_prev_slot: int,
     dt: float,
-    output: torch.Tensor,
-) -> None:
-    """Radiation + convection on surface voxels and (when allocated) on link temperatures.
-    For links_temp, links with links_material_idx == -1 are treated as material index 0 (default properties) for
-    emissivity/rho_cp; only links with valid material are updated.
-    """
-    cache_start = 0
-    for i_s in range(len(cache_sizes)):
-        size = cache_sizes[i_s]
-        mask = sensor_surface_mask[i_s].reshape(-1)
-        vol = max(voxel_volume[i_s].item(), gs.EPS)
-        mat_idx = links_material_idx[sensors_link_idx[i_s]]
-        emissivity = materials_emissivity[mat_idx].item()
-        rho_cp = materials_rho_cp[mat_idx].item()
-        denom = rho_cp * vol
-        T_flat = output[:, cache_start : cache_start + size]
-        delta = _radiation_convection_delta_T(T_flat, emissivity, convection_coeff, ambient_temp, denom, dt)
-        output[:, cache_start : cache_start + size] -= delta * mask
-        cache_start += size
-
-    if links_temp.numel() > 0:
-        valid = links_material_idx >= 0  # (n_links,)
-        mat_idx = links_material_idx.clamp(min=0)  # -1 -> 0 (default material) for indexing
-        rho_cp_vol = materials_rho_cp[mat_idx] * links_volume  # (n_links,)
-        delta = _radiation_convection_delta_T(
-            links_temp, materials_emissivity[mat_idx], convection_coeff, ambient_temp, rho_cp_vol.unsqueeze(0), dt
-        )
-        links_temp.sub_(delta * valid.unsqueeze(0).to(gs.tc_float))
-
-
-def _apply_T_measured_filter(
-    cache_sizes: list[int],
-    sensor_time_const: torch.Tensor,
-    dt: float,
-    T_actual: torch.Tensor,
-    T_measured: torch.Tensor,
-) -> None:
-    """T_measured += (dt/tau)*(T - T_measured); if tau<=0 then T_measured = T. Batched over envs."""
-    cache_start = 0
-    for i_s in range(len(cache_sizes)):
-        size = cache_sizes[i_s]
-        tau = sensor_time_const[i_s].item()
-        T_slice = T_actual[:, cache_start : cache_start + size]
-        T_meas_slice = T_measured[:, cache_start : cache_start + size]
-        if tau > 0:
-            alpha = dt / tau
-            T_measured[:, cache_start : cache_start + size] = T_meas_slice + alpha * (T_slice - T_meas_slice)
-        else:
-            T_measured[:, cache_start : cache_start + size] = T_slice
-        cache_start += size
+    sensors_state: SensorsState,
+    temperature_info: TemperatureGridInfo,
+):
+    """Apply the first-order RC filter in place on slot ``i_slot`` of ``measured_timeline``."""
+    n_cols = sensors_state.measured_timeline.shape[1]
+    B = sensors_state.measured_timeline.shape[2]
+    for i_col, i_b in qd.ndrange(n_cols, B):
+        i_s = temperature_info.col_sensor_idx[i_col]
+        tau = temperature_info.sensor_time_const[i_s]
+        if tau > gs.qd_float(0.0):
+            T_raw = sensors_state.measured_timeline[i_slot, i_col, i_b]
+            T_prev = sensors_state.measured_timeline[i_prev_slot, i_col, i_b]
+            sensors_state.measured_timeline[i_slot, i_col, i_b] = T_prev + (dt / tau) * (T_raw - T_prev)
 
 
 class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[TemperatureGridOptions, torch.Tensor]):
@@ -505,6 +512,9 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
 
     Its change log records the changes of the temperatures, the state of the sensors that each measurement advances.
     """
+
+    _is_qd_raw_data: ClassVar[bool] = True
+    _sync_torch_transform: ClassVar[bool] = False
 
     def _get_return_format(self, sensor: Sensor) -> tuple[tuple[int, int, int], ...]:
         return (sensor.options.grid_size,)
@@ -566,13 +576,17 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
 
         max_raw_contacts = int(solver.collider.collider_info.max_raw_contacts[None])
         self.temperature_info = TemperatureGridInfo(
-            sizes={"links": solver.n_links, "materials": len(properties_dict), "sensors": self.n_sensors},
+            sizes={
+                "links": solver.n_links,
+                "materials": len(properties_dict),
+                "sensors": self.n_sensors,
+                "cols": self.n_cols,
+            },
             unused={TemperatureGridInfo.link_volume: not self.simulate_all_link_temps},
         )
         self.temperature_state = TemperatureGridState(
             sizes={"links": solver.n_links, "max_contacts": max_raw_contacts, "envs": solver.n_envs_},
             unused={TemperatureGridState.link_temps: not self.simulate_all_link_temps},
-            env_first={TemperatureGridState.link_temps: True},
         )
         self.temperature_info.link_to_material_idx.from_numpy(link_to_material_idx_np)
         self.temperature_info.material_properties.from_numpy(material_props_np)
@@ -602,15 +616,16 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             self.link_temps = torch.empty((0, 0), dtype=gs.tc_float, device=gs.device)
             self.link_volume = torch.empty((0,), dtype=gs.tc_float, device=gs.device)
 
-        # Per-sensor geometry and spectral tables
+        # Per-sensor geometry and precomputed spectral diffusion / heat-generation tables
         aabb_min_list: list[torch.Tensor] = []
         aabb_extent_list: list[torch.Tensor] = []
         grid_size_list: list[torch.Tensor] = []
         voxel_size_list: list[torch.Tensor] = []
         voxel_volume_list: list[torch.Tensor] = []
-        self.K2_spectral: list[torch.Tensor] = []
-        self.sensor_surface_mask: list[torch.Tensor] = []
-        self.heat_generation: list[torch.Tensor | None] = []
+        surface_mask_list: list[np.ndarray] = []
+        self.diffusion_grid_shapes: list[tuple[int, int, int]] = []
+        self.diffusion_inv_denom: list[torch.Tensor] = []
+        self.heat_gen_delta_T: list[torch.Tensor | None] = []
         for sensor in self._sensors:
             opts = sensor.options
             link = sensor.link
@@ -635,20 +650,28 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
 
             dx, dy, dz = voxel_size.tolist()
             nx, ny, nz = opts.grid_size
-            self.K2_spectral.append(
-                _compute_K2_rfft3(nx * 2, ny * 2, nz * 2, dx, dy, dz, gs.device, gs.tc_float, gs.EPS)
+            mat_idx = int(link_to_material_idx_np[sensor.link_idx])
+            conductivity = float(material_props_np[_PROP_IDX.CONDUCTIVITY, mat_idx])
+            rho_cp = float(material_props_np[_PROP_IDX.RHO_CP, mat_idx])
+            alpha = conductivity / rho_cp
+            K2 = _compute_K2_rfft3(nx * 2, ny * 2, nz * 2, dx, dy, dz, gs.device, gs.tc_float, gs.EPS)
+            self.diffusion_grid_shapes.append((nx, ny, nz))
+            self.diffusion_inv_denom.append(1.0 / (1.0 + self._dt * alpha * K2))
+            surface_mask_list.append(
+                tensor_to_array(_compute_surface_mask(nx, ny, nz, gs.device), dtype=gs.np_bool).reshape(-1)
             )
-            self.sensor_surface_mask.append(_compute_surface_mask(nx, ny, nz, gs.device).to(gs.tc_float))
             if opts.heat_generation is not None:
                 q = torch.tensor(opts.heat_generation, dtype=gs.tc_float, device=gs.device)
                 if q.shape != (nx, ny, nz):
                     raise ValueError(
                         f"heat_generation shape {tuple(q.shape)} does not match grid_size ({nx}, {ny}, {nz})"
                     )
-                self.heat_generation.append(q)
+                self.heat_gen_delta_T.append(self._dt * (q.reshape(-1) / max(dz, gs.EPS)) / rho_cp)
             else:
-                self.heat_generation.append(None)
+                self.heat_gen_delta_T.append(None)
 
+        time_consts = [sensor.options.sensor_time_constant for sensor in self._sensors]
+        self.has_any_time_const = any(tau > 0.0 for tau in time_consts)
         self.temperature_info.aabb_min.from_numpy(tensor_to_array(torch.stack(aabb_min_list), dtype=gs.np_float))
         self.temperature_info.grid_size.from_numpy(tensor_to_array(torch.stack(grid_size_list), dtype=gs.np_int))
         self.temperature_info.voxel_size.from_numpy(tensor_to_array(torch.stack(voxel_size_list), dtype=gs.np_float))
@@ -658,14 +681,16 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         self.temperature_info.contact_depth_weight.from_numpy(
             np.array([sensor.options.contact_depth_weight for sensor in self._sensors], dtype=gs.np_float)
         )
+        self.temperature_info.sensor_time_const.from_numpy(np.array(time_consts, dtype=gs.np_float))
+        self.temperature_info.col_sensor_idx.from_numpy(
+            np.concatenate([np.full(size, i_s, dtype=gs.np_int) for i_s, size in enumerate(self.cache_sizes)])
+        )
+        self.temperature_info.col_is_surface.from_numpy(np.concatenate(surface_mask_list))
         self.aabb_min = qd_to_torch(self.temperature_info.aabb_min, copy=False)
         self.aabb_extent = torch.stack(aabb_extent_list)
         self.grid_size = qd_to_torch(self.temperature_info.grid_size, copy=False)
         self.voxel_size = qd_to_torch(self.temperature_info.voxel_size, copy=False)
         self.voxel_volume = qd_to_torch(self.temperature_info.voxel_volume, copy=False)
-        self.sensor_time_const = torch.tensor(
-            [sensor.options.sensor_time_constant for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
-        )
         # Cached cell vertices for debug markers, built lazily on first marker update
         self._debug_cells_verts: list[torch.Tensor | None] = [None] * self.n_sensors
         if gs.backend == gs.metal:
@@ -694,6 +719,8 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
                 torch.tensor(self.ambient_temperature, dtype=gs.tc_float, device=self.link_temps.device),
             )
             self.link_temps[envs_mask] = base_T_per_link
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
         self.changelog.add(StateChange.DYNAMICS, envs_idx=envs_idx)
 
     def _update_raw_data(self) -> None:
@@ -702,23 +729,15 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         raw_data = self._ground_truth_cache
         # The measurement advances the temperatures, which the readings it makes sample as they stand
         self.changelog.commit()
-        props = self.link_material_properties
-        materials_conductivity = props[_PROP_IDX.CONDUCTIVITY]
-        materials_emissivity = props[_PROP_IDX.EMISSIVITY]
-        materials_rho_cp = props[_PROP_IDX.RHO_CP]
 
-        # 1) Batched FFT semi-implicit diffusion + 2) Heat generation
+        # 1) Batched FFT semi-implicit diffusion + 2) Heat generation (on torch stream)
+        if gs.backend == gs.metal:
+            qd.sync()
         _apply_diffusion_and_heat_generation(
             self.cache_sizes,
-            self.heat_generation,
-            self.voxel_size,
-            self.links_idx,
-            self.link_to_material_idx,
-            materials_rho_cp,
-            materials_conductivity,
-            self.K2_spectral,
-            dt,
-            gs.EPS,
+            self.diffusion_grid_shapes,
+            self.diffusion_inv_denom,
+            self.heat_gen_delta_T,
             raw_data,
         )
         # Flush torch writes to raw_data before Quadrants kernels read it on Metal
@@ -738,35 +757,30 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             gs.EPS,
             has_links_temp=self.simulate_all_link_temps,
         )
-        if gs.backend == gs.metal:
-            qd.sync()
-        raw_data.clamp_(-MAX_TEMP, MAX_TEMP)
-        # 4) Radiation and convection
-        _apply_radiation_convection(
-            self.cache_sizes,
-            self.sensor_surface_mask,
-            self.voxel_volume,
-            self.links_idx,
-            self.link_temps,
-            self.link_volume,
-            self.link_to_material_idx,
-            materials_emissivity,
-            materials_rho_cp,
+        # 4) Clamp + radiation and convection on surface voxels and simulated link temperatures
+        _kernel_radiation_convection(
+            dt,
             self.ambient_temperature,
             self.convection_coeff,
-            dt,
-            raw_data,
+            STEFAN_BOLTZMANN,
+            KELVIN_OFFSET,
+            MAX_TEMP,
+            self.sensors_state,
+            self.temperature_state,
+            self.links_info,
+            self.temperature_info,
+            eps=gs.EPS,
+            has_links_temp=self.simulate_all_link_temps,
         )
 
     def _apply_transform(self, data: torch.Tensor, timeline: TensorRingBuffer, *, is_measured: bool) -> None:
         # First-order RC filter modelling the sensor element's thermal response time. Measured-only so ground truth
         # exposes the raw simulated temperature unchanged.
-        if not is_measured:
+        if not is_measured or not self.has_any_time_const:
             return
-        raw = data.clone()
-        previous = timeline.at(1).clone()
-        _apply_T_measured_filter(self.cache_sizes, self.sensor_time_const, self._dt, raw, previous)
-        data.copy_(previous)
+        i_slot = int(timeline.idx)
+        i_prev_slot = (i_slot - 1) % timeline.N
+        _kernel_temperature_rc_filter(i_slot, i_prev_slot, self._dt, self.sensors_state, self.temperature_info)
 
     def _update_markers(
         self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
@@ -833,4 +847,6 @@ class TemperatureGridSensor(RigidSensorMixin, SimpleSensor[TemperatureGridOption
     @gs.assert_built
     @property
     def link_temperatures(self) -> torch.Tensor:
+        if gs.backend == gs.metal:
+            qd.sync()
         return self._array.link_temps

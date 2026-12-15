@@ -367,11 +367,13 @@ class ElastomerInfo(Data, kind=DataKind.CONSTANT):
 
 
 class ElastomerScratch(Data, kind=DataKind.SCRATCH):
-    """Per-step probe depth scratch and compacted active surface-point index for elastomer taxels."""
+    """Per-step probe depth scratch and compacted active indices for elastomer taxels."""
 
     probe_depth: qd.Tensor = field(float, shape=(PROBES, ENVS))
     active_pc_idx: qd.Tensor = field(int, shape=(PC_POINTS, ENVS))
     active_pc_count: qd.Tensor = field(int, shape=(SENSORS, ENVS))
+    active_probe_idx: qd.Tensor = field(int, shape=(PROBES, ENVS))
+    active_probe_count: qd.Tensor = field(int, shape=(SENSORS, ENVS))
 
 
 @qd.data_oriented
@@ -440,6 +442,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
     bvh: SensorTrees,
     proximity_query: qd.template(),
     eps: float,
+    has_radius_noise: qd.template(),
 ):
     total_n_probes = probes_info.positions.shape[0]
     B = sensors_state.ground_truth_timeline.shape[2]
@@ -468,10 +471,11 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         normal = normal_world / normal_norm
 
         radius_gt = probes_info.radii[i_p]
-        probe_radius_noise = probes_info.radii_noise[i_p]
         radius_m = radius_gt
-        if probe_radius_noise > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probe_radius_noise, eps)
+        if qd.static(has_radius_noise):
+            probe_radius_noise = probes_info.radii_noise[i_p]
+            if probe_radius_noise > eps:
+                radius_m = func_noised_probe_radius(radius_gt, probe_radius_noise, eps)
 
         pressure_sum = qd.Vector.zero(gs.qd_float, 2)
         omega_w = qd.Vector.zero(gs.qd_float, 2)
@@ -707,7 +711,7 @@ class ProximityTaxelSensorArray(
             tensor_to_array(torch.stack(density_rows, dim=0), dtype=gs.np_float)
         )
         self.proximity_scratch = ProximityTaxelScratch(
-            sizes={"probes": self.total_n_probes, "envs": self.n_envs_}, env_first=True
+            sizes={"probes": self.total_n_probes, "envs": self.n_envs_},
         )
         self.taxel_signal_buf = qd_to_torch(self.proximity_scratch.taxel_signal, transpose=True, copy=False)
         sums = ProximitySums(sizes=dict(taxels=self.total_n_probes, envs=self.n_envs_))
@@ -730,6 +734,8 @@ class ProximityTaxelSensorArray(
         super().reset(envs_idx)
         envs_mask = indices_to_mask(slice(None) if envs_idx is None else envs_idx)
         self.taxel_signal_buf[envs_mask] = 0.0
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         _kernel_point_cloud_proximity_taxel_bvh(
@@ -744,11 +750,12 @@ class ProximityTaxelSensorArray(
             self.pc_bvh.sensor_trees,
             self.proximity_query,
             eps=gs.EPS,
+            has_radius_noise=self.has_any_probe_radius_noise,
         )
-        if gs.backend == gs.metal:
-            qd.sync()
 
     def _update_markers(self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
+        if gs.backend == gs.metal:
+            qd.sync()
         sensor = self._sensors[i_s]
         probe_start = self._sensor_probe_start_list[i_s]
         probes_slice = slice(probe_start, probe_start + sensor._n_probes)
@@ -1023,6 +1030,26 @@ def _dilate_kernel_builder(meta_entry: GridFFTMeta, fft_n: tuple[int, int]) -> t
 
 
 @qd.func
+def _func_elastomer_compact_active_probes(
+    i_s: int,
+    i_b: int,
+    elastomer_scratch: ElastomerScratch,
+    probes_info: ProbesWithNormalInfo,
+    elastomer_info: ElastomerInfo,
+):
+    """Compact probes with positive depth for one non-grid sensor in one environment."""
+    n_active = gs.qd_int(0)
+    if not elastomer_info.sensor_is_grid_fft[i_s]:
+        i_p_start = probes_info.sensor_probe_start[i_s]
+        i_p_end = i_p_start + probes_info.n_probes[i_s]
+        for j_p in range(i_p_start, i_p_end):
+            if elastomer_scratch.probe_depth[j_p, i_b] > gs.qd_float(0.0):
+                elastomer_scratch.active_probe_idx[i_p_start + n_active, i_b] = j_p
+                n_active = n_active + 1
+    elastomer_scratch.active_probe_count[i_s, i_b] = n_active
+
+
+@qd.func
 def _func_elastomer_dilate_accumulate(
     i_slot: int,
     i_p: int,
@@ -1033,10 +1060,9 @@ def _func_elastomer_dilate_accumulate(
     probes_info: ProbesWithNormalInfo,
     elastomer_info: ElastomerInfo,
 ):
-    """Target-major dilate accumulator for one non-grid target probe in one environment."""
+    """Target-major dilate accumulator over compacted active source probes for one non-grid target probe."""
     i_s = probes_info.sensor_idx[i_p]
     if not elastomer_info.sensor_is_grid_fft[i_s]:
-        n_probes = probes_info.n_probes[i_s]
         i_p_start = probes_info.sensor_probe_start[i_s]
         i_cache_start = sensors_cache_info.cache_start[i_s]
         lam = elastomer_info.lambda_d[i_s]
@@ -1047,24 +1073,24 @@ def _func_elastomer_dilate_accumulate(
         i_p_ = i_p - i_p_start
 
         disp = qd.Vector.zero(gs.qd_float, 3)
-        if probes_info.radii[i_p] > gs.qd_float(0.0):
+        n_active = elastomer_scratch.active_probe_count[i_s, i_b]
+        if probes_info.radii[i_p] > gs.qd_float(0.0) and n_active > 0:
             target_local = probes_info.positions[i_p]
             target_normal = probes_info.normals[i_p]
-            for j_p_ in range(n_probes):
-                j_p = i_p_start + j_p_
+            for j_p_ in range(n_active):
+                j_p = elastomer_scratch.active_probe_idx[i_p_start + j_p_, i_b]
                 src_depth = elastomer_scratch.probe_depth[j_p, i_b]
-                if src_depth > gs.qd_float(0.0):
-                    disp = disp + _func_elastomer_direct_dilate_contribution(
-                        probes_info.positions[j_p],
-                        target_local,
-                        target_normal,
-                        src_depth,
-                        lam,
-                        scale,
-                        normal_exponent_i,
-                        compressibility_i,
-                        dilation_reg_i,
-                    )
+                disp = disp + _func_elastomer_direct_dilate_contribution(
+                    probes_info.positions[j_p],
+                    target_local,
+                    target_normal,
+                    src_depth,
+                    lam,
+                    scale,
+                    normal_exponent_i,
+                    compressibility_i,
+                    dilation_reg_i,
+                )
 
         for i in qd.static(range(3)):
             sensors_state.ground_truth_timeline[i_slot, i_cache_start + i_p_ * 3 + i, i_b] = disp[i]
@@ -1083,8 +1109,10 @@ def _kernel_elastomer_dilate_bvh(
     elastomer_info: ElastomerInfo,
     closest_query: qd.template(),
     query_dist_max: float,
+    has_direct_dilate: qd.template(),
 ):
     """Compute per-probe contact depths via BVH closest-point query and accumulate non-grid dilation in one launch."""
+    n_sensors = links_info.links_idx.shape[0]
     total_n_probes = probes_info.positions.shape[0]
     B = elastomer_scratch.probe_depth.shape[1]
 
@@ -1100,10 +1128,13 @@ def _kernel_elastomer_dilate_bvh(
             depth = qd.max(gs.qd_float(0.0), -sd)
         elastomer_scratch.probe_depth[i_p, i_b] = depth
 
-    for i_p, i_b in qd.ndrange(total_n_probes, B):
-        _func_elastomer_dilate_accumulate(
-            i_slot, i_p, i_b, sensors_state, elastomer_scratch, sensors_cache_info, probes_info, elastomer_info
-        )
+    if qd.static(has_direct_dilate):
+        for i_s, i_b in qd.ndrange(n_sensors, B):
+            _func_elastomer_compact_active_probes(i_s, i_b, elastomer_scratch, probes_info, elastomer_info)
+        for i_p, i_b in qd.ndrange(total_n_probes, B):
+            _func_elastomer_dilate_accumulate(
+                i_slot, i_p, i_b, sensors_state, elastomer_scratch, sensors_cache_info, probes_info, elastomer_info
+            )
 
 
 @qd.kernel(fastcache=True)
@@ -1118,8 +1149,10 @@ def _kernel_elastomer_dilate(
     links_info: SensorsLinksInfo,
     probes_info: ProbesWithNormalInfo,
     elastomer_info: ElastomerInfo,
+    has_direct_dilate: qd.template(),
 ):
     """Compute per-probe contact depths from track-geom SDF and accumulate non-grid dilation in one launch."""
+    n_sensors = links_info.links_idx.shape[0]
     total_n_probes = probes_info.positions.shape[0]
     B = elastomer_scratch.probe_depth.shape[1]
 
@@ -1145,10 +1178,22 @@ def _kernel_elastomer_dilate(
             depth = qd.max(gs.qd_float(0.0), -sd_min)
         elastomer_scratch.probe_depth[i_p, i_b] = depth
 
-    for i_p, i_b in qd.ndrange(total_n_probes, B):
-        _func_elastomer_dilate_accumulate(
-            i_slot, i_p, i_b, sensors_state, elastomer_scratch, sensors_cache_info, probes_info, elastomer_info
-        )
+    if qd.static(has_direct_dilate):
+        for i_s, i_b in qd.ndrange(n_sensors, B):
+            _func_elastomer_compact_active_probes(i_s, i_b, elastomer_scratch, probes_info, elastomer_info)
+        for i_p, i_b in qd.ndrange(total_n_probes, B):
+            _func_elastomer_dilate_accumulate(
+                i_slot, i_p, i_b, sensors_state, elastomer_scratch, sensors_cache_info, probes_info, elastomer_info
+            )
+
+
+@qd.kernel(fastcache=True)
+def _kernel_copy_gt_to_measured_slot(i_slot: int, sensors_state: SensorsState):
+    """Copy slot ``i_slot`` of the ground-truth timeline into the measured timeline."""
+    for i_col, i_b in qd.ndrange(
+        sensors_state.ground_truth_timeline.shape[1], sensors_state.ground_truth_timeline.shape[2]
+    ):
+        sensors_state.measured_timeline[i_slot, i_col, i_b] = sensors_state.ground_truth_timeline[i_slot, i_col, i_b]
 
 
 @qd.data_oriented
@@ -1375,11 +1420,11 @@ def _kernel_elastomer_shear(
 def _elastomer_taxel_grid_fft_dilate(
     grid_fft_meta: list[GridFFTMeta],
     grid_fft_kernels_stacked: torch.Tensor,
+    grid_fft_exps: torch.Tensor,
+    grid_fft_active_masks: list[torch.Tensor],
     probe_depth_buf: torch.Tensor,
-    probe_radii: torch.Tensor,
     grid_fft_buffer: torch.Tensor,
     dilate_scale: torch.Tensor,
-    normal_exponent: torch.Tensor,
     grid_normal: torch.Tensor,
     grid_tangent_u: torch.Tensor,
     grid_tangent_v: torch.Tensor,
@@ -1412,9 +1457,7 @@ def _elastomer_taxel_grid_fft_dilate(
     H_fft = torch.fft.rfft2(grid_fft_buffer)
     # The normal channel follows depth ** normal_exponent, so it convolves the per-grid powered depth field;
     # the tangential (u, v) channels stay linear in depth and convolve the raw field H.
-    sensors_idx = torch.tensor([meta.sensor_idx for meta in grid_fft_meta], device=normal_exponent.device)
-    exps = normal_exponent[sensors_idx].reshape(1, -1, 1, 1)
-    Hp_fft = torch.fft.rfft2(grid_fft_buffer.pow(exps))
+    Hp_fft = torch.fft.rfft2(grid_fft_buffer.pow(grid_fft_exps))
     Ku_all = grid_fft_kernels_stacked[:, 0]  # (n_grid, fft_ny, fft_nx // 2 + 1) complex
     Kv_all = grid_fft_kernels_stacked[:, 1]
     Kn_all = grid_fft_kernels_stacked[:, 2]
@@ -1426,7 +1469,7 @@ def _elastomer_taxel_grid_fft_dilate(
     # into the sensor's output range. Tangent vectors are per-sensor so can't trivially batch here.
     for grid_pos, meta in enumerate(grid_fft_meta):
         sensor_idx, g_ny, g_nx = meta.sensor_idx, meta.g_ny, meta.g_nx
-        probe_start, cache_start = meta.probe_start, meta.cache_start
+        cache_start = meta.cache_start
         scale_s = dilate_scale[sensor_idx]
         disp_u = disp_u_all[:, grid_pos, :g_ny, :g_nx] * scale_s
         disp_v = disp_v_all[:, grid_pos, :g_ny, :g_nx] * scale_s
@@ -1442,7 +1485,7 @@ def _elastomer_taxel_grid_fft_dilate(
         normal = grid_normal[sensor_idx]
         # Zero inactive filler probes (probe_radius == 0): they are non-sources, but the FFT still smears
         # neighbour dilation into their cells, so mask the per-probe write-back.
-        active = (probe_radii[probe_start : probe_start + g_ny * g_nx] > 0.0).to(disp_u_flat.dtype)
+        active = grid_fft_active_masks[grid_pos]
         for i in range(3):
             out_block[:, i:grid_size:3] = (
                 disp_u_flat * tangent_u[i] + disp_v_flat * tangent_v[i] + disp_n_flat * normal[i]
@@ -1458,6 +1501,8 @@ class ElastomerTaxelSensorArray(
     SimpleSensorArray[ElastomerTaxelSensorOptions, torch.Tensor],
 ):
     """Array of ElastomerTaxel sensors computing 3D marker displacement fields."""
+
+    _sync_torch_transform: ClassVar[bool] = False
 
     def _get_return_format(self, sensor: Sensor) -> tuple[int, ...]:
         return (*sensor._probe_layout_shape, 3)
@@ -1628,9 +1673,23 @@ class ElastomerTaxelSensorArray(
         self.grid_tangent_u = torch.stack(grid_tangent_u_list, dim=0)
         self.grid_tangent_v = torch.stack(grid_tangent_v_list, dim=0)
         self.grid_fft_meta = grid_fft_meta
+        self.has_any_direct_dilate = len(grid_fft_meta) < n_sensors
         self.grid_fft_kernels_stacked, self.grid_fft_buffer, _ = build_grid_fft_state(
             grid_fft_meta, grid_fft_sizes, _dilate_kernel_builder, n_buffer_channels=0, batch_size=n_envs_
         )
+        if grid_fft_meta:
+            self.grid_fft_exps = torch.tensor(
+                [normal_exponent_list[meta.sensor_idx] for meta in grid_fft_meta],
+                dtype=gs.tc_float,
+                device=gs.device,
+            ).reshape(1, -1, 1, 1)
+            self.grid_fft_active_masks = [
+                (self.probe_radii[meta.probe_start : meta.probe_start + meta.g_ny * meta.g_nx] > 0.0).to(gs.tc_float)
+                for meta in grid_fft_meta
+            ]
+        else:
+            self.grid_fft_exps = torch.empty((1, 0, 1, 1), dtype=gs.tc_float, device=gs.device)
+            self.grid_fft_active_masks = []
 
         self.elastomer_scratch = ElastomerScratch(
             sizes={
@@ -1639,8 +1698,12 @@ class ElastomerTaxelSensorArray(
                 "sensors": n_sensors,
                 "envs": n_envs_,
             },
-            env_first={ElastomerScratch.probe_depth: True},
-            unused={(ElastomerScratch.active_pc_idx, ElastomerScratch.active_pc_count): not self.any_shear},
+            unused={
+                (ElastomerScratch.active_pc_idx, ElastomerScratch.active_pc_count): not self.any_shear,
+                (ElastomerScratch.active_probe_idx, ElastomerScratch.active_probe_count): (
+                    not self.has_any_direct_dilate
+                ),
+            },
         )
         self.probe_depth_buf = qd_to_torch(self.elastomer_scratch.probe_depth, transpose=True, copy=False)
 
@@ -1719,12 +1782,16 @@ class ElastomerTaxelSensorArray(
 
     def _apply_transform(self, data: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> None:
         super()._apply_transform(data, timeline, is_measured=is_measured)
-        if not is_measured:
+        if not is_measured or not self.has_any_probe_gain:
             return
+        if gs.backend == gs.metal:
+            qd.sync()
         # ElastomerTaxel's kernel writes a single output used for both GT and measured, so per-probe gain is applied
         # here as a post-step multiplication on the measured branch only.
         gain_per_col = self.probe_gains[:, self.cache_col_probe_idx]
         data.mul_(gain_per_col)
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         solver = self.solver
@@ -1741,6 +1808,7 @@ class ElastomerTaxelSensorArray(
                 self.links_info,
                 self.probes_info,
                 self.elastomer_info,
+                has_direct_dilate=self.has_any_direct_dilate,
             )
         else:
             _kernel_elastomer_dilate_bvh(
@@ -1754,6 +1822,7 @@ class ElastomerTaxelSensorArray(
                 self.elastomer_info,
                 self.closest_query,
                 _ELASTOMER_RAYCAST_QUERY_DIST_MAX,
+                has_direct_dilate=self.has_any_direct_dilate,
             )
         if self.grid_fft_meta:
             if gs.backend == gs.metal:
@@ -1763,17 +1832,17 @@ class ElastomerTaxelSensorArray(
             _elastomer_taxel_grid_fft_dilate(
                 self.grid_fft_meta,
                 self.grid_fft_kernels_stacked,
+                self.grid_fft_exps,
+                self.grid_fft_active_masks,
                 self.probe_depth_buf,
-                self.probe_radii,
                 self.grid_fft_buffer,
                 self.dilate_scale,
-                self.normal_exponent,
                 self.grid_normal,
                 self.grid_tangent_u,
                 self.grid_tangent_v,
                 ground_truth_slot_0,
             )
-            if self.any_shear and gs.backend == gs.metal:
+            if gs.backend == gs.metal:
                 torch.mps.synchronize()
         if self.any_shear:
             _kernel_elastomer_shear(
@@ -1791,9 +1860,7 @@ class ElastomerTaxelSensorArray(
                 _ELASTOMER_RAYCAST_QUERY_DIST_MAX,
                 gs.EPS,
             )
-        if gs.backend == gs.metal:
-            qd.sync()
-        measured_slot_0.copy_(ground_truth_slot_0)
+        _kernel_copy_gt_to_measured_slot(i_slot, self.sensors_state)
 
     def _update_markers(self, i_s: int, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         sensor = self._sensors[i_s]

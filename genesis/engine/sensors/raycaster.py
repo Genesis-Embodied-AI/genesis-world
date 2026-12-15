@@ -1,6 +1,6 @@
 import math
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -94,6 +94,8 @@ class RaycasterReturnType(NamedTuple):
 class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT, RaycasterReturnType]):
     """Array of all raycaster sensors of one type."""
 
+    _is_qd_raw_data: ClassVar[bool] = True
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
@@ -156,7 +158,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         # Link-pose scratch buffers filled per step from solver_groups. Identity quat is baked in so static sensors
         # keep identity poses and the cast kernel applies their pos_offset / euler_offset in world frame.
         self.raycaster_scratch = RaycasterScratch(
-            sizes={"raycaster_sensors": self.n_sensors, "envs": self.n_envs_}, env_first=True
+            sizes={"raycaster_sensors": self.n_sensors, "envs": self.n_envs_},
         )
         self.links_pos = qd_to_torch(self.raycaster_scratch.links_pos, transpose=True, copy=False)
         self.links_quat = qd_to_torch(self.raycaster_scratch.links_quat, transpose=True, copy=False)
