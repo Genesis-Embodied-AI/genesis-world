@@ -10,14 +10,15 @@ from .config import get_resolution
 from .exact import union_boundary
 from .gap_fill import append_gap_fill_solids
 from .prepare import prepare_meshes
+from .types import FusedMesh
 
-__all__ = ["fuse_meshes"]
+__all__ = ["FusedMesh", "fuse_meshes"]
 
 
 def fuse_meshes(
     meshes: Sequence[tuple[np.ndarray, np.ndarray]],
     max_gap: float,
-) -> tuple[np.ndarray, np.ndarray] | None:
+) -> FusedMesh | None:
     """Fuse closed triangle meshes into one manifold surface, filling gaps narrower than max_gap.
 
     Parameters
@@ -29,8 +30,8 @@ def fuse_meshes(
 
     Returns
     -------
-    tuple[np.ndarray, np.ndarray] | None
-        Manifold fused ``(verts, faces)`` arrays, or ``None`` if gap filling exceeds its cell cap or cleanup fails to
+    FusedMesh | None
+        Manifold fused ``FusedMesh(verts, faces)``, or ``None`` if gap filling exceeds its cell cap or cleanup fails to
         produce a manifold surface.
 
     Notes
@@ -61,4 +62,7 @@ def fuse_meshes(
     faces_init = inverse_idx.reshape((-1, 3))
 
     out_resolution = get_resolution(np.linalg.norm(np.ptp(verts_init, axis=0)))
-    return cleanup_surface(verts_init, faces_init, max_gap, out_resolution)
+    cleaned = cleanup_surface(verts_init, faces_init, max_gap, out_resolution)
+    if cleaned is None:
+        return None
+    return FusedMesh(cleaned[0], cleaned[1])

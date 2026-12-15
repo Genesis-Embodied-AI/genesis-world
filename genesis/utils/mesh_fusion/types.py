@@ -16,6 +16,16 @@ class FeatureKind(IntEnum):
     VERTEX = 2
 
 
+class FusedMesh(NamedTuple):
+    """Manifold fused triangle mesh returned by ``fuse_meshes``."""
+
+    verts: np.ndarray
+    """Vertex positions, shape (n_verts, 3)."""
+
+    faces: np.ndarray
+    """Oriented triangle vertex indices, shape (n_faces, 3)."""
+
+
 class ExactBoundary(NamedTuple):
     """Closed triangle surface with exact rational homogeneous vertex coordinates."""
 

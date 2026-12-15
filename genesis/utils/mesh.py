@@ -1211,8 +1211,9 @@ def _fuse_collision_submeshes(
     )
     cached_fused = cache.load()
     if cached_fused is None:
-        cached_fused = fuse_meshes(submeshes, max_gap=max_gap)
-        if cached_fused is not None:
+        fused = fuse_meshes(submeshes, max_gap=max_gap)
+        if fused is not None:
+            cached_fused = (fused.verts, fused.faces)
             cache.save(cached_fused)
     return cached_fused
 

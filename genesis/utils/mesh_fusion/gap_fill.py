@@ -885,14 +885,26 @@ def _is_safe_group_hull(
     d_minus = offsets - exact_margin
     hull_lo = hull_verts.min(axis=0) - bbox_pad
     hull_hi = hull_verts.max(axis=0) + bbox_pad
-    centers = hull_verts[hull_faces].mean(axis=1)
-    max_gap_sq = max_gap * max_gap
-    if not all_points_within_dist_bvh(centers, mesh_a.verts, mesh_a.faces, precomps[idx_a].bvh, max_gap_sq):
+    normal_a = mesh_a.faces_normal[group_cells[0].face_a_idx]
+    # Reject hulls whose projection onto normal_a exceeds the footprint cells (bridges a concave notch or channel).
+    hull_proj_area = float(0.5 * np.maximum(hull_normals @ normal_a, 0.0).sum())
+    cells_proj_area = 0.0
+    cells_perim = 0.0
+    for cell in group_cells:
+        poly = cell.polygon
+        rel_p = poly[1:] - poly[0]
+        cells_proj_area += abs(float(0.5 * np.sum(np.cross(rel_p[:-1], rel_p[1:]) @ normal_a)))
+        cells_perim += float(np.linalg.norm(np.roll(poly, -1, axis=0) - poly, axis=1).sum())
+    if hull_proj_area > cells_proj_area + max_gap * cells_perim:
         return False
-    if not all_points_within_dist_bvh(centers, mesh_b.verts, mesh_b.faces, precomps[idx_b].bvh, max_gap_sq):
+    tris = hull_verts[hull_faces]
+    sample_pts = np.concatenate((tris.mean(axis=1), (0.5 * (tris + np.roll(tris, -1, axis=1))).reshape((-1, 3))))
+    max_gap_sq = max_gap * max_gap
+    if not all_points_within_dist_bvh(sample_pts, mesh_a.verts, mesh_a.faces, precomps[idx_a].bvh, max_gap_sq):
+        return False
+    if not all_points_within_dist_bvh(sample_pts, mesh_b.verts, mesh_b.faces, precomps[idx_b].bvh, max_gap_sq):
         return False
     gap_fa_idx = np.array(sorted({cell.face_a_idx for cell in group_cells}), dtype=np.int64)
-    normal_a = mesh_a.faces_normal[group_cells[0].face_a_idx]
     gap_fb_par_idx = np.array(
         sorted(
             {
