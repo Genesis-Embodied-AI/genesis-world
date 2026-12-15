@@ -730,7 +730,6 @@ def test_mesh_wall_thickness():
     assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
 
 
-@pytest.mark.required
 @pytest.mark.parametrize(
     "pattern, relpath, max_hull_ratio",
     [

@@ -58,10 +58,8 @@ def _sample_surface_points(verts, faces, max_edge):
     big_f = np.flatnonzero(alt > max_edge)
     if len(big_f):
         fn_unit = fn[big_f] / np.maximum(area2[big_f, None], 1e-30)
-        n_div = np.ceil(max_e[big_f] / max_edge).astype(np.int64)
+        n_div = np.maximum(np.ceil(max_e[big_f] / max_edge).astype(np.int64), 3)
         for k in np.unique(n_div):
-            if k < 3:
-                continue
             mask_k = n_div == k
             sel = big_f[mask_k]
             ii, jj = np.meshgrid(np.arange(1, int(k)), np.arange(1, int(k)), indexing="ij")
