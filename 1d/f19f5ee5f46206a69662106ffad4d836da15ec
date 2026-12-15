@@ -1,0 +1,22 @@
+tests/rendering/test_offscreen.py
+  s_c79499a7aca243::t_dce70c55fb35b7 2381-2444,2446-2461,2463,2465-2498,2501-2506
+  s_c79499a7aca243::t_051d92c6477016 2499-2500
+  s_c79499a7aca243::t_cc875df89ad6c8 2445,2462,2464
+  s_c79499a7aca243::t_8783e3505397e1 2379-2380
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1df19f5ee5f46206a69662106ffad4d836da15ec",
+  "prompts": {},
+  "sessions": {
+    "s_c79499a7aca243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "489ce2f0-ef35-4037-b066-dc6283bdc79b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
