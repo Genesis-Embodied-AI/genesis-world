@@ -435,6 +435,8 @@ class LaunchRecorder:
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
                         array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                        # FIXME: quadrants#1001 - Use a public kernel read/write API when available instead of
+                        # filtering source-derived accesses through private compiled member paths.
                         is_compiled_used = (
                             flat_names_used is None
                             or ".".join(path) in flat_names_used

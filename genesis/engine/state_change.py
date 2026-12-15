@@ -1950,6 +1950,8 @@ def _resolve_paths(
             value, value_path = pending.pop()
             entry = _tracked_entry(value)
             if entry is not None:
+                # FIXME: quadrants#1001 - Use a public kernel read/write API when available instead of filtering
+                # source-derived accesses through private compiled member paths.
                 if (
                     flat_names_used is None
                     or not is_dataclass_root
