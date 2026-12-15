@@ -439,7 +439,7 @@ class LaunchRecorder:
                         is_compiled_used = (
                             used_argument_paths is None
                             or path in used_argument_paths
-                            # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
+                            # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
                             or "__qd_" + "__qd_".join(path) in used_argument_paths
                         )
                         if is_compiled_used:

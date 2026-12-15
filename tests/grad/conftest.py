@@ -84,7 +84,7 @@ def step_overwrites(backend, monkeypatch):
                             if (
                                 used_argument_paths is None
                                 or array_path in used_argument_paths
-                                # FIXME: Remove the __qd_ format once Genesis requires tuple argument paths.
+                                # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
                                 or "__qd_" + "__qd_".join(array_path) in used_argument_paths
                             ):
                                 yield array_path, value
@@ -376,7 +376,7 @@ def adjoint_check(request, precision, monkeypatch):
                         if (
                             used_argument_paths is None
                             or path in used_argument_paths
-                            # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
+                            # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
                             or "__qd_" + "__qd_".join(path) in used_argument_paths
                         ):
                             if array.has_grad():
