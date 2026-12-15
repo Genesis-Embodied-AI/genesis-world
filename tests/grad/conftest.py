@@ -71,7 +71,7 @@ def step_overwrites(backend, monkeypatch):
 
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
-        flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
         for arg_meta, arg in zip(kernel.arg_metas, args):
             if dataclasses.is_dataclass(arg):
                 stack = [((arg_meta.name,), arg)]
@@ -82,10 +82,10 @@ def step_overwrites(backend, monkeypatch):
                         if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
                             array_path = (*path, field.name)
                             if (
-                                flat_names_used is None
-                                or array_path in flat_names_used
+                                used_argument_paths is None
+                                or array_path in used_argument_paths
                                 # FIXME: Remove the __qd_ format once Genesis requires tuple argument paths.
-                                or "__qd_" + "__qd_".join(array_path) in flat_names_used
+                                or "__qd_" + "__qd_".join(array_path) in used_argument_paths
                             ):
                                 yield array_path, value
                         elif dataclasses.is_dataclass(value):
@@ -366,7 +366,7 @@ def adjoint_check(request, precision, monkeypatch):
         launch_key = (key, *(id(struct) for struct in structs))
         launch_info = launch_info_cache.get(launch_key)
         if launch_info is None:
-            flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
             paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
             arrays_with_grad, arrays_written = {}, []
             for arg_meta, arg in zip(kernel.arg_metas, args):
@@ -374,10 +374,10 @@ def adjoint_check(request, precision, monkeypatch):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
                         if (
-                            flat_names_used is None
-                            or path in flat_names_used
+                            used_argument_paths is None
+                            or path in used_argument_paths
                             # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
-                            or "__qd_" + "__qd_".join(path) in flat_names_used
+                            or "__qd_" + "__qd_".join(path) in used_argument_paths
                         ):
                             if array.has_grad():
                                 arrays_with_grad[id(array)] = _CheckedArray(array, ".".join(path))

@@ -423,11 +423,11 @@ class LaunchRecorder:
         launch_key = (key, *(id(struct) for struct in structs))
         launch_arrays = _LAUNCH_ARRAYS_CACHE.find(launch_key)
         if launch_arrays is None:
-            flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
             access = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None)
             paths_used, paths_written = access.paths_used, access.paths_written
             # A kernel with a custom or overwritten backward (see 'reversed_with') may access differentiable arrays
-            # in a static branch the forward compilation omitted from `flat_names_used`.
+            # in a static branch the forward compilation omitted from `used_argument_paths`.
             is_custom = kernel.func in _KERNELS_BACKWARD
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
             for arg_meta, arg in zip(kernel.arg_metas, args):
@@ -437,10 +437,10 @@ class LaunchRecorder:
                         array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
                         is_compiled_used = (
-                            flat_names_used is None
-                            or path in flat_names_used
+                            used_argument_paths is None
+                            or path in used_argument_paths
                             # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
-                            or "__qd_" + "__qd_".join(path) in flat_names_used
+                            or "__qd_" + "__qd_".join(path) in used_argument_paths
                         )
                         if is_compiled_used:
                             arrays_used.add(array_id)
