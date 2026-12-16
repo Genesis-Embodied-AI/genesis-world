@@ -1920,12 +1920,12 @@ def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
 def _resolve_paths(
     paths: Iterable[tuple[str, ...]],
     objects: dict[str, Any],
-    flat_names_used: set[str] | None = None,
+    used_argument_paths: set[str | tuple[str | int, ...]] | None = None,
 ) -> list[tuple[ChangeLog, int]]:
     """Return the tracked arrays some paths reach from the objects their first names stand for.
 
     A path ending on a struct reaches every array of it, and the names past an array are those of its elements. When
-    'flat_names_used' is given from a compiled kernel, dataclass fields absent from it are omitted so dead static
+    'used_argument_paths' is given from a compiled kernel, dataclass fields absent from it are omitted so dead static
     branches do not register spurious reads or writes.
     """
     arrays = {}
@@ -1950,10 +1950,14 @@ def _resolve_paths(
             value, value_path = pending.pop()
             entry = _tracked_entry(value)
             if entry is not None:
+                # FIXME: quadrants#1001 - Use a public kernel read/write API when available instead of filtering
+                # source-derived accesses through private compiled member paths.
                 if (
-                    flat_names_used is None
+                    used_argument_paths is None
                     or not is_dataclass_root
-                    or "__qd_" + "__qd_".join(value_path) in flat_names_used
+                    or value_path in used_argument_paths
+                    # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
+                    or "__qd_" + "__qd_".join(value_path) in used_argument_paths
                 ):
                     arrays[entry] = None
             elif dataclasses.is_dataclass(value) and not isinstance(value, type):
@@ -2209,12 +2213,12 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
         paths_objects[names[0]] = owner
     # Filter dataclass fields against the compiled kernel's used parameter set so dead qd.static(False) branches do not
     # register spurious reads, writes, or refreshes of the state.
-    flat_names_used = None
+    used_argument_paths = None
     if not is_moving_data and any([dataclasses.is_dataclass(args[i]) for i in positions]):
         key = kernel.ensure_compiled(*args)
-        flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
-    used = _resolve_paths(access.paths_used, paths_objects, flat_names_used)
-    written = set(_resolve_paths(access.paths_written, paths_objects, flat_names_used))
+        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+    used = _resolve_paths(access.paths_used, paths_objects, used_argument_paths)
+    written = set(_resolve_paths(access.paths_written, paths_objects, used_argument_paths))
     if not used:
         return None
     writes = []
