@@ -1,0 +1,66 @@
+genesis/utils/raycast_qd.py
+  s_293b84d6e7b681::t_7e4152436a8ea6 350-351,383-384,386,389,394-398,401,409,411,417
+genesis/engine/sensors/point_cloud_tactile.py
+  s_293b84d6e7b681::t_426e1849f3461c 669,748,1516,1858
+  s_293b84d6e7b681::t_8f97da9deeb920 1636-1639,1679-1681,1701,1706-1711
+  s_293b84d6e7b681::t_393b9e2201f821 44-45
+tests/sensors/test_temperature.py
+  s_293b84d6e7b681::t_95e0c1b688a690 83
+tests/sensors/test_api.py
+  s_293b84d6e7b681::t_7b73691dfd389e 702-731
+  s_293b84d6e7b681::t_b32b55a7e0d975 127,171-175,218,451
+  s_293b84d6e7b681::t_037ac16748157e 788-789,791
+  s_293b84d6e7b681::t_2e3484ced272a3 732-787,790,792-793
+genesis/engine/sensors/base_sensor.py
+  s_293b84d6e7b681::t_c36204c2410aeb 481-482,815,820
+  s_293b84d6e7b681::t_9cb567c3fae168 1205-1207
+  s_293b84d6e7b681::t_b8d1f733842152 222-224
+tests/sensors/conftest.py
+  s_293b84d6e7b681::t_b32b55a7e0d975 24-28,32-35
+  s_293b84d6e7b681::t_064f266df6e8b9 29-31
+genesis/engine/sensors/camera.py
+  s_293b84d6e7b681::t_67c0465768fcd8 85-86,512,519-520,564-565,592,608,611-613,823-824,855-857
+  s_293b84d6e7b681::t_37f5d18043daf7 239-240
+  s_293b84d6e7b681::t_4a9b63c02b0fb4 87
+genesis/engine/sensors/raycaster.py
+  s_293b84d6e7b681::t_c68204b397fa35 115
+  s_293b84d6e7b681::t_37f5d18043daf7 150-151
+  s_293b84d6e7b681::t_132a1c1770cd4d 116-118
+genesis/engine/sensors/tactile_shared.py
+  s_293b84d6e7b681::t_132a1c1770cd4d 367,370
+  s_293b84d6e7b681::t_8f97da9deeb920 352-353
+tests/rendering/test_debug_draw.py
+  s_293b84d6e7b681::t_bc6019c664cde0 293,295,330,340,349,362
+tests/sensors/test_camera.py
+  s_293b84d6e7b681::t_d67d1a83f534ec 167
+  s_293b84d6e7b681::t_6834d756c69461 487-497
+  s_293b84d6e7b681::t_04111327a0f77c 485-486
+genesis/engine/sensors/contact_force.py
+  s_293b84d6e7b681::t_37f5d18043daf7 252
+genesis/engine/sensors/probe.py
+  s_293b84d6e7b681::t_132a1c1770cd4d 359
+  s_293b84d6e7b681::t_484b678f2b705e 14
+  s_293b84d6e7b681::t_310e771569d39f 57-58,63,229-357,401-409
+  s_293b84d6e7b681::t_94925a334a77ef 358
+genesis/engine/sensors/kinematic_tactile.py
+  s_293b84d6e7b681::t_426e1849f3461c 35,681,791,970
+genesis/engine/sensors/temperature.py
+  s_293b84d6e7b681::t_c36204c2410aeb 605
+  s_293b84d6e7b681::t_8f97da9deeb920 545,573,606
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "802f2263d5295f22631e82e474b958ff219f0c7f",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
