@@ -529,8 +529,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
             kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
 
-        # FIXME: These springs carry over the rigid-MPM attachment of the removed hybrid entity. Their reaction on the
-        # links is explicit, so a skin much heavier than its links diverges. Replace them with a stable coupling.
+        # FIXME: SIM-767 - These springs carry over the attachment of the removed hybrid entity.
+        # Their reaction on the links is explicit, so a skin much heavier than its links diverges.
         # The particles that the entity specs attach to rigid links weigh on them, one group per link and stiffness
         for entity in self.mpm_solver.entities:
             desc = entity.desc
