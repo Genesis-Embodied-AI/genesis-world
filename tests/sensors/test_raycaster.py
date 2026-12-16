@@ -959,3 +959,95 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     attached_data = attached_ray.read()
     assert_allclose(attached_data.distances, 4.5, tol=tol)
     assert_allclose(attached_data.points, (0.25 - 4.5 * np.sqrt(3.0) / 2.0, 0.75, 0.0), tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_ray_alignment_and_link_exclusion(show_viewer, n_envs, tol):
+    MOUNT_POS = (0.0, 0.0, 3.0)
+    MOUNT_EULER = (30.0, 0.0, 45.0)
+    MOUNT_HALF_HEIGHT = 0.1
+    SENSOR_POS_OFFSET = (0.0, 0.3, 0.0)
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -5.0, 3.0),
+            camera_lookat=(0.0, 0.0, 1.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                size=(4.0, 4.0, 1.0),
+                pos=(0.0, 0.0, 0.5),
+                fixed=True,
+            ),
+            name="obstacle",
+            dynamic_vertices=gs.surfaces.DynamicVertices(),
+            use_visual_raycasting=True,
+        ),
+    )
+    sensor_mount = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.0, 1.0, 2.0 * MOUNT_HALF_HEIGHT),
+            pos=MOUNT_POS,
+            euler=MOUNT_EULER,
+        ),
+        name="mount",
+    )
+    # The rays start inside the mount and cross the collision and the dynamic visual mesh of the obstacle.
+    # Excluding both entities lets the rays through to the ground plane.
+    pattern = gs.sensors.raycaster.GridPattern(
+        resolution=0.5,
+        size=(0.5, 0.5),
+        direction=(0.0, 0.0, -1.0),
+    )
+    raycaster_unexcluded = sensor_mount.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=pattern,
+            return_points=False,
+        )
+    )
+    raycasters = {
+        ray_alignment: sensor_mount.add_sensor(
+            gs.sensors.Raycaster(
+                pattern=pattern,
+                pos_offset=SENSOR_POS_OFFSET,
+                return_world_frame=True,
+                ray_alignment=ray_alignment,
+                exclude_link_idx=gs.indices.Entity.named("obstacle", "mount"),
+                draw_debug=show_viewer,
+            )
+        )
+        for ray_alignment in gs.ray_alignment
+    }
+    scene.build(n_envs=n_envs)
+    scene.step()
+
+    assert_allclose(raycaster_unexcluded.read().distances, MOUNT_HALF_HEIGHT, tol=tol)
+    sensor_pos = sensor_mount.get_pos() + gu.transform_by_quat(
+        torch.tensor(SENSOR_POS_OFFSET, dtype=gs.tc_float, device=gs.device), sensor_mount.get_quat()
+    )
+    yaw_quat = gu.xyz_to_quat(
+        torch.tensor((0.0, 0.0, MOUNT_EULER[2]), dtype=gs.tc_float, device=gs.device), degrees=True
+    )
+    world_quat = torch.tensor((1.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device)
+    for ray_alignment, quat in (
+        (gs.ray_alignment.base, sensor_mount.get_quat()),
+        (gs.ray_alignment.yaw, yaw_quat),
+        (gs.ray_alignment.world, world_quat),
+    ):
+        quat = quat[..., None, None, :]
+        ray_starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(pattern.ray_starts, quat)
+        ray_dirs = gu.transform_by_quat(pattern.ray_dirs, quat)
+        distances = -ray_starts[..., 2] / ray_dirs[..., 2]
+        reading = raycasters[ray_alignment].read()
+        assert_allclose(reading.distances, distances, tol=tol)
+        assert_allclose(reading.points, ray_starts + distances[..., None] * ray_dirs, tol=tol)
