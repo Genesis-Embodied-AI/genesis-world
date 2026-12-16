@@ -127,6 +127,11 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
     assert_allclose(world_dist_sensor.read_ground_truth(), WORLD_GAP, tol=MESH_TOL)
     with np.testing.assert_raises(AssertionError):
         assert_allclose(sphere_prox_noisy_data, sphere_prox_data, tol=tol)
+    # A distance carries no contact depth to scale, so the probe gain of the tactile sensors is refused
+    with pytest.raises(gs.GenesisException, match="probe_gain"):
+        gs.sensors.SurfaceDistanceProbe(probe_gain=2.0)
+    with pytest.raises(AttributeError, match="set_probe_gain"):
+        sphere_to_box_dist_sensor.set_probe_gain(2.0)
 
     # Move sphere1 out of reach; sphere2 becomes the nearest tracked sphere for the box probes.
     sphere1_pos = np.array((0.0, 0.0, DISTANCE * 3.0))

@@ -44,7 +44,7 @@ from .base_sensor import (
     func_sensor_link_vel,
 )
 from .contact_force import ContactFilterArrayMixin, ContactFilterInfo, _func_is_link_filtered
-from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, func_noised_probe_radius
+from .probe import PROBES, ProbesInfo, TactileProbeSensorArrayMixin, TactileProbeSensorMixin, func_noised_probe_radius
 from .tactile_shared import (
     ContactDepthQueryArrayMixin,
     ContactDepthQuerySensorMixin,
@@ -917,7 +917,7 @@ def _kernel_kinematic_taxel_bvh(
         taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque_m
 
 
-class KinematicTactileArrayMixin(ContactDepthQueryArrayMixin, ProbeSensorArrayMixin, ContactFilterArrayMixin):
+class KinematicTactileArrayMixin(ContactDepthQueryArrayMixin, TactileProbeSensorArrayMixin, ContactFilterArrayMixin):
     """Array mixin for the contact-depth probe family (ContactDepthProbe, ContactProbe, KinematicTaxel)."""
 
     def build(self, n_envs: int) -> None:
@@ -1095,7 +1095,7 @@ class ContactDepthProbeSensorArray(
 
 class ContactDepthProbeSensor(
     ContactDepthQuerySensorMixin,
-    ProbeSensorMixin,
+    TactileProbeSensorMixin,
     RigidSensorMixin,
     SimpleSensor[ContactDepthProbeOptions, ContactDepthProbeSensorArray],
 ):
@@ -1284,7 +1284,7 @@ class KinematicTaxelSensorArray(
 class KinematicTaxelSensor(
     SpatialCrosstalkSensorMixin,
     ContactDepthQuerySensorMixin,
-    ProbeSensorMixin,
+    TactileProbeSensorMixin,
     RigidSensorMixin,
     SimpleSensor[KinematicTaxelOptions, KinematicTaxelSensorArray],
 ):
