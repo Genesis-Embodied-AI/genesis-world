@@ -93,7 +93,7 @@ class Particle(_FrozenOptions):
 
     Parameters
     ----------
-    attached_link : RigidLink | Sequence[RigidLink] | gs.indices.Link | None, optional
+    attached_link : RigidLink | list[RigidLink] | tuple[RigidLink] | gs.indices.Link | None, optional
         The links of rigid entities the selected particles are attached to, as a skin on a skeleton, each particle to
         the link whose collision geoms are nearest to it at the neutral configuration of its entity. Each particle is
         pulled toward the point of its link it stands at as the scene builds, and the link takes the reaction force, so
