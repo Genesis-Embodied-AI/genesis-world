@@ -94,19 +94,13 @@ class Particle(_FrozenOptions):
     Parameters
     ----------
     attached_link : RigidLink | list[RigidLink] | tuple[RigidLink] | gs.indices.Link | None, optional
-        The links of rigid entities the selected particles are attached to, as a skin on a skeleton, each particle to
-        the link whose collision geoms are nearest to it at the neutral configuration of its entity. Each particle is
-        pulled toward the point of its link it stands at as the scene builds, and the link takes the reaction force, so
-        the skin weighs on the link and drags it. Particles inside a collision geom of the link get pushed out of it by
-        the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
-        ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid entity with every MPM entity
-        by ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
+        The rigid links the selected particles are attached to, each particle to the link nearest to it. The particles
+        follow their link, and the link carries their weight. Keep the particles outside the collision geoms of the
+        links (see ``genesis.utils.morph_generator.link_shell``), since contacts push them out. If None, the particles
+        are attached to no link. Default is None.
     stiffness : float, optional
-        The stiffness (N/m) of the critically damped spring pulling each attached particle toward its point of the link
-        (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
-        lets it lag and sway behind the link as it moves. A skin much heavier than its links makes a stiff spring
-        unstable, since the links then take a reaction larger than they can follow within a substep: lower the stiffness
-        or the substep size if the rigid entity blows up. Default is 2e2.
+        The stiffness (N/m) of the spring holding each attached particle to its link. A stiffer spring keeps the skin
+        closer to the link, a softer one lets it sway. Lower it if a heavy skin makes the robot unstable. Default 2e2.
     """
 
     attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
