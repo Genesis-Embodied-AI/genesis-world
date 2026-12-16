@@ -549,7 +549,11 @@ def test_registered_sensors_compatibility():
         sensor_kwargs = {}
         if issubclass(option_cls, gs.sensors.BaseCameraOptions):
             continue  # skip camera options
-        anchor = box if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin) else None
+        anchor = (
+            box
+            if issubclass(option_cls, (gs.sensors.RigidSensorOptionsMixin, gs.sensors.RigidEntitySensorOptionsMixin))
+            else None
+        )
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(
                 pattern=gs.sensors.raycaster.DepthCameraPattern(),
