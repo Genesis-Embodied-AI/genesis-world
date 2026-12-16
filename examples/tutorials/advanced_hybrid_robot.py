@@ -69,8 +69,7 @@ skin_spec = gs.entities.MPM(
         model="neohooken",
     ),
 )
-for link in links:
-    skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
+skin_spec.select(gs.indices.Particle.all()).set_attached_link(links)
 scene.add_entity(spec=skin_spec)
 
 ball = scene.add_entity(

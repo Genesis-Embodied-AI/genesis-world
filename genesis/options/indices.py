@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Annotated, Any, Self
 
 import numpy as np
 
-import igl
 from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
@@ -23,7 +22,7 @@ from .options import Options
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_joint import RigidJoint
-    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.scene import Scene
     from genesis.engine.solvers.base_solver import Solver
 
@@ -904,52 +903,17 @@ class Vertex(_OrdinalIndex):
 
 
 class Particle(_OrdinalIndex):
-    """Select particles of a particle entity by ordinal, or by the rigid link nearest to them.
-
-    A selection resolves once, as the entity is added, on the particles its morph samples, in world coordinates, the
-    links standing at the neutral configuration of their entities. The distance of a particle to a link is its signed
-    distance to the nearest collision geom of the link, a particle inside a geom being nearer to it than to any geom it
-    lies outside of.
-    """
-
-    links: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
-    link: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
-
-    def _get_selections(self) -> tuple[Any, ...]:
-        return (self.ordinals, self.span, self.link, self.members)
-
-    @model_validator(mode="after")
-    def _check_nearest(self) -> Self:
-        if (self.links is None) != (self.link is None):
-            gs.raise_exception("'Particle.nearest' takes the links to share the particles among and the link together.")
-        return self
-
-    @classmethod
-    def nearest(
-        cls, links: "Link | Entity | RigidLink | Sequence[RigidLink]", link: "Link | RigidLink | Sequence[RigidLink]"
-    ) -> Self:
-        """Select the particles nearest to some links among others, such as the piece of a skin covering one link.
-
-        Parameters
-        ----------
-        links : gs.indices.Link | gs.indices.Entity | RigidLink | Sequence[RigidLink]
-            The rigid links that share the particles, each particle going to the link nearest to it. An entity selector
-            stands for all the links of its entities.
-        link : gs.indices.Link | RigidLink | Sequence[RigidLink]
-            The links of 'links' whose particles to select.
-        """
-        return cls(links=links, link=link)
+    """Select particles of a particle entity by ordinal, among the particles its morph samples as it is added."""
 
     def match(self, particles_pos: np.ndarray) -> np.ndarray:
         """Return the particles this selector selects among those of a particle entity, as it is added.
 
-        Entity specs resolve their selections this way. The links resolve among those of the scene in scope (see
-        ``gs.indices.scope``).
+        Entity specs resolve their selections this way.
 
         Parameters
         ----------
         particles_pos : np.ndarray
-            The positions of the particles in world coordinates (see ``gs.indices.Particle``).
+            The positions of the particles in world coordinates.
 
         Returns
         -------
@@ -958,27 +922,4 @@ class Particle(_OrdinalIndex):
         """
         if self.members is not None:
             return self._resolve_members([member.match(particles_pos) for member in self.members])
-        if self.links is None:
-            return self._resolve_ordinals(len(particles_pos), "particle")
-        links_shared, links_selected = self.links.resolve(), self.link.resolve()
-        if not links_shared:
-            gs.raise_exception("The links that share the particles select no link.")
-        if not all(isinstance(link.entity, gs.engine.entities.RigidEntity) for link in links_shared):
-            gs.raise_exception("The links that share the particles take links of rigid entities alone.")
-        links_unshared = [link.name for link in links_selected if link not in links_shared]
-        if links_unshared:
-            gs.raise_exception(f"The links {links_unshared} are none of the links that share the particles.")
-        # The distance to a link is the one to its nearest collision geom, infinite to a link holding none
-        links_geoms_mesh = links_shared[0].entity.solver.get_links_neutral_geometry(links_shared)
-        if not any(links_geoms_mesh):
-            gs.raise_exception("The links that share the particles hold no collision geom.")
-        links_dist = np.stack(
-            [
-                np.min([igl.signed_distance(particles_pos, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
-                if geoms_mesh
-                else np.full(len(particles_pos), np.inf)
-                for geoms_mesh in links_geoms_mesh
-            ]
-        )
-        is_selected = np.isin(links_dist.argmin(axis=0), [links_shared.index(link) for link in links_selected])
-        return np.flatnonzero(is_selected)
+        return self._resolve_ordinals(len(particles_pos), "particle")
