@@ -686,17 +686,18 @@ class Scene(BuildableMixin, RBC):
                     "The anchor designates what the sensor is attached to, which the deprecated 'entity_idx' and "
                     "'link_idx_local' would designate a second time. Leave them unset."
                 )
-        elif isinstance(options, KinematicSensorOptionsMixin) and options.entity_idx >= 0:
-            # FIXME: Legacy path designating the link of the sensor by the deprecated 'entity_idx' and 'link_idx_local',
-            # to remove along with them.
+        elif options.entity_idx >= 0:
+            # FIXME: Legacy path designating the entity of the sensor and its link by the deprecated 'entity_idx' and
+            # 'link_idx_local', to remove along with them.
             if options.entity_idx >= len(self.entities) or not isinstance(
                 self.entities[options.entity_idx], KinematicEntity
             ):
                 gs.raise_exception(f"No entity at index {options.entity_idx} takes sensors.")
-            entity = self.entities[options.entity_idx]
-            if options.link_idx_local >= entity.n_links:
-                gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
-            anchor = entity.links[options.link_idx_local]
+            anchor = self.entities[options.entity_idx]
+            if isinstance(options, KinematicSensorOptionsMixin):
+                if options.link_idx_local >= anchor.n_links:
+                    gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{anchor.name}'.")
+                anchor = anchor.links[options.link_idx_local]
         with namespace(self._namespace):
             sensor = self._sim.add_sensor(options, anchor)
         if sensor.entity is not None:

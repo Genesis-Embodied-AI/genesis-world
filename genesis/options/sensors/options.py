@@ -143,6 +143,12 @@ class SensorOptions[SensorT: "Sensor"](Options):
     def model_post_init(self, context: Any) -> None:
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
+        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
+            msg = (
+                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' or "
+                "'link.add_sensor(...)' instead."
+            )
+            warn_once(type(self), msg)
 
 
 class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -153,16 +159,8 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     contact forces or inertial dynamics.
     """
 
+    # Deprecated (see 'Scene.add_sensor')
     link_idx_local: NonNegativeInt = Field(default=0, exclude=True, repr=False)
-
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
-        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
-            msg = (
-                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' or "
-                "'link.add_sensor(...)' instead."
-            )
-            warn_once(type(self), msg)
 
 
 class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -186,22 +184,20 @@ class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMix
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
     """
-    Options for sensors that require a RigidEntity specifically (e.g. contact, contact force, IMU, tactile).
+    Options for sensors mounted on one link of a RigidEntity (e.g. contact, contact force, IMU, tactile).
 
     Any sensor whose output depends on physics quantities (contact pairs, friction, inertial dynamics) belongs
     here.
     """
 
 
-class RigidEntitySensorOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[SensorT]):
+class RigidEntitySensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     """
     Options for a sensor that measures nothing without a RigidEntity.
 
     The attachment is mandatory: the sensor is attached to a RigidEntity or one of its links, static sensors are not
     allowed. Such are the joint-space sensors, bound to a whole entity, and the sensors measuring a quantity of their
-    link (contacts, contact force, temperature).
-
-    The link offset parameters are inherited from RigidSensorOptionsMixin but ignored by joint-space sensors.
+    link (contacts, contact force, temperature), which combine this mixin with RigidSensorOptionsMixin.
     """
 
 
@@ -430,7 +426,9 @@ class TemperatureProperties(NamedTuple):
 
 
 class TemperatureGrid(
-    RigidEntitySensorOptionsMixin["TemperatureGridSensor"], SimpleSensorOptions["TemperatureGridSensor"]
+    RigidEntitySensorOptionsMixin["TemperatureGridSensor"],
+    RigidSensorOptionsMixin["TemperatureGridSensor"],
+    SimpleSensorOptions["TemperatureGridSensor"],
 ):
     """
     Sensor that returns the temperature in Celsius of the associated RigidLink in its local frame.
