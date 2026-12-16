@@ -369,7 +369,7 @@ def _poly_planes(poly, normal):
     return ms[:n_planes], cs[:n_planes]
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _clip_all_buf(poly, ms, cs, buf0, buf1, dist_buf):
     n_p = len(poly)
     n_m = len(ms)
@@ -391,7 +391,7 @@ def _clip_all_buf(poly, ms, cs, buf0, buf1, dist_buf):
     return buf0[:n_p].copy(), buf0, buf1, dist_buf
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _subtract_poly_buf(poly, ms, cs, out, buf0, buf1, out_buf, dist_buf):
     n_p = len(poly)
     n_m = len(ms)
@@ -433,7 +433,7 @@ def _closest_point(kind, idx, p, verts_b, faces_b, normals_b, edges_b):
     return verts_b[idx].copy()
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _poly_bbox(poly):
     lo_x = hi_x = poly[0, 0]
     lo_y = hi_y = poly[0, 1]
@@ -730,7 +730,7 @@ def footprint_cells(
     if bvh_b is None:
         bvh_b = build_bvh(lo_b, hi_b)
     band = max(max_gap, contact_reach)
-    pairs = overlapping_box_pairs(lo_a, hi_a, bvh_a, lo_b, hi_b, bvh_b, band)
+    pairs = overlapping_box_pairs(lo_a, hi_a, bvh_a, lo_b, hi_b, bvh_b, band, False)
     if not len(pairs):
         return []
     fa_col = np.repeat(pairs[:, 0], 7)

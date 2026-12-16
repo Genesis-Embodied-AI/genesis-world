@@ -9,7 +9,7 @@ from genesis.utils.mesh import build_bvh, bvh_stack_depth
 from .geometry import box_gap2, point_triangle_dist_sq
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def is_point_near(x, y, z, tris, bvh, tol_sq, p_buf, h_x, h_y, h_z, h_val, h_mask, hint_face=-1):
     """Return whether a query point lies within the squared tolerance of the mesh, using a hint face and cache."""
     if hint_face >= 0:
@@ -80,7 +80,7 @@ def find_twin(faces, faces_b, i_vb, i_va):
     return i_f_twin
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _are_tris_near(tris_new, hint_faces, n_tris, tris_in, bvh, tol_sq, p_buf, h_x, h_y, h_z, h_val, h_mask):
     """Return whether the centroids and edge midpoints of all replacement triangles stay within tolerance."""
     # Fail fast on triangle centroids first before checking all 3 edge midpoints

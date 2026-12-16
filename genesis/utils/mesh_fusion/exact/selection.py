@@ -190,7 +190,7 @@ def _pack_owner_face_bvhs(face_order, starts, ends, face_lower, face_upper):
     )
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _ray_cross_face(
     face,
     verts,

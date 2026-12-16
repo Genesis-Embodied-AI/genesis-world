@@ -25,7 +25,7 @@ def box_gap2(p, lo, hi):
     return gap_sq
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _clip_plane_count(src, n, dist_buf, nx, ny, nz, offset):
     for i_v in range(n):
         dist_buf[i_v] = src[i_v, 0] * nx + src[i_v, 1] * ny + src[i_v, 2] * nz - offset
@@ -39,7 +39,7 @@ def _clip_plane_count(src, n, dist_buf, nx, ny, nz, offset):
     return n_inside, n_crossings
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _clip_plane_write(src, n, dst, dist_buf):
     i_out = 0
     for i_v in range(n):
@@ -59,7 +59,7 @@ def _clip_plane_write(src, n, dst, dist_buf):
     return i_out
 
 
-@nb.njit(inline="always")
+@nb.njit(cache=True)
 def _clip_plane_buf(src, n, dst, dist_buf, nx, ny, nz, offset):
     """Clip src[:n] into dst, sizing dst and dist_buf to the classified count. Return (dst, dist_buf, count)."""
     if n == 0:
