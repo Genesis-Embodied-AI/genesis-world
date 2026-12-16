@@ -337,7 +337,7 @@ def _bridge_all(
             lin1 = e2[0] * px + e2[1] * py + e2[2] * pz
             det = q00 * q11 - q01 * q01
             trace = q00 + q11
-            if det > 1e-12 * trace * trace:
+            if det > np.finfo(np.float64).eps * trace * trace:
                 sol0 = (q11 * lin0 - q01 * lin1) / det
                 sol1 = (q00 * lin1 - q01 * lin0) / det
             elif trace > 0.0:

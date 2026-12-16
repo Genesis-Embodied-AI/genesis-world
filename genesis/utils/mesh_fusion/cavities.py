@@ -393,7 +393,6 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
 
     is_inward = is_definitely_inward.copy()
     inward_volumes: list[Fraction | None] = [None] * n_shells
-    inward_terms: list[list[tuple[int, int]] | None] = [None] * n_shells
     for i_s, shell in enumerate(shells_faces):
         if is_definitely_positive[i_s] or is_definitely_inward[i_s]:
             continue
@@ -406,7 +405,6 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         volume_upper = sum(-((-(numerator << shift)) // denominator) for numerator, denominator in terms)
         if volume_upper < 0:
             is_inward[i_s] = True
-            inward_terms[i_s] = terms
             continue
         exact_vol = _sum_exact_fractions(terms)
         if exact_vol < 0:
@@ -446,8 +444,7 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         # Compute exact rational volume only for cavities that survive the slab check and need the radius bound.
         volume = inward_volumes[i_s]
         if volume is None:
-            terms = inward_terms[i_s] if inward_terms[i_s] is not None else _exact_shell_terms(shells_faces[i_s])
-            volume = _sum_exact_fractions(terms)
+            volume = _sum_exact_fractions(_exact_shell_terms(shells_faces[i_s]))
             inward_volumes[i_s] = volume
         # In a convex void containing a ball of radius r, the pyramids from its
         # center to every face give 3*volume >= r*surface_area. A lower bound on

@@ -1235,7 +1235,7 @@ def _fuse_collision_submeshes(
     if cached_fused is None:
         try:
             fused = fuse_meshes(submeshes, max_gap=max_gap)
-        except RuntimeError:
+        except (RuntimeError, ValueError):
             fused = None
         if fused is not None:
             cached_fused = (fused.verts, fused.faces)
