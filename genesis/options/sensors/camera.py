@@ -44,8 +44,8 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
     fov : float
         Vertical field of view in degrees. Default is 60.0.
     offset_T : array-like, shape (4, 4), optional
-        4x4 transformation matrix specifying the camera's pose relative to the attached link.
-        If provided, this takes priority over pos_offset and euler_offset. Default is None.
+        4x4 transformation matrix specifying the camera's pose relative to the attached link. If provided, this takes
+        priority over pos, lookat and up. Default is None.
     """
 
     res: PositiveVec2IType = (512, 512)

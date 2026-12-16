@@ -30,7 +30,7 @@ from genesis.utils.raycast_qd import (
 from .base_sensor import (
     FieldSpec,
     KinematicSensorArrayMixin,
-    LinkPoseSensorMixin,
+    OffsettableSensorMixin,
     OptionsT,
     ScalarFieldPipelineState,
     ScalarImperfectionData,
@@ -524,7 +524,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         return markers
 
 
-class RaycasterSensor(LinkPoseSensorMixin, SimpleSensor[RaycasterOptions, RaycasterSensorArray]):
+class RaycasterSensor(OffsettableSensorMixin, SimpleSensor[RaycasterOptions, RaycasterSensorArray]):
     """Handle of a raycaster sensor."""
 
     @gs.assert_built

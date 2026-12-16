@@ -151,21 +151,9 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
 
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
-
-    The offsets of the sensor are taken in the frame of the link it is attached to (see ``Scene.add_sensor``), so the
-    same options attach the same sensor to the same link of any identical entity.
-
-    Parameters
-    ----------
-    pos_offset : array-like[float, float, float], optional
-        The positional offset of the sensor from the link.
-    euler_offset : array-like[float, float, float], optional
-        The rotational offset of the sensor from the link in degrees.
     """
 
     link_idx_local: NonNegativeInt = Field(default=0, exclude=True, repr=False)
-    pos_offset: Vec3FType = (0.0, 0.0, 0.0)
-    euler_offset: Vec3FType = (0.0, 0.0, 0.0)
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
@@ -175,6 +163,25 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
                 "'link.add_sensor(...)' instead."
             )
             warn_once(type(self), msg)
+
+
+class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
+    """
+    Options for sensors mounted at a fixed pose on their link, which frames their measurements.
+
+    The offsets are taken in the frame of the link the sensor is attached to (see ``Scene.add_sensor``), so the same
+    options attach the same sensor to the same link of any identical entity, and in the world frame for a static sensor.
+
+    Parameters
+    ----------
+    pos_offset : array-like[float, float, float], optional
+        The positional offset of the sensor from the link, or from the world origin for a static sensor.
+    euler_offset : array-like[float, float, float], optional
+        The rotational offset of the sensor from the link in degrees, or from the world frame for a static sensor.
+    """
+
+    pos_offset: Vec3FType = (0.0, 0.0, 0.0)
+    euler_offset: Vec3FType = (0.0, 0.0, 0.0)
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -483,7 +490,7 @@ class TemperatureGrid(
             warn_once(type(self), "The key -1 of 'properties_dict' is deprecated. Set 'default_properties' instead.")
 
 
-class IMU(RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
+class IMU(OffsettableSensorOptionsMixin["IMUSensor"], RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
     """
     IMU sensor returns the linear acceleration (accelerometer) and angular velocity (gyroscope)
     of the associated entity link.
@@ -618,7 +625,7 @@ class SurfaceDistanceProbe(
     track_link_idx: LinksIdxType = ()
 
 
-class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOptions["RaycasterSensor"]):
+class Raycaster(OffsettableSensorOptionsMixin["RaycasterSensor"], SimpleSensorOptions["RaycasterSensor"]):
     """
     Raycaster sensor that performs ray casting to get distance measurements and point clouds.
 
@@ -633,7 +640,8 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
     no_hit_value : float, optional
         The value to return for no hit. Defaults to max_range if not specified.
     return_world_frame : bool, optional
-        Whether to return points in the world frame. Defaults to False (sensor local frame).
+        Whether to return points in the world frame. Defaults to False, where each point is the hit relative to its ray
+        start, along the axes of the sensor frame (the link frame rotated by ``euler_offset``).
     return_points : bool, optional
         Whether to return the per-ray hit points. Defaults to True. When False, ``read().points`` is None and only
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.
