@@ -83,81 +83,25 @@ def find_twin(faces, faces_b, i_vb, i_va):
 @nb.njit(cache=True)
 def _are_tris_near(tris_new, hint_faces, n_tris, tris_in, bvh, tol_sq, p_buf, h_x, h_y, h_z, h_val, h_mask):
     """Return whether the centroids and edge midpoints of all replacement triangles stay within tolerance."""
-    # Fail fast on triangle centroids first before checking all 3 edge midpoints
-    for i_t in range(n_tris):
-        i_f_hint = hint_faces[i_t]
-        x1, y1, z1 = tris_new[i_t, 0, 0], tris_new[i_t, 0, 1], tris_new[i_t, 0, 2]
-        x2, y2, z2 = tris_new[i_t, 1, 0], tris_new[i_t, 1, 1], tris_new[i_t, 1, 2]
-        x3, y3, z3 = tris_new[i_t, 2, 0], tris_new[i_t, 2, 1], tris_new[i_t, 2, 2]
-        if not is_point_near(
-            (x1 + x2 + x3) / 3.0,
-            (y1 + y2 + y3) / 3.0,
-            (z1 + z2 + z3) / 3.0,
-            tris_in,
-            bvh,
-            tol_sq,
-            p_buf,
-            h_x,
-            h_y,
-            h_z,
-            h_val,
-            h_mask,
-            i_f_hint,
-        ):
-            return False
-    for i_t in range(n_tris):
-        i_f_hint = hint_faces[i_t]
-        x1, y1, z1 = tris_new[i_t, 0, 0], tris_new[i_t, 0, 1], tris_new[i_t, 0, 2]
-        x2, y2, z2 = tris_new[i_t, 1, 0], tris_new[i_t, 1, 1], tris_new[i_t, 1, 2]
-        x3, y3, z3 = tris_new[i_t, 2, 0], tris_new[i_t, 2, 1], tris_new[i_t, 2, 2]
-        if not is_point_near(
-            0.5 * (x1 + x2),
-            0.5 * (y1 + y2),
-            0.5 * (z1 + z2),
-            tris_in,
-            bvh,
-            tol_sq,
-            p_buf,
-            h_x,
-            h_y,
-            h_z,
-            h_val,
-            h_mask,
-            i_f_hint,
-        ):
-            return False
-        if not is_point_near(
-            0.5 * (x2 + x3),
-            0.5 * (y2 + y3),
-            0.5 * (z2 + z3),
-            tris_in,
-            bvh,
-            tol_sq,
-            p_buf,
-            h_x,
-            h_y,
-            h_z,
-            h_val,
-            h_mask,
-            i_f_hint,
-        ):
-            return False
-        if not is_point_near(
-            0.5 * (x1 + x3),
-            0.5 * (y1 + y3),
-            0.5 * (z1 + z3),
-            tris_in,
-            bvh,
-            tol_sq,
-            p_buf,
-            h_x,
-            h_y,
-            h_z,
-            h_val,
-            h_mask,
-            i_f_hint,
-        ):
-            return False
+    # Fail fast on triangle centroids first before checking all 3 edge midpoints.
+    for i_pass in range(2):
+        for i_t in range(n_tris):
+            i_f_hint = hint_faces[i_t]
+            x1, y1, z1 = tris_new[i_t, 0, 0], tris_new[i_t, 0, 1], tris_new[i_t, 0, 2]
+            x2, y2, z2 = tris_new[i_t, 1, 0], tris_new[i_t, 1, 1], tris_new[i_t, 1, 2]
+            x3, y3, z3 = tris_new[i_t, 2, 0], tris_new[i_t, 2, 1], tris_new[i_t, 2, 2]
+            n_pts = 1 if i_pass == 0 else 3
+            for i_p in range(n_pts):
+                if i_pass == 0:
+                    qx, qy, qz = (x1 + x2 + x3) / 3.0, (y1 + y2 + y3) / 3.0, (z1 + z2 + z3) / 3.0
+                elif i_p == 0:
+                    qx, qy, qz = 0.5 * (x1 + x2), 0.5 * (y1 + y2), 0.5 * (z1 + z2)
+                elif i_p == 1:
+                    qx, qy, qz = 0.5 * (x2 + x3), 0.5 * (y2 + y3), 0.5 * (z2 + z3)
+                else:
+                    qx, qy, qz = 0.5 * (x1 + x3), 0.5 * (y1 + y3), 0.5 * (z1 + z3)
+                if not is_point_near(qx, qy, qz, tris_in, bvh, tol_sq, p_buf, h_x, h_y, h_z, h_val, h_mask, i_f_hint):
+                    return False
     return True
 
 

@@ -322,9 +322,11 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
     n_shells = components.max() + 1
     if n_shells == 1:
         return faces
-    shells_faces = [faces[components == shell] for shell in range(n_shells)]
+    comp_order = np.argsort(components, kind="mergesort")
+    comp_splits = np.cumsum(np.bincount(components, minlength=n_shells))[:-1]
+    shells_faces = np.split(faces[comp_order], comp_splits)
     shells_vertices = [np.unique(shell) for shell in shells_faces]
-    # Fast float64 certified positive-volume filter: skips big-int volume computation on outer solid shells.
+    # Fast float64 certified signed-volume filter: skips big-int volume computation on certified shells.
     used_all = np.unique(faces)
     v_float = np.empty((len(vertices), 3), dtype=np.float64)
     pts_used = vertices[used_all]
@@ -332,6 +334,7 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         [[int(p[0]) / int(p[3]), int(p[1]) / int(p[3]), int(p[2]) / int(p[3])] for p in pts_used], dtype=np.float64
     )
     is_definitely_positive = np.zeros(n_shells, dtype=bool)
+    is_definitely_inward = np.zeros(n_shells, dtype=bool)
     f_lo = np.empty((n_shells, 3), dtype=np.float64)
     f_hi = np.empty((n_shells, 3), dtype=np.float64)
     eps64 = np.finfo(np.float64).eps
@@ -358,15 +361,15 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         )
         bound = tri_bound.sum()
         vol6 = det.sum()
-        if np.isfinite(vol6) and np.isfinite(bound) and vol6 > bound:
-            is_definitely_positive[i_s] = True
+        if np.isfinite(vol6) and np.isfinite(bound):
+            if vol6 > bound:
+                is_definitely_positive[i_s] = True
+            elif vol6 < -bound:
+                is_definitely_inward[i_s] = True
     if is_definitely_positive.all():
         return faces
 
-    inward_volumes = [None] * n_shells
-    for i_s, shell in enumerate(shells_faces):
-        if is_definitely_positive[i_s]:
-            continue
+    def _exact_shell_terms(shell):
         terms = []
         for v1, v2, v3 in vertices[shell]:
             determinant = sum(
@@ -378,29 +381,48 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
                 for axis in range(3)
             )
             terms.append((determinant, int(v1[3]) * int(v2[3]) * int(v3[3])))
-        exponent = max(abs(numerator).bit_length() - denominator.bit_length() for numerator, denominator in terms)
-        shift = max(0, 128 - exponent)
-        volume_lower = sum((numerator << shift) // denominator for numerator, denominator in terms)
-        if volume_lower > 0:
-            continue
+        return terms
+
+    def _sum_exact_fractions(terms):
         frac_terms = [Fraction(numerator, denominator) for numerator, denominator in terms]
         while len(frac_terms) > 1:
             frac_terms = [frac_terms[i_t] + frac_terms[i_t + 1] for i_t in range(0, len(frac_terms) - 1, 2)] + (
                 frac_terms[-1:] if len(frac_terms) % 2 else []
             )
-        if frac_terms[0] < 0:
-            inward_volumes[i_s] = frac_terms[0]
+        return frac_terms[0]
+
+    is_inward = is_definitely_inward.copy()
+    inward_volumes: list[Fraction | None] = [None] * n_shells
+    inward_terms: list[list[tuple[int, int]] | None] = [None] * n_shells
+    for i_s, shell in enumerate(shells_faces):
+        if is_definitely_positive[i_s] or is_definitely_inward[i_s]:
+            continue
+        terms = _exact_shell_terms(shell)
+        exponent = max(abs(numerator).bit_length() - denominator.bit_length() for numerator, denominator in terms)
+        shift = max(0, 128 - exponent)
+        volume_lower = sum((numerator << shift) // denominator for numerator, denominator in terms)
+        if volume_lower > 0:
+            continue
+        volume_upper = sum(-((-(numerator << shift)) // denominator) for numerator, denominator in terms)
+        if volume_upper < 0:
+            is_inward[i_s] = True
+            inward_terms[i_s] = terms
+            continue
+        exact_vol = _sum_exact_fractions(terms)
+        if exact_vol < 0:
+            is_inward[i_s] = True
+            inward_volumes[i_s] = exact_vol
     is_kept = np.ones(n_shells, dtype=bool)
     diameter_squared = Fraction.from_float(float(diameter)) ** 2
-    for i_s, volume in enumerate(inward_volumes):
-        if volume is None:
+    for i_s in range(n_shells):
+        if not is_inward[i_s]:
             continue
         # Filling an enclosing cavity also removes its solid islands. Defer any potential nesting to fill_cavities.
         lo_s = np.nextafter(f_lo[i_s], -np.inf)
         hi_s = np.nextafter(f_hi[i_s], np.inf)
         is_nested = False
         for j_s in range(n_shells):
-            if j_s == i_s or inward_volumes[j_s] is not None:
+            if j_s == i_s or is_inward[j_s]:
                 continue
             if np.all(lo_s <= f_lo[j_s]) and np.all(f_hi[j_s] <= hi_s):
                 is_nested = True
@@ -408,10 +430,7 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         if is_nested:
             continue
         # Floating PCA proposes a direction only. The width certificate below uses the original rational vertices.
-        pts_s = vertices[shells_vertices[i_s]]
-        rounded = np.array(
-            [[float(Fraction(int(value), int(point[3]))) for value in point[:3]] for point in pts_s], dtype=np.float64
-        )
+        rounded = v_float[shells_vertices[i_s]]
         relative = rounded - rounded.mean(axis=0)
         covariance = relative.T @ relative
         if not np.isfinite(covariance).all():
@@ -424,6 +443,12 @@ def fill_thin_exact_cavities(vertices, faces, diameter):
         if _slab_excludes_ball(vertices[shells_vertices[i_s]], normal, diameter_squared):
             is_kept[i_s] = False
             continue
+        # Compute exact rational volume only for cavities that survive the slab check and need the radius bound.
+        volume = inward_volumes[i_s]
+        if volume is None:
+            terms = inward_terms[i_s] if inward_terms[i_s] is not None else _exact_shell_terms(shells_faces[i_s])
+            volume = _sum_exact_fractions(terms)
+            inward_volumes[i_s] = volume
         # In a convex void containing a ball of radius r, the pyramids from its
         # center to every face give 3*volume >= r*surface_area. A lower bound on
         # area therefore gives a conservative upper bound on the possible radius.

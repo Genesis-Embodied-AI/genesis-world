@@ -1171,6 +1171,19 @@ def _is_valid_fusion_submesh(verts: np.ndarray, faces: np.ndarray) -> bool:
     return bool(np.isfinite(norm_len).all() and (norm_len > 0.0).all())
 
 
+def _split_positive_shells(verts: np.ndarray, faces: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Split a closed multi-component mesh into separate shells when every component has positive volume."""
+    comp_idx, vols = get_shell_volumes(verts, faces)
+    if len(vols) <= 1 or (vols <= 0.0).any():
+        return [(verts, faces)]
+    shells = []
+    for i_c in range(len(vols)):
+        comp_faces = faces[comp_idx == i_c]
+        used_v, inv_v = np.unique(comp_faces, return_inverse=True)
+        shells.append((np.ascontiguousarray(verts[used_v], dtype=np.float64), inv_v.reshape((-1, 3))))
+    return shells
+
+
 def _fuse_collision_submeshes(
     raw_submeshes: Sequence[tuple[np.ndarray, np.ndarray]], watertighten: int
 ) -> tuple[np.ndarray, np.ndarray] | None:
@@ -1193,28 +1206,45 @@ def _fuse_collision_submeshes(
             faces_sub = np.ascontiguousarray(cached_sub[1], dtype=np.int64)
             if not _is_valid_fusion_submesh(verts_sub, faces_sub):
                 return None
-        if get_signed_volume(verts_sub, faces_sub) < 0.0:
-            faces_sub = faces_sub[:, [0, 2, 1]]
-        submeshes.append((verts_sub, faces_sub))
+        for shell_v, shell_f in _split_positive_shells(verts_sub, faces_sub):
+            if get_signed_volume(shell_v, shell_f) < 0.0:
+                shell_f = shell_f[:, [0, 2, 1]]
+            submeshes.append((shell_v, shell_f))
 
     if len(submeshes) < 2:
         return None
     verts_all = np.concatenate([verts_sub for verts_sub, _ in submeshes])
     offsets = np.cumsum([0, *(len(verts_sub) for verts_sub, _ in submeshes[:-1])])
     faces_all = np.concatenate([faces_sub + offset for (_, faces_sub), offset in zip(submeshes, offsets)])
+    owner_face_counts = tuple(len(faces_sub) for _, faces_sub in submeshes)
     diag = float(np.linalg.norm(verts_all.max(axis=0) - verts_all.min(axis=0)))
     max_gap = min(FUSE_MAX_GAP_REL * diag, FUSE_MAX_GAP_ABS)
     if max_gap <= 0.0:
         return None
     cache = MeshCache(
-        get_wt_cache_dir(), "fuse", verts_all, faces_all, FUSE_MAX_GAP_REL, FUSE_MAX_GAP_ABS, WT_CACHE_VERSION
+        get_wt_cache_dir(),
+        "fuse",
+        verts_all,
+        faces_all,
+        owner_face_counts,
+        FUSE_MAX_GAP_REL,
+        FUSE_MAX_GAP_ABS,
+        WT_CACHE_VERSION,
     )
     cached_fused = cache.load()
     if cached_fused is None:
-        fused = fuse_meshes(submeshes, max_gap=max_gap)
+        try:
+            fused = fuse_meshes(submeshes, max_gap=max_gap)
+        except RuntimeError:
+            fused = None
         if fused is not None:
             cached_fused = (fused.verts, fused.faces)
             cache.save(cached_fused)
+        else:
+            cache.save((np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)))
+            return None
+    if len(cached_fused[1]) == 0:
+        return None
     return cached_fused
 
 
@@ -1431,32 +1461,22 @@ def _postprocess_collision_geoms_impl(
                 # A single mesh geom may contain multiple disconnected solid shells (for example, submeshes
                 # concatenated by merge_submeshes_for_collision or an authored multi-part OBJ/GLB). Fuse them
                 # when every shell has positive volume (leaving authored hollow meshes with inward cavities intact).
-                n_comp, comp_idx = igl.facet_components(tmesh.faces)
-                if n_comp > 1:
-                    comp_submeshes = []
-                    has_cavity_shell = False
-                    for i_c in range(n_comp):
-                        comp_faces = tmesh.faces[comp_idx == i_c]
-                        used_v, inv_v = np.unique(comp_faces, return_inverse=True)
-                        comp_v = tmesh.vertices[used_v]
-                        comp_f = inv_v.reshape((-1, 3))
-                        if get_signed_volume(comp_v, comp_f) < 0.0:
-                            has_cavity_shell = True
-                            break
-                        comp_submeshes.append((comp_v, comp_f))
-                    if not has_cavity_shell:
-                        is_multi_shell = True
-                        cached_fused = _fuse_collision_submeshes(comp_submeshes, watertighten)
-                        if cached_fused is not None:
-                            v_out, f_out = cached_fused
-                            fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
-                            metadata = g_info["mesh"].metadata.copy()
-                            metadata["merged"] = True
-                            metadata["watertightened"] = True
-                            g_info["mesh"] = gs.Mesh.from_trimesh(
-                                mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
-                            )
-                            continue
+                verts_c = np.ascontiguousarray(tmesh.vertices, dtype=np.float64)
+                faces_c = np.ascontiguousarray(tmesh.faces, dtype=np.int64)
+                _, vols_c = get_shell_volumes(verts_c, faces_c)
+                if len(vols_c) > 1 and (vols_c > 0.0).all():
+                    is_multi_shell = True
+                    cached_fused = _fuse_collision_submeshes([(verts_c, faces_c)], watertighten)
+                    if cached_fused is not None:
+                        v_out, f_out = cached_fused
+                        fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
+                        metadata = g_info["mesh"].metadata.copy()
+                        metadata["merged"] = True
+                        metadata["watertightened"] = True
+                        g_info["mesh"] = gs.Mesh.from_trimesh(
+                            mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
+                        )
+                        continue
             if (
                 not is_fused
                 and not is_multi_shell

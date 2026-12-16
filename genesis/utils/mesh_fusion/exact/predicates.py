@@ -12,7 +12,7 @@ def integer_coordinates(coordinates: np.ndarray) -> tuple[np.ndarray, int]:
     return numerators, denominator
 
 
-@nb.njit(cache=True, inline="always")
+@nb.njit(cache=True)
 def plane_value(origin, normal, products, point, epsilon, underflow):
     """Evaluate a triangle plane at point and bound the floating-point error."""
     w0, w1, w2 = point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]
@@ -59,7 +59,7 @@ def orientation_bounds(first, second, third, fourth):
     return value, error
 
 
-@nb.njit(cache=True, inline="always")
+@nb.njit(cache=True)
 def orientation_interval_2d(lower, upper, a, b, c, x, y):
     """Enclose 2D projected orientation with outward-rounded interval arithmetic."""
     ux0 = np.nextafter(lower[b, x] - upper[a, x], -np.inf)

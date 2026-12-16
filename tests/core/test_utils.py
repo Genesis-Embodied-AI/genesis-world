@@ -842,6 +842,40 @@ def test_mesh_fusion(tmp_path):
     assert fused_tmesh.is_watertight and fused_tmesh.is_winding_consistent
     assert_allclose(fused_tmesh.volume, 1.5, rtol=1e-5)
 
+    # Multi-shell submesh inside a fused group splits its overlapping positive-volume shells into separate owners
+    # so internal overlaps are unioned rather than left as interior faces.
+    box_third = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    box_third.apply_translation((1.0, 0.0, 0.0))
+    multi_shell_sub = trimesh.util.concatenate((box_a.copy(), box_overlap.copy()))
+    multi_group_infos = [
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(multi_shell_sub, surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+        {
+            "type": gs.GEOM_TYPE.MESH,
+            "mesh": gs.Mesh.from_trimesh(box_third, surface=gs.surfaces.Collision()),
+            "pos": gu.zero_pos(),
+            "quat": gu.identity_quat(),
+        },
+    ]
+    multi_fused = mu.postprocess_collision_geoms(
+        multi_group_infos,
+        decimate=False,
+        decimate_face_num=500,
+        decimate_aggressiveness=2,
+        convexify=False,
+        decompose_error_threshold=0.15,
+        coacd_options=gs.options.CoacdOptions(),
+        watertighten=5,
+    )
+    assert len(multi_fused) == 1
+    multi_tmesh = multi_fused[0]["mesh"].trimesh
+    assert multi_tmesh.is_watertight and multi_tmesh.is_winding_consistent
+    assert_allclose(multi_tmesh.volume, 2.0, rtol=1e-5)
+
     # Mixed group with an open sub-mesh repairs the open part individually before exact fusion.
     box_open = trimesh.Trimesh(vertices=box_overlap.vertices, faces=box_overlap.faces[1:], process=False)
     mixed_infos = [

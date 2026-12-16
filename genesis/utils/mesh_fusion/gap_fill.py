@@ -5,7 +5,7 @@ import itertools
 import igl
 import numba as nb
 import numpy as np
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import ConvexHull, QhullError, cKDTree
 
 from genesis.utils.misc import unique_rows
 
@@ -91,7 +91,11 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
                     [np.concatenate((c.polygon - embed * c.directions, c.ends + embed * c.directions)) for c in group],
                     axis=0,
                 )
-                hull = ConvexHull(pts)
+                try:
+                    hull = ConvexHull(pts)
+                except QhullError:
+                    fallback_cells.extend(group)
+                    continue
                 hull_verts = pts[hull.vertices]
                 index = np.full(len(pts), -1, dtype=np.int64)
                 index[hull.vertices] = np.arange(len(hull.vertices))
@@ -132,6 +136,7 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
                     TOP_REL * resolution,
                     NOTCH_REL * resolution,
                     TWIST_REL * resolution,
+                    bvh_b=precomps[i_b].bvh,
                 )
                 if sweep is None:
                     continue
@@ -313,7 +318,10 @@ def _exact_int64_containment(pts, hull_verts, f, p_idx, f_idx):
 
 def hull_mesh(pts):
     """Return an outward-oriented triangle mesh of the convex hull of points."""
-    hull = ConvexHull(pts)
+    try:
+        hull = ConvexHull(pts)
+    except QhullError:
+        return exact_hull_mesh(pts)
     verts = pts[hull.vertices]
     index = np.full(len(pts), -1)
     index[hull.vertices] = np.arange(len(hull.vertices))
@@ -493,6 +501,7 @@ def build_sweep(
     top_tol: float,
     notch_tol: float,
     twist_tol: float,
+    bvh_b=None,
 ):
     """Closed mesh swept by the gap segments starting on the footprint cells.
 
@@ -675,7 +684,9 @@ def build_sweep(
     gap = np.linalg.norm(tops - np.concatenate([points, np.zeros((len(tops) - n_points, 3))]), axis=1)
     gap[n_points:] = np.inf
     # A clamped mitre leaves the offset of B shallower than 'shell' near a sharp vertex, where a top stops shallower.
-    _, tops_face, _ = igl.point_mesh_squared_distance(tops, mesh_b.verts, mesh_b.faces)
+    tree_b = igl.AABB()
+    tree_b.init(mesh_b.verts, mesh_b.faces)
+    _, tops_face, _ = tree_b.squared_distance(mesh_b.verts, mesh_b.faces, tops)
     pull = np.minimum(np.minimum(shell, 0.5 * gap), 0.5 * depth_b[tops_face])
     verts = np.concatenate([bottoms - shell * bottoms_dir, tops - pull[:, None] * tops_dir])
     a, b, ta_x, tb_x = fwd.T
@@ -733,11 +744,13 @@ def build_sweep(
             if not mids_list:
                 break
             mids = np.array(mids_list, dtype=np.float64)
-            dist_sq, _, closest = igl.point_mesh_squared_distance(mids, mesh_b.verts, mesh_b.faces)
+            dist_sq, _, closest = tree_b.squared_distance(mesh_b.verts, mesh_b.faces, mids)
             far_idx = np.flatnonzero(dist_sq > shell_sq)
             is_out = np.zeros(len(mids), dtype=bool)
             if len(far_idx):
-                is_out[far_idx] = winding_numbers(mesh_b.verts, mesh_b.faces, mids[far_idx]) < 0.5
+                is_out[far_idx] = (
+                    winding_numbers(mesh_b.verts, mesh_b.faces, mids[far_idx], bvh=bvh_b, assume_closed=True) < 0.5
+                )
             c_pending = [[] for _ in chord_keys]
             for ci, (i, j), mid, c_pt, d_sq, out in zip(flat_ci, flat_ij, mids, closest, dist_sq, is_out):
                 if not out or d_sq <= shell_sq:
