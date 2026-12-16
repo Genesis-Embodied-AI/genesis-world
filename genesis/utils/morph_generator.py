@@ -47,25 +47,30 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     # The shell is the level set of the distance to the geoms offset by the thickness, cut half a node off the geoms,
     # since the grid rounds their edges inward by up to that much. The grid resolves the thickness with three nodes and
-    # extends two nodes past the surface, its size being bounded.
-    N_NODES_MAX = 128
+    # extends two nodes past the surface. The distance is computed on the nodes near each geom alone, since the others
+    # lie farther than the padding from every geom.
+    N_NODES_MAX = 1 << 22
     spacing = thickness / 3.0
+    padding = thickness + 2.0 * spacing
     geoms_verts = np.concatenate([verts for verts, _ in geoms_mesh])
-    geoms_lower, geoms_upper = geoms_verts.min(axis=0), geoms_verts.max(axis=0)
-    extent = (geoms_upper - geoms_lower).max()
-    if extent / spacing + 11 > N_NODES_MAX:
+    lower = geoms_verts.min(axis=0) - padding
+    n_nodes_axis = np.floor((geoms_verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
+    if np.prod(n_nodes_axis) > N_NODES_MAX:
         gs.raise_exception(
-            f"The links span {extent:.3g} m, too large to wrap in a shell thinner than "
-            f"{3.0 * extent / (N_NODES_MAX - 11):.3g} m, got {thickness} m."
+            f"The links span a box of {(n_nodes_axis - 1) * spacing} m, too large to wrap in a shell of thickness "
+            f"{thickness} m."
         )
-    lower, upper = geoms_lower - thickness - 2.0 * spacing, geoms_upper + thickness + 2.0 * spacing
-    nodes_axis = [np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)]
-    nodes = np.stack(np.meshgrid(*nodes_axis, indexing="ij"), axis=-1).reshape((-1, 3))
-    nodes_dist = np.min([igl.signed_distance(nodes, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+    nodes_dist = np.full(n_nodes_axis, padding)
+    for verts, faces in geoms_mesh:
+        nodes_start = np.floor((verts.min(axis=0) - padding - lower) / spacing).astype(np.int64).clip(0)
+        nodes_end = np.ceil((verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
+        nodes_end = np.minimum(nodes_end, n_nodes_axis)
+        nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
+        region = tuple(map(slice, nodes_start, nodes_end))
+        geom_dist = igl.signed_distance((lower + spacing * nodes_idx).reshape((-1, 3)), verts, faces)[0]
+        nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
     nodes_level = np.maximum(nodes_dist - thickness, 0.5 * spacing - nodes_dist)
-    verts, faces, *_ = marching_cubes(
-        nodes_level.reshape(tuple(map(len, nodes_axis))), level=0.0, spacing=(spacing,) * 3
-    )
+    verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)
     mesh = trimesh.Trimesh(vertices=lower + verts, faces=faces, process=False)
     # MeshSet is the morph taking a mesh held in memory
     return gs.morphs.MeshSet(files=[mesh], poss=[(0.0, 0.0, 0.0)], eulers=[(0.0, 0.0, 0.0)], scale=1.0)
