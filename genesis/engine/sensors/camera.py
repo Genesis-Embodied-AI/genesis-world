@@ -36,7 +36,7 @@ from genesis.vis.rasterizer_context import RasterizerContext
 from .base_sensor import (
     ArrayT,
     KinematicSensorArrayMixin,
-    LinkPoseSensorMixin,
+    OffsettableSensorMixin,
     OptionsT,
     Sensor,
     SensorArray,
@@ -561,7 +561,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         return CameraReturnType(rgb=rgb)
 
 
-class CameraSensor(LinkPoseSensorMixin, Sensor[OptionsT, ArrayT]):
+class CameraSensor(OffsettableSensorMixin, Sensor[OptionsT, ArrayT]):
     """Handle of one camera: `read` renders its RGB frame from the current state of the scene."""
 
     @gs.assert_built

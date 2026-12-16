@@ -110,6 +110,8 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         scene.add_sensor(gs.sensors.Contact())
     with pytest.raises(gs.GenesisException, match="is attached to an entity"):
         scene.add_sensor(gs.sensors.ContactForce())
+    with pytest.raises(gs.GenesisException, match="pos_offset"):
+        gs.sensors.ContactForce(pos_offset=(0.0, 0.0, 0.1))
     scene.build(n_envs=n_envs)
 
     # Move CoM to get unbalanced forces on each contact points
