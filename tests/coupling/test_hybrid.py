@@ -53,6 +53,13 @@ def test_link_attachment(show_viewer):
         ),
         material=gs.materials.MPM.Elastic(),
     )
+    far_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(3.0, 0.45, 0.2),
+            size=(0.05, 0.05, 0.05),
+            fixed=True,
+        ),
+    )
     arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
     with pytest.raises(gs.GenesisException, match="thickness"):
         link_shell(arm_links, thickness=0.0)
@@ -62,6 +69,9 @@ def test_link_attachment(show_viewer):
         link_shell(arm_links, thickness=1e-3)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
+    # Links far apart wrap in a shell around each of them
+    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=THICKNESS).files[0].vertices
+    assert (shell_verts[:, 0] < 1.0).any() and (shell_verts[:, 0] > 2.9).any()
     skin_spec = gs.entities.MPM(
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
