@@ -632,7 +632,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self.substep_pre_coupling()
         self._coupler.couple()
         self.substep_post_coupling()
-        self._coupler.postprocess()
+        # The springs attaching MPM particles to rigid links read the state both solvers reached in the substep
+        if isinstance(self._coupler, LegacyCoupler):
+            self._coupler.postprocess()
         if self.rigid_solver.is_active:
             self.rigid_solver.flush_external_wrenches()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
