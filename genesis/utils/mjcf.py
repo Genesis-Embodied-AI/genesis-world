@@ -299,6 +299,32 @@ def parse_xml(morph, surface, rigid_options=None):
                 "'enable_rolling_friction' to honor the parsed coefficients."
             )
 
+        # The scene options alone set up the simulation, so every field of <option> that the model moves away from its
+        # MuJoCo default is dropped, the friction cone aside (warned about above). The fields are listed by reflection,
+        # since they change with the MuJoCo version. Each enum of flags ends with a count, which names no flag.
+        opt_default = mujoco.MjOption()
+        options_ignored = [
+            name
+            for name in dir(mj.opt)
+            if not name.startswith("_")
+            and name not in ("cone", "disableflags", "enableflags")
+            and not np.allclose(getattr(mj.opt, name), getattr(opt_default, name), atol=gs.EPS)
+        ]
+        for flags, flags_default, flag_type, flag_states in (
+            (mj.opt.disableflags, opt_default.disableflags, mujoco.mjtDisableBit, ("enable", "disable")),
+            (mj.opt.enableflags, opt_default.enableflags, mujoco.mjtEnableBit, ("disable", "enable")),
+        ):
+            for flag_name, flag in flag_type.__members__.items():
+                if "_" in flag_name and (flags ^ flags_default) & flag:
+                    flag_attrib = flag_name.split("_", 1)[1].lower()
+                    options_ignored.append(f"flag {flag_attrib}={flag_states[bool(flags & flag)]}")
+        if options_ignored:
+            gs.logger.warning(
+                "(MJCF) The model sets simulation options in <option> that Genesis ignores: "
+                f"{', '.join(options_ignored)}. Genesis takes them from 'gs.options.SimOptions' and "
+                "'gs.options.RigidOptions' instead."
+            )
+
     return l_infos, links_j_infos, links_g_infos, eqs_info
 
 

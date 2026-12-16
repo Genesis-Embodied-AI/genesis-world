@@ -114,6 +114,26 @@ def test_mjcf_exclude_ground_plane(box_plan):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["hinge_box_options"])
+def test_mjcf_option_warning(xml_path, caplog):
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        scene.add_entity(
+            gs.morphs.MJCF(
+                file=xml_path,
+            )
+        )
+
+    # The gravity set to its default and the friction cone that the rigid options honor stay out of the list
+    (message,) = (record.getMessage() for record in caplog.records if "<option>" in record.getMessage())
+    assert "ignores: impratio, integrator, timestep, flag contact=disable, flag energy=enable." in message
+
+
+@pytest.mark.required
 def test_urdf_parsing(show_viewer, tol):
     POS_OFFSET = 0.8
     WOLRD_QUAT = np.array([1.0, 1.0, -0.3, +0.3])

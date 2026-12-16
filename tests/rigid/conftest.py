@@ -95,6 +95,21 @@ def box_plan():
 
 
 @pytest.fixture(scope="session")
+def hinge_box_options():
+    """Generate an MJCF model for a hinged box whose <option> sets solver fields, flags, the elliptic friction cone, and
+    the gravity at its MuJoCo default."""
+    mjcf = ET.Element("mujoco", model="hinge_box_options")
+    option = ET.SubElement(
+        mjcf, "option", timestep="0.005", impratio="10", integrator="implicitfast", gravity="0 0 -9.81", cone="elliptic"
+    )
+    ET.SubElement(option, "flag", contact="disable", energy="enable")
+    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="box")
+    ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.1")
+    ET.SubElement(body, "joint", name="box_hinge", type="hinge")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def free_boxes_and_slider():
     """Generate an MJCF model for two free boxes a thousandfold apart in mass resting on a plane, each with an off-
     center inertial frame, and a box sliding on the world along one axis with a rotor armature.
