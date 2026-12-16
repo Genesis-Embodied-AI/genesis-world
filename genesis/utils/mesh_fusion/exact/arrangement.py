@@ -174,22 +174,18 @@ def _filtered_direction_order(lower, upper, origins, faces, axes, order, starts,
     return unresolved
 
 
-@nb.njit(cache=True)
 def _isolated_incidences(edges, edge_face_idx, incidences):
-    present = np.zeros(len(incidences), dtype=np.bool_)
-    for edge in range(len(edges)):
-        face = edge_face_idx[edge]
-        for corner in range(2):
-            vertex = edges[edge, corner]
-            low, high = 0, len(incidences)
-            while low < high:
-                middle = (low + high) // 2
-                if incidences[middle, 0] < vertex or (incidences[middle, 0] == vertex and incidences[middle, 1] < face):
-                    low = middle + 1
-                else:
-                    high = middle
-            assert low < len(incidences) and incidences[low, 0] == vertex and incidences[low, 1] == face
-            present[low] = True
+    if len(incidences) == 0:
+        return np.empty(0, dtype=np.int64)
+    if len(edges) == 0:
+        return np.arange(len(incidences), dtype=np.int64)
+    stride = int(max(incidences[:, 1].max(), edge_face_idx.max())) + 1
+    inc_keys = incidences[:, 0] * stride + incidences[:, 1]
+    query_keys = np.concatenate((edges[:, 0] * stride + edge_face_idx, edges[:, 1] * stride + edge_face_idx))
+    pos = np.searchsorted(inc_keys, query_keys)
+    assert (pos < len(inc_keys)).all() and (inc_keys[pos] == query_keys).all()
+    present = np.zeros(len(inc_keys), dtype=bool)
+    present[pos] = True
     return np.flatnonzero(~present)
 
 
@@ -236,7 +232,45 @@ def _segment_candidates_sweepline(lower, upper, edges, offsets, axes, par_e0, pa
             max_x[i_e_] = max(upper[a, x], upper[b, x])
             min_y[i_e_] = min(lower[a, y], lower[b, y])
             max_y[i_e_] = max(upper[a, y], upper[b, y])
-        perm = np.argsort(min_x, kind="mergesort")
+        # Stable sort of segment indices by min_x (insertion sort for small faces, bottom-up mergesort otherwise).
+        perm = np.arange(n, dtype=np.int64)
+        if n <= 32:
+            for ii in range(1, n):
+                cur = perm[ii]
+                val = min_x[cur]
+                jj = ii
+                while jj > 0 and min_x[perm[jj - 1]] > val:
+                    perm[jj] = perm[jj - 1]
+                    jj -= 1
+                perm[jj] = cur
+        else:
+            tmp_perm = np.empty(n, dtype=np.int64)
+            width = 1
+            while width < n:
+                i_lo = 0
+                while i_lo < n:
+                    i_mid = min(i_lo + width, n)
+                    i_hi = min(i_lo + 2 * width, n)
+                    p1, p2, po = i_lo, i_mid, i_lo
+                    while p1 < i_mid and p2 < i_hi:
+                        if min_x[perm[p1]] <= min_x[perm[p2]]:
+                            tmp_perm[po] = perm[p1]
+                            p1 += 1
+                        else:
+                            tmp_perm[po] = perm[p2]
+                            p2 += 1
+                        po += 1
+                    while p1 < i_mid:
+                        tmp_perm[po] = perm[p1]
+                        p1 += 1
+                        po += 1
+                    while p2 < i_hi:
+                        tmp_perm[po] = perm[p2]
+                        p2 += 1
+                        po += 1
+                    i_lo += 2 * width
+                perm, tmp_perm = tmp_perm, perm
+                width *= 2
         for ii in range(n):
             ki = perm[ii]
             first = start + ki

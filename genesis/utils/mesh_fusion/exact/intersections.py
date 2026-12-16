@@ -99,7 +99,7 @@ def triangle_intersection_candidates(triangles, owner_idx):
 
 @nb.njit(cache=True)
 def _intersect_triangle_pairs(
-    verts, faces, pairs, plane_values=None, plane_errors=None, edge_results=None, seed=None, construction_retries=None
+    verts, faces, pairs, plane_values, plane_errors, edge_results, seed, construction_retries
 ):
     """Construct certified transverse segments with shared edge-face identities, retaining ambiguous pairs."""
     triangles = np.empty((len(faces), 3, 3), dtype=verts.dtype)
@@ -119,11 +119,9 @@ def _intersect_triangle_pairs(
     resolved = []
     unresolved = []
     events = {}
-    point_contacts = np.empty((0, 3), dtype=np.int64)
-    coplanar_overlap_idx = np.empty((0, 2), dtype=np.int64)
-    if seed is not None:
-        point_contacts = seed.point_contacts
-        coplanar_overlap_idx = seed.coplanar_overlap_idx
+    point_contacts = seed.point_contacts
+    coplanar_overlap_idx = seed.coplanar_overlap_idx
+    if len(seed.vertices) > 0 or len(seed.segments) > 0:
         for i_v in range(len(seed.vertices)):
             points.append((seed.vertices[i_v, 0], seed.vertices[i_v, 1], seed.vertices[i_v, 2]))
             edges.append((seed.edge_vertex_idx[i_v, 0], seed.edge_vertex_idx[i_v, 1]))
@@ -164,7 +162,7 @@ def _intersect_triangle_pairs(
                 if shared[side, corner]:
                     distances[side, corner] = 0.0
                     continue
-                if plane_values is None:
+                if len(plane_values) == 0:
                     distance, error = plane_value(
                         triangles[target, 0],
                         normals[target],
@@ -209,7 +207,7 @@ def _intersect_triangle_pairs(
                 if faces[source, first] > faces[source, second]:
                     first, second = second, first
                 v0, v1 = faces[source, first], faces[source, second]
-                if edge_results is None:
+                if len(edge_results) == 0:
                     positive, negative = False, False
                     uncertain = False
                     # A crossing edge meets the triangle interior when all three edge orientations agree.
@@ -326,7 +324,27 @@ def intersect_triangle_pairs(verts, faces, pairs, *, integer_verts=None, denomin
     edge and face identities retain the information needed for exact subdivision predicates.
     """
     construction_retries = nb.typed.List.empty_list(nb.int64)
-    graph = _intersect_triangle_pairs(verts, faces, pairs, construction_retries=construction_retries)
+    empty_graph = IntersectionGraph(
+        np.empty((0, 3), dtype=np.float64),
+        np.empty((0, 2), dtype=np.int64),
+        np.empty((0, 2), dtype=np.int64),
+        np.empty((0, 2), dtype=np.int64),
+        np.empty(0, dtype=np.int64),
+        np.empty((0, 2), dtype=np.int64),
+        np.empty((0, 3), dtype=np.int64),
+        np.empty((0, 2), dtype=np.int64),
+        np.empty((0, 2), dtype=np.int64),
+    )
+    graph = _intersect_triangle_pairs(
+        verts,
+        faces,
+        pairs,
+        np.empty((0, 2, 3), dtype=np.float64),
+        np.empty((0, 2, 3), dtype=np.float64),
+        np.empty((0, 2, 3), dtype=np.int8),
+        empty_graph,
+        construction_retries,
+    )
     for exact in (False, True):
         if not len(graph.unresolved_pair_idx):
             break
@@ -461,7 +479,7 @@ def buried_regions(
     n_excl = excluded.shape[1]
     buried = np.zeros(n_regions, dtype=np.bool_)
     stack = np.empty(bvh_stack_depth(len(bvh.order)), dtype=np.int64)
-    has_radii = radii is not None
+    has_radii = len(radii) > 0
     for face in range(n_regions):
         v0 = regions[face, 0]
         if has_radii:

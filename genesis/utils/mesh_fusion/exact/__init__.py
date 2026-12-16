@@ -160,7 +160,7 @@ def union_boundary(meshes: Sequence[tuple[np.ndarray, np.ndarray]]) -> ExactBoun
         tri_products,
         triangles.reshape((-1, 3)),
         np.arange(3 * len(triangles), dtype=np.int64).reshape((-1, 3)),
-        None,
+        np.empty((0, 3), dtype=np.float64),
         owner_idx[:, None],
         labels,
         plane_groups.order,

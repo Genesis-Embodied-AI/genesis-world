@@ -83,28 +83,49 @@ def clip_ellipse(poly, normal, quad, center, rest, sagitta, max_cuts=16384):
     if len(poly) == 0:
         return poly
     e1, e2 = orthogonals(normal)
-    basis = np.empty((3, 2))
-    basis[:, 0] = e1
-    basis[:, 1] = e2
-    origin = poly[0].copy()
+    e1x, e1y, e1z = e1[0], e1[1], e1[2]
+    e2x, e2y, e2z = e2[0], e2[1], e2[2]
+    q00, q01, q10, q11 = quad[0, 0], quad[0, 1], quad[1, 0], quad[1, 1]
+    cx, cy = center[0], center[1]
+    ox, oy, oz = poly[0, 0], poly[0, 1], poly[0, 2]
+    m = np.empty(3)
     for i_cut in range(max_cuts + 1):
-        if len(poly) == 0:
+        n_p = len(poly)
+        if n_p == 0:
             break
-        rel = (poly - origin) @ basis - center
-        values = np.sum((rel @ quad) * rel, axis=1)
-        scales = np.sqrt(rest / np.maximum(values, rest))
-        excess = (1.0 - scales) * np.sqrt(np.sum(rel * rel, axis=1))
-        i_worst = int(np.argmax(excess))
-        if excess[i_worst] <= sagitta:
+        worst_excess = -1.0
+        worst_r0 = 0.0
+        worst_r1 = 0.0
+        for i_v in range(n_p):
+            dx = poly[i_v, 0] - ox
+            dy = poly[i_v, 1] - oy
+            dz = poly[i_v, 2] - oz
+            r0 = dx * e1x + dy * e1y + dz * e1z - cx
+            r1 = dx * e2x + dy * e2y + dz * e2z - cy
+            val = (r0 * q00 + r1 * q10) * r0 + (r0 * q01 + r1 * q11) * r1
+            scale = np.sqrt(rest / max(val, rest))
+            exc = (1.0 - scale) * np.sqrt(r0 * r0 + r1 * r1)
+            if exc > worst_excess:
+                worst_excess = exc
+                worst_r0 = scale * r0
+                worst_r1 = scale * r1
+        if worst_excess <= sagitta:
             break
         if i_cut == max_cuts:
             raise RuntimeError("Ellipse approximation exhausted its cut budget before reaching sagitta.")
-        radius = scales[i_worst] * rel[i_worst]
         # Form the gradient before adding the center, which can erase a much smaller radius by cancellation.
-        m = basis @ (quad @ radius)
-        c = m @ (origin + basis @ (center + radius))
+        g0 = q00 * worst_r0 + q01 * worst_r1
+        g1 = q10 * worst_r0 + q11 * worst_r1
+        mx = e1x * g0 + e2x * g1
+        my = e1y * g0 + e2y * g1
+        mz = e1z * g0 + e2z * g1
+        m[0], m[1], m[2] = mx, my, mz
+        px = ox + e1x * (cx + worst_r0) + e2x * (cy + worst_r1)
+        py = oy + e1y * (cx + worst_r0) + e2y * (cy + worst_r1)
+        pz = oz + e1z * (cx + worst_r0) + e2z * (cy + worst_r1)
+        c = mx * px + my * py + mz * pz
         clipped = clip_plane(poly, m, c)
-        if len(clipped) == len(poly) and np.all(clipped == poly):
+        if len(clipped) == n_p and np.all(clipped == poly):
             raise RuntimeError("Ellipse approximation reached floating-point resolution before sagitta.")
         poly = clipped
     return poly
@@ -298,16 +319,41 @@ def _bridge_all(
                 continue
             poly = buf0[:n_p].copy()
             e1, e2 = orthogonals(n_a)
-            basis = np.empty((3, 2))
-            basis[:, 0] = e1
-            basis[:, 1] = e2
-            proj = np.eye(3) - np.outer(d, d)
-            quad = basis.T @ proj @ basis
-            lin = basis.T @ proj @ (poly[0] - u)
-            sol = np.linalg.lstsq(quad, lin)[0]
-            center = -sol
-            rel = poly[0] - u + basis @ center
-            rest = max_gap**2 - rel @ proj @ rel
+            d1 = e1[0] * d[0] + e1[1] * d[1] + e1[2] * d[2]
+            d2 = e2[0] * d[0] + e2[1] * d[1] + e2[2] * d[2]
+            q00 = 1.0 - d1 * d1
+            q01 = -d1 * d2
+            q11 = 1.0 - d2 * d2
+            quad = np.empty((2, 2))
+            quad[0, 0], quad[0, 1], quad[1, 0], quad[1, 1] = q00, q01, q01, q11
+            dx = poly[0, 0] - u[0]
+            dy = poly[0, 1] - u[1]
+            dz = poly[0, 2] - u[2]
+            dd = dx * d[0] + dy * d[1] + dz * d[2]
+            px = dx - dd * d[0]
+            py = dy - dd * d[1]
+            pz = dz - dd * d[2]
+            lin0 = e1[0] * px + e1[1] * py + e1[2] * pz
+            lin1 = e2[0] * px + e2[1] * py + e2[2] * pz
+            det = q00 * q11 - q01 * q01
+            trace = q00 + q11
+            if det > 1e-12 * trace * trace:
+                sol0 = (q11 * lin0 - q01 * lin1) / det
+                sol1 = (q00 * lin1 - q01 * lin0) / det
+            elif trace > 0.0:
+                inv_tr2 = 1.0 / (trace * trace)
+                sol0 = (q00 * lin0 + q01 * lin1) * inv_tr2
+                sol1 = (q01 * lin0 + q11 * lin1) * inv_tr2
+            else:
+                sol0 = 0.0
+                sol1 = 0.0
+            center = np.empty(2)
+            center[0], center[1] = -sol0, -sol1
+            rx = dx + e1[0] * center[0] + e2[0] * center[1]
+            ry = dy + e1[1] * center[0] + e2[1] * center[1]
+            rz = dz + e1[2] * center[0] + e2[2] * center[1]
+            rd = rx * d[0] + ry * d[1] + rz * d[2]
+            rest = max_gap**2 - (rx * rx + ry * ry + rz * rz - rd * rd)
             if rest <= 0.0:
                 continue
             poly = clip_ellipse(poly, n_a, quad, center, rest, sagitta)

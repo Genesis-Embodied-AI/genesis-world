@@ -612,55 +612,36 @@ def _union_find_min_rep(n, a, b):
     return parent
 
 
-@nb.njit(cache=True)
 def _cancel_opposite_faces_packed(faces):
     """Cancel opposite-orientation duplicate faces and sort lexicographically using packed int64 keys."""
     n_faces = len(faces)
-    keys = np.empty(n_faces, dtype=np.int64)
-    signs = np.empty(n_faces, dtype=np.int8)
-    for i_f in range(n_faces):
-        i_v1, i_v2, i_v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
-        if i_v1 < i_v2 and i_v1 < i_v3:
-            c1, c2, c3 = i_v1, i_v2, i_v3
-        elif i_v2 < i_v3:
-            c1, c2, c3 = i_v2, i_v3, i_v1
-        else:
-            c1, c2, c3 = i_v3, i_v1, i_v2
-        if c2 < c3:
-            keys[i_f] = (c1 << 42) | (c2 << 21) | c3
-            signs[i_f] = 1
-        else:
-            keys[i_f] = (c1 << 42) | (c3 << 21) | c2
-            signs[i_f] = -1
+    if n_faces == 0:
+        return np.empty((0, 3), dtype=np.int64)
+    v1, v2, v3 = faces[:, 0], faces[:, 1], faces[:, 2]
+    m1 = (v1 < v2) & (v1 < v3)
+    m2 = (~m1) & (v2 < v3)
+    c1 = np.where(m1, v1, np.where(m2, v2, v3))
+    c2 = np.where(m1, v2, np.where(m2, v3, v1))
+    c3 = np.where(m1, v3, np.where(m2, v1, v2))
+    pos = c2 < c3
+    keys = (c1 << 42) | (np.where(pos, c2, c3) << 21) | np.where(pos, c3, c2)
+    signs = np.where(pos, 1, -1)
     order = np.argsort(keys)
-    out = np.empty((n_faces, 3), dtype=np.int64)
-    m = 0
-    i = 0
-    while i < n_faces:
-        k0 = keys[order[i]]
-        net = np.int64(signs[order[i]])
-        j = i + 1
-        while j < n_faces and keys[order[j]] == k0:
-            net += signs[order[j]]
-            j += 1
-        if net != 0:
-            c0 = k0 >> 42
-            c1 = (k0 >> 21) & 0x1FFFFF
-            c2 = k0 & 0x1FFFFF
-            if net > 0:
-                for _ in range(net):
-                    out[m, 0] = c0
-                    out[m, 1] = c1
-                    out[m, 2] = c2
-                    m += 1
-            else:
-                for _ in range(-net):
-                    out[m, 0] = c0
-                    out[m, 1] = c2
-                    out[m, 2] = c1
-                    m += 1
-        i = j
-    return out[:m]
+    keys_s = keys[order]
+    signs_s = signs[order]
+    run_starts = np.flatnonzero(np.concatenate(([True], keys_s[1:] != keys_s[:-1])))
+    net = np.add.reduceat(signs_s, run_starts)
+    keep = net != 0
+    if not keep.any():
+        return np.empty((0, 3), dtype=np.int64)
+    k_keep = keys_s[run_starts[keep]]
+    net_keep = net[keep]
+    c0_u = k_keep >> 42
+    c1_u = (k_keep >> 21) & 0x1FFFFF
+    c2_u = k_keep & 0x1FFFFF
+    pos_u = net_keep > 0
+    faces_u = np.column_stack((c0_u, np.where(pos_u, c1_u, c2_u), np.where(pos_u, c2_u, c1_u)))
+    return np.repeat(faces_u, np.abs(net_keep), axis=0)
 
 
 def remove_needles(verts: np.ndarray, faces: np.ndarray, tol: float, move_tol: float, max_passes: int = 100):
@@ -685,37 +666,19 @@ def remove_needles(verts: np.ndarray, faces: np.ndarray, tol: float, move_tol: f
     return verts[used], remap[faces]
 
 
-@nb.njit(cache=True)
 def is_closed_oriented_edges(faces):
     """Return whether each edge has two oppositely oriented faces."""
-    n_faces = len(faces)
-    if n_faces == 0:
+    if len(faces) == 0:
         return False
-    n_verts = 0
-    for i_f in range(n_faces):
-        for i in range(3):
-            if faces[i_f, i] >= n_verts:
-                n_verts = faces[i_f, i] + 1
-    fwd = np.empty(3 * n_faces, dtype=np.int64)
-    rev = np.empty(3 * n_faces, dtype=np.int64)
-    for i_f in range(n_faces):
-        i_v1, i_v2, i_v3 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
-        if i_v1 == i_v2 or i_v2 == i_v3 or i_v3 == i_v1:
-            return False
-        fwd[3 * i_f] = i_v1 * n_verts + i_v2
-        fwd[3 * i_f + 1] = i_v2 * n_verts + i_v3
-        fwd[3 * i_f + 2] = i_v3 * n_verts + i_v1
-        rev[3 * i_f] = i_v2 * n_verts + i_v1
-        rev[3 * i_f + 1] = i_v3 * n_verts + i_v2
-        rev[3 * i_f + 2] = i_v1 * n_verts + i_v3
-    fwd.sort()
-    rev.sort()
-    for i_e in range(3 * n_faces):
-        if fwd[i_e] != rev[i_e]:
-            return False
-        if i_e > 0 and fwd[i_e] == fwd[i_e - 1]:
-            return False
-    return True
+    if ((faces[:, 0] == faces[:, 1]) | (faces[:, 1] == faces[:, 2]) | (faces[:, 2] == faces[:, 0])).any():
+        return False
+    n_verts = int(faces.max()) + 1
+    faces_next = np.roll(faces, -1, axis=1)
+    fwd = np.sort((faces * n_verts + faces_next).ravel())
+    if (np.diff(fwd) == 0).any():
+        return False
+    rev = np.sort((faces_next * n_verts + faces).ravel())
+    return bool(np.array_equal(fwd, rev))
 
 
 def split_pinches(verts: np.ndarray, faces: np.ndarray, weld_tol: float):
