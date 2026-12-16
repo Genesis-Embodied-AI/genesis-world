@@ -8,6 +8,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.solvers.rigid.data import DynState
 from genesis.engine.state_change import StateChange
@@ -17,9 +18,11 @@ from genesis.utils.data import ConfigItem, DataItem, eoa, iter_data
 from genesis.utils.geom import normalize, transform_by_trans_quat, transform_quat_by_quat
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 from genesis.utils.raycast_qd import (
+    CandidateGeoms,
     RaycasterInfo,
     RaycasterScratch,
     RaycasterState,
+    RayQuery,
     RaycastTarget,
     RaycastWorldTarget,
     func_cast_rays,
@@ -41,6 +44,7 @@ from .base_sensor import (
     SharedSensorContext,
     SimpleSensor,
     SimpleSensorArray,
+    _resolve_link_selectors,
     _uniform_or_tensor,
     func_advance_step_counters,
     func_finalize_float_field,
@@ -53,8 +57,9 @@ def _func_update_raycaster_rigid_poses(
     raycaster_scratch: RaycasterScratch,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
+    raycaster_info: RaycasterInfo,
 ):
-    """Compose rigid link poses and sensor offsets directly into raycaster_scratch."""
+    """Compose rigid link poses, ray alignments and sensor offsets directly into raycaster_scratch."""
     for i_s, i_b in qd.ndrange(
         attachment_info.links_idx.shape[0],
         raycaster_scratch.sensors_pos.shape[1],
@@ -65,8 +70,17 @@ def _func_update_raycaster_rigid_poses(
         raycaster_scratch.sensors_pos[i_s, i_b] = gu.qd_transform_by_trans_quat(
             attachment_info.offsets_pos[i_s, i_b], link_pos, link_quat
         )
+        # The mounting point follows the full pose of the link, while an aligned sensor replaces the orientation of the
+        # link by its heading (roll-pitch-yaw yaw angle) for 'yaw', or by the identity for 'world'
+        rays_quat = link_quat
+        if raycaster_info.sensors_is_ray_aligned[i_s]:
+            yaw = gs.qd_float(0.0)
+            if raycaster_info.sensors_is_yaw_aligned[i_s]:
+                q_w, q_x, q_y, q_z = link_quat
+                yaw = qd.atan2(2.0 * (q_w * q_z + q_x * q_y), 1.0 - 2.0 * (q_y * q_y + q_z * q_z))
+            rays_quat = qd.Vector([qd.cos(0.5 * yaw), 0.0, 0.0, qd.sin(0.5 * yaw)], dt=gs.qd_float)
         raycaster_scratch.sensors_quat[i_s, i_b] = gu.qd_transform_quat_by_quat(
-            attachment_info.offsets_quat[i_s, i_b], link_quat
+            attachment_info.offsets_quat[i_s, i_b], rays_quat
         )
 
 
@@ -86,7 +100,7 @@ def _kernel_raycaster_step_graph(
     attachment_info: SensorAttachmentInfo,
     raycaster_info: RaycasterInfo,
     delay_info: SensorDelayInfo,
-    target: qd.template(),
+    rays: qd.template(),
     eps: float,
     update_rigid_poses: qd.template(),
     has_any_points: qd.template(),
@@ -101,15 +115,15 @@ def _kernel_raycaster_step_graph(
     has_delay: qd.template(),
     has_jitter: qd.template(),
 ):
-    """Run raycaster pose composition, final target raycast, imperfections, rings, and delay as one compute graph."""
+    """Run raycaster pose composition, final ray query, imperfections, rings, and delay as one compute graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     if qd.static(update_rigid_poses):
-        _func_update_raycaster_rigid_poses(raycaster_scratch, dyn_state, attachment_info)
+        _func_update_raycaster_rigid_poses(raycaster_scratch, dyn_state, attachment_info, raycaster_info)
     func_cast_rays(
         raycaster_state,
         raycaster_scratch,
         raycaster_info,
-        target,
+        rays,
         eps=eps,
         has_any_points=has_any_points,
         is_merge=is_merge,
@@ -263,6 +277,9 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         max_ranges = np.array([sensor.options.max_range for sensor in self._sensors], dtype=gs.np_float)
         no_hit_values = np.array([sensor.options.no_hit_value for sensor in self._sensors], dtype=gs.np_float)
         return_world = np.array([sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.np_bool)
+        alignments = [sensor.options.ray_alignment for sensor in self._sensors]
+        is_ray_aligned = np.array([a != gs.ray_alignment.base for a in alignments], dtype=gs.np_bool)
+        is_yaw_aligned = np.array([a == gs.ray_alignment.yaw for a in alignments], dtype=gs.np_bool)
         qd_from_torch(self.raycaster_info.rays_sensor_idx, rays_sensor_idx)
         qd_from_torch(self.raycaster_info.rays_start, rays_start)
         qd_from_torch(self.raycaster_info.rays_dir, rays_dir)
@@ -271,6 +288,8 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         self.raycaster_info.sensors_max_range.from_numpy(max_ranges)
         self.raycaster_info.sensors_no_hit_value.from_numpy(no_hit_values)
         self.raycaster_info.sensors_return_world_frame.from_numpy(return_world)
+        self.raycaster_info.sensors_is_ray_aligned.from_numpy(is_ray_aligned)
+        self.raycaster_info.sensors_is_yaw_aligned.from_numpy(is_yaw_aligned)
         self.ray_starts = qd_to_torch(self.raycaster_info.rays_start, copy=None)
         self.ray_dirs = qd_to_torch(self.raycaster_info.rays_dir, copy=None)
 
@@ -286,6 +305,36 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             if gs.use_zerocopy
             else torch.empty((self.n_envs_, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
         )
+        # The torch path of the pose composition selects with torch.bool masks (see _update_sensor_poses_torch)
+        self._has_any_ray_alignment = bool(is_ray_aligned.any())
+        self._sensors_is_ray_aligned = torch.as_tensor(is_ray_aligned, dtype=torch.bool, device=gs.device)
+        self._sensors_is_yaw_aligned = torch.as_tensor(is_yaw_aligned, dtype=torch.bool, device=gs.device)
+
+        # The ray casts against each target, among the meshes of the links each sensor does not exclude. Only the meshes
+        # of the rigid solver belong to the links that exclude_link_idx selects.
+        rigid_solver = self._sim.rigid_solver
+        sensors_excluded_links_idx = [
+            _resolve_link_selectors(
+                rigid_solver,
+                sensor.entity if isinstance(sensor.entity, RigidEntity) else None,
+                sensor.options.exclude_link_idx,
+            )
+            for sensor in self._sensors
+        ]
+        self.ray_queries: list[RayQuery] = []
+        for target in self._raycast_context.targets:
+            rays = target.rays
+            if any(sensors_excluded_links_idx) and target.scoped_context.owner is rigid_solver:
+                meshes_link_idx = [-1 if keys is None else keys.link.link for keys in target.meshes_seg_keys]
+                is_candidate = np.stack(
+                    [~np.isin(meshes_link_idx, links_idx) for links_idx in sensors_excluded_links_idx]
+                )
+                candidate_geoms = CandidateGeoms(
+                    sizes=dict(candidate_sensors=self.n_sensors, candidate_geoms=len(meshes_link_idx), envs=1)
+                )
+                candidate_geoms.is_candidate.from_numpy(is_candidate[..., None])
+                rays = target.build_ray_query(candidate_geoms)
+            self.ray_queries.append(rays)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -319,6 +368,14 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 quat = quat[None]
             cols = group.sensor_cols
             sensors_pos[:, cols, :] = transform_by_trans_quat(offsets_pos[:, cols, :], pos, quat)
+            # The ray alignment follows the same formula as _func_update_raycaster_rigid_poses
+            if self._has_any_ray_alignment:
+                q_w, q_x, q_y, q_z = quat.unbind(-1)
+                yaw = torch.atan2(2.0 * (q_w * q_z + q_x * q_y), 1.0 - 2.0 * (q_y * q_y + q_z * q_z))
+                yaw = torch.where(self._sensors_is_yaw_aligned[cols], yaw, 0.0)
+                zeros = torch.zeros_like(yaw)
+                yaw_quat = torch.stack((torch.cos(0.5 * yaw), zeros, zeros, torch.sin(0.5 * yaw)), dim=-1)
+                quat = torch.where(self._sensors_is_ray_aligned[cols, None], yaw_quat, quat)
             sensors_quat[:, cols, :] = transform_quat_by_quat(offsets_quat[:, cols, :], quat)
         if gs.use_zerocopy:
             if gs.backend == gs.metal:
@@ -328,21 +385,21 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             qd_from_torch(self.raycaster_scratch.sensors_quat, sensors_quat.transpose(0, 1).contiguous())
 
     def step(self) -> None:
-        targets = self._raycast_context.targets
-        if type(self) is RaycasterSensorArray and self._can_use_qd_graph and targets:
+        ray_queries = self.ray_queries
+        if type(self) is RaycasterSensorArray and self._can_use_qd_graph and ray_queries:
             rigid_solver = self._sim.rigid_solver
             is_rigid_only = len(self.solver_groups) == 0 or (
                 len(self.solver_groups) == 1 and self.solver_groups[0].solver is rigid_solver
             )
-            update_poses_in_graph = is_rigid_only and len(targets) == 1
+            update_poses_in_graph = is_rigid_only and len(ray_queries) == 1
             if not update_poses_in_graph:
                 self._update_sensor_poses_torch()
-                for i_target in range(len(targets) - 1):
+                for i_target in range(len(ray_queries) - 1):
                     kernel_cast_rays(
                         self.raycaster_state,
                         self.raycaster_scratch,
                         self.raycaster_info,
-                        targets[i_target],
+                        ray_queries[i_target],
                         eps=gs.EPS,
                         has_any_points=self._has_any_points,
                         is_merge=i_target > 0,
@@ -363,11 +420,11 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 self.attachment_info,
                 self.raycaster_info,
                 self._delay_info,
-                targets[-1],
+                ray_queries[-1],
                 eps=gs.EPS,
                 update_rigid_poses=update_poses_in_graph,
                 has_any_points=self._has_any_points,
-                is_merge=len(targets) > 1,
+                is_merge=len(ray_queries) > 1,
                 has_rw=self.has_any_random_walk,
                 has_noise=self.has_any_noise,
                 has_bias=self.has_any_bias,
@@ -384,18 +441,17 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
 
     def _update_raw_data(self, raw_data: RaycasterReturnType) -> None:
         # The targets were already refreshed once this step by SensorManager (see RaycastContext.update)
-        targets = self._raycast_context.targets
         self._update_sensor_poses_torch()
-        for i_target, target in enumerate(targets):
+        for i_target, rays in enumerate(self.ray_queries):
             kernel_cast_rays(
                 self.raycaster_state,
                 self.raycaster_scratch,
                 self.raycaster_info,
-                target,
+                rays,
                 eps=gs.EPS,
                 has_any_points=self._has_any_points,
                 is_merge=i_target > 0,
-                is_last=i_target == len(targets) - 1,
+                is_last=i_target == len(self.ray_queries) - 1,
             )
         if not gs.use_zerocopy:
             for raw, leaf in zip(self._gt_raws, raw_data):
@@ -482,8 +538,9 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 pt_off += n_rays
 
         env_sel = slice(None) if envs_idx is None else envs_idx
-        offsets_pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True)
-        offsets_quat = qd_to_torch(self.attachment_info.offsets_quat, transpose=True)
+        # The poses of the last cast, aligned as its rays were
+        sensors_pos = qd_to_torch(self.raycaster_scratch.sensors_pos, transpose=True)
+        sensors_quat = qd_to_torch(self.raycaster_scratch.sensors_quat, transpose=True)
         for i_g, group_entries in enumerate(self._debug_ray_groups):
             starts_pos, hits_pos = markers[2 * i_g].pos, markers[2 * i_g + 1].pos
             for i_s, local_slice in group_entries:
@@ -492,19 +549,11 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 ray_slice = self._sensors_rays_slices[i_s]
                 ray_starts = self.ray_starts[ray_slice]
                 ray_dirs = self.ray_dirs[ray_slice]
-                link = sensor.link
-                offset_pos = offsets_pos[env_sel, i_s : i_s + 1]
-                offset_quat = offsets_quat[env_sel, i_s : i_s + 1]
+                sensor_pos = sensors_pos[env_sel, i_s : i_s + 1]
+                sensor_quat = sensors_quat[env_sel, i_s : i_s + 1]
                 if self.n_envs == 0:
-                    offset_pos = offset_pos[0]
-                    offset_quat = offset_quat[0]
-                if link is None:
-                    sensor_pos, sensor_quat = offset_pos, offset_quat
-                else:
-                    link_pos = link.get_pos(envs_idx, relative=False)[..., None, :]
-                    link_quat = link.get_quat(envs_idx, relative=False)[..., None, :]
-                    sensor_pos = transform_by_trans_quat(offset_pos, link_pos, link_quat)
-                    sensor_quat = transform_quat_by_quat(offset_quat, link_quat)
+                    sensor_pos = sensor_pos[0]
+                    sensor_quat = sensor_quat[0]
                 if options.return_points:
                     points = points_all[..., pt_slices[i_s], :]
                     hit_points = (
