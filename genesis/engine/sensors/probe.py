@@ -65,6 +65,7 @@ class ProbeSensorArrayMixin:
     """Array mixin for sensors that register multiple probes in a fused layout."""
 
     _has_probe_normals: ClassVar[bool] = False
+    _has_probe_gains: ClassVar[bool] = False
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -76,18 +77,8 @@ class ProbeSensorArrayMixin:
         probe_positions_list: list[torch.Tensor] = []
         probe_radii_list: list[torch.Tensor] = []
         probe_radii_noise_list: list[torch.Tensor] = []
-        init_gains_list: list[torch.Tensor] = []
-        gain_low_list: list[torch.Tensor] = []
-        gain_high_list: list[torch.Tensor] = []
-        has_gain_resample_list: list[torch.Tensor] = []
-        dead_prob_list: list[torch.Tensor] = []
-        dead_low_list: list[torch.Tensor] = []
-        dead_high_list: list[torch.Tensor] = []
 
         self.has_any_probe_radius_noise = False
-        self.has_any_probe_gain = False
-        self.has_any_gain_resample = False
-        self.has_any_dead_taxel = False
 
         for sensor, n_p in zip(self._sensors, probe_layout.sensor_counts):
             opts = sensor.options
@@ -104,58 +95,16 @@ class ProbeSensorArrayMixin:
             if opts.probe_radius_noise > 0.0:
                 self.has_any_probe_radius_noise = True
 
-            # Tactile-specific options (probe_gain, dead_taxel_*) live on ``TactileProbeSensorOptionsMixin``; generic
-            # probe sensors (e.g. SurfaceDistanceProbe) don't carry them and register defaults (gain 1, no dead).
-            is_tactile = isinstance(opts, TactileProbeSensorOptionsMixin)
-            gain_value = opts.probe_gain if is_tactile else 1.0
-            if isinstance(gain_value, (int, float)):
-                init_gain = torch.full((n_envs_, n_p), float(gain_value), dtype=gs.tc_float, device=gs.device)
-                if abs(float(gain_value) - 1.0) > gs.EPS:
-                    self.has_any_probe_gain = True
-            else:
-                gain_np = np.asarray(gain_value, dtype=gs.np_float).reshape(n_p)
-                if np.any(np.abs(gain_np - 1.0) > gs.EPS):
-                    self.has_any_probe_gain = True
-                init_gain = (
-                    torch.as_tensor(gain_np, dtype=gs.tc_float, device=gs.device)
-                    .unsqueeze(0)
-                    .expand(n_envs_, n_p)
-                    .contiguous()
-                )
-            init_gains_list.append(init_gain)
-
-            resample_range = opts.probe_gain_resample_range if is_tactile else None
-            if resample_range is None:
-                low, high, has_resample = 0.0, 0.0, False
-            else:
-                low, high, has_resample = float(resample_range[0]), float(resample_range[1]), True
-                self.has_any_gain_resample = True
-                # Resampled gain is generally != 1, so the measured branch cannot be assumed equal to GT.
-                self.has_any_probe_gain = True
-            gain_low_list.append(torch.full((n_p,), low, dtype=gs.tc_float, device=gs.device))
-            gain_high_list.append(torch.full((n_p,), high, dtype=gs.tc_float, device=gs.device))
-            has_gain_resample_list.append(torch.full((n_p,), has_resample, dtype=torch.bool, device=gs.device))
-
-            dead_prob = float(opts.dead_taxel_probability) if is_tactile else 0.0
-            dead_range = opts.dead_taxel_value_range if is_tactile else (0.0, 0.0)
-            s_low, s_high = float(dead_range[0]), float(dead_range[1])
-            dead_prob_list.append(torch.full((n_p,), dead_prob, dtype=gs.tc_float, device=gs.device))
-            dead_low_list.append(torch.full((n_p,), s_low, dtype=gs.tc_float, device=gs.device))
-            dead_high_list.append(torch.full((n_p,), s_high, dtype=gs.tc_float, device=gs.device))
-            if dead_prob > 0.0:
-                self.has_any_dead_taxel = True
-
         self.total_n_probes = total_n_probes
         self._sensor_probe_start_list = probe_starts
         self.probes_info = ProbesInfo(
             sizes={"probes": total_n_probes, "sensors": self.n_sensors, "envs": n_envs_},
-            unused={ProbesInfo.normals: not self._has_probe_normals},
+            unused={ProbesInfo.normals: not self._has_probe_normals, ProbesInfo.gains: not self._has_probe_gains},
         )
         probes_sensor_idx = probe_layout.elem_sensor_idx.to(dtype=gs.tc_int)
         positions = torch.cat(probe_positions_list, dim=0)
         radii = torch.cat(probe_radii_list, dim=0)
         radii_noise = torch.cat(probe_radii_noise_list, dim=0)
-        init_gains = torch.cat(init_gains_list, dim=1).T.contiguous()
         qd_from_torch(self.probes_info.probes_sensor_idx, probes_sensor_idx)
         self.probes_info.sensors_probe_start.from_numpy(np.array(probe_starts, dtype=gs.np_int))
         self.probes_info.sensors_n_probes.from_numpy(np.array(probe_layout.sensor_counts, dtype=gs.np_int))
@@ -166,98 +115,15 @@ class ProbeSensorArrayMixin:
         self.probe_sensor_idx = qd_to_torch(self.probes_info.probes_sensor_idx, copy=None)
         self.probe_positions = qd_to_torch(self.probes_info.positions, copy=None)
         self.probe_radii = qd_to_torch(self.probes_info.radii, copy=None)
-        qd_from_torch(self.probes_info.gains, init_gains)
-        if gs.use_zerocopy and gs.backend == gs.metal:
-            torch.mps.synchronize()
-        if self.has_any_gain_resample:
-            self.probe_gain_resample_low = torch.cat(gain_low_list, dim=0)
-            self.probe_gain_resample_high = torch.cat(gain_high_list, dim=0)
-            # Mask tensors live on the torch side only, as conditions for torch.where, which requires torch.bool;
-            # gs.tc_bool maps to torch.int32 on Apple Metal for quadrants interop.
-            self.probe_has_gain_resample = torch.cat(has_gain_resample_list, dim=0)
-        if self.has_any_dead_taxel:
-            self.dead_taxel_probability = torch.cat(dead_prob_list, dim=0)
-            self.dead_taxel_value_low = torch.cat(dead_low_list, dim=0)
-            self.dead_taxel_value_high = torch.cat(dead_high_list, dim=0)
-            self.dead_taxel_mask = torch.zeros((n_envs_, total_n_probes), dtype=torch.bool, device=gs.device)
-            self.dead_taxel_values = torch.zeros((n_envs_, total_n_probes), dtype=gs.tc_float, device=gs.device)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         yield from iter_data(self, "probes_info")
-        yield ScalarItem("has_any_probe_gain", DataKind.INFO, self, "has_any_probe_gain")
-        if self.has_any_dead_taxel:
-            yield ArrayItem("dead_taxel_mask", DataKind.INFO, self.dead_taxel_mask, envs_axis=0)
-            yield ArrayItem("dead_taxel_values", DataKind.INFO, self.dead_taxel_values, envs_axis=0)
-
-    def reset(self, envs_idx: IndexType | None = None) -> None:
-        super().reset(envs_idx)
-        envs_mask = indices_to_mask(envs_idx)
-        # Resample per-(env, probe) gain for probes whose sensor configured a resample range
-        if self.has_any_gain_resample and self.total_n_probes > 0:
-            sub = qd_to_torch(self.probes_info.gains, envs_idx, keepdim=False, transpose=True)
-            new_gain = (
-                torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
-                + self.probe_gain_resample_low
-            )
-            self._write_qd_field(
-                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
-            )
-            if gs.use_zerocopy and gs.backend == gs.metal:
-                torch.mps.synchronize()
-            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
-        # Resample dead mask + values per env for affected probes.
-        if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
-            sub_mask = self.dead_taxel_mask[envs_mask]
-            rolls = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
-            self.dead_taxel_mask[envs_mask] = rolls < self.dead_taxel_probability
-            uniforms = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
-            self.dead_taxel_values[envs_mask] = (
-                uniforms * (self.dead_taxel_value_high - self.dead_taxel_value_low) + self.dead_taxel_value_low
-            )
-            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def _resolve_probes_sel(self, resolved_sensors: tuple[int, ...]) -> tuple[slice | list[int], int]:
         sel, total = _select_layout_elems(self._intermediate_layouts[0], resolved_sensors)
         return slice(0, 0) if sel is None else sel, total
-
-    def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
-        """Set the per-probe measured-branch contact-depth gain for the selected sensors in the given envs."""
-        self._check_envs_idx(envs_idx)
-        resolved = self._resolve_sensors_idx(sensors_idx)
-        probe_sel, total_sel = self._resolve_probes_sel(resolved)
-        if not resolved:
-            return
-        if not isinstance(value, NumericType):
-            t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
-            if t.ndim == 0:
-                value = t
-            elif t.numel() == total_sel:
-                value = t.reshape(-1)
-            elif t.ndim >= 2 and math.prod(t.shape[1:]) == total_sel:
-                # One value per probe for each selected environment, the probes of a grid in its row-major order
-                value = t.reshape((t.shape[0], total_sel))
-            else:
-                gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
-        self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
-        # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
-        self.has_any_probe_gain = True
-
-    def _apply_hardware_imperfections(self, measured_slot_0) -> None:
-        super()._apply_hardware_imperfections(measured_slot_0)
-        if not self.has_any_dead_taxel:
-            return
-        # Every probe-indexed leaf has shape (B, total_n_probes, *elem_shape); broadcast dead mask over trailing axes.
-        for leaf in self._unwrap(measured_slot_0):
-            if leaf is None:
-                continue
-            mask = self.dead_taxel_mask
-            vals = self.dead_taxel_values.to(dtype=leaf.dtype)
-            while mask.ndim < leaf.ndim:
-                mask = mask.unsqueeze(-1)
-                vals = vals.unsqueeze(-1)
-            torch.where(mask, vals, leaf, out=leaf)
 
     def _update_probes_markers(
         self,
@@ -430,6 +296,155 @@ class ProbesWithNormalSensorArrayMixin(ProbeSensorArrayMixin):
             torch.mps.synchronize()
 
 
+class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
+    """Array mixin for the tactile probe sensors, holding the gain and the dead taxels of each probe."""
+
+    _has_probe_gains: ClassVar[bool] = True
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        n_envs_ = self.n_envs_
+        init_gains_list: list[torch.Tensor] = []
+        gain_low_list: list[torch.Tensor] = []
+        gain_high_list: list[torch.Tensor] = []
+        has_gain_resample_list: list[torch.Tensor] = []
+        dead_prob_list: list[torch.Tensor] = []
+        dead_low_list: list[torch.Tensor] = []
+        dead_high_list: list[torch.Tensor] = []
+
+        self.has_any_probe_gain = False
+        self.has_any_gain_resample = False
+        self.has_any_dead_taxel = False
+
+        for sensor, n_p in zip(self._sensors, self._intermediate_layouts[0].sensor_counts):
+            opts = sensor.options
+            if isinstance(opts.probe_gain, (int, float)):
+                init_gain = torch.full((n_envs_, n_p), float(opts.probe_gain), dtype=gs.tc_float, device=gs.device)
+                if abs(float(opts.probe_gain) - 1.0) > gs.EPS:
+                    self.has_any_probe_gain = True
+            else:
+                gain_np = np.asarray(opts.probe_gain, dtype=gs.np_float).reshape(n_p)
+                if np.any(np.abs(gain_np - 1.0) > gs.EPS):
+                    self.has_any_probe_gain = True
+                init_gain = (
+                    torch.as_tensor(gain_np, dtype=gs.tc_float, device=gs.device)
+                    .unsqueeze(0)
+                    .expand(n_envs_, n_p)
+                    .contiguous()
+                )
+            init_gains_list.append(init_gain)
+
+            resample_range = opts.probe_gain_resample_range
+            if resample_range is None:
+                low, high, has_resample = 0.0, 0.0, False
+            else:
+                low, high, has_resample = float(resample_range[0]), float(resample_range[1]), True
+                self.has_any_gain_resample = True
+                # Resampled gain is generally != 1, so the measured branch cannot be assumed equal to GT.
+                self.has_any_probe_gain = True
+            gain_low_list.append(torch.full((n_p,), low, dtype=gs.tc_float, device=gs.device))
+            gain_high_list.append(torch.full((n_p,), high, dtype=gs.tc_float, device=gs.device))
+            has_gain_resample_list.append(torch.full((n_p,), has_resample, dtype=torch.bool, device=gs.device))
+
+            dead_prob = float(opts.dead_taxel_probability)
+            s_low, s_high = map(float, opts.dead_taxel_value_range)
+            dead_prob_list.append(torch.full((n_p,), dead_prob, dtype=gs.tc_float, device=gs.device))
+            dead_low_list.append(torch.full((n_p,), s_low, dtype=gs.tc_float, device=gs.device))
+            dead_high_list.append(torch.full((n_p,), s_high, dtype=gs.tc_float, device=gs.device))
+            if dead_prob > 0.0:
+                self.has_any_dead_taxel = True
+
+        init_gains = torch.cat(init_gains_list, dim=1).T.contiguous()
+        qd_from_torch(self.probes_info.gains, init_gains)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        if self.has_any_gain_resample:
+            self.probe_gain_resample_low = torch.cat(gain_low_list, dim=0)
+            self.probe_gain_resample_high = torch.cat(gain_high_list, dim=0)
+            # Mask tensors live on the torch side only, as conditions for torch.where, which requires torch.bool;
+            # gs.tc_bool maps to torch.int32 on Apple Metal for quadrants interop.
+            self.probe_has_gain_resample = torch.cat(has_gain_resample_list, dim=0)
+        if self.has_any_dead_taxel:
+            self.dead_taxel_probability = torch.cat(dead_prob_list, dim=0)
+            self.dead_taxel_value_low = torch.cat(dead_low_list, dim=0)
+            self.dead_taxel_value_high = torch.cat(dead_high_list, dim=0)
+            self.dead_taxel_mask = torch.zeros((n_envs_, self.total_n_probes), dtype=torch.bool, device=gs.device)
+            self.dead_taxel_values = torch.zeros((n_envs_, self.total_n_probes), dtype=gs.tc_float, device=gs.device)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield ScalarItem("has_any_probe_gain", DataKind.INFO, self, "has_any_probe_gain")
+        if self.has_any_dead_taxel:
+            yield ArrayItem("dead_taxel_mask", DataKind.INFO, self.dead_taxel_mask, envs_axis=0)
+            yield ArrayItem("dead_taxel_values", DataKind.INFO, self.dead_taxel_values, envs_axis=0)
+
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        super().reset(envs_idx)
+        envs_mask = indices_to_mask(envs_idx)
+        # Resample per-(env, probe) gain for probes whose sensor configured a resample range
+        if self.has_any_gain_resample and self.total_n_probes > 0:
+            sub = qd_to_torch(self.probes_info.gains, envs_idx, keepdim=False, transpose=True)
+            new_gain = (
+                torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
+                + self.probe_gain_resample_low
+            )
+            self._write_qd_field(
+                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
+            )
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+        # Resample dead mask + values per env for affected probes.
+        if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
+            sub_mask = self.dead_taxel_mask[envs_mask]
+            rolls = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
+            self.dead_taxel_mask[envs_mask] = rolls < self.dead_taxel_probability
+            uniforms = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
+            self.dead_taxel_values[envs_mask] = (
+                uniforms * (self.dead_taxel_value_high - self.dead_taxel_value_low) + self.dead_taxel_value_low
+            )
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+
+    def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
+        """Set the per-probe measured-branch contact-depth gain for the selected sensors in the given envs."""
+        self._check_envs_idx(envs_idx)
+        resolved = self._resolve_sensors_idx(sensors_idx)
+        probe_sel, total_sel = self._resolve_probes_sel(resolved)
+        if not resolved:
+            return
+        if not isinstance(value, NumericType):
+            t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
+            if t.ndim == 0:
+                value = t
+            elif t.numel() == total_sel:
+                value = t.reshape(-1)
+            elif t.ndim >= 2 and math.prod(t.shape[1:]) == total_sel:
+                # One value per probe for each selected environment, the probes of a grid in its row-major order
+                value = t.reshape((t.shape[0], total_sel))
+            else:
+                gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
+        self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
+        # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
+        self.has_any_probe_gain = True
+
+    def _apply_hardware_imperfections(self, measured_slot_0) -> None:
+        super()._apply_hardware_imperfections(measured_slot_0)
+        if not self.has_any_dead_taxel:
+            return
+        # Every probe-indexed leaf has shape (B, total_n_probes, *elem_shape); broadcast dead mask over trailing axes.
+        for leaf in self._unwrap(measured_slot_0):
+            if leaf is None:
+                continue
+            mask = self.dead_taxel_mask
+            vals = self.dead_taxel_values.to(dtype=leaf.dtype)
+            while mask.ndim < leaf.ndim:
+                mask = mask.unsqueeze(-1)
+                vals = vals.unsqueeze(-1)
+            torch.where(mask, vals, leaf, out=leaf)
+
+
 class ProbeSensorMixin(BuildableMixin):
     """Handle mixin for sensors with multiple probes."""
 
@@ -448,11 +463,6 @@ class ProbeSensorMixin(BuildableMixin):
     def n_probes(self) -> int:
         return self._n_probes
 
-    @gs.assert_built
-    def set_probe_gain(self, value, envs_idx: IndexType | None = None) -> None:
-        """Set the per-probe measured-branch contact-depth gain for the given envs."""
-        self._array.set_probe_gain(value, self._idx_local, envs_idx)
-
 
 class ProbesWithNormalSensorMixin(ProbeSensorMixin):
     """Handle mixin for probe sensors whose probes carry a per-probe outward normal in link-local frame."""
@@ -468,3 +478,12 @@ class ProbesWithNormalSensorMixin(ProbeSensorMixin):
     @property
     def probe_local_normal(self) -> torch.Tensor:
         return self._probe_local_normal
+
+
+class TactileProbeSensorMixin(ProbeSensorMixin):
+    """Handle mixin for the tactile probe sensors, exposing the gain of their probes."""
+
+    @gs.assert_built
+    def set_probe_gain(self, value, envs_idx: IndexType | None = None) -> None:
+        """Set the per-probe measured-branch contact-depth gain for the given envs."""
+        self._array.set_probe_gain(value, self._idx_local, envs_idx)

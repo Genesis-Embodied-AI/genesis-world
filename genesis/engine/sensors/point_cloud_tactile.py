@@ -47,6 +47,8 @@ from .probe import (
     ProbesInfo,
     ProbesWithNormalSensorArrayMixin,
     ProbesWithNormalSensorMixin,
+    TactileProbeSensorArrayMixin,
+    TactileProbeSensorMixin,
     func_noised_probe_radius,
 )
 from .tactile_shared import (
@@ -683,6 +685,7 @@ class ProximityTaxelSensorArray(
     ViscoelasticHysteresisArrayMixin,
     SpatialCrosstalkArrayMixin,
     PointCloudTactileArrayMixin,
+    TactileProbeSensorArrayMixin,
     ProbesWithNormalSensorArrayMixin,
     RigidSensorArrayMixin,
     SimpleSensorArray[ProximityTaxelOptions, ProximityTaxelReturnType],
@@ -783,6 +786,7 @@ class ProximityTaxelSensorArray(
 
 class ProximityTaxelSensor(
     SpatialCrosstalkSensorMixin,
+    TactileProbeSensorMixin,
     ProbesWithNormalSensorMixin,
     RigidSensorMixin,
     SimpleSensor[ProximityTaxelOptions, ProximityTaxelSensorArray],
@@ -1466,6 +1470,7 @@ class ElastomerTaxelSensorArray(
     ViscoelasticHysteresisArrayMixin,
     ContactDepthQueryArrayMixin,
     PointCloudTactileArrayMixin,
+    TactileProbeSensorArrayMixin,
     ProbesWithNormalSensorArrayMixin,
     RigidSensorArrayMixin,
     SimpleSensorArray[ElastomerTaxelSensorOptions, torch.Tensor],
@@ -1820,6 +1825,7 @@ class ElastomerTaxelSensorArray(
 
 class ElastomerTaxelSensor(
     ContactDepthQuerySensorMixin,
+    TactileProbeSensorMixin,
     ProbesWithNormalSensorMixin,
     RigidSensorMixin,
     SimpleSensor[ElastomerTaxelSensorOptions, ElastomerTaxelSensorArray],
