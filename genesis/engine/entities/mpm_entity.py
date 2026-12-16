@@ -34,15 +34,17 @@ def assert_muscle(method):
 class MPMEntityDescription(ParticleEntityDescription):
     """Describe one MPM entity as its resolution left it: its sampled particles and its posed visual mesh.
 
-    The particles that the particle selections of the spec attach to rigid links are listed by 'attached_particles_idx'
-    among those of the entity, with the index of their link among the links of the rigid solver and the stiffness of
-    their spring (see ``gs.options.Particle``).
+    The attachments of particles to rigid links that the particle selections of the spec set are listed one per
+    attached particle (see ``gs.options.Particle``).
     """
 
     # FIXME: The attachments are applied by the springs of the removed hybrid entity (see 'MPMSolver.build').
     attached_particles_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
+    """The index of each attached particle among the particles of the entity."""
     attached_links_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
+    """The index of the link of each attached particle among the links of the rigid solver."""
     attached_stiffness: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_float))
+    """The stiffness of the spring attaching each attached particle."""
 
     @classmethod
     def resolve(

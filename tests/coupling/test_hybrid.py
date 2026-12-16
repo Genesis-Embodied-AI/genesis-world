@@ -109,14 +109,14 @@ def test_link_attachment(show_viewer):
     for _ in range(10):
         scene.step()
     assert (robot.get_qpos()[:2, 0] > 5e-3).all()
-    assert_allclose(robot.get_qpos()[2], 0.0, tol=gs.EPS)
+    assert_equal(robot.get_qpos()[2], 0.0)
 
     # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
     for _ in range(50):
         robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0], [4.0, -4.0]])
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
-    assert_allclose(skin.get_particles_vel()[2], 0.0, tol=gs.EPS)
+    assert_equal(skin.get_particles_vel()[2], 0.0)
 
     # Each particle stands within the thickness of the skin of the geom of the link it is attached to, and outside of it
     particles_pos = tensor_to_array(skin.get_particles_pos())

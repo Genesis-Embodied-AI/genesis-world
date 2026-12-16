@@ -706,6 +706,10 @@ class FEM(Spec["FEMEntity"]):
         return VertexSelection(self, (selector,))
 
 
+# The hybrid entity is removed, and its spec raises the migration error of its material
+Hybrid = materials.Hybrid
+
+
 class MPM(Spec["MPMEntity"]):
     """Spec of an entity simulated with the material point method (MPM).
 
