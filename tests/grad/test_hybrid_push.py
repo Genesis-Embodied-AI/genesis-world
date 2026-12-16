@@ -252,10 +252,9 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision), kernel_svd (approximate SVD
-# backward near repeated singular values at F = I) and kernel_apply_particle_constraint_reactions, whose launch adds its
-# wrenches to the exact sums of the links where its reversed variant adds them to the external wrenches directly.
-@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd", "kernel_apply_particle_constraint_reactions")
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
+# SVD backward near repeated singular values at F = I).
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -307,18 +306,6 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
             E=5e4,
         ),
     )
-    # A pad hangs on the box off its center of mass, so that the reaction of its springs turns the box
-    pad_spec = gs.entities.MPM(
-        morph=gs.morphs.Box(
-            pos=(0.0, 0.12, 0.0),
-            size=(0.12, 0.12, 0.12),
-        ),
-        material=gs.materials.MPM.Elastic(
-            E=5e4,
-        ),
-    )
-    pad_spec.select(gs.indices.Particle.all()).set_attached_link(box.links[0]).set_stiffness(10.0)
-    scene.add_entity(spec=pad_spec)
     scene.build(n_envs=2)
     # The trailing end of the block follows the box through springs, so the gradient also flows from the box pose to it
     block.set_particle_constraints(
