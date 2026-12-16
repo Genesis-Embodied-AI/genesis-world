@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Self
 import numpy as np
 import torch
 
+import igl
+
 import quadrants as qd
 
 import genesis as gs
@@ -64,46 +66,41 @@ class MPMEntityDescription(ParticleEntityDescription):
         patches = [patch for patch in spec.patches if isinstance(patch.options, gs.options.Particle)]
         n_particles = len(desc.init_particles)
 
-        # The later of two selections setting a field of one particle applies
+        # The later of two selections setting a field of one particle applies, the stiffness of a particle attached to
+        # no link being left unused
         particles_link_idx = np.full(n_particles, -1, dtype=gs.np_int)
-        particles_is_stiffness_set = np.zeros(n_particles, dtype=np.bool_)
-        stiffness_default = gs.options.Particle().stiffness
-        particles_stiffness = np.full(n_particles, stiffness_default, dtype=gs.np_float)
+        particles_stiffness = np.full(n_particles, gs.options.Particle().stiffness, dtype=gs.np_float)
         for patch in patches:
             particles_idx = resolve_patch_positions(patch, desc.init_particles)
             if particles_idx.size == 0:
                 gs.raise_exception(f"The selection {patch.selection_repr} holds no particle of the MPM entity.")
             fields_set = patch.options.model_fields_set
             if "attached_link" in fields_set:
-                link_idx = -1
+                particles_link_idx[particles_idx] = -1
                 if patch.options.attached_link is not None:
-                    links_attached = patch.options.attached_link.resolve()
-                    if len(links_attached) != 1:
-                        gs.raise_exception(
-                            f"'attached_link' of {patch.selection_repr} selects {len(links_attached)} links, where it "
-                            "takes a single one."
-                        )
-                    if not isinstance(links_attached[0].entity, gs.engine.entities.RigidEntity):
-                        gs.raise_exception(
-                            f"'attached_link' of {patch.selection_repr} selects link '{links_attached[0].name}' of "
-                            f"entity '{links_attached[0].entity.name}', where it takes a link of a rigid entity."
-                        )
-                    link_idx = links_attached[0].idx
-                particles_link_idx[particles_idx] = link_idx
-                # Detaching particles from their link drops the stiffness of their spring too
-                if link_idx < 0:
-                    particles_stiffness[particles_idx] = stiffness_default
-                    particles_is_stiffness_set[particles_idx] = False
+                    links = patch.options.attached_link.resolve()
+                    for link in links:
+                        if not isinstance(link.entity, gs.engine.entities.RigidEntity):
+                            gs.raise_exception(
+                                f"'attached_link' of {patch.selection_repr} selects link '{link.name}' of entity "
+                                f"'{link.entity.name}', where it takes links of rigid entities."
+                            )
+                    # Each particle goes to the link of the nearest collision geom, at the neutral configuration
+                    links_geoms_mesh = links[0].entity.solver.get_links_neutral_geometry(links)
+                    if not any(links_geoms_mesh):
+                        gs.raise_exception(f"The links 'attached_link' of {patch.selection_repr} selects hold no geom.")
+                    particles_pos = desc.init_particles[particles_idx]
+                    links_dist = np.full((len(links), len(particles_idx)), np.inf)
+                    for i_l, geoms_mesh in enumerate(links_geoms_mesh):
+                        for verts, faces in geoms_mesh:
+                            geom_dist = igl.signed_distance(particles_pos, verts, faces)[0]
+                            links_dist[i_l] = np.minimum(links_dist[i_l], geom_dist)
+                    links_idx = np.array([link.idx for link in links], dtype=gs.np_int)
+                    particles_link_idx[particles_idx] = links_idx[links_dist.argmin(axis=0)]
             if "stiffness" in fields_set:
                 particles_stiffness[particles_idx] = patch.options.stiffness
-                particles_is_stiffness_set[particles_idx] = True
 
         is_attached = particles_link_idx >= 0
-        if (particles_is_stiffness_set & ~is_attached).any():
-            gs.raise_exception(
-                "'stiffness' of gs.options.Particle sets the spring toward a link, and some of the particles it is set "
-                "on are attached to no link."
-            )
         desc.attached_particles_idx = np.flatnonzero(is_attached)
         desc.attached_links_idx = particles_link_idx[is_attached]
         desc.attached_stiffness = particles_stiffness[is_attached]

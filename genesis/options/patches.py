@@ -93,9 +93,10 @@ class Particle(_FrozenOptions):
 
     Parameters
     ----------
-    attached_link : RigidLink | gs.indices.Link | None, optional
-        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is
-        pulled toward the point of the link it stands at as the scene builds, and the link takes the reaction force, so
+    attached_link : RigidLink | Sequence[RigidLink] | gs.indices.Link | None, optional
+        The links of rigid entities the selected particles are attached to, as a skin on a skeleton, each particle to
+        the link whose collision geoms are nearest to it at the neutral configuration of its entity. Each particle is
+        pulled toward the point of its link it stands at as the scene builds, and the link takes the reaction force, so
         the skin weighs on the link and drags it. Particles inside a collision geom of the link get pushed out of it by
         the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
         ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid entity with every MPM entity

@@ -20,8 +20,8 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     The shell holds the points outside the collision geoms of the links, with a small gap, whose distance to the nearest
     of these geoms lies below 'thickness'. It stands where the links stand at the neutral configuration of their
-    entities, so add the rigid entities first. Attach the particles covering each link to it with
-    ``gs.indices.Particle.nearest`` and ``gs.options.Particle.attached_link``.
+    entities, so add the rigid entities first. Attach each particle to the link nearest to it with
+    ``gs.options.Particle.attached_link``.
 
     Parameters
     ----------

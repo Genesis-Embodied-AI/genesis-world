@@ -553,8 +553,7 @@ def test_export_and_load(
         morph=link_shell(arm_links, thickness=0.05),
         material=gs.materials.MPM.Elastic(),
     )
-    for link in arm_links:
-        arm_skin_spec.select(gs.indices.Particle.nearest(arm_links, link)).set(gs.options.Particle(attached_link=link))
+    arm_skin_spec.select(gs.indices.Particle.all()).set(gs.options.Particle(attached_link=arm_links))
     arm_skin = deformable_scene.add_entity(spec=arm_skin_spec)
     deformable_path = tmp_path / f"deformable{SCENE_FORMAT}"
     deformable_scene.export(deformable_path)
