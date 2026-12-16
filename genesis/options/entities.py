@@ -1,6 +1,6 @@
 """Typed specs an entity is constructed from, each class deciding the kind of entity and the solver simulating it."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from types import TracebackType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Self, TypeVar, overload
 
@@ -514,7 +514,9 @@ class ParticleSelection(_PartSelection[SpecT]):
         """Set on the selected particles the fields each of the options gives explicitly, overriding an earlier call."""
         return self._set(options)
 
-    def set_attached_link(self, attached_link: "RigidLink | Sequence[RigidLink] | indices.Link | None") -> Self:
+    def set_attached_link(
+        self, attached_link: "RigidLink | list[RigidLink] | tuple[RigidLink, ...] | indices.Link | None"
+    ) -> Self:
         """Set the rigid links the selected particles are attached to (see ``gs.options.Particle.attached_link``)."""
         return self._set((Particle(attached_link=attached_link),))
 

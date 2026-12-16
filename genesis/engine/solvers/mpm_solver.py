@@ -711,6 +711,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
         """
         if not isinstance(link_idx, int):
             gs.raise_exception("link_idx must be an integer.")
+        if not stiffness > 0.0:
+            gs.raise_exception(f"The stiffness of the springs must be positive, got {stiffness}.")
         if not isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
             gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)

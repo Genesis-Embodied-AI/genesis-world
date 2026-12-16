@@ -79,6 +79,8 @@ class MPMEntityDescription(ParticleEntityDescription):
                 particles_link_idx[particles_idx] = -1
                 if patch.options.attached_link is not None:
                     links = patch.options.attached_link.resolve()
+                    if not links:
+                        gs.raise_exception(f"'attached_link' of {patch.selection_repr} selects no link.")
                     for link in links:
                         if not isinstance(link.entity, gs.engine.entities.RigidEntity):
                             gs.raise_exception(

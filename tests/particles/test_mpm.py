@@ -135,6 +135,8 @@ def test_particle_constraints(show_viewer, tol):
     rigid_box.set_pos(initial_rigid_pos + pos_diff, zero_velocity=False)
 
     # Particles attached to a link translating at the velocity they share move rigidly with it
+    with pytest.raises(gs.GenesisException, match="positive"):
+        mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=float("nan"))
     mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
     moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     mpm_follower.set_velocity((1.0, 0.0, 0.0))
