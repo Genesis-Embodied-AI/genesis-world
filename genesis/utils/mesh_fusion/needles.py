@@ -2,6 +2,8 @@
 
 import numba as nb
 import numpy as np
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 from genesis.utils.mesh import build_bvh, bvh_stack_depth
@@ -531,29 +533,15 @@ def _remove_needles(verts, faces, tol, move_tol, max_passes):
     return verts, faces[:n_kept]
 
 
-@nb.njit(cache=True)
-def _union_find_min_rep(n, a, b):
-    """Connected components via union-find, returning the minimum node id of each component."""
-    parent = np.arange(n, dtype=np.int64)
-    for i_e in range(len(a)):
-        root1 = a[i_e]
-        while parent[root1] != root1:
-            parent[root1] = parent[parent[root1]]
-            root1 = parent[root1]
-        root2 = b[i_e]
-        while parent[root2] != root2:
-            parent[root2] = parent[parent[root2]]
-            root2 = parent[root2]
-        if root1 < root2:
-            parent[root2] = root1
-        elif root2 < root1:
-            parent[root1] = root2
-    for i_node in range(n):
-        root = i_node
-        while parent[root] != root:
-            root = parent[root]
-        parent[i_node] = root
-    return parent
+def _union_find_min_rep(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Connected components returning the minimum node id of each component."""
+    if n == 0 or len(a) == 0:
+        return np.arange(n, dtype=np.int64)
+    graph = csr_matrix((np.ones(len(a), dtype=np.int8), (a, b)), shape=(n, n))
+    n_comp, labels = connected_components(graph, directed=False)
+    min_rep = np.full(n_comp, n, dtype=np.int64)
+    np.minimum.at(min_rep, labels, np.arange(n, dtype=np.int64))
+    return min_rep[labels]
 
 
 def _cancel_opposite_faces_packed(faces):

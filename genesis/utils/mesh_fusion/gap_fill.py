@@ -3,13 +3,13 @@
 import itertools
 
 import igl
-import numba as nb
+import manifold3d as m3d
 import numpy as np
-from scipy.spatial import ConvexHull, QhullError, cKDTree
+from scipy.spatial import cKDTree
 
 from genesis.utils.misc import unique_rows
 
-from .bvh import all_points_within_dist_bvh, overlapping_faces_bvh, winding_numbers
+from .bvh import all_points_within_dist_bvh, overlapping_faces_bvh, overlapping_triangle_pairs, winding_numbers
 from .config import (
     BEND_DEPTH,
     ENCLOSURE_GRID_DIV,
@@ -26,14 +26,8 @@ from .config import (
     UNDERFLOW_EPS,
     WELD_REL,
 )
-from .exact.intersections import intersect_triangle_pairs, triangle_intersection_candidates
-from .exact.predicates import (
-    integer_coordinates,
-    intersection_defects,
-    triangle_planes,
-)
 from .footprints import FusionMesh, feature_closest, footprint_cells
-from .geometry import clip_plane
+from .geometry import clip_plane, integer_coordinates
 from .needles import _union_find_min_rep, is_closed_oriented_edges
 from .prepare import PreparedMeshes
 from .types import FeatureKind, FootprintCell, MeshPrecomp
@@ -49,8 +43,6 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
     grid = np.ldexp(1.0, int(np.floor(np.log2(resolution / ENCLOSURE_GRID_DIV))))
     embed = FILL_EMBED_REL * resolution
     pad = ENCLOSURE_PAD_REL * resolution
-    eps64 = np.finfo(float).eps
-    tiny64 = np.finfo(float).tiny
     n_enclosure_cells = 0
     for i_a, mesh_a in enumerate(infos):
         for i_b, mesh_b in enumerate(infos):
@@ -91,39 +83,29 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
                     [np.concatenate((c.polygon - embed * c.directions, c.ends + embed * c.directions)) for c in group],
                     axis=0,
                 )
-                try:
-                    hull = ConvexHull(pts)
-                except QhullError:
+                hull_verts, hull_faces = hull_mesh(pts)
+                if len(hull_faces) == 0:
                     fallback_cells.extend(group)
                     continue
-                hull_verts = pts[hull.vertices]
-                index = np.full(len(pts), -1, dtype=np.int64)
-                index[hull.vertices] = np.arange(len(hull.vertices))
-                hull_faces = index[hull.simplices]
-                hull_normals, products = triangle_planes(hull_verts[hull_faces])
-                error = 64.0 * eps64 * products + 64.0 * tiny64
-                is_uncertain = np.all(np.abs(hull_normals) <= error, axis=1) | ~np.isfinite(hull_normals).all(axis=1)
+                hull_tris = hull_verts[hull_faces]
+                hull_normals = np.cross(hull_tris[:, 1] - hull_tris[:, 0], hull_tris[:, 2] - hull_tris[:, 0])
                 is_used_hull = False
-                if not is_uncertain.any():
-                    is_flip = np.einsum("ij,ij->i", hull_normals, hull.equations[:, :3]) < 0.0
-                    hull_faces[is_flip] = hull_faces[is_flip][:, ::-1]
-                    hull_normals[is_flip] = -hull_normals[is_flip]
-                    if _is_safe_group_hull(
-                        hull_verts,
-                        hull_faces,
-                        hull_normals,
-                        group,
-                        mesh_a,
-                        mesh_b,
-                        infos,
-                        precomps,
-                        i_a,
-                        i_b,
-                        max_gap,
-                        resolution,
-                    ):
-                        solids.append((hull_verts, hull_faces))
-                        is_used_hull = True
+                if np.isfinite(hull_normals).all() and _is_safe_group_hull(
+                    hull_verts,
+                    hull_faces,
+                    hull_normals,
+                    group,
+                    mesh_a,
+                    mesh_b,
+                    infos,
+                    precomps,
+                    i_a,
+                    i_b,
+                    max_gap,
+                    resolution,
+                ):
+                    solids.append((hull_verts, hull_faces))
+                    is_used_hull = True
                 if not is_used_hull:
                     fallback_cells.extend(group)
             if fallback_cells:
@@ -141,13 +123,9 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
                 if sweep is None:
                     continue
                 sweep_verts, sweep_faces = sweep
-                is_valid = is_closed_oriented_edges(sweep_faces)
-                if is_valid:
-                    pairs = triangle_intersection_candidates(sweep_verts[sweep_faces], np.arange(len(sweep_faces)))
-                    if len(pairs):
-                        is_valid = not intersection_defects(
-                            intersect_triangle_pairs(sweep_verts, sweep_faces, pairs), sweep_faces
-                        )
+                is_valid = is_closed_oriented_edges(sweep_faces) and not _has_self_intersection(
+                    sweep_verts, sweep_faces
+                )
                 if is_valid:
                     solids.append(sweep)
                 else:
@@ -162,247 +140,83 @@ def append_gap_fill_solids(prepared: PreparedMeshes, max_gap: float) -> bool:
     return True
 
 
-def exact_hull_mesh(points):
-    """Construct a triangular convex hull with exact visibility predicates."""
-    exact, _ = integer_coordinates(points)
-    first = 0
-    relative = exact - exact[first]
-    second = int(np.argmax((relative * relative).sum(axis=1)))
-    crosses = np.cross(np.broadcast_to(relative[second], relative.shape), relative)
-    third = int(np.argmax((crosses * crosses).sum(axis=1)))
-    fourth = int(np.argmax(abs(relative @ crosses[third])))
-    seed = np.array([first, second, third, fourth])
-    assert len(np.unique(seed)) == 4, "A hull must contain a nondegenerate tetrahedron."
-    faces = seed[np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])]
-    normals = np.cross(exact[faces[:, 1]] - exact[faces[:, 0]], exact[faces[:, 2]] - exact[faces[:, 0]])
-    center = exact[seed].sum(axis=0)
-    is_flip = (normals * (center - 4 * exact[faces[:, 0]])).sum(axis=1) > 0
-    faces[is_flip] = faces[is_flip, ::-1]
-    normals[is_flip] = -normals[is_flip]
-    for point in range(len(points)):
-        visible = (normals * (exact[point] - exact[faces[:, 0]])).sum(axis=1) > 0
-        if not visible.any():
-            continue
-        edges = faces[visible][:, [[0, 1], [1, 2], [2, 0]]].reshape((-1, 2))
-        _, indices, counts = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
-        assert np.all(counts <= 2), "A visible hull patch must have manifold edges."
-        horizon = edges[indices[counts == 1]]
-        added = np.column_stack((horizon, np.full(len(horizon), point)))
-        added_normals = np.cross(exact[added[:, 1]] - exact[added[:, 0]], exact[added[:, 2]] - exact[added[:, 0]])
-        # The initial tetrahedron stays strictly inside every expanded hull.
-        assert np.all((added_normals * (center - 4 * exact[added[:, 0]])).sum(axis=1) < 0)
-        faces = np.concatenate((faces[~visible], added))
-        normals = np.concatenate((normals[~visible], added_normals))
-    used, inverse = np.unique(faces, return_inverse=True)
-    return points[used], inverse.reshape((-1, 3))
+def _has_self_intersection(verts: np.ndarray, faces: np.ndarray) -> bool:
+    """Return whether any pair of non-vertex-sharing triangles in a mesh intersects."""
+    tris = verts[faces]
+    pairs = overlapping_triangle_pairs(tris, np.arange(len(faces), dtype=np.int64))
+    if not len(pairs):
+        return False
+    fa = faces[pairs[:, 0]]
+    fb = faces[pairs[:, 1]]
+    shares_vertex = (fa[:, :, None] == fb[:, None, :]).any(axis=(1, 2))
+    pairs = pairs[~shares_vertex]
+    if not len(pairs):
+        return False
+
+    ta = tris[pairs[:, 0]]
+    tb = tris[pairs[:, 1]]
+    na = np.cross(ta[:, 1] - ta[:, 0], ta[:, 2] - ta[:, 0])
+    nb = np.cross(tb[:, 1] - tb[:, 0], tb[:, 2] - tb[:, 0])
+    # Signed distances of each triangle's vertices to the opposing triangle's plane.
+    da = np.einsum("ijk,ik->ij", tb - ta[:, 0:1], na)
+    db = np.einsum("ijk,ik->ij", ta - tb[:, 0:1], nb)
+    eps_a = (
+        1e-12 * np.linalg.norm(na, axis=1, keepdims=True) * np.maximum(np.linalg.norm(tb - ta[:, 0:1], axis=-1), 1.0)
+    )
+    eps_b = (
+        1e-12 * np.linalg.norm(nb, axis=1, keepdims=True) * np.maximum(np.linalg.norm(ta - tb[:, 0:1], axis=-1), 1.0)
+    )
+    sep_a = (da > eps_a).all(axis=1) | (da < -eps_a).all(axis=1)
+    sep_b = (db > eps_b).all(axis=1) | (db < -eps_b).all(axis=1)
+    keep = ~(sep_a | sep_b)
+    if not keep.any():
+        return False
+
+    ta, tb = ta[keep], tb[keep]
+    na, nb = na[keep], nb[keep]
+    da, db = da[keep], db[keep]
+    line_dir = np.cross(na, nb)
+    dir_norm_sq = (line_dir * line_dir).sum(axis=1)
+    coplanar = dir_norm_sq <= 1e-24 * (na * na).sum(axis=1) * (nb * nb).sum(axis=1)
+    # Conservatively reject any coplanar non-adjacent overlapping pair on a sweep mesh.
+    if coplanar.any():
+        return True
+
+    # Project each triangle's intersection interval onto the shared line direction D = na x nb.
+    proj_axis = np.argmax(np.abs(line_dir), axis=1)
+    idx = np.arange(len(ta))
+    lo_a, hi_a = _tri_line_interval(ta[idx, :, proj_axis], db)
+    lo_b, hi_b = _tri_line_interval(tb[idx, :, proj_axis], da)
+    return bool(np.any((lo_a <= hi_b) & (lo_b <= hi_a)))
 
 
-@nb.njit(cache=True)
-def _exact_int64_containment(pts, hull_verts, f, p_idx, f_idx):
-    """Exact int64 containment check when pts lie on a fine binary grid with small integer span.
-
-    Returns 1 if all (p_idx, f_idx) dot products are <= 0, -1 if any is > 0, or 0 to fall back to big-ints.
-    """
-    n = len(pts)
-    min_q = 1000000
-    max_exp = -1000000
-    for i_p in range(n):
-        for i_axis in range(3):
-            x = pts[i_p, i_axis]
-            if x == 0.0:
-                continue
-            u = np.float64(x).view(np.uint64)
-            exp_bits = np.int64((u >> np.uint64(52)) & np.uint64(0x7FF))
-            if exp_bits == 0 or exp_bits == 0x7FF:
-                return 0
-            e = exp_bits - 1023
-            max_exp = max(max_exp, e)
-            mant = (u & np.uint64(0xFFFFFFFFFFFFF)) | np.uint64(0x10000000000000)
-            tz = 0
-            while (mant & np.uint64(1)) == np.uint64(0):
-                mant >>= np.uint64(1)
-                tz += 1
-            q = e - 52 + tz
-            min_q = min(min_q, q)
-    if min_q == 1000000:
-        return 1
-    if max_exp - min_q > 52:
-        return 0
-    inv_s = np.ldexp(1.0, -min_q)
-    if not np.isfinite(inv_s) or inv_s == 0.0:
-        return 0
-    raw = np.empty((n, 3), dtype=np.int64)
-    lo_x = lo_y = lo_z = np.int64(9223372036854775807)
-    hi_x = hi_y = hi_z = np.int64(-9223372036854775807)
-    for i_p in range(n):
-        qx = np.int64(np.rint(pts[i_p, 0] * inv_s))
-        qy = np.int64(np.rint(pts[i_p, 1] * inv_s))
-        qz = np.int64(np.rint(pts[i_p, 2] * inv_s))
-        raw[i_p, 0] = qx
-        raw[i_p, 1] = qy
-        raw[i_p, 2] = qz
-        lo_x = min(lo_x, qx)
-        hi_x = max(hi_x, qx)
-        lo_y = min(lo_y, qy)
-        hi_y = max(hi_y, qy)
-        lo_z = min(lo_z, qz)
-        hi_z = max(hi_z, qz)
-    span = max(hi_x - lo_x, max(hi_y - lo_y, hi_z - lo_z))
-    # nx, ny, nz fit in signed int64 when 2 * span^2 < 2^63 (span <= 2e9), and base-2^30 dot product needs span <= 1e9.
-    if span > 1000000000:
-        return 0
-    for i_p in range(n):
-        raw[i_p, 0] -= lo_x
-        raw[i_p, 1] -= lo_y
-        raw[i_p, 2] -= lo_z
-    if span <= 1100000:
-        for m in range(len(p_idx)):
-            pi = p_idx[m]
-            fi = f_idx[m]
-            a = hull_verts[f[fi, 0]]
-            b = hull_verts[f[fi, 1]]
-            c = hull_verts[f[fi, 2]]
-            ax, ay, az = raw[a, 0], raw[a, 1], raw[a, 2]
-            e1x, e1y, e1z = raw[b, 0] - ax, raw[b, 1] - ay, raw[b, 2] - az
-            e2x, e2y, e2z = raw[c, 0] - ax, raw[c, 1] - ay, raw[c, 2] - az
-            nx = e1y * e2z - e1z * e2y
-            ny = e1z * e2x - e1x * e2z
-            nz = e1x * e2y - e1y * e2x
-            dot = (raw[pi, 0] - ax) * nx + (raw[pi, 1] - ay) * ny + (raw[pi, 2] - az) * nz
-            if dot > 0:
-                return -1
-        return 1
-    mask30 = np.int64(0x3FFFFFFF)
-    for m in range(len(p_idx)):
-        pi = p_idx[m]
-        fi = f_idx[m]
-        a = hull_verts[f[fi, 0]]
-        b = hull_verts[f[fi, 1]]
-        c = hull_verts[f[fi, 2]]
-        ax, ay, az = raw[a, 0], raw[a, 1], raw[a, 2]
-        e1x, e1y, e1z = raw[b, 0] - ax, raw[b, 1] - ay, raw[b, 2] - az
-        e2x, e2y, e2z = raw[c, 0] - ax, raw[c, 1] - ay, raw[c, 2] - az
-        nx = e1y * e2z - e1z * e2y
-        ny = e1z * e2x - e1x * e2z
-        nz = e1x * e2y - e1y * e2x
-        dx = raw[pi, 0] - ax
-        dy = raw[pi, 1] - ay
-        dz = raw[pi, 2] - az
-        # Exact base-2^30 signed dot product: each term has |n| <= 2*10^18, |d| <= 10^9.
-        sum_hi = np.int64(0)
-        sum_lo = np.int64(0)
-        for t in range(3):
-            nv = nx if t == 0 else (ny if t == 1 else nz)
-            dv = dx if t == 0 else (dy if t == 1 else dz)
-            if nv == 0 or dv == 0:
-                continue
-            neg = (nv < 0) != (dv < 0)
-            an = -nv if nv < 0 else nv
-            ad = -dv if dv < 0 else dv
-            p_lo = (an & mask30) * ad
-            p_hi = (an >> np.int64(30)) * ad + (p_lo >> np.int64(30))
-            p_lo = p_lo & mask30
-            if neg:
-                sum_hi -= p_hi
-                sum_lo -= p_lo
-            else:
-                sum_hi += p_hi
-                sum_lo += p_lo
-        carry = sum_lo >> np.int64(30)
-        sum_hi += carry
-        sum_lo -= carry << np.int64(30)
-        if sum_hi > 0 or (sum_hi == 0 and sum_lo > 0):
-            return -1
-    return 1
+def _tri_line_interval(p: np.ndarray, d: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute min/max 1D projection along the plane-plane intersection line for triangle edges crossing d == 0."""
+    lo = np.full(len(p), np.inf, dtype=np.float64)
+    hi = np.full(len(p), -np.inf, dtype=np.float64)
+    for i0, i1 in ((0, 1), (1, 2), (2, 0)):
+        d0, d1 = d[:, i0], d[:, i1]
+        diff = d0 - d1
+        crosses = ((d0 <= 0.0) & (d1 >= 0.0)) | ((d0 >= 0.0) & (d1 <= 0.0))
+        valid = crosses & (np.abs(diff) > 0.0)
+        if valid.any():
+            t = p[valid, i0] + (p[valid, i1] - p[valid, i0]) * (d0[valid] / diff[valid])
+            lo[valid] = np.minimum(lo[valid], t)
+            hi[valid] = np.maximum(hi[valid], t)
+    on_plane = d == 0.0
+    for i0 in range(3):
+        m = on_plane[:, i0]
+        if m.any():
+            lo[m] = np.minimum(lo[m], p[m, i0])
+            hi[m] = np.maximum(hi[m], p[m, i0])
+    return lo, hi
 
 
 def hull_mesh(pts):
-    """Return an outward-oriented triangle mesh of the convex hull of points."""
-    try:
-        hull = ConvexHull(pts)
-    except QhullError:
-        return exact_hull_mesh(pts)
-    verts = pts[hull.vertices]
-    index = np.full(len(pts), -1)
-    index[hull.vertices] = np.arange(len(hull.vertices))
-    faces = index[hull.simplices]
-    normals, products = triangle_planes(verts[faces])
-    error = 64 * np.finfo(float).eps * products + 64 * np.finfo(float).tiny
-    is_uncertain = np.all(abs(normals) <= error, axis=1) | ~np.isfinite(normals).all(axis=1)
-    is_flip = np.einsum("ij,ij->i", normals, hull.equations[:, :3]) < 0.0
-    if is_uncertain.any():
-        exact, _ = integer_coordinates(verts)
-        exact_normals = np.cross(
-            exact[faces[is_uncertain, 1]] - exact[faces[is_uncertain, 0]],
-            exact[faces[is_uncertain, 2]] - exact[faces[is_uncertain, 0]],
-        )
-        # Qhull can triangulate a near-planar facet through collinear vertices.
-        # An exact rebuild preserves the hull without deleting a boundary face.
-        if np.any(np.all(exact_normals == 0, axis=1)):
-            return exact_hull_mesh(pts)
-        center = exact.sum(axis=0) - len(verts) * exact[faces[is_uncertain, 0]]
-        orientation = (exact_normals * center).sum(axis=1)
-        assert np.all(orientation != 0), "A hull facet cannot contain its interior centroid."
-        is_flip[is_uncertain] = orientation > 0
-    faces[is_flip] = faces[is_flip][:, ::-1]
-    normals[is_flip] = -normals[is_flip]
-    # Chunked float64 certified containment pre-check: bounds temporary memory on large point sets while
-    # verifying exact dot products only where float64 dot + conservative rounding bound could be positive.
-    eps64 = np.finfo(float).eps
-    tiny64 = np.finfo(float).tiny
-    offsets = np.einsum("ij,ij->i", verts[faces[:, 0]], normals)
-    abs_v1 = np.abs(verts[faces[:, 0]])
-    abs_n = np.abs(normals)
-    v1_n_sum = (abs_v1 * abs_n).sum(axis=1)
-    v1_err_sum = (abs_v1 * error).sum(axis=1)
-    fv_orig = hull.vertices[faces]
-    col_idx = np.arange(len(faces))
-    n_pts = len(pts)
-    chunk_size = max(1, 262144 // max(len(faces), 1))
-    p_chunks = []
-    f_chunks = []
-    for p_start in range(0, n_pts, chunk_size):
-        p_end = min(p_start + chunk_size, n_pts)
-        pts_chunk = pts[p_start:p_end]
-        abs_chunk = np.abs(pts_chunk)
-        dots = pts_chunk @ normals.T - offsets[None, :]
-        dot_err = 64.0 * eps64 * (abs_chunk @ abs_n.T + v1_n_sum[None, :])
-        normal_err = abs_chunk @ error.T + v1_err_sum[None, :]
-        bound = dot_err + normal_err + 64.0 * tiny64
-        is_susp = (dots + bound > 0.0) | ~np.isfinite(dots) | ~np.isfinite(bound)
-        for k in range(3):
-            in_chunk = (fv_orig[:, k] >= p_start) & (fv_orig[:, k] < p_end)
-            if in_chunk.any():
-                is_susp[fv_orig[in_chunk, k] - p_start, col_idx[in_chunk]] = False
-        pi, fi = np.nonzero(is_susp)
-        if len(pi):
-            p_chunks.append(pi + p_start)
-            f_chunks.append(fi)
-    p_idx = np.concatenate(p_chunks) if p_chunks else _EMPTY_I64
-    f_idx = np.concatenate(f_chunks) if f_chunks else _EMPTY_I64
-    if len(p_idx):
-        status = _exact_int64_containment(pts, hull.vertices, faces, p_idx, f_idx)
-        # Qhull dropped an extreme point outside a facet: rebuild with exact visibility hull
-        if status < 0:
-            return exact_hull_mesh(pts)
-        # Coordinates exceeded the base-2^30 int64 span: verify containment with Python big-int arithmetic
-        if status == 0:
-            exact, _ = integer_coordinates(pts)
-            hull_points = exact[hull.vertices]
-            uniq_f_idx = np.unique(f_idx)
-            cand_faces = faces[uniq_f_idx]
-            cand_normals = np.cross(
-                hull_points[cand_faces[:, 1]] - hull_points[cand_faces[:, 0]],
-                hull_points[cand_faces[:, 2]] - hull_points[cand_faces[:, 0]],
-            )
-            f_pos = np.searchsorted(uniq_f_idx, f_idx)
-            for i_p, i_f, i_pos in zip(p_idx.tolist(), f_idx.tolist(), f_pos.tolist()):
-                anchor = hull_points[faces[i_f, 0]]
-                nrm = cand_normals[i_pos]
-                pt = exact[i_p]
-                if (pt[0] - anchor[0]) * nrm[0] + (pt[1] - anchor[1]) * nrm[1] + (pt[2] - anchor[2]) * nrm[2] > 0:
-                    return exact_hull_mesh(pts)
-    return verts, faces
+    """Return an outward-oriented manifold triangle mesh of the convex hull of points."""
+    hull = m3d.Manifold.hull_points(np.ascontiguousarray(pts, dtype=np.float64))
+    out = hull.to_mesh64()
+    return np.asarray(out.vert_properties[:, :3], dtype=np.float64), np.asarray(out.tri_verts, dtype=np.int64)
 
 
 def box_enclosure(points, margin, grid):
@@ -435,55 +249,27 @@ def box_enclosure(points, margin, grid):
     return np.unique(corners.reshape((-1, 3)), axis=0)
 
 
-@nb.njit(cache=True)
 def _exact_tri_hits_hull(cand_idx, verts, faces, faces_normal, hull_verts, unit_normals, d_minus, tol):
     """Return whether any candidate mesh triangle intersects the shrunk convex hull."""
-    n_planes = len(unit_normals)
-    n_hull_verts = len(hull_verts)
-    tri_buf = np.empty((3, 3), dtype=np.float64)
-    for i_cand in range(len(cand_idx)):
-        i_f = cand_idx[i_cand]
-        v1 = verts[faces[i_f, 0]]
-        v2 = verts[faces[i_f, 1]]
-        v3 = verts[faces[i_f, 2]]
-        is_separated = False
-        for i_p in range(n_planes):
-            nx, ny, nz = unit_normals[i_p, 0], unit_normals[i_p, 1], unit_normals[i_p, 2]
-            dm = d_minus[i_p]
-            if (
-                v1[0] * nx + v1[1] * ny + v1[2] * nz > dm
-                and v2[0] * nx + v2[1] * ny + v2[2] * nz > dm
-                and v3[0] * nx + v3[1] * ny + v3[2] * nz > dm
-            ):
-                is_separated = True
-                break
-        if is_separated:
-            continue
-        tnx, tny, tnz = faces_normal[i_f, 0], faces_normal[i_f, 1], faces_normal[i_f, 2]
-        td = v1[0] * tnx + v1[1] * tny + v1[2] * tnz
-        is_all_pos = True
-        is_all_neg = True
-        for i_hv in range(n_hull_verts):
-            val = hull_verts[i_hv, 0] * tnx + hull_verts[i_hv, 1] * tny + hull_verts[i_hv, 2] * tnz - td
-            if val < -tol:
-                is_all_pos = False
-            if val > tol:
-                is_all_neg = False
-            if not is_all_pos and not is_all_neg:
-                break
-        if is_all_pos or is_all_neg:
-            continue
-        tri_buf[0, 0] = v1[0]
-        tri_buf[0, 1] = v1[1]
-        tri_buf[0, 2] = v1[2]
-        tri_buf[1, 0] = v2[0]
-        tri_buf[1, 1] = v2[1]
-        tri_buf[1, 2] = v2[2]
-        tri_buf[2, 0] = v3[0]
-        tri_buf[2, 1] = v3[1]
-        tri_buf[2, 2] = v3[2]
-        poly = tri_buf
-        for i_p in range(n_planes):
+    if len(cand_idx) == 0:
+        return False
+    cand_faces = faces[cand_idx]
+    tris = verts[cand_faces]
+    # Reject triangles strictly outside any shrunk hull half-space.
+    proj_planes = (tris.reshape((-1, 3)) @ unit_normals.T).reshape((len(cand_idx), 3, len(unit_normals)))
+    is_sep = (proj_planes > d_minus[None, None, :]).all(axis=1).any(axis=1)
+    rem_mask = ~is_sep
+    if not rem_mask.any():
+        return False
+    rem_idx = cand_idx[rem_mask]
+    rem_tris = tris[rem_mask]
+    fn = faces_normal[rem_idx]
+    td = (rem_tris[:, 0] * fn).sum(axis=1)
+    proj = hull_verts @ fn.T - td[None, :]
+    straddles = (proj < -tol).any(axis=0) & (proj > tol).any(axis=0)
+    for tri in rem_tris[straddles]:
+        poly = tri
+        for i_p in range(len(unit_normals)):
             poly = clip_plane(poly, unit_normals[i_p], d_minus[i_p])
             if len(poly) == 0:
                 break

@@ -26,19 +26,6 @@ class FusedMesh(NamedTuple):
     """Oriented triangle vertex indices, shape (n_faces, 3)."""
 
 
-class ExactBoundary(NamedTuple):
-    """Closed triangle surface with exact rational homogeneous vertex coordinates."""
-
-    vertices: np.ndarray
-    """Homogeneous exact integer coordinates (x, y, z, w) of shape (n_verts, 4)."""
-
-    faces: np.ndarray
-    """Oriented triangle vertex indices of shape (n_faces, 3)."""
-
-    source_face_idx: np.ndarray
-    """Index of the originating input face for each output triangle, shape (n_faces,)."""
-
-
 class FootprintCell(NamedTuple):
     """Convex footprint polygon on mesh A paired with its target feature on mesh B."""
 
@@ -72,35 +59,3 @@ class MeshPrecomp(NamedTuple):
 
     bvh: BoxBVH
     """Box BVH over the mesh faces."""
-
-
-class SliverMasks(NamedTuple):
-    """Per-face boolean masks of detected slivers and depth-band sliver candidates."""
-
-    is_thin_solid: np.ndarray
-    """Faces whose inward probe lies outside the solid (thin fin or sliver)."""
-
-    is_thin_empty: np.ndarray
-    """Faces whose outward probe lies inside the solid (thin slit)."""
-
-    is_depth_solid: np.ndarray
-    """Faces flagged as thin-solid at the deeper repair-growth probe."""
-
-    is_depth_empty: np.ndarray
-    """Faces flagged as thin-empty at the deeper repair-growth probe."""
-
-
-class RepairResult(NamedTuple):
-    """Output mesh and optional modified bounding boxes from one local sliver-repair pass."""
-
-    verts: np.ndarray
-    """Repaired vertex coordinates, shape (n_verts, 3)."""
-
-    faces: np.ndarray
-    """Repaired triangle indices, shape (n_faces, 3)."""
-
-    mod_lo: np.ndarray | None
-    """Per-box lower bounds around modified faces, or None after a global rebuild."""
-
-    mod_hi: np.ndarray | None
-    """Per-box upper bounds around modified faces, or None after a global rebuild."""

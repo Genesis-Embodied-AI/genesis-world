@@ -2,16 +2,129 @@
 
 import heapq
 from fractions import Fraction
-from math import isqrt
 from typing import NamedTuple
 
 import igl
 import numpy as np
 
 from .bvh import build_bvh, squared_distance_bvh
-from .exact.predicates import integer_coordinates
-from .exact.selection import _symbolic_winding
+from .geometry import integer_coordinates
 from .needles import face_components
+
+
+def _symbolic_winding(triangles, normals, coefficients, denominator, initial=None, initial_count=0):
+    """Count signed ray crossings at a polynomial point in a positive infinitesimal, divided by denominator."""
+    # A nonzero quadratic in k has at most two roots, so moment-curve directions eventually avoid every edge.
+    c0 = coefficients[0]
+    n_c = len(coefficients)
+    max_attempts = 6 * len(triangles) + 4 if triangles is not None else 1
+    attempt = 0
+    while attempt < max_attempts:
+        if attempt == 0 and initial is not None:
+            cand_tris, cand_nrms = initial
+            count = initial_count
+        else:
+            cand_tris, cand_nrms = triangles, normals
+            count = 0
+        ambiguous = False
+        if attempt < 3:
+            ax = attempt
+            x, y = (ax + 1) % 3, (ax + 2) % 3
+            for triangle, normal in zip(cand_tris, cand_nrms):
+                facing = normal[ax]
+                if facing == 0:
+                    continue
+                t0 = triangle[0]
+                n0, n1, n2 = normal[0], normal[1], normal[2]
+                d0 = (
+                    n0 * (t0[0] * denominator - c0[0])
+                    + n1 * (t0[1] * denominator - c0[1])
+                    + n2 * (t0[2] * denominator - c0[2])
+                )
+                if d0 != 0:
+                    distance = 1 if d0 > 0 else -1
+                else:
+                    distance = 0
+                    for coeff in coefficients[1:]:
+                        v = -(n0 * coeff[0] + n1 * coeff[1] + n2 * coeff[2])
+                        if v != 0:
+                            distance = 1 if v > 0 else -1
+                            break
+                if distance * facing < 0:
+                    continue
+                has_pos = False
+                has_neg = False
+                has_zero = False
+                for edge in range(3):
+                    a = triangle[edge]
+                    b = triangle[(edge + 1) % 3]
+                    dx = b[x] - a[x]
+                    dy = b[y] - a[y]
+                    v0 = (a[x] * b[y] - a[y] * b[x]) * denominator + dx * c0[y] - dy * c0[x]
+                    if v0 != 0:
+                        s = 1 if v0 > 0 else -1
+                    else:
+                        s = 0
+                        for coeff in coefficients[1:]:
+                            vo = dx * coeff[y] - dy * coeff[x]
+                            if vo != 0:
+                                s = 1 if vo > 0 else -1
+                                break
+                    if s > 0:
+                        has_pos = True
+                    elif s < 0:
+                        has_neg = True
+                    else:
+                        has_zero = True
+                    if has_pos and has_neg:
+                        break
+                if has_pos and has_neg:
+                    continue
+                if has_zero:
+                    ambiguous = True
+                    break
+                assert distance != 0, "A symbolic cell sample must leave every boundary it meets."
+                count += 1 if facing > 0 else -1
+        else:
+            direction = (1, attempt - 2, (attempt - 2) ** 2)
+            for triangle, normal in zip(cand_tris, cand_nrms):
+                facing = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2]
+                if facing == 0:
+                    continue
+                dist_terms = (
+                    sum(normal[axis] * (triangle[0][axis] * denominator - c0[axis]) for axis in range(3)),
+                ) + tuple(
+                    -sum(normal[axis] * coefficient[axis] for axis in range(3)) for coefficient in coefficients[1:]
+                )
+                distance = next((1 if v > 0 else -1 for v in dist_terms if v != 0), 0)
+                if distance * facing < 0:
+                    continue
+                signs = []
+                for edge in range(3):
+                    a, b = triangle[edge], triangle[(edge + 1) % 3]
+                    delta = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+                    values = [0] * n_c
+                    for axis in range(3):
+                        x, y = (axis + 1) % 3, (axis + 2) % 3
+                        values[0] += direction[axis] * (
+                            (a[x] * b[y] - a[y] * b[x]) * denominator + delta[x] * c0[y] - delta[y] * c0[x]
+                        )
+                        for order in range(1, n_c):
+                            values[order] += direction[axis] * (
+                                delta[x] * coefficients[order][y] - delta[y] * coefficients[order][x]
+                            )
+                    signs.append(next((1 if v > 0 else -1 for v in values if v != 0), 0))
+                if min(signs) < 0 < max(signs):
+                    continue
+                if 0 in signs:
+                    ambiguous = True
+                    break
+                assert distance != 0, "A symbolic cell sample must leave every boundary it meets."
+                count += 1 if facing > 0 else -1
+        if not ambiguous:
+            return count
+        attempt += 1
+    raise AssertionError("No generic ray direction found for a symbolic sample.")
 
 
 def _slab_excludes_ball(vertices, normal, diameter_squared):
@@ -301,173 +414,3 @@ def fill_cavities(verts: np.ndarray, faces: np.ndarray, max_gap: float):
     faces = faces[is_kept[components]]
     used, inverse = np.unique(faces, return_inverse=True)
     return verts[used], inverse.reshape(faces.shape)
-
-
-def fill_thin_exact_cavities(vertices, faces, diameter):
-    """Remove inward rational-coordinate shells certified too thin to hold the requested ball.
-
-    Vertices are homogeneous integer (X, Y, Z, W) rows with positive W. A shell is removed only
-    when its exact orientation is inward and a geometric certificate excludes the requested ball.
-    Shells whose bounds can contain a nonnegative-volume shell are retained for the full cavity
-    classifier. Edge contacts are separated only when they yield closed, consistently oriented shells.
-    Unresolved nonmanifold boundaries are retained. This prepass avoids rounding away thin cavities.
-    """
-    if diameter <= 0.0 or not np.isfinite(diameter):
-        raise ValueError("The ball diameter must be finite and positive.")
-    if not len(faces):
-        return faces
-    components = closed_shell_components(faces)
-    if components is None:
-        return faces
-    n_shells = components.max() + 1
-    if n_shells == 1:
-        return faces
-    comp_order = np.argsort(components, kind="mergesort")
-    comp_splits = np.cumsum(np.bincount(components, minlength=n_shells))[:-1]
-    shells_faces = np.split(faces[comp_order], comp_splits)
-    shells_vertices = [np.unique(shell) for shell in shells_faces]
-    # Fast float64 certified signed-volume filter: skips big-int volume computation on certified shells.
-    used_all = np.unique(faces)
-    v_float = np.empty((len(vertices), 3), dtype=np.float64)
-    pts_used = vertices[used_all]
-    v_float[used_all] = np.array(
-        [[int(p[0]) / int(p[3]), int(p[1]) / int(p[3]), int(p[2]) / int(p[3])] for p in pts_used], dtype=np.float64
-    )
-    is_definitely_positive = np.zeros(n_shells, dtype=bool)
-    is_definitely_inward = np.zeros(n_shells, dtype=bool)
-    f_lo = np.empty((n_shells, 3), dtype=np.float64)
-    f_hi = np.empty((n_shells, 3), dtype=np.float64)
-    eps64 = np.finfo(np.float64).eps
-    for i_s in range(n_shells):
-        shell_verts = v_float[shells_vertices[i_s]]
-        f_lo[i_s] = shell_verts.min(axis=0)
-        f_hi[i_s] = shell_verts.max(axis=0)
-        origin = shell_verts[0]
-        raw_tris = v_float[shells_faces[i_s]]
-        tris = raw_tris - origin
-        v1, v2, v3 = tris[:, 0], tris[:, 1], tris[:, 2]
-        det = np.einsum("ij,ij->i", np.cross(v1, v2), v3)
-        # Propagate 0.5-ULP vertex rounding (proportional to |raw_tris| + |origin|) + arithmetic & summation rounding.
-        len1 = np.linalg.norm(v1, axis=1)
-        len2 = np.linalg.norm(v2, axis=1)
-        len3 = np.linalg.norm(v3, axis=1)
-        err1 = 2.0 * eps64 * (np.linalg.norm(raw_tris[:, 0], axis=1) + np.linalg.norm(origin))
-        err2 = 2.0 * eps64 * (np.linalg.norm(raw_tris[:, 1], axis=1) + np.linalg.norm(origin))
-        err3 = 2.0 * eps64 * (np.linalg.norm(raw_tris[:, 2], axis=1) + np.linalg.norm(origin))
-        tri_bound = (
-            (err1 * len2 * len3 + len1 * err2 * len3 + len1 * len2 * err3)
-            + (64.0 + len(det)) * eps64 * (len1 * len2 * len3)
-            + 64.0 * np.finfo(np.float64).tiny
-        )
-        bound = tri_bound.sum()
-        vol6 = det.sum()
-        if np.isfinite(vol6) and np.isfinite(bound):
-            if vol6 > bound:
-                is_definitely_positive[i_s] = True
-            elif vol6 < -bound:
-                is_definitely_inward[i_s] = True
-    if is_definitely_positive.all():
-        return faces
-
-    def _exact_shell_terms(shell):
-        terms = []
-        for v1, v2, v3 in vertices[shell]:
-            determinant = sum(
-                int(v1[axis])
-                * (
-                    int(v2[(axis + 1) % 3]) * int(v3[(axis + 2) % 3])
-                    - int(v2[(axis + 2) % 3]) * int(v3[(axis + 1) % 3])
-                )
-                for axis in range(3)
-            )
-            terms.append((determinant, int(v1[3]) * int(v2[3]) * int(v3[3])))
-        return terms
-
-    def _sum_exact_fractions(terms):
-        frac_terms = [Fraction(numerator, denominator) for numerator, denominator in terms]
-        while len(frac_terms) > 1:
-            frac_terms = [frac_terms[i_t] + frac_terms[i_t + 1] for i_t in range(0, len(frac_terms) - 1, 2)] + (
-                frac_terms[-1:] if len(frac_terms) % 2 else []
-            )
-        return frac_terms[0]
-
-    is_inward = is_definitely_inward.copy()
-    inward_volumes: list[Fraction | None] = [None] * n_shells
-    for i_s, shell in enumerate(shells_faces):
-        if is_definitely_positive[i_s] or is_definitely_inward[i_s]:
-            continue
-        terms = _exact_shell_terms(shell)
-        exponent = max(abs(numerator).bit_length() - denominator.bit_length() for numerator, denominator in terms)
-        shift = max(0, 128 - exponent)
-        volume_lower = sum((numerator << shift) // denominator for numerator, denominator in terms)
-        if volume_lower > 0:
-            continue
-        volume_upper = sum(-((-(numerator << shift)) // denominator) for numerator, denominator in terms)
-        if volume_upper < 0:
-            is_inward[i_s] = True
-            continue
-        exact_vol = _sum_exact_fractions(terms)
-        if exact_vol < 0:
-            is_inward[i_s] = True
-            inward_volumes[i_s] = exact_vol
-    is_kept = np.ones(n_shells, dtype=bool)
-    diameter_squared = Fraction.from_float(float(diameter)) ** 2
-    for i_s in range(n_shells):
-        if not is_inward[i_s]:
-            continue
-        # Filling an enclosing cavity also removes its solid islands. Defer any potential nesting to fill_cavities.
-        lo_s = np.nextafter(f_lo[i_s], -np.inf)
-        hi_s = np.nextafter(f_hi[i_s], np.inf)
-        is_nested = False
-        for j_s in range(n_shells):
-            if j_s == i_s or is_inward[j_s]:
-                continue
-            if np.all(lo_s <= f_lo[j_s]) and np.all(f_hi[j_s] <= hi_s):
-                is_nested = True
-                break
-        if is_nested:
-            continue
-        # Floating PCA proposes a direction only. The width certificate below uses the original rational vertices.
-        rounded = v_float[shells_vertices[i_s]]
-        relative = rounded - rounded.mean(axis=0)
-        covariance = relative.T @ relative
-        if not np.isfinite(covariance).all():
-            continue
-        _, axes = np.linalg.eigh(covariance)
-        ratios = [float(value).as_integer_ratio() for value in axes[:, 0]]
-        scale = max(denominator for numerator, denominator in ratios)
-        normal = [numerator * (scale // denominator) for numerator, denominator in ratios]
-        # Every point in the enclosed void lies within this slab. Equality permits a tangent ball.
-        if _slab_excludes_ball(vertices[shells_vertices[i_s]], normal, diameter_squared):
-            is_kept[i_s] = False
-            continue
-        # Compute exact rational volume only for cavities that survive the slab check and need the radius bound.
-        volume = inward_volumes[i_s]
-        if volume is None:
-            volume = _sum_exact_fractions(_exact_shell_terms(shells_faces[i_s]))
-            inward_volumes[i_s] = volume
-        # In a convex void containing a ball of radius r, the pyramids from its
-        # center to every face give 3*volume >= r*surface_area. A lower bound on
-        # area therefore gives a conservative upper bound on the possible radius.
-        area2_lower = Fraction(0)
-        planes = []
-        for v1, v2, v3 in vertices[shells_faces[i_s]]:
-            first = [int(v2[k]) * int(v1[3]) - int(v1[k]) * int(v2[3]) for k in range(3)]
-            second = [int(v3[k]) * int(v1[3]) - int(v1[k]) * int(v3[3]) for k in range(3)]
-            normal = [
-                first[(k + 1) % 3] * second[(k + 2) % 3] - first[(k + 2) % 3] * second[(k + 1) % 3] for k in range(3)
-            ]
-            denominator = int(v1[3]) ** 2 * int(v2[3]) * int(v3[3])
-            area2_lower += Fraction(isqrt(sum(value * value for value in normal)), denominator)
-            planes.append((v1, normal))
-        if 2 * abs(volume) >= Fraction.from_float(float(diameter)) * area2_lower:
-            continue
-        # The radius bound requires convexity. Inward planes must contain every
-        # vertex on their positive side. Uncertain/nonconvex cavities are retained.
-        if all(
-            sum(normal[k] * (int(point[k]) * int(origin[3]) - int(origin[k]) * int(point[3])) for k in range(3)) >= 0
-            for origin, normal in planes
-            for point in vertices[shells_vertices[i_s]]
-        ):
-            is_kept[i_s] = False
-    return faces[is_kept[components]] if not is_kept.all() else faces

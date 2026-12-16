@@ -134,3 +134,11 @@ def point_triangle_dist_sq(p, a, b, c):
     w = vc * denom
     qx, qy, qz = apx - abx * v - acx * w, apy - aby * v - acy * w, apz - abz * v - acz * w
     return _dot3(qx, qy, qz, qx, qy, qz)
+
+
+def integer_coordinates(coordinates: np.ndarray) -> tuple[np.ndarray, int]:
+    """Represent finite binary float coordinates by integer numerators and one positive denominator."""
+    ratios = [float(value).as_integer_ratio() for value in coordinates.flat]
+    denominator = max((den for _, den in ratios), default=1)
+    numerators = np.array([num * (denominator // den) for num, den in ratios], dtype=object).reshape(coordinates.shape)
+    return numerators, denominator
