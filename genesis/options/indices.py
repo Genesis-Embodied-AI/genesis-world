@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Self
 
 import numpy as np
 
+import igl
 from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
@@ -967,8 +968,17 @@ class Particle(_OrdinalIndex):
         links_unshared = [link.name for link in links_selected if link not in links_shared]
         if links_unshared:
             gs.raise_exception(f"The links {links_unshared} are none of the links that share the particles.")
-        links_dist = links_shared[0].entity.solver.get_links_neutral_signed_distance(links_shared, particles_pos)
-        if np.isinf(links_dist).all():
+        # The distance to a link is the one to its nearest collision geom, infinite to a link holding none
+        links_geoms_mesh = links_shared[0].entity.solver.get_links_neutral_geometry(links_shared)
+        if not any(links_geoms_mesh):
             gs.raise_exception("The links that share the particles hold no collision geom.")
+        links_dist = np.stack(
+            [
+                np.min([igl.signed_distance(particles_pos, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+                if geoms_mesh
+                else np.full(len(particles_pos), np.inf)
+                for geoms_mesh in links_geoms_mesh
+            ]
+        )
         is_selected = np.isin(links_dist.argmin(axis=0), [links_shared.index(link) for link in links_selected])
         return np.flatnonzero(is_selected)

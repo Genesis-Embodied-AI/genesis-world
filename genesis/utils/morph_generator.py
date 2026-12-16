@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+import igl
 import trimesh
 from skimage.measure import marching_cubes
 
@@ -66,7 +67,12 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
             np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)
         ]
         nodes = np.stack(np.meshgrid(*nodes_axis, indexing="ij"), axis=-1).reshape((-1, 3))
-        links_nodes_dist = solver.get_links_neutral_signed_distance(links, nodes)
+        links_nodes_dist = np.stack(
+            [
+                np.min([igl.signed_distance(nodes, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+                for geoms_mesh in links_geoms_mesh
+            ]
+        )
         nodes_level = np.maximum(links_nodes_dist[i_l] - thickness, 0.5 * spacing - links_nodes_dist.min(axis=0))
         for j_l, nodes_dist in enumerate(links_nodes_dist):
             if j_l != i_l:
