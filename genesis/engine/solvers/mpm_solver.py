@@ -497,6 +497,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
         self._is_built = True
         self.changelog.register_arrays(self.data)
 
+        # FIXME: These springs carry over the rigid-MPM attachment of the removed hybrid entity. Their reaction on the
+        # links is explicit, so a skin much heavier than its links diverges. Replace them with a stable coupler.
         # The particles that the entity spec attaches to rigid links are held by springs whose reaction the links take,
         # one group of particles per link and stiffness
         for entity in self._entities:
