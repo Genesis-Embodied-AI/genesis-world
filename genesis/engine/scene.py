@@ -820,8 +820,8 @@ class Scene(BuildableMixin, RBC):
         up : tuple of float, shape (3,)
             The up vector of the camera, defining its orientation, specified as (x, y, z).
         fov : float | None
-            The vertical field of view of the camera in degrees, or for a fisheye camera the angle that the circle
-            inscribed in its image spans. A calibrated fisheye lens gives it. None for 30 degrees otherwise.
+            The vertical field of view in degrees, below 180, or for a fisheye camera the angle that the circle
+            inscribed in its image spans, up to 360. A calibrated fisheye lens gives it. None for 30 degrees otherwise.
         aperture : float | None
             Deprecated: use `lens`. The f-number of the lens of a 'thinlens' camera, 2.0 if None.
         focus_dist : float | None

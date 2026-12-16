@@ -3114,6 +3114,30 @@ def test_fisheye_camera(renderer, show_viewer):
         lookat=CAM_POS + (1.0, 0.0, 0.0),
         fov=360.0,
     )
+    for bad_fov in (-30.0, 0.0, 180.0, 200.0, float("nan"), float("inf")):
+        with pytest.raises(gs.GenesisException, match="field of view"):
+            scene.add_camera(
+                model="pinhole",
+                fov=bad_fov,
+            )
+    for bad_fov in (0.0, 180.0):
+        with pytest.raises(gs.GenesisException, match="field of view"):
+            scene.add_camera(
+                model="pinhole",
+                fov=bad_fov,
+                lens=gs.options.ThinLens(),
+            )
+        with pytest.raises(gs.GenesisException, match="field of view"):
+            scene.add_camera(
+                model="thinlens",
+                fov=bad_fov,
+            )
+    for bad_fov in (0.0, 361.0, float("nan")):
+        with pytest.raises(gs.GenesisException, match="field of view"):
+            scene.add_camera(
+                model="fisheye",
+                fov=bad_fov,
+            )
     scene.build()
 
     entities_seg_idx = {entity_idx: seg_idx for seg_idx, entity_idx in scene.segmentation_idx_dict.items()}
