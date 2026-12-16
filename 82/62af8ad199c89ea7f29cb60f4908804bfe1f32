@@ -1,0 +1,59 @@
+genesis/utils/mesh_fusion/cavities.py
+  s_c03af9ab6190de::t_f8baa6aecfe882 11,131-132,147
+genesis/utils/mesh_fusion/exact/__init__.py
+  s_863fd805695889::t_1da65153c8f08e 22,144-155
+genesis/utils/mesh_fusion/exact/selection.py
+  s_863fd805695889::t_ec3f3716faf74a 8,15-30,270-331,446-467,469,472-473,477-498,500,503-504,554,569-581
+genesis/utils/mesh_fusion/footprints.py
+  s_c03af9ab6190de::t_dfd7af271c67c3 7-8,11,60-63,67-70,83-86,359-362,390,392-396,650,652,834
+genesis/utils/mesh_fusion/needles.py
+  s_863fd805695889::t_ed4f918fd19e05 8
+genesis/engine/solvers/rigid/collider/collider.py
+  s_4a057e9b050eae::t_7ecd1fd9b87568 684-685,698,709
+genesis/utils/mesh_fusion/__init__.py
+  s_08eb3c14d685a6::t_85d99636728ee0 9,14,48,50-51
+genesis/utils/mesh_fusion/bvh.py
+  s_08eb3c14d685a6::t_054f351fbb421b 9-10,18-19,81-82,202-203,312-456
+genesis/utils/mesh_fusion/cleanup.py
+  s_c03af9ab6190de::t_87bf7044ad1abd 23,54-55,77-84,115-116,345-346,352-353,358-359,388-392
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8262af8ad199c89ea7f29cb60f4908804bfe1f32",
+  "prompts": {},
+  "sessions": {
+    "s_08eb3c14d685a6": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-ae0fc45d1a22b2874",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_4a057e9b050eae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a13abdabd31d274e4",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_863fd805695889": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7f3a7d1a-8fba-4068-ad43-d7c0823c902b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,14 @@
+tests/core/test_utils.py
+  h_6855cd90ab4e09 922
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6137803bee39fd33542056164c1940ae7effc176",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

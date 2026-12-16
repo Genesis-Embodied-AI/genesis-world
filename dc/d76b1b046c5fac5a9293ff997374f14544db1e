@@ -1,0 +1,31 @@
+genesis/utils/mesh.py
+  s_c79499a7aca243::t_4a72424e093ba2 162-175
+genesis/utils/mesh_fusion/bvh.py
+  s_c79499a7aca243::t_787787d1573e06 9,373,380,387,414,422,429,436
+genesis/utils/mesh_fusion/cleanup.py
+  s_c79499a7aca243::t_4797c74a746cad 5,122
+genesis/utils/mesh_fusion/geometry.py
+  s_c79499a7aca243::t_dc17807b62ed1a 18-27
+genesis/utils/mesh_fusion/needles.py
+  s_c79499a7aca243::t_3a182717da91c4 9
+genesis/utils/mesh_fusion/prepare.py
+  s_c79499a7aca243::t_2f396fc02caf55 8-9,20,162
+genesis/utils/watertighten.py
+  s_c79499a7aca243::t_b13a44cff1d4f0 12,1222-1223
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dcd76b1b046c5fac5a9293ff997374f14544db1e",
+  "prompts": {},
+  "sessions": {
+    "s_c79499a7aca243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "489ce2f0-ef35-4037-b066-dc6283bdc79b",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

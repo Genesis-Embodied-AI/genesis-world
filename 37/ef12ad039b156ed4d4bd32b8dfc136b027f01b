@@ -1,0 +1,46 @@
+genesis/utils/mesh_fusion/__init__.py
+  h_6855cd90ab4e09 1-63
+genesis/utils/mesh_fusion/bvh.py
+  h_6855cd90ab4e09 1-306
+genesis/utils/mesh_fusion/cavities.py
+  h_6855cd90ab4e09 1-449
+genesis/utils/mesh_fusion/cleanup.py
+  h_6855cd90ab4e09 1-432
+genesis/utils/mesh_fusion/config.py
+  h_6855cd90ab4e09 1-142
+genesis/utils/mesh_fusion/exact/__init__.py
+  h_6855cd90ab4e09 1-251
+genesis/utils/mesh_fusion/exact/arrangement.py
+  h_6855cd90ab4e09 1-864
+genesis/utils/mesh_fusion/exact/intersections.py
+  h_6855cd90ab4e09 1-923
+genesis/utils/mesh_fusion/exact/predicates.py
+  h_6855cd90ab4e09 1-128
+genesis/utils/mesh_fusion/exact/selection.py
+  h_6855cd90ab4e09 1-642
+genesis/utils/mesh_fusion/exact/triangulation.py
+  h_6855cd90ab4e09 1-636
+genesis/utils/mesh_fusion/footprints.py
+  h_6855cd90ab4e09 1-855
+genesis/utils/mesh_fusion/gap_fill.py
+  h_6855cd90ab4e09 1-898
+genesis/utils/mesh_fusion/geometry.py
+  h_6855cd90ab4e09 1-144
+genesis/utils/mesh_fusion/needles.py
+  h_6855cd90ab4e09 1-887
+genesis/utils/mesh_fusion/prepare.py
+  h_6855cd90ab4e09 1-185
+genesis/utils/mesh_fusion/types.py
+  h_6855cd90ab4e09 1-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "37ef12ad039b156ed4d4bd32b8dfc136b027f01b",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
