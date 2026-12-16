@@ -39,6 +39,7 @@ class MPMEntityDescription(ParticleEntityDescription):
     their spring (see ``gs.options.Particle``).
     """
 
+    # FIXME: The attachments are applied by the springs of the removed hybrid entity (see 'MPMSolver.build').
     attached_particles_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
     attached_links_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
     attached_stiffness: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_float))
