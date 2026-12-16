@@ -1,0 +1,32 @@
+genesis/constants.py
+  s_293b84d6e7b681::t_cac750889c24b2 192-217
+genesis/options/sensors/options.py
+  s_293b84d6e7b681::t_5939b9d99d2d6d 643-644,649-656,671-672
+genesis/utils/raycast_qd.py
+  s_293b84d6e7b681::t_7a893731d06df2 70,76-77,324,340,346,362,368-370,395,502-503,516,524,527,552-556,577-581,595-627,755-757,795,837-849,890,900-910
+  s_293b84d6e7b681::t_56fa45f331649d 911
+tests/sensors/test_raycaster.py
+  s_293b84d6e7b681::t_b843ec350d11ed 994,997,1009,1017-1053
+  s_293b84d6e7b681::t_b53ab20ff419e0 8,975-993,995-996,998-1008,1010-1016,1054-1066
+genesis/__init__.py
+  s_293b84d6e7b681::t_cac750889c24b2 628
+genesis/engine/sensors/raycaster.py
+  s_293b84d6e7b681::t_bbee6da8dc8bbb 12,15,159-160,162
+  s_293b84d6e7b681::t_cd28e7068df6fe 3,7,13-14,16-20,32,150-158,161,163-188,211-217,222-224,227-228,239,243,334-336,338-339
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "15483e9cfc6c7e9bfebcb9103781c5740eb5db04",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
