@@ -14,7 +14,8 @@ Cf. https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issue
 Resolves Genesis-Embodied-AI/genesis-world#<your-issue-number>
 
 ## Motivation and context
-<!--- What use cases does your change unblock? There should be a clear benefit to the community. -->
+<!--- What use cases does your change unblock? There should be a clear benefit to the community.
+Do not make up a user story: if you need to invent one, the pull request is not worth filing and will be rejected. -->
 
 ## Tests and validation
 <!--- Describe in detail how you tested and validated your changes.

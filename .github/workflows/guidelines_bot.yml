@@ -79,6 +79,15 @@ env:
           Typo, formatting and documentation-only pull requests are not accepted, per the {contributing}
         criterion: >-
           it is a typo, formatting or documentation-only change.
+      pr_invalid_input:
+        severity: severe
+        message: >-
+          Pull requests that handle invalid input are not accepted, per the {contributing}
+        criterion: >-
+          the change handles input that is invalid: it adds or changes a check, an error, a warning or a sanitization
+          of a value that the public API does not accept (an argument outside its domain, a malformed option, a missing
+          file), whatever the issue it resolves and however wrong the current behavior on that input is. A fix of a
+          wrong result for a valid input is no such change.
       pr_no_issue:
         severity: fixable
         message: >-

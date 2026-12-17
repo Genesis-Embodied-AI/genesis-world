@@ -15,6 +15,7 @@ body:
       label: Bug Description
       placeholder: |
         A concise description of the bug, and how it blocks you in your own practical application of Genesis World.
+        Do not make up a user story: if you need to invent one, the issue is not worth filing.
         Try to isolate the issue to help the community to reproduce it easily and increase chances for a fast fix.
     validations:
       required: true
