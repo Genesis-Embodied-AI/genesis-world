@@ -16,7 +16,7 @@ Examples of behavior that we expect:
 Examples of irresponsible and disrespectful behavior:
 
 - Opening many low-effort issues or pull requests, such as bulk output of an automated tool.
-- Fabricating a user story. If you find the need to invent a use case to justify your bug fix, the issue is not worth filing in the first case.
+- Fabricating a user story. If you find the need to invent a use case to justify your bug fix, the issue is not worth filing.
 - Automatically posting content (comments, issues, code) in discussions meant for maintainers or community members without checking or understanding it yourself.
 - Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, are not acceptable.
 - Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
