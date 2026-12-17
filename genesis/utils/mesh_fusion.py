@@ -1,14 +1,18 @@
-"""Lean analytical feature-footprint gap bridging + manifold3d boolean union + localized thin-feature cleanup (scipy-free)."""
+"""Analytical feature-footprint gap bridging, manifold3d boolean union, and localized thin-feature cleanup."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import igl
 import manifold3d as m3d
 import numpy as np
+from scipy.spatial import ConvexHull, QhullError
+
+from .mesh import build_bvh, get_shell_volumes, query_bvh_box_pairs
 
 __all__ = ["FusedMesh", "fuse_meshes"]
 
@@ -17,11 +21,25 @@ class FusedMesh(NamedTuple):
     """Manifold fused triangle mesh returned by ``fuse_meshes``."""
 
     verts: np.ndarray
+    """Vertex positions, shape (n_verts, 3)."""
+
     faces: np.ndarray
+    """Oriented triangle vertex indices, shape (n_faces, 3)."""
 
 
-def _get_resolution(diag: float) -> float:
-    return min(1e-5 * diag, 1e-6)
+def _overlapping_box_pairs(
+    lo_a: np.ndarray, hi_a: np.ndarray, lo_b: np.ndarray, hi_b: np.ndarray, pad: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` without O(N*M) memory blow-up."""
+    if len(lo_a) == 0 or len(lo_b) == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    if len(lo_a) * len(lo_b) <= 65536:
+        ov = ((hi_b[None, :, :] >= lo_a[:, None, :] - pad) & (lo_b[None, :, :] <= hi_a[:, None, :] + pad)).all(axis=2)
+        if not ov.any():
+            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+        return np.nonzero(ov)
+    bvh_b = build_bvh(lo_b, hi_b)
+    return query_bvh_box_pairs(lo_a, hi_a, lo_b, hi_b, bvh_b, pad)
 
 
 # ---------------------------------------------------------------------------
@@ -57,11 +75,6 @@ def _get_corners_fan(faces: np.ndarray) -> np.ndarray | None:
     return np.array(corners_fan, dtype=np.int64).reshape((-1, 3))
 
 
-def _settle_probes_inside(verts: np.ndarray, faces: np.ndarray, probes: np.ndarray) -> np.ndarray:
-    """Exact float64 inside test via multi-threaded libigl solid-angle winding number."""
-    return igl.winding_number(verts, faces, probes) > 0.5
-
-
 def _get_faces_inner(
     verts: np.ndarray, faces: np.ndarray, resolution: float, faces_idx: np.ndarray | None = None
 ) -> np.ndarray:
@@ -84,7 +97,7 @@ def _get_faces_inner(
     probes = np.concatenate([centers + probes_offset, centers - probes_offset])
     probes_is_out = np.arange(len(probes)) < len(centers)
     if len(probes) <= 2048:
-        is_in = _settle_probes_inside(verts, faces, probes)
+        is_in = igl.winding_number(verts, faces, probes) > 0.5
         wrong = np.flatnonzero(np.where(probes_is_out, is_in, ~is_in))
         faces_is_inner[faces_idx[wrong % len(centers)]] = True
         return faces_is_inner
@@ -110,7 +123,7 @@ def _get_faces_inner(
     idx_in = np.flatnonzero(need_in)
     if len(idx_out) or len(idx_in):
         idx = np.concatenate([idx_out, n_c + idx_in])
-        is_in = _settle_probes_inside(verts, faces, probes[idx])
+        is_in = igl.winding_number(verts, faces, probes[idx]) > 0.5
         wrong = np.where(idx < n_c, is_in, ~is_in)
         faces_is_inner[faces_idx[idx[wrong] % n_c]] = True
     return faces_is_inner
@@ -137,10 +150,6 @@ class _LocalSurfaceCleaner:
     def __init__(self, verts: np.ndarray, faces: np.ndarray, tol: float):
         self.verts = verts.copy()
         self.faces = faces.tolist()
-        self.faces_np = np.empty((max(len(faces) * 2, 16), 3), dtype=np.int64)
-        self.faces_np[: len(faces)] = faces
-        self.faces_alive_np = np.zeros(len(self.faces_np), dtype=bool)
-        self.faces_alive_np[: len(faces)] = True
         self.faces_is_alive = [True] * len(faces)
         self.verts_faces = [set() for _ in range(len(verts))]
         for i_f, face in enumerate(self.faces):
@@ -154,26 +163,14 @@ class _LocalSurfaceCleaner:
 
     def _set_face(self, i_f: int, face: list[int]) -> None:
         self.faces[i_f] = face
-        self.faces_np[i_f] = face
 
     def _set_alive(self, i_f: int, alive: bool) -> None:
         self.faces_is_alive[i_f] = alive
-        self.faces_alive_np[i_f] = alive
 
     def _append_face(self, face: list[int]) -> int:
         idx = len(self.faces)
-        if idx >= len(self.faces_np):
-            new_cap = max(len(self.faces_np) * 2, idx + 16)
-            new_f = np.empty((new_cap, 3), dtype=np.int64)
-            new_f[:idx] = self.faces_np[:idx]
-            self.faces_np = new_f
-            new_a = np.zeros(new_cap, dtype=bool)
-            new_a[:idx] = self.faces_alive_np[:idx]
-            self.faces_alive_np = new_a
         self.faces.append(face)
         self.faces_is_alive.append(True)
-        self.faces_np[idx] = face
-        self.faces_alive_np[idx] = True
         return idx
 
     def _get_ring(self, i_v: int) -> set[int]:
@@ -322,10 +319,10 @@ class _LocalSurfaceCleaner:
 
     def _alive_faces_array(self) -> tuple[np.ndarray, np.ndarray]:
         n = len(self.faces)
-        alive_idx = np.flatnonzero(self.faces_alive_np[:n])
+        alive_idx = np.flatnonzero(self.faces_is_alive)
         if not len(alive_idx):
             return alive_idx, np.empty((0, 3), dtype=np.int64)
-        return alive_idx, self.faces_np[alive_idx]
+        return alive_idx, np.asarray(self.faces, dtype=np.int64)[alive_idx]
 
     def clean_bad_regions(self, res: float, initial_bad_mask: np.ndarray, n_rounds: int = 12) -> tuple[bool, set[int]]:
         """Targeted cleanup around flagged faces (1-ring neighborhood). Returns (all_clean, all_touched_verts)."""
@@ -474,6 +471,7 @@ class _LocalSurfaceCleaner:
             (-1, 3)
         )
         corners_fan = _get_corners_fan(faces)
+        assert corners_fan is not None, "Cleanup must preserve closed, oriented edge-manifold connectivity."
         fans_vert = np.zeros(int(corners_fan.max(initial=-1)) + 1, dtype=np.int64)
         fans_vert[corners_fan] = faces
         return self.verts[fans_vert], corners_fan
@@ -496,7 +494,57 @@ def _offset_outward(verts: np.ndarray, faces: np.ndarray, face_normals: np.ndarr
     return verts + eps * shift
 
 
-def _compute_mesh_info(verts: np.ndarray, faces: np.ndarray, build_features: bool = True) -> dict:
+@dataclass
+class _MeshInfo:
+    """Precomputed geometry, AABB tree, and convex feature data for one closed mesh."""
+
+    verts: np.ndarray
+    faces: np.ndarray
+    tris: np.ndarray
+    tris_lo: np.ndarray
+    tris_hi: np.ndarray
+    face_normals: np.ndarray
+    vert_normals: np.ndarray
+    edge_keys: np.ndarray
+    edge_normals: np.ndarray
+    lo: np.ndarray
+    hi: np.ndarray
+    tree: igl.AABB
+    n_v: int
+    is_convex: bool = False
+    cvx_e_u: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    cvx_e_v: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    cvx_e0: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e1: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_dir: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_len: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
+    cvx_e_w1: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_w2: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_n: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_lo: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_e_hi: np.ndarray = field(default_factory=lambda: np.empty((0, 3), dtype=np.float64))
+    cvx_v_idx: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    vert_nbr_dirs: list[np.ndarray] = field(default_factory=list)
+    face_can_start: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=bool))
+    face_can_end: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=bool))
+    cvx_e_can_end: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=bool))
+
+
+class _RawBridgeItem(NamedTuple):
+    """Candidate analytical bridge footprint awaiting batched burial filtering and hull construction."""
+
+    poly: list[tuple[float, float]]
+    origin: np.ndarray
+    u_a: np.ndarray
+    v_a: np.ndarray
+    n_a: np.ndarray
+    q_pts: np.ndarray
+    kind: int
+    f_idx: object
+    f_extra: object
+
+
+def _compute_mesh_info(verts: np.ndarray, faces: np.ndarray, build_features: bool = True) -> _MeshInfo:
     verts = np.ascontiguousarray(verts, dtype=np.float64)
     faces = np.ascontiguousarray(faces, dtype=np.int64)
     tris = verts[faces]
@@ -525,21 +573,21 @@ def _compute_mesh_info(verts: np.ndarray, faces: np.ndarray, build_features: boo
 
     tree = igl.AABB()
     tree.init(verts, faces)
-    info = {
-        "verts": verts,
-        "faces": faces,
-        "tris": tris,
-        "tris_lo": tris.min(axis=1),
-        "tris_hi": tris.max(axis=1),
-        "face_normals": face_normals,
-        "vert_normals": vert_normals,
-        "edge_keys": edge_keys,
-        "edge_normals": edge_normals,
-        "lo": verts.min(axis=0),
-        "hi": verts.max(axis=0),
-        "tree": tree,
-        "n_v": n_v,
-    }
+    info = _MeshInfo(
+        verts=verts,
+        faces=faces,
+        tris=tris,
+        tris_lo=tris.min(axis=1),
+        tris_hi=tris.max(axis=1),
+        face_normals=face_normals,
+        vert_normals=vert_normals,
+        edge_keys=edge_keys,
+        edge_normals=edge_normals,
+        lo=verts.min(axis=0),
+        hi=verts.max(axis=0),
+        tree=tree,
+        n_v=n_v,
+    )
     if not build_features:
         return info
 
@@ -552,31 +600,31 @@ def _compute_mesh_info(verts: np.ndarray, faces: np.ndarray, build_features: boo
     w1_e = np.cross(e_dir, n1_e)
     w2_e = np.cross(n2_e, e_dir)
     dihedral_sin = np.einsum("ij,ij->i", n2_e, w1_e)
-    info["is_convex"] = bool((dihedral_sin >= -1e-7).all())
+    info.is_convex = bool((dihedral_sin >= -1e-7).all())
 
     is_convex_e = (dihedral_sin > 1e-7) & (e_len > 1e-12)
     cvx_idx = np.flatnonzero(is_convex_e)
-    info["cvx_e_u"] = u0_e[cvx_idx]
-    info["cvx_e_v"] = v0_e[cvx_idx]
-    info["cvx_e0"] = verts[u0_e[cvx_idx]]
-    info["cvx_e1"] = verts[v0_e[cvx_idx]]
-    info["cvx_e_dir"] = e_dir[cvx_idx]
-    info["cvx_e_len"] = e_len[cvx_idx]
-    info["cvx_e_w1"] = w1_e[cvx_idx]
-    info["cvx_e_w2"] = w2_e[cvx_idx]
-    info["cvx_e_n"] = edge_normals[cvx_idx]
-    info["cvx_e_lo"] = np.minimum(info["cvx_e0"], info["cvx_e1"])
-    info["cvx_e_hi"] = np.maximum(info["cvx_e0"], info["cvx_e1"])
+    info.cvx_e_u = u0_e[cvx_idx]
+    info.cvx_e_v = v0_e[cvx_idx]
+    info.cvx_e0 = verts[u0_e[cvx_idx]]
+    info.cvx_e1 = verts[v0_e[cvx_idx]]
+    info.cvx_e_dir = e_dir[cvx_idx]
+    info.cvx_e_len = e_len[cvx_idx]
+    info.cvx_e_w1 = w1_e[cvx_idx]
+    info.cvx_e_w2 = w2_e[cvx_idx]
+    info.cvx_e_n = edge_normals[cvx_idx]
+    info.cvx_e_lo = np.minimum(info.cvx_e0, info.cvx_e1)
+    info.cvx_e_hi = np.maximum(info.cvx_e0, info.cvx_e1)
 
     vert_nbrs: list[list[int]] = [[] for _ in range(n_v)]
     for u, v in zip(u0_e.tolist(), v0_e.tolist()):
         vert_nbrs[u].append(v)
         vert_nbrs[v].append(u)
     has_cvx_edge = np.zeros(n_v, dtype=bool)
-    has_cvx_edge[info["cvx_e_u"]] = True
-    has_cvx_edge[info["cvx_e_v"]] = True
-    info["cvx_v_idx"] = np.flatnonzero(has_cvx_edge)
-    info["vert_nbr_dirs"] = [
+    has_cvx_edge[info.cvx_e_u] = True
+    has_cvx_edge[info.cvx_e_v] = True
+    info.cvx_v_idx = np.flatnonzero(has_cvx_edge)
+    info.vert_nbr_dirs = [
         verts[np.array(nbrs, dtype=np.int64)] - verts[i_v] if nbrs else np.empty((0, 3))
         for i_v, nbrs in enumerate(vert_nbrs)
     ]
@@ -595,33 +643,33 @@ def _get_unit_circle(k_gon: int) -> tuple[np.ndarray, np.ndarray]:
     return uc
 
 
-def _precompute_u0_buried(info: dict, info_u0: dict, max_gap: float, res: float) -> None:
+def _precompute_u0_buried(info: _MeshInfo, info_u0: _MeshInfo, max_gap: float, res: float) -> None:
     """100% conservative ball-inside-U0 burial tags (mathematically impossible to miss any exposed pocket)."""
-    tris = info["tris"]
+    tris = info.tris
     centers = tris.mean(axis=1)
     radii = np.linalg.norm(tris - centers[:, None, :], axis=2).max(axis=1)
-    d2, f_u0, cp = info_u0["tree"].squared_distance(info_u0["verts"], info_u0["faces"], centers)
+    d2, f_u0, cp = info_u0.tree.squared_distance(info_u0.verts, info_u0.faces, centers)
     n_u0 = _pseudonormal_on_mesh(info_u0, cp, f_u0)
     is_in = np.einsum("ij,ij->i", centers - cp, n_u0) < 0.0
     # Strictly inside U0 everywhere on triangle T (including 2*res margin): can NEVER start an exterior gap segment
-    info["face_can_start"] = ~(is_in & (d2 > (radii + 2.0 * res) ** 2))
+    info.face_can_start = ~(is_in & (d2 > (radii + 2.0 * res) ** 2))
     # Strictly deeper than max_gap inside U0 everywhere on T: can NEVER end a gap segment starting outside U0
-    info["face_can_end"] = ~(is_in & (d2 > (radii + max_gap + 2.0 * res) ** 2))
+    info.face_can_end = ~(is_in & (d2 > (radii + max_gap + 2.0 * res) ** 2))
 
-    if len(info["cvx_e0"]):
-        e_mid = 0.5 * (info["cvx_e0"] + info["cvx_e1"])
-        e_rad = 0.5 * info["cvx_e_len"]
-        d2_e, f_e, cp_e = info_u0["tree"].squared_distance(info_u0["verts"], info_u0["faces"], e_mid)
+    if len(info.cvx_e0):
+        e_mid = 0.5 * (info.cvx_e0 + info.cvx_e1)
+        e_rad = 0.5 * info.cvx_e_len
+        d2_e, f_e, cp_e = info_u0.tree.squared_distance(info_u0.verts, info_u0.faces, e_mid)
         n_e = _pseudonormal_on_mesh(info_u0, cp_e, f_e)
         in_e = np.einsum("ij,ij->i", e_mid - cp_e, n_e) < 0.0
-        info["cvx_e_can_end"] = ~(in_e & (d2_e > (e_rad + max_gap + 2.0 * res) ** 2))
+        info.cvx_e_can_end = ~(in_e & (d2_e > (e_rad + max_gap + 2.0 * res) ** 2))
     else:
-        info["cvx_e_can_end"] = np.empty(0, dtype=bool)
+        info.cvx_e_can_end = np.empty(0, dtype=bool)
 
 
-def _pseudonormal_on_mesh(info: dict, points: np.ndarray, face_idx: np.ndarray) -> np.ndarray:
-    verts = info["verts"]
-    faces = info["faces"]
+def _pseudonormal_on_mesh(info: _MeshInfo, points: np.ndarray, face_idx: np.ndarray) -> np.ndarray:
+    verts = info.verts
+    faces = info.faces
     f = faces[face_idx]
     v0, v1, v2 = verts[f[:, 0]], verts[f[:, 1]], verts[f[:, 2]]
     e0, e1, vp = v1 - v0, v2 - v0, points - v0
@@ -636,7 +684,7 @@ def _pseudonormal_on_mesh(info: dict, points: np.ndarray, face_idx: np.ndarray) 
     b2 = (d00 * d21 - d01 * d20) * inv
     b0 = 1.0 - b1 - b2
     eps_b = 1e-4
-    n_out = info["face_normals"][face_idx].copy()
+    n_out = info.face_normals[face_idx].copy()
     z0, z1, z2 = b0 < eps_b, b1 < eps_b, b2 < eps_b
     n_zero = z0.astype(np.int8) + z1.astype(np.int8) + z2.astype(np.int8)
     is_edge = n_zero == 1
@@ -644,26 +692,26 @@ def _pseudonormal_on_mesh(info: dict, points: np.ndarray, face_idx: np.ndarray) 
         idx_e = np.flatnonzero(is_edge)
         u = np.where(z0[idx_e], f[idx_e, 1], np.where(z1[idx_e], f[idx_e, 2], f[idx_e, 0]))
         v = np.where(z0[idx_e], f[idx_e, 2], np.where(z1[idx_e], f[idx_e, 0], f[idx_e, 1]))
-        key = np.minimum(u, v) * info["n_v"] + np.maximum(u, v)
-        pos = np.searchsorted(info["edge_keys"], key)
-        valid = (pos < len(info["edge_keys"])) & (info["edge_keys"][np.minimum(pos, len(info["edge_keys"]) - 1)] == key)
-        n_out[idx_e[valid]] = info["edge_normals"][pos[valid]]
+        key = np.minimum(u, v) * info.n_v + np.maximum(u, v)
+        pos = np.searchsorted(info.edge_keys, key)
+        valid = (pos < len(info.edge_keys)) & (info.edge_keys[np.minimum(pos, len(info.edge_keys) - 1)] == key)
+        n_out[idx_e[valid]] = info.edge_normals[pos[valid]]
     is_vert = n_zero >= 2
     if is_vert.any():
         idx_v = np.flatnonzero(is_vert)
         v_id = np.where(~z0[idx_v], f[idx_v, 0], np.where(~z1[idx_v], f[idx_v, 1], f[idx_v, 2]))
-        n_out[idx_v] = info["vert_normals"][v_id]
+        n_out[idx_v] = info.vert_normals[v_id]
     return n_out
 
 
-def _points_inside_mesh(points: np.ndarray, info: dict) -> np.ndarray:
+def _points_inside_mesh(points: np.ndarray, info: _MeshInfo) -> np.ndarray:
     is_in = np.zeros(len(points), dtype=bool)
     if not len(points):
         return is_in
-    cand = np.flatnonzero(((points >= info["lo"]) & (points <= info["hi"])).all(axis=1))
+    cand = np.flatnonzero(((points >= info.lo) & (points <= info.hi)).all(axis=1))
     if not len(cand):
         return is_in
-    _, f_k, cp = info["tree"].squared_distance(info["verts"], info["faces"], points[cand])
+    _, f_k, cp = info.tree.squared_distance(info.verts, info.faces, points[cand])
     n_k = _pseudonormal_on_mesh(info, cp, f_k)
     is_in[cand] = np.einsum("ij,ij->i", points[cand] - cp, n_k) < 0.0
     return is_in
@@ -774,12 +822,12 @@ def _clip_nonconvex_voronoi(
     u_a: np.ndarray,
     v_a: np.ndarray,
     q_fn,
-    info_b: dict,
+    info_b: _MeshInfo,
     res: float,
 ) -> list[tuple[float, float]]:
-    if info_b["is_convex"]:
+    if info_b.is_convex:
         return poly_2d
-    vb, fb, tree_b = info_b["verts"], info_b["faces"], info_b["tree"]
+    vb, fb, tree_b = info_b.verts, info_b.faces, info_b.tree
     for _ in range(6):
         if len(poly_2d) < 3:
             return []
@@ -806,326 +854,131 @@ def _clip_nonconvex_voronoi(
 
 
 def _safe_positive_hull(pts: np.ndarray) -> m3d.Manifold | None:
-    """Deterministic, scipy-free 3D QuickHull (conflict-list incremental hull) -> strictly positive-volume Manifold."""
-    pts = np.ascontiguousarray(pts, dtype=np.float64)
-    n = len(pts)
-    if n < 4:
+    """Build a positively oriented convex-hull Manifold from 3D points via Qhull."""
+    if len(pts) < 4:
         return None
-    lo = pts.min(axis=0)
-    hi = pts.max(axis=0)
-    span = hi - lo
-    if float(span.min()) <= 1e-12 or float(span[0] * span[1] * span[2]) <= 1e-26:
+    pts64 = np.ascontiguousarray(pts, dtype=np.float64)
+    try:
+        hull = ConvexHull(pts64)
+    except QhullError:
         return None
-    c = 0.5 * (lo + hi)
-    rel = pts - c
-    scale = math.sqrt(float((rel * rel).sum(axis=1).max()))
-    if scale <= 1e-15:
+    hv = pts64[hull.vertices]
+    remap = np.full(len(pts64), -1, dtype=np.int64)
+    remap[hull.vertices] = np.arange(len(hull.vertices), dtype=np.int64)
+    hf = remap[hull.simplices].astype(np.uint32)
+    tris = hv[hf]
+    centroid = hv.mean(axis=0)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    is_flip = np.einsum("ij,ij->i", tris[:, 0] - centroid, cross) < 0.0
+    if is_flip.any():
+        hf[is_flip] = hf[is_flip][:, ::-1]
+    try:
+        h = m3d.Manifold(m3d.Mesh64(hv, hf))
+    except m3d.ManifoldError:
         return None
-    P_list = (rel * (1.0 / scale)).tolist()
-
-    keep: list[int] = []
-    P_k: list[list[float]] = []
-    for i, pi in enumerate(P_list):
-        px, py, pz = pi
-        dup = False
-        for qx, qy, qz in P_k:
-            dx, dy, dz = px - qx, py - qy, pz - qz
-            if dx * dx + dy * dy + dz * dz < 1e-16:
-                dup = True
-                break
-        if not dup:
-            keep.append(i)
-            P_k.append(pi)
-    m = len(P_k)
-    if m < 4:
+    if h.status() != m3d.Error.NoError or h.is_empty() or h.volume() <= 0.0:
         return None
-
-    # Initial maximal-ish tetrahedron
-    i0 = min(range(m), key=lambda i: P_k[i][0])
-    p0x, p0y, p0z = P_k[i0]
-    i1, best_d = -1, -1.0
-    for i, (px, py, pz) in enumerate(P_k):
-        dx, dy, dz = px - p0x, py - p0y, pz - p0z
-        d2 = dx * dx + dy * dy + dz * dz
-        if d2 > best_d:
-            best_d = d2
-            i1 = i
-    if best_d < 1e-16:
-        return None
-    inv01 = 1.0 / math.sqrt(best_d)
-    e01x, e01y, e01z = (P_k[i1][0] - p0x) * inv01, (P_k[i1][1] - p0y) * inv01, (P_k[i1][2] - p0z) * inv01
-    i2, best_d = -1, -1.0
-    for i, (px, py, pz) in enumerate(P_k):
-        dx, dy, dz = px - p0x, py - p0y, pz - p0z
-        t = dx * e01x + dy * e01y + dz * e01z
-        rx, ry, rz = dx - t * e01x, dy - t * e01y, dz - t * e01z
-        d2 = rx * rx + ry * ry + rz * rz
-        if d2 > best_d:
-            best_d = d2
-            i2 = i
-    if best_d < 1e-16:
-        return None
-    p2x, p2y, p2z = P_k[i2][0] - p0x, P_k[i2][1] - p0y, P_k[i2][2] - p0z
-    n0x = e01y * p2z - e01z * p2y
-    n0y = e01z * p2x - e01x * p2z
-    n0z = e01x * p2y - e01y * p2x
-    n0l = math.sqrt(n0x * n0x + n0y * n0y + n0z * n0z)
-    if n0l < 1e-14:
-        return None
-    n0x /= n0l
-    n0y /= n0l
-    n0z /= n0l
-    i3, best_d, best_s = -1, -1.0, 0.0
-    for i, (px, py, pz) in enumerate(P_k):
-        s = (px - p0x) * n0x + (py - p0y) * n0y + (pz - p0z) * n0z
-        a = abs(s)
-        if a > best_d:
-            best_d = a
-            best_s = s
-            i3 = i
-    if best_d < 1e-9:
-        return None
-    if best_s > 0.0:
-        i1, i2 = i2, i1
-
-    ix = 0.25 * (P_k[i0][0] + P_k[i1][0] + P_k[i2][0] + P_k[i3][0])
-    iy = 0.25 * (P_k[i0][1] + P_k[i1][1] + P_k[i2][1] + P_k[i3][1])
-    iz = 0.25 * (P_k[i0][2] + P_k[i1][2] + P_k[i2][2] + P_k[i3][2])
-
-    def make_face(a: int, b: int, c_i: int):
-        pax, pay, paz = P_k[a]
-        pbx, pby, pbz = P_k[b]
-        pcx, pcy, pcz = P_k[c_i]
-        ux, uy, uz = pbx - pax, pby - pay, pbz - paz
-        vx, vy, vz = pcx - pax, pcy - pay, pcz - paz
-        nx = uy * vz - uz * vy
-        ny = uz * vx - ux * vz
-        nz = ux * vy - uy * vx
-        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
-        if nl <= 1e-14:
-            return None
-        inv = 1.0 / nl
-        nx *= inv
-        ny *= inv
-        nz *= inv
-        df = nx * pax + ny * pay + nz * paz
-        if nx * ix + ny * iy + nz * iz > df:
-            return None
-        return [a, b, c_i, nx, ny, nz, df, []]  # last slot: conflict list of (dist, pt_idx)
-
-    init_faces = [make_face(i0, i1, i2), make_face(i0, i3, i1), make_face(i1, i3, i2), make_face(i2, i3, i0)]
-    if any(f is None for f in init_faces):
-        return None
-    faces = init_faces
-
-    def assign_points(pt_indices: list[int], target_faces: list) -> None:
-        for p in pt_indices:
-            px, py, pz = P_k[p]
-            best_f = None
-            best_sd = 1e-10
-            for f in target_faces:
-                sd = f[3] * px + f[4] * py + f[5] * pz - f[6]
-                if sd > best_sd:
-                    best_sd = sd
-                    best_f = f
-            if best_f is not None:
-                best_f[7].append((best_sd, p))
-
-    assign_points([i for i in range(m) if i != i0 and i != i1 and i != i2 and i != i3], faces)
-
-    while True:
-        # Pick face with farthest outside conflict point (deterministic tie-break by face & pt index)
-        best_p = -1
-        best_d = 1e-10
-        for f in faces:
-            for sd, p in f[7]:
-                if sd > best_d:
-                    best_d = sd
-                    best_p = p
-        if best_p < 0:
-            break
-        px, py, pz = P_k[best_p]
-        vis = [f[3] * px + f[4] * py + f[5] * pz - f[6] > 1e-11 for f in faces]
-        if not any(vis):
-            # Remove best_p from conflict lists and continue
-            for f in faces:
-                if f[7]:
-                    f[7] = [(sd, p) for sd, p in f[7] if p != best_p]
-            continue
-        while True:
-            edge_owner: dict[tuple[int, int], int] = {}
-            for fi, f in enumerate(faces):
-                if not vis[fi]:
-                    a, b, c_i = f[0], f[1], f[2]
-                    edge_owner[(a, b)] = fi
-                    edge_owner[(b, c_i)] = fi
-                    edge_owner[(c_i, a)] = fi
-            horizon = []
-            expanded = False
-            for fi, f in enumerate(faces):
-                if not vis[fi]:
-                    continue
-                a, b, c_i = f[0], f[1], f[2]
-                for u, v in ((a, b), (b, c_i), (c_i, a)):
-                    opp = edge_owner.get((v, u))
-                    if opp is not None:
-                        nf = make_face(u, v, best_p)
-                        if nf is None:
-                            vis[opp] = True
-                            expanded = True
-                        else:
-                            horizon.append(nf)
-            if not expanded:
-                break
-        if not horizon:
-            return None
-        orphan_pts: list[int] = []
-        kept_faces = []
-        for f, is_v in zip(faces, vis):
-            if is_v:
-                for _, p in f[7]:
-                    if p != best_p:
-                        orphan_pts.append(p)
-            else:
-                kept_faces.append(f)
-        assign_points(orphan_pts, horizon)
-        faces = kept_faces + horizon
-
-    vmap: dict[int, int] = {}
-    used_orig: list[int] = []
-    f_out: list[tuple[int, int, int]] = []
-    for f in faces:
-        a, b, c_i = f[0], f[1], f[2]
-        ra = vmap.get(a)
-        if ra is None:
-            ra = len(used_orig)
-            vmap[a] = ra
-            used_orig.append(keep[a])
-        rb = vmap.get(b)
-        if rb is None:
-            rb = len(used_orig)
-            vmap[b] = rb
-            used_orig.append(keep[b])
-        rc = vmap.get(c_i)
-        if rc is None:
-            rc = len(used_orig)
-            vmap[c_i] = rc
-            used_orig.append(keep[c_i])
-        f_out.append((ra, rb, rc))
-    if len(f_out) < 4:
-        return None
-    hv = np.ascontiguousarray(pts[used_orig], dtype=np.float64)
-    hf = np.array(f_out, dtype=np.uint32)
-    h = m3d.Manifold(m3d.Mesh64(hv, hf))
-    if not h.is_empty() and h.status() == m3d.Error.NoError and h.volume() > 0.0:
-        return h
-    return None
+    return h
 
 
 def _build_pair_analytic_bridges(
-    info_a: dict,
-    info_b: dict,
-    info_u0: dict,
+    info_a: _MeshInfo,
+    info_b: _MeshInfo,
+    info_u0: _MeshInfo,
     max_gap: float,
     res: float,
 ) -> list[m3d.Manifold]:
     """Build exact analytical convex bridge hulls for all open face-face, face-edge, and face-vertex gaps A -> B."""
-    lo_b, hi_b = info_b["lo"], info_b["hi"]
-    near_a = info_a["face_can_start"] & (
-        (info_a["tris_hi"] >= lo_b - max_gap) & (info_a["tris_lo"] <= hi_b + max_gap)
-    ).all(axis=1)
+    lo_b, hi_b = info_b.lo, info_b.hi
+    near_a = info_a.face_can_start & ((info_a.tris_hi >= lo_b - max_gap) & (info_a.tris_lo <= hi_b + max_gap)).all(
+        axis=1
+    )
     if not near_a.any():
         return []
     cand_a = np.flatnonzero(near_a)
-    na_all = info_a["face_normals"][cand_a]
-    p0_all = info_a["tris"][cand_a, 0]
+    na_all = info_a.face_normals[cand_a]
+    p0_all = info_a.tris[cand_a, 0]
     max_q_dot_n = np.where(na_all >= 0.0, hi_b[None, :] * na_all, lo_b[None, :] * na_all).sum(axis=1)
     cand_a = cand_a[(max_q_dot_n - np.einsum("ij,ij->i", p0_all, na_all)) > 0.5 * res]
     if not len(cand_a):
         return []
 
-    lo_a, hi_a = info_a["lo"], info_a["hi"]
+    lo_a, hi_a = info_a.lo, info_a.hi
     near_fb = np.flatnonzero(
-        info_b["face_can_end"]
-        & ((info_b["tris_hi"] >= lo_a - max_gap) & (info_b["tris_lo"] <= hi_a + max_gap)).all(axis=1)
+        info_b.face_can_end & ((info_b.tris_hi >= lo_a - max_gap) & (info_b.tris_lo <= hi_a + max_gap)).all(axis=1)
     )
     near_eb = np.flatnonzero(
-        info_b["cvx_e_can_end"]
-        & ((info_b["cvx_e_hi"] >= lo_a - max_gap) & (info_b["cvx_e_lo"] <= hi_a + max_gap)).all(axis=1)
+        info_b.cvx_e_can_end & ((info_b.cvx_e_hi >= lo_a - max_gap) & (info_b.cvx_e_lo <= hi_a + max_gap)).all(axis=1)
     )
-    cvx_v = info_b["cvx_v_idx"]
-    vb_pos = info_b["verts"][cvx_v]
+    cvx_v = info_b.cvx_v_idx
+    vb_pos = info_b.verts[cvx_v]
     near_vb = cvx_v[((vb_pos >= lo_a - max_gap) & (vb_pos <= hi_a + max_gap)).all(axis=1)]
 
     if not (len(near_fb) or len(near_eb) or len(near_vb)):
         return []
 
-    fb_lo, fb_hi = info_b["tris_lo"][near_fb], info_b["tris_hi"][near_fb]
-    fb_tris, fb_n = info_b["tris"][near_fb], info_b["face_normals"][near_fb]
+    fb_lo, fb_hi = info_b.tris_lo[near_fb], info_b.tris_hi[near_fb]
+    fb_tris, fb_n = info_b.tris[near_fb], info_b.face_normals[near_fb]
 
-    eb_lo, eb_hi = info_b["cvx_e_lo"][near_eb], info_b["cvx_e_hi"][near_eb]
-    eb_e0, eb_dir, eb_len = info_b["cvx_e0"][near_eb], info_b["cvx_e_dir"][near_eb], info_b["cvx_e_len"][near_eb]
-    eb_w1, eb_w2, eb_n = info_b["cvx_e_w1"][near_eb], info_b["cvx_e_w2"][near_eb], info_b["cvx_e_n"][near_eb]
+    eb_lo, eb_hi = info_b.cvx_e_lo[near_eb], info_b.cvx_e_hi[near_eb]
+    eb_e0, eb_dir, eb_len = info_b.cvx_e0[near_eb], info_b.cvx_e_dir[near_eb], info_b.cvx_e_len[near_eb]
+    eb_w1, eb_w2, eb_n = info_b.cvx_e_w1[near_eb], info_b.cvx_e_w2[near_eb], info_b.cvx_e_n[near_eb]
 
-    vb_near_pos = info_b["verts"][near_vb]
-    vb_near_n = info_b["vert_normals"][near_vb]
+    vb_near_pos = info_b.verts[near_vb]
+    vb_near_n = info_b.vert_normals[near_vb]
 
     embed = min(0.05 * max_gap, 3.0 * res)
     gap_eff = max_gap
     min_area2 = (0.05 * res) ** 2
     arc_dphi_max = 2.0 * math.acos(min(gap_eff / (gap_eff + 0.15 * res), 1.0 - 1e-12))
 
-    # Vectorized pair pre-filtering across all cand_a vs near_fb / near_eb / near_vb (eliminates ~95% of Python work)
-    ca_tris = info_a["tris"][cand_a]
-    ca_lo, ca_hi = info_a["tris_lo"][cand_a], info_a["tris_hi"][cand_a]
-    ca_n = info_a["face_normals"][cand_a]
+    # Spatial pair pre-filtering across candidate faces of A and nearby features of B.
+    ca_tris = info_a.tris[cand_a]
+    ca_lo, ca_hi = info_a.tris_lo[cand_a], info_a.tris_hi[cand_a]
+    ca_n = info_a.face_normals[cand_a]
     ca_d = np.einsum("ij,ij->i", ca_tris[:, 0], ca_n)
 
     f_pairs_a, f_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_fb):
-        ov_f = (
-            (fb_hi[None, :, :] >= ca_lo[:, None, :] - gap_eff) & (fb_lo[None, :, :] <= ca_hi[:, None, :] + gap_eff)
-        ).all(axis=2) & ((ca_n @ fb_n.T) < -0.5)
-        if ov_f.any():
-            ia_f, ib_f = np.nonzero(ov_f)
+        ia_f, ib_f = _overlapping_box_pairs(ca_lo, ca_hi, fb_lo, fb_hi, gap_eff)
+        if len(ia_f):
+            is_opp = np.einsum("ij,ij->i", ca_n[ia_f], fb_n[ib_f]) < -0.5
+            ia_f, ib_f = ia_f[is_opp], ib_f[is_opp]
+        if len(ia_f):
             h_b = np.einsum("ijk,ik->ij", fb_tris[ib_f], ca_n[ia_f]) - ca_d[ia_f, None]
             h_a = np.einsum("ijk,ik->ij", ca_tris[ia_f] - fb_tris[ib_f, 0:1, :], fb_n[ib_f])
-            keep_f = (h_b.max(axis=1) > 0.5 * res) & (h_b.min(axis=1) < gap_eff) & (h_a.max(axis=1) > 0.0)
-            f_pairs_a, f_pairs_b = ia_f[keep_f], ib_f[keep_f]
+            is_kept_f = (h_b.max(axis=1) > 0.5 * res) & (h_b.min(axis=1) < gap_eff) & (h_a.max(axis=1) > 0.0)
+            f_pairs_a, f_pairs_b = ia_f[is_kept_f], ib_f[is_kept_f]
 
     e_pairs_a, e_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_eb):
-        eb_e1 = info_b["cvx_e1"][near_eb]
-        c_mat = ca_n @ eb_dir.T
-        s_sq_mat = 1.0 - c_mat * c_mat
-        ov_e = (
-            (eb_hi[None, :, :] >= ca_lo[:, None, :] - gap_eff) & (eb_lo[None, :, :] <= ca_hi[:, None, :] + gap_eff)
-        ).all(axis=2) & (s_sq_mat >= 0.25 - 1e-9)
-        if ov_e.any():
-            ia_e, ib_e = np.nonzero(ov_e)
+        eb_e1 = info_b.cvx_e1[near_eb]
+        ia_e, ib_e = _overlapping_box_pairs(ca_lo, ca_hi, eb_lo, eb_hi, gap_eff)
+        if len(ia_e):
+            c_e = np.einsum("ij,ij->i", ca_n[ia_e], eb_dir[ib_e])
+            s_sq_e = 1.0 - c_e * c_e
+            is_cone = s_sq_e >= 0.25 - 1e-9
+            ia_e, ib_e, s_sq_e = ia_e[is_cone], ib_e[is_cone], s_sq_e[is_cone]
+        if len(ia_e):
             h0_e = np.einsum("ij,ij->i", eb_e0[ib_e], ca_n[ia_e]) - ca_d[ia_e]
             h1_e = np.einsum("ij,ij->i", eb_e1[ib_e], ca_n[ia_e]) - ca_d[ia_e]
-            s_e = np.sqrt(np.maximum(s_sq_mat[ia_e, ib_e], 1e-30))
+            s_e = np.sqrt(np.maximum(s_sq_e, 1e-30))
             in_slab = (np.maximum(h0_e, h1_e) > 0.5 * res) & (np.minimum(h0_e, h1_e) < gap_eff * s_e)
             ia_e, ib_e = ia_e[in_slab], ib_e[in_slab]
             if len(ia_e):
                 rel_a = ca_tris[ia_e] - eb_e0[ib_e, None, :]
                 in_w1 = np.einsum("ijk,ik->ij", rel_a, eb_w1[ib_e]).max(axis=1) > -1e-12
                 in_w2 = np.einsum("ijk,ik->ij", rel_a, eb_w2[ib_e]).max(axis=1) > -1e-12
-                keep_e = in_w1 & in_w2
-                e_pairs_a, e_pairs_b = ia_e[keep_e], ib_e[keep_e]
+                is_kept_e = in_w1 & in_w2
+                e_pairs_a, e_pairs_b = ia_e[is_kept_e], ib_e[is_kept_e]
 
     v_pairs_a, v_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_vb):
-        ov_v = (
-            (vb_near_pos[None, :, :] >= ca_lo[:, None, :] - gap_eff)
-            & (vb_near_pos[None, :, :] <= ca_hi[:, None, :] + gap_eff)
-        ).all(axis=2)
-        if ov_v.any():
-            ia_v, ib_v = np.nonzero(ov_v)
+        ia_v, ib_v = _overlapping_box_pairs(ca_lo, ca_hi, vb_near_pos, vb_near_pos, gap_eff)
+        if len(ia_v):
             h_v = np.einsum("ij,ij->i", vb_near_pos[ib_v], ca_n[ia_v]) - ca_d[ia_v]
-            keep_v = (h_v > 0.5 * res) & (h_v < gap_eff)
-            v_pairs_a, v_pairs_b = ia_v[keep_v], ib_v[keep_v]
+            is_kept_v = (h_v > 0.5 * res) & (h_v < gap_eff)
+            v_pairs_a, v_pairs_b = ia_v[is_kept_v], ib_v[is_kept_v]
 
     if not (len(f_pairs_a) or len(e_pairs_a) or len(v_pairs_a)):
         return []
@@ -1140,11 +993,7 @@ def _build_pair_analytic_bridges(
             frames[ka] = fr
         return fr
 
-    raw_items: list[
-        tuple[
-            list[tuple[float, float]], np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, object, object
-        ]
-    ] = []
+    raw_items: list[_RawBridgeItem] = []
     mid_chunks: list[np.ndarray] = []
 
     def _queue_raw(
@@ -1337,7 +1186,7 @@ def _build_pair_analytic_bridges(
         if len(poly) < 3:
             continue
         v_minus_a = v_pos - a0
-        for d_nb in info_b["vert_nbr_dirs"][int(near_vb[kv])]:
+        for d_nb in info_b.vert_nbr_dirs[int(near_vb[kv])]:
             poly = _clip_poly_halfplane(poly, float(d_nb @ u_a), float(d_nb @ v_a), float(d_nb @ v_minus_a))
             if len(poly) < 3:
                 break
@@ -1363,7 +1212,7 @@ def _build_pair_analytic_bridges(
     face_b_q: list[np.ndarray] = []
     face_b_idx: list[np.ndarray] = []
     cursor = 0
-    is_b_convex = info_b["is_convex"]
+    is_b_convex = info_b.is_convex
     for (poly_2d, pts_p, pts_q, a0, u_a, v_a, i_fa, q_fn, nb_spec), chunk in zip(raw_items, mid_chunks):
         n_c_m = len(chunk)
         is_buried = all_in_u0[cursor : cursor + n_c_m].all()
@@ -1371,7 +1220,7 @@ def _build_pair_analytic_bridges(
         if is_buried:
             continue
         if not is_b_convex:
-            poly = _clip_nonconvex_voronoi(poly_2d, a0, info_a["face_normals"][i_fa], u_a, v_a, q_fn, info_b, res)
+            poly = _clip_nonconvex_voronoi(poly_2d, a0, info_a.face_normals[i_fa], u_a, v_a, q_fn, info_b, res)
             if len(poly) < 3 or _poly_area2(poly) < min_area2:
                 continue
             if poly is not poly_2d:
@@ -1465,57 +1314,73 @@ def _cavity_holds_ball(verts: np.ndarray, cavity_faces: np.ndarray, diameter: fl
 def _filter_shells(
     verts: np.ndarray, faces: np.ndarray, max_gap: float, res: float, check_cavities: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
-    _, faces_shell = igl.facet_components(faces)
-    n_shells = int(faces_shell.max()) + 1
+    if not len(faces):
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
+    faces_shell, vols = get_shell_volumes(verts, faces)
+    n_shells = len(vols)
+    if n_shells == 0:
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
     tris = verts[faces]
-    centers = np.zeros((n_shells, 3))
-    np.add.at(centers, faces_shell, tris.mean(axis=1))
-    centers /= np.bincount(faces_shell, minlength=n_shells)[:, None]
-    tris_c = tris - centers[faces_shell, None]
-    cross = np.cross(tris_c[:, 1] - tris_c[:, 0], tris_c[:, 2] - tris_c[:, 0])
-    vols = np.bincount(faces_shell, weights=np.einsum("ij,ij->i", tris_c[:, 0], cross) / 6.0, minlength=n_shells)
+    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     areas = np.bincount(faces_shell, weights=0.5 * np.linalg.norm(cross, axis=1), minlength=n_shells)
-    keep = 2.0 * np.abs(vols) >= res * areas
+    # Drop only truly degenerate near-zero-volume shells (thickness < 1e-3 * res) so thin valid plates are preserved.
+    is_kept = 2.0 * np.abs(vols) >= 1e-3 * res * areas
     if check_cavities:
-        for i_s in np.flatnonzero(keep & (vols < 0.0)):
-            keep[i_s] = _cavity_holds_ball(verts, faces[faces_shell == i_s], max_gap, float(-vols[i_s]))
+        for i_s in np.flatnonzero(is_kept & (vols < 0.0)):
+            is_kept[i_s] = _cavity_holds_ball(verts, faces[faces_shell == i_s], max_gap, float(-vols[i_s]))
 
-    # Drop any positive-volume island buried inside surviving solid (e.g. after its enclosing cavity was removed)
-    kept_ids = np.flatnonzero(keep)
+    # Drop any positive-volume island buried inside surviving solid (e.g. after its enclosing cavity was removed).
+    # Probe strictly inward into shell i_s so a narrow exterior gap cannot place the probe inside a disjoint neighbor.
+    kept_ids = np.flatnonzero(is_kept)
     if len(kept_ids) > 1:
         pos_ids = [int(i_s) for i_s in kept_ids if vols[i_s] > 0.0]
         if len(pos_ids) > 1:
-            changed = True
-            while changed:
-                changed = False
+            is_changed = True
+            while is_changed:
+                is_changed = False
                 for i_s in list(pos_ids):
-                    if not keep[i_s]:
+                    if not is_kept[i_s]:
                         continue
                     f_s = faces[faces_shell == i_s]
                     t_s = verts[f_s]
                     n_s = np.cross(t_s[:, 1] - t_s[:, 0], t_s[:, 2] - t_s[:, 0])
                     a2_s = np.linalg.norm(n_s, axis=1)
                     k_big = int(np.argmax(a2_s))
-                    probe = (
-                        t_s[k_big].mean(axis=0)
-                        + (min(1e-3 * math.sqrt(0.5 * float(a2_s[k_big])), res) / float(a2_s[k_big])) * n_s[k_big]
-                    )
-                    other_mask = keep[faces_shell] & (faces_shell != i_s)
+                    a2_big = float(a2_s[k_big])
+                    if a2_big <= 0.0:
+                        continue
+                    probe_step = min(1e-3 * math.sqrt(0.5 * a2_big), 0.25 * float(vols[i_s]) / float(areas[i_s]), res)
+                    probe = t_s[k_big].mean(axis=0) - (probe_step / a2_big) * n_s[k_big]
+                    other_mask = is_kept[faces_shell] & (faces_shell != i_s)
                     if other_mask.any() and float(igl.winding_number(verts, faces[other_mask], probe[None])[0]) > 0.5:
-                        keep[i_s] = False
-                        changed = True
+                        is_kept[i_s] = False
+                        is_changed = True
 
-    if keep.all():
+    if is_kept.all():
         return verts, faces
-    faces = faces[keep[faces_shell]]
+    faces = faces[is_kept[faces_shell]]
     if not len(faces):
-        return np.empty((0, 3)), np.empty((0, 3), dtype=np.int64)
+        return np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)
     used, inv = np.unique(faces, return_inverse=True)
     return verts[used], inv.reshape((-1, 3))
 
 
 def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float) -> FusedMesh | None:
-    """Fuse closed manifold triangle meshes into one manifold surface, bridging gaps narrower than max_gap."""
+    """Fuse closed manifold triangle meshes into one manifold surface, bridging gaps narrower than max_gap.
+
+    Parameters
+    ----------
+    meshes : Sequence of (verts, faces)
+        Input closed, consistently oriented edge-manifold triangle meshes.
+    max_gap : float
+        Maximum gap width to bridge between distinct input meshes, in the same length units as vertices.
+
+    Returns
+    -------
+    FusedMesh | None
+        Manifold fused ``FusedMesh(verts, faces)``, or ``None`` if boolean union or surface cleanup fails to produce a
+        valid manifold output.
+    """
     if not meshes:
         raise ValueError("meshes must be a non-empty sequence of (verts, faces) pairs.")
     if not np.isfinite(max_gap) or max_gap <= 0.0:
@@ -1524,37 +1389,51 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
     for i_m, (v, f) in enumerate(meshes):
         v_arr = np.asarray(v, dtype=np.float64)
         f_arr = np.asarray(f)
+        if v_arr.ndim != 2 or v_arr.shape[1] != 3 or len(v_arr) == 0:
+            raise ValueError(f"meshes[{i_m}] vertices must be a non-empty (N, 3) array.")
         if f_arr.dtype.kind not in ("i", "u"):
             raise ValueError(f"meshes[{i_m}] faces must have an integer dtype, got {f_arr.dtype}.")
         f_arr = f_arr.astype(np.int64, copy=False)
+        if f_arr.ndim != 2 or f_arr.shape[1] != 3 or len(f_arr) == 0:
+            raise ValueError(f"meshes[{i_m}] must be a closed, consistently oriented edge-manifold mesh.")
+        if f_arr.min() < 0 or f_arr.max() >= len(v_arr):
+            raise ValueError(f"meshes[{i_m}] face indices are out of range for {len(v_arr)} vertices.")
         if not np.isfinite(v_arr).all():
             raise ValueError(f"meshes[{i_m}] vertices must be finite.")
-        if len(f_arr) == 0 or _get_corners_fan(f_arr) is None:
+        if _get_corners_fan(f_arr) is None:
             raise ValueError(f"meshes[{i_m}] must be a closed, consistently oriented edge-manifold mesh.")
         infos.append(_compute_mesh_info(v_arr, f_arr, build_features=True))
-    diag = float(np.linalg.norm(np.ptp(np.concatenate([m["verts"] for m in infos]), axis=0)))
-    res = _get_resolution(diag)
+    diag = float(np.linalg.norm(np.ptp(np.concatenate([m.verts for m in infos]), axis=0)))
+    res = min(1e-5 * diag, 1e-6, 0.5 * max_gap)
     n_m = len(infos)
 
     has_neighbor = [
         any(
-            i != j
-            and (infos[i]["lo"] <= infos[j]["hi"] + max_gap).all()
-            and (infos[j]["lo"] <= infos[i]["hi"] + max_gap).all()
+            i != j and (infos[i].lo <= infos[j].hi + max_gap).all() and (infos[j].lo <= infos[i].hi + max_gap).all()
             for j in range(n_m)
         )
         for i in range(n_m)
     ]
 
+    active_idx = [i for i in range(n_m) if has_neighbor[i]]
+    isolated_idx = [i for i in range(n_m) if not has_neighbor[i]]
+
+    if not active_idx:
+        v_list = [infos[i].verts for i in isolated_idx]
+        f_list = []
+        v_off = 0
+        for i in isolated_idx:
+            f_list.append(infos[i].faces + v_off)
+            v_off += len(infos[i].verts)
+        verts, faces = _canonicalize(np.concatenate(v_list), np.concatenate(f_list))
+        return FusedMesh(verts, faces)
+
     input_manifolds: list[m3d.Manifold] = []
-    for i, info in enumerate(infos):
-        v_in = (
-            _offset_outward(info["verts"], info["faces"], info["face_normals"], 0.28 * res)
-            if has_neighbor[i]
-            else info["verts"]
-        )
+    for i in active_idx:
+        info = infos[i]
+        v_in = _offset_outward(info.verts, info.faces, info.face_normals, 0.28 * res)
         mesh = m3d.Mesh64(
-            np.ascontiguousarray(v_in, dtype=np.float64), np.ascontiguousarray(info["faces"], dtype=np.uint32)
+            np.ascontiguousarray(v_in, dtype=np.float64), np.ascontiguousarray(info.faces, dtype=np.uint32)
         )
         try:
             m = m3d.Manifold(mesh)
@@ -1570,25 +1449,22 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
             return None
         input_manifolds.append(m)
 
-    # Step 1: Fast initial union U0 seals ~1e-12m cracks and culls strictly-buried features & bridge midpoints
+    # Step 1: Initial union U0 seals sub-resolution cracks and tags strictly buried features.
     u0 = m3d.Manifold.batch_boolean(input_manifolds, m3d.OpType.Add)
     if u0.status() != m3d.Error.NoError or u0.is_empty():
         return None
     out0 = u0.to_mesh64()
     info_u0 = _compute_mesh_info(out0.vert_properties[:, :3], out0.tri_verts.astype(np.int64), build_features=False)
-    for i, info in enumerate(infos):
-        if has_neighbor[i]:
-            _precompute_u0_buried(info, info_u0, max_gap, res)
+    for i in active_idx:
+        _precompute_u0_buried(infos[i], info_u0, max_gap, res)
 
     # Step 2: Analytical feature-footprint gap bridges for all close ordered pairs (i, j)
     bridges: list[m3d.Manifold] = []
-    for i in range(n_m):
-        if not has_neighbor[i]:
-            continue
-        for j in range(n_m):
-            if i == j or not has_neighbor[j]:
+    for i in active_idx:
+        for j in active_idx:
+            if i == j:
                 continue
-            if (infos[i]["lo"] > infos[j]["hi"] + max_gap).any() or (infos[j]["lo"] > infos[i]["hi"] + max_gap).any():
+            if (infos[i].lo > infos[j].hi + max_gap).any() or (infos[j].lo > infos[i].hi + max_gap).any():
                 continue
             bridges.extend(_build_pair_analytic_bridges(infos[i], infos[j], info_u0, max_gap, res))
 
@@ -1600,7 +1476,7 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
         verts = np.ascontiguousarray(out.vert_properties[:, :3], dtype=np.float64)
         faces = np.ascontiguousarray(out.tri_verts, dtype=np.int64)
     else:
-        verts, faces = info_u0["verts"], info_u0["faces"]
+        verts, faces = info_u0.verts, info_u0.faces
 
     # Step 3: Filter degenerate shells and cavities too small to hold a ball of diameter max_gap
     verts, faces = _filter_shells(verts, faces, max_gap, res)
@@ -1609,9 +1485,11 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
 
     # Step 4: Canonicalize, then run localized cleanup (up to 4 global passes) strictly on flagged faces
     verts, faces = _canonicalize(verts, faces)
+    is_clean = False
     for _ in range(4):
         bad_mask = _get_faces_inner(verts, faces, res)
         if not bad_mask.any():
+            is_clean = True
             break
         cleaner = _LocalSurfaceCleaner(verts, faces, 0.5 * res)
         all_clean, _ = cleaner.clean_bad_regions(res, bad_mask, n_rounds=12)
@@ -1621,6 +1499,19 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
             return None
         verts, faces = _canonicalize(verts, faces)
         if all_clean:
+            is_clean = True
             break
+
+    if not is_clean and _get_faces_inner(verts, faces, res).any():
+        return None
+
+    if isolated_idx:
+        v_list = [verts] + [infos[i].verts for i in isolated_idx]
+        f_list = [faces]
+        v_off = len(verts)
+        for i in isolated_idx:
+            f_list.append(infos[i].faces + v_off)
+            v_off += len(infos[i].verts)
+        verts, faces = _canonicalize(np.concatenate(v_list), np.concatenate(f_list))
 
     return FusedMesh(verts, faces)

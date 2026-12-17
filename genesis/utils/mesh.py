@@ -9,12 +9,11 @@ from functools import lru_cache, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-import numpy as np
-
 import coacd
 import igl
 import Imath
 import numba as nb
+import numpy as np
 import OpenEXR
 import skimage
 import tetgen
@@ -330,6 +329,105 @@ def build_bvh(lower: np.ndarray, upper: np.ndarray) -> BoxBVH:
         stack[n_stack + 1] = i_left + 1
         n_stack += 2
     return BoxBVH(order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left)
+
+
+@nb.jit(nopython=True, cache=True)
+def query_bvh_box_pairs(
+    lo_a: np.ndarray,
+    hi_a: np.ndarray,
+    lo_b: np.ndarray,
+    hi_b: np.ndarray,
+    bvh_b: BoxBVH,
+    pad: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` using ``bvh_b``."""
+    n_a = len(lo_a)
+    order, nodes_lo, nodes_hi, nodes_start, nodes_end, nodes_left = bvh_b
+    if n_a == 0 or len(nodes_lo) == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
+    counts = np.zeros(n_a, dtype=np.int64)
+    for i_a in range(n_a):
+        ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
+        ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
+        stack[0] = 0
+        sp = 1
+        cnt = 0
+        while sp > 0:
+            sp -= 1
+            node = stack[sp]
+            if (
+                nodes_hi[node, 0] < ax0
+                or nodes_lo[node, 0] > ax1
+                or nodes_hi[node, 1] < ay0
+                or nodes_lo[node, 1] > ay1
+                or nodes_hi[node, 2] < az0
+                or nodes_lo[node, 2] > az1
+            ):
+                continue
+            left = nodes_left[node]
+            if left >= 0:
+                stack[sp] = left
+                stack[sp + 1] = left + 1
+                sp += 2
+            else:
+                for k in range(nodes_start[node], nodes_end[node]):
+                    i_b = order[k]
+                    if (
+                        hi_b[i_b, 0] >= ax0
+                        and lo_b[i_b, 0] <= ax1
+                        and hi_b[i_b, 1] >= ay0
+                        and lo_b[i_b, 1] <= ay1
+                        and hi_b[i_b, 2] >= az0
+                        and lo_b[i_b, 2] <= az1
+                    ):
+                        cnt += 1
+        counts[i_a] = cnt
+    total = int(counts.sum())
+    out_a = np.empty(total, dtype=np.int64)
+    out_b = np.empty(total, dtype=np.int64)
+    if total == 0:
+        return out_a, out_b
+    pos = 0
+    for i_a in range(n_a):
+        if counts[i_a] == 0:
+            continue
+        ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
+        ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
+        stack[0] = 0
+        sp = 1
+        while sp > 0:
+            sp -= 1
+            node = stack[sp]
+            if (
+                nodes_hi[node, 0] < ax0
+                or nodes_lo[node, 0] > ax1
+                or nodes_hi[node, 1] < ay0
+                or nodes_lo[node, 1] > ay1
+                or nodes_hi[node, 2] < az0
+                or nodes_lo[node, 2] > az1
+            ):
+                continue
+            left = nodes_left[node]
+            if left >= 0:
+                stack[sp] = left
+                stack[sp + 1] = left + 1
+                sp += 2
+            else:
+                for k in range(nodes_start[node], nodes_end[node]):
+                    i_b = order[k]
+                    if (
+                        hi_b[i_b, 0] >= ax0
+                        and lo_b[i_b, 0] <= ax1
+                        and hi_b[i_b, 1] >= ay0
+                        and lo_b[i_b, 1] <= ay1
+                        and hi_b[i_b, 2] >= az0
+                        and lo_b[i_b, 2] <= az1
+                    ):
+                        out_a[pos] = i_a
+                        out_b[pos] = i_b
+                        pos += 1
+    return out_a, out_b
 
 
 @nb.jit(nopython=True, cache=True)
@@ -1217,7 +1315,8 @@ def _fuse_collision_submeshes(
     offsets = np.cumsum([0, *(len(verts_sub) for verts_sub, _ in submeshes[:-1])])
     faces_all = np.concatenate([faces_sub + offset for (_, faces_sub), offset in zip(submeshes, offsets)])
     owner_face_counts = tuple(len(faces_sub) for _, faces_sub in submeshes)
-    diag = float(np.linalg.norm(verts_all.max(axis=0) - verts_all.min(axis=0)))
+    # Use rotation-invariant extent (2 * max distance from centroid) so max_gap does not depend on coordinate frame.
+    diag = 2.0 * float(np.linalg.norm(verts_all - verts_all.mean(axis=0), axis=1).max())
     max_gap = min(FUSE_MAX_GAP_REL * diag, FUSE_MAX_GAP_ABS)
     if max_gap <= 0.0:
         return None
@@ -1233,18 +1332,17 @@ def _fuse_collision_submeshes(
     )
     cached_fused = cache.load()
     if cached_fused is None:
-        try:
-            fused = fuse_meshes(submeshes, max_gap=max_gap)
-        except (RuntimeError, ValueError):
-            fused = None
-        if fused is not None:
-            cached_fused = (fused.verts, fused.faces)
-            cache.save(cached_fused)
-        else:
-            cache.save((np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int64)))
+        fused = fuse_meshes(submeshes, max_gap=max_gap)
+        if fused is None:
+            gs.logger.warning(
+                "Mesh fusion could not produce a valid manifold surface for %d submeshes (max_gap=%.3e); "
+                "falling back to watertighten_mesh / unmodified geometry.",
+                len(submeshes),
+                max_gap,
+            )
             return None
-    if len(cached_fused[1]) == 0:
-        return None
+        cached_fused = (fused.verts, fused.faces)
+        cache.save(cached_fused)
     return cached_fused
 
 
@@ -1414,7 +1512,7 @@ def _postprocess_collision_geoms_impl(
             geom_metadata = dict(metadata) | {"merged": True}
             cached_fused = (
                 _fuse_collision_submeshes([(sub.vertices, sub.faces) for sub in tmeshes], watertighten)
-                if not convexify and watertighten is not None
+                if not convexify and watertighten is not None and watertighten > 0
                 else None
             )
             if cached_fused is not None:
@@ -1448,15 +1546,14 @@ def _postprocess_collision_geoms_impl(
             )
 
     # Nonconvex: watertighten each remaining open or fallback-fused surface into a closed mesh so the grid SDF is
-    # reliable. Exact-fused groups are already closed manifold surfaces and skip this pass.
-    if not convexify and watertighten is not None:
+    # reliable. Fused groups are already closed manifold surfaces and skip this pass.
+    if not convexify and watertighten is not None and watertighten > 0:
         from .watertighten import watertighten_mesh
 
         for g_info, is_fused in zip(g_infos, geoms_is_fused):
             if g_info["mesh"].metadata.get("watertightened", False):
                 continue
             tmesh = g_info["mesh"].trimesh
-            is_multi_shell = False
             if not is_fused and g_info["type"] == gs.GEOM_TYPE.MESH and len(tmesh.faces) > 0:
                 # A single mesh geom may contain multiple disconnected solid shells (for example, submeshes
                 # concatenated by merge_submeshes_for_collision or an authored multi-part OBJ/GLB). Fuse them
@@ -1465,7 +1562,6 @@ def _postprocess_collision_geoms_impl(
                 faces_c = np.ascontiguousarray(tmesh.faces, dtype=np.int64)
                 _, vols_c = get_shell_volumes(verts_c, faces_c)
                 if len(vols_c) > 1 and (vols_c > 0.0).all():
-                    is_multi_shell = True
                     cached_fused = _fuse_collision_submeshes([(verts_c, faces_c)], watertighten)
                     if cached_fused is not None:
                         v_out, f_out = cached_fused
@@ -1477,11 +1573,7 @@ def _postprocess_collision_geoms_impl(
                             mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
                         )
                         continue
-            if (
-                not is_fused
-                and not is_multi_shell
-                and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex)
-            ):
+            if not is_fused and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex):
                 continue
 
             # On-disk cache keyed by (vertices, faces, aggressiveness): a repeated build on the same geom is a file read
