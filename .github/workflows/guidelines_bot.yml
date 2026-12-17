@@ -76,18 +76,20 @@ env:
       pr_not_accepted:
         severity: severe
         message: >-
-          Typo, formatting and documentation-only pull requests are not accepted, per the {contributing}
+          Formatting, documentation, invalid input handling and warning-only pull requests are not accepted, per the
+          {contributing}
         criterion: >-
-          it is a typo, formatting or documentation-only change.
-      pr_invalid_input:
-        severity: severe
-        message: >-
-          Pull requests that handle invalid input are not accepted, per the {contributing}
-        criterion: >-
-          the change handles input that is invalid: it adds or changes a check, an error, a warning or a sanitization
-          of a value that the public API does not accept (an argument outside its domain, a malformed option, a missing
-          file), whatever the issue it resolves and however wrong the current behavior on that input is. A fix of a
-          wrong result for a valid input is no such change.
+          it is one of the kinds of pull requests that `CONTRIBUTING.md` rejects automatically, whatever the issue it
+          resolves:
+
+          - a typo, formatting or documentation-only change.
+
+          - a change that handles input that is invalid: it adds or changes a check, an error, a warning or a
+          sanitization of a value that the public API does not accept (an argument outside its domain, a malformed
+          option, a missing file), however wrong the current behavior on that input is. A fix of a wrong result for a
+          valid input is no such change.
+
+          - a change that only adds warnings.
       pr_no_issue:
         severity: fixable
         message: >-
