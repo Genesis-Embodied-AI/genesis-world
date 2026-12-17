@@ -9,7 +9,6 @@ import numpy as np
 import fast_simplification
 import igl
 import trimesh
-from scipy.spatial import ConvexHull, QhullError
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -376,7 +375,7 @@ class Mesh(RBC, serialization.SerializationMixin):
                 )
                 tmesh = mu.convex_hull(tmesh)
             volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
-        except QhullError:
+        except RuntimeError:
             volume = 0.0
         if volume < 0.0:
             # Inward-facing winding gives a negative volume and inverted mass properties (e.g. a closed terrain block,
@@ -1022,6 +1021,35 @@ def _get_sdf_grid(
     return sdf_grid
 
 
+def _convex_hull_2d_ccw(pts: np.ndarray) -> np.ndarray:
+    """Return vertex indices of the counter-clockwise 2D convex hull via Andrew's monotone chain."""
+    order = np.lexsort((pts[:, 1], pts[:, 0]))
+    pts_list = pts.tolist()
+    lower: list[int] = []
+    for idx in order.tolist():
+        px, py = pts_list[idx]
+        while len(lower) >= 2:
+            ax, ay = pts_list[lower[-2]]
+            bx, by = pts_list[lower[-1]]
+            if (bx - ax) * (py - ay) - (by - ay) * (px - ax) <= 0.0:
+                lower.pop()
+            else:
+                break
+        lower.append(idx)
+    upper: list[int] = []
+    for idx in reversed(order.tolist()):
+        px, py = pts_list[idx]
+        while len(upper) >= 2:
+            ax, ay = pts_list[upper[-2]]
+            bx, by = pts_list[upper[-1]]
+            if (bx - ax) * (py - ay) - (by - ay) * (px - ax) <= 0.0:
+                upper.pop()
+            else:
+                break
+        upper.append(idx)
+    return np.array(lower[:-1] + upper[:-1], dtype=gs.np_int)
+
+
 def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     """Compute the support table of the convex hull of a set of vertices over the cells of a grid of directions.
 
@@ -1067,30 +1095,32 @@ def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     # Principal axes of the vertices, from the eigenvectors of their 3x3 second moment, of fixed size
     _, _, frame = np.linalg.svd(verts_centered.T @ verts_centered)
     if verts_rank == 3:
-        hull = ConvexHull(verts_centered)
-        hull_vid = hull.vertices
-        faces_idx, i_vert = np.nonzero(hull.neighbors > np.arange(len(hull.simplices))[:, None])
-        faces_normal = hull.equations[:, :3]
+        hull = trimesh.convex.convex_hull(verts_centered)
+        orig_map = {pt: i for i, pt in enumerate(map(tuple, verts_centered.tolist()))}
+        hull_vid = np.array([orig_map[pt] for pt in map(tuple, hull.vertices.tolist())], dtype=gs.np_int)
+        simplices = hull_vid[hull.faces]
+        faces_normal = hull.face_normals
         faces_direction = np.repeat(faces_normal, repeats=3, axis=0)
-        faces_vid = hull.simplices.reshape(-1)
-        arcs_start = faces_normal[faces_idx]
-        arcs_end = faces_normal[hull.neighbors[faces_idx, i_vert]]
-        # The neighbour of a face across its i-th vertex shares the edge made of its two other vertices
-        arcs_vid = np.stack(
-            (hull.simplices[faces_idx, (i_vert + 1) % 3], hull.simplices[faces_idx, (i_vert + 2) % 3]),
-            axis=-1,
-        )
+        faces_vid = simplices.reshape(-1)
+        adj = hull.face_adjacency
+        arcs_start = faces_normal[adj[:, 0]]
+        arcs_end = faces_normal[adj[:, 1]]
+        arcs_vid = hull_vid[hull.face_adjacency_edges]
     elif verts_rank == 2:
-        outline = ConvexHull(verts_centered @ frame[:2].T)
-        hull_vid = outline.vertices
-        edges_normal = outline.equations[:, :2] @ frame[:2]
+        pts_2d = verts_centered @ frame[:2].T
+        hull_vid = _convex_hull_2d_ccw(pts_2d)
+        simplices_2d = np.stack((hull_vid, np.roll(hull_vid, -1)), axis=-1)
+        edge_vecs = pts_2d[simplices_2d[:, 1]] - pts_2d[simplices_2d[:, 0]]
+        edge_n2 = np.column_stack((edge_vecs[:, 1], -edge_vecs[:, 0]))
+        edge_n2 /= np.linalg.norm(edge_n2, axis=1, keepdims=True)
+        edges_normal = edge_n2 @ frame[:2]
         faces_normal = np.stack((frame[2], -frame[2]))
         n_edges = len(edges_normal)
         faces_direction = np.repeat(faces_normal, repeats=len(hull_vid), axis=0)
         faces_vid = np.tile(hull_vid, reps=2)
         arcs_start = np.concatenate((np.tile(faces_normal[0], reps=(n_edges, 1)), edges_normal))
         arcs_end = np.concatenate((edges_normal, np.tile(faces_normal[1], reps=(n_edges, 1))))
-        arcs_vid = np.tile(outline.simplices, reps=(2, 1))
+        arcs_vid = np.tile(simplices_2d, reps=(2, 1))
     else:
         verts_axial = verts_centered @ frame[0]
         hull_vid = np.array((np.argmin(verts_axial), np.argmax(verts_axial)))
