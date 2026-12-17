@@ -131,8 +131,8 @@ class MPMEntity(ParticleEntity):
             gs.raise_exception("Particles attach to the links of an entity of their own scene.")
         if parent_entity.idx > self.idx:
             gs.raise_exception("The rigid entity must be added to the scene before the entity of the particles.")
-        if not stiffness > 0.0:
-            gs.raise_exception(f"The stiffness of the springs must be positive, got {stiffness}.")
+        if not 0.0 < stiffness < float("inf"):
+            gs.raise_exception(f"The stiffness of the springs must be positive and finite, got {stiffness}.")
         if parent_links_name is None:
             links = parent_entity.links
         else:

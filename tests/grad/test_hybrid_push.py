@@ -252,9 +252,10 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
-# SVD backward near repeated singular values at F = I).
-@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision), kernel_svd (approximate
+# SVD backward near repeated singular values at F = I) and kernel_apply_mpm_link_attachment_reactions (its launch adds
+# the reactions to the exact sums of the links, which the finite differences of the launch do not read).
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd", "kernel_apply_mpm_link_attachment_reactions")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -282,6 +283,12 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
         ),
         show_viewer=show_viewer,
     )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.08, 0.08, 0.08),
+            pos=(0.0, 0.01, 0.0),
+        ),
+    )
     block = scene.add_entity(
         morph=gs.morphs.Box(
             lower=(-0.2, -0.05, -0.05),
@@ -289,12 +296,6 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
         ),
         material=gs.materials.MPM.Elastic(
             E=5e4,
-        ),
-    )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.08, 0.08, 0.08),
-            pos=(0.0, 0.01, 0.0),
         ),
     )
     fem_block = scene.add_entity(
@@ -306,10 +307,11 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
             E=5e4,
         ),
     )
+    # The trailing end of the block follows the box through springs, attached before the build so that resetting the
+    # scene keeps them, and the gradient flows both ways between the box pose and the block
+    block.attach(box, particles_idx_local=np.nonzero(block.init_particles[:, 0] < -0.15)[0], stiffness=10.0)
     scene.build(n_envs=2)
-    # The trailing end of the block follows the box through springs, so the gradient also flows from the box pose to it
     block_trailing_mask = block.get_particles_in_bbox((-0.2, -0.05, -0.05), (-0.15, 0.05, 0.05))
-    block.set_particle_constraints(block_trailing_mask, box.links[0].idx, stiffness=10.0)
     # The FEM block follows the box too, its near end held at the box and its far end pulled toward it by springs
     fem_verts_x = tensor_to_array(fem_block.init_positions)[:, 0]
     fem_block.set_vertex_constraints(np.nonzero(fem_verts_x < 0.1 + gs.EPS)[0], link=box.links[0])
