@@ -242,8 +242,10 @@ def test_link_attachment(show_viewer):
         link_shell(arm_links, thickness=0.0)
     with pytest.raises(gs.GenesisException, match="non-empty"):
         link_shell([], thickness=THICKNESS)
-    with pytest.raises(gs.GenesisException, match="too large"):
-        link_shell(arm_links, thickness=1e-3)
+    # The thinnest shell spans more nodes than a 64-bit integer counts
+    for thickness in (1e-3, 1e-9):
+        with pytest.raises(gs.GenesisException, match="too large"):
+            link_shell(arm_links, thickness=thickness)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
     # Links far apart wrap in a shell around each of them
@@ -267,6 +269,9 @@ def test_link_attachment(show_viewer):
     )
     with pytest.raises(gs.GenesisException, match="added to the scene before"):
         skin.attach(late_box)
+    for stiffness in (float("nan"), float("inf")):
+        with pytest.raises(gs.GenesisException, match="positive and finite"):
+            skin.attach(robot, stiffness=stiffness)
     links_name = [link.name for link in arm_links]
     # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
     skin.attach(robot, parent_links_name=links_name[1])

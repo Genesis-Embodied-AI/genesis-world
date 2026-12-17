@@ -1848,7 +1848,7 @@ def func_mpm_link_attachment_dvel(
     legacy_coupler_state: LegacyCouplerState,
     mpm_info: MPMInfo,
 ):
-    """Return the velocity change the spring of an attached MPM particle gives it over the substep, and its mass."""
+    """Return the velocity change an attached MPM particle gets from its spring in a substep, its mass and target."""
     target_pos = qd_transform_by_trans_quat(
         legacy_coupler_state.mpm_particles_attach_local_pos[i_p, i_b],
         links_state.pos[i_l, i_b],
@@ -1870,7 +1870,7 @@ def func_mpm_link_attachment_dvel(
     vel_error = mpm_state.particles.vel[i_p, i_b] - target_vel
     pos_error = mpm_state.particles.pos[i_p, i_b] - target_pos
     dvel = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass_real + dt_damping_stiffness)
-    return dvel, mass_real
+    return dvel, mass_real, target_pos
 
 
 @reversed_with(is_backward=True)
@@ -1907,13 +1907,14 @@ def kernel_apply_mpm_link_attachment_reactions(
                 and mpm_state.particles.is_active[i_p, i_b]
                 and errno[i_b] == 0
             ):
-                dvel, mass_real = func_mpm_link_attachment_dvel(
+                dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
                     i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
                 )
+                # The spring pulls the link at the point the particle is attached to
                 func_add_external_wrench(
                     i_l,
                     i_b,
-                    mpm_state.particles.pos[i_p, i_b],
+                    target_pos,
                     force=-mass_real * dvel / mpm_info.substep_dt[None],
                     torque=qd.Vector.zero(gs.qd_float, 3),
                     links_state=links_state,
@@ -1938,7 +1939,7 @@ def kernel_apply_mpm_link_attachments(
             # A particle that its entity holds inactive in the environment stays as it was, as it does in the MPM solver
             i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
             if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
-                dvel, _ = func_mpm_link_attachment_dvel(
+                dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
                     i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
                 )
                 # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
