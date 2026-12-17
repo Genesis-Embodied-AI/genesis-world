@@ -60,9 +60,10 @@ def get_default_surface(morph: Morph | None, material: Material | None) -> Surfa
         The material of the entity.
     """
     if isinstance(morph, gs.morphs.Plane):
-        # A slightly metallic, glossy floor keeps the colors and the contrast of the checker texture of the plane
-        # under the default lights, and gives it the sheen of the ground planes of common simulators
-        return gs.surfaces.Default(metallic=0.3, roughness=0.5)
+        # A smooth dielectric floor keeps the colors and the contrast of the checker texture of the plane under the
+        # default lights, mirrors the scene crisply when plane reflection is enabled, and avoids the high path-tracing
+        # variance of a rough metallic surface.
+        return gs.surfaces.Default(roughness=0.0)
     if isinstance(material, (materials.SPH.Liquid, materials.MPM.Liquid, materials.PBD.Liquid)):
         return gs.surfaces.Water()
     return gs.surfaces.Default()
@@ -118,7 +119,7 @@ class Spec(Options, Generic[EntityT]):
         ``Scene.add_entity``, while the spec given to ``Scene.add_emitter`` leaves it None, since the emitter sets it.
     surface : Surface | None, optional
         The appearance of the entity. If None, resolved based on the morph and the material:
-        ``gs.surfaces.Default(metallic=0.3, roughness=0.5)`` for a plane, ``gs.surfaces.Water()`` for a liquid, and
+        ``gs.surfaces.Default(roughness=0.0)`` for a plane, ``gs.surfaces.Water()`` for a liquid, and
         ``gs.surfaces.Default()`` otherwise. Defaults to None.
     vis : EntityVisOptions | None, optional
         How the debug view draws the entity, for the kinds of entity with a debug representation. If None, the debug
