@@ -90,6 +90,23 @@ class Collider:
         self._prune_max_contacts_per_link_pair = 32
         self._prune_max_contacts_floor = 512
 
+        if self._solver._enable_collision:
+            # Non-convex collision detection tells the inside from the outside of the solids a mesh bounds
+            checked_hashes: set[str] = set()
+            for geom in self._solver.geoms:
+                if geom.type == gs.GEOM_TYPE.MESH and not geom.is_convex:
+                    mesh = geom.mesh
+                    if mesh.tmesh_hash in checked_hashes:
+                        continue
+                    checked_hashes.add(mesh.tmesh_hash)
+                    defect = mu.get_solid_surface_defect(mesh.verts.view(np.ndarray), mesh.faces.view(np.ndarray))
+                    if defect is not None:
+                        mesh_descr = f" ({mesh.metadata['mesh_path']})" if "mesh_path" in mesh.metadata else ""
+                        gs.raise_exception(
+                            f"The non-convex collision mesh{mesh_descr} is not the surface of solids: {defect}. Enable "
+                            "'watertighten' on the morph to repair it, or fix the asset."
+                        )
+
         self._init_config()
         self._is_split_narrowphase = gs.backend != gs.cpu and not self._solver._requires_grad
 

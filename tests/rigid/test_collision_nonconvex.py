@@ -904,6 +904,7 @@ def test_mesh_parts_union():
     verts_crossed = box.vertices.copy()
     verts_crossed[np.argmin(verts_crossed.sum(axis=1))] = (0.9, 0.9, 0.9)
     box_crossed = trimesh.Trimesh(verts_crossed, box.faces)
+    dense_box = box.subdivide().subdivide().subdivide()
 
     scene = gs.Scene()
     entities = [
@@ -917,12 +918,29 @@ def test_mesh_parts_union():
         )
         for i, parts in enumerate(parts_by_mesh)
     ]
-    # The build refuses any non-convex collision mesh that is not the surface of solids, so building this one proves
-    # that it was repaired
+    # The build refuses any non-convex collision mesh that is not the surface of solids, so building these proves
+    # that the wrap and manifold-preserving decimation both produce valid solid surfaces
     scene.add_entity(
         gs.morphs.MeshSet(
             files=(box_crossed,),
             pos=(3.0 * len(parts_by_mesh), 0.0, 0.0),
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    decimated = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(dense_box,),
+            pos=(3.0 * (len(parts_by_mesh) + 1), 0.0, 0.0),
+            decimate=True,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Mesh(
+            pos=(3.0 * (len(parts_by_mesh) + 2), 0.0, 0.0),
+            file="urdf/wheel/fancy_wheel.obj",
             convexify=False,
             fixed=True,
         ),
@@ -939,13 +957,36 @@ def test_mesh_parts_union():
     for tmesh, parts in zip(tmeshes, parts_by_mesh):
         _, dists, _ = trimesh.proximity.closest_point(trimesh.util.concatenate(parts), tmesh.vertices)
         assert dists.max() < 1e-6
+    decimated_tmesh = trimesh.Trimesh(decimated.geoms[0].init_verts, decimated.geoms[0].init_faces)
+    assert len(decimated_tmesh.faces) < len(dense_box.faces)
+    assert decimated_tmesh.is_watertight
+    assert_allclose(decimated_tmesh.volume, 1.0, tol=1e-6)
 
     # An open mesh bounds no solid, and faces crossing each other leave no consistent inside, which collision
-    # detection cannot handle unrepaired
-    for tmesh in (trimesh.Trimesh(box.vertices, box.faces[1:]), box_crossed):
+    # detection cannot handle unrepaired. When collision detection is disabled, unrepaired meshes are accepted.
+    invalid_tmeshes = (trimesh.Trimesh(box.vertices, box.faces[1:]), box_crossed)
+    for tmesh in invalid_tmeshes:
         scene = gs.Scene()
+        scene.add_entity(gs.morphs.MeshSet(files=(tmesh,), convexify=False, watertighten=None))
         with pytest.raises(gs.GenesisException, match="not the surface of solids"):
-            scene.add_entity(gs.morphs.MeshSet(files=(tmesh,), convexify=False, watertighten=None))
+            scene.build()
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+    )
+    for i, tmesh in enumerate(invalid_tmeshes):
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(tmesh,),
+                pos=(3.0 * i, 0.0, 0.0),
+                watertighten=None,
+                convexify=False,
+                fixed=True,
+            ),
+        )
+    scene.build()
 
 
 @pytest.mark.required
