@@ -720,7 +720,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
             particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
         )
         # The springs are part of the model of the solver, so that a change invalidates the rollout whose steps they
-        # drive, the coupler holding them having no change log of its own
+        # drive, the coupler holding them having no change log of its own.
+        # FIXME: SIM-767 - Record this change in a change log of the coupler, which owns the springs.
         self.changelog.add(StateChange.MODEL)
 
     def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:

@@ -43,10 +43,16 @@ class MPMEntityDescription(ParticleEntityDescription):
     # FIXME: SIM-767 - The springs of the removed hybrid entity apply the attachments (see 'LegacyCoupler.build').
     attached_particles_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
     """The index of each attached particle among the particles of the entity."""
-    attached_links_idx: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_int))
-    """The index of the link of each attached particle among the links of the rigid solver."""
+    attached_entities_name: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.str_))
+    """The name of the rigid entity holding the link of each attached particle."""
+    attached_links_name: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.str_))
+    """The name of the link of each attached particle, among the links of its entity."""
     attached_stiffness: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=gs.np_float))
     """The stiffness of the spring attaching each attached particle."""
+
+    @property
+    def coupled_entities(self) -> tuple[str, ...]:
+        return tuple(np.unique(self.attached_entities_name).tolist())
 
 
 @qd.data_oriented
@@ -123,6 +129,8 @@ class MPMEntity(ParticleEntity):
             gs.raise_exception(f"Particles attach to the links of a rigid entity, got {type(parent_entity).__name__}.")
         if parent_entity.scene is not self.scene:
             gs.raise_exception("Particles attach to the links of an entity of their own scene.")
+        if parent_entity.idx > self.idx:
+            gs.raise_exception("The rigid entity must be added to the scene before the entity of the particles.")
         if not stiffness > 0.0:
             gs.raise_exception(f"The stiffness of the springs must be positive, got {stiffness}.")
         if parent_links_name is None:
@@ -143,14 +151,18 @@ class MPMEntity(ParticleEntity):
         for i_l, geoms_mesh in enumerate(links_geoms_mesh):
             for verts, faces in geoms_mesh:
                 links_dist[i_l] = np.minimum(links_dist[i_l], igl.signed_distance(particles_pos, verts, faces)[0])
-        links_idx = np.array([link.idx for link in links], dtype=gs.np_int)
+        links_name = np.array([link.name for link in links])
 
-        # The description lists the attachments, so that a scene exported from it attaches the particles the same way
+        # The description names the links, since an index shifts as entities are added, so that a scene exported from
+        # it attaches the particles the same way
         desc = self._desc
         is_kept = ~np.isin(desc.attached_particles_idx, particles_idx)
         desc.attached_particles_idx = np.concatenate((desc.attached_particles_idx[is_kept], particles_idx))
-        desc.attached_links_idx = np.concatenate(
-            (desc.attached_links_idx[is_kept], links_idx[links_dist.argmin(axis=0)])
+        desc.attached_entities_name = np.concatenate(
+            (desc.attached_entities_name[is_kept], np.full(len(particles_idx), parent_entity.name))
+        )
+        desc.attached_links_name = np.concatenate(
+            (desc.attached_links_name[is_kept], links_name[links_dist.argmin(axis=0)])
         )
         desc.attached_stiffness = np.concatenate(
             (desc.attached_stiffness[is_kept], np.full(len(particles_idx), stiffness, dtype=gs.np_float))
