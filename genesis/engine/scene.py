@@ -403,7 +403,7 @@ class Scene(BuildableMixin, RBC):
             The material of the entity. If None, use ``gs.materials.Rigid()``.
         surface : gs.surfaces.Surface | None, optional
             The surface of the entity. If None, resolved based on the morph and the material:
-            ``gs.surfaces.Default(metallic=0.3, roughness=0.5)`` for a plane, ``gs.surfaces.Water()`` for a liquid,
+            ``gs.surfaces.Default(roughness=0.0)`` for a plane, ``gs.surfaces.Water()`` for a liquid,
             and ``gs.surfaces.Default()`` otherwise. Defaults to None.
         visualize_contact : bool | None, optional
             Whether the contacts of the entity are drawn as markers, arrows that the interactive viewer and the debug
