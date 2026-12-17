@@ -1,0 +1,25 @@
+genesis/engine/sensors/kinematic_tactile.py
+  s_293b84d6e7b681::t_002ed2fc8cb4bd 35,681,791,970
+genesis/engine/sensors/point_cloud_tactile.py
+  s_293b84d6e7b681::t_97b9ac71242516 44-45,669,748,1516,1858
+genesis/engine/sensors/probe.py
+  s_293b84d6e7b681::t_6364feae95bbe8 63,242-373,407-415
+tests/sensors/test_tactile.py
+  s_293b84d6e7b681::t_e3256a69d56073 127-131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "da14b6995b29e16b21557ee2cc1f48920d664a63",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
