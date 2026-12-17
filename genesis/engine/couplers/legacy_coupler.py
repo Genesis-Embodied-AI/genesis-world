@@ -110,6 +110,7 @@ from genesis.utils.simt import (
     qd_block_sum,
     qd_segmented_sum,
     qd_slot_neighbors,
+    requires_deterministic_accumulation,
 )
 
 if TYPE_CHECKING:
@@ -624,7 +625,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             links_stiffness = np.stack((links_idx[particles_link], desc.attached_stiffness), axis=-1)
             groups, particles_group = np.unique(links_stiffness, axis=0, return_inverse=True)
             for i_g, (link_idx, stiffness) in enumerate(groups):
-                particles_mask = np.zeros((self.n_envs_, entity.n_particles), dtype=np.bool_)
+                particles_mask = np.zeros((self.n_envs_, entity.n_particles), dtype=gs.np_bool)
                 particles_mask[:, desc.attached_particles_idx[particles_group == i_g]] = True
                 self.attach_mpm_particles_to_link(
                     torch.from_numpy(particles_mask).to(gs.device),

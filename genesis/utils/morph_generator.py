@@ -1,5 +1,6 @@
 """Functions building morphs procedurally, around the entities of a scene."""
 
+import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -96,7 +97,8 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     geoms_verts = np.concatenate([verts for verts, _ in geoms_mesh])
     lower = geoms_verts.min(axis=0) - padding
     n_nodes_axis = np.floor((geoms_verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
-    if np.prod(n_nodes_axis) > N_NODES_MAX:
+    # The count is a Python integer, which a box spanning many nodes along each axis cannot overflow
+    if math.prod(n_nodes_axis.tolist()) > N_NODES_MAX:
         gs.raise_exception(
             f"The links span a box of {(n_nodes_axis - 1) * spacing} m, too large to wrap in a shell of thickness "
             f"{thickness} m."
