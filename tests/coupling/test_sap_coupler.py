@@ -9,7 +9,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required("sparse")

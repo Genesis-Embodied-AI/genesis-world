@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 import math
 from typing import TYPE_CHECKING
 
@@ -88,7 +88,6 @@ from genesis.utils.misc import (
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
-    qd_to_torch,
     tensor_to_array,
 )
 from genesis.utils.raycast_qd import (
@@ -2173,7 +2172,7 @@ def kernel_apply_mpm_link_attachment_reactions(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):
         # A particle that its entity holds inactive in the environment weighs on no link, and an environment whose MPM
-        # state is flagged stays as it was (see kernel_copy_next_to_curr)
+        # state is flagged stays as it was (see kernel_copy_next_to_state)
         i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
         if (
             i_l >= 0
