@@ -719,6 +719,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
         self._sim.coupler.attach_mpm_particles_to_link(
             particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
         )
+        # The springs are part of the model of the solver, so that a change invalidates the rollout whose steps they
+        # drive, the coupler holding them having no change log of its own
+        self.changelog.add(StateChange.MODEL)
 
     def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:
         # A missing mask selects every particle from `particles_start` on
@@ -750,6 +753,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
         if isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
             particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
             self._sim.coupler.detach_mpm_particles(particles_mask, particles_start=particles_start)
+            # See 'set_particle_constraints'
+            self.changelog.add(StateChange.MODEL)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

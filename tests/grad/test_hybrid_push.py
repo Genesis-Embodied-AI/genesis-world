@@ -354,3 +354,14 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     assert_allclose(grad_rerun, vel_ana.grad, tol=gs.EPS)
     assert_allclose(vel_ana.grad, fd_grad[0], rtol=tol, atol=tol)
     assert_allclose(fem_grad, fd_grad[1], rtol=fem_tol, atol=fem_tol)
+
+    # Attaching or detaching particles after a recorded step invalidates that rollout, whose replay would differ
+    block_trailing_mask = block.get_particles_in_bbox((-0.2, -0.05, -0.05), (-0.15, 0.05, 0.05))
+    box_loss, _ = rollout(vel_ana)
+    block.remove_particle_constraints()
+    with pytest.raises(gs.GenesisException, match="changed since this operation"):
+        torch.autograd.grad(box_loss, vel_ana)
+    box_loss, _ = rollout(vel_ana)
+    block.set_particle_constraints(block_trailing_mask, box.links[0].idx, stiffness=10.0)
+    with pytest.raises(gs.GenesisException, match="changed since this operation"):
+        torch.autograd.grad(box_loss, vel_ana)
