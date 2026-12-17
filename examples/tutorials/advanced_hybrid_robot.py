@@ -59,9 +59,9 @@ robot = scene.add_entity(
 )
 
 # A soft skin around the links of the robot, each particle attached to the link nearest to it
-links = [robot.get_link(name) for name in ("arm1", "arm2")]
-skin_spec = gs.entities.MPM(
-    morph=link_shell(links, thickness=0.05),
+links_name = ("arm1", "arm2")
+skin = scene.add_entity(
+    morph=link_shell([robot.get_link(name) for name in links_name], thickness=0.05),
     material=gs.materials.MPM.Elastic(
         E=1e4,
         nu=0.45,
@@ -69,8 +69,7 @@ skin_spec = gs.entities.MPM(
         model="neohooken",
     ),
 )
-skin_spec.select(gs.indices.Particle.all()).set_attached_link(links)
-scene.add_entity(spec=skin_spec)
+skin.attach(robot, parent_links_name=links_name)
 
 ball = scene.add_entity(
     morph=gs.morphs.Sphere(

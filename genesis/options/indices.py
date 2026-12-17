@@ -1,7 +1,5 @@
 """Selectors of the entities of a scene and of their links, joints, DOFs, geoms and vertices, for specs and sensors."""
 
-import operator
-import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -60,8 +58,7 @@ def scope(owner: "Scene | Solver | gs.engine.entities.Entity | None") -> Iterato
     A scope narrows the selectors of a lower level than its own and leaves the others: a ``gs.indices.Entity`` selects
     among the entities of the innermost scene or solver scope, and a ``gs.indices.Link`` among the links of the
     innermost entity scope. A nested scope narrows the one enclosing it, a solver of its scene or an entity of its
-    solver, and entering the innermost scope again changes nothing. A scene gives its scope to the selectors resolved as
-    it builds and as entities are added.
+    solver. A scene gives its scope to the selectors resolved as it builds.
 
     Parameters
     ----------
@@ -69,7 +66,7 @@ def scope(owner: "Scene | Solver | gs.engine.entities.Entity | None") -> Iterato
         The scene, the solver or the entity to narrow to, None for no scope.
     """
     scopes = _ACTIVE_SCOPES.get()
-    if owner is not None and not (scopes and scopes[-1] is owner):
+    if owner is not None:
         if scopes:
             parent = scopes[-1]
             level, parent_level = _get_scope_level(owner), _get_scope_level(parent)
@@ -348,23 +345,6 @@ def _coerce_link(value: Any) -> Any:
     if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
         return Link.at(int(value))
     return value
-
-
-def _coerce_links(value: Any) -> Any:
-    # On top of '_coerce_link', a selector of entities stands for all their links, a link of an entity for the link of
-    # its name in the entity of its name, and a sequence for the links of all its items. The fields naming a link of the
-    # entity in scope ('roots', 'between_start') take '_coerce_link' alone, since these selectors name other entities.
-    if isinstance(value, (list, tuple)):
-        if not value:
-            gs.raise_exception("Expecting at least one link.")
-        return reduce(operator.or_, map(_coerce_links, value))
-    if isinstance(value, gs.engine.entities.rigid_entity.rigid_link.KinematicLink):
-        # Brackets match a literal glob character of a name (see 'Link.named')
-        entity_name, link_name = (re.sub(r"[*?[]", r"[\g<0>]", name) for name in (value.entity.name, value.name))
-        return Entity.named(entity_name).select(Link.named(link_name))
-    if isinstance(value, _Selection) and not isinstance(value, _SolverLink):
-        return Link._coerce(value)
-    return _coerce_link(value)
 
 
 def _match_names(names: Sequence[str], keys_name: list[str], domain: str, *, hint: str = "") -> np.ndarray:
@@ -900,26 +880,3 @@ class Vertex(_OrdinalIndex):
                 )
             return np.array([i_v], dtype=gs.np_int)
         return self._resolve_ordinals(len(verts_pos), "vertex")
-
-
-class Particle(_OrdinalIndex):
-    """Select particles of a particle entity by ordinal, among the particles its morph samples as it is added."""
-
-    def match(self, particles_pos: np.ndarray) -> np.ndarray:
-        """Return the particles this selector selects among those of a particle entity, as it is added.
-
-        Entity specs resolve their selections this way.
-
-        Parameters
-        ----------
-        particles_pos : np.ndarray
-            The positions of the particles in world coordinates.
-
-        Returns
-        -------
-        particles_idx : np.ndarray
-            The positions of the selected particles in 'particles_pos'.
-        """
-        if self.members is not None:
-            return self._resolve_members([member.match(particles_pos) for member in self.members])
-        return self._resolve_ordinals(len(particles_pos), "particle")

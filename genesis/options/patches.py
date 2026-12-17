@@ -1,16 +1,16 @@
 """Patches of options set on selections of parts of an entity, and the settings recording them in an entity spec."""
 
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Any, Self
+from typing import Annotated, Self
 
 import numpy as np
 
-from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
+from pydantic import ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
 from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
 from genesis.repr_base import get_public_name
-from genesis.typing import PositiveFloat, ValidFloat
+from genesis.typing import ValidFloat
 
 from . import indices
 from .options import Options
@@ -88,68 +88,22 @@ class Vertex(_FrozenOptions):
     is_fixed: StrictBool = False
 
 
-class Particle(_FrozenOptions):
-    """Quantities of the particles of a material point method (MPM) entity, set on a selection of its particles.
-
-    Parameters
-    ----------
-    attached_link : RigidLink | list[RigidLink] | tuple[RigidLink] | gs.indices.Link | None, optional
-        The rigid links the selected particles are attached to, each particle to the link nearest to it. The particles
-        follow their link, and the link carries their weight. Keep the particles outside the collision geoms of the
-        links (see ``genesis.utils.morph_generator.link_shell``), since contacts push them out. If None, the particles
-        are attached to no link. Default is None.
-    stiffness : float, optional
-        The stiffness (N/m) of the spring holding each attached particle to its link. A stiffer spring keeps the skin
-        closer to the link, a softer one lets it sway. Lower it if a heavy skin makes the robot unstable. Default 2e2.
-    """
-
-    attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
-    stiffness: PositiveFloat = 2e2
-
-
-def resolve_patch_positions(patch: "Patch", parts_pos: np.ndarray) -> np.ndarray:
-    """Return the parts of an entity that the selection of a patch holds, for selectors matching on positions.
-
-    Each selector resolves among the parts the selectors before it hold, through its ``match`` given the positions of
-    those parts, such as ``gs.indices.Vertex`` and ``gs.indices.Particle``.
-
-    Parameters
-    ----------
-    patch : Patch
-        The patch.
-    parts_pos : np.ndarray
-        The position of each part of the entity, one row per part.
-
-    Returns
-    -------
-    parts_idx : np.ndarray
-        The indices of the parts the selection holds, in their order.
-    """
-    parts_idx = np.arange(len(parts_pos))
-    for selector in patch.selectors:
-        if parts_idx.size == 0:
-            break
-        parts_idx = parts_idx[selector.match(parts_pos[parts_idx])]
-    return parts_idx
-
-
 class Patch(_FrozenOptions):
     """Options set on a selection of parts of an entity, as ``select`` records it.
 
     Parameters
     ----------
-    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex | gs.indices.Particle]
+    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex, ...]
         The selector of each level leading to the parts, from the coarsest to the finest, each resolving among the
         parts the previous one holds.
-    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex | gs.options.Particle
+    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex
         The options set on the parts, of which the fields given explicitly apply.
     """
 
     selectors: Annotated[
-        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex | indices.Particle, ...],
-        Field(min_length=1, strict=False),
+        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex, ...], Field(min_length=1, strict=False)
     ]
-    options: Geom | VGeom | Vertex | Particle
+    options: Geom | VGeom | Vertex
 
     @model_validator(mode="after")
     def _check_patch(self) -> Self:
@@ -161,7 +115,7 @@ class Patch(_FrozenOptions):
     def selection_repr(self) -> str:
         """The selection of the patch on one line, for error messages."""
         return " then ".join(
-            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True, serialize_as_any=True)}"
+            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True)}"
             for selector in self.selectors
         )
 
