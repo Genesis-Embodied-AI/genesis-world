@@ -24,8 +24,7 @@ body:
     attributes:
       label: Motivation
       description: >-
-        What is your motivation for adding this feature? Describe a concrete use case in the form of a user story.
-        Do not make up a user story: if you need to invent one, the request is not worth filing.
+        Describe your own use case and motivation for adding this feature.
       value: |
         As a [e.g. civil engineering researcher working on flood simulation]
         I want to [e.g. be able to simulate city-scale fluid / terrain simulations]
