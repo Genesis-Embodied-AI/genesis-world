@@ -339,14 +339,20 @@ def query_bvh_box_pairs(
     hi_b: np.ndarray,
     bvh_b: BoxBVH,
     pad: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` using ``bvh_b``."""
+    max_pairs: int = 0,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` using ``bvh_b``.
+
+    When ``max_pairs > 0`` and the number of overlapping pairs exceeds ``max_pairs``, stop early and return
+    empty arrays with ``is_capped=True``.
+    """
     n_a = len(lo_a)
     order, nodes_lo, nodes_hi, nodes_start, nodes_end, nodes_left = bvh_b
     if n_a == 0 or len(nodes_lo) == 0:
-        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), False
     stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
     counts = np.zeros(n_a, dtype=np.int64)
+    total = 0
     for i_a in range(n_a):
         ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
         ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
@@ -382,12 +388,14 @@ def query_bvh_box_pairs(
                         and lo_b[i_b, 2] <= az1
                     ):
                         cnt += 1
+                        if max_pairs > 0 and total + cnt > max_pairs:
+                            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), True
         counts[i_a] = cnt
-    total = int(counts.sum())
+        total += cnt
     out_a = np.empty(total, dtype=np.int64)
     out_b = np.empty(total, dtype=np.int64)
     if total == 0:
-        return out_a, out_b
+        return out_a, out_b, False
     pos = 0
     for i_a in range(n_a):
         if counts[i_a] == 0:
@@ -427,7 +435,7 @@ def query_bvh_box_pairs(
                         out_a[pos] = i_a
                         out_b[pos] = i_b
                         pos += 1
-    return out_a, out_b
+    return out_a, out_b, False
 
 
 @nb.jit(nopython=True, cache=True)

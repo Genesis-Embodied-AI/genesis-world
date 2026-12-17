@@ -26,19 +26,33 @@ class FusedMesh(NamedTuple):
     """Oriented triangle vertex indices, shape (n_faces, 3)."""
 
 
+_MAX_OVERLAPPING_BOX_PAIRS = 20_000_000
+
+
 def _overlapping_box_pairs(
-    lo_a: np.ndarray, hi_a: np.ndarray, lo_b: np.ndarray, hi_b: np.ndarray, pad: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` without O(N*M) memory blow-up."""
+    lo_a: np.ndarray,
+    hi_a: np.ndarray,
+    lo_b: np.ndarray,
+    hi_b: np.ndarray,
+    pad: float,
+    max_pairs: int = _MAX_OVERLAPPING_BOX_PAIRS,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad``, or ``None`` if ``max_pairs`` is exceeded."""
     if len(lo_a) == 0 or len(lo_b) == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(lo_a) * len(lo_b) <= 65536:
         ov = ((hi_b[None, :, :] >= lo_a[:, None, :] - pad) & (lo_b[None, :, :] <= hi_a[:, None, :] + pad)).all(axis=2)
         if not ov.any():
             return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
-        return np.nonzero(ov)
+        ia, ib = np.nonzero(ov)
+        if max_pairs > 0 and len(ia) > max_pairs:
+            return None
+        return ia, ib
     bvh_b = build_bvh(lo_b, hi_b)
-    return query_bvh_box_pairs(lo_a, hi_a, lo_b, hi_b, bvh_b, pad)
+    ia, ib, is_capped = query_bvh_box_pairs(lo_a, hi_a, lo_b, hi_b, bvh_b, pad, max_pairs=max_pairs)
+    if is_capped:
+        return None
+    return ia, ib
 
 
 # ---------------------------------------------------------------------------
@@ -160,12 +174,6 @@ class _LocalSurfaceCleaner:
         self.tree = igl.AABB()
         self.tree.init(verts, faces)
 
-    def _set_face(self, i_f: int, face: list[int]) -> None:
-        self.faces[i_f] = face
-
-    def _set_alive(self, i_f: int, alive: bool) -> None:
-        self.faces_is_alive[i_f] = alive
-
     def _append_face(self, face: list[int]) -> int:
         idx = len(self.faces)
         self.faces.append(face)
@@ -224,18 +232,18 @@ class _LocalSurfaceCleaner:
             for k_v in face:
                 self.verts_faces[k_v].discard(i_f)
         for i_f in faces_kept:
-            self._set_face(i_f, faces_new[i_f])
+            self.faces[i_f] = faces_new[i_f]
             for k_v in faces_new[i_f]:
                 self.verts_faces[k_v].add(i_f)
         for i_f in faces_removed:
-            self._set_alive(i_f, False)
+            self.faces_is_alive[i_f] = False
         if all(self._has_closed_fans(k_v) for k_v in verts_touched - {j_v}):
             self.verts[i_v] = pos
             touched_verts.update(verts_touched - {j_v})
             return True
         for i_f, face in faces_old.items():
-            self._set_face(i_f, face)
-            self._set_alive(i_f, True)
+            self.faces[i_f] = face
+            self.faces_is_alive[i_f] = True
         for k_v, vf in vf_old.items():
             self.verts_faces[k_v] = vf
         return False
@@ -276,10 +284,10 @@ class _LocalSurfaceCleaner:
             return False
         if not self._accepts(self.verts_faces[i_v] - {i_f}, {i_v: pos}):
             return False
-        self._set_alive(i_f, False)
+        self.faces_is_alive[i_f] = False
         for k_v in face:
             self.verts_faces[k_v].discard(i_f)
-        self._set_face(j_f, [i_v1, i_v, j_v])
+        self.faces[j_f] = [i_v1, i_v, j_v]
         self.verts_faces[i_v0].discard(j_f)
         self.verts_faces[i_v].add(j_f)
         new_f = self._append_face([i_v, i_v0, j_v])
@@ -311,8 +319,8 @@ class _LocalSurfaceCleaner:
         self.verts_faces[i_v0].discard(j_f)
         self.verts_faces[j_v].add(i_f)
         self.verts_faces[i_v].add(j_f)
-        self._set_face(i_f, faces_new[0])
-        self._set_face(j_f, faces_new[1])
+        self.faces[i_f] = faces_new[0]
+        self.faces[j_f] = faces_new[1]
         touched_verts.update((i_v, i_v0, i_v1, j_v))
         return True
 
@@ -1075,7 +1083,7 @@ def _build_pair_analytic_bridges(
     info_u0: _MeshInfo,
     max_gap: float,
     res: float,
-) -> list[m3d.Manifold]:
+) -> list[m3d.Manifold] | None:
     """Build exact analytical convex bridge hulls for all open face-face, face-edge, and face-vertex gaps A -> B."""
     lo_b, hi_b = info_b.lo, info_b.hi
     near_a = info_a.face_can_start & ((info_a.tris_hi >= lo_b - max_gap) & (info_a.tris_lo <= hi_b + max_gap)).all(
@@ -1128,7 +1136,10 @@ def _build_pair_analytic_bridges(
 
     f_pairs_a, f_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_fb):
-        ia_f, ib_f = _overlapping_box_pairs(ca_lo, ca_hi, fb_lo, fb_hi, gap_eff)
+        pairs_f = _overlapping_box_pairs(ca_lo, ca_hi, fb_lo, fb_hi, gap_eff)
+        if pairs_f is None:
+            return None
+        ia_f, ib_f = pairs_f
         if len(ia_f):
             is_opp = np.einsum("ij,ij->i", ca_n[ia_f], fb_n[ib_f]) < -0.5
             ia_f, ib_f = ia_f[is_opp], ib_f[is_opp]
@@ -1141,7 +1152,10 @@ def _build_pair_analytic_bridges(
     e_pairs_a, e_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_eb):
         eb_e1 = info_b.cvx_e1[near_eb]
-        ia_e, ib_e = _overlapping_box_pairs(ca_lo, ca_hi, eb_lo, eb_hi, gap_eff)
+        pairs_e = _overlapping_box_pairs(ca_lo, ca_hi, eb_lo, eb_hi, gap_eff)
+        if pairs_e is None:
+            return None
+        ia_e, ib_e = pairs_e
         if len(ia_e):
             c_e = np.einsum("ij,ij->i", ca_n[ia_e], eb_dir[ib_e])
             s_sq_e = 1.0 - c_e * c_e
@@ -1162,7 +1176,10 @@ def _build_pair_analytic_bridges(
 
     v_pairs_a, v_pairs_b = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
     if len(near_vb):
-        ia_v, ib_v = _overlapping_box_pairs(ca_lo, ca_hi, vb_near_pos, vb_near_pos, gap_eff)
+        pairs_v = _overlapping_box_pairs(ca_lo, ca_hi, vb_near_pos, vb_near_pos, gap_eff)
+        if pairs_v is None:
+            return None
+        ia_v, ib_v = pairs_v
         if len(ia_v):
             h_v = np.einsum("ij,ij->i", vb_near_pos[ib_v], ca_n[ia_v]) - ca_d[ia_v]
             is_kept_v = (h_v > 0.5 * res) & (h_v < gap_eff)
@@ -1654,17 +1671,24 @@ def fuse_meshes(meshes: Sequence[tuple[np.ndarray, np.ndarray]], max_gap: float)
                 continue
             if (infos[i].lo > infos[j].hi + max_gap).any() or (infos[j].lo > infos[i].hi + max_gap).any():
                 continue
-            bridges.extend(_build_pair_analytic_bridges(infos[i], infos[j], info_u0, max_gap, res))
+            pair_bridges = _build_pair_analytic_bridges(infos[i], infos[j], info_u0, max_gap, res)
+            if pair_bridges is None:
+                return None
+            bridges.extend(pair_bridges)
 
     if bridges:
         union = m3d.Manifold.batch_boolean([u0, *bridges], m3d.OpType.Add)
         if union.status() != m3d.Error.NoError or union.is_empty():
             return None
-        out = union.to_mesh64()
-        verts = np.ascontiguousarray(out.vert_properties[:, :3], dtype=np.float64)
-        faces = np.ascontiguousarray(out.tri_verts, dtype=np.int64)
     else:
-        verts, faces = info_u0.verts, info_u0.faces
+        union = u0
+    # Collapse sub-resolution micro-slivers and near-coincident vertices emitted along boolean intersection curves.
+    union = union.simplify(min(5e-5 * diag, 0.01 * max_gap))
+    if union.status() != m3d.Error.NoError or union.is_empty():
+        return None
+    out = union.to_mesh64()
+    verts = np.ascontiguousarray(out.vert_properties[:, :3], dtype=np.float64)
+    faces = np.ascontiguousarray(out.tri_verts, dtype=np.int64)
 
     # Step 3: Filter degenerate shells and cavities too small to hold a ball of diameter max_gap
     verts, faces = _filter_shells(verts, faces, max_gap, res)

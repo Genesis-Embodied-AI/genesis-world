@@ -363,10 +363,16 @@ class Mesh(RBC, serialization.SerializationMixin):
         geometry has no mass, and composes as a geom of no mass at the origin. The result is shared by reference across
         the meshes of one trimesh.
         """
-        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, and the convex hull
-        # closing a non-watertight one raises when it has fewer than 4 non-coplanar vertices.
-        try:
-            tmesh = trimesh.Trimesh(self.verts, self.faces, process=False)
+        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, and a flat or
+        # fewer-than-4-vertex mesh encloses zero volume without needing a convex hull.
+        tmesh = trimesh.Trimesh(self.verts, self.faces, process=False)
+        is_flat = len(tmesh.vertices) < 4
+        if not is_flat:
+            singular_values = np.linalg.svd(tmesh.vertices - tmesh.vertices.mean(axis=0), compute_uv=False)
+            is_flat = singular_values[-1] <= trimesh.tol.merge * singular_values[0]
+        if is_flat:
+            volume = 0.0
+        else:
             # The watertightness of the mesh is cached and counted on edge keys (see 'is_watertight'), while this fresh
             # trimesh would group the rows of all its edges again.
             if not self.is_watertight:
@@ -375,8 +381,6 @@ class Mesh(RBC, serialization.SerializationMixin):
                 )
                 tmesh = mu.convex_hull(tmesh)
             volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
-        except RuntimeError:
-            volume = 0.0
         if volume < 0.0:
             # Inward-facing winding gives a negative volume and inverted mass properties (e.g. a closed terrain block,
             # which bypasses watertighten since it is already watertight). Flip the mesh so that the inertia integral
