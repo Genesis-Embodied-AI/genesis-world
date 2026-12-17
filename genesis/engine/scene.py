@@ -476,9 +476,7 @@ class Scene(BuildableMixin, RBC):
             vis.debug_vis_mode = spec._debug_vis_modes[0]
         spec = spec._held_copy(update={"vis": vis})
 
-        # The selections of the spec resolve among the entities added before it
-        with gs.indices.scope(self):
-            return self._sim.add_entity(surface, spec)
+        return self._sim.add_entity(surface, spec)
 
     @overload
     def add_stage(self, *, spec: gs.entities.Kinematic) -> list[KinematicEntity]: ...

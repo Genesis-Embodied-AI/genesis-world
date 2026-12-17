@@ -531,7 +531,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # FIXME: SIM-767 - These springs carry over the attachment of the removed hybrid entity.
         # Their reaction on the links is explicit, so a skin much heavier than its links diverges.
-        # The particles that the entity specs attach to rigid links weigh on them, one group per link and stiffness
+        # The particles that the MPM entities attach to rigid links weigh on them, one group per link and stiffness
         for entity in self.mpm_solver.entities:
             desc = entity.desc
             links_stiffness = np.stack((desc.attached_links_idx, desc.attached_stiffness), axis=-1)

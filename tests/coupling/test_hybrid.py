@@ -72,22 +72,15 @@ def test_link_attachment(show_viewer):
     # Links far apart wrap in a shell around each of them
     shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=THICKNESS).files[0].vertices
     assert (shell_verts[:, 0] < 1.0).any() and (shell_verts[:, 0] > 2.9).any()
-    skin_spec = gs.entities.MPM(
+    skin = scene.add_entity(
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
     )
-    with pytest.raises(gs.GenesisException, match="gs.indices.Particle"):
-        skin_spec.select(gs.indices.Vertex.at(0))
-    rejected_spec = gs.entities.MPM(
-        morph=gs.morphs.Box(pos=(0.8, 0.8, 0.1), size=(0.05, 0.05, 0.05)), material=gs.materials.MPM.Elastic()
-    )
-    rejected_link = gs.indices.Entity.named("arm").select(gs.indices.Link.at(slice(len(robot.links), None)))
-    rejected_spec.select(gs.indices.Particle.at(0)).set_attached_link(rejected_link)
-    with pytest.raises(gs.GenesisException, match="selects no link"):
-        scene.add_entity(spec=rejected_spec)
-    skin_spec.select(gs.indices.Particle.all()).set_attached_link(arm_links)
-    skin_spec.select(gs.indices.Particle.at(slice(0, None, 2))).set_stiffness(5e2)
-    skin = scene.add_entity(spec=skin_spec)
+    with pytest.raises(gs.GenesisException, match="rigid entity"):
+        skin.attach(cube)
+    links_name = [link.name for link in arm_links]
+    skin.attach(robot, parent_links_name=links_name)
+    skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
     scene.build(n_envs=3)
     # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
     # inactive skin neither weighs on the links nor moves
