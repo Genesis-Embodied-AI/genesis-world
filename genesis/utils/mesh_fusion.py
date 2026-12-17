@@ -10,7 +10,6 @@ from typing import NamedTuple
 import igl
 import manifold3d as m3d
 import numpy as np
-from scipy.spatial import ConvexHull, QhullError
 
 from .mesh import build_bvh, get_shell_volumes, query_bvh_box_pairs
 
@@ -854,31 +853,220 @@ def _clip_nonconvex_voronoi(
 
 
 def _safe_positive_hull(pts: np.ndarray) -> m3d.Manifold | None:
-    """Build a positively oriented convex-hull Manifold from 3D points via Qhull."""
-    if len(pts) < 4:
+    """Deterministic, scipy-free 3D QuickHull (conflict-list incremental hull) -> strictly positive-volume Manifold."""
+    pts = np.ascontiguousarray(pts, dtype=np.float64)
+    n = len(pts)
+    if n < 4:
         return None
-    pts64 = np.ascontiguousarray(pts, dtype=np.float64)
-    try:
-        hull = ConvexHull(pts64)
-    except QhullError:
+    lo = pts.min(axis=0)
+    hi = pts.max(axis=0)
+    span = hi - lo
+    if float(span.min()) <= 1e-12 or float(span[0] * span[1] * span[2]) <= 1e-26:
         return None
-    hv = pts64[hull.vertices]
-    remap = np.full(len(pts64), -1, dtype=np.int64)
-    remap[hull.vertices] = np.arange(len(hull.vertices), dtype=np.int64)
-    hf = remap[hull.simplices].astype(np.uint32)
-    tris = hv[hf]
-    centroid = hv.mean(axis=0)
-    cross = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    is_flip = np.einsum("ij,ij->i", tris[:, 0] - centroid, cross) < 0.0
-    if is_flip.any():
-        hf[is_flip] = hf[is_flip][:, ::-1]
-    try:
-        h = m3d.Manifold(m3d.Mesh64(hv, hf))
-    except m3d.ManifoldError:
+    c = 0.5 * (lo + hi)
+    rel = pts - c
+    scale = math.sqrt(float((rel * rel).sum(axis=1).max()))
+    if scale <= 1e-15:
         return None
-    if h.status() != m3d.Error.NoError or h.is_empty() or h.volume() <= 0.0:
+    P_list = (rel * (1.0 / scale)).tolist()
+
+    keep: list[int] = []
+    P_k: list[list[float]] = []
+    for i, pi in enumerate(P_list):
+        px, py, pz = pi
+        dup = False
+        for qx, qy, qz in P_k:
+            dx, dy, dz = px - qx, py - qy, pz - qz
+            if dx * dx + dy * dy + dz * dz < 1e-16:
+                dup = True
+                break
+        if not dup:
+            keep.append(i)
+            P_k.append(pi)
+    m = len(P_k)
+    if m < 4:
         return None
-    return h
+
+    # Initial maximal-ish tetrahedron
+    i0 = min(range(m), key=lambda i: P_k[i][0])
+    p0x, p0y, p0z = P_k[i0]
+    i1, best_d = -1, -1.0
+    for i, (px, py, pz) in enumerate(P_k):
+        dx, dy, dz = px - p0x, py - p0y, pz - p0z
+        d2 = dx * dx + dy * dy + dz * dz
+        if d2 > best_d:
+            best_d = d2
+            i1 = i
+    if best_d < 1e-16:
+        return None
+    inv01 = 1.0 / math.sqrt(best_d)
+    e01x, e01y, e01z = (P_k[i1][0] - p0x) * inv01, (P_k[i1][1] - p0y) * inv01, (P_k[i1][2] - p0z) * inv01
+    i2, best_d = -1, -1.0
+    for i, (px, py, pz) in enumerate(P_k):
+        dx, dy, dz = px - p0x, py - p0y, pz - p0z
+        t = dx * e01x + dy * e01y + dz * e01z
+        rx, ry, rz = dx - t * e01x, dy - t * e01y, dz - t * e01z
+        d2 = rx * rx + ry * ry + rz * rz
+        if d2 > best_d:
+            best_d = d2
+            i2 = i
+    if best_d < 1e-16:
+        return None
+    p2x, p2y, p2z = P_k[i2][0] - p0x, P_k[i2][1] - p0y, P_k[i2][2] - p0z
+    n0x = e01y * p2z - e01z * p2y
+    n0y = e01z * p2x - e01x * p2z
+    n0z = e01x * p2y - e01y * p2x
+    n0l = math.sqrt(n0x * n0x + n0y * n0y + n0z * n0z)
+    if n0l < 1e-14:
+        return None
+    n0x /= n0l
+    n0y /= n0l
+    n0z /= n0l
+    i3, best_d, best_s = -1, -1.0, 0.0
+    for i, (px, py, pz) in enumerate(P_k):
+        s = (px - p0x) * n0x + (py - p0y) * n0y + (pz - p0z) * n0z
+        a = abs(s)
+        if a > best_d:
+            best_d = a
+            best_s = s
+            i3 = i
+    if best_d < 1e-9:
+        return None
+    if best_s > 0.0:
+        i1, i2 = i2, i1
+
+    ix = 0.25 * (P_k[i0][0] + P_k[i1][0] + P_k[i2][0] + P_k[i3][0])
+    iy = 0.25 * (P_k[i0][1] + P_k[i1][1] + P_k[i2][1] + P_k[i3][1])
+    iz = 0.25 * (P_k[i0][2] + P_k[i1][2] + P_k[i2][2] + P_k[i3][2])
+
+    def make_face(a: int, b: int, c_i: int):
+        pax, pay, paz = P_k[a]
+        pbx, pby, pbz = P_k[b]
+        pcx, pcy, pcz = P_k[c_i]
+        ux, uy, uz = pbx - pax, pby - pay, pbz - paz
+        vx, vy, vz = pcx - pax, pcy - pay, pcz - paz
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl <= 1e-14:
+            return None
+        inv = 1.0 / nl
+        nx *= inv
+        ny *= inv
+        nz *= inv
+        df = nx * pax + ny * pay + nz * paz
+        if nx * ix + ny * iy + nz * iz > df:
+            return None
+        return [a, b, c_i, nx, ny, nz, df, []]  # last slot: conflict list of (dist, pt_idx)
+
+    init_faces = [make_face(i0, i1, i2), make_face(i0, i3, i1), make_face(i1, i3, i2), make_face(i2, i3, i0)]
+    if any(f is None for f in init_faces):
+        return None
+    faces = init_faces
+
+    def assign_points(pt_indices: list[int], target_faces: list) -> None:
+        for p in pt_indices:
+            px, py, pz = P_k[p]
+            best_f = None
+            best_sd = 1e-10
+            for f in target_faces:
+                sd = f[3] * px + f[4] * py + f[5] * pz - f[6]
+                if sd > best_sd:
+                    best_sd = sd
+                    best_f = f
+            if best_f is not None:
+                best_f[7].append((best_sd, p))
+
+    assign_points([i for i in range(m) if i != i0 and i != i1 and i != i2 and i != i3], faces)
+
+    while True:
+        # Pick face with farthest outside conflict point (deterministic tie-break by face & pt index)
+        best_p = -1
+        best_d = 1e-10
+        for f in faces:
+            for sd, p in f[7]:
+                if sd > best_d:
+                    best_d = sd
+                    best_p = p
+        if best_p < 0:
+            break
+        px, py, pz = P_k[best_p]
+        vis = [f[3] * px + f[4] * py + f[5] * pz - f[6] > 1e-11 for f in faces]
+        if not any(vis):
+            # Remove best_p from conflict lists and continue
+            for f in faces:
+                if f[7]:
+                    f[7] = [(sd, p) for sd, p in f[7] if p != best_p]
+            continue
+        while True:
+            edge_owner: dict[tuple[int, int], int] = {}
+            for fi, f in enumerate(faces):
+                if not vis[fi]:
+                    a, b, c_i = f[0], f[1], f[2]
+                    edge_owner[(a, b)] = fi
+                    edge_owner[(b, c_i)] = fi
+                    edge_owner[(c_i, a)] = fi
+            horizon = []
+            expanded = False
+            for fi, f in enumerate(faces):
+                if not vis[fi]:
+                    continue
+                a, b, c_i = f[0], f[1], f[2]
+                for u, v in ((a, b), (b, c_i), (c_i, a)):
+                    opp = edge_owner.get((v, u))
+                    if opp is not None:
+                        nf = make_face(u, v, best_p)
+                        if nf is None:
+                            vis[opp] = True
+                            expanded = True
+                        else:
+                            horizon.append(nf)
+            if not expanded:
+                break
+        if not horizon:
+            return None
+        orphan_pts: list[int] = []
+        kept_faces = []
+        for f, is_v in zip(faces, vis):
+            if is_v:
+                for _, p in f[7]:
+                    if p != best_p:
+                        orphan_pts.append(p)
+            else:
+                kept_faces.append(f)
+        assign_points(orphan_pts, horizon)
+        faces = kept_faces + horizon
+
+    vmap: dict[int, int] = {}
+    used_orig: list[int] = []
+    f_out: list[tuple[int, int, int]] = []
+    for f in faces:
+        a, b, c_i = f[0], f[1], f[2]
+        ra = vmap.get(a)
+        if ra is None:
+            ra = len(used_orig)
+            vmap[a] = ra
+            used_orig.append(keep[a])
+        rb = vmap.get(b)
+        if rb is None:
+            rb = len(used_orig)
+            vmap[b] = rb
+            used_orig.append(keep[b])
+        rc = vmap.get(c_i)
+        if rc is None:
+            rc = len(used_orig)
+            vmap[c_i] = rc
+            used_orig.append(keep[c_i])
+        f_out.append((ra, rb, rc))
+    if len(f_out) < 4:
+        return None
+    hv = np.ascontiguousarray(pts[used_orig], dtype=np.float64)
+    hf = np.array(f_out, dtype=np.uint32)
+    h = m3d.Manifold(m3d.Mesh64(hv, hf))
+    if not h.is_empty() and h.status() == m3d.Error.NoError and h.volume() > 0.0:
+        return h
+    return None
 
 
 def _build_pair_analytic_bridges(
