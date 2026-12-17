@@ -1060,8 +1060,11 @@ def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     verts_rank = np.linalg.matrix_rank(verts_centered)
     # Principal axes of the vertices, from the eigenvectors of their 3x3 second moment, of fixed size
     _, _, frame = np.linalg.svd(verts_centered.T @ verts_centered)
+    # The hull judges coplanarity more loosely than the rank does, so a nearly flat geometry takes the flat path
+    hull_faces = mu.get_convex_hull_faces(verts_centered) if verts_rank == 3 else None
+    if hull_faces is not None and not len(hull_faces):
+        verts_rank = 2
     if verts_rank == 3:
-        hull_faces = mu.get_convex_hull_faces(verts_centered)
         hull_vid = np.unique(hull_faces)
         faces_normal = np.cross(
             verts_centered[hull_faces[:, 1]] - verts_centered[hull_faces[:, 0]],

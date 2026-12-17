@@ -1445,7 +1445,10 @@ def watertighten_mesh(
     for _ in range(MAX_SNAP_ROUNDS):
         faces_is_bad = get_faces_inner(closest, f, res) | get_faces_crossing(closest, f, res)
         if not faces_is_bad.any():
-            break
+            return closest, f
         verts_idx = np.unique(f[np.isin(f, f[faces_is_bad]).any(axis=1)])
         closest[verts_idx] = v[verts_idx]
+    # Snaps still leaving invalid faces after the last round are all dropped
+    if (get_faces_inner(closest, f, res) | get_faces_crossing(closest, f, res)).any():
+        return v, f
     return closest, f

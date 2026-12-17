@@ -1351,6 +1351,8 @@ def fuse_meshes(
             return None
         manifolds.append(manifold)
     union = m3d.Manifold.batch_boolean(manifolds, m3d.OpType.Add)
+    if union.status() != m3d.Error.NoError:
+        return None
     union_mesh = union.to_mesh64()
     info_union = _compute_mesh_info(union_mesh.vert_properties[:, :3], union_mesh.tri_verts.astype(np.int64), False)
     for info in infos:
