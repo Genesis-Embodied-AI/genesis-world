@@ -16,7 +16,7 @@ Examples of behavior that we expect:
 Examples of irresponsible and disrespectful behavior:
 
 - Opening many low-effort issues or pull requests, such as bulk output of an automated tool.
-- Making up a user story. If you find the need to invent a use case, the issue is not worth filing, and a pull request resolving it will be rejected.
+- Fabricating a user story. If you find the need to invent a use case to justify your bug fix, the issue is not worth filing in the first case.
 - Automatically posting content (comments, issues, code) in discussions meant for maintainers or community members without checking or understanding it yourself.
 - Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, are not acceptable.
 - Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
@@ -53,8 +53,12 @@ Feature requests are prioritized against our internal roadmap, with no commitmen
 A pull request must resolve an issue that you opened, by fixing a bug as defined above or implementing a feature request.
 A partial fix is accepted when it stands on its own merits, e.g. by unblocking some of the use cases or fixing some of the failure cases.
 If the issue was already reported by someone else, do not open a duplicate: post on the existing issue a comment that meets every requirement of a new issue, starting with how it blocks you in your own practical application of Genesis World.
-Any other change is not accepted, typo, formatting and documentation fixes included: report those through an issue.
-A pull request that handles invalid input is not accepted either, whatever the issue it resolves: a new check, error, warning or sanitization of a value that the public API does not accept. Report the input through an issue.
+
+The following kinds of pull requests from external contributors will be **automatically rejected**, as they should stay as issues instead:
+- Formatting and documentation changes, like fixing one typo.
+- Handling invalid input.
+- Adding warnings.
+
 We expect all code contributors to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
 The reference docs in [`.github/contributing/`](.github/contributing) cover the architecture, testing, examples and the USD parser in more detail.
 
