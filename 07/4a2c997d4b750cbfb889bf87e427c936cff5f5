@@ -1,0 +1,18 @@
+AGENTS.md
+  h_6855cd90ab4e09 4-5
+CONTRIBUTING.md
+  h_6855cd90ab4e09 19,56-61
+.github/pull_request_template.md
+  h_6855cd90ab4e09 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "074a2c997d4b750cbfb889bf87e427c936cff5f5",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
