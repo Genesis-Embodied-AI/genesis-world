@@ -5,6 +5,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.render_context import Lines
+from genesis.recorders.trajectory import TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -29,15 +30,15 @@ def test_equality_joint_scaling(show_viewer, scaled_mjcf_joint_equalities, scale
         show_viewer=show_viewer,
     )
     SCALE = 2.0
-    # One solver holds the joint equalities of the MJCF parser and the mimic joints of the URDF parser
+    # The solver packs MJCF joint equalities and URDF mimic joints into the same array.
     mjcf_entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=scaled_mjcf_joint_equalities,
             scale=SCALE,
         ),
     )
     urdf_entity = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=scaled_urdf_mimic,
             scale=SCALE,
             fixed=True,
@@ -238,11 +239,11 @@ def test_weld_and_connect(connected_boxes, show_viewer, tol):
     assert_allclose(connect_line.end[:, 0], pivot_pos, tol=1e-3)
 
     # A weld added at runtime is drawn as a line while it exists, the line going away once the weld is removed
-    rgb_before, *_ = cam.render(rgb=True, force_render=True)
+    rgb_before, *_ = cam.render(rgb=True)
     scene.rigid_solver.add_weld_constraint(cube.base_link.idx, fixed_box.base_link.idx, envs_idx=[2])
-    rgb_added, *_ = cam.render(rgb=True, force_render=True)
+    rgb_added, *_ = cam.render(rgb=True)
     scene.rigid_solver.delete_weld_constraint(cube.base_link.idx, fixed_box.base_link.idx, envs_idx=[2])
-    rgb_removed, *_ = cam.render(rgb=True, force_render=True)
+    rgb_removed, *_ = cam.render(rgb=True)
     assert np.abs(rgb_added.astype(np.float32) - rgb_before.astype(np.float32)).max() > 100.0
     assert_equal(rgb_removed, rgb_before)
 
@@ -472,37 +473,152 @@ def test_dynamic_screw(swinging_spindle, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_dynamic_weld_scene_reset():
+def test_dynamic_constraints_reset_and_checkpoint(tmp_path, show_viewer, tol):
+    DT = 0.01
+    GRAVITY = 9.81
+    BOX_Z = 0.5
+    N_STEPS = 10
+
     scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
-            max_dynamic_constraints=10,
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
-        show_viewer=False,
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -1.0, 0.8),
+            camera_lookat=(0.1, 0.0, 0.4),
+        ),
+        show_viewer=show_viewer,
     )
-    box1 = scene.add_entity(
+    fixed_box = scene.add_entity(
         gs.morphs.Box(
+            pos=(0.0, 0.0, BOX_Z + 0.2),
+            fixed=True,
             size=(0.1, 0.1, 0.1),
-            pos=(0, 0, 0.5),
-        )
+        ),
     )
-    box2 = scene.add_entity(
+    box = scene.add_entity(
         gs.morphs.Box(
+            pos=(0.0, 0.0, BOX_Z),
             size=(0.1, 0.1, 0.1),
-            pos=(0.2, 0, 0.5),
-        )
+        ),
+    )
+    trajectory_path = tmp_path / f"run{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(trajectory_path),
+            mode="exact",
+        ),
     )
     scene.build(n_envs=2)
+    rigid = scene.rigid_solver
 
-    solver = scene.rigid_solver
-    n_eq_base = solver.rigid_info.n_equalities[None]
+    rigid.add_weld_constraint(fixed_box.base_link.idx, box.base_link.idx)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(box.get_pos()[..., 2], BOX_Z, atol=1e-3)
 
-    solver.add_weld_constraint(box1.base_link_idx, box2.base_link_idx)
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[0] == n_eq_base + 1
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[1] == n_eq_base + 1
+    # The checkpoint and boundary state of a scene holding the weld, and the run that follows them
+    checkpoint = scene.__getstate__()
+    state_welded = scene.get_state()
+    vel_z0 = box.get_vel(envs_idx=[0])[..., 2]
+    for _ in range(N_STEPS):
+        scene.step()
+    links_pos = rigid.get_links_pos()
 
-    scene.reset(state=scene.get_state(), envs_idx=[0])
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[0] == n_eq_base
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[1] == n_eq_base + 1
+    # A reset removes the dynamic constraints of the environments it resets alone, even when restoring a saved state
+    # captured while the weld held: the box falls in the first environment, and stays held in the second.
+    scene.reset(state=state_welded, envs_idx=[0])
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(box.get_vel(envs_idx=[0])[..., 2] - vel_z0, -GRAVITY * N_STEPS * DT, tol=tol)
+    assert_allclose(box.get_pos(envs_idx=[1])[..., 2], BOX_Z, atol=1e-3)
+    links_pos_recorded = rigid.get_links_pos()
+    scene.stop_recording()
+
+    # A recording replays the reset too: the run from the frame following it lands where the recorded run did
+    trajectory = Trajectory(trajectory_path, scene=scene)
+    trajectory.seek(2 * N_STEPS)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_equal(rigid.get_links_pos(), links_pos_recorded)
+
+    # A checkpoint restores the dynamic constraints held when it was saved, whatever was added or removed since: the
+    # slider added in the first environment would let the box fall, as would the weld removed in the second.
+    rigid.add_screw_constraint(
+        fixed_box.base_link.idx, box.base_link.idx, axis=(0.0, 0.0, 1.0), pitch=np.inf, envs_idx=[0]
+    )
+    rigid.delete_weld_constraint(fixed_box.base_link.idx, box.base_link.idx, envs_idx=[1])
+    scene.__setstate__(checkpoint)
+    eq = rigid.get_equality_constraints()
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.WELD).sum(dim=-1), (1, 1))
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.SCREW).sum(dim=-1), (0, 0))
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_equal(rigid.get_links_pos(), links_pos)
+
+    # A full reset followed by a checkpoint restore re-arms reset clearing of the restored dynamic constraints.
+    scene.reset()
+    scene.__setstate__(checkpoint)
+    scene.reset(envs_idx=[0])
+    eq = rigid.get_equality_constraints()
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.WELD).sum(dim=-1), (0, 1))
+
+
+@pytest.mark.required
+def test_urdf_mimic(show_viewer, tol, scaled_urdf_mimic):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -1.0, 0.5),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    hand = scene.add_entity(
+        gs.morphs.URDF(
+            file="urdf/panda_bullet/hand.urdf",
+            fixed=True,
+        ),
+    )
+    mimic = scene.add_entity(
+        gs.morphs.URDF(
+            file=scaled_urdf_mimic,
+            scale=2.0,
+            fixed=True,
+        ),
+    )
+    scene.build()
+    assert scene.rigid_solver.n_equalities == 5
+
+    JOINT_NAMES = (
+        "revolute_revolute_driver_joint",
+        "revolute_revolute_follower_joint",
+        "prismatic_prismatic_driver_joint",
+        "prismatic_prismatic_follower_joint",
+        "prismatic_revolute_driver_joint",
+        "prismatic_revolute_follower_joint",
+        "revolute_prismatic_driver_joint",
+        "revolute_prismatic_follower_joint",
+    )
+    qs_idx_local = [idx for name in JOINT_NAMES for idx in mimic.get_joint(name).qs_idx_local]
+    hand.set_dofs_velocity((0.0, 1.0))
+    for _ in range(80):
+        scene.step()
+
+    qpos = mimic.get_qpos(qs_idx_local=qs_idx_local)
+    assert_allclose(qpos[..., 1] - 2.0 * qpos[..., 0], 0.25, tol=tol)
+    assert_allclose(qpos[..., 3] - 2.0 * qpos[..., 2], 0.5, tol=tol)
+    assert_allclose(qpos[..., 5] - qpos[..., 4], 0.25, tol=tol)
+    assert_allclose(qpos[..., 7] - 4.0 * qpos[..., 6], 0.5, tol=tol)
+
+    hand_qpos = hand.get_qpos()
+    assert_allclose(hand_qpos[..., -1], hand_qpos[..., -2], tol=tol)
 
 
 @pytest.mark.required

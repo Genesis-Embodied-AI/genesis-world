@@ -37,7 +37,7 @@ jobs:
 
     steps:
       - name: Re-run the skipped workflows of the pull request
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           GATED_WORKFLOWS: >-
             .github/workflows/examples.yml

@@ -121,8 +121,8 @@ class TexturePainterPlugin(RaycasterViewerPlugin):
 
     @with_lock
     @override
-    def update_on_sim_step(self) -> None:
-        super().update_on_sim_step()
+    def update_on_sim_step(self, advanced: bool) -> None:
+        super().update_on_sim_step(advanced)
 
         strokes_pos, self._strokes_pos = self._strokes_pos, []
         # The image painted on in each environment of each canvas

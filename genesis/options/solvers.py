@@ -1,10 +1,10 @@
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, PrivateAttr, StrictBool, field_validator, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
 
 import genesis as gs
-from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, Vec3FType
+from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
 from .options import Options
 
@@ -399,7 +399,7 @@ class GravityMixin(Options):
     Parameters
     ----------
     gravity : tuple, optional
-        The acceleration applied to the bodies of this solver, in m/s^2. Each solver has its own, so one subsystem
+        The acceleration applied to the entities of this solver, in m/s^2. Each solver has its own, so one subsystem
         can be simulated weightless next to another. If none, the value carried by `SimOptions` is used. Defaults to
         None.
     """
@@ -452,12 +452,23 @@ class RigidVisOptions(KinematicVisOptions):
     hibernation : bool, optional
         Whether to fade the links that sleep toward grey (see ``RigidOptions.use_hibernation``, which it requires).
         With ``islands``, a sleeping link keeps a faded version of the hue of its island. Defaults to False.
+    external_forces : bool, optional
+        Whether to draw the external wrenches applied to each link over the last step (see
+        ``RigidLink.apply_external_wrench``) as yellow arrows for linear forces and yellow circular arrows for torques,
+        scaled as the contact forces, placed along each force's line of action or at the link's position for a pure
+        torque. Defaults to True.
+    collision_wireframe : bool, optional
+        Whether the debug views draw the edges of the triangles of the collision geoms over them, which shows how finely
+        each one is tessellated, at the cost of cluttering the view of finely tessellated geoms. The rasterizer alone
+        draws them. Defaults to False.
     """
 
     constraints: StrictBool = False
     contact_force_scale: PositiveFloat = 0.01
     islands: StrictBool = False
     hibernation: StrictBool = False
+    external_forces: StrictBool = True
+    collision_wireframe: StrictBool = False
 
 
 class ParticleVisOptions(Options):
@@ -478,12 +489,13 @@ class ParticleVisOptions(Options):
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
-        skinning it at each frame drawn. Defaults to 12.
+        skinning it at each frame drawn. At least 4, since fewer particles span a plane at most, off which no vertex
+        can be placed. Defaults to 12.
     """
 
     boundary: StrictBool = False
     recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
-    n_support_neighbors: PositiveInt = 12
+    n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")
     @classmethod
@@ -492,6 +504,27 @@ class ParticleVisOptions(Options):
             gs.logger.warning("Surface reconstruction backend 'openvdb' is deprecated. Use 'levelset' instead.")
             return "levelset"
         return value
+
+
+class MPMVisOptions(ParticleVisOptions):
+    """
+    Options configuring how the entities of the MPM solver are drawn.
+
+    Parameters
+    ----------
+    boundary : bool, optional
+        See ``ParticleVisOptions``.
+    recon_backend : str, optional
+        See ``ParticleVisOptions``.
+    n_support_neighbors : int, optional
+        See ``ParticleVisOptions``.
+    muscle_groups : bool, optional
+        Whether a muscle holding several muscle groups draws the particles of each group in a color of its own in its
+        debug representation, in place of the color of its surface. The groups are read back from the device at each frame
+        drawn while the scene holds a muscle. Defaults to True.
+    """
+
+    muscle_groups: StrictBool = True
 
 
 class PBDVisOptions(ParticleVisOptions):
@@ -562,17 +595,24 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     disable_constraint: bool, optional
         Whether to disable all constraints. Defaults to False.
     max_collision_pairs : int, optional
-        Maximum number of collision pairs. Defaults to 100.
+        Maximum number of collision pairs. Defaults to 150.
     max_contacts : int, optional
         Maximum number of simultaneous contact points per environment that the constraint solver can handle, which
         determines the size of the contact constraint buffers (3 to 10 constraint rows per contact point depending on
         'friction_cone', 'enable_torsional_friction', and 'enable_rolling_friction'). Defaults to None.
 
-        This limit applies to the final contact points after pruning, not to the candidate contact points that
-        collision detection can emit (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
-        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled
-        (see 'contact_pruning_tolerance'), 32 contact points per candidate link pair but no less than 512, whichever
+        This limit applies to the final contact points after pruning, not to the contact points that collision
+        detection emits before pruning (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
+        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled (see
+        'contact_pruning_tolerance'), 32 contact points per link pair that can collide but no less than 512, whichever
         is smaller.
+    multiplier_collision_broad_phase : int, optional
+        Ratio of the maximum number of geom pairs whose bounding boxes overlap at once in an environment to
+        'max_collision_pairs'. Overlapping bounding boxes do not imply contact, so this budget must exceed the number of
+        pairs in contact. A larger value increases memory usage and can add extra collision-detection work on terrain
+        (capped by the number of colliding geom pairs in the scene). Raise it when the simulation halts with an error
+        reporting too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each
+        other. Defaults to 8.
     integrator : gs.integrator, optional
         Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
         'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
@@ -622,9 +662,10 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         Tolerance for the noslip solver. Defaults to 1e-6.
     friction_cone : gs.friction_cone, optional
         Contact friction cone model, trading numerical robustness for physical accuracy. 'gs.friction_cone.pyramidal'
-        (default) is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve
-        but paired with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone'
-        for the description of each model. Unsupported with the noslip solver or differentiable simulation.
+        is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve but paired
+        with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone' for the
+        description of each model. Unsupported with the noslip solver or differentiable simulation. Defaults to None,
+        resolving to 'elliptic' when 'contact_resolution' is 'signorini', which requires it, and 'pyramidal' otherwise.
     contact_resolution : gs.contact_resolution, optional
         How a contact's normal force and friction force are resolved against each other.
         'gs.contact_resolution.signorini' bounds friction against the normal force the contact has developed, so sliding
@@ -713,7 +754,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     max_collision_pairs: NonNegativeInt = 150
     max_contacts: NonNegativeInt | None = None
     multiplier_collision_broad_phase: PositiveInt = 8
-    integrator: gs.integrator = gs.integrator.approximate_implicitfast
+    integrator: StrEnumType[gs.integrator] = gs.integrator.approximate_implicitfast
     IK_max_targets: PositiveInt = 6
 
     # batching info
@@ -722,15 +763,15 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     batch_dofs_info: StrictBool = False
 
     # constraint solver
-    constraint_solver: gs.constraint_solver = gs.constraint_solver.Newton
+    constraint_solver: StrEnumType[gs.constraint_solver] = gs.constraint_solver.Newton
     iterations: PositiveInt = 25
     tolerance: PositiveFloat | None = None
     ls_iterations: PositiveInt = 50
     ls_tolerance: PositiveFloat = 1e-2
     noslip_iterations: NonNegativeInt = 0
     noslip_tolerance: PositiveFloat = 1e-6
-    friction_cone: gs.friction_cone = gs.friction_cone.pyramidal
-    contact_resolution: gs.contact_resolution | None = None
+    friction_cone: StrEnumType[gs.friction_cone] | None = None
+    contact_resolution: StrEnumType[gs.contact_resolution] | None = None
     enable_torsional_friction: StrictBool = False
     enable_rolling_friction: StrictBool = False
     impratio: PositiveFloat | None = None
@@ -755,7 +796,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     enable_contact_patch: StrictBool | None = None
 
     # broadphase configuration
-    broadphase_traversal: gs.broadphase_traversal | None = None
+    broadphase_traversal: StrEnumType[gs.broadphase_traversal] | None = None
 
     vis: RigidVisOptions = Field(default_factory=RigidVisOptions)
 
@@ -780,6 +821,12 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
                 )
             # User did not explicitly request pruning, silently disable to guarantee mujoco compatibility
             self.contact_pruning_tolerance = None
+        if self.friction_cone is None:
+            self.friction_cone = (
+                gs.friction_cone.elliptic
+                if self.contact_resolution == gs.contact_resolution.signorini
+                else gs.friction_cone.pyramidal
+            )
         if self.friction_cone == gs.friction_cone.elliptic and self.noslip_iterations > 0:
             gs.raise_exception("The elliptic friction cone is not supported with the noslip solver.")
         if self.enable_rolling_friction and not self.enable_torsional_friction:
@@ -812,8 +859,8 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
         This option is deprecated.
     leaf_block_size : int, optional
         This option is deprecated.
-    vis : gs.options.ParticleVisOptions, optional
-        How the entities of the solver are drawn and the markers it draws (see ``gs.options.ParticleVisOptions``).
+    vis : gs.options.MPMVisOptions, optional
+        How the entities of the solver are drawn and the markers it draws (see ``gs.options.MPMVisOptions``).
     """
 
     particle_size: PositiveFloat | None = None  # in meters. Will be computed automatically if it's None.
@@ -823,7 +870,7 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
     # These will later be converted to discrete grid bound. The actual grid boundary could be slightly tighter.
     lower_bound: Vec3FType = (-1.0, -1.0, 0.0)
     upper_bound: Vec3FType = (1.0, 1.0, 1.0)
-    vis: ParticleVisOptions = Field(default_factory=ParticleVisOptions)
+    vis: MPMVisOptions = Field(default_factory=MPMVisOptions)
 
     def __init__(self, *, use_sparse_grid: bool = False, leaf_block_size: int = 8, **data):
         super().__init__(**data)

@@ -37,8 +37,8 @@ def test_particle_constraints(show_viewer, tol):
     scene.add_entity(gs.morphs.Plane())
     rigid_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0, 0, 0.55),
             size=(0.12, 0.12, 0.05),
+            pos=(0, 0, 0.55),
             fixed=True,
         ),
     )
@@ -49,8 +49,8 @@ def test_particle_constraints(show_viewer, tol):
             rho=RHO,
         ),
         morph=gs.morphs.Box(
-            pos=(0, 0, 0.35),
             size=(0.15, 0.15, 0.15),
+            pos=(0, 0, 0.35),
         ),
     )
     # Two copies of one box offset along its local y axis, each placed with its own member pose
@@ -69,8 +69,8 @@ def test_particle_constraints(show_viewer, tol):
     )
     moving_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.85),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.85),
         ),
         material=gs.materials.Rigid(
             gravity_compensation=1.0,
@@ -78,16 +78,16 @@ def test_particle_constraints(show_viewer, tol):
     )
     mpm_follower = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.7),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.7),
         ),
         material=gs.materials.MPM.Elastic(),
     )
     # A block held by its middle slab, the particles on either side mirroring each other about it
     mpm_held_block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, -0.5, 0.3),
             size=(0.1, 0.05, 0.05),
+            pos=(0.5, -0.5, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             sampler="regular",
@@ -199,12 +199,24 @@ def test_perf_dispatch(variant, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     elastic = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.1, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.0, 0.2),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=3e5,
+            nu=0.2,
+            rho=200.0,
+            model=elastic_model,
+        ),
+    )
+    elastic_twin = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.2, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             E=3e5,
@@ -215,8 +227,8 @@ def test_perf_dispatch(variant, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(0.15, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Liquid(
             viscous=liquid_viscous,
@@ -226,6 +238,9 @@ def test_perf_dispatch(variant, show_viewer):
 
     # Aggregate SVD flag must match the variant for the dispatch path under test to actually run.
     assert scene.mpm_solver.mpm_config.is_svd_needed == (variant == "svd")
+    # Materials of the same class and options are one material, which dispatches to one branch of the kernels
+    assert elastic_twin.material == elastic.material != liquid.material
+    assert len({elastic.material, elastic_twin.material, liquid.material}) == 2
 
     init_elastic_pos = elastic.get_particles_pos()
     init_liquid_pos = liquid.get_particles_pos()
@@ -248,7 +263,7 @@ def test_perf_dispatch(variant, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_halt_on_nan(show_viewer):
+def test_nan_halt(show_viewer):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, 0.0),
@@ -262,8 +277,8 @@ def test_halt_on_nan(show_viewer):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.3),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             E=1e9,
@@ -281,15 +296,19 @@ def test_halt_on_nan(show_viewer):
             break
     assert_equal(scene.get_error_envs_mask(), (False, True))
 
-    # The error raises at the beginning of the next step on CPU, and at worst of the one after it on GPU
+    # The error raises at the beginning of the next step on CPU, and at worst of the one after it on GPU, even when
+    # another healthy env is reset before every step (non-blocking CUDA check included).
+    n_steps_raise = 1 if gs.backend == gs.cpu else 2
     with pytest.raises(
         gs.GenesisException, match=r"(?s)Invalid MPM particle velocities.* Failing environments: \[1\]\.$"
     ):
-        for _ in range(1 if gs.backend == gs.cpu else 2):
+        for _ in range(n_steps_raise):
+            scene.reset(envs_idx=[0])
             scene.step()
 
-    # Resetting the scene clears the error, so the simulation proceeds
-    scene.reset()
-    scene.step()
+    # Resetting the failing env clears the error, so the simulation proceeds without stale false positives
+    scene.reset(envs_idx=[1])
+    for _ in range(n_steps_raise):
+        scene.step()
     assert block.get_particles_pos().isfinite().all()
     assert not scene.get_error_envs_mask().any()

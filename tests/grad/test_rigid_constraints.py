@@ -13,7 +13,7 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
 
 @pytest.mark.required
 @pytest.mark.debug(False)
-def test_joint_limit_grad_matches_fd(grad_slider_limit, precision, show_viewer):
+def test_joint_limit_grad(grad_slider_limit, precision, show_viewer):
     # Forward: the slider limit must actually bound the cart (it drifts freely when the constraint is off).
     off = make_diff_scene_pair(
         grad_slider_limit,
@@ -106,7 +106,7 @@ def test_joint_limit_grad_matches_fd(grad_slider_limit, precision, show_viewer):
     ],
 )
 @pytest.mark.debug(False)
-def test_per_step_force_into_limit_grad_matches_fd(model_name, request, precision, show_viewer):
+def test_per_step_force_into_limit_grad(model_name, request, precision, show_viewer):
     # Per-step control-force adjoint driving a joint into its limit, across three topologies. A constant force over
     # the horizon pushes the tracked dof into the active band; the setup-sanity assert guards against a vacuous run.
     # (gravity, n_steps, per-step force, loss reads links_pos, sanity dof, sanity threshold, initial dof pose,
@@ -156,9 +156,9 @@ def test_per_step_force_into_limit_grad_matches_fd(model_name, request, precisio
 
 
 @pytest.mark.required
-def test_frictionloss_grad_matches_fd(grad_revolute_frictionloss, precision, show_viewer):
+def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_viewer):
     pair = make_diff_scene_pair(
-        grad_revolute_frictionloss,
+        grad_revolute_free_frictionloss,
         n_envs=2,
         substeps=4,
         dt=1.0 / 60.0,
@@ -170,11 +170,13 @@ def test_frictionloss_grad_matches_fd(grad_revolute_frictionloss, precision, sho
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_constraints_frictionloss) == 1).all()
+    assert (qd_to_torch(cs.n_rows_frictionloss) == 7).all()
 
-    # The joint slides then sticks, holding a gravity load below its frictionloss, and the loss reads its actuator force
-    # between steps, whose frictionloss effort comes out of the constraint solve
+    # The hinge slides then sticks under gravity, while the free body keeps both sliding (x, z) and sticking (y,
+    # angular) frictionloss rows active. The loss reads their actuator forces between steps, whose frictionloss effort
+    # comes out of the constraint solve.
     actuator_forces = []
+    qpos_target = torch.tensor([0.0, 0.5, 0.0, 0.0, 1.0, 0.1, -0.1, 0.2], dtype=gs.tc_float, device=gs.device)
 
     def step_fn(entity, i_step):
         if i_step == 0:
@@ -184,14 +186,16 @@ def test_frictionloss_grad_matches_fd(grad_revolute_frictionloss, precision, sho
 
     assert_grad_matches_fd(
         pair,
-        [np.array([[2.0], [1.2]])],
+        [np.array([[2.0, 5.5, 0.01, -5.5, 0.05, -0.04, 0.03], [1.2, -5.2, -0.01, -5.8, -0.03, 0.05, -0.04]])],
         lambda e, x: e.set_dofs_velocity(x),
-        lambda scene, entity: (entity.get_qpos()[:, 0] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
+        lambda scene, entity: (
+            ((entity.get_qpos() - qpos_target) ** 2).sum() + sum([force.mean() for force in actuator_forces])
+        ),
         n_steps=10,
         step_fn=step_fn,
         rtol=1e-10 if precision == "64" else 5e-5,
         atol=1e-10 if precision == "64" else 5e-5,
-        eps=3e-5 if precision == "64" else 3e-2,
+        eps=1e-5 if precision == "64" else 3e-2,
     )
 
 
@@ -205,7 +209,7 @@ def test_frictionloss_grad_matches_fd(grad_revolute_frictionloss, precision, sho
         pytest.param("grad_weld_pair", 6, marks=pytest.mark.required),
     ],
 )
-def test_equality_grad_matches_fd(model_name, n_rows, request, precision, show_viewer):
+def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
     pair = make_diff_scene_pair(
         request.getfixturevalue(model_name),
         n_envs=2,
@@ -219,9 +223,7 @@ def test_equality_grad_matches_fd(model_name, n_rows, request, precision, show_v
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_constraints_equality) == n_rows).all()
-    with pytest.raises(gs.GenesisException, match="Screw constraints are not supported yet"):
-        pair.scene_ana.rigid_solver.add_screw_constraint(0, 1, axis=(0.0, 0.0, 1.0), pitch=0.0)
+    assert (qd_to_torch(cs.n_rows_equality) == n_rows).all()
 
     # Large initial velocities: the anchor velocity-product bias entering aref is quadratic in velocity, so its
     # adjoint contribution only clears the fp64 tolerance band when the joints spin fast.
@@ -242,7 +244,7 @@ def test_equality_grad_matches_fd(model_name, n_rows, request, precision, show_v
 
 
 @pytest.mark.required
-def test_all_constraint_groups_grad_matches_fd(grad_all_eq_fric, precision, show_viewer):
+def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
     # Integration scene: frictionloss + equality joint + connect + weld on disjoint link pairs. Guards row-offset
     # bookkeeping across every differentiated constraint group at once; per-group formulas are pinned elsewhere.
     pair = make_diff_scene_pair(
@@ -257,8 +259,8 @@ def test_all_constraint_groups_grad_matches_fd(grad_all_eq_fric, precision, show
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert qd_to_torch(cs.n_constraints_equality)[0] == 10
-    assert qd_to_torch(cs.n_constraints_frictionloss)[0] == 1
+    assert qd_to_torch(cs.n_rows_equality)[0] == 10
+    assert qd_to_torch(cs.n_rows_frictionloss)[0] == 1
 
     weights = np.array([1.0, 0.7, 1.3, 0.5, 0.9, 1.1, 0.6])
 

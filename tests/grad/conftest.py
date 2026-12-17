@@ -1,7 +1,11 @@
+import collections
+import contextlib
 import dataclasses
+import functools
 import operator
 import weakref
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
 import pytest
 
@@ -14,8 +18,20 @@ with lazy_imports():
     import quadrants as qd
 
     import genesis as gs
-    from genesis.grad.bridge import LaunchRecorder
-    from genesis.utils.misc import no_read_guard, qd_to_torch
+    from genesis.engine.state_change import _LaunchTracker, no_read_guard, untracked_launches
+    from genesis.grad import bridge
+    from genesis.grad.bridge import LaunchRecorder, ReplayedFunction, ReplayRecord
+    from genesis.utils.data import iter_state_arrays
+    from genesis.utils.kernel_access import get_accessed_paths
+    from genesis.utils.misc import qd_from_torch, qd_to_torch
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "no_adjoint_check(*kernels): disable the autouse per-entry finite-difference adjoint check for this test, "
+        "or only for entries launching any of the named kernels.",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -30,17 +46,32 @@ def step_overwrites(backend, monkeypatch):
         yield
         return
 
-    insert, entry, reverse, exit_ = operator.attrgetter("insert", "entry", "reverse", "__exit__")(LaunchRecorder)
+    insert, entry, reverse, exit_, paused = operator.attrgetter("insert", "entry", "reverse", "__exit__", "paused")(
+        LaunchRecorder
+    )
     # Per recorder, released with it since a later one may take its identity: the arrays its closed entries used, the
     # values before its open entry, the launches of that entry, and the entry itself.
     arrays_used, values_before, launches_open, entry_open = (weakref.WeakKeyDictionary() for _ in range(4))
     overwrites = set()
-    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record
+    writes_untracked = set()
+    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record, nor
+    # the launches a recorder leaves out of its entries (see 'LaunchRecorder.paused')
     is_copying = False
+    recorders_paused = weakref.WeakSet()
+    # The reversal of a recorder puts the arrays back as its launches found them, which the change log takes as they
+    # are, so a launch it tracks during the reversal is reported (see 'LaunchRecorder.reverse')
+    tracker_insert = _LaunchTracker.insert
+    n_reversals = 0
+    launches_tracked = set()
+    # The replay of a substep runs each refresh of the state as many times as the substep did, once at most (see
+    # 'recorded_state_refreshes'), so a refresh of the state it runs again is reported
+    replaying, run_unrecorded = ReplayRecord.replaying, bridge._run_unrecorded
+    replayed_refreshes = None
+    refreshes_repeated = set()
 
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
-        flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
         for arg_meta, arg in zip(kernel.arg_metas, args):
             if dataclasses.is_dataclass(arg):
                 stack = [((arg_meta.name,), arg)]
@@ -50,10 +81,17 @@ def step_overwrites(backend, monkeypatch):
                         value = getattr(struct, field.name)
                         if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
                             array_path = (*path, field.name)
-                            if flat_names_used is None or "__qd_" + "__qd_".join(array_path) in flat_names_used:
+                            if (
+                                used_argument_paths is None
+                                or array_path in used_argument_paths
+                                # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
+                                or "__qd_" + "__qd_".join(array_path) in used_argument_paths
+                            ):
                                 yield array_path, value
                         elif dataclasses.is_dataclass(value):
                             stack.append(((*path, field.name), value))
+            elif isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
+                yield (arg_meta.name,), arg
 
     def close_entry(recorder):
         nonlocal is_copying
@@ -62,10 +100,16 @@ def step_overwrites(backend, monkeypatch):
         open_entry = entry_open.pop(recorder, None)
         if not launches:
             return
-        arrays_saved = {id(array) for array, _ in open_entry.arrays_saved}
+        arrays_saved = {
+            id(array._unwrap() if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
+        }
+        recorder_arrays_used = arrays_used.get(recorder, set())
+        is_reversible = open_entry.is_autodiff or open_entry.backward is not None
         is_copying = True
         for key, (path, array, value) in values.items():
-            if key not in arrays_saved:
+            check_overwrite = key in recorder_arrays_used and key not in arrays_saved
+            check_write = is_reversible and array.has_grad() and key not in open_entry.grad_arrays_written
+            if check_overwrite or check_write:
                 with no_read_guard():
                     value_after = qd_to_torch(array, copy=True)
                 # Entries the solver leaves at NaN compare equal to themselves
@@ -74,15 +118,24 @@ def step_overwrites(backend, monkeypatch):
                 else:
                     is_unchanged = torch.equal(value_after, value)
                 if not is_unchanged:
-                    overwrites.add(f"{launches[0][0].func.__name__} overwrites {path}")
+                    if check_overwrite:
+                        overwrites.add(f"{launches[0][0].func.__name__} overwrites {path}")
+                    if check_write:
+                        writes_untracked.add(f"{launches[0][0].func.__name__} writes {path}")
         is_copying = False
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
-            recorder_arrays_used.update(id(array) for _, array in iter_arrays_used(kernel, args))
+            recorder_arrays_used.update(
+                id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                for _, array in iter_arrays_used(kernel, args)
+            )
 
     def checked_insert(recorder, kernel, args):
         nonlocal is_copying
         if is_copying:
+            return
+        if recorder in recorders_paused:
+            insert(recorder, kernel, args)
             return
         # A launch may trigger launches of its own as it is inserted, such as the refresh of a derived array it reads,
         # which run before it as entries of their own (see 'genesis.engine.state_change'), so the values before it are
@@ -91,23 +144,66 @@ def step_overwrites(backend, monkeypatch):
         if entry_open.get(recorder) is not recorder.entries[-1]:
             close_entry(recorder)
         entry_open[recorder] = recorder.entries[-1]
+        is_reversible = entry_open[recorder].is_autodiff or entry_open[recorder].backward is not None
         recorder_arrays_used = arrays_used.get(recorder, set())
         values = values_before.setdefault(recorder, {})
         is_copying = True
         with no_read_guard():
             for path, array in iter_arrays_used(kernel, args):
-                if id(array) in recorder_arrays_used and id(array) not in values:
-                    values[id(array)] = (".".join(path), array, qd_to_torch(array, copy=True))
+                raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                needs_check = raw_id in recorder_arrays_used or (
+                    is_reversible and array.has_grad() and raw_id not in entry_open[recorder].grad_arrays_written
+                )
+                if needs_check and raw_id not in values:
+                    values[raw_id] = (".".join(path), array, qd_to_torch(array, copy=True))
         is_copying = False
         launches_open.setdefault(recorder, []).append((kernel, args))
+
+    @contextlib.contextmanager
+    def checked_paused(recorder):
+        recorders_paused.add(recorder)
+        try:
+            with paused(recorder):
+                yield
+        finally:
+            recorders_paused.discard(recorder)
 
     def checked_entry(recorder, *args, **kwargs):
         close_entry(recorder)
         return entry(recorder, *args, **kwargs)
 
     def checked_reverse(recorder, *args, **kwargs):
+        nonlocal n_reversals
         close_entry(recorder)
-        return reverse(recorder, *args, **kwargs)
+        n_reversals += 1
+        try:
+            return reverse(recorder, *args, **kwargs)
+        finally:
+            n_reversals -= 1
+
+    @contextlib.contextmanager
+    def checked_replaying(record, i_substep):
+        nonlocal replayed_refreshes
+        replayed_refreshes, replayed_refreshes_outer = collections.Counter(), replayed_refreshes
+        try:
+            with replaying(record, i_substep):
+                yield
+        finally:
+            replayed_refreshes = replayed_refreshes_outer
+
+    def checked_run_unrecorded(refresh, args):
+        if replayed_refreshes is not None:
+            replayed_refreshes[refresh] += 1
+            if replayed_refreshes[refresh] > 1:
+                refreshes_repeated.add(
+                    refresh.func.__qualname__ if isinstance(refresh, functools.partial) else str(refresh)
+                )
+        return run_unrecorded(refresh, args)
+
+    def checked_tracker_insert(tracker, kernel, args):
+        if n_reversals and (not tracker.is_suspended or tracker.is_refreshing):
+            launches_tracked.add(kernel.func.__name__)
+        return tracker_insert(tracker, kernel, args)
 
     # A recorder of the calls between two steps is exited after each call, before the step runs unrecorded
     def checked_exit(recorder, *args):
@@ -118,8 +214,238 @@ def step_overwrites(backend, monkeypatch):
     monkeypatch.setattr(LaunchRecorder, "entry", checked_entry)
     monkeypatch.setattr(LaunchRecorder, "reverse", checked_reverse)
     monkeypatch.setattr(LaunchRecorder, "__exit__", checked_exit)
+    monkeypatch.setattr(LaunchRecorder, "paused", checked_paused)
+    monkeypatch.setattr(_LaunchTracker, "insert", checked_tracker_insert)
+    monkeypatch.setattr(ReplayRecord, "replaying", checked_replaying)
+    monkeypatch.setattr(bridge, "_run_unrecorded", checked_run_unrecorded)
     yield
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
+    assert not writes_untracked, f"Differentiable writes missing from grad_arrays_written: {sorted(writes_untracked)}"
+    assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
+    assert not refreshes_repeated, f"Refreshes of the state a replayed substep runs again: {sorted(refreshes_repeated)}"
+
+
+class _CheckedArray(NamedTuple):
+    array: object
+    name: str
+
+
+class _SavedArray(NamedTuple):
+    array: object
+    value: object
+
+
+class _CheckedEntry(NamedTuple):
+    arrays: dict[int, _CheckedArray]
+    values_before: dict[int, _SavedArray]
+
+
+@contextlib.contextmanager
+def _check_adjoint(
+    launches: list,
+    arrays_checked: dict[int, _CheckedArray],
+    values_before: dict[int, _SavedArray],
+    rtol: float,
+):
+    STEP = 2e-7
+    keys_written = [key for key in arrays_checked if key in values_before]
+    with untracked_launches(), no_read_guard():
+        grads_before = {key: qd_to_torch(item.array.grad, copy=True) for key, item in arrays_checked.items()}
+        values_start = {
+            key: values_before[key].value if key in values_before else qd_to_torch(item.array, copy=True)
+            for key, item in arrays_checked.items()
+        }
+    yield
+    with untracked_launches(), no_read_guard():
+        generator = torch.Generator().manual_seed(0)
+        directions, adjoints = {}, {}
+        for key, item in arrays_checked.items():
+            value = values_start[key]
+            direction = torch.randn(value.shape, dtype=value.dtype, generator=generator).to(value.device)
+            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions
+            # (excluding crb_quat, which sums child quaternions), sparse symmetric mass matrices, and non-empty MPM
+            # grid cells.
+            if item.name.endswith((".quat", ".quat_bw", ".cinr_quat", ".inertial_quat")):
+                direction = direction - (direction * value).sum(dim=-1, keepdim=True) * value
+            elif item.name.endswith(".mass_mat"):
+                direction = 0.5 * (direction + direction.transpose(0, 1)) * (value.abs() > gs.EPS)
+            elif item.name.endswith(".grid.mass"):
+                direction = direction * (value > 0)
+            grad = qd_to_torch(item.array.grad)
+            if key not in values_before:
+                grad = grad - grads_before[key]
+            directions[key] = direction
+            adjoints[key] = float((grad * direction).sum())
+        adjoint = sum(adjoints.values())
+        values_after = [
+            _SavedArray(saved.array, qd_to_torch(saved.array, copy=True)) for saved in values_before.values()
+        ]
+
+        def run_fd(key_moved: int | None) -> tuple[float, float]:
+            # Fourth-order central differences keep truncation below rounding where launches bend sharply over STEP
+            differences = dict.fromkeys(keys_written, 0.0)
+            magnitudes = dict.fromkeys(keys_written, 0.0)
+            for step, weight in ((2.0 * STEP, -1.0), (STEP, 8.0), (-STEP, -8.0), (-2.0 * STEP, 1.0)):
+                for saved in values_before.values():
+                    qd_from_torch(saved.array, saved.value)
+                for key, item in arrays_checked.items():
+                    is_moved = key_moved is None or key == key_moved
+                    qd_from_torch(
+                        item.array, values_start[key] + step * directions[key] if is_moved else values_start[key]
+                    )
+                for kernel, args in launches:
+                    kernel(*[arg.detach() if isinstance(arg, torch.Tensor) else arg for arg in args])
+                for key in keys_written:
+                    value = qd_to_torch(arrays_checked[key].array)
+                    differences[key] = differences[key] + weight * value
+                    magnitudes[key] = magnitudes[key] + abs(weight) * value.abs()
+            projection = sum(float((grads_before[key] * differences[key]).sum()) for key in keys_written)
+            magnitude = sum(float((grads_before[key].abs() * magnitudes[key]).sum()) for key in keys_written)
+            # Multi-kernel entries (e.g. constraint solve on grad_cartpole) accumulate ~10 ulps of fp64 rounding in the
+            # fourth-order stencil difference, so allow 16 ulps of output magnitude as the rounding floor.
+            return projection / (12.0 * STEP), 16.0 * torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
+
+        fd_all, fd_noise = run_fd(key_moved=None)
+        error_max = rtol * max(abs(fd_all), abs(adjoint)) + fd_noise
+        mismatches = []
+        if abs(fd_all - adjoint) > error_max:
+            for key, item in arrays_checked.items():
+                fd_key, _ = run_fd(key)
+                if abs(fd_key - adjoints[key]) > error_max:
+                    mismatches.append(f"{item.name} {fd_key:.6e} against {adjoints[key]:.6e}")
+        for saved in values_after:
+            qd_from_torch(saved.array, saved.value)
+        for key, item in arrays_checked.items():
+            if key not in values_before:
+                qd_from_torch(item.array, values_start[key])
+    if abs(fd_all - adjoint) > error_max:
+        gs.raise_exception(
+            f"The reversal of {', '.join(kernel.func.__name__ for kernel, _ in launches)} gives {adjoint:.6e} where "
+            f"the finite differences of its launches give {fd_all:.6e}, by array: {', '.join(mismatches)}."
+        )
+
+
+@pytest.fixture(autouse=True)
+def adjoint_check(request, precision, monkeypatch):
+    # Dot-product test of every reversed LaunchRecorder entry against fourth-order finite differences of its launches
+    # (double precision only). Consecutive entries coupled across gauge or overwrite/scatter boundaries (grid reset ->
+    # SVD -> P2G) are checked together as one window so the solver code stays untouched.
+    markers = list(request.node.iter_markers("no_adjoint_check"))
+    if precision != "64" or any(not marker.args for marker in markers):
+        yield
+        return
+
+    RTOL = 2e-7
+    GROUPED_SEQUENCES = (("kernel_reset_grid", "kernel_svd", "kernel_transfer_particles_to_grid"),)
+    skipped_kernels = frozenset(name for marker in markers for name in marker.args)
+
+    orig_insert, orig_reverse, orig_paused = operator.attrgetter("insert", "reverse", "paused")(LaunchRecorder)
+    orig_replayed_call = ReplayedFunction.__call__
+    entries_checked: weakref.WeakKeyDictionary[LaunchRecorder, dict[int, _CheckedEntry]] = weakref.WeakKeyDictionary()
+    recorders_paused: weakref.WeakSet[LaunchRecorder] = weakref.WeakSet()
+    launch_info_cache: dict[tuple, tuple[dict[int, _CheckedArray], list]] = {}
+
+    @contextlib.contextmanager
+    def checked_paused(recorder):
+        recorders_paused.add(recorder)
+        try:
+            with orig_paused(recorder):
+                yield
+        finally:
+            recorders_paused.discard(recorder)
+
+    def checked_insert(recorder, kernel, args):
+        orig_insert(recorder, kernel, args)
+        if recorder in recorders_paused or not recorder.entries:
+            return
+        entry = recorder.entries[-1]
+        if not (entry.is_autodiff or entry.backward is not None):
+            return
+        key = kernel.ensure_compiled(*args)
+        structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
+        launch_key = (key, *(id(struct) for struct in structs))
+        launch_info = launch_info_cache.get(launch_key)
+        if launch_info is None:
+            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
+            arrays_with_grad, arrays_written = {}, []
+            for arg_meta, arg in zip(kernel.arg_metas, args):
+                if dataclasses.is_dataclass(arg):
+                    for path, array in iter_state_arrays(arg):
+                        path = (arg_meta.name, *path)
+                        if (
+                            used_argument_paths is None
+                            or path in used_argument_paths
+                            # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
+                            or "__qd_" + "__qd_".join(path) in used_argument_paths
+                        ):
+                            if array.has_grad():
+                                arrays_with_grad[id(array)] = _CheckedArray(array, ".".join(path))
+                            if path in paths_written:
+                                arrays_written.append(array)
+            launch_info = (arrays_with_grad, arrays_written)
+            launch_info_cache[launch_key] = launch_info
+        arrays_with_grad, arrays_written = launch_info
+        rec_entries = entries_checked.setdefault(recorder, {})
+        checked = rec_entries.setdefault(len(recorder.entries) - 1, _CheckedEntry(arrays={}, values_before={}))
+        checked.arrays.update(arrays_with_grad)
+        with recorder.paused(), no_read_guard():
+            for array in arrays_written:
+                if id(array) not in checked.values_before:
+                    checked.values_before[id(array)] = _SavedArray(array, qd_to_torch(array, copy=True))
+
+    def checked_reverse(recorder, start: int = 0, stop: int | None = None):
+        i_stop = len(recorder.entries) if stop is None else stop
+        rec_entries = entries_checked.get(recorder, {})
+        tensors_grad = {}
+        while i_stop > start:
+            i_start = i_stop - 1
+            for seq in GROUPED_SEQUENCES:
+                n_seq = len(seq)
+                if i_stop - n_seq >= start and all(
+                    len(recorder.entries[i_stop - n_seq + j].launches) == 1
+                    and recorder.entries[i_stop - n_seq + j].launches[0][0].func.__name__ == seq[j]
+                    for j in range(n_seq)
+                ):
+                    i_start = i_stop - n_seq
+                    break
+            launches, arrays, values_before = [], {}, {}
+            for i_entry in range(i_start, i_stop):
+                checked = rec_entries.pop(i_entry, None)
+                if checked is not None:
+                    launches.extend(recorder.entries[i_entry].launches)
+                    arrays.update(checked.arrays)
+                    for key, saved in checked.values_before.items():
+                        values_before.setdefault(key, saved)
+            is_skipped = any(kernel.func.__name__ in skipped_kernels for kernel, _ in launches)
+            ctx = (
+                _check_adjoint(launches, arrays, values_before, RTOL)
+                if launches and not is_skipped
+                else contextlib.nullcontext()
+            )
+            with ctx:
+                slice_grads = orig_reverse(recorder, i_start, i_stop)
+            for tensor_id, grad in slice_grads.items():
+                if tensor_id in tensors_grad:
+                    tensors_grad[tensor_id] = tensors_grad[tensor_id] + grad
+                else:
+                    tensors_grad[tensor_id] = grad
+            i_stop = i_start
+        return tensors_grad
+
+    def checked_replayed_call(self, *args, **kwargs):
+        record = bridge._REPLAY_RECORD.get()
+        # Run the full function during recorded replays so FD reruns recompute outputs from perturbed inputs, while
+        # keeping normal output saving during the forward pass.
+        if record is not None and record.is_replaying:
+            return self.__wrapped__(*args, **kwargs)
+        return orig_replayed_call(self, *args, **kwargs)
+
+    monkeypatch.setattr(LaunchRecorder, "insert", checked_insert)
+    monkeypatch.setattr(LaunchRecorder, "reverse", checked_reverse)
+    monkeypatch.setattr(LaunchRecorder, "paused", checked_paused)
+    monkeypatch.setattr(ReplayedFunction, "__call__", checked_replayed_call)
+    yield
 
 
 def _add_hinge_arm(parent, body_name, pos, axis="0 1 0", joint_pos=None, **joint_kwargs):
@@ -162,20 +488,27 @@ def grad_revolute():
 def grad_fixed_base():
     mjcf = ET.Element("mujoco", model="fixed_base")
     worldbody = ET.SubElement(mjcf, "worldbody")
-    # A base without geometry takes a pose of its own in each environment. The arm hangs off the origin of the base, so
-    # that its position follows the orientation of the base, and the hinge sits off the origin of the arm, so that the
-    # velocity of the arm moves the origin, and with it the gradient the pose of the base receives.
+    # A world link carrying a non-colliding geom stays as a fixed root link (`fixed_root_idx == 0`) whose pose setters
+    # move per env: `arm` hangs via a fixed child (`base`, same root), while `arm_root` hangs directly from the world
+    # link as its own kinematic root (`root_idx == i_l` with `parent_idx == 0`).
+    ET.SubElement(worldbody, "geom", type="sphere", size="0.02", contype="0", conaffinity="0")
     base = ET.SubElement(worldbody, "body", name="base", pos="0 0 0")
     ET.SubElement(base, "inertial", mass="1.0", pos="0 0 0", diaginertia="0.1 0.1 0.1")
     _add_hinge_arm(base, "arm", "0.2 0.1 0", joint_pos="-0.1 0 0", stiffness="2.0")
+    _add_hinge_arm(worldbody, "arm_root", "-0.2 0.1 0", joint_pos="-0.1 0 0", stiffness="2.0")
     return ET.tostring(mjcf, encoding="unicode")
 
 
 @pytest.fixture(scope="session")
-def grad_revolute_frictionloss():
-    mjcf = ET.Element("mujoco", model="revolute_frictionloss")
+def grad_revolute_free_frictionloss():
+    mjcf = ET.Element("mujoco", model="revolute_free_frictionloss")
     worldbody = ET.SubElement(mjcf, "worldbody")
     _add_hinge_arm(worldbody, "arm", "0 0 0", frictionloss="0.5")
+    # A free body away from the arm, whose midpoint integration reads the frictionloss force of its free joint
+    body = ET.SubElement(worldbody, "body", name="box", pos="0.5 0 0")
+    ET.SubElement(body, "joint", type="free", frictionloss="1.0")
+    ET.SubElement(body, "inertial", mass="0.05", pos="0 0 0", diaginertia="0.005 0.01 0.015")
+    ET.SubElement(body, "geom", type="box", size="0.04 0.04 0.04", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")
 
 
@@ -198,25 +531,6 @@ def grad_spherical():
     ET.SubElement(body, "joint", type="ball")
     ET.SubElement(body, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
     ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
-def grad_capsule():
-    mjcf = ET.Element("mujoco", model="capsule")
-    ET.SubElement(mjcf, "compiler", angle="degree")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name="capsule", pos="0 0 0")
-    ET.SubElement(body, "geom", type="capsule", size="0.1 0.2")
-    ET.SubElement(body, "joint", name="capsule_joint", type="free")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
-def grad_capsule_ground():
-    mjcf = ET.Element("mujoco", model="capsule_ground")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    ET.SubElement(worldbody, "geom", type="capsule", fromto="1.3 0 -0.1 1.7 0 -0.1", size="0.1")
     return ET.tostring(mjcf, encoding="unicode")
 
 

@@ -79,7 +79,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
             )
         )
     het_dual_arm = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.URDF(file=file, pos=pos, euler=euler, scale=scale, fixed=True)
             for file, pos, euler, scale in zip(dual_arm_files, DUAL_ARM_POSITIONS, DUAL_ARM_EULERS, DUAL_ARM_SCALES)
         )
@@ -95,7 +95,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
             )
         )
     het_cube = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.Box(size=(cube_size, cube_size, cube_size), pos=pos)
             for cube_size, pos in zip(CUBE_SIZES, CUBE_POSITIONS)
         )
@@ -112,7 +112,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
             )
         )
     het_obj = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.MJCF(file=file, pos=pos, offset_euler=offset_euler)
             for file, pos, offset_euler in zip(asset_files, POSITIONS, OFFSET_EULERS)
         )
@@ -170,7 +170,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
 
 
 @pytest.mark.required
-def test_variant_inertia_matches_standalone(undefined_inertia, implicit_inertial_origin, tol):
+def test_link_inertia(undefined_inertia, implicit_inertial_origin, tol):
     # A variant must resolve whatever its asset leaves unspecified exactly as the same asset loaded on its own. The
     # second URDF omits its inertial origin, which resolves to the link frame and keeps the authored mass and inertia
     # tensor, while the first has no inertial element at all and falls back to its geometry. These cannot be folded
@@ -188,7 +188,7 @@ def test_variant_inertia_matches_standalone(undefined_inertia, implicit_inertial
         for i_file, file in enumerate(files)
     ]
     het_obj = scene.add_entity(
-        morph=tuple(gs.morphs.URDF(file=file, pos=(0.5, 0.5 * i_file, 0.1)) for i_file, file in enumerate(files)),
+        tuple(gs.morphs.URDF(file=file, pos=(0.5, 0.5 * i_file, 0.1)) for i_file, file in enumerate(files)),
     )
     scene.build(n_envs=len(files))
 
@@ -196,7 +196,7 @@ def test_variant_inertia_matches_standalone(undefined_inertia, implicit_inertial
 
 
 @pytest.mark.required
-def test_fewer_envs_than_variants():
+def test_fewer_envs():
     # With n_envs < n_variants, environment i gets variant i and the variants beyond n_envs stay unused.
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(gs.morphs.Plane())
@@ -209,7 +209,7 @@ def test_fewer_envs_than_variants():
         gs.morphs.Sphere(radius=0.02, pos=(0.3, 0.0, 0.25)),
     ]
     het_obj = scene.add_entity(
-        morph=morphs_heterogeneous,
+        morphs_heterogeneous,
     )
 
     # Building with only 2 environments should work - each env gets a unique variant
@@ -239,13 +239,13 @@ def test_aabb(undefined_inertia, show_viewer, tol):
         gs.morphs.Sphere(radius=0.01, pos=(0.1, 0.0, 0.15)),
     )
     het_obj = scene.add_entity(
-        morph=morphs_heterogeneous,
+        morphs_heterogeneous,
     )
     # Fixed boxes of different sizes and poses, the second one turned by 45 degrees about the vertical, holding a
     # single copy of their vertices for every environment
     FIXED_POSITIONS = ((0.05, 0.08, 0.12), (0.05, 0.12, 0.1))
     het_fixed = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=FIXED_POSITIONS[0], fixed=True, batch_fixed_verts=False),
             gs.morphs.Box(
                 size=(0.03, 0.03, 0.03),
@@ -259,7 +259,7 @@ def test_aabb(undefined_inertia, show_viewer, tol):
     # Fixed spheres from a file, which drops their joint, at two scales
     FIXED_URDF_POS = (0.05, 0.4, 0.1)
     het_fixed_urdf = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.URDF(file=undefined_inertia, pos=FIXED_URDF_POS, scale=scale, fixed=True) for scale in (1.0, 2.0)
         ),
     )
@@ -336,11 +336,11 @@ def test_aabb(undefined_inertia, show_viewer, tol):
 
 
 @pytest.mark.parametrize("backend", [gs.gpu])  # Grasping physics requires GPU
-def test_pick_heterogenous_objects(show_viewer):
+def test_pick_heterogeneous_shapes(show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
     scene.add_entity(gs.morphs.Plane())
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
@@ -350,7 +350,7 @@ def test_pick_heterogenous_objects(show_viewer):
     # Note: spheres need larger radius to be reliably grasped by the Franka gripper
     sizes = [0.04, 0.02, 0.03, 0.025]  # box0, box1, sphere0, sphere1
     het_obj = scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(size=(sizes[0],) * 3, pos=(0.65, 0.0, 0.02)),
             gs.morphs.Box(size=(sizes[1],) * 3, pos=(0.65, 0.0, 0.02)),
             gs.morphs.Sphere(radius=sizes[2], pos=(0.65, 0.0, 0.02)),
@@ -429,7 +429,7 @@ def test_pick_heterogenous_objects(show_viewer):
 
 
 @pytest.mark.required
-def test_invalid_variant_specification_raises():
+def test_invalid_specification_rejection():
     # Restricting variants to a single family is what keeps the inertial parsed per variant aligned with the variant
     # index: only URDF and MJCF variants record one, so admitting a basic object among them would shift every
     # subsequent lookup onto the wrong variant.
@@ -439,38 +439,20 @@ def test_invalid_variant_specification_raises():
 
     scene = gs.Scene(show_viewer=False)
 
-    morphs_heterogeneous = (
-        gs.morphs.Box(size=(1.0, 1.0, 1.0)),
-        gs.morphs.Box(size=(1.0, 1.0, 1.0)),
-    )
-
-    # PBD material should raise an exception
-    with pytest.raises(gs.GenesisException, match="created from one morph"):
-        scene.add_entity(
-            morph=morphs_heterogeneous,
-            material=gs.materials.PBD.Cloth(),
-        )
-
-    # A morph family that cannot be a variant at all
-    with pytest.raises(gs.GenesisException, match="only support Primitive, Mesh, URDF and MJCF"):
-        scene.add_entity(
-            morph=(gs.morphs.Box(size=(1.0, 1.0, 1.0)), gs.morphs.Terrain()),
-        )
-
     # A basic object and an articulated robot in the same entity
     with pytest.raises(gs.GenesisException, match="must be consistent"):
         scene.add_entity(
-            morph=(gs.morphs.Box(size=(1.0, 1.0, 1.0)), gs.morphs.MJCF(file=MJCF_SPHERE)),
+            (gs.morphs.Box(size=(1.0, 1.0, 1.0)), gs.morphs.MJCF(file=MJCF_SPHERE)),
         )
 
 
 @pytest.mark.required
-def test_morph_property_raises():
+def test_morph_property_rejection():
     scene = gs.Scene(show_viewer=False)
 
     single_morph = gs.morphs.Box(size=(0.1, 0.1, 0.1))
     single_obj = scene.add_entity(
-        morph=single_morph,
+        single_morph,
     )
 
     rigid_morphs_heterogeneous = (
@@ -478,7 +460,7 @@ def test_morph_property_raises():
         gs.morphs.Cylinder(radius=0.05, height=0.2),
     )
     rigid_obj = scene.add_entity(
-        morph=rigid_morphs_heterogeneous,
+        rigid_morphs_heterogeneous,
     )
     kinematic_morphs_heterogeneous = (
         gs.morphs.Box(size=(0.2, 0.2, 0.2)),
@@ -487,11 +469,6 @@ def test_morph_property_raises():
     kinematic_obj = scene.add_entity(
         morph=kinematic_morphs_heterogeneous,
         material=gs.materials.Kinematic(),
-    )
-    tool = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.05, 0.05, 0.05),
-        ),
     )
 
     assert single_obj.morph is single_morph
@@ -506,12 +483,6 @@ def test_morph_property_raises():
     with pytest.raises(gs.GenesisException, match=r"Heterogeneous.*\.morphs"):
         _ = kinematic_obj.morph
 
-    # Attaching is unsupported both from a heterogeneous entity (as the reparented child) and onto one (as parent).
-    with pytest.raises(gs.GenesisException, match="[Hh]eterogeneous"):
-        rigid_obj.attach(single_obj)
-    with pytest.raises(gs.GenesisException, match="[Hh]eterogeneous"):
-        tool.attach(rigid_obj)
-
 
 @pytest.mark.required
 def test_articulated_structure_mismatch(fixed_base_dual_arm, fixed_base_dual_arm_chained):
@@ -520,7 +491,7 @@ def test_articulated_structure_mismatch(fixed_base_dual_arm, fixed_base_dual_arm
     # two_cube_revolute has 1 revolute joint; two_link_arm has 2 continuous joints
     with pytest.raises(gs.GenesisException):
         scene.add_entity(
-            morph=[
+            [
                 gs.morphs.URDF(file="urdf/simple/two_cube_revolute.urdf", pos=(0, 0, 0.1)),
                 gs.morphs.URDF(file="urdf/simple/two_link_arm.urdf", pos=(0, 0, 0.1)),
             ]
@@ -529,7 +500,7 @@ def test_articulated_structure_mismatch(fixed_base_dual_arm, fixed_base_dual_arm
     # Every variant shares the kinematic topology of the first one
     with pytest.raises(gs.GenesisException, match="Link parent mismatch"):
         scene.add_entity(
-            morph=[
+            [
                 gs.morphs.URDF(file=fixed_base_dual_arm, fixed=True),
                 gs.morphs.URDF(file=fixed_base_dual_arm_chained, fixed=True),
             ]

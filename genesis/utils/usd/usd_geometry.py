@@ -6,7 +6,8 @@ import trimesh
 from pxr import Usd, UsdGeom, UsdPhysics
 
 import genesis as gs
-from genesis.utils import geom as gu
+from genesis.engine.entities.rigid_entity.description import DEFAULT_FRICTION
+from genesis.utils import geom as gu, mesh as mu
 
 from .usd_context import UsdContext
 from .usd_utils import AXES_T, AXES_VECTOR, usd_attr_array_to_numpy, usd_primvar_array_to_numpy
@@ -43,9 +44,9 @@ def parse_prim_geoms(
     link_path_to_idx: dict[str, int],
     morph: gs.morphs.USD,
     surface: gs.surfaces.Surface,
-    match_visual=False,
-    match_collision=False,
-):
+    match_visual: bool = False,
+    match_collision: bool = False,
+) -> None:
     if not prim.IsActive():
         return
 
@@ -259,6 +260,9 @@ def parse_prim_geoms(
                         "mesh_path": context.stage_file,  # unbaked file or cache
                         "name": subset_name,
                         "bake_success": bool(subset_bake_success),
+                        "asset": mu.UsdAsset(
+                            context.stage_file, subset_name, stretch=tuple(map(tuple, geom_S.tolist()))
+                        ),
                     }
                 )
                 meshes.append(mesh)
@@ -276,60 +280,63 @@ def parse_prim_geoms(
                 )
             geom_scale = float(geom_S_diag[0])
 
-            if prim.IsA(UsdGeom.Plane):
-                plane_prim = UsdGeom.Plane(prim)
-                width = plane_prim.GetWidthAttr().Get()
-                length = plane_prim.GetLengthAttr().Get()
-                plane_axis_str = plane_prim.GetAxisAttr().Get() or "Z"
-                axis_T = AXES_T[plane_axis_str]
+            match prim:
+                case _ if prim.IsA(UsdGeom.Plane):
+                    plane_prim = UsdGeom.Plane(prim)
+                    width = plane_prim.GetWidthAttr().Get()
+                    length = plane_prim.GetLengthAttr().Get()
+                    plane_axis_str = plane_prim.GetAxisAttr().Get() or "Z"
+                    axis_T = AXES_T[plane_axis_str]
 
-                w = float(width) * 0.5
-                l = float(length) * 0.5
-                tmesh = trimesh.Trimesh(
-                    vertices=np.array([[-w, -l, 0.0], [w, -l, 0.0], [w, l, 0.0], [-w, l, 0.0]], dtype=np.float32),
-                    faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
-                    face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
-                )
-                geom_data = AXES_VECTOR[plane_axis_str]
-                gs_type = gs.GEOM_TYPE.PLANE
+                    w = float(width) * 0.5
+                    l = float(length) * 0.5
+                    tmesh = trimesh.Trimesh(
+                        vertices=np.array([[-w, -l, 0.0], [w, -l, 0.0], [w, l, 0.0], [-w, l, 0.0]], dtype=np.float32),
+                        faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
+                        face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
+                    )
+                    geom_data = AXES_VECTOR[plane_axis_str]
+                    gs_type = gs.GEOM_TYPE.PLANE
 
-            elif prim.IsA(UsdGeom.Sphere):
-                sphere_prim = UsdGeom.Sphere(prim)
-                radius = sphere_prim.GetRadiusAttr().Get()
-                tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
-                geom_data = np.array([radius * geom_scale])
-                gs_type = gs.GEOM_TYPE.SPHERE
+                case _ if prim.IsA(UsdGeom.Sphere):
+                    sphere_prim = UsdGeom.Sphere(prim)
+                    radius = sphere_prim.GetRadiusAttr().Get()
+                    tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
+                    geom_data = np.array([radius * geom_scale])
+                    gs_type = gs.GEOM_TYPE.SPHERE
 
-            elif prim.IsA(UsdGeom.Capsule):
-                capsule_prim = UsdGeom.Capsule(prim)
-                radius = capsule_prim.GetRadiusAttr().Get()
-                height = capsule_prim.GetHeightAttr().Get()
-                axis_T = AXES_T[capsule_prim.GetAxisAttr().Get() or "Z"]
-                tmesh = trimesh.creation.capsule(radius=radius, height=height, count=(8, 12))
-                geom_data = np.array([radius * geom_scale, height * geom_scale])
-                gs_type = gs.GEOM_TYPE.CAPSULE
+                case _ if prim.IsA(UsdGeom.Capsule):
+                    capsule_prim = UsdGeom.Capsule(prim)
+                    radius = capsule_prim.GetRadiusAttr().Get()
+                    height = capsule_prim.GetHeightAttr().Get()
+                    axis_T = AXES_T[capsule_prim.GetAxisAttr().Get() or "Z"]
+                    tmesh = mu.create_capsule(
+                        radius=radius, height=height, count=mu.COLLISION_CAPSULE_COUNT, color=None
+                    )
+                    geom_data = np.array([radius * geom_scale, height * geom_scale])
+                    gs_type = gs.GEOM_TYPE.CAPSULE
 
-            elif prim.IsA(UsdGeom.Cube):
-                cube_prim = UsdGeom.Cube(prim)
-                size = cube_prim.GetSizeAttr().Get()
-                extents = np.array([size, size, size])
-                tmesh = trimesh.creation.box(extents=extents)
-                geom_data = extents * geom_S_diag
-                geom_surface.smooth = False
-                gs_type = gs.GEOM_TYPE.BOX
+                case _ if prim.IsA(UsdGeom.Cube):
+                    cube_prim = UsdGeom.Cube(prim)
+                    size = cube_prim.GetSizeAttr().Get()
+                    extents = np.array([size, size, size])
+                    tmesh = trimesh.creation.box(extents=extents)
+                    geom_data = extents * geom_S_diag
+                    geom_surface.smooth = False
+                    gs_type = gs.GEOM_TYPE.BOX
 
-            elif prim.IsA(UsdGeom.Cylinder):
-                cylinder_prim = UsdGeom.Cylinder(prim)
-                radius = cylinder_prim.GetRadiusAttr().Get()
-                height = cylinder_prim.GetHeightAttr().Get()
-                axis_T = AXES_T[cylinder_prim.GetAxisAttr().Get() or "Z"]
-                tmesh = trimesh.creation.cylinder(radius=radius, height=height, count=(8, 12))
-                geom_data = np.array([radius * geom_scale, height * geom_scale])
-                geom_surface.smooth = False
-                gs_type = gs.GEOM_TYPE.CYLINDER
+                case _ if prim.IsA(UsdGeom.Cylinder):
+                    cylinder_prim = UsdGeom.Cylinder(prim)
+                    radius = cylinder_prim.GetRadiusAttr().Get()
+                    height = cylinder_prim.GetHeightAttr().Get()
+                    axis_T = AXES_T[cylinder_prim.GetAxisAttr().Get() or "Z"]
+                    tmesh = trimesh.creation.cylinder(radius=radius, height=height, count=(8, 12))
+                    geom_data = np.array([radius * geom_scale, height * geom_scale])
+                    geom_surface.smooth = False
+                    gs_type = gs.GEOM_TYPE.CYLINDER
 
-            else:
-                gs.raise_exception(f"Unsupported geometry type: {prim.GetTypeName()}")
+                case _:
+                    gs.raise_exception(f"Unsupported geometry type: {prim.GetTypeName()}")
 
             # Mesh stays Z-aligned; axis orientation is handled by the quat (matching MuJoCo pattern).
             # axis_T is NOT baked into mesh vertices — it goes into geom_Q instead.
@@ -372,7 +379,7 @@ def parse_prim_geoms(
             # A bound UsdPhysicsMaterialAPI overrides the default friction. Prefer dynamic friction,
             # falling back to static; restitution has no rigid-rigid equivalent in the solver and is
             # dropped (with a one-time warning).
-            geom_friction = gu.default_friction()
+            geom_friction = DEFAULT_FRICTION
             physics_material = context.get_physics_material(prim)
             if physics_material is not None:
                 # PhysicsMaterial fields are None when unauthored, so an explicitly authored 0 (a

@@ -18,10 +18,10 @@ def grep(contents: list[str], target):
     return [l for l in contents if target in l]
 
 
-def parse_test_name(test_name: str) -> dict[str, str]:
+def parse_test_name(test_name: str, gpu_backend_name: str) -> dict[str, str]:
     """
-    Expected format: test_speed[env-constraint_solver-gjk_collision-batch_size-backend]
-    Example: test_speed[franka-None-True-30000-cuda]
+    Expected format: test_speed[env-constraint_solver-gjk_collision-batch_size-backend-dtype]
+    Example: test_speed[franka-None-True-30000-gpu-field]
     Returns:
         dict: Parsed parameters
     """
@@ -33,12 +33,13 @@ def parse_test_name(test_name: str) -> dict[str, str]:
     if len(parts) < 5:
         return {}
 
+    backend = gpu_backend_name if parts[4] == "gpu" else parts[4]
     params = {
         "env": parts[0],
         "constraint_solver": parts[1],
         "gjk_collision": parts[2],
         "batch_size": parts[3],
-        "backend": parts[4],
+        "backend": backend,
         "dtype": parts[5],
     }
 
@@ -49,15 +50,6 @@ def parse_test_name(test_name: str) -> dict[str, str]:
             filtered_params[k] = v
 
     return filtered_params
-
-
-def get_cuda_usage() -> dict[int, int]:
-    """VRAM in MiB used on the GPUs by each process, keyed by process id."""
-    backend = detect_gpu_backend()
-    if backend is not None:
-        return backend.get_per_process_vram_mib()
-
-    raise RuntimeError("No supported GPU backend available.")
 
 
 def get_test_name_by_pid() -> dict[int, str]:
@@ -81,9 +73,9 @@ def get_test_name_by_pid() -> dict[int, str]:
     return test_by_psid
 
 
-def format_result_line(test_name: str, max_mem_mb: int) -> str:
+def format_result_line(test_name: str, max_mem_mb: int, gpu_backend_name: str) -> str:
     """Format a result line in pipe-delimited format."""
-    params = parse_test_name(test_name)
+    params = parse_test_name(test_name, gpu_backend_name)
     params["max_mem_mb"] = str(max_mem_mb)
 
     line_parts = [f"{k}={v}" for k, v in params.items()]
@@ -96,6 +88,10 @@ def main() -> None:
     parser.add_argument("--die-with-parent", action="store_true")
     args = parser.parse_args()
 
+    gpu_backend = detect_gpu_backend()
+    if gpu_backend is None:
+        raise RuntimeError("No supported GPU backend available.")
+
     max_mem_by_test = defaultdict(int)
 
     f = open(args.out_file, "w")
@@ -103,7 +99,7 @@ def main() -> None:
     num_results_written = 0
     last_output_line = None
     while not args.die_with_parent or os.getppid() != 1:
-        mem_by_pid = get_cuda_usage()
+        mem_by_pid = gpu_backend.get_per_process_vram_mib()
         test_by_psid = get_test_name_by_pid()
         num_tests = len(test_by_psid)
         _mem_by_test = {}
@@ -118,7 +114,7 @@ def main() -> None:
             max_mem_by_test[test] = max(_mem, max_mem_by_test[test])
         for _test, _mem in old_mem_by_test.items():
             if _test not in _mem_by_test:
-                result_line = format_result_line(_test, max_mem_by_test[_test])
+                result_line = format_result_line(_test, max_mem_by_test[_test], gpu_backend.name)
                 f.write(result_line + "\n")
                 f.flush()
                 num_results_written += 1
@@ -132,7 +128,7 @@ def main() -> None:
         old_mem_by_test = _mem_by_test
         time.sleep(CHECK_INTERVAL)
     for _test in old_mem_by_test:
-        result_line = format_result_line(_test, max_mem_by_test[_test])
+        result_line = format_result_line(_test, max_mem_by_test[_test], gpu_backend.name)
         f.write(result_line + "\n")
         num_results_written += 1
     f.flush()

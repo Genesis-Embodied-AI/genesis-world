@@ -7,9 +7,11 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.slow  # ~200s
@@ -57,60 +59,13 @@ def test_data_accessor(n_envs, batched, tol):
         qpos = lower + (upper - lower) * np.random.rand(gs_robot.n_dofs)
         gs_robot.set_dofs_position(qpos, envs_idx=([i] if n_envs else None))
 
-    # Simulate for a while, until they collide with something
+    # Simulate for a while, until every environment has active contacts
     for _ in range(400):
         scene.step()
-
-        gs_n_contacts = gs_s.collider.collider_state.n_contacts.to_numpy()
-        assert len(gs_n_contacts) == max(n_envs, 1)
-        for as_tensor in (False, True):
-            for to_torch in (False, True):
-                contacts_info = gs_s.collider.get_contacts(as_tensor, to_torch)
-                for value in contacts_info.values():
-                    if n_envs > 0:
-                        assert n_envs == len(value)
-                    else:
-                        assert gs_n_contacts[0] == len(value)
-                        value = value[None] if as_tensor else (value,)
-
-                    for i_b in range(n_envs):
-                        n_contacts = gs_n_contacts[i_b]
-                        if as_tensor:
-                            assert isinstance(value, torch.Tensor if to_torch else np.ndarray)
-                            if value.dtype in (gs.tc_int, gs.np_int):
-                                assert (value[i_b, :n_contacts] != -1).all()
-                                assert (value[i_b, n_contacts:] == -1).all()
-                            else:
-                                assert_allclose(value[i_b, n_contacts:], 0.0, tol=0)
-                        else:
-                            assert isinstance(value, (list, tuple))
-                            assert value[i_b].shape[0] == n_contacts
-                            if value[i_b].dtype in (gs.tc_int, gs.np_int):
-                                assert (value[i_b] != -1).all()
-
-        if (gs_n_contacts > 0).all():
+        if (qd_to_numpy(gs_s.collider.collider_state.n_contacts) > 0).all():
             break
     else:
         assert False
-
-    # 'is_padded' returns a fixed capacity (independent of the live contact count) plus per-env 'n_contacts',
-    # with the live prefix identical to the trimmed result, for every (as_tensor, to_torch) and batching.
-    capacity = max(gs_s.collider.collider_info.max_candidate_contacts[None], 1)
-    for as_tensor in (False, True):
-        for to_torch in (False, True):
-            trimmed = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=False)
-            padded = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=True)
-            assert "n_contacts" not in trimmed
-            padded_counts = padded.pop("n_contacts")
-            assert isinstance(padded_counts, torch.Tensor if to_torch else np.ndarray)
-            assert_equal(padded_counts, gs_n_contacts)
-            for key in trimmed:
-                for i_b in range(max(n_envs, 1)):
-                    n_contacts = gs_n_contacts[i_b]
-                    pad_i = padded[key] if n_envs == 0 else padded[key][i_b]
-                    trim_i = trimmed[key] if n_envs == 0 else trimmed[key][i_b]
-                    assert len(pad_i) == capacity
-                    assert_equal(pad_i[:n_contacts], trim_i[:n_contacts])
 
     # Make sure that all the robots ends up in the different state
     qposs = gs_robot.get_qpos()
@@ -156,6 +111,7 @@ def test_data_accessor(n_envs, batched, tol):
     scene.step()
     for arg1_max, arg2_max, getter_or_spec, setter, qd_data in (
         (gs_s.n_links, n_envs, gs_s.get_links_acc, None, None),
+        (gs_s.n_links, n_envs, gs_s.get_links_net_contact_force, None, None),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_control_force, None, gs_s.dyn_state.dofs.qf_applied),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_force, None, gs_s.dyn_state.dofs.force),
         (gs_robot.n_links, n_envs, gs_robot.get_links_acc, None, None),
@@ -213,6 +169,20 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.dyn_state.geoms.friction_ratio,
         ),
         (gs_s.n_geoms, -1, gs_s.get_geoms_friction, gs_s.set_geoms_friction, gs_s.dyn_info.geoms.friction),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_torsional,
+            gs_s.set_geoms_friction_torsional,
+            gs_s.dyn_info.geoms.friction_torsional,
+        ),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_rolling,
+            gs_s.set_geoms_friction_rolling,
+            gs_s.dyn_info.geoms.friction_rolling,
+        ),
         (gs_s.n_qs, n_envs, gs_s.get_qpos, gs_s.set_qpos, gs_s.qpos),
         # ROBOT
         (gs_robot.n_links, n_envs, gs_robot.get_links_pos, None, None),
@@ -242,6 +212,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, n_envs, gs_robot.get_pos, gs_robot.set_pos, None),
         (-1, n_envs, gs_robot.get_quat, gs_robot.set_quat, None),
         (-1, -1, gs_robot.get_mass, gs_robot.set_mass, None),
+        (-1, -1, (), gs_robot.set_friction, None),
+        (-1, -1, (), gs_robot.set_friction_torsional, None),
+        (-1, -1, (), gs_robot.set_friction_rolling, None),
         (-1, -1, gs_robot.get_verts, None, None),
         (-1, -1, gs_robot.get_AABB, None, None),
         (-1, -1, gs_robot.get_vAABB, None, None),
@@ -249,6 +222,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_link.get_pos, None, None),
         (-1, -1, gs_link.get_quat, None, None),
         (-1, -1, gs_link.get_mass, gs_link.set_mass, None),
+        (-1, -1, (), gs_link.set_friction, None),
+        (-1, -1, (), gs_link.set_friction_torsional, None),
+        (-1, -1, (), gs_link.set_friction_rolling, None),
         (-1, -1, gs_link.get_verts, None, None),
         (-1, -1, gs_link.get_AABB, None, None),
         (-1, -1, gs_link.get_vAABB, None, None),
@@ -257,6 +233,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_geom.get_quat, None, None),
         (-1, -1, gs_geom.get_verts, None, None),
         (-1, -1, gs_geom.get_AABB, None, None),
+        (-1, -1, gs_geom.get_friction, gs_geom.set_friction, None),
+        (-1, -1, gs_geom.get_friction_torsional, gs_geom.set_friction_torsional, None),
+        (-1, -1, gs_geom.get_friction_rolling, gs_geom.set_friction_rolling, None),
         # VGEOM
         (-1, -1, gs_vgeom.get_pos, None, None),
         (-1, -1, gs_vgeom.get_quat, None, None),
@@ -309,6 +288,10 @@ def test_data_accessor(n_envs, batched, tol):
                     if val.ndim > 1 and val.shape[-2] == 3 and val.shape[-1] == 3:
                         factor = torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)
                         val[()] = factor @ factor.transpose(-1, -2) + torch.eye(3, dtype=gs.tc_float, device=gs.device)
+                    elif setter in (gs_s.set_geoms_friction, gs_geom.set_friction):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(1e-2, 5.0)
+                    elif setter in (gs_geom.set_friction_torsional, gs_geom.set_friction_rolling):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(0.0, 5.0)
                     else:
                         val[()] = torch.abs(torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)) + gs.EPS
                         val /= torch.linalg.norm(val, dim=-1, keepdims=True)
@@ -390,8 +373,211 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.control_dofs_position(dofs_pos, dofs_idx, envs_idx)
             gs_s.control_dofs_velocity(dofs_vel, dofs_idx, envs_idx)
 
-    # Must be tested independently because of non-trival return type
-    gs_robot.get_contacts()
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 3])
+def test_contact_api(n_envs, show_viewer):
+    scene = gs.Scene(
+        show_viewer=show_viewer,
+        show_FPS=False,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    robot = scene.add_entity(
+        gs.morphs.URDF(
+            file="urdf/go2/urdf/go2.urdf",
+        ),
+    )
+    scene.build(n_envs=n_envs)
+    solver = scene.rigid_solver
+
+    # Start each environment at a distinct pose above the ground so contact counts differ across envs.
+    rng = np.random.default_rng(0)
+    dofs_limit = qd_to_numpy(solver.dyn_info.dofs.limit, transpose=True)
+    dof_bounds = np.broadcast_to(dofs_limit, (max(n_envs, 1), solver.n_dofs, 2)).copy()
+    dof_bounds[..., :2, :] = (-1.0, 1.0)
+    dof_bounds[..., 2, :] = (0.7, 1.0)
+    dof_bounds[..., 3:6, :] = (-np.pi / 2, np.pi / 2)
+    for i in range(max(n_envs, 1)):
+        lower, upper = dof_bounds[i, :, 0], dof_bounds[i, :, 1]
+        qpos = lower + (upper - lower) * rng.random(robot.n_dofs)
+        robot.set_dofs_position(qpos, envs_idx=([i] if n_envs else None))
+
+    # Step until every environment collides, checking both zero-contact and active-contact output formats.
+    for _ in range(400):
+        scene.step()
+
+        n_contacts_all = qd_to_numpy(solver.collider.collider_state.n_contacts)
+        assert len(n_contacts_all) == max(n_envs, 1)
+        for as_tensor in (False, True):
+            for to_torch in (False, True):
+                contacts_info = solver.collider.get_contacts(as_tensor, to_torch)
+                for value in contacts_info.values():
+                    if n_envs > 0:
+                        assert n_envs == len(value)
+                    else:
+                        assert n_contacts_all[0] == len(value)
+                        value = value[None] if as_tensor else (value,)
+
+                    for i_b in range(max(n_envs, 1)):
+                        n_contacts = n_contacts_all[i_b]
+                        if as_tensor:
+                            assert isinstance(value, torch.Tensor if to_torch else np.ndarray)
+                            if value.dtype in (gs.tc_int, gs.np_int):
+                                assert (value[i_b, :n_contacts] != -1).all()
+                                assert (value[i_b, n_contacts:] == -1).all()
+                            else:
+                                assert_equal(value[i_b, n_contacts:], 0.0)
+                        else:
+                            assert isinstance(value, (list, tuple))
+                            assert value[i_b].shape[0] == n_contacts
+                            if value[i_b].dtype in (gs.tc_int, gs.np_int):
+                                assert (value[i_b] != -1).all()
+
+        if (n_contacts_all > 0).all():
+            break
+    else:
+        assert False
+
+    # Default entity-level contact query returns a non-empty contact dict once all environments collide.
+    robot_contacts_default = robot.get_contacts()
+    assert robot_contacts_default is not None and len(robot_contacts_default["position"]) > 0
+
+    # 'is_padded' returns a fixed capacity (independent of the live contact count) plus per-env 'n_contacts',
+    # with the live prefix identical to the trimmed result, for every (as_tensor, to_torch).
+    capacity = max(solver.collider.collider_info.max_raw_contacts[None], 1)
+    for as_tensor in (False, True):
+        for to_torch in (False, True):
+            trimmed = solver.collider.get_contacts(as_tensor, to_torch, is_padded=False)
+            padded = solver.collider.get_contacts(as_tensor, to_torch, is_padded=True)
+            assert "n_contacts" not in trimmed
+            padded_counts = padded.pop("n_contacts")
+            assert isinstance(padded_counts, torch.Tensor if to_torch else np.ndarray)
+            assert_equal(padded_counts, n_contacts_all)
+            for key in trimmed:
+                for i_b in range(max(n_envs, 1)):
+                    n_contacts = n_contacts_all[i_b]
+                    pad_i = padded[key] if n_envs == 0 else padded[key][i_b]
+                    trim_i = trimmed[key] if n_envs == 0 else trimmed[key][i_b]
+                    assert len(pad_i) == capacity
+                    assert_equal(pad_i[:n_contacts], trim_i[:n_contacts])
+
+    # Partial environment reads, copy/view semantics, and per-environment invalidation.
+    if n_envs == 0:
+        for getter in (
+            solver.collider.get_contacts,
+            robot.get_contacts,
+            solver.get_links_net_contact_force,
+            robot.get_links_net_contact_force,
+        ):
+            with pytest.raises(gs.GenesisException):
+                getter(envs_idx=0)
+        net_force_ref = solver.get_links_net_contact_force(copy=True)
+        net_force_mut = solver.get_links_net_contact_force(copy=True)
+        net_force_mut.zero_()
+        assert_equal(solver.get_links_net_contact_force(copy=True), net_force_ref)
+        if gs.use_zerocopy:
+            assert (
+                solver.get_links_net_contact_force(copy=None).data_ptr()
+                == solver.get_links_net_contact_force(copy=None).data_ptr()
+            )
+    else:
+        n_contacts_sel_max = int(max(n_contacts_all[2], n_contacts_all[1]))
+        for as_tensor in (False, True):
+            for to_torch in (False, True):
+                for is_padded in (False, True):
+                    contacts = solver.collider.get_contacts(as_tensor, to_torch, is_padded=is_padded)
+                    contacts_envs = solver.collider.get_contacts(
+                        as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1]
+                    )
+                    for key, value in contacts.items():
+                        assert len(contacts_envs[key]) == 2
+                        if as_tensor and not is_padded:
+                            assert contacts_envs[key].shape[1] == n_contacts_sel_max
+                            for i_b, value_env in zip((2, 1), contacts_envs[key]):
+                                assert_equal(value_env, value[i_b, :n_contacts_sel_max])
+                        else:
+                            for i_b, value_env in zip((2, 1), contacts_envs[key]):
+                                assert_equal(value_env, value[i_b])
+                    # Mutating a copy=True result must not corrupt the cached contacts for subsequent reads.
+                    contacts_envs["geom_a"][0][:] = -99
+                    contacts_envs_again = solver.collider.get_contacts(
+                        as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1]
+                    )
+                    for i_b, value_env in zip((2, 1), contacts_envs_again["geom_a"]):
+                        expected = (
+                            contacts["geom_a"][i_b, :n_contacts_sel_max]
+                            if as_tensor and not is_padded
+                            else contacts["geom_a"][i_b]
+                        )
+                        assert_equal(value_env, expected)
+                    if not to_torch:
+                        contacts_view = solver.collider.get_contacts(
+                            as_tensor, to_torch, is_padded=is_padded, copy=None
+                        )
+                        for value in contacts_view.values():
+                            for array in value if isinstance(value, tuple) else (value,):
+                                assert not array.flags.writeable
+
+        empty_contacts = solver.collider.get_contacts(envs_idx=[])
+        for value in empty_contacts.values():
+            assert value.shape[:2] == (0, 0)
+
+        net_force_all = solver.get_links_net_contact_force(copy=True)
+        net_force_mut = solver.get_links_net_contact_force(envs_idx=[2, 1], copy=True)
+        net_force_mut.zero_()
+        assert_equal(solver.get_links_net_contact_force(envs_idx=[2, 1], copy=True), net_force_all[[2, 1]])
+        if gs.use_zerocopy:
+            assert (
+                solver.get_links_net_contact_force(copy=None).data_ptr()
+                == solver.get_links_net_contact_force(copy=None).data_ptr()
+            )
+
+        contacts_padded = solver.collider.get_contacts(is_padded=True)
+        contacts_trimmed = solver.collider.get_contacts(is_padded=False)
+        robot_contacts_padded = robot.get_contacts(is_padded=True)
+        robot_contacts_trimmed = robot.get_contacts(is_padded=False)
+        n_contacts_12_max = int(max(n_contacts_all[1], n_contacts_all[2]))
+
+        # Velocity-only change invalidates forces in env 0 alone while leaving contact points and untouched envs valid.
+        robot.set_dofs_velocity(robot.get_dofs_velocity(envs_idx=0), envs_idx=0)
+        contacts_vel_0 = solver.collider.get_contacts(envs_idx=0)
+        assert contacts_vel_0 is not None and contacts_vel_0["force"] is None
+        robot_vel_0 = robot.get_contacts(envs_idx=0)
+        assert robot_vel_0 is not None and robot_vel_0["force_a"] is None and robot_vel_0["force_b"] is None
+        assert solver.get_links_net_contact_force(envs_idx=0) is None
+        assert_equal(solver.get_links_net_contact_force(envs_idx=[1, 2]), net_force_all[1:])
+        assert_equal(
+            solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2])["force"], contacts_padded["force"][1:]
+        )
+        assert_equal(
+            robot.get_contacts(is_padded=False, envs_idx=1)["force_a"],
+            robot_contacts_trimmed["force_a"][1:2, : n_contacts_all[1]],
+        )
+
+        # Partial qpos update leaves stale n_contacts[0] untouched; trimmed reads of [1, 2] must still trim to [1, 2].
+        robot.set_qpos(robot.get_qpos(envs_idx=0), envs_idx=0)
+        assert solver.collider.get_contacts(envs_idx=[0, 1]) is None and robot.get_contacts(envs_idx=0) is None
+        trimmed_12 = solver.collider.get_contacts(is_padded=False, envs_idx=[1, 2])
+        for key, value in trimmed_12.items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, contacts_trimmed[key][1:, :n_contacts_12_max])
+        robot_trimmed_1 = robot.get_contacts(is_padded=False, envs_idx=1)
+        for key, value in robot_trimmed_1.items():
+            assert value.shape[1] == n_contacts_all[1]
+            assert_equal(value, robot_contacts_trimmed[key][1:2, : n_contacts_all[1]])
+
+        scene.reset(scene.get_state(), envs_idx=[0])
+        assert solver.collider.get_contacts(envs_idx=[0, 1]) is None and robot.get_contacts(envs_idx=0) is None
+        for key, value in solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, contacts_padded[key][1:])
+        for key, value in robot.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, robot_contacts_padded[key][1:])
+        for key, value in solver.collider.get_contacts(is_padded=False, envs_idx=[1, 2]).items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, contacts_trimmed[key][1:, :n_contacts_12_max])
+        for key, value in robot.get_contacts(is_padded=False, envs_idx=[1, 2]).items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, robot_contacts_trimmed[key][1:, :n_contacts_12_max])
 
 
 @pytest.mark.required
@@ -476,7 +662,7 @@ def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol)
     )
     scene.add_entity(gs.morphs.Terrain())
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
@@ -673,16 +859,16 @@ def test_set_root_pose(batch_fixed_verts, relative, show_viewer, tol):
     )
     plain_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(2.0, 0.0, 0.2),
             size=(0.04, 0.04, 0.04),
+            pos=(2.0, 0.0, 0.2),
         ),
     )
     POSED_BOX_POS = (2.0, 0.5, 0.3)
     POSED_BOX_OFFSET_EULER = (0.0, 0.0, 45.0)
     posed_box = scene.add_entity(
         gs.morphs.Box(
-            pos=POSED_BOX_POS,
             size=(0.04, 0.04, 0.04),
+            pos=POSED_BOX_POS,
             offset_pos=(0.0, 0.0, 0.5),
             offset_euler=POSED_BOX_OFFSET_EULER,
         ),
@@ -937,10 +1123,10 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     het_obj = scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(size=(0.01, 0.01, 0.01), pos=(0.0, 3.0, 0.3)),
             gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(0.0, 3.0, 0.3)),
             gs.morphs.Sphere(radius=0.01, pos=(0.0, 3.0, 0.3)),
@@ -949,24 +1135,24 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     )
     authored, per_link, whole_entity = (
         scene.add_entity(
-            morph=gs.morphs.URDF(file=sliding_ball_pair(*masses), pos=(x, 0.0, 0.3)),
+            gs.morphs.URDF(file=sliding_ball_pair(*masses), pos=(x, 0.0, 0.3)),
         )
         for x, masses in ((1.0, (1.0, 2.0)), (2.0, (1.0, 1.5)), (3.0, (0.5, 1.0)))
     )
     free_bodies = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
         ),
     )
     unaligned = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             pos=(0.0, 10.0, 8.0),
             align=False,
         ),
     )
     chain = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=implicit_inertial_origin_chain,
             pos=(0.0, -3.0, 0.5),
             merge_fixed_links=False,
@@ -1081,8 +1267,6 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     # which is what the body above does; a primitive shape cannot.
     with pytest.raises(gs.GenesisException, match="align=False"):
         solver.set_links_COM([OFFSET, 0.0, 0.0], links_idx=free_bodies.links[0].idx)
-    with pytest.raises(gs.GenesisException, match="not supported yet"):
-        solver.set_links_inertia(SKEWED_INERTIA, links_idx=het_link.idx)
     # The anchor covers fixed children too, so the setters hold their center of mass and inertia like the root's. A mass
     # written on one link alone moves the anchor, so the setter rejects it. A mass set on the whole entity keeps the
     # anchor and the mass ratios.
@@ -1157,8 +1341,8 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     )
     cylinder = scene.add_entity(
         gs.morphs.Cylinder(
-            height=0.8,
             radius=0.06,
+            height=0.8,
             pos=(1.0, 0, 0.5),
         ),
     )
@@ -1299,8 +1483,8 @@ def test_reset(
     scene.build(n_envs=4)
 
     # Every position- and velocity-level accessor must read the same in a restored state as it did at capture, starting
-    # before the first step that follows the reset. Acceleration only matches from the first step onwards: a restored
-    # state derives it from the restored velocity, while the capture reflects the refresh the setter left pending.
+    # before the first step that follows the reset. Acceleration and force only match from the first step onwards: a
+    # restored state derives them from itself, while the capture reflects the refresh the setter left pending.
     GETTERS = (
         scene.rigid_solver.get_qpos,
         scene.rigid_solver.get_dofs_velocity,
@@ -1319,6 +1503,7 @@ def test_reset(
     ACC_GETTERS = (
         box.get_links_acc,
         box.get_links_acc_ang,
+        box.get_dofs_force,
     )
 
     init_state = scene.get_state()
@@ -1348,6 +1533,26 @@ def test_reset(
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand, and the
+        # step after it stays on the device.
+        scene.reset(state=fallen_state)
+        box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
+        with no_cuda_sync():
+            scene.step()
+        envs_idx_untouched = [0, 2, 3]
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
+        # A zero-copy read/write and the following step stay on the device for a single-element device index tensor.
+        scene.reset(state=fallen_state)
+        env_idx = torch.tensor([1], device=gs.device)
+        with no_cuda_sync() if gs.use_zerocopy else nullcontext():
+            box.set_pos(box.get_pos(envs_idx=env_idx), envs_idx=env_idx)
+        with no_cuda_sync():
+            scene.step()
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
     # A restored state reads as captured. Under MuJoCo compatibility, the quantities derived from the state were
     # captured as the last step left them, that is derived from the state it started from, while a restored state
     # derives them from itself.
@@ -1373,6 +1578,56 @@ def test_reset(
     replayed_acc_getters = tuple(getter() for getter in ACC_GETTERS)
     for actual, fallen_ref in (*zip(replayed_getters, fallen_getters), *zip(replayed_acc_getters, fallen_acc_getters)):
         assert_equal(actual[BOOL_MASK], fallen_ref[BOOL_MASK])
+
+    # A reset of some environments leaves the results of the last step readable in the others, and in every environment
+    # once the read guard is lifted
+    scene.reset(state=init_state, envs_idx=BOOL_MASK)
+    for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+        assert getter(envs_idx=BOOL_MASK) is None
+        assert_equal(getter(envs_idx=~BOOL_MASK), replayed[~BOOL_MASK])
+    with no_read_guard():
+        for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+            assert_equal(getter()[~BOOL_MASK], replayed[~BOOL_MASK])
+        # The reset environments read the forces as the last step left them
+        assert_equal(box.get_dofs_force(), replayed_acc_getters[-1])
+
+    # Partial resets and restores of one environment must never perturb the trajectory of other environments, even when
+    # another environment had an unrelated velocity, model, or configuration write beforehand.
+    n_steps_isolation = (scene.rigid_solver.rigid_config.hibernation_min_steps + 1) if use_hibernation else 5
+    envs_untouched = [1, 2, 3]
+    for mutate_env_1 in (
+        lambda: box.set_dofs_velocity(box.get_dofs_velocity(envs_idx=[1]) + 0.1, envs_idx=[1]),
+        lambda: box.set_friction_ratio(torch.full((1, box.n_links), 0.75, device=gs.device), envs_idx=[1]),
+        lambda: box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1]),
+    ):
+        scene.reset(state=fallen_state)
+        mutate_env_1()
+        for _ in range(n_steps_isolation):
+            scene.step()
+        ref_getters = tuple(getter()[envs_untouched] for getter in GETTERS)
+
+        for reset_call in (
+            lambda: scene.reset(envs_idx=[0]),
+            lambda: scene.reset(state=init_state, envs_idx=[0]),
+            lambda: scene.reset(envs_idx=[]),
+        ):
+            scene.reset(state=fallen_state)
+            mutate_env_1()
+            reset_call()
+            for _ in range(n_steps_isolation):
+                scene.step()
+            for getter, ref in zip(GETTERS, ref_getters):
+                assert_equal(getter()[envs_untouched], ref)
+
+    # A configuration write after a partial restore must still invalidate the collider and constraint warm starts.
+    scene.reset(state=fallen_state)
+    scene.reset(state=init_state, envs_idx=[0])
+    box.set_dofs_position(box.get_dofs_position(envs_idx=[0]), envs_idx=[0])
+    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
+    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
+    scene.step()
+    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
+    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
 
 
 @pytest.mark.required
@@ -1421,25 +1676,25 @@ def test_object_repr():
 
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
         )
     )
     panda = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
     inline = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=inline_mjcf,
         )
     )
     het = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Box(size=(0.2, 0.2, 0.2)),
             gs.morphs.Cylinder(radius=0.05, height=0.2),
         ),

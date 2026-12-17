@@ -116,7 +116,7 @@ def test_box_plane_dynamics(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("model_name", ["free_boxes_and_slider"])
 @pytest.mark.parametrize("gs_solver, gs_integrator", [(gs.constraint_solver.Newton, gs.integrator.implicitfast)])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_scene_aggregates_hold_across_entities(gs_sim, mj_sim, tol):
+def test_mean_inertia_across_entities(gs_sim, mj_sim, tol):
     # Mujoco holds the three boxes in one model while Genesis holds one entity per box. The mean inertia the constraint
     # solver scales its tolerances by is a scene aggregate, so it must come out the same however the same bodies are
     # grouped into entities, which one entity per box is what tells apart. The sliding box carries an armature on a

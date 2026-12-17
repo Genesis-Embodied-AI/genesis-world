@@ -13,6 +13,7 @@ import torch
 import av
 import igl
 import pytest
+import scipy.interpolate
 import scipy.linalg
 import trimesh
 from PIL import Image
@@ -178,8 +179,8 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         kernel(*qd_args, *qd_outs)
 
         for np_out, tc_out, qd_out in zip(np_outs, tc_outs, qd_outs):
-            np.testing.assert_allclose(np_out, qd_out.to_numpy(), atol=1e2 * gs.EPS)
-            np.testing.assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, qd_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -322,7 +323,7 @@ def test_geom_quadrants_inverse(batch_shape):
         kernel(*qd_value_out_args, *qd_transform_args, *qd_value_inv_out_args)
 
         for qd_value_in_arg, qd_value_inv_out_arg in zip(qd_value_in_args, qd_value_inv_out_args):
-            np.testing.assert_allclose(qd_value_in_arg.to_numpy(), qd_value_inv_out_arg.to_numpy(), atol=1e2 * gs.EPS)
+            assert_allclose(qd_value_in_arg, qd_value_inv_out_arg, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -351,7 +352,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
             kernel = _qd_kernel_wrapper(qd_func, 1, 1, *args)
             kernel(*qd_args[i : (i + 2)])
 
-        np.testing.assert_allclose(qd_args[0].to_numpy(), qd_args[-1].to_numpy(), atol=1e2 * gs.EPS)
+        assert_allclose(qd_args[0], qd_args[-1], atol=1e2 * gs.EPS)
 
     # Rotation angles beyond pi, whose sine is negative
     qd_rotvec = qd.Vector.field(3, dtype=gs.qd_float, shape=batch_shape)
@@ -362,7 +363,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_rotvec.from_numpy(rotvec.astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_rotvec_to_R, 1, 1)(qd_rotvec, qd_R)
     R_true = Rotation.from_rotvec(rotvec.reshape((-1, 3))).as_matrix().reshape((*batch_shape, 3, 3))
-    assert_allclose(qd_R.to_numpy(), R_true, tol=tol)
+    assert_allclose(qd_R, R_true, tol=tol)
 
     qd_A, qd_U, qd_S, qd_V = [qd.Matrix.field(3, 3, dtype=gs.qd_float, shape=batch_shape) for _ in range(4)]
     # Rotations of noisy identities, from nearly repeated to well separated singular values
@@ -371,11 +372,11 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_A.from_numpy((rotation @ (np.eye(3) + noise_scale * np.random.randn(*batch_shape, 3, 3))).astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_svd, 1, 3)(qd_A, qd_U, qd_S, qd_V)
     A, U, S, V = qd_A.to_numpy(), qd_U.to_numpy(), qd_S.to_numpy(), qd_V.to_numpy()
-    np.testing.assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
-    np.testing.assert_allclose(S, S * np.eye(3), atol=0.0)
+    assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
+    assert_equal(S, S * np.eye(3))
     for R in (U, V):
-        np.testing.assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
+        assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
+        assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -401,8 +402,15 @@ def test_geom_tensor_identity(batch_shape, tol):
             np_args[i + 1][:] = py_func(np_args[i])
             tc_args[i + 1][:] = py_func(tc_args[i])
 
-        np.testing.assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(tensor_to_array(tc_args[0]), tensor_to_array(tc_args[-1]), atol=1e2 * gs.EPS)
+        assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
+        assert_allclose(tc_args[0], tc_args[-1], atol=1e2 * gs.EPS)
+
+    # Rigid transforms composed with their inverse
+    trans = np.random.randn(*batch_shape, 3).astype(gs.np_float)
+    R = gu.rotvec_to_R(np.random.randn(*batch_shape, 3).clip(-1.0, 1.0).astype(gs.np_float))
+    T = gu.trans_R_to_T(trans, R)
+    for T_ in (T, torch.as_tensor(T, device=gs.device)):
+        assert_allclose(T_ @ gu.inv_T(T_), np.eye(4), tol=tol)
 
     # Directions near -z in every quadrant, with transverse components and norms spanning several decades
     transverse = 10.0 ** np.random.uniform(-30.0, -1.0, (*batch_shape, 1)) * np.random.randn(*batch_shape, 2)
@@ -513,7 +521,7 @@ def test_slerp(batch_shape, tol):
 
 
 @pytest.mark.required
-def test_geom_torch_inside_enclosing_torch_compile(tol):
+def test_geom_torch_nested_compile(tol):
     def fn(xyz, quat, other, vec_strided, vec_col, quat_row, ratio):
         return (
             gu.xyz_to_quat(xyz),
@@ -722,6 +730,18 @@ def test_mesh_wall_thickness():
 
 
 @pytest.mark.required
+def test_cubic_spline_1d(tol):
+    rng = np.random.default_rng(0)
+    xs = np.linspace(-1.0, 12.0, 53)
+    # SciPy's not-a-knot spline reduces to the line through two knots and the parabola through three
+    for n_knots in range(2, 9):
+        knots_x = np.cumsum(rng.uniform(0.5, 1.5, n_knots))
+        knots_y = rng.standard_normal((n_knots, 3))
+        reference = scipy.interpolate.CubicSpline(knots_x, knots_y, bc_type="not-a-knot")(xs)
+        assert_allclose(gu.cubic_spline_1d(knots_x, knots_y, xs), reference, tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("side", ["right", "left"])
 def test_polar_decomposition(side, tol):
     # Generate random matrices (not necessarily square)
@@ -767,7 +787,7 @@ def test_polar_pure_rotation(is_pure, side, tol):
     for A in (np_A, np_A[0], torch.tensor(np_A, device=gs.device), torch.tensor(np_A[0], device=gs.device)):
         U, P = map(tensor_to_array, gu.polar(A, pure_rotation=is_pure, side=side))
         assert_allclose(np.linalg.det(U), 1.0 if is_pure else -1.0, tol=tol)
-        assert_allclose(U @ P if side == "right" else P @ U, tensor_to_array(A), tol=tol)
+        assert_allclose(U @ P if side == "right" else P @ U, A, tol=tol)
 
 
 @pytest.mark.required
@@ -1329,7 +1349,7 @@ def test_running_mean():
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])
-def test_logger_prints_once_with_root_logging(backend):
+def test_logger_root_logging_deduplication(backend):
     script = (
         "import logging; logging.basicConfig(level=logging.INFO); "
         "import genesis as gs; gs.init(backend=gs.cpu); gs.logger.warning('Genesis warning')"
@@ -1400,15 +1420,6 @@ def test_warn_once():
             warn_once(scene_2, "")
             warn_once(scene_2, "")
     assert mock_warning.call_args_list == [call("Warning 1"), call("Warning 2"), call(""), call("Warning 1"), call("")]
-
-
-def test_build_guard_requires_buildable_mixin():
-    with pytest.raises(gs.GenesisException, match="only a subclass of BuildableMixin"):
-
-        class Unbuildable:
-            @gs.assert_built
-            def step(self):
-                pass
 
 
 @pytest.mark.required

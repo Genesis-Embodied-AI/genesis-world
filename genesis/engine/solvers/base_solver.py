@@ -7,17 +7,16 @@ from typing import TYPE_CHECKING, ClassVar, NamedTuple, overload
 import numpy as np
 import torch
 
-import numba as nb
-
 import quadrants as qd
 
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.force_fields import ForceField, ForceFields
-from genesis.engine.state_change import ChangeLog, TrackableMixin, mutates
+from genesis.engine.state_change import ChangeLog, TrackableMixin, mutates, no_read_guard, untracked_launches
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
 from genesis.repr_base import RBC
+from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     CHECKPOINT_KINDS,
     ENVS,
@@ -45,7 +44,6 @@ from genesis.utils.misc import (
     qd_to_numpy,
     qd_to_torch,
     sanitize_indexed_tensor,
-    tensor_to_array,
 )
 
 
@@ -59,26 +57,26 @@ if TYPE_CHECKING:
 ERRNO_BITS = 31
 
 
-class BackwardErrorCode(IntFlag):
+class BACKWARD_ERROR_CODE(IntFlag):
     """The error flags every solver tracking gradients holds in its errno beside its own, which the backward pass writes.
 
-    They take the lowest bits, those of each solver starting above them (see ErrorCode).
+    They take the lowest bits, those of each solver starting above them (see ERROR_CODE).
     """
 
     INVALID_GRAD_NAN = 0b00000000000000000000000000000001
 
 
-class ErrorCode(IntFlag):
-    """Base of the error flags of one solver, whose members take successive bits above those of BackwardErrorCode.
+class ERROR_CODE(IntFlag):
+    """Base of the error flags of one solver, whose members take successive bits above those of BACKWARD_ERROR_CODE.
 
     Each solver declares its own flags in a subclass with auto(), in declaration order, the subclass raising at
     creation past the bits of an errno (see ERRNO_BITS). Python refuses to subclass an enum that holds members, so the
-    flags of the backward pass stay apart in BackwardErrorCode rather than in this base.
+    flags of the backward pass stay apart in BACKWARD_ERROR_CODE rather than in this base.
     """
 
     @staticmethod
     def _generate_next_value_(name: str, start: int, count: int, last_values: list[int]) -> int:
-        bit = max(BackwardErrorCode).bit_length() + count
+        bit = max(BACKWARD_ERROR_CODE).bit_length() + count
         if bit >= ERRNO_BITS:
             raise TypeError(f"'{name}' exceeds the {ERRNO_BITS} bits of an errno.")
         return 1 << bit
@@ -125,87 +123,90 @@ class TimeBasedMixin:
         return self._substeps
 
 
+def _or_errno(errno: qd.Tensor, flags: torch.Tensor) -> None:
+    errno_t = qd_to_torch(errno, copy=not gs.use_zerocopy)
+    errno_t |= flags
+    if not gs.use_zerocopy:
+        qd_from_torch(errno, errno_t)
+    elif gs.backend == gs.metal:
+        torch.mps.synchronize()
+
+
+class _AsyncErrno:
+    """Page-locked host copy and synchronization state for non-blocking CUDA error checks."""
+
+    __slots__ = ("host", "host_np", "device", "event", "context")
+
+    def __init__(self, errno: qd.Tensor) -> None:
+        self.host = torch.zeros((errno.shape[0],), dtype=gs.tc_int, pin_memory=True)
+        self.host_np = self.host.numpy()
+        self.device = qd_to_torch(errno, copy=False) if gs.use_zerocopy else None
+        self.event = torch.cuda.Event()
+        self.context: str | None = None
+
+
 class ErrnoMixin:
     """The error flags a component writes per env from its kernels, raised at the beginning of the next step.
 
     Mixed into every solver, and into the couplers whose kernels flag errors of their own.
     """
 
-    # The error flags the kernels write, the report building the message raised for each, and the flags accumulated
-    # from them and from the backward pass since the last reset of each env (see 'register_errors').
+    # The error flags the kernels write (sticky bitwise-OR per env, saved with DataKind.STATE), the report building
+    # the message raised for each, and the CUDA-only async host-readout state (see 'register_errors').
     _errno: "qd.Tensor | None" = None
     _error_reports: dict[int, Callable[[], str]] = {}
-    _errno_latched: torch.Tensor | None = None
-    # The page-locked host copy of '_errno_latched' a non-blocking check reads, and the event recorded once it landed
-    # (see 'check_errno').
-    _errno_host: torch.Tensor | None = None
-    _errno_event: "torch.cuda.Event | None" = None
-    # The context of the check that enqueued the copy 'check_errno' reads next
-    _errno_host_context: str | None = None
-
-    def build_errno(self, n_envs: int) -> None:
-        """Allocate the flags accumulated for each env, which the build of the component calls."""
-        self._errno_latched = torch.zeros((n_envs,), dtype=gs.tc_int, device=gs.device)
-        if gs.device.type == "cuda":
-            self._errno_host = torch.zeros((n_envs,), dtype=gs.tc_int, pin_memory=True)
-            self._errno_event = torch.cuda.Event()
+    _errno_async: _AsyncErrno | None = None
 
     def register_errors(self, errno: qd.Tensor, reports: dict[int, Callable[[], str]]) -> None:
         """
         Declare the error flags the kernels of the component write per env, one bit per error, and the report of each.
 
-        `errno` is an array of the component, which the mixin references. 'check_errno' raises the message returned by
-        the report of the first flagged error, in the order of `reports`. A report runs when its error raises, so that
-        its message can name what the flags alone cannot tell apart, such as the environment past a capacity. The check
-        reads `_errno_latched`, the union of every flag `errno` held since the last reset of each env, which no restore
-        of the state rewinds (see 'update_errno'), so a component clears the flags of some envs through 'clear_errno'.
-        The flags of the backward pass come after those of `reports`, as 'StepOperation.backward' sets them.
+        `errno` is a sticky `DataKind.STATE` array of the component (kernels bitwise-OR into it, and checkpoints save
+        and restore it directly). 'check_errno' raises the message returned by the report of the first flagged error, in
+        the order of `reports`. A report runs when its error raises, so that its message can name what the flags alone
+        cannot tell apart, such as the environment past a capacity. The flags of the backward pass come after those of
+        `reports`, as 'StepOperation.backward' sets them.
         """
         # Each error owns its bit, those of the backward pass included
         assert not reports.keys() & self._error_reports.keys(), f"{type(self).__name__} reuses a reserved error bit."
+        if not errno.shape:
+            return
         self._errno = errno
         self._error_reports = {**reports, **self._error_reports}
-
-    def update_errno(self) -> None:
-        """
-        Add the error flags `errno` holds to those the component raises, '_errno_latched'.
-
-        A step calls this once it is over, so that 'check_errno' and 'get_error_envs_mask' read '_errno_latched' alone.
-        A backward pass restores `errno` with the state before reversing each step, so it calls this once before its
-        first restore and after reversing each step.
-        """
-        # On CPU, numpy views of both share their memory, which spares a torch operation
-        if gs.backend == gs.cpu and gs.use_zerocopy.is_supported:
-            merge_errno(self._errno_latched.numpy(), qd_to_numpy(self._errno, copy=False))
-        else:
-            self._errno_latched |= qd_to_torch(self._errno)
+        if gs.device.type == "cuda" and self._error_reports and self._errno_async is None:
+            self._errno_async = _AsyncErrno(errno)
 
     def get_error_envs_mask(self) -> torch.Tensor:
         """Return whether each env flagged an error since its last reset (see 'register_errors')."""
-        return self._errno_latched > 0
+        if not self._error_reports or self._errno is None:
+            return torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+        return qd_to_torch(self._errno) > 0
 
     def flag_errno(self, code: int, envs_idx=None) -> None:
         """Flag the given error for the given envs, all of them if None, which 'check_errno' then raises."""
-        # The flags of every env are updated through a mask, rather than those of the selected envs alone: indexing by a
-        # boolean mask makes torch count the envs it selects to size the result, which waits for the device, and the
-        # backward pass flags envs after reversing every step (see 'StepOperation.backward').
-        envs_mask = torch.zeros_like(self._errno_latched, dtype=torch.bool)
-        envs_mask[indices_to_mask(envs_idx)] = True
-        self._errno_latched |= torch.where(envs_mask, code, 0)
+        # Update every env through a mask so indexing by a boolean mask avoids counting selected envs on the host
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+            envs_is_flagged = envs_idx
+        else:
+            envs_is_flagged = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+            assign_indexed_tensor(envs_is_flagged, indices_to_mask(envs_idx), True)
+        _or_errno(self._errno, torch.where(envs_is_flagged, code, 0))
 
     def clear_errno(self, envs_idx=None) -> None:
         """Clear the errors the component flagged for the given envs, all of them if None (see 'register_errors')."""
-        envs_mask = indices_to_mask(envs_idx)
-        if gs.use_zerocopy:
-            errno = qd_to_torch(self._errno, copy=False)
-            errno[envs_mask] = 0
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
+        if not self._error_reports or self._errno is None:
+            return
+        errno = qd_to_torch(self._errno, copy=not gs.use_zerocopy)
+        if envs_idx is None:
+            errno.zero_()
         else:
-            errno = qd_to_torch(self._errno, copy=True)
-            errno[envs_mask] = 0
+            assign_indexed_tensor(errno, indices_to_mask(envs_idx), 0)
+        if not gs.use_zerocopy:
             qd_from_torch(self._errno, errno)
-        self._errno_latched[envs_mask] = 0
+        elif gs.backend == gs.metal:
+            torch.mps.synchronize()
+        if self._errno_async is not None:
+            self._errno_async.context = None
 
     def check_errno(self, blocking: bool = True, *, context: str | None = None) -> None:
         """
@@ -218,30 +219,45 @@ class ErrnoMixin:
         `context` says where the check runs, ahead of the message. In a scene with parallel environments, the message
         ends with the environments flagged with the error it reports, summarized as numpy does beyond six of them.
         """
-        if not self._error_reports:
+        if not self._error_reports or self._errno is None:
             return
-        if not blocking and self._errno_host is not None:
-            self._errno_event.synchronize()
-            errno_envs = self._errno_host.numpy()
-            errno = np.bitwise_or.reduce(errno_envs)
-            context, self._errno_host_context = self._errno_host_context, context
+        async_state = self._errno_async
+        if not blocking and async_state is not None:
+            async_state.event.synchronize()
+            errno_envs = async_state.host_np
+            has_error = bool(errno_envs.any())
+            # A restore or clear since this copy was enqueued may have cleared the flagged envs on the device, while
+            # other envs may still be flagged: confirm forward errors against the device right before raising, so
+            # healthy runs pay no sync and restores/clears need no invalidation flag. Backward copies keep their
+            # snapshot since the next reversed step restores '_errno'.
+            if has_error and async_state.context is None:
+                errno_envs = qd_to_numpy(self._errno)
+                has_error = bool(errno_envs.any())
+            context, async_state.context = async_state.context, context
+            if not has_error:
+                src = async_state.device if async_state.device is not None else qd_to_torch(self._errno)
+                async_state.host.copy_(src, non_blocking=True)
+                async_state.event.record()
+                return
             # The flags stay raised on the device until a reset, so a copy that raises is cleared rather than renewed,
             # which spares raising it again once a valid state is set. The message reads the flags of the copy, which
             # its clearing overwrites.
-            if errno:
-                errno_envs = errno_envs.copy()
-                self._errno_host.zero_()
-            else:
-                self._errno_host.copy_(self._errno_latched, non_blocking=True)
-                self._errno_event.record()
+            errno_envs = errno_envs.copy()
+            async_state.host.zero_()
+            async_state.context = None
+            # During a backward pass, the next reversed step may have restored '_errno' since this copy was enqueued:
+            # OR the deferred flags back so 'get_error_envs_mask' still reports the failing envs.
+            if context is not None:
+                _or_errno(self._errno, torch.as_tensor(errno_envs, dtype=gs.tc_int, device=gs.device))
         else:
-            errno_envs = tensor_to_array(self._errno_latched)
-            errno = np.bitwise_or.reduce(errno_envs)
-            if context is None:
-                context = self._errno_host_context
-            self._errno_host_context = None
-        if not errno:
-            return
+            errno_envs = qd_to_numpy(self._errno)
+            if async_state is not None:
+                if context is None:
+                    context = async_state.context
+                async_state.context = None
+            if not errno_envs.any():
+                return
+        errno = int(np.bitwise_or.reduce(errno_envs))
         for code, report in self._error_reports.items():
             if errno & code:
                 message = report()
@@ -254,20 +270,6 @@ class ErrnoMixin:
                         envs_idx_str = f": {envs_idx_str}"
                     message = f"{message} Failing environments{envs_idx_str}."
                 gs.raise_exception(message if context is None else f"{context}: {message}")
-
-
-@nb.jit(nopython=True, cache=True)
-def merge_errno(errno_out: np.ndarray, errno_in: np.ndarray) -> int:
-    """
-    Add the error flags of each env in `errno_in` to `errno_out` in place, and return the union of `errno_out`.
-
-    It merges the flags of a solver on CPU at the end of every step in one pass (see 'Solver.update_errno').
-    """
-    flags = 0
-    for i_b in range(errno_out.shape[0]):
-        errno_out[i_b] |= errno_in[i_b]
-        flags |= errno_out[i_b]
-    return flags
 
 
 class BoundaryItems(NamedTuple):
@@ -466,7 +468,7 @@ class CheckpointMixin:
         """
         Write back the state 'get_state' returned, for the given environments, all of them if None.
 
-        The state is restored exactly as saved, and the errors the component flagged for these environments are cleared.
+        The state is restored exactly as saved, the errors the component flagged for these environments included.
         """
         # The selection reaches the zero-copy views of the state as it came (see 'load_checkpoint')
         n_envs = self.n_envs
@@ -477,7 +479,6 @@ class CheckpointMixin:
         self.load_checkpoint(state, boundary_only=True, envs_idx=envs_idx)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
-        self.clear_errno(envs_idx)
 
     def __getstate__(self) -> SolverCheckpoint:
         """Return a SolverCheckpoint of this component, for '__setstate__' to restore (see 'CHECKPOINT_KINDS')."""
@@ -496,24 +497,13 @@ class GravityMixin(BuildableMixin):
 
     _gravity: "qd.Tensor | None" = None
 
-    def _build_gravity(self, gravity=None):
-        """Allocate the buffer storing this solver's gravity and fill it with the value from the options.
+    def _build_gravity(self, gravity: qd.Tensor) -> None:
+        """Fill the gravity buffer that the solver declares with the gravity of its options, in every environment.
 
-        Called once, at build time, every environment getting the same value. Pass `gravity` to reuse a buffer the
-        solver already declares among its own arrays, as the rigid solver does with `RigidInfo.gravity`, so that
-        `set_gravity` and the kernels read the same memory. Leave it out to have a field allocated here, for a
-        solver whose kernels read gravity as an attribute of the solver object. A solver holding no entity gets no
-        buffer, and its accessors then raise.
+        A solver holding no entity keeps no buffer, and its accessors then raise.
         """
-        # FIXME: a field is what a kernel taking the solver as a template can read, since Quadrants resolves no
-        # ndarray attribute of a @qd.data_oriented class in kernel scope. Two ways out, either of which lets the solver
-        # declare its buffer: adding ndarray support to that resolution, or migrating the solver to a frozen dataclass
-        # so its ndarrays are predeclared. Until then the buffer is only allocated for a solver with an entity, since a
-        # field costs an SNode tree that Quadrants never gives back short of qd.reset().
         if not self.is_active:
             return
-        if gravity is None:
-            gravity = qd.tensor(gs.qd_vec3, (self.n_envs_,), backend=qd.Backend.FIELD)
         self._gravity = gravity
         self._gravity.from_numpy(np.tile(np.array(self._options.gravity, dtype=gs.np_float), (self.n_envs_, 1)))
 
@@ -521,7 +511,7 @@ class GravityMixin(BuildableMixin):
     @mutates
     def set_gravity(self, gravity, envs_idx=None):
         """
-        Set the gravity acting on the bodies of this solver, in m/s^2.
+        Set the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -531,7 +521,7 @@ class GravityMixin(BuildableMixin):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
         # Indices are not checked on purpose: deciding to raise means reading a comparison back from the device, which
         # syncs, and this may run every step.
         if gs.use_zerocopy:
@@ -548,7 +538,7 @@ class GravityMixin(BuildableMixin):
 
     def get_gravity(self, envs_idx=None, *, copy: bool | None = True):
         """
-        Get the gravity acting on the bodies of this solver, in m/s^2.
+        Get the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -561,9 +551,14 @@ class GravityMixin(BuildableMixin):
             The gravity vector of each environment.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
-        tensor = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
+        gravity = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
+        return gravity[0] if self.n_envs == 0 else gravity
+
+
+# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
+# ForceFields containers are shared via OwnedCache to keep the in-process kernel cache hot across interactive rebuilds.
+_FORCE_FIELDS_CACHE = OwnedCache()
 
 
 class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
@@ -571,6 +566,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     is_differentiable: bool = False
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
+    # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
+    entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
+    # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
+    items_args: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, sim: "Simulator", options):
         self._uid = gs.UID()
@@ -582,8 +581,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._requires_grad: bool = sim.options.requires_grad
         self._rollout_graph: RolloutGraph = sim._rollout_graph
 
-        # The force fields acting on the entities of the solver, which its kernels take as a template
-        self._force_fields = ForceFields()
+        # Force fields added before build, frozen into a ForceFields container at build time for kernels to take as a
+        # template. Shared via OwnedCache across live solvers and interactive rebuilds.
+        self._added_force_fields: list[ForceField] = []
+        self._force_fields: ForceFields | None = None
 
         # The part of the render context the solver draws, set as it builds
         self.render_context: "ScopedRenderContext | None" = None
@@ -595,14 +596,16 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
     ) -> list[DataItem]:
-        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
-        # The restore writes through zero-copy views, which no launch tracks, the derived arrays restored with the state
-        # being fresh (see 'ChangeLog.add').
+        # The restore is recorded once in the environments it reaches, the derived arrays restored with the state being
+        # fresh (see 'ChangeLog.add'). The copies it launches for the arrays without a zero-copy view write them whole.
+        with untracked_launches():
+            items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         self.changelog.add(*[item.array for item in items if isinstance(item, ArrayItem)], envs_idx=envs_idx)
         return items
 
+    @gs.assert_unbuilt
     def _add_force_field(self, force_field: ForceField) -> None:
-        self._force_fields.fields.append(force_field)
+        self._added_force_fields.append(force_field)
 
     def _sanitize_io_variables(
         self,
@@ -614,7 +617,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         element_shape=(),
         *,
         dtype=None,
-        batched=True,
+        is_batched=True,
         batched_idx=False,
         skip_allocation=False,
         accumulate=False,
@@ -637,9 +640,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if batched else self._envs_idx[:0]
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
-        if batched and batched_idx and np.ndim(inputs_idx) == 2:
+        if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
             inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
@@ -656,7 +659,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
             return tensor_, inputs_idx_, envs_idx_
 
-        if n_envs == 0 or not batched:
+        if n_envs == 0 or not is_batched:
             tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
@@ -679,7 +682,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             if is_overwrite:
                 envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
         if is_overwrite:
-            axis = 1 if n_envs > 0 and batched else 0
+            axis = 1 if n_envs > 0 and is_batched else 0
             inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
         if batched_idx:
@@ -697,6 +700,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         """
         super().build(n_envs)
 
+        fields = tuple(self._added_force_fields)
+        self._force_fields = _FORCE_FIELDS_CACHE.get(self, fields, functools.partial(ForceFields, fields))
+
         solver_ref = weakref.ref(self)
 
         # A refresh running while a differentiable rollout records is one operation of its graph, as the call of a
@@ -709,13 +715,14 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        envs_idx = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=envs_idx, run_refresh=run_refresh)
-        self.build_errno(self.n_envs_)
-        if self._requires_grad:
+        full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        self.changelog = ChangeLog(
+            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self.items_args
+        )
+        if self.requires_grad and self.is_active:
             self._error_reports = {
                 **self._error_reports,
-                BackwardErrorCode.INVALID_GRAD_NAN: lambda: (
+                BACKWARD_ERROR_CODE.INVALID_GRAD_NAN: lambda: (
                     "The backward pass produced a 'nan' or 'inf' gradient of the state. The rollout is likely too stiff "
                     "to differentiate over this horizon: shorten it, or decrease the simulation timestep."
                 ),
@@ -800,22 +807,33 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         to 'qd_to_torch': a getter returning what it reads asks for a copy, since a getter returns by value. While the
         operations of the solver are recorded, the read is one operation of the rollout whose outputs are copies of the
         whole arrays, which a later step leaves untouched, and from which torch selects the slots (see 'record_read').
-        None when one of the arrays is neither fresh nor refreshable (see 'qd_to_torch').
+        None when an array is neither fresh nor refreshable in the environments read (see 'ChangeLog.is_fresh').
         """
         is_single = isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray))
         fields = (data,) if is_single else tuple(data)
         copy = True if self.is_recording else copy
         tensors = [qd_to_torch(field, transpose=is_batched, copy=copy) for field in fields]
+        # The arrays are read whole, so the read guard of 'qd_to_torch' checks every environment of an array, while the
+        # environments read alone count.
         if any([tensor is None for tensor in tensors]):
-            return None
+            if not is_batched or envs_idx is None:
+                return None
+            for field, tensor in zip(fields, tensors):
+                if tensor is None and not self.changelog.is_fresh(field, envs_idx=envs_idx):
+                    return None
+            with no_read_guard():
+                tensors = [
+                    qd_to_torch(field, transpose=is_batched, copy=copy) if tensor is None else tensor
+                    for field, tensor in zip(fields, tensors)
+                ]
         if self.is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
-        raise_if_fancy = copy is False
+        allow_fancy = copy is not False
         if is_batched:
-            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=raise_if_fancy, pair_rows=True)
+            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, allow_fancy=allow_fancy, pair_rows=True)
         else:
-            mask = indices_to_mask(idx, raise_if_fancy=raise_if_fancy)
+            mask = indices_to_mask(idx, allow_fancy=allow_fancy)
         tensors = [tensor[mask] for tensor in tensors]
         return tensors[0] if is_single else tensors
 
@@ -865,7 +883,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             envs_idx,
             element_shape,
             dtype=dtype,
-            batched=is_batched,
+            is_batched=is_batched,
             batched_idx=is_batched,
         )
         if is_batched:
@@ -887,15 +905,17 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def reset_grad(self) -> None:
-        """Zero the adjoint of the state of the solver, from which a backward pass starts."""
-
     @mutates
     def set_state(
         self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
         super().set_state(state, envs_idx)
+
+    @mutates
+    def __setstate__(self, state: SolverCheckpoint) -> None:
+        """Write back a checkpoint record, notifying the subscribers (see 'CheckpointMixin.__setstate__')."""
+        super().__setstate__(state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -922,6 +942,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     def n_entities(self):
         return len(self._entities)
 
+    @gs.assert_built
     @property
     def force_fields(self) -> ForceFields:
         """The force fields acting on the entities of the solver, in the container its kernels take as a template."""
@@ -933,12 +954,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
+def kernel_set_gravity(values: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
     # The qd.Tensor annotation accepts both forms the buffer is allocated in: a field, for a solver whose kernels
     # reach gravity through the solver itself, and an ndarray for every other one (see _build_gravity).
     for i_b_ in range(envs_idx.shape[0]):
-        for j in qd.static(range(3)):
-            gravity[envs_idx[i_b_]][j] = tensor[i_b_, j]
+        i_b = envs_idx[i_b_]
+        for i in qd.static(range(3)):
+            gravity[i_b][i] = values[i_b_, i]
 
 
 # The accessors of a solver tell a vector from a scalar by 'is_tensor', a compile-time query of the element type of the
@@ -953,17 +975,17 @@ def kernel_set_values(
     items_values: qd.Tensor,
 ):
     """Set a 3D vector or a scalar of some items of a solver, such as the velocity of its particles or vertices."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # The earlier occurrences of a repeated item are -1 (see 'drop_repeated_index')
-        if i_i >= 0:
-            if qd.static(items_values[i_i, i_b].is_tensor()):
-                items_values[i_i, i_b] = qd.Vector(
-                    [values[i_b_, i_i_, 0], values[i_b_, i_i_, 1], values[i_b_, i_i_, 2]]
+        if i_item >= 0:
+            if qd.static(items_values[i_item, i_b].is_tensor()):
+                items_values[i_item, i_b] = qd.Vector(
+                    [values[i_b_, i_item_, 0], values[i_b_, i_item_, 1], values[i_b_, i_item_, 2]]
                 )
             else:
-                items_values[i_i, i_b] = values[i_b_, i_i_]
+                items_values[i_item, i_b] = values[i_b_, i_item_]
 
 
 @qd.kernel(fastcache=True)
@@ -974,14 +996,14 @@ def kernel_get_values(
     items_values: qd.Tensor,
 ):
     """Get a 3D vector or a scalar of some items of a solver (see 'kernel_set_values')."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
-        if qd.static(items_values[i_i, i_b].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_b_, i_i_, k] = items_values[i_i, i_b][k]
+        if qd.static(items_values[i_item, i_b].is_tensor()):
+            for i in qd.static(range(3)):
+                values[i_b_, i_item_, i] = items_values[i_item, i_b][i]
         else:
-            values[i_b_, i_i_] = items_values[i_i, i_b]
+            values[i_b_, i_item_] = items_values[i_item, i_b]
 
 
 @qd.kernel(fastcache=True)
@@ -993,48 +1015,48 @@ def kernel_set_actu(
     items_actu: qd.Tensor,
 ):
     """Set the actuation of some items of a solver between two steps, each one taking that of its muscle group."""
-    for i_i_, i_g, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_group, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if items_muscle_group[i_i] == i_g:
-                items_actu[i_i, i_b] = actus[i_b_, i_i_, i_g]
+        if i_item >= 0:
+            if items_muscle_group[i_item] == i_group:
+                items_actu[i_item, i_b] = actus[i_b_, i_item_, i_group]
 
 
 @qd.kernel(fastcache=True)
 def kernel_set_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Set a 3D vector or a scalar parameter of some items of a solver, shared by every environment."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if qd.static(items_values[i_i].is_tensor()):
-                items_values[i_i] = qd.Vector([values[i_i_, 0], values[i_i_, 1], values[i_i_, 2]])
+        if i_item >= 0:
+            if qd.static(items_values[i_item].is_tensor()):
+                items_values[i_item] = qd.Vector([values[i_item_, 0], values[i_item_, 1], values[i_item_, 2]])
             else:
-                items_values[i_i] = values[i_i_]
+                items_values[i_item] = values[i_item_]
 
 
 @qd.kernel(fastcache=True)
 def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Get a 3D vector or a scalar parameter of some items of a solver (see 'kernel_set_info')."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
-        if qd.static(items_values[i_i].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_i_, k] = items_values[i_i][k]
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
+        if qd.static(items_values[i_item].is_tensor()):
+            for i in qd.static(range(3)):
+                values[i_item_, i] = items_values[i_item][i]
         else:
-            values[i_i_] = items_values[i_i]
+            values[i_item_] = items_values[i_item]
 
 
 @no_grad
 @qd.kernel(fastcache=True)
 def kernel_set_time(
-    i_substep: int, steps: qd.types.ndarray(), sim_state: SimulatorState, substeps: int, substep_dt: float
+    i_substep: int, n_steps: qd.types.ndarray(), sim_state: SimulatorState, n_substeps: int, substep_dt: float
 ):
     """Set the time of the given substep of the step being run in each environment, from the steps it counted.
 
-    `substeps` is the number of substeps of a step and `substep_dt` their interval.
+    `n_substeps` is the number of substeps of a step and `substep_dt` their interval.
     """
-    for i_b in range(steps.shape[0]):
-        sim_state.t[i_b] = ((steps[i_b] - 1) * substeps + i_substep) * substep_dt
+    for i_b in range(n_steps.shape[0]):
+        sim_state.t[i_b] = ((n_steps[i_b] - 1) * n_substeps + i_substep) * substep_dt

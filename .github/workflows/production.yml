@@ -84,7 +84,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # The revision holding this very workflow file: the commit of the event for a run of this repository, the
           # commit of the default branch of Genesis whose file runs for a call.
@@ -100,7 +100,7 @@ jobs:
       # SHA, and the array modes of the unit tests go to the command line of the Slurm job, so they take the values '1'
       # and '0' alone. Other inputs reach the scripts as variables, never as their text (see the unit tests job).
       - name: Check the inputs of the call
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           GENESIS_SHA: ${{ inputs.genesis_sha }}
           WORKFLOW_SHA: ${{ github.repository != job.workflow_repository && job.workflow_sha || '' }}
@@ -141,7 +141,7 @@ jobs:
       - name: Check the calling workflow
         id: check
         if: github.repository != job.workflow_repository
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             if (context.eventName === 'workflow_dispatch') {
@@ -201,20 +201,20 @@ jobs:
       # asks first. The calls of every other repository therefore take a single runner all together: a call runs one job
       # at a time, and waits here until every older call has completed its unit tests and benchmarks. Run ids increase
       # across repositories, so every call agrees on the order. A repository can call this workflow once it is added to
-      # the runner group below and to the repository access of the organization variable 'GENESIS_CI_APP_ID' and secret
-      # 'GENESIS_CI_APP_PRIVATE_KEY', and passes its secrets on through 'secrets: inherit'.
+      # the runner group below and to the repository access of the organization variable 'GENESIS_CI_APP_CLIENT_ID'
+      # and secret 'GENESIS_CI_APP_PRIVATE_KEY', and passes its secrets on through 'secrets: inherit'.
       - name: Create a token of the GitHub App
         id: token
         if: github.repository != job.workflow_repository && steps.check.outputs.is_skipped != 'true'
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.GENESIS_CI_APP_ID }}
+          client-id: ${{ vars.GENESIS_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.GENESIS_CI_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
       - name: Wait for the runner shared by all calls
         if: github.repository != job.workflow_repository && steps.check.outputs.is_skipped != 'true'
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           RUNNER_GROUP: genesis-world
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -307,7 +307,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # See the setup job.
           repository: ${{ job.workflow_repository }}
@@ -318,7 +318,7 @@ jobs:
       # Every wheel artifact of the run, whichever Python and platform it was built for.
       - name: Download the Quadrants wheels
         if: inputs.quadrants_run_id != 0
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: '*wheel*'
           merge-multiple: true
@@ -453,7 +453,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # See the setup job and the input 'genesis_sha'.
           repository: ${{ job.workflow_repository }}
@@ -467,7 +467,7 @@ jobs:
       # See the unit tests job for the mechanism.
       - name: Download the Quadrants wheels
         if: inputs.quadrants_run_id != 0
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: '*wheel*'
           merge-multiple: true
@@ -592,12 +592,12 @@ jobs:
           done
           cat "${ARTIFACTS_DIR}/speed_test_${SLURM_JOB_NAME}.txt"
       - name: Upload benchmark stats as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: speed-test-${{ matrix.GS_ENABLE_NDARRAY }}
           path: "${{ env.ARTIFACTS_DIR }}/speed_test_${{ env.SLURM_JOB_NAME }}.txt"
       - name: Upload benchmark mem stats as artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mem-test-${{ matrix.GS_ENABLE_NDARRAY }}
           path: "${{ env.ARTIFACTS_DIR }}/mem_test_${{ env.SLURM_JOB_NAME }}.txt"

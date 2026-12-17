@@ -3,11 +3,12 @@ import sys
 
 import numpy as np
 import pytest
+import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
-from genesis.engine.render_context import Points
+from genesis.engine.render_context import LABELS_HUE_STEP, Points
 from genesis.engine.solvers.rigid.rigid_solver import HIBERNATION_TINT
 from genesis.utils.misc import qd_to_torch
 
@@ -49,6 +50,11 @@ def test_draw_debug(renderer, show_viewer):
         vec=(0, 0.3, 0.8),
         color=(1, 0, 0),
     )
+    circular_arrow_obj = scene.draw_debug_circular_arrow(
+        pos=(0.3, -0.3, 0.3),
+        vec=(0.0, 0.0, 0.15),
+        color=(1, 0.5, 0, 1),
+    )
     scene.draw_debug_line(
         start=(0.7, -0.3, 0.7),
         end=(0.6, 0.2, 0.7),
@@ -86,7 +92,10 @@ def test_draw_debug(renderer, show_viewer):
     for i in range(2):
         poses[:, i] = gu.trans_quat_to_T(2.0 * (np.random.rand(2, 3) - 0.5), np.random.rand(2, 4))
         arrow_pose = gu.trans_quat_to_T(2.0 * (np.random.rand(3) - 0.5), np.random.rand(4))
-        scene.update_debug_objects([frame_obj, sphere_obj, arrow_obj], [*poses, arrow_pose])
+        circular_pose = gu.trans_quat_to_T(2.0 * (np.random.rand(3) - 0.5), np.random.rand(4))
+        scene.update_debug_objects(
+            [frame_obj, sphere_obj, arrow_obj, circular_arrow_obj], [*poses, arrow_pose, circular_pose]
+        )
         scene.visualizer.update()
         rgb_array, *_ = cam.render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)
         rgb_array_flat = rgb_array.reshape((-1, 3)).astype(np.int32)
@@ -97,6 +106,15 @@ def test_draw_debug(renderer, show_viewer):
     scene.visualizer.update()
     rgb_array, *_ = cam.render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)
     assert_allclose(np.std(rgb_array.reshape((-1, 3)), axis=0), 0.0, tol=gs.EPS)
+
+    # Points hold no normals, and face the camera in the image of the normals as they are shaded
+    points_obj = scene.draw_debug_points(poss=0.05 * np.random.rand(100, 3), colors=(1.0, 0.0, 0.0, 1.0))
+    scene.visualizer.update()
+    *_, normal_array = cam.render(rgb=False, depth=False, segmentation=False, colorize_seg=False, normal=True)
+    cam_dir = np.array((3.5, 0.5, 2.5)) / np.linalg.norm((3.5, 0.5, 2.5))
+    assert np.isclose(normal_array, (0.5 * cam_dir + 0.5) * 255.0, atol=3.0).all(axis=-1).any()
+    scene.clear_debug_object(points_obj)
+    scene.visualizer.update()
 
     # A mesh is drawn at the scale of its transform, and placed again at the scale of the new one
     boxes_T = gu.trans_to_T(np.array(((0.0, 0.0, 0.5), (0.0, 0.0, 0.5))))
@@ -119,10 +137,6 @@ def test_draw_debug(renderer, show_viewer):
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
 def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            # Disable shadows systematically for Rasterizer because they are forcibly disabled on CPU backend anyway
-            shadow=(renderer_type != RENDERER_TYPE.RASTERIZER),
-        ),
         viewer_options=gs.options.ViewerOptions(
             # Force screen-independent low-quality resolution when running unit tests for consistency
             res=(320, 320),
@@ -140,7 +154,7 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
 
     # A small ground whose corners all stay in view, since a software renderer misdraws geometry that leaves the view
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.3, 0.0),
             plane_size=(1.0, 1.2),
         ),
@@ -153,9 +167,8 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
             fixed=True,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=floating_box.idx,
             pos_offset=(0.0, 0.0, 0.1),
             draw_debug=True,
         )
@@ -170,41 +183,37 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
             rho=200.0,
         ),
     )
-    contact_sensor = scene.add_sensor(
+    contact_sensor = ground_box.add_sensor(
         gs.sensors.Contact(
-            entity_idx=ground_box.idx,
             draw_debug=True,
             debug_sphere_radius=0.08,
             debug_color=(1.0, 0.5, 1.0, 1.0),
         )
     )
-    scene.add_sensor(
+    ground_box.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=ground_box.idx,
             draw_debug=True,
             debug_scale=0.01,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(
                 resolution=0.2,
                 size=(0.4, 0.4),
                 direction=(0.0, 0.0, -1.0),
             ),
-            entity_idx=floating_box.idx,
             pos_offset=(0.2, 0.0, -0.1),
             return_world_frame=True,
             draw_debug=True,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.SphericalPattern(
                 n_points=(6, 6),
                 fov=(60.0, (-120.0, -60.0)),
             ),
-            entity_idx=floating_box.idx,
             pos_offset=(0.0, 0.5, 0.0),
             return_world_frame=False,
             draw_debug=True,
@@ -213,7 +222,8 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
             debug_ray_hit_color=(0.5, 1.0, 1.0, 1.0),
         )
     )
-    # Behind the camera, so that moving it changes nothing in view
+    # Behind the camera, so that turning it changes nothing in view. A half turn about the vertical axis maps the box
+    # onto itself, which keeps the bounds of the scene that the shadows are fitted to.
     kinematic_box = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -256,7 +266,7 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
         pink_pixel_counts.append(((PINK_LOWER <= rgb_shown) & (rgb_shown <= PINK_UPPER)).all(axis=-1).sum())
     assert pink_pixel_counts[0] < pink_pixel_counts[1]
     assert_equal(rgb_shown, rgb_arr)
-    kinematic_box.set_pos((2.4, 2.4, 2.4))
+    kinematic_box.set_quat((0.0, 0.0, 0.0, 1.0))
     rgb_arr_kept, *_ = pyrender_viewer.render_offscreen(
         pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
     )
@@ -276,10 +286,6 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
 def test_draw_debug_frustum_and_trajectory(n_envs, renderer_type, renderer, png_snapshot):
     scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            # Disable shadows systematically for Rasterizer because they are forcibly disabled on CPU backend anyway
-            shadow=(renderer_type != RENDERER_TYPE.RASTERIZER),
-        ),
         viewer_options=gs.options.ViewerOptions(
             # Force screen-independent low-quality resolution when running unit tests for consistency
             res=(480, 320),
@@ -414,7 +420,7 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
     links_idxc = {key[1]: idxc for idxc, key in scene.segmentation_idx_dict.items() if idxc > 0}
 
     def get_links_color(cam):
-        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True, force_render=True)
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
         rgb = rgb.reshape((max(n_envs, 1), RES[1], RES[0], 3))
         seg = seg.reshape((max(n_envs, 1), RES[1], RES[0]))
         # The median over the pixels of a link leaves its antialiased edges out
@@ -425,7 +431,8 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
             ]
         )
 
-    for _ in range(3):
+    # Long enough for the top box to join the island, short enough for every link to stay awake
+    for _ in range(5):
         scene.step()
 
     # Awake, the links of one island share one hue, each at the brightness of its own material, and the islands of one
@@ -444,10 +451,8 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
         assert_allclose(colors_awake[1, 3], colors_awake[1, 1], atol=1.0)
 
     # Asleep, the links keep the hue of their island, faded toward grey
-    for _ in range(100):
+    for _ in range(30):
         scene.step()
-        if qd_to_torch(scene.rigid_solver.dyn_state.links.is_hibernated)[1:].all():
-            break
     assert qd_to_torch(scene.rigid_solver.dyn_state.links.is_hibernated)[1:].all()
     colors_asleep = get_links_color(cam_debug)
     assert_allclose(get_links_color(cam_plain), colors_plain, atol=1.0)
@@ -470,6 +475,189 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
     # The islands alone color the sleeping links as when they were awake
     render_context.set_islands(True)
     assert_allclose(get_links_color(cam_debug), colors_awake, atol=1.0)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_collision_wireframe(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            vis=gs.options.RigidVisOptions(
+                collision_wireframe=True,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -0.8, 0.6),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, -0.2, 0.1),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 0.2, 0.1),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(1.0, -0.8, 0.6),
+        lookat=(0.0, 0.0, 0.1),
+        fov=40,
+        debug=True,
+    )
+    scene.build()
+
+    # The edges are a pixel wide, which each renderer rasterizes slightly differently
+    png_snapshot.extension._blurred_kernel_size = 3
+    rgb, *_ = cam.render(rgb=True)
+    assert rgb_array_to_png_bytes(rgb) == png_snapshot
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            split_envs=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.0, 0.3),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.15, 0.0, 0.0),
+        ),
+    )
+    box_torque = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.15, 0.0, 0.0),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(0.0, -1.0, 0.3),
+        lookat=(0.0, 0.0, 0.0),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=2)
+
+    # A force pushes the first box and a pure torque twists the second in the first environment alone over one step.
+    # Their linear and circular arrows are drawn after the step, through the commands that follow, and are gone after a
+    # step without them.
+    box.base_link.apply_external_force((20.0, 0.0, 0.0), envs_idx=[0])
+    box_torque.base_link.apply_external_torque((0.0, 0.0, 20.0), envs_idx=[0])
+    scene.step()
+    box.control_dofs_force(0.0)
+    for _ in range(2):
+        rgb, *_ = cam.render(rgb=True)
+        for rgb_env in rgb:
+            assert rgb_array_to_png_bytes(rgb_env) == png_snapshot
+        scene.step()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_circular_arrows(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            constraint_solver=gs.constraint_solver.Newton,
+            friction_cone=gs.friction_cone.elliptic,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+            vis=gs.options.RigidVisOptions(
+                contact_force_scale=0.03,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.6, 0.8),
+            camera_lookat=(0.0, 0.0, 0.15),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    # Finite ground plane sized to sit inside the camera frustum for software renderer parity
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(1.6, 0.8),
+        ),
+        material=gs.materials.Rigid(
+            friction=0.1,
+            friction_torsional=0.30,
+            friction_rolling=0.30,
+        ),
+    )
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.10,
+            pos=(-0.35, 0.0, 0.10),
+        ),
+        material=gs.materials.Rigid(
+            friction=0.1,
+            friction_torsional=0.30,
+            friction_rolling=0.30,
+        ),
+        visualize_contact=True,
+    )
+    box_imu = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.14, 0.14, 0.14),
+            pos=(0.35, 0.0, 0.40),
+        ),
+    )
+    box_imu.add_sensor(
+        gs.sensors.IMU(
+            draw_debug=True,
+            debug_acc_scale=0.005,
+            debug_gyro_scale=0.015,
+            debug_mag_scale=0.05,
+        )
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(0.0, -1.6, 0.8),
+        lookat=(0.0, 0.0, 0.15),
+        fov=45,
+        debug=True,
+    )
+    scene.build()
+
+    scene.draw_debug_circular_arrow(
+        pos=(0.0, 0.0, 0.35),
+        vec=(0.0, 0.0, 0.10),
+        color=(1.0, 0.2, 0.2, 1.0),
+    )
+    for _ in range(15):
+        scene.step()
+    sphere.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 25.0, 35.0])
+    box_imu.set_dofs_velocity([0.0, 0.0, 0.0, 2.0, -2.0, 8.0])
+    scene.step()
+
+    rgb, *_ = cam.render(rgb=True)
+    assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
 @pytest.mark.required
@@ -525,7 +713,7 @@ def test_islands_colors_single_tree(renderer, show_viewer):
     box_idxc = next(idxc for idxc, key in scene.segmentation_idx_dict.items() if idxc > 0 and key[1] == 1)
 
     def get_box_chroma():
-        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True, force_render=True)
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
         rgb = rgb.reshape((2, RES[1], RES[0], 3))
         seg = seg.reshape((2, RES[1], RES[0]))
         colors = np.array([np.median(rgb_env[seg_env == box_idxc], axis=0) for rgb_env, seg_env in zip(rgb, seg)])
@@ -542,3 +730,69 @@ def test_islands_colors_single_tree(renderer, show_viewer):
     assert qd_to_torch(scene.rigid_solver.dyn_state.links.is_hibernated)[1:].all()
     chroma_asleep = get_box_chroma()
     assert (np.abs(chroma_asleep - 1.0 / 3.0).max(axis=-1) < np.abs(chroma_awake - 1.0 / 3.0).max(axis=-1)).all()
+
+
+@pytest.mark.required
+def test_muscle_groups_colors(renderer):
+    RES = (160, 120)
+    MUSCLE_COLOR = (0.5, 0.5, 0.5)
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            # Ambient light alone shades every particle with its exact color, which is read back pixel by pixel
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+            debug=True,
+            split_envs=True,
+        ),
+        renderer=renderer,
+        show_viewer=False,
+    )
+    muscle = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.15),
+        ),
+        material=gs.materials.MPM.Muscle(
+            sampler="regular",
+            n_groups=2,
+        ),
+        surface=gs.surfaces.Default(
+            color=MUSCLE_COLOR,
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -0.8, 0.15),
+        lookat=(0.0, 0.0, 0.15),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=2)
+
+    # The camera looks along +y, so that the left half of the image shows the particles on the side of negative x
+    is_particle_right = muscle.get_particles_pos()[0, :, 0] > 0.0
+    groups_rgb = 255.0 * mu.hsv_to_rgb(np.array([0.0, LABELS_HUE_STEP]), saturation=0.8, value=0.95)
+
+    def get_sides_color():
+        rgb, _, seg, _ = cam.render(rgb=True, segmentation=True)
+        rgb = rgb.reshape((2, RES[1], RES[0], 3))
+        seg = seg.reshape((2, RES[1], RES[0]))
+        is_muscle = seg == next(idxc for idxc, key in scene.segmentation_idx_dict.items() if key == muscle.idx)
+        # The median over the pixels of each side leaves the antialiased edges and the middle column out
+        return np.array(
+            [
+                [
+                    np.median(rgb_env[:, cols][is_muscle_env[:, cols]], axis=0)
+                    for cols in (slice(0, 70), slice(90, None))
+                ]
+                for rgb_env, is_muscle_env in zip(rgb, is_muscle)
+            ]
+        )
+
+    # A single muscle group draws the muscle in the color of its surface
+    assert_allclose(get_sides_color(), 255.0 * np.array(MUSCLE_COLOR), atol=5.0)
+    # Several groups draw each side in the color of its group in every environment, following the groups at runtime
+    for groups_side in ((0, 1), (1, 0)):
+        muscle.set_muscle_group(torch.where(is_particle_right, groups_side[1], groups_side[0]))
+        assert_allclose(get_sides_color(), np.broadcast_to(groups_rgb[list(groups_side)], (2, 2, 3)), atol=5.0)

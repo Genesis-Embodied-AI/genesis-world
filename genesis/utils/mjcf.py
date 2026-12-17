@@ -2,6 +2,7 @@ import os
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from genesis.constants import EQUALITY_DATA_SIZE, XACRO_FORMAT
 from genesis.ext import urdfpy
 
 from . import geom as gu
+from . import mesh as mu
 from . import urdf as uu
 from .misc import get_assets_dir, redirect_libc_stderr, unique_rows
 
@@ -109,7 +111,8 @@ def build_model(
                 # reference a file; a <mesh> under <default> is a default class setting attributes (e.g.
                 # maxhullvert) and a vertex mesh under <asset> is procedural, both carrying no file to rewrite.
                 for include_elem in include_root.findall(".//asset/mesh[@file]"):
-                    include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
+                    if include_elem.attrib["file"]:
+                        include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
                 for child in include_root:
                     mjcf.append(child)
                 mjcf.remove(elem)
@@ -129,9 +132,19 @@ def build_model(
         if compiler is None:
             compiler = ET.SubElement(mjcf, "compiler")
 
-        # Set absolute asset search directory
-        for name in ("assetdir", "meshdir", "texturedir"):
-            compiler.attrib[name] = str(Path(asset_path) / compiler.attrib.get(name, ""))
+        # Set absolute asset search directories (omitted meshdir/texturedir inherit assetdir in MuJoCo)
+        assetdir = str(Path(asset_path) / compiler.attrib.get("assetdir", ""))
+        compiler.attrib["assetdir"] = assetdir
+        for name in ("meshdir", "texturedir"):
+            compiler.attrib[name] = (
+                str(Path(asset_path) / compiler.attrib[name]) if name in compiler.attrib else assetdir
+            )
+
+        # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it against
+        # the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
+        for elem in mjcf.findall(".//asset/mesh[@file]"):
+            if elem.attrib["file"]:
+                elem.attrib["file"] = str(Path(compiler.attrib["meshdir"]) / elem.attrib["file"])
 
         # Set default constraint solver time constant.
         # Note that these default options are ignored when parsing URDF files.
@@ -255,9 +268,9 @@ def parse_xml(morph, surface, rigid_options=None):
     # Every body pair excluded from collision is recorded on the link of its first body, naming the second. A body
     # without geometry has nothing to collide, and leaving it out spares the geometry-less world link removed later on.
     for exclude_signature in mj.exclude_signature:
-        i_b_1, i_b_2 = exclude_signature >> 16, exclude_signature & 0xFFFF
-        if mj.body_geomnum[i_b_1] and mj.body_geomnum[i_b_2]:
-            l_infos[i_b_1].setdefault("contact_exclusions", []).append(l_infos[i_b_2]["name"])
+        i_l1, i_l2 = exclude_signature >> 16, exclude_signature & 0xFFFF
+        if mj.body_geomnum[i_l1] and mj.body_geomnum[i_l2]:
+            l_infos[i_l1].setdefault("contact_exclusions", []).append(l_infos[i_l2]["name"])
 
     # Re-order kinematic tree info
     l_infos, links_j_infos, links_g_infos, _ = uu.order_links_depth_first(l_infos, links_j_infos, links_g_infos)
@@ -515,7 +528,9 @@ def parse_links(mj, scale):
     return l_infos, j_infos
 
 
-def parse_geom(mj, i_g, scale, surface, xml_path):
+def parse_geom(
+    mj: mujoco.MjModel, i_g: int, scale: float, surface: "gs.surfaces.Surface", xml_path: str
+) -> list[dict[str, Any]]:
     mj_geom = mj.geom(i_g)
 
     geom_size = mj_geom.size
@@ -556,127 +571,137 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
         mj_mat = None
         tmesh_mat = trimesh.visual.material.SimpleMaterial(diffuse=mj_rgba)
 
-    if mj_geom.type == mujoco.mjtGeom.mjGEOM_PLANE:
-        length, width, _ = geom_size
-        length = length or 1e3
-        width = width or 1e3
+    match mj_geom.type:
+        case mujoco.mjtGeom.mjGEOM_PLANE:
+            length, width, _ = geom_size
+            length = length or 1e3
+            width = width or 1e3
 
-        uv = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float32)
-        mesh_params = dict(
-            vertices=np.array(
-                [[-length, width, 0.0], [length, width, 0.0], [-length, -width, 0.0], [length, -width, 0.0]],
-                dtype=np.float32,
-            ),
-            faces=np.array([[0, 2, 3], [0, 3, 1]], dtype=np.int64),
-            face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
-        )
-        geom_data = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-        gs_type = gs.GEOM_TYPE.PLANE
+            uv = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float32)
+            mesh_params = dict(
+                vertices=np.array(
+                    [[-length, width, 0.0], [length, width, 0.0], [-length, -width, 0.0], [length, -width, 0.0]],
+                    dtype=np.float32,
+                ),
+                faces=np.array([[0, 2, 3], [0, 3, 1]], dtype=np.int64),
+                face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
+            )
+            geom_data = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            gs_type = gs.GEOM_TYPE.PLANE
 
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_SPHERE:
-        radius = geom_size[0]
-        if is_col:
-            tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
-        else:
-            tmesh = trimesh.creation.icosphere(radius=radius)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.SPHERE
-        geom_data = np.array([radius * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_ELLIPSOID:
-        if is_col:
-            tmesh = trimesh.creation.icosphere(radius=1.0, subdivisions=2)
-        else:
-            tmesh = trimesh.creation.icosphere(radius=1.0)
-        tmesh.apply_transform(np.diag([*geom_size, 1]))
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.ELLIPSOID
-        geom_data = geom_size * scale
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CAPSULE:
-        radius = geom_size[0]
-        height = geom_size[1] * 2
-        if is_col:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height, count=(8, 12))
-        else:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.CAPSULE
-        geom_data = np.array([radius * scale, height * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CYLINDER:
-        radius = geom_size[0]
-        height = geom_size[1] * 2
-        tmesh = trimesh.creation.cylinder(radius=radius, height=height)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.CYLINDER
-        geom_data = np.array([radius * scale, height * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_BOX:
-        tmesh = trimesh.creation.box(extents=geom_size * 2)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = tmesh.vertices[:, :2].copy()
-        uv -= uv.min(axis=0)
-        uv /= uv.max(axis=0)
-        gs_type = gs.GEOM_TYPE.BOX
-        geom_data = 2 * geom_size * scale
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_MESH:
-        mj_mesh = mj.mesh(mj_geom.dataid[0])
-
-        vert_start = mj_mesh.vertadr[0]
-        vert_end = vert_start + mj_mesh.vertnum[0]
-
-        norm_start = int(mj.mesh_normaladr[mj_mesh.id])
-        norm_end = norm_start + int(mj.mesh_normalnum[mj_mesh.id])
-
-        face_start = mj_mesh.faceadr[0]
-        face_end = face_start + mj_mesh.facenum[0]
-
-        vertices = mj.mesh_vert[vert_start:vert_end]
-        normals = mj.mesh_normal[norm_start:norm_end]
-        faces = mj.mesh_face[face_start:face_end]
-        norm_faces = mj.mesh_facenormal[face_start:face_end]
-
-        tex_vert_start = int(mj.mesh_texcoordadr[mj_mesh.id])
-        tex_vert_end = tex_vert_start + int(mj.mesh_texcoordnum[mj_mesh.id])
-
-        # MuJoCo stores vertices, normals and texcoords in independently-addressed blocks, with each face
-        # carrying separate vertex/normal/texcoord index triplets. Split shared vertices so that every unique
-        # (vertex, normal[, texcoord]) combination becomes a single trimesh vertex.
-        index_faces = [faces.ravel(), norm_faces.ravel()]
-        if tex_vert_start != -1:  # -1 means no texcoord
-            tex_faces = mj.mesh_facetexcoord[face_start:face_end]
-            # This slice is a view of MuJoCo-owned data; transformations create new arrays
-            uv = mj.mesh_texcoord[tex_vert_start:tex_vert_end]
-            has_explicit_texcoords = True
-            index_faces.append(tex_faces.ravel())
-        else:
+        case mujoco.mjtGeom.mjGEOM_SPHERE:
+            radius = geom_size[0]
+            if is_col:
+                tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
+            else:
+                tmesh = trimesh.creation.icosphere(radius=radius)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
             uv = None
+            gs_type = gs.GEOM_TYPE.SPHERE
+            geom_data = np.array([radius * scale])
 
-        pairs = np.stack(index_faces, axis=1)  # (face_num * 3, 2 or 3)
-        uniq, _, inv, _ = unique_rows(pairs)
+        case mujoco.mjtGeom.mjGEOM_ELLIPSOID:
+            tmesh = mu.create_ellipsoid(radii=geom_size, subdivisions=2 if is_col else 3, color=None)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.ELLIPSOID
+            geom_data = geom_size * scale
 
-        vertices = vertices[uniq[:, 0]]
-        normals = normals[uniq[:, 1]]
-        if uv is not None:
-            uv = uv[uniq[:, 2]]
-            uv[:, 1] = 1.0 - uv[:, 1]
-        faces = inv.reshape(-1, 3).astype(np.int64)
+        case mujoco.mjtGeom.mjGEOM_CAPSULE:
+            radius = geom_size[0]
+            height = geom_size[1] * 2
+            count = mu.COLLISION_CAPSULE_COUNT if is_col else None
+            tmesh = mu.create_capsule(radius=radius, height=height, count=count, color=None)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.CAPSULE
+            geom_data = np.array([radius * scale, height * scale])
 
-        mesh_params = dict(vertices=vertices, faces=faces, vertex_normals=normals)
-        gs_type = gs.GEOM_TYPE.MESH
-        geom_data = None
+        case mujoco.mjtGeom.mjGEOM_CYLINDER:
+            radius = geom_size[0]
+            height = geom_size[1] * 2
+            tmesh = trimesh.creation.cylinder(radius=radius, height=height)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.CYLINDER
+            geom_data = np.array([radius * scale, height * scale])
 
-        mesh_path_start = mj.mesh_pathadr[mj_mesh.id]
-        metadata["mesh_path"], *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
-    else:
-        gs.logger.warning(f"Unsupported MJCF geom type '{mj_geom.type}'.")
-        return []
+        case mujoco.mjtGeom.mjGEOM_BOX:
+            tmesh = trimesh.creation.box(extents=geom_size * 2)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = tmesh.vertices[:, :2].copy()
+            uv -= uv.min(axis=0)
+            uv /= uv.max(axis=0)
+            gs_type = gs.GEOM_TYPE.BOX
+            geom_data = 2 * geom_size * scale
+
+        case mujoco.mjtGeom.mjGEOM_MESH:
+            mj_mesh = mj.mesh(mj_geom.dataid[0])
+
+            vert_start = mj_mesh.vertadr[0]
+            vert_end = vert_start + mj_mesh.vertnum[0]
+
+            norm_start = int(mj.mesh_normaladr[mj_mesh.id])
+            norm_end = norm_start + int(mj.mesh_normalnum[mj_mesh.id])
+
+            face_start = mj_mesh.faceadr[0]
+            face_end = face_start + mj_mesh.facenum[0]
+
+            vertices = mj.mesh_vert[vert_start:vert_end]
+            normals = mj.mesh_normal[norm_start:norm_end]
+            faces = mj.mesh_face[face_start:face_end]
+            norm_faces = mj.mesh_facenormal[face_start:face_end]
+
+            tex_vert_start = int(mj.mesh_texcoordadr[mj_mesh.id])
+            tex_vert_end = tex_vert_start + int(mj.mesh_texcoordnum[mj_mesh.id])
+
+            # MuJoCo stores vertices, normals and texcoords in independently-addressed blocks, with each face
+            # carrying separate vertex/normal/texcoord index triplets. Split shared vertices so that every unique
+            # (vertex, normal[, texcoord]) combination becomes a single trimesh vertex.
+            index_faces = [faces.ravel(), norm_faces.ravel()]
+            if tex_vert_start != -1:  # -1 means no texcoord
+                tex_faces = mj.mesh_facetexcoord[face_start:face_end]
+                # This slice is a view of MuJoCo-owned data; transformations create new arrays
+                uv = mj.mesh_texcoord[tex_vert_start:tex_vert_end]
+                has_explicit_texcoords = True
+                index_faces.append(tex_faces.ravel())
+            else:
+                uv = None
+
+            pairs = np.stack(index_faces, axis=1)  # (face_num * 3, 2 or 3)
+            uniq, _, inv, _ = unique_rows(pairs)
+
+            vertices = vertices[uniq[:, 0]]
+            normals = normals[uniq[:, 1]]
+            if uv is not None:
+                uv = uv[uniq[:, 2]]
+                uv[:, 1] = 1.0 - uv[:, 1]
+            faces = inv.reshape(-1, 3).astype(np.int64)
+
+            mesh_params = dict(vertices=vertices, faces=faces, vertex_normals=normals)
+            gs_type = gs.GEOM_TYPE.MESH
+            geom_data = None
+
+            mesh_path_start = mj.mesh_pathadr[mj_mesh.id]
+            if mesh_path_start >= 0:
+                # MuJoCo mixes separators in the paths it stores on Windows, so the path is normalized to name the file as
+                # every other asset does.
+                mesh_path, *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
+                metadata["mesh_path"] = os.path.normpath(mesh_path)
+            # MuJoCo moves the vertices of a mesh into a frame of its own as it compiles them, which the scale of the morph
+            # then scales. A mesh stated in an MJCF given as text has no file.
+            asset_file = metadata.get("mesh_path", xml_path)
+            if os.path.isfile(asset_file):
+                metadata["asset"] = mu.MjcfAsset(
+                    asset_file,
+                    mj_mesh.name,
+                    scale=tuple((mj.mesh_scale[mj_mesh.id] * scale).tolist()),
+                    pos=tuple((mj.mesh_pos[mj_mesh.id] * scale).tolist()),
+                    quat=tuple(mj.mesh_quat[mj_mesh.id].tolist()),
+                )
+        case _:
+            gs.logger.warning(f"Unsupported MJCF geom type '{mj_geom.type}'.")
+            return []
 
     if mj_mat is not None:
         if is_2d_texture and not has_explicit_texcoords:
@@ -767,16 +792,16 @@ def parse_geoms(mj, scale, surface, xml_path):
 
 def parse_equalities(mj, scale):
     eqs_info = []
-    for i_e in range(mj.neq):
-        mj_equality = mj.equality(i_e)
+    for i_eq in range(mj.neq):
+        mj_equality = mj.equality(i_eq)
 
         eq_info = dict()
         eq_info["name"] = mj_equality.name
-        eq_info["data"] = mj.eq_data[i_e, :EQUALITY_DATA_SIZE].copy()
-        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_e], mj.eq_solimp[i_e]))
+        eq_info["data"] = mj.eq_data[i_eq, :EQUALITY_DATA_SIZE].copy()
+        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_eq], mj.eq_solimp[i_eq]))
 
-        objs_idx = [mj.eq_obj1id[i_e], mj.eq_obj2id[i_e]]
-        if mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_SITE:
+        objs_idx = [mj.eq_obj1id[i_eq], mj.eq_obj2id[i_eq]]
+        if mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_SITE:
             # Must convert site into relative link position because Genesis does not implement site abstraction
             name_objadr = mj.name_bodyadr
             sites_pos, sites_quat = [], []
@@ -784,25 +809,25 @@ def parse_equalities(mj, scale):
                 objs_idx[i] = mj.site_bodyid[site_idx]
                 sites_pos.append(mj.site_pos[site_idx])
                 sites_quat.append(mj.site_quat[site_idx])
-            if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+            if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[1], sites_pos[0])
                 eq_info["data"][6:10] = gu.transform_quat_by_quat(gu.inv_quat(sites_quat[1]), sites_quat[0])
             else:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[0], sites_pos[1])
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             name_objadr = mj.name_jntadr
-        elif mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_BODY:
+        elif mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_BODY:
             name_objadr = mj.name_bodyadr
         else:
-            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_eq]}")
 
-        if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_CONNECT:
+        if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_CONNECT:
             eq_info["type"] = gs.EQUALITY_TYPE.CONNECT
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
             eq_info["type"] = gs.EQUALITY_TYPE.WELD
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             eq_info["type"] = gs.EQUALITY_TYPE.JOINT
             follower_scale = scale if mj.jnt_type[objs_idx[0]] == mujoco.mjtJoint.mjJNT_SLIDE else 1.0
             driver_scale = (
@@ -814,7 +839,7 @@ def parse_equalities(mj, scale):
             # coordinates and 1.0 for revolute coordinates.
             eq_info["data"][:5] *= follower_scale / driver_scale ** np.arange(5)
         else:
-            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_eq]}")
 
         objs_name = []
         for obj_idx in objs_idx:

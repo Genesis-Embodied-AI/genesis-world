@@ -112,24 +112,6 @@ def _check_expected_values(contacts, description, exp_pen, exp_normal, method_na
             )
 
 
-def create_capsule_mjcf(name, pos, euler, radius, half_length):
-    """Helper function to create an MJCF file with a single capsule."""
-    mjcf = ET.Element("mujoco", model=name)
-    ET.SubElement(mjcf, "compiler", angle="degree")
-    ET.SubElement(mjcf, "option", timestep="0.01")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(
-        worldbody,
-        "body",
-        name=name,
-        pos=" ".join(map(str, pos)),
-        euler=" ".join(map(str, euler)),
-    )
-    ET.SubElement(body, "geom", type="capsule", size=f"{radius} {half_length}")
-    ET.SubElement(body, "joint", name=f"{name}_joint", type="free")
-    return mjcf
-
-
 def find_and_disable_condition(lines, function_name):
     """Find function call, look back for if/elif, and disable the entire multi-line condition.
 
@@ -294,8 +276,10 @@ def create_modified_narrowphase_file(tmp_path: Path):
         lines, "is_col, normal, contact_pos, penetration = func_sphere_box_contact("
     )
 
-    # Insert errno marker in contact0's GJK path (before gjk.func_gjk call, uses i_b)
-    lines = insert_errno_before_call(lines, "gjk.func_gjk(", ERRNO_CALLED_GJK_K1, "MODIFIED: GJK detection in contact0")
+    # Insert errno marker in contact_0's GJK path (before gjk.func_gjk call, uses i_b)
+    lines = insert_errno_before_call(
+        lines, "gjk.func_gjk(", ERRNO_CALLED_GJK_K1, "MODIFIED: GJK detection in contact_0"
+    )
 
     # Insert errno before GJK calls in the monolithic kernel func_convex_convex_contact (uses i_b). This is the first
     # gjk.func_gjk_contact occurrence; the split path's call lives in _func_multicontact_run_detection, which has no
@@ -314,13 +298,13 @@ def create_modified_narrowphase_file(tmp_path: Path):
         "_func_multicontact_detect(",
         ERRNO_CALLED_GJK_K2,
         "MODIFIED: GJK path in multicontact",
-        "collider_state.work_queue.i_b[i_work]",
+        "collider_state.work_queue.env_idx[i_work]",
     )
 
     content = "\n".join(lines)
 
     # Debug: Check if errno was actually inserted
-    assert content.count(f"|= {ERRNO_CALLED_GJK_K1}") >= 1, "contact0 GJK errno marker not inserted"
+    assert content.count(f"|= {ERRNO_CALLED_GJK_K1}") >= 1, "contact_0 GJK errno marker not inserted"
     assert content.count(f"|= {ERRNO_CALLED_GJK_K2}") >= 1, "multicontact GJK errno marker not inserted"
 
     temp_narrowphase_path = tmp_path / "narrow.py"
@@ -342,20 +326,6 @@ def scene_add_sphere(tmp_path: Path, scene: gs.Scene, radius: float) -> "RigidEn
         visualize_contact=True,
     )
     return cast("RigidEntity", entity_sphere)
-
-
-def scene_add_capsule(tmp_path: Path, scene: gs.Scene, half_length: float, radius: float) -> "RigidEntity":
-    capsule_mjcf = create_capsule_mjcf("capsule", (0, 0, 0), (0, 0, 0), radius, half_length)
-    capsule_path = tmp_path / "sphere.xml"
-    ET.ElementTree(capsule_mjcf).write(capsule_path)
-    entity_capsule = scene.add_entity(
-        gs.morphs.MJCF(
-            file=capsule_path,
-            align=False,
-        ),
-        visualize_contact=True,
-    )
-    return cast("RigidEntity", entity_capsule)
 
 
 class AnalyticalVsGJKSceneCreator:
@@ -417,12 +387,14 @@ class AnalyticalVsGJKSceneCreator:
         spec.loader.exec_module(narrowphase_modified)
         from genesis.engine.solvers.rigid.collider import collider
 
-        self.monkeypatch.setattr(collider, "func_narrowphase_contact0", narrowphase_modified.func_narrowphase_contact0)
+        self.monkeypatch.setattr(
+            collider, "func_narrowphase_contact_0", narrowphase_modified.func_narrowphase_contact_0
+        )
         self.monkeypatch.setattr(
             collider, "func_narrowphase_multicontact", narrowphase_modified.func_narrowphase_multicontact
         )
         self.monkeypatch.setattr(
-            collider, "func_narrow_phase_convex_vs_convex", narrowphase_modified.func_narrow_phase_convex_vs_convex
+            collider, "func_narrowphase_convex_vs_convex", narrowphase_modified.func_narrowphase_convex_vs_convex
         )
 
     def update_pos_quat_analytical(self, entity_idx: int, pos, euler) -> None:
@@ -447,47 +419,299 @@ class AnalyticalVsGJKSceneCreator:
         errno_val = qd_to_numpy(self.scene_gjk.rigid_solver.data_manager.errno)[0]
         if expect_collision:
             # Kernel1 runs GJK on every pair left by the broad phase (analytical paths are disabled).
-            if self.scene_gjk.rigid_solver.collider._use_split_narrowphase:
-                assert (errno_val & ERRNO_CALLED_GJK_K1) != 0, "GJK scene should use GJK in contact0."
-            # On GPU: multicontact is reached when contact0 detects a collision and enqueues the pair.
+            if self.scene_gjk.rigid_solver.collider._is_split_narrowphase:
+                assert (errno_val & ERRNO_CALLED_GJK_K1) != 0, "GJK scene should use GJK in contact_0."
+            # On GPU: multicontact is reached when contact_0 detects a collision and enqueues the pair.
             # On CPU: the monolithic kernel calls gjk.func_gjk_contact directly (skipping gjk.func_gjk).
             assert (errno_val & ERRNO_CALLED_GJK_K2) != 0, "GJK scene should use GJK for contact generation."
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: float):
-    # Simple test case: two vertical capsules offset horizontally
-    # Capsule 1: center at origin, radius=0.1, half_length=0.25
-    # Capsule 2: center at (0.15, 0, 0), same size
-    # Line segments are both vertical, closest points are at centers
-    # Distance between segments: 0.15
-    # Sum of radii: 0.2
-    # Expected penetration: 0.2 - 0.15 = 0.05
+def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: float):
+    HALF_PI = 0.5 * np.pi
+    TILT = 2e-4
+
+    quat_x_pos = gu.xyz_to_quat(np.array((0.0, HALF_PI, 0.0)))
+    quat_x_neg = gu.xyz_to_quat(np.array((0.0, -HALF_PI, 0.0)))
+    quat_y_pos = gu.xyz_to_quat(np.array((-HALF_PI, 0.0, 0.0)))
+    quat_tilted = gu.xyz_to_quat(np.array((0.0, HALF_PI - TILT, 0.0)))
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
         ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(8.0, 6.0, 4.0),
+            camera_lookat=(0.0, 6.0, 0.2),
+        ),
         show_viewer=show_viewer,
     )
 
-    _cap1 = scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1)
-    cap2 = scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1)
-    scene.build()
-    assert scene.rigid_solver.collider is not None
+    # Vertical parallel capsules offset along x (y = 0)
+    cap_vert_a = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 0.0, 0.0),
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.15, 0.0, 0.0),
+            height=0.5,
+            radius=0.1,
+        ),
+    )
 
-    cap2.set_pos((0.15, 0, 0))
+    # Three pairs of parallel horizontal capsules with unequal radii (0.1 and 0.15) and partial overlap along x:
+    # nominal orientation (y = 1), flipped lower capsule (y = 2), and swapped geom order with upper added first (y = 3)
+    cap_par_0_low = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 1.0, 0.0),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.1, 1.0, 0.2),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.15,
+        ),
+    )
+    cap_par_1_low = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 2.0, 0.0),
+            quat=quat_x_neg,
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.1, 2.0, 0.2),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.15,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.1, 3.0, 0.2),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.15,
+        ),
+    )
+    cap_par_2_low = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 3.0, 0.0),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+    parallel_pairs = (
+        (cap_par_0_low, 1.0, -1.0),
+        (cap_par_1_low, 2.0, -1.0),
+        (cap_par_2_low, 3.0, 1.0),
+    )
+
+    # Three pairs of nearly parallel capsules (0.2 mrad tilt, 1e-5 depth at x = -0.25): nominal (y = 4), flipped lower
+    # capsule (y = 5), and translated far from the origin to x = 100 (y = 6)
+    nearly_parallel_pairs = []
+    for x_off, y, quat_low in ((0.0, 4.0, quat_x_pos), (0.0, 5.0, quat_x_neg), (100.0, 6.0, quat_x_pos)):
+        cap_level = scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(x_off, y, 0.0),
+                quat=quat_low,
+                height=0.5,
+                radius=0.1,
+            ),
+        )
+        scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(x_off, y, 0.19999 + 0.25 * np.sin(TILT)),
+                quat=quat_tilted,
+                height=0.5,
+                radius=0.1,
+            ),
+        )
+        nearly_parallel_pairs.append((cap_level, x_off, y))
+
+    # Mixed-length parallel capsules (1:10000 length ratio) with the short capsule pointing either way (y = 7, 8)
+    mixed_length_pairs = []
+    for y, quat_short in ((7.0, quat_x_pos), (8.0, quat_x_neg)):
+        cap_long = scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(0.0, y, 0.0),
+                quat=quat_x_pos,
+                height=5.0,
+                radius=0.1,
+            ),
+        )
+        scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(0.0, y, 0.15),
+                quat=quat_short,
+                height=5e-4,
+                radius=0.1,
+            ),
+        )
+        mixed_length_pairs.append((cap_long, y))
+
+    # Disjoint parallel capsules touching cap-to-cap (y = 9)
+    cap_end_a = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 9.0, 0.0),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.65, 9.0, 0.0),
+            quat=quat_x_pos,
+            height=0.5,
+            radius=0.1,
+        ),
+    )
+
+    # Sphere deeply overlapping a capsule's round cap so the contact midpoint projects inside the axis segment (y = 10)
+    cap_deep = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(0.0, 10.0, 0.0),
+            height=0.4,
+            radius=0.1,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.3,
+            pos=(0.0, 10.0, 0.35),
+        ),
+    )
+
+    # Sphere on an upright cylinder's flat cap (y = 11)
+    cyl_flat = scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=0.1,
+            height=0.4,
+            pos=(0.0, 11.0, 0.0),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 11.0, 0.28),
+        ),
+    )
+
+    # Crossed horizontal cylinders with unequal radii exercising two-sided smooth refinement through MPR/GJK (y = 12)
+    cyl_cross_a = scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=0.1,
+            height=0.4,
+            pos=(0.0, 12.0, 0.0),
+            quat=quat_x_pos,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=0.15,
+            height=0.4,
+            pos=(0.0, 12.0, 0.23),
+            quat=quat_y_pos,
+        ),
+    )
+
+    scene.build()
     scene.step()
 
-    contacts = scene.rigid_solver.collider.get_contacts(as_tensor=False, to_torch=False)
-    assert len(contacts["geom_a"]) > 0
+    depth_atol = 2e-16 if precision == "64" else 2e-7
+    pos_atol = 1e-15 if precision == "64" else 5e-7
 
-    penetration = contacts["penetration"][0]
-    expected_pen = 0.05
-    assert_allclose(penetration, expected_pen, tol=POS_TOL, err_msg="Analytical solution not exact!")
+    # Vertical parallel capsules
+    contacts_vert = cap_vert_a.get_contacts()
+    assert len(contacts_vert["geom_a"]) >= 2
+    assert_allclose(contacts_vert["penetration"], 0.05, atol=depth_atol)
+    assert_allclose(contacts_vert["normal"], (-1.0, 0.0, 0.0), atol=tol)
+    assert_allclose(contacts_vert["position"][:, :2], (0.075, 0.0), atol=pos_atol)
 
-    assert_allclose(contacts["normal"][0], (-1.0, 0.0, 0.0), tol=tol)
+    # Parallel horizontal capsules: full depth, vertical normal, exact overlap midpoint (x = 0.05) and perturbed ends
+    # near -0.15 and 0.25, invariant under both segment reversal and A/B geom-order swap
+    par_positions = []
+    for cap_low, y, normal_z in parallel_pairs:
+        contacts_pair = cap_low.get_contacts()
+        assert len(contacts_pair["geom_a"]) >= 2
+        assert_allclose(contacts_pair["penetration"], 0.05, atol=depth_atol)
+        assert_allclose(contacts_pair["normal"], (0.0, 0.0, normal_z), atol=tol)
+        pos_sorted = contacts_pair["position"][contacts_pair["position"][:, 0].argsort()]
+        assert_allclose(pos_sorted[:, 1], y, atol=pos_atol)
+        assert_allclose(pos_sorted[:, 2], 0.075, atol=pos_atol)
+        assert_allclose(pos_sorted[0, 0], -0.15, atol=1e-3)
+        assert_allclose(pos_sorted[-1, 0], 0.25, atol=1e-3)
+        if len(pos_sorted) == 3:
+            assert_allclose(pos_sorted[1, 0], 0.05, atol=pos_atol)
+        par_positions.append(pos_sorted)
+    assert_allclose(par_positions[1] - par_positions[0], (0.0, 1.0, 0.0), atol=pos_atol)
+    assert_allclose(par_positions[2] - par_positions[0], (0.0, 2.0, 0.0), atol=pos_atol)
+
+    # Nearly parallel capsules: closest points at the closer end (-0.25) regardless of orientation or translation
+    for cap_level, x_off, y in nearly_parallel_pairs:
+        contacts_np = cap_level.get_contacts()
+        assert len(contacts_np["geom_a"]) >= 1
+        i_max = contacts_np["penetration"].argmax()
+        np_depth_atol = 1e-15 if precision == "64" else (5e-6 if x_off > 0.0 else 5e-8)
+        assert_allclose(contacts_np["penetration"][i_max], 1e-5, atol=np_depth_atol)
+        assert_allclose(contacts_np["normal"][i_max], (0.0, 0.0, -1.0), atol=5e-4)
+        assert_allclose(contacts_np["position"][i_max], (x_off - 0.25, y, 0.1), atol=5e-5)
+
+    # Mixed-length parallel capsules: short capsule remains orientation-symmetric
+    mixed_positions = []
+    for cap_long, y in mixed_length_pairs:
+        contacts_ml = cap_long.get_contacts()
+        assert len(contacts_ml["geom_a"]) >= 1
+        assert_allclose(contacts_ml["penetration"], 0.05, atol=depth_atol)
+        assert_allclose(contacts_ml["normal"], (0.0, 0.0, -1.0), atol=tol)
+        pos_sorted = contacts_ml["position"][contacts_ml["position"][:, 0].argsort()]
+        assert_allclose(pos_sorted[:, 1:], (y, 0.075), atol=pos_atol)
+        mixed_positions.append(pos_sorted)
+    assert_allclose(mixed_positions[1] - mixed_positions[0], (0.0, 1.0, 0.0), atol=pos_atol)
+
+    # Disjoint parallel capsules touching cap-to-cap
+    contacts_end = cap_end_a.get_contacts()
+    assert len(contacts_end["geom_a"]) >= 1
+    assert_allclose(contacts_end["penetration"][0], 0.05, atol=depth_atol)
+    assert_allclose(contacts_end["normal"][0], (-1.0, 0.0, 0.0), atol=tol)
+    assert_allclose(contacts_end["position"][0], (0.325, 9.0, 0.0), atol=pos_atol)
+
+    # Deep sphere-capsule cap contact retains the cap witness rather than projecting the midpoint onto the axis
+    contacts_deep = cap_deep.get_contacts()
+    assert len(contacts_deep["geom_a"]) == 1
+    assert_allclose(contacts_deep["penetration"][0], 0.25, atol=depth_atol)
+    assert_allclose(contacts_deep["normal"][0], (0.0, 0.0, 1.0), atol=tol)
+    assert_allclose(contacts_deep["position"][0], (0.0, 10.0, 0.175), atol=pos_atol)
+
+    # Sphere on upright cylinder flat cap stays finite and exact
+    contacts_flat = cyl_flat.get_contacts()
+    assert len(contacts_flat["geom_a"]) >= 1
+    assert_allclose(contacts_flat["penetration"][0], 0.02, atol=1e-6 if precision == "64" else 1e-5)
+    assert_allclose(contacts_flat["normal"][0], (0.0, 0.0, 1.0), atol=1e-4)
+    assert_allclose(contacts_flat["position"][0], (0.0, 11.0, 0.19), atol=1e-5)
+
+    # Crossed cylinders with unequal radii refined on both smooth sides
+    contacts_cross = cyl_cross_a.get_contacts()
+    assert len(contacts_cross["geom_a"]) >= 1
+    i_max = contacts_cross["penetration"].argmax()
+    assert_allclose(contacts_cross["penetration"][i_max], 0.02, atol=1e-6 if precision == "64" else 1e-5)
+    assert_allclose(contacts_cross["normal"][i_max], (0.0, 0.0, -1.0), atol=1e-4)
+    assert_allclose(contacts_cross["position"][i_max, 2], 0.09, atol=1e-6 if precision == "64" else 1e-5)
+    assert_allclose(contacts_cross["position"][i_max, :2], (0.0, 12.0), atol=1e-3)
 
 
 def create_sphere_mjcf(name, pos, radius):
@@ -632,9 +856,25 @@ def test_analytical_vs_gjk(backend, monkeypatch, tmp_path: Path, show_viewer: bo
 
     def build_scene(scene: gs.Scene, tmp_path: Path, entities: list) -> None:
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_radius))
-        entities.append(scene_add_capsule(tmp_path, scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(
+            scene.add_entity(
+                gs.morphs.Capsule(
+                    height=2.0 * capsule_half_length,
+                    radius=capsule_radius,
+                ),
+                visualize_contact=True,
+            )
+        )
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_b_radius))
-        entities.append(scene_add_capsule(tmp_path, scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(
+            scene.add_entity(
+                gs.morphs.Capsule(
+                    height=2.0 * capsule_half_length,
+                    radius=capsule_radius,
+                ),
+                visualize_contact=True,
+            )
+        )
         entities.append(scene_add_box(tmp_path, scene, size=box_size))
         scene.build()
 
@@ -778,8 +1018,20 @@ def test_split_vs_monolithic_narrowphase(
         ),
         show_viewer=show_viewer,
     )
-    capsule_a = scene_add_capsule(tmp_path, scene, half_length=half_length, radius=radius)
-    capsule_b = scene_add_capsule(tmp_path, scene, half_length=half_length, radius=radius)
+    capsule_a = scene.add_entity(
+        gs.morphs.Capsule(
+            height=2.0 * half_length,
+            radius=radius,
+        ),
+        visualize_contact=True,
+    )
+    capsule_b = scene.add_entity(
+        gs.morphs.Capsule(
+            height=2.0 * half_length,
+            radius=radius,
+        ),
+        visualize_contact=True,
+    )
     box = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
@@ -795,7 +1047,7 @@ def test_split_vs_monolithic_narrowphase(
 
     collider = scene.rigid_solver.collider
     assert collider is not None
-    assert collider._use_split_narrowphase, "Expected split narrowphase on GPU backend"
+    assert collider._is_split_narrowphase, "Expected split narrowphase on GPU backend"
 
     test_configs = [
         # (pos_a, euler_a, pos_b, euler_b, pos_box, atol, normal_atol). Analytic capsule-capsule contacts agree
@@ -827,7 +1079,7 @@ def test_split_vs_monolithic_narrowphase(
         contacts_split = collider.get_contacts(as_tensor=False, to_torch=False)
 
         # Run with monolithic narrowphase
-        monkeypatch.setattr(collider, "_use_split_narrowphase", False)
+        monkeypatch.setattr(collider, "_is_split_narrowphase", False)
         capsule_a.set_qpos((*pos_a, *quat_a))
         capsule_b.set_qpos((*pos_b, *quat_b))
         box.set_pos(pos_box)
@@ -1080,7 +1332,7 @@ def test_maximum_contact_area(show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=[gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
+        [gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
     )
     top = scene.add_entity(
         morph=[gs.morphs.MeshSet(files=(mesh,)) for mesh in tops_mesh],
@@ -1140,6 +1392,7 @@ def test_maximum_contact_area(show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("precision", ["32", "64"])
 def test_mesh_support_exactness(show_viewer, tol):
     # The support table of a mesh returns, for any direction, a vertex that supports it, wherever it falls on the grid of
     # directions the table is laid on: across its cells, on their boundaries, along the normals of the hull faces, and
@@ -1173,7 +1426,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     )
     entities = [
         scene.add_entity(
-            morph=gs.morphs.MeshSet(
+            gs.morphs.MeshSet(
                 files=(mesh,),
                 pos=(4.0 * i_e, 0.0, 0.0),
             ),
@@ -1197,7 +1450,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     ):
         for i_d in range(directions.shape[0]):
             direction = qd.Vector([directions[i_d, 0], directions[i_d, 1], directions[i_d, 2]], dt=gs.qd_float)
-            support, i_v = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
+            support, i_v, _ = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
             supports_idx[i_d] = i_v
             for k in qd.static(range(3)):
                 supports[i_d, k] = support[k]
@@ -1220,7 +1473,7 @@ def test_mesh_support_exactness(show_viewer, tol):
         for i in range(1):
             for i_d in range(directions.shape[0]):
                 direction = gs.qd_vec3(directions[i_d, 0], directions[i_d, 1], directions[i_d, 2])
-                point, point_local, i_v = gjk_support.support_driver(
+                point, point_local, i_v, _ = gjk_support.func_support_driver(
                     i_g,
                     i,
                     i,
@@ -1251,6 +1504,15 @@ def test_mesh_support_exactness(show_viewer, tol):
     directions_parallel = np.stack((np.sin(phi) * np.cos(theta), np.sin(phi) * np.sin(theta), np.cos(phi)), axis=-1)
     directions_boundary = np.concatenate((directions_meridian, directions_parallel))
     directions_boundary = np.concatenate((directions_boundary, directions_boundary[:, (0, 2, 1)] * (1.0, 1.0, -1.0)))
+    # Directions along -x just past the seam of the azimuth of each chart, which the arctangent may round below -pi
+    directions_seam = np.array(
+        [
+            [-1.0, -0.0, 0.0],
+            [-1.0, -0.0, -0.0],
+            [-1.0, -1e-17, 0.0],
+            [-1.0, 0.0, 1e-17],
+        ]
+    )
 
     for entity in entities:
         geom = entity.geoms[0]
@@ -1267,6 +1529,7 @@ def test_mesh_support_exactness(show_viewer, tol):
                 directions_boundary,
                 faces_normal,
                 directions_arc,
+                directions_seam,
                 np.eye(3),
                 -np.eye(3),
             )

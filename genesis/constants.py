@@ -23,11 +23,13 @@ class IntEnum(enum.IntEnum):
 
 
 class StrEnum(enum.StrEnum):
-    """Enumeration of a user-facing option, whose value is the name of its member so that it reads as such in a file."""
+    """Enumeration of a user-facing option, whose lowercase string value matches its member name."""
 
-    @staticmethod
-    def _generate_next_value_(name, start, count, last_values):
-        return name
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str):
+            return cls._value2member_map_.get(value.lower())
+        return None
 
     def __repr__(self):
         return f"<gs.{self.__class__.__name__}.{self.name}>"
@@ -205,6 +207,26 @@ class link_ref_frame(IntEnum):
     root_COM = 0
     link_COM = 1
     link_origin = 2
+
+
+class METAL_TYPE(StrEnum):
+    """Metal alloy preset selecting the index of refraction and base reflectance of a Metal surface."""
+
+    ALUMINIUM = enum.auto()
+    GOLD = enum.auto()
+    COPPER = enum.auto()
+    BRASS = enum.auto()
+    IRON = enum.auto()
+    TITANIUM = enum.auto()
+    VANADIUM = enum.auto()
+    LITHIUM = enum.auto()
+
+
+class OPACITY_MODE(StrEnum):
+    """Static opacity mode forcing a DiffuseSurface onto the opaque or transparent render path for its lifetime."""
+
+    OPAQUE = enum.auto()
+    TRANSPARENT = enum.auto()
 
 
 # backend

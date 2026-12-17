@@ -19,9 +19,9 @@ from genesis.utils.data import ENVS, Data, DataKind, Size, field
 PARTICLES = Size("particles")
 # The slots of a spatial hash grid (see SpatialHashGrid)
 HASH_SLOTS = Size("hash_slots")
-# The chunks of consecutive slots, and the groups of consecutive chunks, over which the slot starts of a spatial hash
+# The spans of consecutive slots, and the groups of consecutive spans, over which the slot starts of a spatial hash
 # grid are summed in parallel
-HASH_CHUNKS = Size("hash_chunks")
+HASH_SPANS = Size("hash_spans")
 HASH_GROUPS = Size("hash_groups")
 
 # ------------------------------------------------------------------------------------
@@ -378,7 +378,6 @@ def qd_quat_to_xyz_grad_quat(quat, eps, out_grad):
             g_u_gimbal_den = -g_yaw * u_gimbal_num / denom_gimbal
 
         # Fold each u = s * P (or 1 - s * P) back to quat: du/dq_k = +-s * (dP/dq_k - 2 P q_k / |quat|^2)
-        two_over_n = 2.0 / quat_norm_sqr
         d_p_siny = qd.Vector([q_z, -q_y, -q_x, q_w], dt=gs.qd_float)
         d_p_cosy = qd.Vector([0.0, 0.0, 2.0 * q_y, 2.0 * q_z], dt=gs.qd_float)
         d_p_pitch = qd.Vector([q_y, q_z, q_w, q_x], dt=gs.qd_float)
@@ -389,13 +388,13 @@ def qd_quat_to_xyz_grad_quat(quat, eps, out_grad):
         for j in qd.static(range(4)):
             q_j = quat[j]
             g_quat[j] = (
-                g_u_siny * s * (d_p_siny[j] - p_siny * two_over_n * q_j)
-                - g_u_cosy * s * (d_p_cosy[j] - p_cosy * two_over_n * q_j)
-                + g_u_pitch * s * (d_p_pitch[j] - p_pitch * two_over_n * q_j)
-                + g_u_roll_num * s * (d_p_roll_num[j] - p_roll_num * two_over_n * q_j)
-                - g_u_roll_den * s * (d_p_roll_den[j] - p_roll_den * two_over_n * q_j)
-                + g_u_gimbal_num * s * (d_p_gimbal_num[j] - p_gimbal_num * two_over_n * q_j)
-                - g_u_gimbal_den * s * (d_p_gimbal_den[j] - p_gimbal_den * two_over_n * q_j)
+                g_u_siny * s * (d_p_siny[j] - p_siny * s * q_j)
+                - g_u_cosy * s * (d_p_cosy[j] - p_cosy * s * q_j)
+                + g_u_pitch * s * (d_p_pitch[j] - p_pitch * s * q_j)
+                + g_u_roll_num * s * (d_p_roll_num[j] - p_roll_num * s * q_j)
+                - g_u_roll_den * s * (d_p_roll_den[j] - p_roll_den * s * q_j)
+                + g_u_gimbal_num * s * (d_p_gimbal_num[j] - p_gimbal_num * s * q_j)
+                - g_u_gimbal_den * s * (d_p_gimbal_den[j] - p_gimbal_den * s * q_j)
             )
     return g_quat
 
@@ -639,7 +638,7 @@ def qd_transform_pos_quat_by_trans_quat(pos, quat, t_trans, t_quat):
 
 
 @qd.func
-def qd_transform_inertia_by_trans_quat(i_inertial, i_mass, trans, quat, eps):
+def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     x, y, z = trans.x, trans.y, trans.z
     xx, xy, xz, yy, yz, zz = x * x, x * y, x * z, y * y, y * z, z * z
     hhT = qd.Matrix(
@@ -651,10 +650,10 @@ def qd_transform_inertia_by_trans_quat(i_inertial, i_mass, trans, quat, eps):
     )
 
     R = qd_quat_to_R(quat, eps)
-    i = R @ i_inertial @ R.transpose() + hhT * i_mass
-    trans = trans * i_mass
+    inertia_transformed = R @ inertia @ R.transpose() + hhT * mass
+    mass_trans = trans * mass
 
-    return i, trans, quat, i_mass
+    return inertia_transformed, mass_trans, quat, mass
 
 
 @qd.func
@@ -755,10 +754,10 @@ def qd_tet_vol(p0, p1, p2, p3):
 
 
 @qd.func
-def inertial_mul(pos, i, mass, vel, ang):
-    _ang = i @ ang + pos.cross(vel)
-    _vel = mass * vel - pos.cross(ang)
-    return _ang, _vel
+def inertial_mul(pos, inertia, mass, vel, ang):
+    f_ang = inertia @ ang + pos.cross(vel)
+    f_vel = mass * vel - pos.cross(ang)
+    return f_ang, f_vel
 
 
 @qd.func
@@ -810,7 +809,7 @@ def qd_orthogonals(a):
 
 
 @qd.func
-def joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vector(18)):
+def func_joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vector(18)):
     """Evaluate the residual of a joint equality constraint and the derivative of its polynomial.
 
     The constraint ties the displacement 'pos' of the first joint to the displacement 'diff' of the second one through
@@ -818,17 +817,18 @@ def joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vector(18
     are the first five entries of 'eq_data'. Returns 'pos' minus the polynomial at 'diff', and the derivative of the
     polynomial at 'diff', the opposite of the Jacobian entry of the second joint.
     """
+    residual = pos
     deriv = gs.qd_float(0.0)
-    for i_5 in qd.static(range(5)):
-        diff_power = diff**i_5
-        pos = pos - diff_power * eq_data[i_5]
-        if qd.static(i_5 < 4):
-            deriv = deriv + eq_data[i_5 + 1] * diff_power * (i_5 + 1)
-    return pos, deriv
+    for k in qd.static(range(5)):
+        diff_power = diff**k
+        residual = residual - diff_power * eq_data[k]
+        if qd.static(k < 4):
+            deriv = deriv + eq_data[k + 1] * diff_power * (k + 1)
+    return residual, deriv
 
 
 @qd.func
-def imp_aref(params, neg_penetration, vel, pos):
+def func_imp_aref(params, neg_penetration, vel, pos):
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
     imp_x = qd.abs(neg_penetration) / width
@@ -840,22 +840,22 @@ def imp_aref(params, neg_penetration, vel, pos):
     imp = qd.math.clamp(imp, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    b = 2.0 / (dmax * timeconst)
-    k = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    damping = 2.0 / (dmax * timeconst)
+    stiffness = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
 
-    aref = -b * vel - k * imp * pos
+    aref = -damping * vel - stiffness * imp * pos
 
     return imp, aref
 
 
 @qd.func
-def imp_aref_grad(params, neg_penetration):
-    """Replay of imp_aref's impedance together with its derivative w.r.t. the impedance driver.
+def func_imp_aref_grad(params, neg_penetration):
+    """Replay of func_imp_aref's impedance together with its derivative w.r.t. the impedance driver.
 
-    Returns (imp, b, k, d_imp_d_x) with x = |neg_penetration| / width: the shared factors every manual constraint
-    reverse needs to chain gradients through imp_aref, whose outputs are aref = -b * vel - k * imp * pos and the
-    impedance imp feeding diag / efc_D. d_imp_d_x is zero outside the smooth band (imp_raw clamped at dmin / dmax or
-    x > 1), matching the piecewise-flat regions of the forward.
+    Returns (imp, damping, stiffness, d_imp_d_x) with x = |neg_penetration| / width: the shared factors every manual
+    constraint reverse needs to chain gradients through func_imp_aref, whose outputs are
+    aref = -damping * vel - stiffness * imp * pos and the impedance imp feeding diag / efc_D. d_imp_d_x is zero outside
+    the smooth band (imp_raw clamped at dmin / dmax or x > 1), matching the piecewise-flat regions of the forward.
     """
     timeconst, dampratio, dmin, dmax, width, mid, power = params
 
@@ -869,8 +869,8 @@ def imp_aref_grad(params, neg_penetration):
     imp = qd.math.clamp(imp_raw, dmin, dmax)
     imp = dmax if imp_x > 1.0 else imp
 
-    b = 2.0 / (dmax * timeconst)
-    k = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    damping = 2.0 / (dmax * timeconst)
+    stiffness = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
 
     d_imp_y_d_x = power * imp_a_coef * imp_x ** (power - 1.0)
     if imp_x >= mid:
@@ -878,7 +878,7 @@ def imp_aref_grad(params, neg_penetration):
     d_imp_d_x = gs.qd_float(0.0)
     if imp_raw > dmin and imp_raw < dmax and imp_x <= 1.0:
         d_imp_d_x = (dmax - dmin) * d_imp_y_d_x
-    return imp, b, k, d_imp_d_x
+    return imp, damping, stiffness, d_imp_d_x
 
 
 # ------------------------------------------------------------------------------------
@@ -996,9 +996,10 @@ def inv_T(T):
         gs.raise_exception(f"the input must be torch.Tensor or np.ndarray. got: {type(T)=}")
 
     trans, R = T[..., :3, 3], T[..., :3, :3]
+    R_inv = R.swapaxes(-1, -2)
     T_inv[..., 3, 3] = 1.0
-    T_inv[..., :3, 3] = -R.T @ trans
-    T_inv[..., :3, :3] = R.T
+    T_inv[..., :3, 3] = -(R_inv @ trans[..., None])[..., 0]
+    T_inv[..., :3, :3] = R_inv
 
     return T_inv
 
@@ -2369,20 +2370,6 @@ def z_to_quat(v_a: np.ndarray) -> np.ndarray:
     return out
 
 
-def compute_camera_angle(camera_pos, camera_lookat):
-    camera_dir = np.asarray(camera_lookat) - np.asarray(camera_pos)
-
-    # rotation around vertical (y) axis
-    angle_x = np.arctan2(-camera_dir[0], -camera_dir[2])
-
-    # rotation w.r.t horizontal plane
-    angle_y = np.arctan2(camera_dir[1], np.linalg.norm([camera_dir[0], camera_dir[2]]))
-
-    angle_z = 0.0
-
-    return np.array([angle_x, angle_y, angle_z])
-
-
 def transform_inertia_by_T(inertia_tensor, T, mass):
     """
     Transform the inertia tensor to the new reference frame.
@@ -2598,18 +2585,6 @@ def default_solver_params():
     return np.array([0.0, 1.0, 9.0e-01, 9.5e-01, 1.0e-03, 5.0e-01, 2.0])
 
 
-def default_friction():
-    return 1.0
-
-
-def default_friction_torsional():
-    return 0.005
-
-
-def default_friction_rolling():
-    return 0.0001
-
-
 def default_dofs_kp(n=6):
     return np.full((n,), fill_value=100.0, dtype=gs.np_float)
 
@@ -2622,37 +2597,38 @@ class SpatialHashGrid(Data, kind=DataKind.SCRATCH, shape=(HASH_SLOTS, ENVS)):
     """
     The particles of every environment sorted by the cell of a uniform grid they lie in, for neighbour queries.
 
-    A cell of integer coordinates hashes to one of the slots, whose particles take the sorted indices from `slot_start`
-    to `slot_start + slot_size` (see func_hash_sort_particles). `particles_idx` is the particle each sorted index holds,
-    and `n_particles` the number of active particles of each environment, which take the first sorted indices. A
-    substep sorts the particles anew from the positions it starts from, which it moves afterward.
+    A cell of integer coordinates hashes to one of the slots, whose particles take the sorted indices from
+    `slots_particle_start` to `slots_particle_start + slots_n_particles` (see func_hash_sort_particles).
+    `particles_idx` is the particle each sorted index holds, and `n_particles` the number of active particles of each
+    environment, which take the first sorted indices. A substep sorts the particles anew from the positions it starts
+    from, which it moves afterward.
     """
 
-    slot_size: qd.Tensor = field(int)
-    slot_start: qd.Tensor = field(int)
+    slots_n_particles: qd.Tensor = field(int)
+    slots_particle_start: qd.Tensor = field(int)
     particles_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
     n_particles: qd.Tensor = field(int, shape=(ENVS,))
-    # The particle count and the first sorted index of each chunk of consecutive slots, and of each group of consecutive
-    # chunks (see hash_grid_sizes)
-    chunks_size: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS))
-    chunks_start: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS))
-    groups_size: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
-    groups_start: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
+    # The particle count and the first sorted index of each span of consecutive slots, and of each group of consecutive
+    # spans (see hash_grid_sizes)
+    spans_n_particles: qd.Tensor = field(int, shape=(HASH_SPANS, ENVS))
+    spans_particle_start: qd.Tensor = field(int, shape=(HASH_SPANS, ENVS))
+    groups_n_particles: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
+    groups_particle_start: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
     # The particle each sorted index holds before the particles of each slot are put in ascending order of index
     slots_particles_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
     cell_size: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT)
     grid_res: qd.Tensor = field((int, 3), shape=(), kind=DataKind.CONSTANT)
     # The slot of each particle, -1 for an inactive one (see func_sort_particles_by_slot)
-    particles_slot: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
+    particles_slot_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
 
 
 def hash_grid_sizes(n_slots: int) -> dict[str, int]:
     """Return the sizes a spatial hash grid of a number of slots is built with (see SpatialHashGrid)."""
-    # The slots split into chunks of about the cube root of their number, and the chunks into groups as long, which
+    # The slots split into spans of about the cube root of their number, and the spans into groups as long, which
     # keeps every part of the parallel sum of the slot sizes to that length
     part_len = math.ceil(n_slots ** (1 / 3))
-    n_chunks = math.ceil(n_slots / part_len)
-    return dict(hash_slots=n_slots, hash_chunks=n_chunks, hash_groups=math.ceil(n_chunks / part_len))
+    n_spans = math.ceil(n_slots / part_len)
+    return dict(hash_slots=n_slots, hash_spans=n_spans, hash_groups=math.ceil(n_spans / part_len))
 
 
 @qd.func
@@ -2662,11 +2638,11 @@ def func_hash_sort_particles(particles_pos: qd.Tensor, particles_is_active: qd.T
 
     Called at the top level of a kernel, whose loops it runs in parallel (see func_sort_particles_by_slot).
     """
-    for i_p, i_b in qd.ndrange(particles_pos.shape[0], hash_grid.slot_size.shape[1]):
+    for i_p, i_b in qd.ndrange(particles_pos.shape[0], hash_grid.slots_n_particles.shape[1]):
         i_s = -1
         if particles_is_active[i_p, i_b]:
             i_s = func_hash_pos_to_slot(particles_pos[i_p, i_b], hash_grid)
-        hash_grid.particles_slot[i_p, i_b] = i_s
+        hash_grid.particles_slot_idx[i_p, i_b] = i_s
 
     func_sort_particles_by_slot(hash_grid)
 
@@ -2674,107 +2650,108 @@ def func_hash_sort_particles(particles_pos: qd.Tensor, particles_is_active: qd.T
 @qd.func
 def func_sort_particles_by_slot(hash_grid: SpatialHashGrid):
     """
-    Sort the particles of every environment by the slot `particles_slot` gives them, leaving out those of slot -1.
+    Sort the particles of every environment by the slot `particles_slot_idx` gives them, leaving out those of slot -1.
 
     The particles sorted take the sorted indices 0 to `n_particles - 1`, those of a slot following each other in
     ascending order of index, and `particles_idx` receives the particle of each sorted index. Called at the top level of
     a kernel, whose loops it runs in parallel.
     """
-    n_slots, _B = hash_grid.slot_size.shape[0], hash_grid.slot_size.shape[1]
+    n_slots, B = hash_grid.slots_n_particles.shape[0], hash_grid.slots_n_particles.shape[1]
     # The slot starts are all written before they are read, so the counts alone start from zero
-    for i_s, i_b in qd.ndrange(n_slots, _B):
-        hash_grid.slot_size[i_s, i_b] = 0
+    for i_s, i_b in qd.ndrange(n_slots, B):
+        hash_grid.slots_n_particles[i_s, i_b] = 0
 
-    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot.shape):
-        i_s = hash_grid.particles_slot[i_p, i_b]
+    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot_idx.shape):
+        i_s = hash_grid.particles_slot_idx[i_p, i_b]
         if i_s >= 0:
-            qd.atomic_add(hash_grid.slot_size[i_s, i_b], 1)
+            qd.atomic_add(hash_grid.slots_n_particles[i_s, i_b], 1)
 
     # The slots of each environment are stored in slot order, so that the particles of neighbouring cells are close in
     # memory, and identical environments store the same particle at the same sorted index, which the parallel threads
     # running over the environments of one index read side by side. The slot starts are an exclusive prefix sum of the
-    # slot sizes, summed over chunks of consecutive slots and over groups of consecutive chunks in parallel, so that
-    # the serial part of the sum runs over the groups alone.
-    n_chunks, n_groups = hash_grid.chunks_size.shape[0], hash_grid.groups_size.shape[0]
-    chunk_len = (n_slots + n_chunks - 1) // n_chunks
-    group_len = (n_chunks + n_groups - 1) // n_groups
-    for i_c, i_b in qd.ndrange(n_chunks, _B):
+    # slot sizes, summed over spans of consecutive slots and over groups of consecutive spans in parallel, so that the
+    # serial part of the sum runs over the groups alone.
+    n_spans, n_groups = hash_grid.spans_n_particles.shape[0], hash_grid.groups_n_particles.shape[0]
+    n_slots_span = (n_slots + n_spans - 1) // n_spans
+    n_spans_group = (n_spans + n_groups - 1) // n_groups
+    for i_span, i_b in qd.ndrange(n_spans, B):
         n_particles = 0
-        for i_s in range(i_c * chunk_len, qd.min((i_c + 1) * chunk_len, n_slots)):
-            n_particles = n_particles + hash_grid.slot_size[i_s, i_b]
-        hash_grid.chunks_size[i_c, i_b] = n_particles
+        for i_s in range(i_span * n_slots_span, qd.min((i_span + 1) * n_slots_span, n_slots)):
+            n_particles = n_particles + hash_grid.slots_n_particles[i_s, i_b]
+        hash_grid.spans_n_particles[i_span, i_b] = n_particles
 
-    for i_g, i_b in qd.ndrange(n_groups, _B):
+    for i_group, i_b in qd.ndrange(n_groups, B):
         n_particles = 0
-        for i_c in range(i_g * group_len, qd.min((i_g + 1) * group_len, n_chunks)):
-            n_particles = n_particles + hash_grid.chunks_size[i_c, i_b]
-        hash_grid.groups_size[i_g, i_b] = n_particles
+        for i_span in range(i_group * n_spans_group, qd.min((i_group + 1) * n_spans_group, n_spans)):
+            n_particles = n_particles + hash_grid.spans_n_particles[i_span, i_b]
+        hash_grid.groups_n_particles[i_group, i_b] = n_particles
 
-    for i_b in range(_B):
+    for i_b in range(B):
         n_particles = 0
-        for i_g in range(n_groups):
-            hash_grid.groups_start[i_g, i_b] = n_particles
-            n_particles = n_particles + hash_grid.groups_size[i_g, i_b]
+        for i_group in range(n_groups):
+            hash_grid.groups_particle_start[i_group, i_b] = n_particles
+            n_particles = n_particles + hash_grid.groups_n_particles[i_group, i_b]
         hash_grid.n_particles[i_b] = n_particles
 
-    for i_g, i_b in qd.ndrange(n_groups, _B):
-        n_particles = hash_grid.groups_start[i_g, i_b]
-        for i_c in range(i_g * group_len, qd.min((i_g + 1) * group_len, n_chunks)):
-            hash_grid.chunks_start[i_c, i_b] = n_particles
-            n_particles = n_particles + hash_grid.chunks_size[i_c, i_b]
+    for i_group, i_b in qd.ndrange(n_groups, B):
+        i_p_start = hash_grid.groups_particle_start[i_group, i_b]
+        for i_span in range(i_group * n_spans_group, qd.min((i_group + 1) * n_spans_group, n_spans)):
+            hash_grid.spans_particle_start[i_span, i_b] = i_p_start
+            i_p_start = i_p_start + hash_grid.spans_n_particles[i_span, i_b]
 
-    for i_c, i_b in qd.ndrange(n_chunks, _B):
-        n_particles = hash_grid.chunks_start[i_c, i_b]
-        for i_s in range(i_c * chunk_len, qd.min((i_c + 1) * chunk_len, n_slots)):
-            hash_grid.slot_start[i_s, i_b] = n_particles
-            n_particles = n_particles + hash_grid.slot_size[i_s, i_b]
+    for i_span, i_b in qd.ndrange(n_spans, B):
+        i_p_start = hash_grid.spans_particle_start[i_span, i_b]
+        for i_s in range(i_span * n_slots_span, qd.min((i_span + 1) * n_slots_span, n_slots)):
+            hash_grid.slots_particle_start[i_s, i_b] = i_p_start
+            i_p_start = i_p_start + hash_grid.slots_n_particles[i_s, i_b]
 
-    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot.shape):
-        i_s = hash_grid.particles_slot[i_p, i_b]
+    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot_idx.shape):
+        i_s = hash_grid.particles_slot_idx[i_p, i_b]
         if i_s >= 0:
-            i_r = qd.atomic_add(hash_grid.slot_start[i_s, i_b], 1)
-            hash_grid.slots_particles_idx[i_r, i_b] = i_p
+            i_p_ = qd.atomic_add(hash_grid.slots_particle_start[i_s, i_b], 1)
+            hash_grid.slots_particles_idx[i_p_, i_b] = i_p
 
     # The atomic increments above left every slot start at the end of its range
-    for i_s, i_b in qd.ndrange(n_slots, _B):
-        hash_grid.slot_start[i_s, i_b] = hash_grid.slot_start[i_s, i_b] - hash_grid.slot_size[i_s, i_b]
+    for i_s, i_b in qd.ndrange(n_slots, B):
+        hash_grid.slots_particle_start[i_s, i_b] = (
+            hash_grid.slots_particle_start[i_s, i_b] - hash_grid.slots_n_particles[i_s, i_b]
+        )
 
     # The atomic increments fill each slot in the order the threads reach it, which varies from one run to the next.
     # Ranking the particles of a slot by index fixes the order in which the neighbour queries sum over them, so that
     # the same state steps on bit-identically.
-    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot.shape):
-        i_s = hash_grid.particles_slot[i_p, i_b]
+    for i_p, i_b in qd.ndrange(*hash_grid.particles_slot_idx.shape):
+        i_s = hash_grid.particles_slot_idx[i_p, i_b]
         if i_s >= 0:
-            slot_start = hash_grid.slot_start[i_s, i_b]
+            i_p_start = hash_grid.slots_particle_start[i_s, i_b]
             rank = 0
-            for i_r in range(slot_start, slot_start + hash_grid.slot_size[i_s, i_b]):
-                if hash_grid.slots_particles_idx[i_r, i_b] < i_p:
+            for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
+                if hash_grid.slots_particles_idx[i_p_, i_b] < i_p:
                     rank += 1
-            hash_grid.particles_idx[slot_start + rank, i_b] = i_p
+            hash_grid.particles_idx[i_p_start + rank, i_b] = i_p
 
 
 @qd.func
-def func_hash_pos_to_grid(pos: qd.types.vector(3), hash_grid: SpatialHashGrid):
+def func_hash_pos_to_cell(pos: qd.types.vector(3), hash_grid: SpatialHashGrid):
     """Return the integer coordinates of the cell of the hash grid a position lies in."""
     return qd.floor(pos / hash_grid.cell_size[None], gs.qd_int)
 
 
-# The integer dtype is spelled out since the Genesis integer vector types only exist once Genesis is initialized
 @qd.func
-def func_hash_grid_to_slot(grid_id, hash_grid: SpatialHashGrid):
+def func_hash_grid_to_slot(cell, hash_grid: SpatialHashGrid):
     """
     Return the slot of the hash grid a cell of integer coordinates hashes to.
 
     The grid wraps around along each axis, so that the cells of a run along an axis shorter than the resolution of the
-    grid hash to distinct slots (see func_hash_n_cells).
+    grid hash to distinct slots (see func_count_distinct_cells).
     """
-    return func_hash_cell_to_slot(func_hash_wrap_cell(grid_id, hash_grid), hash_grid)
+    return func_hash_cell_to_slot(func_hash_wrap_cell(cell, hash_grid), hash_grid)
 
 
 @qd.func
-def func_hash_wrap_cell(grid_id, hash_grid: SpatialHashGrid):
+def func_hash_wrap_cell(cell, hash_grid: SpatialHashGrid):
     """Return the cell of integer coordinates wrapped into the grid along each axis."""
-    return grid_id % hash_grid.grid_res[None]
+    return cell % hash_grid.grid_res[None]
 
 
 @qd.func
@@ -2791,7 +2768,7 @@ def func_hash_cell_to_slot(cell, hash_grid: SpatialHashGrid):
 
 
 @qd.func
-def func_hash_n_cells(n_cells: int, hash_grid: SpatialHashGrid):
+def func_count_distinct_cells(n_cells: int, hash_grid: SpatialHashGrid):
     """
     Return how many of a run of consecutive cells along each axis hash to distinct slots, the grid wrapping around.
 
@@ -2803,7 +2780,7 @@ def func_hash_n_cells(n_cells: int, hash_grid: SpatialHashGrid):
 @qd.func
 def func_hash_pos_to_slot(pos: qd.types.vector(3), hash_grid: SpatialHashGrid):
     """Return the slot of the hash grid a position falls in."""
-    return func_hash_grid_to_slot(func_hash_pos_to_grid(pos, hash_grid), hash_grid)
+    return func_hash_grid_to_slot(func_hash_pos_to_cell(pos, hash_grid), hash_grid)
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2835,49 +2812,53 @@ def cubic_spline_1d(x, y, xv):
     n, m = y_2d.shape
     h = np.diff(x)
 
-    # Band storage: only store the non-zero diagonals
-    # band[0] = 2nd lower diagonal (only element at (2, 0))
-    # band[1] = 1st lower diagonal
-    # band[2] = main diagonal
-    # band[3] = 1st upper diagonal
-    # band[4] = 2nd upper diagonal (only element at (n - 3, n - 1))
-    band = np.zeros((5, n), dtype=gs.np_float)
-    rhs = np.zeros((n, m), dtype=gs.np_float)
+    # Not-a-knot reduces to a line through two knots and to the unique parabola through three.
+    # The banded solve below needs at least four.
+    c = np.zeros((n, m), dtype=gs.np_float)
+    if n == 3:
+        c[:] = ((y_2d[2] - y_2d[1]) / h[1] - (y_2d[1] - y_2d[0]) / h[0]) / (h[0] + h[1])
+    elif n > 3:
+        # Band storage: only store the non-zero diagonals
+        # band[0] = 2nd lower diagonal (only element at (2, 0))
+        # band[1] = 1st lower diagonal
+        # band[2] = main diagonal
+        # band[3] = 1st upper diagonal
+        # band[4] = 2nd upper diagonal (only element at (n - 3, n - 1))
+        band = np.zeros((5, n), dtype=gs.np_float)
+        rhs = np.zeros((n, m), dtype=gs.np_float)
 
-    # Not-a-knot boundary conditions
-    band[2, 0], band[3, 0], band[4, 0] = h[1], -(h[0] + h[1]), h[0]
-    band[0, n - 1], band[1, n - 1], band[2, n - 1] = h[-1], -(h[-2] + h[-1]), h[-2]
+        # Not-a-knot boundary conditions
+        band[2, 0], band[3, 0], band[4, 0] = h[1], -(h[0] + h[1]), h[0]
+        band[0, n - 1], band[1, n - 1], band[2, n - 1] = h[-1], -(h[-2] + h[-1]), h[-2]
 
-    # Interior points
-    for i in range(1, n - 1):
-        band[1, i], band[2, i], band[3, i] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
-        rhs[i] = 3 * ((y_2d[i + 1] - y_2d[i]) / h[i] - (y_2d[i] - y_2d[i - 1]) / h[i - 1])
+        # Interior points
+        for i in range(1, n - 1):
+            band[1, i], band[2, i], band[3, i] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
+            rhs[i] = 3 * ((y_2d[i + 1] - y_2d[i]) / h[i] - (y_2d[i] - y_2d[i - 1]) / h[i - 1])
 
-    # Specialized Gaussian elimination with band storage
-    for k in range(n - 1):
-        pivot = band[2, k]
-        if k + 1 < n:
-            factor = band[1, k + 1] / pivot
-            band[2, k + 1] -= factor * band[3, k]
-            if k + 2 < n:
-                band[3, k + 1] -= factor * band[4, k]
-            rhs[k + 1] -= factor * rhs[k]
-        if k == n - 3:
-            factor = band[0, n - 1] / pivot
-            band[1, n - 1] -= factor * band[3, k]
-            band[2, n - 1] -= factor * band[4, k]
-            rhs[n - 1] -= factor * rhs[k]
+        # Specialized Gaussian elimination with band storage
+        for k in range(n - 1):
+            pivot = band[2, k]
+            if k + 1 < n:
+                factor = band[1, k + 1] / pivot
+                band[2, k + 1] -= factor * band[3, k]
+                if k + 2 < n:
+                    band[3, k + 1] -= factor * band[4, k]
+                rhs[k + 1] -= factor * rhs[k]
+            if k == n - 3:
+                factor = band[0, n - 1] / pivot
+                band[1, n - 1] -= factor * band[3, k]
+                band[2, n - 1] -= factor * band[4, k]
+                rhs[n - 1] -= factor * rhs[k]
 
-    # Back substitution
-    c = np.zeros_like(rhs)
-    c[n - 1] = rhs[n - 1] / band[2, n - 1]
-    if n > 1:
+        # Back substitution
+        c[n - 1] = rhs[n - 1] / band[2, n - 1]
         c[n - 2] = (rhs[n - 2] - band[3, n - 2] * c[n - 1]) / band[2, n - 2]
-    for i in range(n - 3, -1, -1):
-        c[i] = rhs[i] - band[3, i] * c[i + 1]
-        if i + 2 < n and band[4, i] != 0:
-            c[i] -= band[4, i] * c[i + 2]
-        c[i] /= band[2, i]
+        for i in range(n - 3, -1, -1):
+            c[i] = rhs[i] - band[3, i] * c[i + 1]
+            if i + 2 < n and band[4, i] != 0:
+                c[i] -= band[4, i] * c[i + 2]
+            c[i] /= band[2, i]
 
     # Solve for b and d
     b = (y_2d[1:] - y_2d[:-1]) / h[:, None] - h[:, None] * (2 * c[:-1] + c[1:]) / 3
@@ -2922,3 +2903,106 @@ def qd_hash01(k0, k1, k2, k3):
     h = h * qd.u32(0x2C1B3C6D)
     h = h ^ (h >> qd.u32(12))
     return qd.cast(h >> qd.u32(8), gs.qd_float) * (1.0 / 16777216.0)
+
+
+def fisheye_angle_range(distortion):
+    """Return the widest angle to the line of sight that a fisheye lens of the Kannala-Brandt model images.
+
+    The image of a ray lies at the distance theta * (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8) from the
+    principal point, in units of the focal lengths. The lens images the angles up to pi, or up to the first angle where
+    that distance stops growing, beyond which the polynomial maps two angles onto one distance.
+
+    Parameters
+    ----------
+    distortion : (4,) float
+        The distortion coefficients (k1, k2, k3, k4).
+
+    Returns
+    -------
+    max_angle : float
+        The widest angle imaged, in radians.
+    max_distance : float
+        The distance from the principal point at which it is imaged, in units of the focal lengths.
+    """
+    k1, k2, k3, k4 = distortion
+    # The slope of the distance, as a polynomial of theta^2, the highest degree first
+    slope_roots = np.roots((9.0 * k4, 7.0 * k3, 5.0 * k2, 3.0 * k1, 1.0))
+    slope_roots = slope_roots[(np.abs(slope_roots.imag) < 1e-12) & (slope_roots.real > 0.0)].real
+    max_angle = np.sqrt(slope_roots).min(initial=np.pi)
+    theta2 = max_angle * max_angle
+    max_distance = max_angle * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4))))
+    return max_angle, max_distance
+
+
+def fisheye_pixels_to_rays(pixels, intrinsics, distortion):
+    """Return the rays that pixels of a fisheye camera see, following the Kannala-Brandt model of OpenCV.
+
+    A ray making an angle theta with the line of sight reaches the image at the distance
+    theta * (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8) from the principal point, in units of the focal
+    lengths. The angle is the root of that polynomial, which a few Newton iterations reach for the small coefficients of
+    a calibrated lens.
+
+    Parameters
+    ----------
+    pixels : (..., 2) float
+        The positions (u, v) in the image, in pixels from its top-left corner, the rows going down.
+    intrinsics : (4,) float
+        The focal lengths and the principal point (fx, fy, cx, cy), in pixels.
+    distortion : (4,) float
+        The distortion coefficients (k1, k2, k3, k4).
+
+    Returns
+    -------
+    rays : (..., 3) float
+        The unit direction of the ray of each pixel, in the frame of the camera of OpenCV: z along the line of sight, x
+        to the right and y down the image.
+    angles : (...,) float
+        The angle of each ray to the line of sight, infinite for a position that no ray reaches (see
+        'fisheye_angle_range').
+    """
+    fx, fy, cx, cy = intrinsics
+    k1, k2, k3, k4 = distortion
+    xy = (pixels - np.array((cx, cy))) / np.array((fx, fy))
+    theta_d = np.linalg.norm(xy, axis=-1)
+    # The distance grows with the angle up to the widest one imaged, within which the Newton iterations stay
+    max_angle, max_distance = fisheye_angle_range(distortion)
+    theta = np.minimum(theta_d, max_angle)
+    for _ in range(10):
+        theta2 = theta * theta
+        residual = theta * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4)))) - theta_d
+        slope = 1.0 + theta2 * (3.0 * k1 + theta2 * (5.0 * k2 + theta2 * (7.0 * k3 + theta2 * 9.0 * k4)))
+        theta = np.clip(theta - residual / np.maximum(slope, 1e-6), 0.0, max_angle)
+    radial = np.divide(xy, theta_d[..., None], out=np.zeros_like(xy), where=theta_d[..., None] > 0.0)
+    rays = np.concatenate((radial * np.sin(theta)[..., None], np.cos(theta)[..., None]), axis=-1)
+    # A position beyond the image of the widest angle sees no ray
+    angles = np.where(theta_d > max_distance, np.inf, theta)
+    return rays, angles
+
+
+def pixels_ray_cosine(res, intrinsics, distortion=None):
+    """Return the cosine of the angle between the ray of each pixel of a camera and its line of sight.
+
+    The cosine converts a distance along the ray of a pixel into a depth along the line of sight. It is negative for a
+    fisheye ray pointing backwards.
+
+    Parameters
+    ----------
+    res : tuple of int, shape (2,)
+        The resolution of the camera, as (width, height).
+    intrinsics : (4,) float
+        The focal lengths and the principal point (fx, fy, cx, cy), in pixels.
+    distortion : (4,) float, optional
+        The distortion coefficients of a fisheye camera (see 'fisheye_pixels_to_rays'), None for a pinhole camera.
+
+    Returns
+    -------
+    cosine : (height, width) float
+        The cosine of each pixel, rows from the top of the image.
+    """
+    width, height = res
+    fx, fy, cx, cy = intrinsics
+    v, u = np.meshgrid(np.arange(height) + 0.5, np.arange(width) + 0.5, indexing="ij")
+    if distortion is not None:
+        rays, _ = fisheye_pixels_to_rays(np.stack((u, v), axis=-1), intrinsics, distortion)
+        return rays[..., 2]
+    return 1.0 / np.sqrt(((u - cx) / fx) ** 2 + ((v - cy) / fy) ** 2 + 1.0)

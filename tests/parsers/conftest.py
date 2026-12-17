@@ -738,6 +738,44 @@ def non_uniform_node_scale_glb(asset_tmp_path):
 
 
 @pytest.fixture
+def two_tori_mjcfs(asset_tmp_path):
+    torus = trimesh.creation.torus(major_radius=0.1, minor_radius=0.03)
+    mjcfs = []
+    # Models "a" and "b" are files stating their mesh files relative to meshdir and assetdir respectively, and "c" is an
+    # XML string stating an absolute path. Every model also carries an inline vertex mesh with an empty file attribute.
+    cases = (
+        ("a", asset_tmp_path / "two_tori" / "two_tori_a.xml", "meshdir"),
+        ("b", asset_tmp_path / "two_tori" / "two_tori_b.xml", "assetdir"),
+        ("c", None, None),
+    )
+    for suffix, mjcf_path, dir_attr in cases:
+        torus_path = asset_tmp_path / f"torus_{suffix}.obj"
+        torus.export(torus_path)
+        mjcf = ET.Element("mujoco", model=f"two_tori_{suffix}")
+        if dir_attr is not None:
+            ET.SubElement(mjcf, "compiler", **{dir_attr: ".."})
+        asset = ET.SubElement(mjcf, "asset")
+        for mesh_name in ("torus_a", "torus_b"):
+            mesh_file = str(torus_path) if mjcf_path is None else torus_path.name
+            ET.SubElement(asset, "mesh", name=mesh_name, file=mesh_file)
+        ET.SubElement(asset, "mesh", name="tet", file="", vertex="0 0 0 0.02 0 0 0 0.02 0 0 0 0.02")
+        worldbody = ET.SubElement(mjcf, "worldbody")
+        body = ET.SubElement(worldbody, "body", name="body")
+        ET.SubElement(body, "freejoint")
+        ET.SubElement(body, "geom", name="torus_a", type="mesh", mesh="torus_a")
+        ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.1")
+        ET.SubElement(body, "geom", name="cap", type="box", size="0.02 0.02 0.02", pos="0 0 0.2", friction="0.5")
+        ET.SubElement(body, "geom", name="tet", type="mesh", mesh="tet", pos="0 0 0.3", friction="0.8")
+        if mjcf_path is None:
+            mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
+        else:
+            mjcf_path.parent.mkdir(exist_ok=True)
+            ET.ElementTree(mjcf).write(mjcf_path)
+            mjcfs.append(str(mjcf_path))
+    return tuple(mjcfs)
+
+
+@pytest.fixture
 def material_mjcf(tmp_path):
     """Generate an MJCF model with materials and geom-level colors."""
     mjcf = ET.Element("mujoco", model="materials")
@@ -1751,31 +1789,6 @@ def collision_filtering_usd(asset_tmp_path):
     ):
         group_b.GetCollidersCollectionAPI().CreateIncludesRel().AddTarget(collider_path)
     group_a.CreateFilteredGroupsRel().AddTarget("/root/collision_groups/B")
-
-    stage.Save()
-    return usd_file
-
-
-@pytest.fixture(scope="session")
-def cross_entity_filtering_usd(asset_tmp_path):
-    """Two separate rigid bodies (split into two entities by add_stage) with a FilteredPairsAPI
-    relationship spanning them."""
-    usd_file = str(asset_tmp_path / "cross_entity_filtering.usda")
-    stage = Usd.Stage.CreateNew(usd_file)
-    UsdGeom.SetStageUpAxis(stage, "Z")
-    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-
-    root_prim = stage.DefinePrim("/root", "Xform")
-    stage.SetDefaultPrim(root_prim)
-
-    for name in ("body_a", "body_b"):
-        cube = UsdGeom.Cube.Define(stage, f"/root/{name}")
-        cube.GetSizeAttr().Set(0.2)
-        UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-    UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath("/root/body_a")).CreateFilteredPairsRel().AddTarget(
-        "/root/body_b"
-    )
 
     stage.Save()
     return usd_file

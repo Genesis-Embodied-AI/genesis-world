@@ -78,8 +78,8 @@ def test_robot_grasp_fem(coup_type, show_viewer):
 
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=BOX_POS,
             size=(0.05, 0.05, 0.05),
+            pos=BOX_POS,
         ),
         material=gs.materials.FEM.Elastic(
             E=5.0e4,

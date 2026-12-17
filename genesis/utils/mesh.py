@@ -3,9 +3,11 @@ import inspect
 import math
 import os
 import weakref
-from functools import lru_cache, wraps
+from collections.abc import Sequence
+from dataclasses import dataclass, fields
+from functools import lru_cache, partial, wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -21,6 +23,7 @@ from PIL import Image
 
 import genesis as gs
 from genesis.constants import TEXTURE_MAP_TYPE
+from genesis.typing import PositiveVec3FType, UnitIntervalVec4Type
 
 from . import geom as gu, serialization
 from .cache import (
@@ -38,6 +41,9 @@ from .cache import (
     register_cache_clear,
 )
 from .misc import get_assets_dir, get_src_dir, unique_rows
+
+if TYPE_CHECKING:
+    from genesis.vis.camera import Camera
 
 # Largest coordinate discrepancy, as a fraction of the bounding-box diagonal, under which two meshes are considered
 # identical by the on-disk caches. Orders of magnitude below the spacing of genuinely distinct geometry, and orders of
@@ -64,7 +70,9 @@ PLANE_MAX_CELL_SIZE = 50.0
 # Number of rays cast to estimate the wall thickness of a mesh, whatever its number of faces. The fraction of the
 # surface thinner than the estimate departs from the quantile asked by an error decreasing as its inverse square root.
 WALL_THICKNESS_N_RAYS = 4096
-# Number of triangles per leaf of the bounding volume hierarchy of 'cast_rays'
+# Latitude and longitude sections of the collision mesh of a capsule.
+COLLISION_CAPSULE_COUNT = (16, 16)
+# Number of triangles per leaf of the bounding volume hierarchy used by 'cast_rays' and 'check_bvh_intersection'
 BVH_LEAF_SIZE = 4
 
 
@@ -74,6 +82,31 @@ def color_f32_to_u8(color) -> np.ndarray:
 
 def color_u8_to_f32(color) -> np.ndarray:
     return np.asarray(color, dtype=np.uint8).astype(np.float32) / 255.0
+
+
+def color_to_rgba(color: "tuple[float, ...] | np.ndarray") -> np.ndarray:
+    """Return one or more colors of one to four channels as RGBA colors.
+
+    A gray or gray-alpha color spans the three color channels, as an image of one or two channels does, and the alpha
+    is 1.0 for a color without one.
+
+    Parameters
+    ----------
+    color : tuple[float, ...] | np.ndarray
+        Color or array of colors along the last axis (gray, gray-alpha, RGB or RGBA), with channels within [0.0, 1.0].
+    """
+    if isinstance(color, np.ndarray):
+        n_channels = color.shape[-1]
+        rgba = np.ones((*color.shape[:-1], 4), dtype=gs.np_float)
+        rgba[..., :3] = color[..., :3] if n_channels >= 3 else color[..., :1]
+        if n_channels in (2, 4):
+            rgba[..., 3] = color[..., -1]
+        return rgba
+    rgba = np.ones(4, dtype=gs.np_float)
+    rgba[:3] = color[:3] if len(color) >= 3 else color[:1]
+    if len(color) in (2, 4):
+        rgba[3] = color[-1]
+    return rgba
 
 
 def hsv_to_rgb(hue: np.ndarray, saturation: float, value: float) -> np.ndarray:
@@ -139,17 +172,29 @@ def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
 
 
+class TrisBVH(NamedTuple):
+    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
+
+    tris: np.ndarray
+    """Triangle vertices of shape (n_tris, 3, 3)."""
+    leaves_tris_idx: np.ndarray
+    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
+    nodes_children_idx: np.ndarray
+    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
+    nodes_lower: np.ndarray
+    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+    nodes_upper: np.ndarray
+    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+
+
 @nb.jit(nopython=True, cache=True)
 def _cast_rays_bvh(
     rays_start: np.ndarray,
     rays_dir: np.ndarray,
     rays_tri_idx_skip: np.ndarray,
-    tris: np.ndarray,
-    leaves_tris_idx: np.ndarray,
-    nodes_children_idx: np.ndarray,
-    nodes_lower: np.ndarray,
-    nodes_upper: np.ndarray,
+    bvh: TrisBVH,
 ) -> np.ndarray:
+    tris, leaves_tris_idx, nodes_children_idx, nodes_lower, nodes_upper = bvh
     eps = np.finfo(np.float64).eps
     n_leaves, n_nodes = len(leaves_tris_idx), len(nodes_lower)
     rays_dist = np.full(len(rays_start), np.inf)
@@ -226,23 +271,13 @@ def _cast_rays_bvh(
     return rays_dist
 
 
-def cast_rays(
-    tris: np.ndarray, rays_start: np.ndarray, rays_dir: np.ndarray, rays_tri_idx_skip: np.ndarray
-) -> np.ndarray:
-    """Compute the distance along each ray to the first triangle it crosses, infinite for a ray crossing none.
-
-    'tris' holds the vertices of each triangle, and 'rays_start' and 'rays_dir' the origin and the direction of each
-    ray, the distance being expressed in units of the direction. Each ray ignores the triangle of index
-    'rays_tri_idx_skip', typically the one it starts from, -1 ignoring none, and counts crossings at positive distance
-    alone. A ray crossing an edge or a vertex shared by several triangles crosses all of them, so it never slips through
-    a closed surface.
-    """
+def build_tris_bvh(tris: np.ndarray) -> TrisBVH:
+    """Build a Morton-ordered bounding volume hierarchy over a set of triangles."""
     n_tris = len(tris)
     tris_center = tris.mean(axis=1)
     centers_lower, centers_upper = tris_center.min(axis=0), tris_center.max(axis=0)
     centers_extent = np.where(centers_upper > centers_lower, centers_upper - centers_lower, 1.0)
-    # The rays are cast against a bounding volume hierarchy, a binary tree over the triangles sorted along the Morton
-    # curve of their centers on a lattice of 1024 cells per axis, whose order keeps nearby triangles together.
+    # Sort triangles along the Morton curve of their centers on a 1024^3 lattice so nearby triangles share leaves
     tris_cell = ((tris_center - centers_lower) * (1023.0 / centers_extent)).astype(np.uint64)
     tris_code = np.zeros(n_tris, dtype=np.uint64)
     axes_shift = np.arange(2, -1, -1, dtype=np.uint64)
@@ -251,8 +286,8 @@ def cast_rays(
         tris_code |= np.bitwise_or.reduce(tris_bit << (np.uint64(3 * i_bit) + axes_shift), axis=1)
     tris_order = np.argsort(tris_code, kind="stable")
 
-    # The nodes are numbered level by level from the leaves up, so that the root comes last. Each level pairs the
-    # consecutive nodes of the level below, the last one moving up unpaired when their number is odd.
+    # Nodes are numbered level by level from the leaves up, so the root comes last. Each level pairs consecutive nodes
+    # of the level below, carrying an odd trailing node up unchanged.
     n_leaves = -(-n_tris // BVH_LEAF_SIZE)
     n_slots_empty = n_leaves * BVH_LEAF_SIZE - n_tris
     leaves_tris_idx = np.concatenate((tris_order, np.full(n_slots_empty, -1))).reshape((n_leaves, BVH_LEAF_SIZE))
@@ -275,16 +310,157 @@ def cast_rays(
         level_lower = np.concatenate((pairs_lower, level_lower[2 * n_pairs :]))
         level_upper = np.concatenate((pairs_upper, level_upper[2 * n_pairs :]))
 
-    return _cast_rays_bvh(
-        rays_start,
-        rays_dir,
-        rays_tri_idx_skip,
-        tris,
-        leaves_tris_idx,
-        np.concatenate(nodes_children_idx),
-        np.concatenate(nodes_lower),
-        np.concatenate(nodes_upper),
+    return TrisBVH(
+        tris=tris,
+        leaves_tris_idx=leaves_tris_idx,
+        nodes_children_idx=np.concatenate(nodes_children_idx),
+        nodes_lower=np.concatenate(nodes_lower),
+        nodes_upper=np.concatenate(nodes_upper),
     )
+
+
+def cast_rays(
+    tris: np.ndarray, rays_start: np.ndarray, rays_dir: np.ndarray, rays_tri_idx_skip: np.ndarray
+) -> np.ndarray:
+    """Compute the distance along each ray to the first triangle it crosses, infinite for a ray crossing none.
+
+    'tris' holds the vertices of each triangle, and 'rays_start' and 'rays_dir' the origin and the direction of each
+    ray, the distance being expressed in units of the direction. Each ray ignores the triangle of index
+    'rays_tri_idx_skip', typically the one it starts from, -1 ignoring none, and counts crossings at positive distance
+    alone. A ray crossing an edge or a vertex shared by several triangles crosses all of them, so it never slips through
+    a closed surface.
+    """
+    return _cast_rays_bvh(rays_start, rays_dir, rays_tri_idx_skip, build_tris_bvh(tris))
+
+
+@nb.jit(nopython=True, cache=True)
+def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
+    for k in range(3):
+        if tri_a[:, k].max() < tri_b[:, k].min() or tri_b[:, k].max() < tri_a[:, k].min():
+            return False
+
+    # Shift to tri_b[0] to avoid cancellation when triangles lie far from the origin
+    a_rel = tri_a - tri_b[0]
+    b_rel = tri_b - tri_b[0]
+    scale = max(np.abs(a_rel).max(), np.abs(b_rel).max())
+
+    # Signed distances of triangle A vertices to the plane of triangle B
+    n_b = np.cross(b_rel[1], b_rel[2])
+    n_b_sq = np.dot(n_b, n_b)
+    if n_b_sq == 0.0:
+        return False
+    s_a = a_rel @ n_b
+    s_a = np.where(np.abs(s_a) <= 1e-12 * np.abs(n_b).sum() * scale, 0.0, s_a)
+    if (s_a > 0.0).all() or (s_a < 0.0).all():
+        return False
+
+    # Signed distances of triangle B vertices to the plane of triangle A
+    n_a = np.cross(a_rel[1] - a_rel[0], a_rel[2] - a_rel[0])
+    n_a_sq = np.dot(n_a, n_a)
+    if n_a_sq == 0.0:
+        return False
+    s_b = (b_rel - a_rel[0]) @ n_a
+    s_b = np.where(np.abs(s_b) <= 1e-12 * np.abs(n_a).sum() * scale, 0.0, s_b)
+    if (s_b > 0.0).all() or (s_b < 0.0).all():
+        return False
+
+    line_dir = np.cross(n_a, n_b)
+    if np.dot(line_dir, line_dir) <= 1e-24 * n_a_sq * n_b_sq:
+        # Coplanar triangles: project onto the two axes orthogonal to the dominant normal component
+        k_drop = int(np.argmax(np.abs(n_b)))
+        kx, ky = (k_drop + 1) % 3, (k_drop + 2) % 3
+        a_2d = np.stack((a_rel[:, kx], a_rel[:, ky]), axis=1)
+        b_2d = np.stack((b_rel[:, kx], b_rel[:, ky]), axis=1)
+        for i in range(3):
+            p0, p1 = a_2d[i], a_2d[(i + 1) % 3]
+            dp = p1 - p0
+            for j in range(3):
+                q0, q1 = b_2d[j], b_2d[(j + 1) % 3]
+                dq = q1 - q0
+                o1 = dp[0] * (q0[1] - p0[1]) - dp[1] * (q0[0] - p0[0])
+                o2 = dp[0] * (q1[1] - p0[1]) - dp[1] * (q1[0] - p0[0])
+                o3 = dq[0] * (p0[1] - q0[1]) - dq[1] * (p0[0] - q0[0])
+                o4 = dq[0] * (p1[1] - q0[1]) - dq[1] * (p1[0] - q0[0])
+                if o1 * o2 < 0.0 and o3 * o4 < 0.0:
+                    return True
+                for orient, e0, e1, pt in ((o1, p0, p1, q0), (o2, p0, p1, q1), (o3, q0, q1, p0), (o4, q0, q1, p1)):
+                    if orient == 0.0 and ((np.minimum(e0, e1) <= pt) & (pt <= np.maximum(e0, e1))).all():
+                        return True
+        next_idx = np.array((1, 2, 0))
+        for pt, tri in ((a_2d[0], b_2d), (b_2d[0], a_2d)):
+            edges = tri[next_idx] - tri
+            rel = pt - tri
+            cross = edges[:, 0] * rel[:, 1] - edges[:, 1] * rel[:, 0]
+            if not ((cross < 0.0).any() and (cross > 0.0).any()):
+                return True
+        return False
+
+    # Non-coplanar triangles: project both plane-cut intervals onto the dominant axis of the intersection line
+    k_axis = int(np.argmax(np.abs(line_dir)))
+    intervals = np.empty((2, 2))
+    for i_side, (proj, dist) in enumerate(((a_rel[:, k_axis], s_a), (b_rel[:, k_axis], s_b))):
+        t_lo, t_hi = np.inf, -np.inf
+        for i in range(3):
+            if dist[i] == 0.0:
+                t_lo, t_hi = min(t_lo, proj[i]), max(t_hi, proj[i])
+            j = (i + 1) % 3
+            if dist[i] * dist[j] < 0.0:
+                t = proj[i] + (proj[j] - proj[i]) * (dist[i] / (dist[i] - dist[j]))
+                t_lo, t_hi = min(t_lo, t), max(t_hi, t)
+        intervals[i_side, 0], intervals[i_side, 1] = t_lo, t_hi
+    return intervals[0, 0] <= intervals[1, 1] and intervals[1, 0] <= intervals[0, 1]
+
+
+@nb.jit(nopython=True, cache=True)
+def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
+    """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
+    tris_a, leaves_tris_idx_a, nodes_children_idx_a, nodes_lower_a, nodes_upper_a = bvh_a
+    tris_b, leaves_tris_idx_b, nodes_children_idx_b, nodes_lower_b, nodes_upper_b = bvh_b
+    n_leaves_a, n_nodes_a = len(leaves_tris_idx_a), len(nodes_lower_a)
+    n_leaves_b, n_nodes_b = len(leaves_tris_idx_b), len(nodes_lower_b)
+    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b + 2
+    max_depth = int(np.ceil(np.log2(n_leaves_a))) + int(np.ceil(np.log2(n_leaves_b))) + 2
+    nodes_stack_a = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_b = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_a[0] = n_nodes_a - 1
+    nodes_stack_b[0] = n_nodes_b - 1
+    n_stack = 1
+
+    while n_stack > 0:
+        n_stack -= 1
+        i_n_a = nodes_stack_a[n_stack]
+        i_n_b = nodes_stack_b[n_stack]
+        if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
+            continue
+
+        is_internal_a = i_n_a >= n_leaves_a
+        is_internal_b = i_n_b >= n_leaves_b
+        if not is_internal_a and not is_internal_b:
+            for i_t_a in leaves_tris_idx_a[i_n_a]:
+                if i_t_a < 0:
+                    break
+                for i_t_b in leaves_tris_idx_b[i_n_b]:
+                    if i_t_b < 0:
+                        break
+                    if _tris_intersect(tris_a[i_t_a], tris_b[i_t_b]):
+                        return True
+            continue
+
+        is_split_a = is_internal_a
+        if is_internal_a and is_internal_b:
+            extent_a = (nodes_upper_a[i_n_a] - nodes_lower_a[i_n_a]).sum()
+            extent_b = (nodes_upper_b[i_n_b] - nodes_lower_b[i_n_b]).sum()
+            is_split_a = extent_a >= extent_b
+
+        if is_split_a:
+            nodes_stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
+            nodes_stack_b[n_stack : n_stack + 2] = i_n_b
+        else:
+            nodes_stack_a[n_stack : n_stack + 2] = i_n_a
+            nodes_stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
+        n_stack += 2
+
+    return False
 
 
 def get_convex_width(verts: np.ndarray, faces: np.ndarray) -> float:
@@ -505,9 +681,12 @@ def compute_sdf_data(mesh, res):
     return sdf_data
 
 
-# Trimesh materials drawing the image textures, by texture and content of their emission, which the rasterizer shares
-# (see 'RasterizerContext.on_rigid'). A weak reference keys the texture, which never matches a later texture reusing
-# the id of a collected one, even while the release of the owned entries is disabled.
+# Trimesh materials drawing the image textures, keyed by texture, then by the factors and the index of refraction of the
+# surface, the content of its emission, its normal map and its occlusion map. The rasterizer draws every mesh sharing a
+# trimesh material with a single material, made with the factors of the first surface it meets (see
+# 'RasterizerContext._sync_shape_nodes'), so these are part of the key of every material. A weak reference keys a
+# texture, which never matches a later texture reusing the id of a collected one, even while the release of the owned
+# entries is disabled.
 _TEXTURE_MATERIALS_CACHE = OwnedCache()
 
 
@@ -524,17 +703,12 @@ def texture_to_rgba(
     The diffuse map holds sRGB uint8 values and the emissive map linear float16 values (see
     ``gs.textures.DynamicTexture``). An image is resized to 'resolution', given as (width, height), and converted from
     its own encoding. A color is sRGB where the surface draws the texture as its base color ('as_base_color') and linear
-    where it draws it as its emission, as for a static texture. A gray or gray-alpha color spans the three color
-    channels, as an image of one or two channels does. An 'opacity' texture gives the alpha in place of that of the
-    texture, as the opacity of a surface does.
+    where it draws it as its emission, as for a static texture, and spans the channels as 'color_to_rgba' does. An
+    'opacity' texture multiplies the alpha of the texture.
     """
     width, height = resolution
     is_image = isinstance(texture, gs.textures.ImageTexture)
-    color = texture.image_color if is_image else texture.color
-    factor = np.ones(4, dtype=gs.np_float)
-    factor[:3] = color[:3] if len(color) >= 3 else color[:1]
-    if len(color) in (2, 4):
-        factor[3] = color[-1]
+    factor = color_to_rgba(texture.image_color if is_image else texture.color)
     if is_image:
         if texture.image_array is None:
             gs.raise_exception(f"A dynamic texture takes no HDR image, got '{texture.image_path}'.")
@@ -555,7 +729,9 @@ def texture_to_rgba(
         rgba[..., :3] = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * rgb ** (1.0 / 2.4) - 0.055)
     rgba = rgba * factor
     if opacity is not None:
-        rgba[..., 3] = texture_to_rgba(opacity, resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False)[..., 0]
+        rgba[..., 3] = (
+            rgba[..., 3] * texture_to_rgba(opacity, resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False)[..., 0]
+        )
     if texture_map_type == TEXTURE_MAP_TYPE.EMISSIVE:
         return rgba.astype(np.float16)
     # 8-bit values wrap around out of range, where a color beyond [0, 1] clamps as the pixels written do
@@ -566,7 +742,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
     texture = surface.get_rgba()
 
     # 'trimesh' uses uvs starting from the top-left corner, so flip them to Genesis' convention. The flip runs at the
-    # precision a mesh stores its uvs at, so a mesh drawn from uvs read back from a file matches the one it was built as.
+    # precision of the uvs of the mesh, so a mesh drawn from uvs read back from a file matches the mesh it came from.
     flipped_uvs = None
     if uvs is not None:
         flipped_uvs = uvs.astype(gs.np_float)
@@ -588,7 +764,18 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
         if isinstance(map_texture, gs.textures.DynamicTexture):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
-            seed = texture_to_rgba(first_variant, map_texture.resolution, TEXTURE_MAP_TYPE.DIFFUSE, as_base_color=True)
+            is_diffuse_base = map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
+            is_opaque = map_texture is texture and surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+            opacity_scale = None if (not is_diffuse_base or is_opaque) else surface.opacity_texture
+            seed = texture_to_rgba(
+                first_variant,
+                map_texture.resolution,
+                TEXTURE_MAP_TYPE.DIFFUSE,
+                as_base_color=True,
+                opacity=opacity_scale,
+            )
+            if is_opaque:
+                seed = seed[..., :3]
         seeds.append(seed)
     texture_seed, emission_seed = seeds
     emissive_kwargs = {}
@@ -612,12 +799,34 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
             )
         elif isinstance(emission, gs.textures.ColorTexture):
             emissive_kwargs = dict(emissiveFactor=emission.color)
+    # A normal map and an occlusion map sample uvs, so they are drawn only when the mesh has them, and only with a PBR
+    # material, since SimpleMaterial has neither channel
+    maps_kwargs = {}
+    # The texture of each map drawn, which keys the material along with the map it fills
+    maps_texture = {}
+    if not isinstance(surface, gs.surfaces.Emission) and flipped_uvs is not None:
+        for map_name, map_texture in (
+            ("normalTexture", surface.normal_texture),
+            ("occlusionTexture", surface.occlusion_texture),
+        ):
+            if isinstance(map_texture, gs.textures.ImageTexture) and map_texture.image_array is not None:
+                assert map_texture.image_array.dtype == np.uint8
+                maps_kwargs[map_name] = Image.fromarray(map_texture.image_array)
+                maps_texture[map_name] = map_texture
+    # The rasterizer reads a factor left unset as 1.0, as glTF specifies, which renders a fully metallic material
+    pbr_material_factory = partial(
+        trimesh.visual.material.PBRMaterial,
+        metallicFactor=surface.metallic_factor,
+        roughnessFactor=surface.roughness_factor,
+        **emissive_kwargs,
+        **maps_kwargs,
+    )
 
     if texture_seed is not None:
         if flipped_uvs is not None:
             # The images of a dynamic texture may turn transparent, which the blending of a PBR material follows
-            material = trimesh.visual.material.PBRMaterial(
-                baseColorTexture=Image.fromarray(texture_seed), baseColorFactor=(255, 255, 255, 255), **emissive_kwargs
+            material = pbr_material_factory(
+                baseColorTexture=Image.fromarray(texture_seed), baseColorFactor=(255, 255, 255, 255)
             )
             visual = trimesh.visual.TextureVisuals(uv=flipped_uvs, material=material)
         else:
@@ -627,35 +836,47 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
                 vertex_colors=np.tile(texture_seed.mean(axis=(0, 1)) / 255.0, [n_verts, 1])
             )
     elif isinstance(texture, gs.textures.ImageTexture):
+        # The color of an image scales its texels
+        image_rgba = color_to_rgba(texture.image_color)
         if flipped_uvs is not None:
             assert texture.image_array.dtype == np.uint8
             material = _TEXTURE_MATERIALS_CACHE.get(
                 texture,
-                (weakref.ref(texture), get_hashkey(emission) if emissive_kwargs else None),
+                (
+                    weakref.ref(texture),
+                    surface.metallic_factor,
+                    surface.roughness_factor,
+                    surface.base_color_factor,
+                    surface.transmission_factor,
+                    surface.ior,
+                    surface.opacity_mode,
+                    get_hashkey(emission) if emissive_kwargs else None,
+                    tuple((map_name, weakref.ref(map_texture)) for map_name, map_texture in maps_texture.items()),
+                ),
                 lambda: (
-                    trimesh.visual.material.PBRMaterial(
+                    pbr_material_factory(
                         baseColorTexture=Image.fromarray(texture.image_array),
-                        baseColorFactor=(255, 255, 255, 255),
-                        **emissive_kwargs,
+                        baseColorFactor=color_f32_to_u8(image_rgba),
                     )
-                    if emissive_kwargs
+                    if emissive_kwargs or maps_kwargs
                     else trimesh.visual.material.SimpleMaterial(
-                        image=Image.fromarray(texture.image_array), diffuse=(1.0, 1.0, 1.0, 1.0)
+                        image=Image.fromarray(texture.image_array), diffuse=image_rgba
                     )
                 ),
             )
             visual = trimesh.visual.TextureVisuals(uv=flipped_uvs, material=material)
         else:
-            # fall back to color texture
-            visual = trimesh.visual.ColorVisuals(vertex_colors=np.tile(texture.mean_color, [n_verts, 1]))
+            # A mesh without uvs takes the mean color of the image
+            visual = trimesh.visual.ColorVisuals(
+                vertex_colors=np.tile(color_to_rgba(texture.mean_color) * image_rgba, [n_verts, 1])
+            )
     elif isinstance(texture, gs.textures.ColorTexture):
         if n_verts is None:
             gs.raise_exception("n_verts is required for color texture.")
-        if emissive_kwargs:
-            # The flat base color applies through a factor, but an image emissive still samples the UVs, so pass them.
-            material = trimesh.visual.material.PBRMaterial(
-                baseColorFactor=color_f32_to_u8(texture.color), **emissive_kwargs
-            )
+        if emissive_kwargs or maps_kwargs:
+            # The flat base color applies through a factor, but an image emissive, a normal map or an occlusion map
+            # still samples the uvs, so pass them.
+            material = pbr_material_factory(baseColorFactor=color_f32_to_u8(texture.color))
             visual = trimesh.visual.TextureVisuals(uv=flipped_uvs, material=material)
         else:
             visual = trimesh.visual.ColorVisuals(vertex_colors=np.tile(np.array(texture.color), [n_verts, 1]))
@@ -690,32 +911,32 @@ def convex_decompose(mesh, coacd_options):
             is_cached_loaded = True
 
     if not is_cached_loaded:
-        with gs.logger.timer("Running convex decomposition."):
-            mesh = coacd.Mesh(mesh.vertices, mesh.faces)
-            args = coacd_options
-            result = coacd.run_coacd(
-                mesh,
-                threshold=args.threshold,
-                max_convex_hull=args.max_convex_hull,
-                preprocess_mode=args.preprocess_mode,
-                preprocess_resolution=args.preprocess_resolution,
-                resolution=args.resolution,
-                mcts_nodes=args.mcts_nodes,
-                mcts_iterations=args.mcts_iterations,
-                mcts_max_depth=args.mcts_max_depth,
-                pca=args.pca,
-                merge=args.merge,
-                decimate=args.decimate,
-                max_ch_vertex=args.max_ch_vertex,
-                extrude=args.extrude,
-                extrude_margin=args.extrude_margin,
-                apx_mode=args.apx_mode,
-                seed=args.seed,
-            )
-            mesh_parts = []
-            for vs, fs in result:
-                mesh_parts.append(trimesh.Trimesh(vs, fs))
-            cache.save({"mesh_parts": mesh_parts, "mesh_scale": mesh_scale})
+        gs.logger.info("Running convex decomposition.")
+        mesh = coacd.Mesh(mesh.vertices, mesh.faces)
+        args = coacd_options
+        result = coacd.run_coacd(
+            mesh,
+            threshold=args.threshold,
+            max_convex_hull=args.max_convex_hull,
+            preprocess_mode=args.preprocess_mode,
+            preprocess_resolution=args.preprocess_resolution,
+            resolution=args.resolution,
+            mcts_nodes=args.mcts_nodes,
+            mcts_iterations=args.mcts_iterations,
+            mcts_max_depth=args.mcts_max_depth,
+            pca=args.pca,
+            merge=args.merge,
+            decimate=args.decimate,
+            max_ch_vertex=args.max_ch_vertex,
+            extrude=args.extrude,
+            extrude_margin=args.extrude_margin,
+            apx_mode=args.apx_mode,
+            seed=args.seed,
+        )
+        mesh_parts = []
+        for vs, fs in result:
+            mesh_parts.append(trimesh.Trimesh(vs, fs))
+        cache.save({"mesh_parts": mesh_parts, "mesh_scale": mesh_scale})
 
     return mesh_parts
 
@@ -780,8 +1001,10 @@ def postprocess_collision_geoms(
 
     cached = _COLLISION_GEOMS_CACHE.get(key)
     if cached is None:
+        # Each geom it returns records in 'sources_idx' the positions of the given geoms it comes from, which hold for
+        # any input sharing the key, unlike the other fields of the given geoms that the cached ones carry
         cached = _postprocess_collision_geoms_impl(
-            g_infos,
+            [{**g_info, "sources_idx": (i_g,)} for i_g, g_info in enumerate(g_infos)],
             decimate,
             decimate_face_num,
             decimate_aggressiveness,
@@ -986,7 +1209,10 @@ def _postprocess_collision_geoms_impl(
             mesh = gs.Mesh.from_trimesh(
                 mesh=tmesh, surface=gs.surfaces.Collision(), metadata=dict(metadata) | {"merged": True}
             )
-            fused_infos.append({**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh)})
+            sources_idx = tuple(i_s for i in fusion_group for i_s in g_infos[i]["sources_idx"])
+            fused_infos.append(
+                {**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh, sources_idx=sources_idx)}
+            )
             geoms_is_fused.append(True)
         g_infos = fused_infos
 
@@ -1121,19 +1347,105 @@ def _load_trimesh_scene_cached(path, group_by_material, mtime) -> "trimesh.Scene
 register_cache_clear(_load_trimesh_scene_cached.cache_clear)
 
 
+class _Asset(serialization.SerializationMixin):
+    # The records travel in the metadata of the meshes, which a file holds as values of any class, so each says how
+    def export(self, exporting: serialization.Exporting) -> dict:
+        return {field.name: exporting.value(getattr(self, field.name), field.type) for field in fields(self)}
+
+    @classmethod
+    def load(cls, raw: dict, loading: serialization.Loading) -> "_Asset":
+        return cls(**{field.name: loading.value(raw[field.name], field.type) for field in fields(cls)})
+
+
+@dataclass(frozen=True)
+class PrimitiveAsset(_Asset):
+    """A geom shaped as a primitive, which a renderer may draw analytically."""
+
+    type: gs.GEOM_TYPE
+    """The primitive shape of the geom."""
+    data: tuple[float, ...]
+    """The parameters of the shape, as the geom states them (see ``RigidGeom.data``): the radius of a sphere, the radius
+    and the height of a cylinder or a capsule, the extents of a box, the normal of a plane."""
+
+
+@dataclass(frozen=True)
+class MeshFileAsset(_Asset):
+    """A geom loaded from a mesh file read as a whole scene of meshes, such as OBJ, STL, PLY or DAE."""
+
+    file: str
+    """The file."""
+    geometry: str | None
+    """The mesh of the file holding the geom, None for the whole file."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file."""
+    is_zup: bool
+    """Whether the file states its vertices with the z axis up, those of a y-up file being turned z-up."""
+
+
+@dataclass(frozen=True)
+class GltfAsset(_Asset):
+    """A geom loaded from a glTF file, whose vertices are those of its nodes, placed as the file places them."""
+
+    file: str
+    """The file."""
+    node: int | None
+    """The node of the file holding the geom, None for every node."""
+    material: int | None
+    """The material of the primitives of the geom, None for every material of the node."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file."""
+    is_zup: bool
+    """Whether the file states its vertices with the z axis up, those of a y-up file being turned z-up."""
+
+
+@dataclass(frozen=True)
+class UsdAsset(_Asset):
+    """A geom loaded from a mesh prim of a USD stage."""
+
+    file: str
+    """The stage."""
+    prim: str
+    """The path of the prim, followed by the name of its geometry subset where the geom is one."""
+    stretch: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
+    """The part of the transform of the prim applied to its vertices, the rest placing the geom."""
+
+
+@dataclass(frozen=True)
+class MjcfAsset(_Asset):
+    """A geom loaded from a mesh asset of an MJCF file, whose vertices MuJoCo moves into a frame of its own."""
+
+    file: str
+    """The mesh file, or the MJCF file for a mesh stated in it."""
+    mesh: str
+    """The name of the mesh asset."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file, before 'pos' and 'quat' move them."""
+    pos: tuple[float, float, float]
+    """The position of the frame of the geom among the scaled vertices of the file."""
+    quat: tuple[float, float, float, float]
+    """The orientation of the frame of the geom among the scaled vertices of the file, the vertices of the geom being
+    those of the file expressed in it."""
+
+
+# What a renderer may load a geom from, the geom of Genesis being the only source of truth for one computed in memory
+GeomAsset = PrimitiveAsset | MeshFileAsset | GltfAsset | UsdAsset | MjcfAsset
+
+
 # Meshes of a file brought to the z-up frame and scaled, kept as long as any mesh built from them lives
 _FILE_TMESHES_CACHE = OwnedCache()
 
 
-def _load_trimesh_geometries(path, group_by_material, scale, is_mesh_zup, mtime) -> "tuple[trimesh.Trimesh, ...]":
-    """Load the meshes of a file, brought to the z-up frame and scaled.
+def _load_trimesh_geometries(
+    path, group_by_material, scale, is_mesh_zup, mtime
+) -> "tuple[tuple[str | None, trimesh.Trimesh], ...]":
+    """Load the meshes of a file, brought to the z-up frame and scaled, with their names, None for a file of one mesh.
 
     Their arrays are read-only, the meshes built from them sharing them (see 'Mesh.from_trimesh'), so that writing
     into them raises rather than changing every one of those meshes.
     """
     scene = _load_trimesh_scene_cached(path, group_by_material, mtime)
-    tmeshes = []
-    for tmesh in scene.geometry.values():
+    geometries = []
+    for name, tmesh in scene.geometry.items():
         if not isinstance(tmesh, trimesh.Trimesh):
             gs.raise_exception(f"Mesh type not supported: {path}")
         tmesh = tmesh.copy(include_cache=True)
@@ -1150,27 +1462,32 @@ def _load_trimesh_geometries(path, group_by_material, scale, is_mesh_zup, mtime)
         for array in (tmesh.vertices, tmesh.faces, tmesh._cache["face_normals"], tmesh._cache["vertex_normals"]):
             if array is not None:
                 array.flags.writeable = False
-        tmeshes.append(tmesh)
-    return tuple(tmeshes)
+        geometries.append((None if len(scene.geometry) == 1 else name, tmesh))
+    return tuple(geometries)
 
 
 def parse_mesh_trimesh(path, group_by_material, scale, is_mesh_zup, surface) -> "list[gs.Mesh]":
     # The meshes of a file are processed once for all the entities instantiating it at one scale, which share them
     key = (path, group_by_material, scale, is_mesh_zup, os.path.getmtime(path))
-    tmeshes = _FILE_TMESHES_CACHE.find(key)
-    if tmeshes is None:
-        tmeshes = _load_trimesh_geometries(*key)
+    geometries = _FILE_TMESHES_CACHE.find(key)
+    if geometries is None:
+        geometries = _load_trimesh_geometries(*key)
+    scale = tuple(np.broadcast_to(scale, 3).tolist())
     meshes = [
         gs.Mesh.from_trimesh(
             mesh=tmesh,
             surface=surface,
-            metadata={"mesh_path": path, "imported_as_zup": is_mesh_zup},
+            metadata={
+                "mesh_path": path,
+                "imported_as_zup": is_mesh_zup,
+                "asset": MeshFileAsset(path, geometry=name, scale=scale, is_zup=is_mesh_zup),
+            },
             share_arrays=True,
         )
-        for tmesh in tmeshes
+        for name, tmesh in geometries
     ]
     for mesh in meshes:
-        _FILE_TMESHES_CACHE.own(mesh, key, tmeshes)
+        _FILE_TMESHES_CACHE.own(mesh, key, geometries)
     return meshes
 
 
@@ -1225,86 +1542,74 @@ def apply_transform(transform, positions, normals=None):
 
 
 def create_frame(
-    origin_radius=0.012, axis_radius=0.005, axis_length=1.0, head_radius=0.01, head_length=0.03, sections=12
-):
-    origin = create_sphere(radius=origin_radius, subdivisions=2)
+    origin_radius: float = 0.012,
+    axis_radius: float = 0.005,
+    axis_length: float = 1.0,
+    head_radius: float = 0.01,
+    head_length: float = 0.03,
+    sections: int = 12,
+) -> trimesh.Trimesh:
+    origin = create_ellipsoid(radii=origin_radius, subdivisions=2)
 
-    x = create_arrow(
-        length=axis_length,
-        radius=axis_radius,
-        l_ratio=head_length / axis_length,
-        r_ratio=head_radius / axis_radius,
-        body_color=(0.7, 0.0, 0.0, 1.0),
-        head_color=(0.7, 0.7, 0.7, 1.0),
-        sections=sections,
-    )
-    y = create_arrow(
-        length=axis_length,
-        radius=axis_radius,
-        l_ratio=head_length / axis_length,
-        r_ratio=head_radius / axis_radius,
-        body_color=(0.0, 0.7, 0.0, 1.0),
-        head_color=(0.7, 0.7, 0.7, 1.0),
-        sections=sections,
-    )
-    z = create_arrow(
-        length=axis_length,
-        radius=axis_radius,
-        l_ratio=head_length / axis_length,
-        r_ratio=head_radius / axis_radius,
-        body_color=(0.0, 0.0, 0.7, 1.0),
-        head_color=(0.7, 0.7, 0.7, 1.0),
-        sections=sections,
-    )
+    # The arrows point along z, then rotate onto x and y
+    axes = []
+    for body_color, euler in (
+        ((0.7, 0.0, 0.0, 1.0), (0.0, 90.0, 0.0)),
+        ((0.0, 0.7, 0.0, 1.0), (-90.0, 0.0, 0.0)),
+        ((0.0, 0.0, 0.7, 1.0), (0.0, 0.0, 0.0)),
+    ):
+        axis = create_arrow(
+            length=axis_length,
+            radius=axis_radius,
+            l_ratio=head_length / axis_length,
+            r_ratio=head_radius / axis_radius,
+            body_color=body_color,
+            head_color=(0.7, 0.7, 0.7, 1.0),
+            sections=sections,
+        )
+        axis.vertices = gu.transform_by_R(axis.vertices, gu.euler_to_R(euler))
+        axes.append(axis)
 
-    x.vertices = gu.transform_by_R(x.vertices, gu.euler_to_R((0.0, 90.0, 0.0)))
-    y.vertices = gu.transform_by_R(y.vertices, gu.euler_to_R((-90.0, 0.0, 0.0)))
-
-    return trimesh.util.concatenate([origin, x, y, z])
+    return trimesh.util.concatenate([origin, *axes])
 
 
-def create_camera_frustum(camera, color):
+def create_camera_frustum(camera: "Camera", color: np.ndarray | Sequence[float]) -> trimesh.Trimesh:
     # camera
-    camera_mesh = load_trimesh(os.path.join(get_src_dir(), "assets", "meshes", "camera/camera.glb"), force="mesh")
+    camera_mesh = load_trimesh(os.path.join(get_assets_dir(), "meshes", "camera", "camera.glb"), force="mesh")
     camera_mesh.visual = camera_mesh.visual.to_color()
     camera_mesh.apply_translation([0.0, 0.0, 1.0])
     camera_mesh.apply_scale(0.05)
 
-    # frustum
-    near_half_height = camera.near * np.tan(np.deg2rad(camera.fov / 2))
-    near_half_width = near_half_height * camera.aspect_ratio
-    far_half_height = camera.far * np.tan(np.deg2rad(camera.fov / 2))
-    far_half_width = far_half_height * camera.aspect_ratio
-
-    # Define the vertices of the frustum
-    vertices = np.array(
-        [
-            [0, 0, 0],  # apex
-            [-near_half_width, -near_half_height, -camera.near],  # near bottom left
-            [near_half_width, -near_half_height, -camera.near],  # near bottom right
-            [near_half_width, near_half_height, -camera.near],  # near top right
-            [-near_half_width, near_half_height, -camera.near],  # near top left
-            [-far_half_width, -far_half_height, -camera.far],  # far bottom left
-            [far_half_width, -far_half_height, -camera.far],  # far bottom right
-            [far_half_width, far_half_height, -camera.far],  # far top right
-            [-far_half_width, far_half_height, -camera.far],  # far top left
-        ]
+    # The frustum, through the boundary of the image between the clipping distances: rays from the pixels along the
+    # edges of the image, from its bottom-left corner around it, in pixels from its top-left corner with the rows going
+    # down. The rays of a pinhole camera span planes between the corners, those of a fisheye camera bend along each
+    # edge, at distances from the camera along each ray.
+    width, height = camera.res
+    (fx, _, cx), (_, fy, cy), _ = camera.intrinsics
+    n_side = 16 if camera.model == "fisheye" else 1
+    sides_pos = np.linspace(0.0, 1.0, n_side, endpoint=False)
+    sides_end = np.ones_like(sides_pos)
+    image_boundary = np.concatenate(
+        (
+            np.stack((width * sides_pos, height * sides_end), axis=-1),
+            np.stack((width * sides_end, height * (1.0 - sides_pos)), axis=-1),
+            np.stack((width * (1.0 - sides_pos), 0.0 * sides_end), axis=-1),
+            np.stack((0.0 * sides_end, height * sides_pos), axis=-1),
+        )
     )
+    if camera.model == "fisheye":
+        rays, _ = gu.fisheye_pixels_to_rays(image_boundary, (fx, fy, cx, cy), camera.distortion)
+    else:
+        rays = np.concatenate(((image_boundary - (cx, cy)) / (fx, fy), np.ones((len(image_boundary), 1))), axis=-1)
+    # From the frame of the camera of OpenCV to that of the camera, which looks along -z with y up
+    rays[:, 1:] *= -1.0
+    vertices = np.concatenate((np.zeros((1, 3)), camera.near * rays, camera.far * rays))
 
-    # Define the faces of the frustum
-    faces = np.array(
-        [
-            # # near face
-            # [1, 2, 3, 4],
-            # # far face
-            # [5, 6, 7, 8],
-            # side face
-            [2, 1, 5, 6],
-            [3, 2, 6, 7],
-            [4, 3, 7, 8],
-            [1, 4, 8, 5],
-        ]
-    )
+    # The side faces of the frustum, between consecutive rays, leaving it open at its near and far ends
+    n_boundary = len(image_boundary)
+    i_v = 1 + np.arange(n_boundary)
+    i_v_next = 1 + (np.arange(n_boundary) + 1) % n_boundary
+    faces = np.stack((i_v_next, i_v, i_v + n_boundary, i_v_next + n_boundary), axis=-1)
 
     # Create the frustum mesh
     frustum_mesh = trimesh.Trimesh(vertices=vertices, faces=faces)
@@ -1330,7 +1635,6 @@ def create_tets_mesh(n_tets=1, halfsize=1.0, quats=None, randomize_halfsize=True
             np.tile(np.random.uniform(0.3, 1.9, size=(n_tets * 4, 1)), [1, vert_per_tet // 4 * 3]).reshape(-1, 3)
             * halfsize
         )
-        # halfsize = np.random.uniform(0.2, 1.9, size=(n_tets * vert_per_tet, 3)) * halfsize
 
     vertices = (
         np.tile(
@@ -1412,11 +1716,18 @@ def _create_unit_sphere_impl(subdivisions):
     return vertices, faces, attrs
 
 
-def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
+def create_ellipsoid(
+    radii: PositiveVec3FType | float, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
+) -> trimesh.Trimesh:
     vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
-    vertices = vertices * radius
+    vertices = vertices * radii
+    # The normal of a surface scaled by 'radii' is scaled by its inverse
+    attrs = {name: normals / radii for name, normals in attrs.items()}
+    for normals in attrs.values():
+        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
     visual = trimesh.visual.ColorVisuals()
-    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    if color is not None:
+        visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)
@@ -1438,6 +1749,37 @@ def create_cylinder(radius, height, sections=None, color=(1.0, 1.0, 1.0, 1.0)):
     vertices = vertices * (radius, radius, height)
     visual = trimesh.visual.ColorVisuals()
     visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+    mesh._cache.id_set()
+    mesh._cache.cache.update(attrs)
+    return mesh
+
+
+@lru_cache(maxsize=32)
+def _create_unit_capsule_impl(count: tuple[int, int] | None):
+    mesh = trimesh.creation.capsule(radius=1.0, height=1.0, count=count)
+    vertices, faces = mesh.vertices.copy(), mesh.faces.copy()
+    attrs = {"vertex_normals": mesh.vertex_normals.copy(), "face_normals": mesh.face_normals.copy()}
+    for data in (vertices, faces, *attrs.values()):
+        data.flags.writeable = False
+    return vertices, faces, attrs
+
+
+def create_capsule(
+    radius: float,
+    height: float,
+    count: tuple[int, int] | None = None,
+    color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0),
+) -> trimesh.Trimesh:
+    vertices, faces, attrs = _create_unit_capsule_impl(count=None if count is None else tuple(count))
+    # Build from the unit capsule (radius=1, height=1) so trimesh's absolute area filter never drops barrel or polar
+    # faces on small capsules. Each vertex lies on the upper (z >= 0.5) or lower (z <= -0.5) hemisphere. Scaling by
+    # 'radius' and shifting each hemisphere center to +/-height/2 preserves every face and vertex normal.
+    vertices = vertices * radius
+    vertices[:, 2] += np.where(vertices[:, 2] >= 0.0, 0.5, -0.5) * (height - radius)
+    visual = trimesh.visual.ColorVisuals()
+    if color is not None:
+        visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)
@@ -1499,6 +1841,228 @@ def create_arrow(
     mesh._cache.id_set()
     mesh._cache.cache["face_normals"] = face_normals
     return mesh
+
+
+ARROW_HEAD_RADIUS_RATIO = 2.0
+ARROW_HEAD_LENGTH_RATIO = 6.0
+
+
+@lru_cache(maxsize=32)
+def _create_circular_arrow_template(
+    arc_angle=1.55 * np.pi,
+    head_r_ratio=ARROW_HEAD_RADIUS_RATIO,
+    head_l_ratio=ARROW_HEAD_LENGTH_RATIO,
+    arc_sections=32,
+    tube_sections=12,
+):
+    """Build unit-ring / unit-tube-radius vertex components and faces for a CCW circular arrow around +Z.
+
+    The open gap between the arrowhead tip and the tube tail is centered on local +X so two orthogonal rings whose
+    reference directions are swapped never intersect.
+    """
+    theta_start = 0.16 * np.pi
+    theta_end = theta_start + arc_angle
+    thetas = np.linspace(theta_start, theta_end, arc_sections + 1)
+    phis = np.linspace(0.0, 2.0 * np.pi, tube_sections, endpoint=False)
+    cos_t, sin_t = np.cos(thetas)[:, None], np.sin(thetas)[:, None]
+    cos_p, sin_p = np.cos(phis)[None, :], np.sin(phis)[None, :]
+
+    ring_centers_tube = np.broadcast_to(
+        np.stack((cos_t, sin_t, np.zeros_like(cos_t)), axis=-1), (len(thetas), tube_sections, 3)
+    ).reshape((-1, 3))
+    tube_offsets_tube = np.stack(
+        (cos_p * cos_t, cos_p * sin_t, np.broadcast_to(sin_p, (len(thetas), tube_sections))), axis=-1
+    ).reshape((-1, 3))
+
+    i_ring = np.arange(arc_sections)[:, None]
+    i_seg = np.arange(tube_sections)[None, :]
+    i_seg_next = (i_seg + 1) % tube_sections
+    v00 = i_ring * tube_sections + i_seg
+    v10 = (i_ring + 1) * tube_sections + i_seg
+    v11 = (i_ring + 1) * tube_sections + i_seg_next
+    v01 = i_ring * tube_sections + i_seg_next
+    tube_faces = np.concatenate(
+        (np.stack((v00, v10, v11), axis=-1).reshape((-1, 3)), np.stack((v00, v11, v01), axis=-1).reshape((-1, 3))),
+        axis=0,
+    )
+
+    # Cap the start of the tube at theta_start; the end meets the base of the arrowhead cone
+    cap_center_idx = len(ring_centers_tube)
+    cap_faces = np.stack(
+        (
+            np.full(tube_sections, cap_center_idx),
+            np.arange(tube_sections),
+            (np.arange(tube_sections) + 1) % tube_sections,
+        ),
+        axis=-1,
+    )
+    body_centers = np.vstack((ring_centers_tube, ((np.cos(theta_start), np.sin(theta_start), 0.0),)))
+    body_offsets = np.vstack((tube_offsets_tube, ((0.0, 0.0, 0.0),)))
+    body_faces = np.vstack((tube_faces, cap_faces))
+
+    # Place the arrowhead cone at theta_end pointing along the counterclockwise tangent
+    cone_verts, cone_faces, _ = _create_unit_cone_impl(sections=tube_sections)
+    cone_verts = cone_verts * (head_r_ratio, head_r_ratio, head_l_ratio)
+    cos_end, sin_end = np.cos(theta_end), np.sin(theta_end)
+    R_head = np.array(
+        (
+            (0.0, cos_end, -sin_end),
+            (0.0, sin_end, cos_end),
+            (1.0, 0.0, 0.0),
+        )
+    )
+    head_centers = np.broadcast_to(np.array((cos_end, sin_end, 0.0)), (len(cone_verts), 3))
+    head_offsets = cone_verts @ R_head.T
+
+    ring_centers = np.vstack((body_centers, head_centers))
+    tube_offsets = np.vstack((body_offsets, head_offsets))
+    faces = np.vstack((body_faces, cone_faces + len(body_centers)))
+    for data in (ring_centers, tube_offsets, faces):
+        data.flags.writeable = False
+    return ring_centers, tube_offsets, faces
+
+
+def create_circular_arrow(
+    radius=1.0,
+    tube_radius=0.02,
+    arc_angle=1.55 * np.pi,
+    head_r_ratio=ARROW_HEAD_RADIUS_RATIO,
+    head_l_ratio=ARROW_HEAD_LENGTH_RATIO,
+    color=(1.0, 1.0, 1.0, 1.0),
+    arc_sections=32,
+    tube_sections=12,
+):
+    """Create a circular arrow revolving counterclockwise around +Z in the XY plane (right-hand rule)."""
+    ring_centers, tube_offsets, faces = _create_circular_arrow_template(
+        arc_angle=arc_angle,
+        head_r_ratio=head_r_ratio,
+        head_l_ratio=head_l_ratio,
+        arc_sections=arc_sections,
+        tube_sections=tube_sections,
+    )
+    vertices = radius * ring_centers + tube_radius * tube_offsets
+    visual = trimesh.visual.ColorVisuals(vertex_colors=np.tile(color_f32_to_u8(color), (len(vertices), 1)))
+    return trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+
+
+def transform_arrows_verts(starts, vecs, radii, is_active=None):
+    """Build batched world vertices and faces for straight arrows with length-independent arrowheads.
+
+    Parameters
+    ----------
+    starts : np.ndarray, shape (n_envs, n_arrows, 3)
+        Start positions of the arrows.
+    vecs : np.ndarray, shape (n_envs, n_arrows, 3)
+        Vectors from the start to the tip of each arrow.
+    radii : np.ndarray, shape (n_envs, n_arrows)
+        Shaft cross-section radii in meters.
+    is_active : np.ndarray | None, shape (n_envs, n_arrows)
+        Optional boolean activity mask. Inactive or zero-length arrows are placed out of sight.
+    """
+    cyl_verts_unit, cyl_faces_unit, _ = _create_unit_cylinder_impl(sections=12)
+    cone_verts_unit, cone_faces_unit, _ = _create_unit_cone_impl(sections=12)
+    cyl_verts_unit = cyl_verts_unit + (0.0, 0.0, 0.5)
+
+    n_envs, n_arrows = starts.shape[:2]
+    l_head = ARROW_HEAD_LENGTH_RATIO * radii
+    r_head = ARROW_HEAD_RADIUS_RATIO * radii
+    lengths = np.linalg.norm(vecs, axis=-1)
+    # Hide arrows whose shaft is shorter than their diameter, head included
+    active = lengths > np.maximum(2.0 * radii, gs.EPS)
+    if is_active is not None:
+        active = active & is_active
+
+    # Collapse inactive arrows to zero size at an active arrow's start so bounds and centroids stay invariant to
+    # buffer padding; move to nowhere only when the whole environment has no active arrows.
+    l_body_g = np.where(active, lengths, 0.0)
+    l_head_g = np.where(active, l_head, 0.0)
+    r_body_g = np.where(active, radii, 0.0)
+    r_head_g = np.where(active, r_head, 0.0)
+    fallback_pos = np.where(
+        active.any(axis=1)[:, None],
+        starts[np.arange(n_envs), np.argmax(active, axis=1)],
+        gu.nowhere(),
+    )
+    starts_g = np.where(active[..., None], starts, fallback_pos[:, None, :])
+    R = gu.z_up_to_R(vecs)
+    RT = R.swapaxes(-1, -2)
+
+    body_scale = np.stack((r_body_g, r_body_g, l_body_g), axis=-1)
+    body_local = body_scale[..., None, :] * cyl_verts_unit
+
+    head_scale_xyz = np.stack((r_head_g, r_head_g, l_head_g), axis=-1)
+    head_local = head_scale_xyz[..., None, :] * cone_verts_unit
+    head_local[..., 2] += l_body_g[..., None]
+
+    arrow_local = np.concatenate((body_local, head_local), axis=-2)
+    verts = (arrow_local @ RT + starts_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    n_cyl = len(cyl_verts_unit)
+    n_verts_arrow = n_cyl + len(cone_verts_unit)
+    arrow_faces_unit = np.vstack((cyl_faces_unit, cone_faces_unit + n_cyl))
+    offsets = (np.arange(n_arrows) * n_verts_arrow)[:, None, None]
+    faces = (arrow_faces_unit[None] + offsets).reshape((-1, 3))
+    return verts, faces
+
+
+def transform_circular_arrows_verts(centers, vecs, radii, is_active=None, up=None):
+    """Build batched world vertices and faces for circular arrows and their axis cylinders.
+
+    Parameters
+    ----------
+    centers : np.ndarray, shape (n_envs, n_arrows, 3)
+        Center positions of the circular arrows.
+    vecs : np.ndarray, shape (n_envs, n_arrows, 3)
+        Axis vectors whose norm gives each ring radius.
+    radii : np.ndarray, shape (n_envs, n_arrows)
+        Tube cross-section radii in meters (clamped at 0.15 * ring_radius for very small rings).
+    is_active : np.ndarray | None, shape (n_envs, n_arrows)
+        Optional boolean activity mask. Inactive or zero-length arrows are placed out of sight.
+    up : np.ndarray | None, shape (n_envs, n_arrows, 3)
+        Optional reference direction placing the open gap along ``up x vec`` (falls back to default basis when zero or
+        collinear with ``vec``).
+    """
+    ring_centers, tube_offsets, ring_faces_unit = _create_circular_arrow_template()
+    axis_verts_unit, axis_faces_unit, _ = _create_unit_cylinder_impl(sections=12)
+
+    n_envs, n_arrows = centers.shape[:2]
+    norms = np.linalg.norm(vecs, axis=-1)
+    # Hide rings whose radius is smaller than their tube diameter, head and axis included
+    active = norms > np.maximum(2.0 * radii, gs.EPS)
+    if is_active is not None:
+        active = active & is_active
+
+    r_eff = np.minimum(radii, 0.15 * norms)
+    # Collapse inactive arrows to zero size at an active arrow's center so bounds and centroids stay invariant to
+    # buffer padding; move to nowhere only when the whole environment has no active arrows.
+    norms_g = np.where(active, norms, 0.0)
+    r_g = np.where(active, r_eff, 0.0)
+    fallback_pos = np.where(
+        active.any(axis=1)[:, None],
+        centers[np.arange(n_envs), np.argmax(active, axis=1)],
+        gu.nowhere(),
+    )
+    centers_g = np.where(active[..., None], centers, fallback_pos[:, None, :])
+    R = gu.z_up_to_R(vecs)
+    if up is not None:
+        vecs_unit = vecs / np.maximum(norms[..., None], gs.EPS)
+        has_up = np.linalg.norm(np.cross(up, vecs_unit), axis=-1) > gs.EPS
+        if has_up.any():
+            R_up = gu.z_up_to_R(vecs, up=up)
+            R = np.where(has_up[..., None, None], R_up, R)
+    RT = R.swapaxes(-1, -2)
+
+    ring_local = norms_g[..., None, None] * ring_centers + r_g[..., None, None] * tube_offsets
+    ring_verts = (ring_local @ RT + centers_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    axis_scale = np.stack((0.6 * r_g, 0.6 * r_g, 2.0 * norms_g), axis=-1)
+    axis_local = axis_scale[..., None, :] * axis_verts_unit
+    axis_verts = (axis_local @ RT + centers_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    arrow_idx = np.arange(n_arrows)[:, None, None]
+    ring_faces = (ring_faces_unit[None] + arrow_idx * len(ring_centers)).reshape((-1, 3))
+    axis_faces = (axis_faces_unit[None] + arrow_idx * len(axis_verts_unit)).reshape((-1, 3))
+    return ring_verts, axis_verts, ring_faces, axis_faces
 
 
 def create_line(start, end, radius=0.002, color=(1.0, 1.0, 1.0, 1.0), sections=12):
@@ -1648,7 +2212,8 @@ def create_plane(
 def generate_tetgen_config_from_morph(morph):
     if not isinstance(morph, gs.options.morphs.TetGenMixin):
         raise TypeError(
-            f"Expected an instance of a class that inherits from TetGenMixin, but got an instance of {type(morph).name}."
+            "Expected an instance of a class that inherits from TetGenMixin, but got an instance of "
+            f"{type(morph).name}."
         )
     return dict(
         order=morph.order,
@@ -1738,39 +2303,6 @@ def tetrahedralize_mesh(mesh, tet_cfg):
     verts, elems, *_ = tet.tetrahedralize(switches=make_tetgen_switches(tet_cfg))
 
     return verts, elems
-
-
-def visualize_tet(tet, mesh, show_surface=True, plot_cell_qual=False):
-    grid = tet.grid
-    if show_surface:
-        grid.plot(show_edges=True)
-    else:
-        # get cell centroids
-        cells = grid.cells.reshape(-1, 5)[:, 1:]
-        cell_center = grid.points[cells].mean(axis=1)
-
-        # extract cells below the 0 xy plane
-        cell_ind = (cell_center[:, 2] < 0.0).nonzero(as_tuple=False)
-        subgrid = grid.extract_cells(cell_ind)
-
-        # advanced plotting
-        if plot_cell_qual:
-            cell_qual = subgrid.compute_cell_quality()["CellQuality"]
-            subgrid.plot(
-                scalars=cell_qual, stitle="Quality", cmap="bwr", clim=[0, 1], flip_scalars=True, show_edges=True
-            )
-        else:
-            # Delaying import of 'pyvista' because it is an optional dependency
-            import pyvista as pv
-
-            faces = np.concatenate([np.full((mesh.faces.shape[0], 1), mesh.faces.shape[1]), mesh.faces], axis=1)
-            pv_data = pv.PolyData(mesh.vertices, faces)
-
-            plotter = pv.Plotter()
-            plotter.add_mesh(subgrid, "lightgrey", lighting=True, show_edges=True)
-            plotter.add_mesh(pv_data, "r", "wireframe")
-            plotter.add_legend([[" Input Mesh ", "r"], [" Tessellated Mesh ", "black"]])
-            plotter.show()
 
 
 def check_exr_compression(exr_path):

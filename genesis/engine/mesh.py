@@ -25,6 +25,7 @@ from genesis.typing import Matrix3x3Type, Vec3FType
 from genesis.utils import serialization
 from genesis.utils.cache import OwnedCache, get_gsd_path, get_hashkey
 from genesis.utils.misc import redirect_libc_stderr
+from genesis.utils.warnings import warn_once
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
@@ -274,7 +275,10 @@ class Mesh(RBC, serialization.SerializationMixin):
 
         verts, faces = remeshed
         self._mesh = trimesh.Trimesh(vertices=verts, faces=faces)
+        # The remeshed vertices carry no uvs, and their visual follows the default surface, as for a mesh loaded back
+        self._uvs = None
         self.clear_visuals()
+        self._mesh.visual = mu.surface_uvs_to_trimesh_visual(self._surface, None, len(verts))
 
     def tetrahedralize(self, tet_cfg):
         """
@@ -522,7 +526,13 @@ class Mesh(RBC, serialization.SerializationMixin):
                         color_factor = tuple(np.array(material.diffuse, dtype=np.float32) / 255.0)
 
                     if material.glossiness is not None:
-                        roughness_factor = (mu.glossiness_to_roughness(material.glossiness),)
+                        # The shininess of a material lies in [0, 1000], which some exporters ignore
+                        glossiness = material.glossiness
+                        if glossiness < 0.0:
+                            mesh_descr = f" of '{metadata['mesh_path']}'" if "mesh_path" in metadata else ""
+                            warn_once(cls, f"The material{mesh_descr} holds a negative shininess, read as 0.")
+                            glossiness = 0.0
+                        roughness_factor = (mu.glossiness_to_roughness(glossiness),)
 
                     opacity = float(material.kwargs.get("d", [1.0])[0])
                     if opacity < 1.0:
@@ -537,10 +547,11 @@ class Mesh(RBC, serialization.SerializationMixin):
                 color_factor = tuple(np.array(visual.main_color, dtype=np.float32) / 255.0)
         elif isinstance(surface.texture, gs.textures.ColorTexture):
             color_factor = surface.texture.color
-        elif (isinstance(visual, trimesh.visual.color.ColorVisuals) and visual.defined) or (
-            isinstance(visual, trimesh.visual.color.VertexColor) and visual.vertex_colors.size > 0
+        elif surface.texture is None and (
+            (isinstance(visual, trimesh.visual.color.ColorVisuals) and visual.defined)
+            or (isinstance(visual, trimesh.visual.color.VertexColor) and visual.vertex_colors.size > 0)
         ):
-            # Color is already vertex-based. It is not only necessary to create a new visual.
+            # Color is already vertex-based, and the surface gives no texture of its own to draw instead
             must_update_surface = False
         else:
             # use white color as default
@@ -633,7 +644,7 @@ class Mesh(RBC, serialization.SerializationMixin):
         )
 
     @classmethod
-    def from_morph_surface(cls, morph, surface=None) -> "list[gs.Mesh]":
+    def from_morph_surface(cls, morph: "gs.morphs.Morph", surface: Surface | None = None) -> "list[gs.Mesh]":
         """
         Create genesis.Mesh objects from morph and surface options.
 
@@ -658,14 +669,19 @@ class Mesh(RBC, serialization.SerializationMixin):
 
             return meshes
 
-        if isinstance(morph, gs.options.morphs.Box):
-            tmesh = mu.create_box(extents=morph.size)
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_sphere(radius=morph.radius)
-        else:
-            gs.raise_exception(f"Morph {morph} not supported by this method.")
+        match morph:
+            case gs.options.morphs.Box():
+                tmesh = mu.create_box(extents=morph.size)
+            case gs.options.morphs.Cylinder():
+                tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+            case gs.options.morphs.Sphere():
+                tmesh = mu.create_ellipsoid(radii=morph.radius)
+            case gs.options.morphs.Capsule():
+                tmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
+            case gs.options.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+            case _:
+                gs.raise_exception(f"Morph {morph} not supported by this method.")
 
         return [cls.from_trimesh(tmesh, surface=surface)]
 
@@ -705,7 +721,17 @@ class Mesh(RBC, serialization.SerializationMixin):
                     and isinstance(value, gs.textures.Texture)
                 ):
                     fields[name] = value
-            self._surface = type(surface)(**fields).model_copy(update=shortcuts)
+            new_surface = type(surface)(**fields).model_copy(update=shortcuts)
+            # A dynamic albedo reads the asset's opacity directly for its None variant (see 'DynamicTextures'), so
+            # switching from a static albedo must not inherit the old static opacity_texture unless explicitly set.
+            if (
+                "opacity_texture" not in surface.model_fields_set
+                and isinstance(new_surface, gs.surfaces.DiffuseSurface)
+                and isinstance(new_surface.get_rgba(), gs.textures.DynamicTexture)
+                and not isinstance(self._surface.get_rgba(), gs.textures.DynamicTexture)
+            ):
+                new_surface.opacity_texture = None
+            self._surface = new_surface
             self.update_trimesh_visual()
         if self._uvs is None and any(
             isinstance(texture, gs.textures.DynamicTexture)
@@ -933,58 +959,58 @@ def _get_sdf_grid(
                 "very long time (>10min) and require large RAM allocation (>20Gb). Please either enable convexify "
                 "or decimation. (see FileMorph options)"
             )
-        with gs.logger.timer(f"Preprocessing SDF of mesh ~<{gsd_path}>~."):
-            lower = verts.min(axis=0)
-            upper = verts.max(axis=0)
-            center = (upper + lower) / 2.0
+        gs.logger.info(f"Preprocessing SDF of mesh ~<{gsd_path}>~.")
+        lower = verts.min(axis=0)
+        upper = verts.max(axis=0)
+        center = (upper + lower) / 2.0
 
-            # The grid spans 'res - 1' cells from the center of its lower node to the center of its upper one
-            grid_size = (n_nodes - 1) * cell_size
-            voxel_lower = center - grid_size / 2.0
-            voxel_upper = center + grid_size / 2.0
-            X, Y, Z = np.meshgrid(
-                *(np.linspace(voxel_lower[i], voxel_upper[i], n_nodes[i]) for i in range(3)), indexing="ij"
+        # The grid spans 'res - 1' cells from the center of its lower node to the center of its upper one
+        grid_size = (n_nodes - 1) * cell_size
+        voxel_lower = center - grid_size / 2.0
+        voxel_upper = center + grid_size / 2.0
+        X, Y, Z = np.meshgrid(
+            *(np.linspace(voxel_lower[i], voxel_upper[i], n_nodes[i]) for i in range(3)), indexing="ij"
+        )
+        query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
+
+        # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
+        signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
+            query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+        )
+        sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
+
+        # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
+        # it is measured against that mesh
+        closest_faces = sdf_closest_faces
+        if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
+            # Unsigned, since the closest faces alone are read
+            _, closest_faces, *_ = igl.signed_distance(
+                query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
             )
-            query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
+        verts_idx = faces[closest_faces]
+        verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
+        sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
 
-            # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
-            signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
-                query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+        T_mesh_to_centered = np.eye(4)
+        T_mesh_to_centered[:3, 3] = -center
+        T_centered_to_sdf = np.eye(4)
+        T_centered_to_sdf[:3, :3] *= (n_nodes - 1) / grid_size
+        T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
+        T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
+
+        # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
+        # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
+        # the field has a kink, it is the gradient on the side of the closest face found.
+        sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
+        if sdf.has_grad:
+            offset = query_points - closest_points
+            dist = np.linalg.norm(offset, axis=-1, keepdims=True)
+            grad = np.where(
+                dist > gs.EPS,
+                np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
+                sdf_tmesh.face_normals[sdf_closest_faces],
             )
-            sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
-
-            # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
-            # it is measured against that mesh
-            closest_faces = sdf_closest_faces
-            if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
-                # Unsigned, since the closest faces alone are read
-                _, closest_faces, *_ = igl.signed_distance(
-                    query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
-                )
-            verts_idx = faces[closest_faces]
-            verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
-            sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
-
-            T_mesh_to_centered = np.eye(4)
-            T_mesh_to_centered[:3, 3] = -center
-            T_centered_to_sdf = np.eye(4)
-            T_centered_to_sdf[:3, :3] *= (n_nodes - 1) / grid_size
-            T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
-            T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
-
-            # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
-            # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
-            # the field has a kink, it is the gradient on the side of the closest face found.
-            sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
-            if sdf.has_grad:
-                offset = query_points - closest_points
-                dist = np.linalg.norm(offset, axis=-1, keepdims=True)
-                grad = np.where(
-                    dist > gs.EPS,
-                    np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
-                    sdf_tmesh.face_normals[sdf_closest_faces],
-                )
-                sdf_grad[:] = grad.reshape((*n_nodes, 3))
+            sdf_grad[:] = grad.reshape((*n_nodes, 3))
 
         sdf_grid = SDFGrid(
             sdf_value, sdf_grad, sdf_closest_verts_idx.reshape(n_nodes), np.max(sdf_value), T_mesh_to_sdf

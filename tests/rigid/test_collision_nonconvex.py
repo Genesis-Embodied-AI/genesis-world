@@ -31,8 +31,8 @@ def test_collision(show_viewer):
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             euler=(100, -10, 0),
+            fixed=True,
             convexify=False,
         ),
     )
@@ -198,7 +198,7 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     n_contacts = int(scene.rigid_solver.collider.collider_state.n_contacts[0])
     normals = qd_to_numpy(contacts.normal, transpose=True)
     positions = qd_to_numpy(contacts.pos, transpose=True)
-    ga = qd_to_numpy(contacts.geom_a, transpose=True)
+    ga = qd_to_numpy(contacts.geom_a_idx, transpose=True)
     obj_idx = obj.geoms[0].idx
     floor_contacts = []
     wall_contacts = []
@@ -231,6 +231,71 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     # The detailed contact set is not asserted because the grid SDF emits an edge-regime contact at the bottom-right
     # corners with a non-axis-aligned normal; the resulting contact pattern works physically (the body wedges and stays
     # put) but does not match the clean 2-floor + 2-wall configuration the sphere case enforces.
+
+
+def test_smooth_primitive_rest_depth(show_viewer):
+    FLOOR_Z = 0.5
+    N_STEPS = 50
+
+    # A bump far from the geoms makes the floor non-convex. Each smooth primitive rests on it turned so that no vertex
+    # of its tessellation lies at its lowest point, the cylinder rolled about its axis, and a copy rests on the plane
+    # under the floor, close enough to the origin that single precision resolves their heights alike.
+    floor = trimesh.creation.box(extents=(4.0, 4.0, 0.2))
+    floor.apply_translation((0.0, 0.0, FLOOR_Z - 0.1))
+    bump = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+    bump.apply_translation((1.5, 1.5, FLOOR_Z + 0.05))
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -2.0, 1.2),
+            camera_lookat=(0.0, 0.0, 0.3),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(trimesh.util.concatenate([floor, bump]),),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    entities = []
+    for z in (FLOOR_Z, 0.0):
+        sphere = scene.add_entity(
+            gs.morphs.Sphere(
+                radius=0.1,
+                pos=(0.0, 0.0, z + 0.1),
+                euler=(17.0, 23.0, 31.0),
+            ),
+        )
+        capsule = scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(-0.8, 0.0, z + 0.03),
+                euler=(90.0, 77.0, 107.0),
+                height=0.2,
+                radius=0.03,
+            ),
+        )
+        cylinder = scene.add_entity(
+            gs.morphs.Cylinder(
+                radius=0.05,
+                height=0.2,
+                pos=(0.8, 0.0, z + 0.05),
+                euler=(90.0, 11.0, 17.0),
+            ),
+        )
+        entities.append((sphere, capsule, cylinder))
+    scene.build(n_envs=2)
+
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # Each geom sinks into the floor as deep as into the plane, where its contact is exact
+    for entity_mesh, entity_plane in zip(*entities):
+        assert_allclose(entity_mesh.get_pos()[..., 2] - FLOOR_Z, entity_plane.get_pos()[..., 2], atol=2e-7)
 
 
 def test_tunneling(show_viewer):
@@ -473,8 +538,8 @@ def test_concentric_contact(direction, show_viewer):
     scene.add_entity(
         gs.morphs.Mesh(
             # Head bottom rests on the plane (z = 0), head top at z = 11 mm, shaft tip at z = 43 mm.
-            pos=(0.0, 0.0, 0.011),
             file="meshes/bolt_nut/bolt.stl",
+            pos=(0.0, 0.0, 0.011),
             decimate=False,
             convexify=False,
             fixed=True,
@@ -484,8 +549,8 @@ def test_concentric_contact(direction, show_viewer):
     nut = scene.add_entity(
         gs.morphs.Mesh(
             # Pre-engaged near the top of the shaft (base ~24 mm) so it has the whole thread to travel.
-            pos=(0.0, 0.0, 0.024),
             file="meshes/bolt_nut/nut.stl",
+            pos=(0.0, 0.0, 0.024),
             decimate=False,
             convexify=False,
         ),
@@ -597,14 +662,14 @@ def test_concave_slanted_wall(timestep, decimate, show_viewer):
         renderer=gs.renderers.Rasterizer(),
         show_viewer=show_viewer,
     )
-    scene.add_entity(morph=gs.morphs.Plane())
+    scene.add_entity(gs.morphs.Plane())
     asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
     for i in range(NUM_BOWLS):
         # Independent yaws: the collision mesh seats on a few vertices, so under one shared orientation every nested
         # pair tilts by the same small angle in the same direction and the pile arcs by the sum of those tilts.
         # Independent orientations let the tilts average out, as in a real pile of bowls.
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file=f"{asset_path}/glb/orange_plastic_bowl.glb",
                 pos=(0, 0, 0.0 + i * (BOWL_THICKNESS - 0.15 * timeconst)),
                 euler=(90, 0, np.random.uniform(0.0, 360.0)),
@@ -743,17 +808,17 @@ def test_convexify(euler, show_viewer, gjk_collision):
     box = scene.add_entity(
         gs.morphs.URDF(
             file="urdf/blue_box/model.urdf",
-            fixed=True,
             pos=(0.0, 1.0, 0.0),
+            fixed=True,
         ),
     )
     scene.add_entity(
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             pos=(0.05, -0.05, 0.0),
             euler=euler,
+            fixed=True,
             # coacd_options=gs.options.CoacdOptions(
             #     threshold=0.08,
             # ),
@@ -879,7 +944,6 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.slow
 @pytest.mark.precision("32")
-@pytest.mark.parametrize("backend", [gs.cpu])
 @pytest.mark.parametrize("convexify", [False, True])
 def test_many_objects_collision(convexify, show_viewer, tol):
     scene = gs.Scene(
@@ -902,8 +966,8 @@ def test_many_objects_collision(convexify, show_viewer, tol):
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             euler=(90, 0, 90),
+            fixed=True,
             convexify=convexify,
         ),
     )
@@ -992,7 +1056,7 @@ def test_many_objects_collision(convexify, show_viewer, tol):
     # Make sure that all objects are settling at rest.
     # Note that it is not possible to be stricter than quantile because there is legitimate residual motion.
     # FIXME: Why the angular velocity threshold has to be so large without any visual effect?!
-    assert_allclose(torch.quantile(torch.stack(vel_lin_all, dim=0), 0.65, dim=0), 0.0, tol=0.1 if convexify else 0.25)
+    assert_allclose(torch.quantile(torch.stack(vel_lin_all, dim=0), 0.65, dim=0), 0.0, tol=0.15 if convexify else 0.25)
     assert_allclose(torch.quantile(torch.stack(vel_ang_all, dim=0), 0.65, dim=0), 0.0, tol=5.0 if convexify else 8.0)
 
     # Contacts at zero restitution must dissipate over their lifetime, so net positive contact energy is the

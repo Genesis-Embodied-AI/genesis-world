@@ -1,6 +1,4 @@
 import ctypes
-import dataclasses
-import datetime
 import functools
 import io
 import logging
@@ -10,12 +8,12 @@ import os
 import random
 import sys
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field
 from importlib import import_module
 from itertools import combinations
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import numpy as np
 import torch
@@ -29,8 +27,8 @@ import quadrants as qd
 from quadrants.lang import kernel_impl
 from quadrants.lang._fast_caching import args_hasher, src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
-from quadrants.lang._template_mapper import TemplateMapper
-from quadrants.lang.kernel import Kernel
+from quadrants.lang._quadrants_callable import QuadrantsCallable
+from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
 from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
 
@@ -483,12 +481,6 @@ def get_src_dir():
     return os.path.dirname(gs.__file__)
 
 
-def get_gen_log_dir():
-    current_time = datetime.datetime.now()
-    unique_id = current_time.strftime("%Y%m%d_%H%M%S_%f")
-    return os.path.join(os.path.dirname(gs.__file__), "gen", "logs", unique_id)
-
-
 def get_assets_dir():
     return os.path.join(get_src_dir(), "assets")
 
@@ -532,7 +524,9 @@ def data_to_array(data, *, to_torch: bool = False, copy: bool | None = None):
             data = data.clone()
         return data if to_torch else tensor_to_array(data)
     if isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray)):
-        # The data is copied as it stands (see 'no_read_guard')
+        # The data is copied as it stands. The module tracking the arrays imports this one, hence the local import.
+        from genesis.engine.state_change import no_read_guard
+
         with no_read_guard():
             return qd_to_torch(data, copy=copy) if to_torch else qd_to_numpy(data, copy=copy)
     if isinstance(data, np.ndarray):
@@ -798,7 +792,7 @@ def indices_to_mask(
     keepdim: bool = True,
     to_torch: bool = True,
     boolean_mask: bool = True,
-    raise_if_fancy: bool = False,
+    allow_fancy: bool = True,
     pair_rows: bool = False,
 ) -> tuple[slice | int | torch.Tensor, ...]:
     """Converts a sequence of slice-like objects into a multi-dimensional mask corresponding to their cross-product.
@@ -815,8 +809,10 @@ def indices_to_mask(
         reads its count of selected entries back from the device, which synchronizes the GPU. Over several axes, a
         kept mask leaves each axis as given, for 'assign_indexed_tensor', while converted indices broadcast into their
         cross-product. Set it to False for a consumer taking indices only, such as a kernel or a read.
-        raise_if_fancy (bool): Whether to raise if the resulting mask requires advanced indexing (aka. fancy
-        indexing), which would make extracting a slice copy.
+        allow_fancy (bool): Whether the mask may use advanced indexing (aka. fancy indexing), which copies on read. When
+        False, raises if any selection requires advanced indexing, and reads a single-element device tensor back to the
+        host to form a slice view. When True, a single-element device tensor stays on the device (unless 'to_torch' is
+        False), avoiding GPU synchronization. Defaults to True.
         pair_rows (bool): Whether an index of two dimensions selects one row of entries per entry of the index before
         it, such as one row of items per environment, instead of taking part in the cross-product. A single row is
         shared by all of them. Defaults to False.
@@ -849,7 +845,13 @@ def indices_to_mask(
                     if isinstance(arg, torch.Tensor):
                         if not boolean_mask and arg.dtype == torch.bool:
                             arg = arg.nonzero()[:, 0]
-                        is_scalar_ = arg.dtype != torch.bool and arg.numel() == 1
+                        # Reading a single-element device tensor back with '.item()' synchronizes the GPU, so keep it
+                        # as an index tensor unless fancy indexing is disallowed or host numpy indexing is requested.
+                        is_scalar_ = (
+                            arg.dtype != torch.bool
+                            and arg.numel() == 1
+                            and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+                        )
                         is_torch_ = True
                     elif isinstance(arg, np.ndarray):
                         is_scalar_ = arg.size == 1
@@ -860,8 +862,8 @@ def indices_to_mask(
                         idx = arg.item() if is_torch_ or is_numpy_ else arg[0]
                         arg = slice(idx, idx + 1 if idx != -1 else None)
                     else:
-                        if raise_if_fancy:
-                            gs.raise_exception("This mask requires advanced indexing but 'raise_if_fancy=True'.")
+                        if not allow_fancy:
+                            gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
                         if not is_torch_ and to_torch:
                             # Must convert masks to torch if not slice or int since torch will do it anyway.
                             # Note that being contiguous is not required and does not affect performance.
@@ -869,6 +871,8 @@ def indices_to_mask(
                             # in-place fills these masks feed take no other width. A caller that goes on to hand its
                             # mask to a kernel pays for a second instantiation of it, this width beside the solver's.
                             arg = torch.tensor(arg, dtype=torch.int64, device=gs.device)
+                        elif is_torch_ and arg.dtype != torch.bool and keepdim and arg.ndim == 0:
+                            arg = arg.reshape((1,))
                         is_tensor[i] = True
                         num_tensors += 1
                 except TypeError:
@@ -946,7 +950,7 @@ def _maybe_transpose_np(arr, value, transpose):
 def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
     if row_mask is None and col_mask is None:
         return out
-    raise_if_fancy = copy is False
+    allow_fancy = copy is not False
     if len(value.shape) < 2:
         if row_mask is not None and col_mask is not None:
             gs.raise_exception("Cannot specify both row and column masks for tensor with 1D batch.")
@@ -954,32 +958,13 @@ def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
             row_mask if col_mask is None else col_mask,
             to_torch=to_torch,
             keepdim=keepdim,
-            raise_if_fancy=raise_if_fancy,
+            allow_fancy=allow_fancy,
         )
     else:
         mask = indices_to_mask(
-            row_mask, col_mask, to_torch=to_torch, keepdim=keepdim, boolean_mask=False, raise_if_fancy=raise_if_fancy
+            row_mask, col_mask, to_torch=to_torch, keepdim=keepdim, boolean_mask=False, allow_fancy=allow_fancy
         )
     return out[mask]
-
-
-# The function each read of a tracked quadrants array calls first, by array, None for none (see '_register_readers')
-_array_readers: Mapping[Any, Callable[[], bool]] | None = None
-
-
-@contextmanager
-def no_read_guard() -> Iterator[None]:
-    """Lift the read guard within the block, the quadrants arrays being read as they stand (see 'qd_to_torch').
-
-    A copy of the data itself, such as a checkpoint or the save of a backward pass, holds what the arrays hold, while a
-    consumer of their values reads them current.
-    """
-    global _array_readers
-    readers, _array_readers = _array_readers, None
-    try:
-        yield
-    finally:
-        _array_readers = readers
 
 
 # TODO: The fixed cost of each call dominates the getters reading small arrays, which a dedicated pass should cut down.
@@ -1004,11 +989,12 @@ def qd_to_torch(
         without raising an exception if not.
     """
     # A read with 'copy=False' is a handle on the memory, whose values its holder reads later, so it always goes on. Any
-    # other read may copy, and returns None for an array neither fresh nor refreshable (see 'ChangeLog.is_fresh').
-    if _array_readers is not None:
-        read = _array_readers.get(value)
-        if read is not None and not read() and copy is not False:
-            return None
+    # other read returns None while an environment it reads is neither fresh nor refreshable. The module tracking the
+    # arrays imports this one, hence the local import.
+    from genesis.engine.state_change import maybe_refresh
+
+    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+        return None
     if isinstance(value, qd.Tensor):
         value = value._unwrap()
 
@@ -1061,25 +1047,6 @@ def qd_to_torch(
     return _apply_masks(tensor, value, row_mask, col_mask, keepdim, copy, to_torch=True)
 
 
-def _register_readers(readers: Mapping[Any, Callable[[], bool]] | None) -> None:
-    """Set the functions 'qd_to_torch' and 'qd_to_numpy' call before reading the arrays they are given for.
-
-    They let the arrays derived from the state refresh as they are read, and a copy of an array that is neither fresh
-    nor refreshable return None (see 'genesis.engine.state_change').
-
-    Parameters
-    ----------
-    readers : Mapping[Any, Callable[[], bool]] | None
-        The function of each array, returning whether its read goes on, kept as given so that it follows the arrays
-        added later, None for none.
-    """
-    global _array_readers
-    _array_readers = readers
-
-
-qd_to_torch.register_readers = _register_readers
-
-
 def qd_to_numpy(
     value: qd.Tensor | qd.Field | qd.Ndarray,
     row_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
@@ -1100,11 +1067,17 @@ def qd_to_numpy(
         copy (bool, optional): Wether to enforce returning a copy no matter what. None to avoid copy if possible
         without raising an exception if not.
     """
+    # A read from the device goes through 'qd_to_torch', which guards it
+    if gs.use_zerocopy.is_supported and gs.backend != gs.cpu:
+        if copy is False:
+            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.backend != gs.cpu'.")
+        tensor = qd_to_torch(value, row_mask, col_mask, keepdim, transpose)
+        return None if tensor is None else tensor_to_array(tensor)
     # See 'qd_to_torch' for the reads returning None
-    if _array_readers is not None:
-        read = _array_readers.get(value)
-        if read is not None and not read() and copy is not False:
-            return None
+    from genesis.engine.state_change import maybe_refresh
+
+    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+        return None
     if isinstance(value, qd.Tensor):
         value = value._unwrap()
 
@@ -1117,11 +1090,6 @@ def qd_to_numpy(
         if copy is False:
             gs.raise_exception("Specifying 'copy=False' is not supported if 'gs.use_zerocopy=False'.")
         array = _maybe_transpose_np(value.to_numpy(), value, transpose)
-        is_copy = True
-    elif gs.backend != gs.cpu:
-        if copy is False:
-            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.backend != gs.cpu'.")
-        array = tensor_to_array(qd_to_torch(value, transpose=transpose))
         is_copy = True
     else:
         try:
@@ -1209,22 +1177,6 @@ def _try_load_fastcache_by_autodiff_mode(kernel, args, key):
 kernel_impl._kernel_impl = _kernel_impl_with_adjoint_callable
 Kernel._try_load_fastcache = _try_load_fastcache_by_autodiff_mode
 
-# FIXME: quadrants#1037 - a kernel keeps the template arguments of every call across 'qd.reset', fields included, so
-# every scene outlives 'gs.destroy'. The mapper is rebuilt on reset, along with the data keyed by its instance ids.
-_kernel_reset = Kernel.reset
-
-
-def _kernel_reset_with_template_args(kernel):
-    _kernel_reset(kernel)
-    # The kernel constructor runs the reset before creating these containers, hence fresh ones
-    kernel.mapper = TemplateMapper(kernel.arg_metas, kernel.template_slot_locations)
-    kernel.used_py_dataclass_parameters_by_key_enforcing = {}
-    kernel._struct_ndarray_launch_info_by_key = {}
-    kernel._struct_primitive_launch_info_by_key = {}
-    kernel._mutable_nd_cached_key = None
-    kernel._mutable_nd_cached_val = []
-
-
 # FIXME: quadrants#1038 - a performance dispatcher keeps the arguments of its last call for the lifetime of the process,
 # so the last scene outlives 'gs.destroy'. They are released on reset, which only costs the next call its shortcut.
 _perf_dispatcher_init = PerformanceDispatcher.__init__
@@ -1241,8 +1193,134 @@ def _perf_dispatcher_init_released_on_reset(dispatcher, *args, **kwargs):
     qd.lang.impl.on_reset(functools.partial(_release_dispatcher_args, weakref.ref(dispatcher)))
 
 
-Kernel.reset = _kernel_reset_with_template_args
 PerformanceDispatcher.__init__ = _perf_dispatcher_init_released_on_reset
+
+
+# FIXME: quadrants#1206 - repeated calls to a compiled kernel with identical arguments still pay 4-13 us of Python
+# dispatch overhead (4 wrapper frames, KernelLaunchContext allocation, fuse_args, mapper.lookup, launch_ctx.copy) even
+# on a 100% LaunchContextBufferCache hit. Bypass that dispatch when the call is already cached, untracked, and pure
+# launch-only; evict entries on program reset or when any referenced argument is garbage-collected.
+class _FastLaunchEntry(NamedTuple):
+    prog: Any
+    t_kernel: Any
+    compiled_kernel_data: Any
+    cached_ctx: Any
+    use_graph: bool
+    lcache: dict
+    args_hash: tuple
+
+
+_quadrants_callable_call = QuadrantsCallable.__call__
+_FAST_LAUNCH_CACHE: dict[tuple, _FastLaunchEntry] = {}
+_FAST_LAUNCH_WEAKREFS: dict[tuple, list[weakref.ref]] = {}
+
+
+def _clear_fast_launch_cache() -> None:
+    _FAST_LAUNCH_CACHE.clear()
+    _FAST_LAUNCH_WEAKREFS.clear()
+
+
+def _evict_fast_launch_entry(key_sig: tuple, _ref: Any = None) -> None:
+    _FAST_LAUNCH_CACHE.pop(key_sig, None)
+    _FAST_LAUNCH_WEAKREFS.pop(key_sig, None)
+
+
+def _quadrants_callable_fast_call(self, *args, **kwargs):
+    kernel = self._primal
+    if isinstance(kernel, Kernel):
+        rt = kernel.runtime
+        if rt.target_tape is None and not rt.fwd_mode_manager:
+            if kwargs:
+                key_sig = (id(self), tuple(map(id, args)), tuple((k, id(v)) for k, v in kwargs.items()))
+            else:
+                key_sig = (id(self), tuple(map(id, args)))
+            entry = _FAST_LAUNCH_CACHE.get(key_sig)
+            if entry is not None:
+                if rt.prog is entry.prog and entry.args_hash in entry.lcache:
+                    # 'prog.launch_kernel' consumes its launch context, so copy from the cached backup on each launch.
+                    launch_ctx = entry.t_kernel.make_launch_context()
+                    launch_ctx.copy(entry.cached_ctx)
+                    launch_ctx.use_graph = entry.use_graph
+                    entry.prog.launch_kernel(entry.compiled_kernel_data, launch_ctx)
+                    return None
+                _FAST_LAUNCH_CACHE.pop(key_sig, None)
+                _FAST_LAUNCH_WEAKREFS.pop(key_sig, None)
+
+    ret = _quadrants_callable_call(self, *args, **kwargs)
+
+    if (
+        isinstance(kernel, Kernel)
+        and kernel.autodiff_mode == AutodiffMode.NONE
+        and not kernel.use_checkpoints
+        and not kernel.return_type
+        and not kernel.has_print
+        and not kernel.graph_do_while_levels
+        and not kernel._mutable_nd_cached_val
+        and "qd_stream" not in kwargs
+        and "_qd_from_checkpoint" not in kwargs
+    ):
+        rt = kernel.runtime
+        prog = rt.prog
+        if rt.target_tape is None and not rt.fwd_mode_manager and prog is not None and not prog.config().debug:
+            compiled_key = kernel.current_launch.compiled_kernel_key
+            if compiled_key is not None:
+                t_kernel = kernel.materialized_kernels.get(compiled_key)
+                compiled_kernel_data = kernel.compiled_kernel_data_by_key.get(compiled_key)
+                lcache = kernel.launch_context_buffer_cache._launch_ctx_cache
+                if t_kernel is not None and compiled_kernel_data is not None and lcache:
+                    py_args = kernel.fuse_args(
+                        is_func=False, is_pyfunc=False, py_args=args, kwargs=kwargs, kernel_compile_context=None
+                    )
+                    unwrap_indices = kernel._tensor_unwrap_indices
+                    if unwrap_indices:
+                        py_args_l = None
+                        for idx in unwrap_indices:
+                            arg = py_args[idx]
+                            if type(arg) in _TENSOR_WRAPPER_TYPES:
+                                if py_args_l is None:
+                                    py_args_l = list(py_args)
+                                py_args_l[idx] = arg._impl
+                        if py_args_l is not None:
+                            py_args = tuple(py_args_l)
+                    args_hash = (id(t_kernel), *[id(a) for a in py_args])
+                    cached_ctx = lcache.get(args_hash)
+                    if cached_ctx is not None:
+                        if kwargs:
+                            key_sig = (
+                                id(self),
+                                tuple(map(id, args)),
+                                tuple((k, id(v)) for k, v in kwargs.items()),
+                            )
+                        else:
+                            key_sig = (id(self), tuple(map(id, args)))
+                        evict = functools.partial(_evict_fast_launch_entry, key_sig)
+                        arg_weakrefs: list[weakref.ref] = [weakref.ref(self, evict)]
+                        can_cache = True
+                        for val in (*args, *kwargs.values()):
+                            val_type = type(val)
+                            if val is None or val_type is bool or (val_type is int and -5 <= val <= 256):
+                                continue
+                            try:
+                                arg_weakrefs.append(weakref.ref(val, evict))
+                            except TypeError:
+                                can_cache = False
+                                break
+                        if can_cache:
+                            _FAST_LAUNCH_CACHE[key_sig] = _FastLaunchEntry(
+                                prog=prog,
+                                t_kernel=t_kernel,
+                                compiled_kernel_data=compiled_kernel_data,
+                                cached_ctx=cached_ctx,
+                                use_graph=kernel.use_graph and _GRAPH_ENABLED,
+                                lcache=lcache,
+                                args_hash=args_hash,
+                            )
+                            _FAST_LAUNCH_WEAKREFS[key_sig] = arg_weakrefs
+    return ret
+
+
+QuadrantsCallable.__call__ = _quadrants_callable_fast_call
+qd.lang.impl.on_reset(_clear_fast_launch_cache)
 
 
 def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor) -> None:
@@ -1254,7 +1332,7 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     """
     if isinstance(value, qd.Tensor):
         value = value._unwrap()
-    if gs.use_zerocopy.is_supported:
+    if gs.use_zerocopy.is_supported and (isinstance(value, qd.Ndarray) or bool(value.shape)):
         view = qd_to_torch(value, copy=False)
         # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
         # which a unified-memory GPU counts as device memory
@@ -1301,53 +1379,28 @@ def qd_add_grad(value: qd.Tensor, grad: torch.Tensor) -> None:
         qd_from_torch(value_grad, data)
 
 
-def qd_zero_grad(value) -> None:
-    """Zero the `.grad` buffers of a Quadrants field/ndarray, of every member of a struct field, or of every
-    grad-bearing slot of a `dataclass` / `@qd.data_oriented` struct-of-arrays.
+def qd_zero_grad(values: Iterable[qd.Tensor | qd.Field | qd.Ndarray]) -> None:
+    """Zero the `.grad` buffer of every given Quadrants array that has one.
 
-    Reverse-mode accumulation in Genesis writes through `qd.atomic_add`, so adjoint buffers must start at zero between
-    consecutive `loss.backward()` calls. Solvers call this from `reset_grad` to clear all owned adjoint storage without
-    enumerating fields by name. Zeroing goes through an in-place `zero_()` on the zero-copy torch view of each grad
-    buffer, a contiguous memset on the underlying device memory, and through `.fill` without zero-copy. The writes are
-    left unsynchronized so a caller can batch many calls under a single flush: on Metal, call `torch.mps.synchronize()`
-    after the batch and before the next quadrants kernel reads the buffers (see set_base_links_quat).
+    The buffers with a zero-copy torch view are zeroed together by one fused in-place `zero_()`, a memset on the
+    underlying device memory, the others through `.fill`. The writes are left unsynchronized so that a caller can batch
+    them with others under a single flush: on Metal, call `torch.mps.synchronize()` after the batch and before the next
+    quadrants kernel reads the buffers (see set_base_links_quat).
     """
-    if value is None:
-        return
-
-    if isinstance(value, qd.StructField):
-        for key in value.keys:
-            qd_zero_grad(value.get_member_field(key))
-        return
-
-    if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
+    grad_views = []
+    for value in values:
         if value.has_grad():
             if gs.use_zerocopy.is_supported:
                 try:
-                    grad_view = qd_to_torch(value.grad, copy=False)
+                    grad_views.append(qd_to_torch(value.grad, copy=False))
                 except ValueError:
                     # A member of an AOS struct field is interleaved with the others, so it has no zero-copy view, and
                     # Quadrants exposes no layout to test beforehand (see 'fill_data' in genesis/utils/data.py)
                     value.grad.fill(0.0)
-                else:
-                    grad_view.zero_()
             else:
                 value.grad.fill(0.0)
-        return
-
-    cls = type(value)
-    if dataclasses.is_dataclass(cls):
-        # The fields alone: a struct also declares its data kind as a class variable (see DataKind in data.py)
-        attr_names = [field.name for field in dataclasses.fields(cls)]
-    else:
-        attr_names = get_own_annotations(cls)
-        if not attr_names:
-            raise_exception(
-                f"qd_zero_grad: expected `qd.Field`, `qd.Ndarray`, or a `dataclass` / `@qd.data_oriented` "
-                f"struct-of-arrays; got `{cls.__name__}`."
-            )
-    for attr_name in attr_names:
-        qd_zero_grad(getattr(value, attr_name, None))
+    if grad_views:
+        torch._foreach_zero_(grad_views)
 
 
 def get_own_annotations(cls: type) -> dict[str, Any]:
@@ -1649,13 +1702,30 @@ def assign_indexed_tensor(
     # See broadcast_tensor for arrays with negative strides
     if isinstance(value, np.ndarray) and any(stride < 0 for stride in value.strides):
         value = value.copy()
+    is_value_scalar = isinstance(value, (int, float))
     # Torch writes no unsigned integer wider than 8 bits through a mask or an index on CPU and CUDA, so such a tensor is
     # written as its signed bits, which is exact.
     if isinstance(tensor, torch.Tensor) and tensor.dtype in _UNSIGNED_TO_SIGNED_DTYPES:
         signed_dtype = _UNSIGNED_TO_SIGNED_DTYPES[tensor.dtype]
-        value = torch.as_tensor(value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        if is_value_scalar and tensor.device.type != "cpu":
+            value = torch.full((), value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        else:
+            value = torch.as_tensor(value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        is_value_scalar = False
         tensor = tensor.view(signed_dtype)
-    is_value_scalar = isinstance(value, (int, float))
+    # On CPU, writing scalars or numpy arrays through a zero-copy numpy view skips PyTorch's index dispatch.
+    if (
+        isinstance(tensor, torch.Tensor)
+        and tensor.device.type == "cpu"
+        and not tensor.requires_grad
+        and (is_value_scalar or isinstance(value, np.ndarray))
+        and all(isinstance(index, (int, slice)) or index is Ellipsis for index in indices)
+    ):
+        try:
+            tensor.numpy()[indices] = value
+            return
+        except (ValueError, TypeError):
+            pass
 
     # A selection holding a boolean mask, its other axes being sliced or selected by indices (see 'boolean_mask' in
     # 'indices_to_mask'), writes through one mask over the selected entries. Indexing by a boolean mask would count its
@@ -1762,6 +1832,9 @@ def assign_indexed_tensor(
             if isinstance(index, torch.Tensor) and index.ndim == 1 and index.dtype == torch.int64:
                 tensor.index_fill_(axis, index, value)
                 return
+        # Assigning a Python scalar through a device index tensor stages a host scalar and synchronizes the device
+        if tensor.device.type != "cpu" and any([isinstance(index, torch.Tensor) for index in indices]):
+            value = torch.full((), value, dtype=tensor.dtype, device=tensor.device)
     repeatable_axes = []
     if not isinstance(tensor, np.ndarray):
         # A loop spares the frame of a comprehension, which the many small writes of the hot path would pay

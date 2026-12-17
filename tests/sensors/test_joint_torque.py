@@ -77,15 +77,16 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
         show_viewer=show_viewer,
     )
     pendulums = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=joint_torque_pendulums,
             default_armature=0.0,
         ),
     )
-    sensor = scene.add_sensor(
+    sensor = pendulums.add_sensor(gs.sensors.JointTorque())
+    damped_sensor = pendulums.add_sensor(
         gs.sensors.JointTorque(
-            entity_idx=pendulums.idx,
-        ),
+            dofs_idx_local=gs.indices.Joint.named("j3", "j4"),
+        )
     )
     scene.build(n_envs=n_envs)
 
@@ -113,6 +114,7 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
 
         tau_s = sensor.read()
         tau_ctrl = pendulums.get_dofs_control_force()
+        assert_allclose(damped_sensor.read(), tau_s[..., 3:], tol=gs.EPS)
 
         # Newton ground truth: the sensor reads the physical effort reaching each link.
         tau_phys = effective_inertia * qacc_num + MASS * GRAVITY * LENGTH * torch.sin(theta_before)
@@ -149,24 +151,20 @@ def test_joint_torque_with_contact(joint_torque_contact_pendulum, show_viewer, t
         show_viewer=show_viewer,
     )
     pendulum = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=joint_torque_contact_pendulum,
             default_armature=0.0,
         ),
     )
     # Box face at x=0.75; the mass (sphere r=0.05) at theta=pi/4 sits at x=0.707, so contact is active from step 1.
     scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.85, 0.0, -0.70),
+        gs.morphs.Box(
             size=(0.2, 0.5, 0.2),
+            pos=(0.85, 0.0, -0.70),
             fixed=True,
         ),
     )
-    sensor = scene.add_sensor(
-        gs.sensors.JointTorque(
-            entity_idx=pendulum.idx,
-        ),
-    )
+    sensor = pendulum.add_sensor(gs.sensors.JointTorque())
     scene.build(n_envs=n_envs)
 
     # Start at 45 deg already touching the wall; positive torque keeps pressing into it.

@@ -16,7 +16,8 @@ import trimesh
 import genesis as gs
 from genesis.engine.scene import SCENE_FORMAT, description_digest
 from genesis.ext import urdfpy
-from genesis.recorders.trajectory import CHUNK_MAGIC, TRAJECTORY_FORMAT, Trajectory
+from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
+from genesis.utils.data import DataKind
 from genesis.utils.misc import get_assets_dir
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
 
@@ -41,25 +42,25 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     # Lands on the plane within the first steps, so contacts and their warm start are part of the state
     scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.15),
         ),
     )
     # Articulated, driven, and tied by an equality, so joints, control targets and constraints are all part of it
     scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=ET.tostring(mimic_hinges, encoding="unicode"),
             pos=(0.6, 0.0, 0.5),
         ),
     )
     # A convex mesh, whose contacts with the plane go through the general narrowphase
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.05,
             pos=(0.0, 0.6, 0.1),
@@ -69,9 +70,9 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
     # after another scene in the same process, so a gradient scene holds a rigid box there.
     scene.add_entity(
         morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
             pos=(0.0, -0.6, 0.5),
             quat=(1.0, 0.0, 0.0, 1.0),
-            size=(0.1, 0.1, 0.1),
         ),
         material=gs.materials.Rigid() if requires_grad else gs.materials.Kinematic(),
     )
@@ -80,7 +81,7 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
 
 @pytest.mark.parametrize("model_name", ["free_boxes_and_slider"])
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_export_and_load_rigid(
+def test_export_and_load(
     n_envs, xml_path, mimic_hinges, urdf_with_external_assets, xacro_robot, tmp_path, show_viewer, caplog
 ):
     scene = gs.Scene(
@@ -94,12 +95,12 @@ def test_export_and_load_rigid(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.Rigid(
             friction=0.7,
@@ -112,8 +113,8 @@ def test_export_and_load_rigid(
     )
     payload = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.9),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.9),
             fixed=True,
             batch_fixed_verts=True,
         ),
@@ -129,14 +130,14 @@ def test_export_and_load_rigid(
         pos=(0.0, 0.0, 0.2),
     )
     brick = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
         ),
     )
     # Articulated and tied by an equality, so the per-degree-of-freedom arrays and the constraints both travel
     # non-trivially.
     articulated = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=ET.tostring(mimic_hinges, encoding="unicode"),
             pos=(-0.5, 0.0, 0.5),
         ),
@@ -145,7 +146,7 @@ def test_export_and_load_rigid(
     pieces = [trimesh.creation.box(extents=(0.08, 0.08, 0.08)) for _ in range(2)]
     pieces[1].apply_translation((0.1, 0.0, 0.0))
     mesh_set = scene.add_entity(
-        morph=gs.morphs.MeshSet(
+        gs.morphs.MeshSet(
             files=pieces,
             pos=(0.0, 0.5, 0.5),
         ),
@@ -180,7 +181,7 @@ def test_export_and_load_rigid(
     # A height field, coefficients only the asset states, and a variant per environment, none of it held by a link.
     # Placed away from the rest so none of them ever meets another.
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=1.0,
             vertical_scale=0.2,
             height_field=torch.zeros((8, 8)),
@@ -188,20 +189,20 @@ def test_export_and_load_rigid(
         ),
     )
     drone = scene.add_entity(
-        morph=gs.morphs.Drone(
+        gs.morphs.Drone(
             file="urdf/drones/cf2x.urdf",
             pos=(20.0, 20.0, 1.0),
         ),
     )
     heterogeneous = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Box(
-                pos=(30.0, 30.0, 1.0),
                 size=(0.2, 0.2, 0.2),
+                pos=(30.0, 30.0, 1.0),
             ),
             gs.morphs.Box(
-                pos=(30.0, 30.0, 1.0),
                 size=(0.3, 0.1, 0.2),
+                pos=(30.0, 30.0, 1.0),
             ),
         ),
     )
@@ -214,7 +215,7 @@ def test_export_and_load_rigid(
     )
     # A second entity from the same asset as 'anchored', so both share its geometry in the written file
     twin = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.05,
             pos=(0.0, -1.4, 0.7),
@@ -224,17 +225,17 @@ def test_export_and_load_rigid(
     )
     # An entity attached to another is simulated as one tree with it, so a restored scene must hold the pair
     holder = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
             pos=(50.0, 50.0, 1.0),
             quat=(1.0, 0.0, 0.0, 1.0),
             fixed=True,
-            size=(0.2, 0.2, 0.2),
         ),
     )
     mounted = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(50.0, 50.0, 1.3),
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
+            pos=(50.0, 50.0, 1.3),
         ),
     )
     mounted.attach(
@@ -266,7 +267,7 @@ def test_export_and_load_rigid(
     )
     # A XACRO is expanded at creation, so this morph holds the model its file was parsed into
     expanded = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=xacro_robot,
             pos=(70.0, 70.0, 1.0),
         ),
@@ -274,7 +275,7 @@ def test_export_and_load_rigid(
     # An asset may name a mesh outside its own directory, which the mesh states as an absolute path of its own
     urdf_node = ET.fromstring(urdf_with_external_assets)
     far_mesh = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=urdfpy.URDF._from_xml(urdf_node, urdf_node, path=str(tmp_path)),
             pos=(80.0, 80.0, 1.0),
         ),
@@ -283,8 +284,8 @@ def test_export_and_load_rigid(
     # dynamic texture showing the textures of the asset.
     gltf_camera = scene.add_entity(
         morph=gs.morphs.Mesh(
-            pos=(90.0, 90.0, 1.0),
             file="meshes/camera/camera.glb",
+            pos=(90.0, 90.0, 1.0),
             file_meshes_are_zup=True,
         ),
         surface=gs.surfaces.Default(
@@ -295,18 +296,14 @@ def test_export_and_load_rigid(
     )
     # The same document given inline rather than as a model built in memory
     inline_urdf = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=urdf_with_external_assets,
             pos=(100.0, 100.0, 1.0),
         ),
     )
     # A sensor and a recorder observe the scene rather than taking part in it, and a file holds no code to run.
     # All three are written without.
-    scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        ),
-    )
+    box.add_sensor(gs.sensors.IMU())
     scene.add_recorder(
         data_func=box.get_pos,
         rec_options=gs.recorders.CSVFile(
@@ -481,9 +478,100 @@ def test_export_and_load_rigid(
     left_out = " ".join(record.getMessage() for record in caplog.records)
     assert "visual vertices" not in left_out and "dynamic textures" not in left_out
 
+    # Particle, finite element and hybrid entities need substeps far below the time step of the rigid scene, so they
+    # stand in a scene of their own
+    deformable_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=2e-3,
+            substeps=10,
+        ),
+        show_viewer=show_viewer,
+    )
+    # A random sampler draws other particles at every resolution, so only the particles of the file reproduce them
+    mpm_cube = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.5, -0.5, 0.2),
+        ),
+        material=gs.materials.MPM.Elastic(
+            sampler="random",
+        ),
+    )
+    sph_liquid = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.5, 0.5, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    pbd_liquid = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.5, -0.5, 0.2),
+        ),
+        material=gs.materials.PBD.Liquid(),
+    )
+    pbd_cloth = deformable_scene.add_entity(
+        morph=gs.morphs.Mesh(
+            file="meshes/cloth.obj",
+            pos=(0.5, 0.5, 0.5),
+            scale=0.3,
+        ),
+        material=gs.materials.PBD.Cloth(),
+    )
+    pbd_elastic = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.5, 0.2),
+        ),
+        material=gs.materials.PBD.Elastic(),
+    )
+    fem_spec = gs.entities.FEM(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, -0.5, 0.2),
+        ),
+        material=gs.materials.FEM.Elastic(),
+    )
+    fem_spec.select(gs.indices.Vertex.at(0)).set_is_fixed(True)
+    fem_cube = deformable_scene.add_entity(spec=fem_spec)
+    hybrid_arm = deformable_scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(0.0, 0.0, 0.3),
+            scale=0.2,
+            fixed=True,
+        ),
+        material=gs.materials.Hybrid(
+            material_rigid=gs.materials.Rigid(
+                gravity_compensation=1.0,
+            ),
+            material_soft=gs.materials.MPM.Muscle(),
+        ),
+    )
+    deformable_path = tmp_path / f"deformable{SCENE_FORMAT}"
+    deformable_scene.export(deformable_path)
+    restored_deformable = gs.Scene.load(deformable_path)
+    # The loaded scene holds the description it was exported from, and simulates as the original one does
+    assert description_digest(restored_deformable.desc) == description_digest(deformable_scene.desc)
+    deformable_scene.build(n_envs=n_envs)
+    restored_deformable.build(n_envs=n_envs)
+    for _ in range(10):
+        deformable_scene.step()
+        restored_deformable.step()
+    for entity in (mpm_cube, sph_liquid, pbd_liquid, pbd_cloth, hybrid_arm.part_soft):
+        assert_equal(restored_deformable.get_entity(entity.name).get_particles_pos(), entity.get_particles_pos())
+    # The elements of a PBD elastic entity sum their corrections on the shared vertices atomically, in an order that
+    # varies between runs on CPU
+    restored_elastic_pos = restored_deformable.get_entity(pbd_elastic.name).get_particles_pos()
+    assert_allclose(restored_elastic_pos, pbd_elastic.get_particles_pos(), tol=gs.EPS)
+    assert_equal(restored_deformable.get_entity(fem_cube.name).get_verts_pos(), fem_cube.get_verts_pos())
+    restored_arm_rigid = restored_deformable.get_entity(hybrid_arm.part_rigid.name)
+    assert_equal(restored_arm_rigid.get_qpos(), hybrid_arm.part_rigid.get_qpos())
+
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_export_before_build(n_envs, checkpoint_scene, tmp_path, caplog):
+def test_export_unbuilt_scene(n_envs, checkpoint_scene, tmp_path, caplog):
     scene = checkpoint_scene
     box = scene.entities[1]
     # Adding an entity resolves its description, so a scene is written before its build as readily as after. The scene
@@ -548,7 +636,7 @@ def test_export_before_build(n_envs, checkpoint_scene, tmp_path, caplog):
 
 
 @pytest.mark.required
-def test_load_rejects_damaged_file(checkpoint_scene, tmp_path):
+def test_load_damaged_file_rejection(checkpoint_scene, tmp_path):
     exported = tmp_path / f"authored{SCENE_FORMAT}"
     checkpoint_scene.export(exported)
 
@@ -637,16 +725,59 @@ def test_load_rejects_damaged_file(checkpoint_scene, tmp_path):
     with pytest.raises(gs.GenesisException, match="holds a str where a float was declared"):
         gs.Scene.load(exported)
 
+    # An entity stands for its solver by the class of its description, so a description another solver writes is
+    # rejected by the solver of its spec, even where the fields of both classes agree.
+    deformable_scene = gs.Scene()
+    for i_e, material in enumerate(
+        (gs.materials.SPH.Liquid(), gs.materials.MPM.Elastic(), gs.materials.PBD.Liquid(), gs.materials.FEM.Elastic())
+    ):
+        deformable_scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(0.3 * i_e, 0.0, 0.2),
+            ),
+            material=material,
+        )
+    deformable_scene.add_entity(
+        morph=gs.morphs.Mesh(
+            file="meshes/duck.obj",
+            scale=0.1,
+            pos=(-0.3, 0.0, 0.3),
+        ),
+        material=gs.materials.Hybrid(
+            material_rigid=gs.materials.Rigid(),
+            material_soft=gs.materials.MPM.Muscle(),
+        ),
+    )
+    exported = tmp_path / f"deformable{SCENE_FORMAT}"
+    deformable_scene.export(exported)
+    with zipfile.ZipFile(exported) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    original = json.loads(members[MANIFEST_NAME])
+    for desc_cls_name, swapped_cls_name, refusal in (
+        ("SPHEntityDescription", "MPMEntityDescription", "SPHEntity cannot be described by MPM"),
+        ("MPMEntityDescription", "SPHEntityDescription", "MPMEntity cannot be described by SPH"),
+        ("PBDEntityDescription", "SPHEntityDescription", "PBDParticleEntity cannot be described by SPH"),
+        ("FEMEntityDescription", "RigidEntityDescription", "FEMEntity cannot be described by Rigid"),
+        ("HybridEntityDescription", "RigidEntityDescription", "HybridEntity cannot be described by Rigid"),
+    ):
+        manifest = deepcopy(original)
+        entities = manifest["held"]["scene"]["entities"]
+        next(entity for entity in entities if entity["@"] == desc_cls_name)["@"] = swapped_cls_name
+        members[MANIFEST_NAME] = json.dumps(manifest).encode()
+        with zipfile.ZipFile(exported, "w") as archive:
+            for name, content in members.items():
+                archive.writestr(name, content)
+        with pytest.raises(gs.GenesisException, match=refusal):
+            gs.Scene.load(exported)
+
 
 @pytest.mark.required
-def test_export_rejects_unsupported_physics(checkpoint_scene, tmp_path):
+def test_export_unsupported_physics_rejection(checkpoint_scene, tmp_path):
     # A scene holding what alters the simulation is rejected by name, since a file leaving it out would restore
-    # other physics. No description carries a particle entity either.
-    checkpoint_scene.add_entity(
-        morph=gs.morphs.Box(pos=(0.5, 0.5, 0.8), size=(0.1, 0.1, 0.1)), material=gs.materials.MPM.Elastic()
-    )
+    # other physics.
     checkpoint_scene.add_force_field(gs.force_fields.Wind(direction=(1.0, 0.0, 0.0)))
-    with pytest.raises(gs.GenesisException, match="1 MPMEntity, 1 Wind cannot be exported"):
+    with pytest.raises(gs.GenesisException, match="1 Wind cannot be exported"):
         checkpoint_scene.export(tmp_path / f"wind{SCENE_FORMAT}")
 
 
@@ -657,8 +788,6 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     ARRAYS_NAMES = ("rigid_info.qpos", "dyn_state.dofs.vel", "dyn_state.fixed_roots.pos")
     scene = checkpoint_scene
     box, arm, ghost = scene.entities[1], scene.entities[2], scene.entities[4]
-    with pytest.raises(gs.GenesisException):
-        pickle.dumps(scene)
     scene.build(n_envs=n_envs)
     arm.control_dofs_position([0.3, -0.3])
     for _ in range(20):
@@ -828,6 +957,9 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         times.append(scene.get_time())
         contacts.append(box.get_contacts())
         dofs_accs.append(scene.rigid_solver.get_dofs_acc())
+        # The last frame follows the step consuming this wrench, so a replay from it steps without
+        if i_step == N_STEPS - 2:
+            box.base_link.apply_external_force((0.0, 0.0, 5.0))
         scene.step()
     final_state = scene.rigid_solver.get_state()
     final_force = box.get_contacts()["force_a"]
@@ -987,6 +1119,172 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         file.write(b"GSTRAJ3\n" + data[len(b"GSTRAJ3\n") :])
     with pytest.raises(gs.GenesisException, match="version 3 of the trajectory format"):
         Trajectory(cut_path, scene=replay_scene)
+
+    # The particle and finite element solvers log their state as well. They need substeps the rigid scene runs
+    # without, so they fall in a scene of their own.
+    deformable_scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=2e-3,
+            substeps=10,
+        ),
+        show_viewer=show_viewer,
+    )
+    plane = deformable_scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    mpm_cube = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-0.3, 0.0, 0.2),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    fem_cube = deformable_scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.3, 0.0, 0.2),
+        ),
+        material=gs.materials.FEM.Elastic(),
+    )
+    deformable_path = tmp_path / f"deformable{TRAJECTORY_FORMAT}"
+    deformable_scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(deformable_path),
+            mode="minimal",
+        ),
+    )
+    deformable_scene.build(n_envs=n_envs)
+    deformables_pos = []
+    for i_step in range(N_STEPS):
+        # Particles attached halfway are recorded with the frames from there on
+        if i_step == N_STEPS // 2:
+            mpm_cube.set_particle_constraints(True, plane.links[0].idx, stiffness=1e5)
+        deformables_pos.append((mpm_cube.get_particles_pos(), fem_cube.get_verts_pos()))
+        deformable_scene.step()
+    final_mpm_pos = mpm_cube.get_particles_pos()
+    deformable_scene.stop_recording()
+    deformable_trajectory = gs.Scene.load_trajectory(deformable_path, show_viewer=show_viewer)
+    replay_mpm_cube, replay_fem_cube = deformable_trajectory.scene.entities[1:]
+    for index, (mpm_pos, fem_pos) in enumerate(deformables_pos):
+        deformable_trajectory.seek(index)
+        assert_equal(replay_mpm_cube.get_particles_pos(), mpm_pos)
+        assert_equal(replay_fem_cube.get_verts_pos(), fem_pos)
+    # A step from the last frame holds the particles attached as the recorded run did
+    deformable_trajectory.scene.step()
+    assert_equal(replay_mpm_cube.get_particles_pos(), final_mpm_pos)
+
+
+@pytest.mark.required
+def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
+    N_ENVS = 64
+    # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
+    N_STEPS = INFO_KEYFRAME_INTERVAL + 6
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            batch_dofs_info=True,
+            batch_links_info=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5),
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ET.tostring(mimic_hinges, encoding="unicode"),
+            pos=(0.5, 0.0, 0.0),
+        ),
+    )
+    path = tmp_path / f"sparse_info{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+            mode="minimal",
+        ),
+    )
+    scene.build(n_envs=N_ENVS)
+    rigid = scene.rigid_solver
+
+    # Record per-step sparse domain randomization on 2 environments plus an unbatched edit and a no-op edit
+    masses, friction_ratios, kps, geom_frictions = [], [], [], []
+    box_link = box.base_link.idx
+    box_geom = box.geoms[0].idx
+    arm_dofs = [arm.dof_start, arm.dof_start + 1]
+    for i_step in range(N_STEPS):
+        if i_step == 20:
+            rigid.set_geoms_friction(0.42, geoms_idx=[box_geom])
+        elif i_step == 35:
+            # No-op rewrite of existing values must produce identical replay without corrupting patch chaining
+            rigid.set_links_mass(rigid.get_links_mass([box_link], [0]), links_idx=[box_link], envs_idx=[0])
+        elif i_step == 36:
+            rigid.set_dofs_kp([[0.0, 0.0]], dofs_idx=arm_dofs, envs_idx=[0])
+        elif i_step == 37:
+            # Signed-zero sparse update (+0.0 -> -0.0) must be preserved bit-for-bit
+            rigid.set_dofs_kp([[-0.0, 0.0]], dofs_idx=arm_dofs, envs_idx=[0])
+        else:
+            envs = [i_step % N_ENVS, (i_step + 7) % N_ENVS]
+            rigid.set_links_mass([[1.0 + 0.05 * i_step], [2.0 + 0.05 * i_step]], links_idx=[box_link], envs_idx=envs)
+            rigid.set_geoms_friction_ratio(
+                [[0.5 + 0.01 * i_step], [0.8 + 0.01 * i_step]], geoms_idx=[box_geom], envs_idx=envs
+            )
+            rigid.set_dofs_kp(
+                [[100.0 + i_step, 200.0 + i_step], [150.0 + i_step, 250.0 + i_step]],
+                dofs_idx=arm_dofs,
+                envs_idx=envs,
+            )
+        masses.append(rigid.get_links_mass())
+        friction_ratios.append(rigid.get_geoms_friction_ratio())
+        kps.append(rigid.get_dofs_kp(arm_dofs))
+        geom_frictions.append(rigid.get_geoms_friction())
+        scene.step()
+    scene.stop_recording()
+
+    trajectory = Trajectory(path, scene=scene)
+    # Holding or mutating earlier frame() outputs must not alias or corrupt subsequent incremental patches
+    frame_a = trajectory.frame(5)
+    mass_a_copy = frame_a["RigidSolver.dyn_info.links.inertial_mass"].copy()
+    frame_a["RigidSolver.dyn_info.links.inertial_mass"][:] = -999.0
+    frame_b = trajectory.frame(6)
+    assert_equal(frame_b["RigidSolver.dyn_info.links.inertial_mass"], masses[6].T)
+    assert_equal(trajectory.frame(5)["RigidSolver.dyn_info.links.inertial_mass"], mass_a_copy)
+
+    # Forward playback, backward seek, and random seek across the keyframe boundary all restore exact model parameters
+    check_indices = list(range(N_STEPS)) + [
+        N_STEPS - 1,
+        INFO_KEYFRAME_INTERVAL,
+        INFO_KEYFRAME_INTERVAL - 1,
+        35,
+        20,
+        19,
+        0,
+        N_STEPS - 2,
+        10,
+    ]
+    for index in check_indices:
+        trajectory.seek(index)
+        assert_equal(rigid.get_links_mass(), masses[index])
+        assert_equal(rigid.get_geoms_friction_ratio(), friction_ratios[index])
+        assert_equal(rigid.get_dofs_kp(arm_dofs), kps[index])
+        if index == 37:
+            assert torch.signbit(kps[37])[0, 0]
+            assert_equal(torch.signbit(rigid.get_dofs_kp(arm_dofs)), torch.signbit(kps[37]))
+        assert_equal(rigid.get_geoms_friction(), geom_frictions[index])
+
+    # File size check: 70 sparse per-env edits must stay far smaller than storing 70 full INFO snapshots
+    initial_info = trajectory.frame(0, frozenset((DataKind.INFO,)))
+    full_info_bytes = sum(arr.nbytes for arr in initial_info.values())
+    assert path.stat().st_size < 0.05 * N_STEPS * full_info_bytes
 
 
 @pytest.mark.precision("32")

@@ -3,9 +3,14 @@ from itertools import product
 
 import numpy as np
 import pytest
+import torch
 import trimesh
 
 import genesis as gs
+import genesis.engine.solvers.rigid.rigid_solver as rigid_solver
+import genesis.utils.geom as gu
+from genesis.engine.solvers.rigid.data import RigidConfig
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -38,32 +43,6 @@ def multi_free_body_path(tmp_path):
     return file_path
 
 
-@pytest.mark.required
-def test_constraint_capacity_covers_friction_rows(show_viewer):
-    # The island grouping writes one entry per assembled constraint, so its buffers must cover the same bound as
-    # the constraint solver, including the extra torsional and rolling rows per contact.
-    scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
-            enable_torsional_friction=True,
-            enable_rolling_friction=True,
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    for i_box in range(2):
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(0.2, 0.2, 0.2),
-                pos=(0.0, 0.0, 0.2 + 0.4 * i_box),
-            ),
-        )
-    scene.build()
-    constraint_solver = scene.rigid_solver.constraint_solver
-    assert constraint_solver.constraint_state.island.constraint_id.shape[0] >= constraint_solver.len_constraints
-
-
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     # The welded pair never touches, so only the equality edge couples them: without it the partition would split them
@@ -81,18 +60,16 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    box_bottom = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.05),
+    # Four-box stack exercises multi-hop contact chaining across hooking rounds.
+    box_stack = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(0.0, 0.0, 0.05 + i * 0.105),
+            )
         )
-    )
-    box_top = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.16),
-        )
-    )
+        for i in range(4)
+    ]
     box_weld_a = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -126,25 +103,24 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
 
     # The partition is rebuilt inside every step; inspect the one the solver actually used this step.
     solver = scene.rigid_solver
-    island_state = solver.constraint_solver.constraint_state.island
 
-    island_idx = qd_to_numpy(island_state.links_island_idx)
+    island_idx = qd_to_numpy(solver.island_state.links_island_idx)
     island_of = {
         name: island_idx[entity.base_link_idx]
         for name, entity in (
-            ("bottom", box_bottom),
-            ("top", box_top),
+            ("stack_0", box_stack[0]),
             ("weld_a", box_weld_a),
             ("weld_b", box_weld_b),
             ("alone", box_alone),
         )
     }
     assert all((v >= 0).all() for v in island_of.values())
-    assert_equal(island_of["top"], island_of["bottom"])
+    for box in box_stack[1:]:
+        assert_equal(island_idx[box.base_link_idx], island_of["stack_0"])
     assert_equal(island_of["weld_a"], island_of["weld_b"])
     # The stack, the welded pair and the lone box land in three distinct islands in every env.
-    assert (island_of["bottom"] != island_of["weld_a"]).all()
-    assert (island_of["bottom"] != island_of["alone"]).all()
+    assert (island_of["stack_0"] != island_of["weld_a"]).all()
+    assert (island_of["stack_0"] != island_of["alone"]).all()
     assert (island_of["weld_a"] != island_of["alone"]).all()
 
     # The multi-free-body entity splits into one island per free body (b0, b1, b2), each distinct from the others and
@@ -163,32 +139,30 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     assert_equal(island_idx[b1c.idx], island_idx[b1c.parent_idx])
 
     # Three box islands plus three free-body islands.
-    assert_equal(qd_to_numpy(island_state.n_islands), 6)
+    assert_equal(solver.island_state.n_islands, 6)
 
-    # Per env: each free box has 6 dofs (stack and welded pair hold 12 each, lone box 6; the free bodies hold 6, 7 with
-    # the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds exactly
-    # the lone box's dofs.
-    n_islands = qd_to_numpy(island_state.n_islands)
-    island_dof_n = qd_to_numpy(island_state.dof_slices.n)
-    island_dof_start = qd_to_numpy(island_state.dof_slices.start)
-    dof_id = qd_to_numpy(island_state.dof_id)
-    island_constraint_n = qd_to_numpy(island_state.constraint_slices.n)
-    n_constraints = qd_to_numpy(solver.constraint_solver.constraint_state.n_constraints)
+    # Per env: each free box has 6 dofs (4-box stack holds 24, welded pair 12, lone box 6; the free bodies hold 6, 7
+    # with the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds
+    # exactly the lone box's dofs.
+    n_islands = qd_to_numpy(solver.island_state.n_islands)
+    island_dof_n = qd_to_numpy(solver.island_state.dof_slices.n_items)
+    island_dof_start = qd_to_numpy(solver.island_state.dof_slices.start)
+    dofs_idx = qd_to_numpy(solver.island_state.dofs_idx)
+    island_row_n = qd_to_numpy(solver.constraint_solver.constraint_state.island.row_slices.n_items)
+    n_rows = qd_to_numpy(solver.constraint_solver.constraint_state.n_rows)
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
     for i_env in range(island_idx.shape[1]):
         n = n_islands[i_env]
-        assert sorted(island_dof_n[:n, i_env].tolist()) == [6, 6, 6, 7, 12, 12]
-        assert island_constraint_n[:n, i_env].sum() == n_constraints[i_env]
-        assert island_constraint_n[island_of["weld_a"][i_env], i_env] >= 1
+        assert sorted(island_dof_n[:n, i_env].tolist()) == [6, 6, 6, 7, 12, 24]
+        assert island_row_n[:n, i_env].sum() == n_rows[i_env]
+        assert island_row_n[island_of["weld_a"][i_env], i_env] >= 1
         k = island_of["alone"][i_env]
-        seg = dof_id[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
+        seg = dofs_idx[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
         assert sorted(seg.tolist()) == alone_dofs
 
     # The per-component solve keeps the free bodies stable: they settle on the plane (half-extent 0.05) rather than
     # exploding or sinking through it.
-    free_body_z = np.stack(
-        [np.atleast_1d(tensor_to_array(link.get_pos())[..., 2]) for link in multibody.links if link.n_dofs > 0]
-    )
+    free_body_z = torch.stack([link.get_pos()[..., 2] for link in multibody.links if link.n_dofs > 0])
     assert ((free_body_z > 0.0) & (free_body_z < 0.5)).all()
 
 
@@ -227,7 +201,6 @@ def test_partition_maximal_and_invariance(show_viewer, fixed_base_dual_arm):
     scene.rigid_solver.add_weld_constraint(dual_arm_welded.base_link_idx, plane.base_link_idx)
     dual_arm.set_dofs_position([[0.9, -0.8], [0.1, 0.0]])
     dual_arm_welded.set_dofs_position([[0.9, -0.8], [0.1, 0.0]], dofs_idx_local=[6, 7])
-    n_islands = scene.rigid_solver.constraint_solver.constraint_state.island.n_islands
 
     # The welded dual arm is one island, the two arms of the fixed dual arm are two islands until they touch, one from
     # then on. Until the arms touch the twins fall alike, at rest they settle alike up to the compliance of the weld.
@@ -237,7 +210,7 @@ def test_partition_maximal_and_invariance(show_viewer, fixed_base_dual_arm):
         # FIXME: pytorch#TBD - 'any' over an empty dimension returns uninitialized memory on MPS, so the contacts are
         # reduced on the host, an environment without any contact leaving that dimension empty
         is_arms_touching = tensor_to_array(dual_arm.get_contacts(with_entity=dual_arm)["valid_mask"]).any(axis=-1)
-        assert_equal(qd_to_numpy(n_islands), 3 - is_arms_touching)
+        assert_equal(scene.rigid_solver.island_state.n_islands, 3 - is_arms_touching)
         has_envs_differed |= is_arms_touching[0] != is_arms_touching[1]
         if i_step == 0:
             assert not is_arms_touching.any()
@@ -278,16 +251,14 @@ def test_partition_track_changes(show_viewer, n_envs):
     scene.build(n_envs=n_envs)
 
     # The step rebuilds the partition; read the island count the solver actually used this step.
-    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
-
     scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(scene.rigid_solver.island_state.n_islands, 2)
     for _ in range(45):
         scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 1)
+    assert_equal(scene.rigid_solver.island_state.n_islands, 1)
     box_upper.set_pos([0.0, 0.0, 0.40])
     scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(scene.rigid_solver.island_state.n_islands, 2)
 
 
 @pytest.mark.required("sparse")
@@ -344,7 +315,7 @@ def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
     for _ in range(45):
         scene.step()
     boxes = (box_bottom, box_top, box_weld_a, box_weld_b, box_alone)
-    heights = np.stack([np.atleast_1d(tensor_to_array(box.get_pos())[..., 2]) for box in boxes])
+    heights = torch.stack([torch.atleast_1d(box.get_pos()[..., 2]) for box in boxes])
     assert_allclose(heights, np.array([0.05, 0.15, 0.05, 0.05, 0.05])[:, None], tol=5e-3)
     weld_offset = box_weld_b.get_pos() - box_weld_a.get_pos()
     assert_allclose(weld_offset, [0.3, 0.0, 0.0], tol=5e-3)
@@ -352,7 +323,7 @@ def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_islands_converge_independently(show_viewer, n_envs):
+def test_islands_independent_convergence(show_viewer, n_envs):
     # Each island converges on its own criterion: a 1 g die resting beside a Franka settles to the residual its own
     # inertia allows, whatever the arm beside it tolerates. CG converges gradually, so its exit is where this shows.
     scene = gs.Scene(
@@ -401,9 +372,6 @@ def test_monolith_seed_oversaturated(show_viewer, monkeypatch):
     # (get_gpu_core_count -> 1) disables the cooperative kernels at 2 envs - a small-scale stand-in for the
     # >get_gpu_core_count() env regime. With the monolith arm pinned, the seed factor + gradient come from the monolith
     # body itself (see has_per_env_solve_seed in rigid/data.py). A stale Mgrad drops the boxes through the floor.
-    import genesis.engine.solvers.rigid.rigid_solver as rigid_solver
-    from genesis.engine.solvers.rigid.data import RigidConfig
-
     monkeypatch.setattr(rigid_solver, "get_gpu_core_count", lambda: 1)
     # The gap is in the monolith arm's init path, so pin the arm (otherwise the autotuner might pick the decomposed
     # arm, which always seeds and would hide the regression).
@@ -439,9 +407,9 @@ def test_monolith_seed_oversaturated(show_viewer, monkeypatch):
     for _ in range(150):
         scene.step()
 
-    z = np.stack([tensor_to_array(box.get_pos())[..., 2] for box in boxes])
+    z = torch.stack([box.get_pos()[..., 2] for box in boxes])
     vel = scene.rigid_solver.get_dofs_velocity()
-    assert not np.isnan(z).any()
+    assert not torch.isnan(z).any()
     # The boxes rest on the floor at half their size; a stale seed would never apply the contact response.
     assert_allclose(z, 0.05, tol=5e-3)
     assert vel.abs().max() < 0.1
@@ -518,21 +486,19 @@ def test_hibernation_with_pruning(show_viewer, n_envs):
     ]
     scene.build(n_envs=n_envs)
     solver = scene.rigid_solver
-
-    def asleep():
-        return all(qd_to_numpy(solver.dyn_state.entities.is_hibernated, duck.idx).all() for duck in ducks)
+    ducks_idx = [duck.idx for duck in ducks]
 
     for _ in range(120):
         scene.step()
         assert all((duck.get_pos()[..., 2] > -0.05).all() for duck in ducks)
-        if asleep():
+        if qd_to_numpy(solver.dyn_state.entities.is_hibernated, ducks_idx).all():
             break
-    assert asleep()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, ducks_idx).all()
     z_rest = [duck.get_pos()[..., 2] for duck in ducks]
 
     for _ in range(100):
         scene.step()
-    assert asleep()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, ducks_idx).all()
     for duck, z in zip(ducks, z_rest):
         assert_allclose(duck.get_pos()[..., 2], z, atol=1e-5)
         # A sleeper resting on the ground keeps reporting the support force balancing its weight.
@@ -541,13 +507,13 @@ def test_hibernation_with_pruning(show_viewer, n_envs):
     # Resetting wakes every body: the restored state is a discontinuity, so a body left hibernated would stay frozen
     # and never be resimulated. After reset the ducks are awake again, with their flags cleared and awake counter zeroed.
     scene.reset()
-    assert not any(qd_to_numpy(solver.dyn_state.entities.is_hibernated, duck.idx).any() for duck in ducks)
-    assert (qd_to_numpy(solver.dyn_state.links.awake_steps) == 0).all()
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, ducks_idx).any()
+    assert (qd_to_numpy(solver.dyn_state.links.n_settled_steps) == 0).all()
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("mujoco_compatibility", [False, True])
-def test_dof_length_scales_with_body_size(offset_hinge_box, mujoco_compatibility):
+def test_dof_length_scaling_with_link_size(offset_hinge_box, mujoco_compatibility):
     # dof_length puts each rotational dof velocity on a linear (m/s) scale by the body radius (1 for translation), so
     # the same angular velocity reads as a larger surface speed on a larger body. A free sphere gets a rotational
     # dof_length equal to its radius - both with our per-axis swept radius and with MuJoCo's COM bounding sphere
@@ -567,8 +533,8 @@ def test_dof_length_scales_with_body_size(offset_hinge_box, mujoco_compatibility
         show_viewer=False,
     )
     spheres = [scene.add_entity(gs.morphs.Sphere(radius=r, pos=(2.0 * i, 0.0, 1.0))) for i, r in enumerate(radii)]
-    het = scene.add_entity(morph=tuple(gs.morphs.Sphere(radius=r, pos=(0.0, 2.0, 1.0)) for r in variant_radii))
-    het_hinge = scene.add_entity(morph=tuple(gs.morphs.MJCF(file=offset_hinge_box, scale=s) for s in hinge_scales))
+    het = scene.add_entity(tuple(gs.morphs.Sphere(radius=r, pos=(0.0, 2.0, 1.0)) for r in variant_radii))
+    het_hinge = scene.add_entity(tuple(gs.morphs.MJCF(file=offset_hinge_box, scale=s) for s in hinge_scales))
     scene.build(n_envs=4)
 
     dof_length = qd_to_numpy(scene.rigid_solver.dyn_info.dofs.dof_length)
@@ -621,7 +587,7 @@ def test_weld_coupling(show_viewer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_sparsity(show_viewer, n_envs):
+def test_sparsity(show_viewer, n_envs, tol):
     # On CPU the sparse Jacobian and the per-island solve exploit the same block-diagonal structure and must compose
     # (islands own the per-block factorization, the sparse jac makes products and the constraint-to-island lookup
     # O(nonzeros)). On GPU the dense tiled path wins, so sparse is dropped and islands stand alone.
@@ -648,17 +614,44 @@ def test_sparsity(show_viewer, n_envs):
             pos=(1.0, 0.0, 0.3),
         )
     )
+    # Three non-touching movable trees coupled only by welds form an equality-only >2-tree island with zero contact
+    # degree, exercising multi-seed BFS re-entry in the CPU reverse Cuthill-McKee reorder.
+    weld_anchor = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(2.0, 0.0, 1.5),
+            fixed=True,
+        )
+    )
+    weld_chain = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(2.0, 0.0, 1.2 - 0.3 * i),
+            )
+        )
+        for i in range(3)
+    ]
     scene.build(n_envs=n_envs)
+
+    scene.rigid_solver.add_weld_constraint(weld_anchor.base_link_idx, weld_chain[0].base_link_idx)
+    scene.rigid_solver.add_weld_constraint(weld_chain[0].base_link_idx, weld_chain[1].base_link_idx)
+    scene.rigid_solver.add_weld_constraint(weld_chain[1].base_link_idx, weld_chain[2].base_link_idx)
 
     for _ in range(50):
         scene.step()
 
     assert_allclose(box_a.get_pos()[..., 2], 0.05, atol=2e-3)
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
+    for i, box in enumerate(weld_chain):
+        assert_allclose(box.get_pos()[..., :2], (2.0, 0.0), tol=tol)
+        assert_allclose(box.get_pos()[..., 2], 1.2 - 0.3 * i, atol=5e-3)
+        assert_allclose(box.get_quat(), (1.0, 0.0, 0.0, 0.0), tol=tol)
 
 
+@pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
+def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol, fixed_tower):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
     # body's dofs are skipped by forward dynamics and integration, so the motion checks catch a body that wakes but
     # stays frozen (e.g. gravity cancelled by a neighbour's stale constraint force). Each box is separated from the
@@ -740,6 +733,12 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
             pos=(9.0, 0.0, 0.1),
         )
     )
+    box_quat = scene.add_entity(
+        gs.morphs.Box(
+            pos=(9.0, 0.3, 0.1),
+            size=(0.1, 0.1, 0.1),
+        )
+    )
     box_weld = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -758,11 +757,26 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
             pos=(10.0, 0.4, 0.6),
         )
     )
+    box_on_tower = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(12.0, 0.0, 0.35),
+        )
+    )
     platform = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.1),
             pos=(10.0, 0.0, 0.25),
             fixed=True,
+        )
+    )
+    # The slab the box rests on is a fixed link below the base link of its entity, which a setter moves
+    tower = scene.add_entity(
+        gs.morphs.URDF(
+            file=fixed_tower,
+            pos=(12.0, 0.0, 0.15),
+            fixed=True,
+            merge_fixed_links=False,
         )
     )
     scene.build(n_envs=n_envs)
@@ -787,8 +801,17 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
 
     for _ in range(90):
         scene.step()
-    # Every box sleeps, the plane and the platform aside
-    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, [box.idx for box in scene.entities[1:-1]]).all()
+    # Every box sleeps, the plane, the platform and the tower aside
+    all_boxes_idx = [box.idx for box in scene.entities[1:-2]]
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
+
+    # Restoring a sleeping checkpoint drops any pre-restore setter writes and keeps every body asleep.
+    checkpoint_asleep = scene.__getstate__()
+    box_pos.set_pos((1.0, 0.0, 0.5))
+    scene.__setstate__(checkpoint_asleep)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
+    scene.step()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
 
     z0 = box_force.get_pos()[..., 2]
     for _ in range(6):
@@ -803,7 +826,10 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
         [box.idx for box in (box_pos, box_vel, box_qpos, box_cforce, box_cvel, box_cpos)],
     ).all()
 
-    box_pos.set_dofs_position([1.0, 0.0, 0.5, 0.0, 0.0, 0.0])
+    dofs_pos = (1.0, 0.0, 0.5, 0.0, 0.0, 0.0)
+    box_pos.set_dofs_position(dofs_pos)
+    assert_allclose(box_pos.get_dofs_position(), dofs_pos, tol=tol)
+    assert_allclose(box_pos.get_pos(), dofs_pos[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_pos.idx).all()
     assert box_pos.get_contacts() is None and box_pos.get_links_net_contact_force() is None
     z0 = box_pos.get_pos()[..., 2]
@@ -819,7 +845,9 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
         [box.idx for box in (box_vel, box_qpos, box_cforce, box_cvel, box_cpos)],
     ).all()
 
-    box_vel.set_dofs_velocity([0.0, 0.0, 2.0, 0.0, 0.0, 0.0])
+    dofs_vel = (0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    box_vel.set_dofs_velocity(dofs_vel)
+    assert_allclose(box_vel.get_vel(), dofs_vel[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_vel.idx).all()
     assert box_vel.get_contacts(is_padded=True)["valid_mask"].any() and box_vel.get_contacts()["force_a"] is None
     z0 = box_vel.get_pos()[..., 2]
@@ -830,7 +858,10 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_qpos, box_cforce, box_cvel, box_cpos)]
     ).all()
 
-    box_qpos.set_qpos([3.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0])
+    qpos = (3.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0)
+    box_qpos.set_qpos(qpos)
+    assert_allclose(box_qpos.get_pos(), qpos[:3], tol=tol)
+    assert_allclose(box_qpos.get_dofs_position()[..., :3], qpos[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_qpos.idx).all()
     assert box_qpos.get_contacts() is None and box_qpos.get_links_net_contact_force() is None
     z0 = box_qpos.get_pos()[..., 2]
@@ -842,29 +873,54 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_cforce, box_cvel, box_cpos)]
     ).all()
 
-    box_base_pos.set_pos([9.0, 0.0, 0.6])
+    pos = (9.0, 0.0, 0.6)
+    aabb_before = box_base_pos.get_AABB() - box_base_pos.get_pos()[..., None, :]
+    box_base_pos.set_pos(pos)
+    aabb = box_base_pos.get_AABB()
+    base_pos = box_base_pos.get_pos()
+    assert_allclose(base_pos, pos, tol=tol)
+    assert_allclose(aabb - base_pos[..., None, :], aabb_before, tol=tol)
+    assert_allclose(box_base_pos.get_dofs_position()[..., :3], pos, tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_base_pos.idx).all()
     assert box_base_pos.get_contacts() is None and box_base_pos.get_links_net_contact_force() is None
-    z0 = box_base_pos.get_pos()[..., 2]
     for _ in range(n_fall):
         scene.step()
-    assert_allclose(z0 - box_base_pos.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(base_pos[..., 2] - box_base_pos.get_pos()[..., 2], free_fall_drop, tol=tol)
     assert qd_to_numpy(
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_cforce, box_cvel, box_cpos)]
     ).all()
 
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx).all()
+    if n_envs:
+        unselected_quat = box_quat.get_quat(envs_idx=[0])
+    envs_idx = [1] if n_envs else None
+    xyz = np.array((0.0, 0.0, np.pi / 2.0))
+    box_quat.set_quat(gu.xyz_to_quat(xyz), envs_idx=envs_idx)
+    assert_allclose(gu.quat_to_xyz(box_quat.get_quat(envs_idx=envs_idx)), xyz, tol=tol)
+    # Reading the sleep flags through the guard can wake an island and mask which environments the getter woke.
+    with no_read_guard():
+        is_hibernated = qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx, keepdim=False)
+    assert_equal(is_hibernated, False if envs_idx is None else np.arange(n_envs) != envs_idx[0])
+    if n_envs:
+        assert_equal(box_quat.get_quat(envs_idx=[0]), unselected_quat)
+
     # A fixed link has no state to wake, but a box resting on it or welded to it wakes when it moves rather than float
-    # where it was. The weld pulls its box down faster than gravity alone, without overshooting the platform drop.
+    # where it was, and so does a box resting on a link it carries. The weld pulls its box down faster than gravity
+    # alone, without overshooting the platform drop.
     z0_platform = platform.get_pos()[..., 2]
     z0_held = box_held_by_platform.get_pos()[..., 2]
     platform.set_pos((10.0, 0.0, -0.15))
+    tower.set_pos((12.0, 0.0, -0.25))
     assert not qd_to_numpy(
-        solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_on_platform, box_held_by_platform)]
+        solver.dyn_state.entities.is_hibernated,
+        [box.idx for box in (box_on_platform, box_held_by_platform, box_on_tower)],
     ).any()
-    z0 = box_on_platform.get_pos()[..., 2]
+    z0_on_platform = box_on_platform.get_pos()[..., 2]
+    z0_on_tower = box_on_tower.get_pos()[..., 2]
     for _ in range(n_fall):
         scene.step()
-    assert_allclose(z0 - box_on_platform.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(z0_on_platform - box_on_platform.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(z0_on_tower - box_on_tower.get_pos()[..., 2], free_fall_drop, tol=tol)
     held_drop = z0_held - box_held_by_platform.get_pos()[..., 2]
     assert ((free_fall_drop < held_drop) & (held_drop < z0_platform - platform.get_pos()[..., 2])).all()
     assert qd_to_numpy(
@@ -935,7 +991,7 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
     # a woken tree is in it; a tree left asleep would hold its contribution at whatever it last ran with.
     mass_mat = solver.get_mass_mat()
     diagonal = mass_mat.diagonal(dim1=-2, dim2=-1) if mass_mat.ndim > 2 else mass_mat.diagonal()
-    assert_allclose(qd_to_numpy(solver.rigid_info.meaninertia), diagonal.mean(dim=-1), tol=tol)
+    assert_allclose(solver.rigid_info.meaninertia, diagonal.mean(dim=-1), tol=tol)
 
     invweight_before = box_armature.get_dofs_invweight()
     box_armature.set_dofs_armature([ARMATURE] * 6)
@@ -949,7 +1005,7 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
 
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("broadphase_traversal", [gs.broadphase_traversal.SAP, gs.broadphase_traversal.ALL_VS_ALL])
-def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversal, multi_free_body_path):
+def test_hibernation_wakeup_on_collision(show_viewer, n_envs, broadphase_traversal, multi_free_body_path):
     # An awake body striking a sleeping one must wake it so it responds instead of acting as an immovable obstacle.
     # This needs the broad-phase sort-buffer refresh of awake geoms (so the contact is detected) and the wake-on-contact
     # pass. The multi-free-body entity (offset clear of the boxes) checks per-component hibernation: its free bodies
@@ -993,16 +1049,12 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
     scene.build(n_envs=n_envs)
 
     solver = scene.rigid_solver
-
-    def asleep(entity):
-        return qd_to_numpy(solver.dyn_state.entities.is_hibernated, entity.idx).all()
-
-    def link_asleep(link):
-        return qd_to_numpy(solver.dyn_state.links.is_hibernated, link.idx).all()
+    boxes_idx = (box_rest.idx, box_hit.idx)
 
     # One free body of the entity is dropped from higher up, so the trees of one entity land, settle and fall asleep
     # at different moments: what sleeps is the tree, not the entity that holds it.
     multibody_bases = [link for link in multibody.links if link.parent_idx == -1 and link.n_dofs > 0]
+    multibody_bases_idx = [link.idx for link in multibody_bases]
     late = multibody_bases[-1]
     lifted = solver.get_links_pos(late.idx)
     lifted[..., 2] += 0.6
@@ -1023,11 +1075,11 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
             for contact_pos, contact_pos_prev in zip(contacts_pos, boxes_contacts_pos):
                 assert_equal(contact_pos, contact_pos_prev)
         boxes_contacts_pos = contacts_pos
-        is_boxes_asleep = asleep(box_rest) and asleep(box_hit)
-    assert asleep(box_rest) and asleep(box_hit)
+        is_boxes_asleep = qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
     # The bodies that landed first sleep while the one still falling does not.
-    assert all(link_asleep(link) for link in multibody_bases[:-1])
-    assert not link_asleep(late)
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, multibody_bases_idx[:-1]).all()
+    assert not qd_to_numpy(solver.dyn_state.links.is_hibernated, late.idx).any()
     # The sleepers stay frozen while the env keeps solving the body still falling: zero velocity, and forces held at
     # their values from the moment they fell asleep, since their island is left out of the solve. A sleeper resting on
     # the ground keeps reporting the support force balancing its weight.
@@ -1044,32 +1096,33 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
     rest_z0 = box_rest.get_pos()[..., 2]
 
     # The contacts of the bodies that stay asleep through the strike are listed as they stood before it.
-    sleepers_links_idx = [link.idx for link in multibody_bases if link_asleep(link)]
-
-    def sleepers_contacts():
-        contacts = multibody.get_contacts()
-        links_a = tensor_to_array(contacts["link_a"])
-        links_b = tensor_to_array(contacts["link_b"])
-        is_sleeper = np.isin(links_a, sleepers_links_idx) | np.isin(links_b, sleepers_links_idx)
-        if n_envs > 0:
-            is_sleeper &= tensor_to_array(contacts["valid_mask"])
-        return links_a[is_sleeper], links_b[is_sleeper], tensor_to_array(contacts["position"])[is_sleeper]
-
-    sleepers_contacts0 = sleepers_contacts()
+    is_base_asleep = qd_to_numpy(solver.dyn_state.links.is_hibernated, multibody_bases_idx).all(axis=-1)
+    sleepers_links_idx = [idx for idx, is_asleep in zip(multibody_bases_idx, is_base_asleep) if is_asleep]
+    sleepers_links_idx_t = torch.tensor(sleepers_links_idx, dtype=gs.tc_int, device=gs.device)
+    contacts_before = multibody.get_contacts()
 
     box_hit.set_dofs_velocity([-2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     rest_z_at_wake = None
     for _ in range(30):
         scene.step()
-        if rest_z_at_wake is None and not asleep(box_rest):
+        if rest_z_at_wake is None and not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_rest.idx).any():
             rest_z_at_wake = box_rest.get_pos()[..., 2]
-    assert all(link_asleep(link) for link in multibody_bases if link.idx in sleepers_links_idx)
-    for contacts_field, contacts_field0 in zip(sleepers_contacts(), sleepers_contacts0):
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, sleepers_links_idx).all()
+    sleepers_contacts = []
+    for contacts in (contacts_before, multibody.get_contacts()):
+        links_a, links_b = contacts["link_a"], contacts["link_b"]
+        is_sleeper = (links_a[..., None] == sleepers_links_idx_t).any(dim=-1) | (
+            links_b[..., None] == sleepers_links_idx_t
+        ).any(dim=-1)
+        if n_envs > 0:
+            is_sleeper &= contacts["valid_mask"]
+        sleepers_contacts.append((links_a[is_sleeper], links_b[is_sleeper], contacts["position"][is_sleeper]))
+    for contacts_field, contacts_field0 in zip(sleepers_contacts[1], sleepers_contacts[0]):
         assert_equal(contacts_field, contacts_field0)
 
     # The struck box woke and slid, and the striker stopped against it. The box held its height the step it woke
     # because the ground contacts kept while it slept joined that solve.
-    assert not asleep(box_rest)
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_rest.idx).any()
     assert (rest_z_at_wake > rest_z0 - 5e-4).all()
     rest_x1 = box_rest.get_pos()[..., 0]
     hit_x1 = box_hit.get_pos()[..., 0]
@@ -1077,14 +1130,14 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
     assert (hit_x1 > rest_x1).all()
 
     # The undisturbed entity's free bodies all settled and slept independently; disturbing one wakes only its island.
-    assert all(link_asleep(link) for link in multibody_bases)
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, multibody_bases_idx).all()
     disturbed = multibody_bases[0]
     multibody.set_dofs_velocity(
         [2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         dofs_idx_local=range(disturbed.dof_start - multibody.dof_start, disturbed.dof_end - multibody.dof_start),
     )
-    assert not link_asleep(disturbed)
-    assert all(link_asleep(link) for link in multibody_bases[1:])
+    assert not qd_to_numpy(solver.dyn_state.links.is_hibernated, disturbed.idx).any()
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, multibody_bases_idx[1:]).all()
 
     # A sleeping tree is left out of the mass solve rather than solved and thrown away, which is what makes the cost
     # follow what is awake. The solve is the only pass writing the smooth accelerations, so a sentinel written into
@@ -1103,7 +1156,7 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
 
 
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_hibernation_wakes_on_daisy_chain(show_viewer, n_envs):
+def test_hibernation_wakeup_on_daisy_chain(show_viewer, n_envs):
     # Two welded bodies sleep as ONE island. Disturbing only box_a must wake the WHOLE island via the daisy chain, else
     # its coupled partner stays frozen and the weld is solved against a sleeping body. A weld is used (not a contact
     # stack, whose micro-settling keeps it awake); a separated third box is its own island and stays asleep.
@@ -1142,18 +1195,14 @@ def test_hibernation_wakes_on_daisy_chain(show_viewer, n_envs):
 
     solver.add_weld_constraint(box_a.base_link_idx, box_b.base_link_idx)
 
-    def asleep(entity):
-        return qd_to_numpy(solver.dyn_state.entities.is_hibernated, entity.idx).all()
-
     for _ in range(50):
         scene.step()
-    assert asleep(box_a) and asleep(box_b) and asleep(box_far)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, (box_a.idx, box_b.idx, box_far.idx)).all()
 
     box_a.base_link.apply_external_wrench([20.0, 0.0, 0.0])
     scene.step()
-    assert not asleep(box_a)
-    assert not asleep(box_b)
-    assert asleep(box_far)
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, (box_a.idx, box_b.idx)).any()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_far.idx).all()
 
 
 @pytest.mark.required
@@ -1192,62 +1241,47 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
     scene.build(n_envs=n_envs)
 
     solver = scene.rigid_solver
-    box1_idx = box1._idx_in_solver
-    box2_idx = box2._idx_in_solver
-    island_state = solver.constraint_solver.constraint_state.island
-
-    def asleep(idx):
-        return qd_to_numpy(solver.dyn_state.entities.is_hibernated, idx).all()
-
-    def awake(idx):
-        return not qd_to_numpy(solver.dyn_state.entities.is_hibernated, idx).any()
+    boxes_idx = (box1.idx, box2.idx)
 
     for _ in range(60):
         scene.step()
-        if asleep(box1_idx) and asleep(box2_idx):
+        if qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all():
             break
-    assert asleep(box1_idx)
-    assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
+    assert_equal(solver.island_state.n_islands, 2)
 
-    box2_pos = tensor_to_array(box2.get_pos())
-    box1_target = box2_pos.copy()
-    box1_target[..., 0] += 0.01
-    box1_target[..., 1] += 0.01
+    box1_target = box2.get_pos()
+    box1_target[..., :2] += 0.01
     box1_target[..., 2] = 0.3
     box1.set_pos(box1_target)
-    assert awake(box1_idx)
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box1.idx).any()
     assert (box1.get_pos()[..., 2] > 0.2).all()
 
     for _ in range(30):
         scene.step()
-    assert awake(box1_idx)
-    assert awake(box2_idx)
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).any()
 
     for _ in range(60):
         scene.step()
-        if asleep(box1_idx) and asleep(box2_idx):
+        if qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all():
             break
-    assert asleep(box1_idx)
-    assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 1)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
+    assert_equal(solver.island_state.n_islands, 1)
 
     # The sleeping stack keeps the contact between its boxes, and the upper box keeps reporting the support force
     # balancing its weight.
     for _ in range(5):
         scene.step()
-    assert asleep(box1_idx)
-    assert tensor_to_array(box1.get_contacts(with_entity=box2, is_padded=True)["valid_mask"]).any(axis=-1).all()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, box1.idx).all()
+    assert box1.get_contacts(with_entity=box2, is_padded=True)["valid_mask"].any(dim=-1).all()
     assert_allclose(box1.get_links_net_contact_force()[..., 0, 2], -GRAVITY * box1.get_mass(), tol=2e-3)
 
     box1.set_pos([1.0, 0.0, 0.15])
-    assert awake(box1_idx)
-    assert awake(box2_idx)
+    assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).any()
 
     for _ in range(120):
         scene.step()
-        if asleep(box1_idx) and asleep(box2_idx):
+        if qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all():
             break
-    assert asleep(box1_idx)
-    assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
+    assert_equal(solver.island_state.n_islands, 2)

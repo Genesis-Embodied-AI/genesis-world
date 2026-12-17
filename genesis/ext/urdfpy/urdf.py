@@ -2650,14 +2650,14 @@ class Link(URDFType):
                     scale = np.repeat(scale, 3)
                 sm[:3, :3] = np.diag(scale)
                 cm = self.collision_mesh.copy()
-                volume_orig = cm.volume
+                volume_unscaled = cm.volume
                 cm.apply_transform(sm)
                 volume_scaled = cm.volume
                 cmm = np.eye(4)
                 cmm[:3, 3] = cm.center_mass
                 mass = None
                 if self.inertial.mass is not None:
-                    mass = self.inertial.mass * (volume_scaled / volume_orig)
+                    mass = self.inertial.mass * (volume_scaled / volume_unscaled)
                 inertial = Inertial(mass=mass, inertia=cm.moment_inertia, origin=cmm)
 
         visuals = None

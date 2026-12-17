@@ -1,47 +1,76 @@
-"""Font texture loader and processor.
+"""Fonts of the rasterizer, which draws text from textures of glyphs."""
 
-Author: Matthew Matl
-"""
-
-import freetype
-import numpy as np
 import os
 
-import OpenGL
-from OpenGL.GL import *
+import numpy as np
 
-from .constants import TextAlign, FLOAT_SZ
+import freetype
+import OpenGL
+from OpenGL.GL import (
+    GL_ARRAY_BUFFER,
+    GL_BLEND,
+    GL_CLAMP_TO_EDGE,
+    GL_DEPTH_TEST,
+    GL_DYNAMIC_DRAW,
+    GL_FALSE,
+    GL_FILL,
+    GL_FLOAT,
+    GL_FRONT_AND_BACK,
+    GL_LINEAR,
+    GL_NEAREST,
+    GL_ONE_MINUS_SRC_ALPHA,
+    GL_SRC_ALPHA,
+    GL_TEXTURE0,
+    GL_TRIANGLES,
+    GL_UNPACK_ALIGNMENT,
+    ctypes,
+    glActiveTexture,
+    glBindBuffer,
+    glBindVertexArray,
+    glBlendFunc,
+    glBufferData,
+    glDeleteBuffers,
+    glDeleteVertexArrays,
+    glDisable,
+    glDrawArrays,
+    glEnable,
+    glEnableVertexAttribArray,
+    glGenBuffers,
+    glGenVertexArrays,
+    glPixelStorei,
+    glPolygonMode,
+    glVertexAttribPointer,
+)
+
+from .constants import FLOAT_SZ, TexChannels, TextAlign
 from .texture import Texture
 from .sampler import Sampler
 
 
-class FontCache(object):
-    """A cache for fonts."""
+class FontCache:
+    """The fonts loaded in each OpenGL context, at each size."""
 
-    def __init__(self, font_dir=None):
+    def __init__(self):
         self._font_cache = {}
-        self.font_dir = font_dir
-        if self.font_dir is None:
-            base_dir, _ = os.path.split(os.path.realpath(__file__))
-            self.font_dir = os.path.join(base_dir, "fonts")
 
     def get_font(self, font_name, font_pt):
-        # If it's a file, load it directly, else, try to load from font dir.
-        if os.path.isfile(font_name):
-            font_filename = font_name
-            _, font_name = os.path.split(font_name)
-            font_name, _ = os.path.split(font_name)
-        else:
-            font_filename = os.path.join(self.font_dir, font_name) + ".ttf"
+        """Return a font, loaded in the current OpenGL context at a size.
 
-        cid = OpenGL.contextdata.getContext()
-        key = (cid, font_name, int(font_pt))
-
+        Parameters
+        ----------
+        font_name : str
+            The name of the font, a file of the 'fonts' folder without its extension.
+        font_pt : int
+            The height of the font, in pixels.
+        """
+        key = (OpenGL.contextdata.getContext(), font_name, font_pt)
         if key not in self._font_cache:
-            self._font_cache[key] = Font(font_filename, font_pt)
+            font_file = os.path.join(os.path.dirname(__file__), "fonts", f"{font_name}.ttf")
+            self._font_cache[key] = Font(font_file, font_pt)
         return self._font_cache[key]
 
     def clear(self):
+        """Free the fonts of every context."""
         for key in self._font_cache:
             try:
                 self._font_cache[key].delete()
@@ -50,37 +79,30 @@ class FontCache(object):
         self._font_cache.clear()
 
 
-class Character(object):
-    """A single character, with its texture and attributes."""
-
-    def __init__(self, texture, size, bearing, advance):
-        self.texture = texture
-        self.size = size
-        self.bearing = bearing
-        self.advance = advance
-
-
-class Font(object):
-    """A font object.
+class Font:
+    """A font at one size, its glyphs packed into one texture.
 
     Parameters
     ----------
     font_file : str
-        The file to load the font from.
+        The TrueType file of the font.
     font_pt : int
-        The height of the font in pixels.
+        The height of the font, in pixels.
     """
 
-    def __init__(self, font_file, font_pt=40):
-        self.font_file = font_file
-        self.font_pt = int(font_pt)
+    def __init__(self, font_file, font_pt):
         self._face = freetype.Face(font_file)
         self._face.set_pixel_sizes(0, font_pt)
-        self._character_map = {}
-
+        # The glyphs of the 128 ASCII characters are packed into one texture, so that a string is drawn in a single
+        # call whatever its length. Each glyph takes one cell of a grid of 16 columns, which keeps the texture small
+        # enough for OpenGL at any font size. A glyph is framed by a copy of its own border, so that linear filtering
+        # past its edge reads the edge, as a texture of its own clamped to its edge would.
+        bitmaps = []
+        self._glyph_size = np.zeros((128, 2), dtype=np.int32)
+        self._glyph_bearing = np.zeros((128, 2), dtype=np.int32)
+        self._glyph_advance = np.zeros(128, dtype=np.int32)
         for i in range(0, 128):
             face = self._face
-
             if "PYTEST_VERSION" in os.environ:
                 # Bit-exact, ugly but deterministic
                 face.load_char(
@@ -90,71 +112,46 @@ class Font(object):
                     | freetype.FT_LOAD_NO_HINTING
                     | freetype.FT_LOAD_NO_AUTOHINT,
                 )
-
                 # FreeType mono bitmaps are 1 bit per pixel, packed
                 bitmap = face.glyph.bitmap
                 buf = np.asarray(bitmap.buffer, dtype=np.uint8)
                 bits = np.unpackbits(buf).reshape(bitmap.rows, bitmap.pitch * 8)
                 src = bits[:, : bitmap.width].astype(np.float32)
-                if src.size == 1:
-                    src = np.zeros((0, 0), dtype=np.float32)
-
-                sampler = Sampler(
-                    magFilter=GL_NEAREST,
-                    minFilter=GL_NEAREST,
-                    wrapS=GL_CLAMP_TO_EDGE,
-                    wrapT=GL_CLAMP_TO_EDGE,
-                )
             else:
                 # Normal, pretty rendering
                 face.load_char(chr(i))
-
                 bitmap = face.glyph.bitmap
                 src = np.asarray(bitmap.buffer, dtype=np.float32) / 255.0
                 src = src.reshape((bitmap.rows, bitmap.width))
-
-                sampler = Sampler(
-                    magFilter=GL_LINEAR,
-                    minFilter=GL_LINEAR,
-                    wrapS=GL_CLAMP_TO_EDGE,
-                    wrapT=GL_CLAMP_TO_EDGE,
-                )
-
-            tex = Texture(
-                sampler=sampler,
-                source=src,
-                source_channels="R",
-            )
-
-            character = Character(
-                texture=tex,
-                size=np.array([bitmap.width, bitmap.rows], dtype=np.int32),
-                bearing=np.array([face.glyph.bitmap_left, face.glyph.bitmap_top], dtype=np.int32),
-                advance=face.glyph.advance.x,
-            )
-
-            self._character_map[chr(i)] = character
+            bitmaps.append(src)
+            self._glyph_size[i] = (bitmap.width, bitmap.rows)
+            self._glyph_bearing[i] = (face.glyph.bitmap_left, face.glyph.bitmap_top)
+            self._glyph_advance[i] = face.glyph.advance.x >> 6
+        n_columns = 16
+        cell_height = max(bitmap.shape[0] for bitmap in bitmaps) + 2
+        cell_width = max(bitmap.shape[1] for bitmap in bitmaps) + 2
+        atlas_height = (len(bitmaps) // n_columns) * cell_height
+        atlas_width = n_columns * cell_width
+        atlas = np.zeros((atlas_height, atlas_width), dtype=np.float32)
+        # The texture coordinates of each glyph in the atlas: left, bottom, right and top. The texture flips the atlas
+        # upright (see 'Texture'), so that its row r lies at v = 1 - r / atlas_height.
+        self._glyph_uv = np.zeros((128, 4), dtype=np.float32)
+        for i, bitmap in enumerate(bitmaps):
+            rows, width = bitmap.shape
+            top = (i // n_columns) * cell_height + 1
+            left = (i % n_columns) * cell_width + 1
+            if bitmap.size:
+                atlas[top - 1 : top + rows + 1, left - 1 : left + width + 1] = np.pad(bitmap, 1, mode="edge")
+            bottom_v = 1.0 - (top + rows) / atlas_height
+            self._glyph_uv[i] = (left / atlas_width, bottom_v, (left + width) / atlas_width, 1.0 - top / atlas_height)
+        filter_mode = GL_NEAREST if "PYTEST_VERSION" in os.environ else GL_LINEAR
+        sampler = Sampler(
+            mag_filter=filter_mode, min_filter=filter_mode, wrap_s=GL_CLAMP_TO_EDGE, wrap_t=GL_CLAMP_TO_EDGE
+        )
+        self._atlas = Texture(sampler=sampler, source=atlas, source_channels=TexChannels.R)
 
         self._vbo = None
         self._vao = None
-
-    @property
-    def font_file(self):
-        """str : The file the font was loaded from."""
-        return self._font_file
-
-    @font_file.setter
-    def font_file(self, value):
-        self._font_file = value
-
-    @property
-    def font_pt(self):
-        """int : The height of the font in pixels."""
-        return self._font_pt
-
-    @font_pt.setter
-    def font_pt(self, value):
-        self._font_pt = int(value)
 
     def _add_to_context(self):
         self._vao = glGenVertexArrays(1)
@@ -167,15 +164,11 @@ class Font(object):
         glBindVertexArray(0)
 
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
-        for c in self._character_map:
-            ch = self._character_map[c]
-            if not ch.texture._in_context():
-                ch.texture._add_to_context()
+        if not self._atlas._in_context():
+            self._atlas._add_to_context()
 
     def _remove_from_context(self):
-        for c in self._character_map:
-            ch = self._character_map[c]
-            ch.texture.delete()
+        self._atlas.delete()
         if self._vao is not None:
             glDeleteVertexArrays(1, [self._vao])
             glDeleteBuffers(1, [self._vbo])
@@ -195,28 +188,19 @@ class Font(object):
         self._unbind()
         self._remove_from_context()
 
-    def render_string(self, text, x, y, scale=1.0, align=TextAlign.BOTTOM_LEFT):
-        """Render a string to the current view buffer.
-
-        Note
-        ----
-        Assumes correct shader program already bound w/ uniforms set.
+    def render_string(self, text, x, y, align):
+        """Draw a line of text with the text program, which the caller binds with its uniforms.
 
         Parameters
         ----------
         text : str
-            The text to render.
+            The line of text, in ASCII.
         x : int
-            Horizontal pixel location of text.
+            The horizontal position of the text, in pixels from the left.
         y : int
-            Vertical pixel location of text.
-        scale : int
-            Scaling factor for text.
-        align : int
-            One of the TextAlign options which specifies where the ``x``
-            and ``y`` parameters lie on the text. For example,
-            :attr:`.TextAlign.BOTTOM_LEFT` means that ``x`` and ``y`` indicate
-            the position of the bottom-left corner of the textbox.
+            The vertical position of the text, in pixels from the bottom.
+        align : TextAlign
+            The corner of the text that the position gives.
         """
         glActiveTexture(GL_TEXTURE0)
         glEnable(GL_BLEND)
@@ -225,73 +209,45 @@ class Font(object):
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
         self._bind()
 
+        codes = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
+        if not len(codes):
+            self._unbind()
+            return
+        size = self._glyph_size[codes]
+        bearing = self._glyph_bearing[codes]
+        advance = self._glyph_advance[codes]
+
         # Determine width and height of text relative to x, y
-        width = 0.0
-        height = 0.0
-        for c in text:
-            ch = self._character_map[c]
-            height = max(height, ch.bearing[1] * scale)
-            width += (ch.advance >> 6) * scale
+        width = advance.sum()
+        height = max(bearing[:, 1].max(), 0.0)
 
-        # Determine offsets based on alignments
-        xoff = 0
-        yoff = 0
+        # The text starts at the corner it is aligned on
         if align == TextAlign.BOTTOM_RIGHT:
-            xoff = -width
-        elif align == TextAlign.BOTTOM_CENTER:
-            xoff = -width / 2.0
-        elif align == TextAlign.TOP_LEFT:
-            yoff = -height
-        elif align == TextAlign.TOP_RIGHT:
-            yoff = -height
-            xoff = -width
-        elif align == TextAlign.TOP_CENTER:
-            yoff = -height
-            xoff = -width / 2.0
-        elif align == TextAlign.CENTER:
-            xoff = -width / 2.0
-            yoff = -height / 2.0
-        elif align == TextAlign.CENTER_LEFT:
-            yoff = -height / 2.0
-        elif align == TextAlign.CENTER_RIGHT:
-            xoff = -width
-            yoff = -height / 2.0
+            x -= width
+        else:
+            y -= height
 
-        x += xoff
-        y += yoff
+        # Two triangles per glyph, each vertex holding its position and its texture coordinates in the atlas
+        xpos = x + np.concatenate(((0.0,), np.cumsum(advance[:-1]))) + bearing[:, 0]
+        ypos = y - (size[:, 1] - bearing[:, 1])
+        u_left, v_bottom, u_right, v_top = self._glyph_uv[codes].T
+        left, right, bottom, top = xpos, xpos + size[:, 0], ypos, ypos + size[:, 1]
+        vertices = np.stack(
+            (
+                np.stack((left, bottom, u_left, v_bottom), axis=-1),
+                np.stack((right, bottom, u_right, v_bottom), axis=-1),
+                np.stack((right, top, u_right, v_top), axis=-1),
+                np.stack((right, top, u_right, v_top), axis=-1),
+                np.stack((left, top, u_left, v_top), axis=-1),
+                np.stack((left, bottom, u_left, v_bottom), axis=-1),
+            ),
+            axis=1,
+        ).astype(np.float32)
 
-        ch = None
-        for c in text:
-            ch = self._character_map[c]
-            xpos = x + ch.bearing[0] * scale
-            ypos = y - (ch.size[1] - ch.bearing[1]) * scale
-            w = ch.size[0] * scale
-            h = ch.size[1] * scale
-
-            vertices = np.array(
-                [
-                    [xpos, ypos, 0.0, 0.0],
-                    [xpos + w, ypos, 1.0, 0.0],
-                    [xpos + w, ypos + h, 1.0, 1.0],
-                    [xpos + w, ypos + h, 1.0, 1.0],
-                    [xpos, ypos + h, 0.0, 1.0],
-                    [xpos, ypos, 0.0, 0.0],
-                ],
-                dtype=np.float32,
-            )
-
-            ch.texture._bind()
-
-            glBindBuffer(GL_ARRAY_BUFFER, self._vbo)
-            glBufferData(GL_ARRAY_BUFFER, FLOAT_SZ * 6 * 4, vertices, GL_DYNAMIC_DRAW)
-            # TODO MAKE THIS MORE EFFICIENT, glBufferSubData is broken
-            # glBufferSubData(
-            #     GL_ARRAY_BUFFER, 0, 6 * 4 * FLOAT_SZ,
-            #     np.ascontiguousarray(vertices.flatten)
-            # )
-            glDrawArrays(GL_TRIANGLES, 0, 6)
-            x += (ch.advance >> 6) * scale
+        self._atlas._bind()
+        glBindBuffer(GL_ARRAY_BUFFER, self._vbo)
+        glBufferData(GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL_DYNAMIC_DRAW)
+        glDrawArrays(GL_TRIANGLES, 0, 6 * len(codes))
 
         self._unbind()
-        if ch:
-            ch.texture._unbind()
+        self._atlas._unbind()

@@ -105,41 +105,36 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             draw_debug=True,
         )
     )
-    raster_cam_attached = scene.add_sensor(
+    raster_cam_attached = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),  # Relative to link when attached
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=sphere.idx,  # Attach to sphere
-            link_idx_local=0,
         )
     )
     offset_T = np.eye(4)
     offset_T[2, 3] = 1.0
-    raster_cam_offset_T = scene.add_sensor(
+    raster_cam_offset_T = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=sphere.idx,
-            link_idx_local=0,
             offset_T=offset_T,
             draw_debug=True,
         )
     )
-    raster_cam_attached_kin = scene.add_sensor(
+    # Mount on a kinematic entity to exercise the cross-solver attach path
+    raster_cam_attached_kin = kin_box.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=kin_box.idx,  # Mount on a kinematic entity to exercise the cross-solver attach path.
-            link_idx_local=0,
         )
     )
 
@@ -190,7 +185,7 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         markers = min(
             cameras_markers, key=lambda markers: np.linalg.norm(tensor_to_array(markers.pos[0, 1]) - camera_T[:3, 3])
         )
-        assert_allclose(tensor_to_array(trans_quat_to_T(markers.pos[0, 1], markers.quat[0, 1])), camera_T, tol=1e-5)
+        assert_allclose(trans_quat_to_T(markers.pos[0, 1], markers.quat[0, 1]), camera_T, tol=1e-5)
         view = markers.geometries[1]
         assert (view.visual.vertex_colors[:, 3] < 255).all()
         verts = tensor_to_array(view.verts)
@@ -239,7 +234,7 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
     scene = gs.Scene(show_viewer=show_viewer)
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(-2.0, 0.0, 0.0),
             plane_size=(8.0, 3.0),
         ),
@@ -262,9 +257,6 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
         )
     )
     scene.build(n_envs=2)
-
-    # Disable shadows systematically for Rasterizer because they are forcibly disabled on CPU backend anyway
-    camera._shared_metadata.context.shadow = False
 
     sphere.set_pos([[0.0, 0.0, 2.0], [1.0, 0.5, 0.3]])
     scene.step()
@@ -292,7 +284,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
 
     # Add a plane
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     # Add a sphere
@@ -309,22 +301,18 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     cam_pos = (-0.4, 0.1, 2.0)
     cam_lookat = (-0.6, 0.4, 1.0)
     cam_up = (0.0, 0.0, 1.0)
-    camera = scene.add_sensor(
+    camera = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(64, 64),
             pos=cam_pos,
             lookat=cam_lookat,
             up=cam_up,
             fov=60.0,
-            entity_idx=sphere.idx,
             draw_debug=show_viewer,
         )
     )
 
     scene.build(n_envs=2)
-
-    # Disable shadows systematically for Rasterizer because they are forcibly disabled on CPU backend anyway
-    camera._shared_metadata.context.shadow = False
 
     sphere.set_pos([[0.0, 0.0, 1.0], [0.2, 0.0, 0.5]])
     # 45° around Z for env 0, 30° around X for env 1
@@ -369,8 +357,16 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
 @pytest.mark.required
 def test_rasterizer_destroy():
     scene = gs.Scene(show_viewer=False)
-    cam1 = scene.add_sensor(gs.sensors.RasterizerCameraOptions(res=(64, 64)))
-    cam2 = scene.add_sensor(gs.sensors.RasterizerCameraOptions(res=(32, 32)))
+    cam1 = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(64, 64),
+        )
+    )
+    cam2 = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(32, 32),
+        )
+    )
 
     scene.build()
     cam1.read()
@@ -392,7 +388,7 @@ def test_batch_renderer(n_envs, png_snapshot):
 
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -420,12 +416,14 @@ def test_batch_renderer(n_envs, png_snapshot):
         ],
         use_rasterizer=True,
     )
-    camera_1 = scene.add_sensor(gs.sensors.BatchRendererCameraOptions(**camera_common_options))
-    camera_2 = scene.add_sensor(
+    camera_1 = scene.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
             **camera_common_options,
-            entity_idx=sphere.idx,
-            link_idx_local=0,
+        )
+    )
+    camera_2 = sphere.add_sensor(
+        gs.sensors.BatchRendererCameraOptions(
+            **camera_common_options,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
@@ -466,10 +464,20 @@ def test_batch_renderer_destroy():
     scene = gs.Scene(show_viewer=False)
     # FIXME: This test fails without any entities in the scene.
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
-    cam1 = scene.add_sensor(gs.sensors.BatchRendererCameraOptions(res=(64, 64), use_rasterizer=True))
-    cam2 = scene.add_sensor(gs.sensors.BatchRendererCameraOptions(res=(64, 64), use_rasterizer=True))
+    cam1 = scene.add_sensor(
+        gs.sensors.BatchRendererCameraOptions(
+            res=(64, 64),
+            use_rasterizer=True,
+        )
+    )
+    cam2 = scene.add_sensor(
+        gs.sensors.BatchRendererCameraOptions(
+            res=(64, 64),
+            use_rasterizer=True,
+        )
+    )
 
     scene.build()
     cam1.read()
@@ -506,7 +514,7 @@ def test_raytracer(n_envs, png_snapshot):
         show_viewer=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -546,16 +554,37 @@ def test_raytracer(n_envs, png_snapshot):
             env_radius=20.0,
         )
     )
-    camera_2 = scene.add_sensor(
+    camera_2 = sphere.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
-            entity_idx=sphere.idx,
-            link_idx_local=0,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
+    # Attached without offset_T, the pose given by pos, lookat and up becomes the offset relative to the link
+    camera_3 = sphere.add_sensor(
+        gs.sensors.RaytracerCameraOptions(
+            **camera_common_options,
+        )
+    )
+    scene_camera = scene.add_camera(
+        model="pinhole",
+        res=camera_common_options["res"],
+        fov=camera_common_options["fov"],
+        spp=camera_common_options["spp"],
+        denoise=False,
+        near=0.05,
+        far=100.0,
+        env_idx=None if n_envs == 0 else 0,
+    )
 
     scene.build(n_envs=n_envs)
+
+    camera_offset_T = pos_lookat_up_to_T(
+        np.array(camera_common_options["pos"], dtype=gs.np_float),
+        np.array(camera_common_options["lookat"], dtype=gs.np_float),
+        np.array(camera_common_options["up"], dtype=gs.np_float),
+    )
+    scene_camera.attach(sphere.base_link, offset_T=camera_offset_T)
 
     scene.step()
     for camera in (camera_1, camera_2):
@@ -565,6 +594,11 @@ def test_raytracer(n_envs, png_snapshot):
                 assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         else:
             assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
+
+    scene_camera.move_to_attach()
+    scene_rgb, *_ = scene_camera.render(rgb=True)
+    camera_rgb = camera_3.read().rgb
+    assert_equal(camera_rgb if n_envs == 0 else camera_rgb[0], scene_rgb)
 
 
 @pytest.mark.required
@@ -582,7 +616,7 @@ def test_raytracer_thin_lens(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
         morph=gs.morphs.Box(
@@ -656,68 +690,6 @@ def test_raytracer_thin_lens(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer_attached_without_offset_T():
-    CAM_RES = (128, 64)
-    CAM_POS = (1.0, 0.5, 2.0)
-
-    scene = gs.Scene(renderer=gs.renderers.RayTracer())
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
-    sphere = scene.add_entity(
-        morph=gs.morphs.Sphere(),
-    )
-
-    # Sensor camera attached WITHOUT offset_T - should use pos as offset.
-    # The off-axis pos/lookat produce a non-identity rotation in the offset transform.
-    camera_common_options = dict(
-        res=CAM_RES,
-        lookat=(0.0, 0.0, 0.0),
-        up=(0.0, 1.0, 0.0),
-        fov=30.0,
-        spp=64,
-        denoise=False,
-    )
-    sensor_camera = scene.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            **camera_common_options,
-            pos=CAM_POS,
-            entity_idx=sphere.idx,
-        )
-    )
-
-    # Scene-level camera with the same pose, attached with explicit offset_T
-    scene_camera = scene.add_camera(
-        **camera_common_options,
-    )
-
-    scene.build()
-
-    # Attach scene-level camera with equivalent offset_T
-    cam_lookat = np.array(camera_common_options["lookat"], dtype=gs.np_float)
-    cam_up = np.array(camera_common_options["up"], dtype=gs.np_float)
-    scene_camera.attach(
-        sphere.base_link,
-        offset_T=pos_lookat_up_to_T(np.array(CAM_POS, dtype=gs.np_float), cam_lookat, cam_up),
-    )
-
-    scene.step()
-
-    sensor_data = sensor_camera.read()
-    assert sensor_data.rgb.shape == (CAM_RES[1], CAM_RES[0], 3)
-    assert sensor_data.rgb.float().std() > 1.0, "Sensor camera RGB std too low, image may be blank"
-
-    scene_camera.move_to_attach()
-    scene_rgb, *_ = scene_camera.render(rgb=True, force_render=True)
-    scene_rgb = tensor_to_array(scene_rgb, dtype=np.int32)
-    sensor_rgb = tensor_to_array(sensor_data.rgb, dtype=np.int32)
-
-    # Both cameras should produce the same image
-    assert_equal(sensor_rgb, scene_rgb)
-
-
-@pytest.mark.required
-@pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
 def test_raytracer_destroy():
     scene = gs.Scene(
         renderer=gs.renderers.RayTracer(
@@ -729,8 +701,16 @@ def test_raytracer_destroy():
         show_viewer=False,
     )
 
-    cam1 = scene.add_sensor(gs.sensors.RaytracerCameraOptions(res=(64, 64)))
-    cam2 = scene.add_sensor(gs.sensors.RaytracerCameraOptions(res=(64, 64)))
+    cam1 = scene.add_sensor(
+        gs.sensors.RaytracerCameraOptions(
+            res=(64, 64),
+        )
+    )
+    cam2 = scene.add_sensor(
+        gs.sensors.RaytracerCameraOptions(
+            res=(64, 64),
+        )
+    )
 
     scene.build()
     cam1.read()
@@ -777,15 +757,16 @@ def test_lookat_entity(show_viewer, png_snapshot):
         )
 
     cameras = []
-    for camera_options in (
+    for anchor, camera_options in (
         # Attached cameras: same offset position, different lookat targets
-        dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, 1.5, 0.5), fov=70.0, entity_idx=attach_sphere.idx, link_idx_local=0),
-        dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, -1.5, 0.5), fov=70.0, entity_idx=attach_sphere.idx, link_idx_local=0),
+        (attach_sphere, dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, 1.5, 0.5), fov=70.0)),
+        (attach_sphere, dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, -1.5, 0.5), fov=70.0)),
         # Detached cameras: same position, different lookat targets
-        dict(pos=(0.0, 0.0, 2.5), lookat=(0.0, 0.0, 0.5), fov=60.0),
-        dict(pos=(0.0, 0.0, 2.5), lookat=(2.0, 0.0, 0.5), fov=60.0),
+        (None, dict(pos=(0.0, 0.0, 2.5), lookat=(0.0, 0.0, 0.5), fov=60.0)),
+        (None, dict(pos=(0.0, 0.0, 2.5), lookat=(2.0, 0.0, 0.5), fov=60.0)),
     ):
         camera = scene.add_sensor(
+            anchor,
             gs.sensors.RasterizerCameraOptions(
                 res=(64, 64),
                 up=(0.0, 0.0, 1.0),
@@ -796,10 +777,6 @@ def test_lookat_entity(show_viewer, png_snapshot):
 
     scene.build()
 
-    # Disable shadows systematically for Rasterizer because they are forcibly disabled on CPU backend anyway
-    for camera in cameras:
-        camera._shared_metadata.context.shadow = False
-
     # Snapshot check for every camera
     for camera in cameras:
         assert rgb_array_to_png_bytes(camera.read().rgb) == png_snapshot
@@ -809,9 +786,13 @@ def test_lookat_entity(show_viewer, png_snapshot):
 def test_destroy_unbuilt_scene_with_camera():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
-    scene.add_sensor(gs.sensors.RasterizerCameraOptions(res=(64, 64)))
+    scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(64, 64),
+        )
+    )
 
     scene.destroy()
 
@@ -819,7 +800,11 @@ def test_destroy_unbuilt_scene_with_camera():
 @pytest.mark.required
 def test_destroy_idempotent_with_camera():
     scene = gs.Scene(show_viewer=False)
-    camera = scene.add_sensor(gs.sensors.RasterizerCameraOptions(res=(64, 64)))
+    camera = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(64, 64),
+        )
+    )
 
     scene.build()
     camera.read()

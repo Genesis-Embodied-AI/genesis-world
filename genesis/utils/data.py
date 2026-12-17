@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import functools
 import math
 import operator
 import sys
@@ -24,6 +25,7 @@ from quadrants.lang.util import to_numpy_type
 
 import genesis as gs
 from genesis.typing import StrictBool, StrictInt, ValidFloat
+from genesis.utils.cache import OwnedCache
 from genesis.utils.misc import data_to_array, get_own_annotations
 
 
@@ -49,9 +51,25 @@ def V(*args, **kwargs):
     return qd.tensor(*args, backend=qd.Backend.NDARRAY if gs.use_ndarray else qd.Backend.FIELD, **kwargs)
 
 
+# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
+# rebuilding a scene drops the in-process kernel cache unless Config instances are shared via OwnedCache.
+_CONFIGS_CACHE = OwnedCache()
+
+
+class _ConfigMeta(type):
+    def __call__(cls, *args, **kwargs):
+        instance = super().__call__(*args, **kwargs)
+        owner = _ACTIVE_NAMESPACE.get()
+        if owner is None:
+            return instance
+        while owner.parent is not None:
+            owner = owner.parent
+        return _CONFIGS_CACHE.own(owner, instance, instance)
+
+
 @qd.data_oriented
 @dataclass_transform(eq_default=True, kw_only_default=True, frozen_default=True)
-class Config:
+class Config(metaclass=_ConfigMeta):
     """
     Base of the static configs, the compile-time switches kernels take as `qd.template()`.
 
@@ -62,7 +80,7 @@ class Config:
     """
 
     def __init_subclass__(cls, **kwargs):
-        """Generate the keyword-only constructor, the equality and the hash of the config from its annotations.
+        """Generate the keyword-only constructor, equality and hash of the config from its annotations.
 
         A frozen dataclass would generate them, but Quadrants expands a dataclass passed as a template into its fields.
         """
@@ -97,13 +115,23 @@ class Config:
             raise AttributeError(f"{name} is immutable.")
 
         def __eq__(self, other):
-            return type(other) is type(self) and vars(other) == vars(self)
+            # Compare declared fields alone: Quadrants caches private metadata (e.g. _qd_nd_paths) in __dict__
+            return type(other) is type(self) and all(vars(other)[key] == vars(self)[key] for key in validators)
 
         def __hash__(self):
             return hash((type(self), *[vars(self)[key] for key in validators]))
 
+        def __copy__(self):
+            return self
+
+        def __deepcopy__(self, memo):
+            return self
+
+        def __reduce__(self):
+            return (functools.partial(type(self), **{key: vars(self)[key] for key in validators}), ())
+
         if annotations:
-            for method in (__init__, __setattr__, __eq__, __hash__):
+            for method in (__init__, __setattr__, __eq__, __hash__, __copy__, __deepcopy__, __reduce__):
                 setattr(cls, method.__name__, method)
 
 
@@ -195,7 +223,7 @@ class FieldRef:
     """
     A reference to a field of a struct, through the class attribute of the same name (see Data).
 
-    A reference to a member reaches its fields as attributes in turn, `ConstraintState.island.link_id`, and selects
+    A reference to a member reaches its fields as attributes in turn, `ConstraintState.island.rows_idx`, and selects
     every array of the member in the property tables of the constructor.
     """
 
@@ -293,7 +321,7 @@ def field(
 def opt_in(target: "FieldRef | type[Data]", *, cond: "Callable[[], bool] | None" = None, **sizes: Any) -> None:
     """Opt in a field declared `opt_in` (see 'field'), or a whole struct, for those built in the entered namespace.
 
-    The target is a field by reference from the struct holding it, `opt_in(GJKScratch.contact0, workers=n_threads)`,
+    The target is a field by reference from the struct holding it, `opt_in(GJKScratch.contact_0, workers=n_threads)`,
     with the sizes of its arrays, which add to those its struct is built with, or a struct class, which its builder
     checks with 'is_opted_in'. `cond` defers the decision to the moment the struct is built, the opt-in holding if it
     returns true then, so that a component asks before it knows. It holds in the children of the namespace too, and must
@@ -835,6 +863,8 @@ class ArrayItem(NamedTuple):
     """The category of change a write of the array records (see 'field')."""
     invalidated_by: tuple[IntEnum, ...] | None = None
     """The categories of change whose writes end the freshness of the array (see 'field')."""
+    envs_axis: int | None = None
+    """The index of the array selecting its environment, as its field declares it, None if no index does."""
 
 
 class ScalarItem(NamedTuple):
@@ -878,11 +908,11 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
     'grad'. A Python native scalar of an object outside any struct, such as a flag, yields an item of the given kind,
     which a restore sets back. A static config yields a ConfigItem. Anything else raises.
     """
-    # The attributes left to walk, depth first in declaration order, each with the kind and the categories it is
-    # invalidated by that it inherits, its name and the category of its field.
-    pending = [(owner, attr, kind, attr, None, None)]
+    # The attributes left to walk, depth first in declaration order, each with the kind, the categories it is
+    # invalidated by and the shape that it inherits, its name and the category of its field.
+    pending = [(owner, attr, kind, attr, None, None, None)]
     while pending:
-        owner, attr, kind, name, change, invalidated_by = pending.pop()
+        owner, attr, kind, name, change, invalidated_by, shape = pending.pop()
         value = getattr(owner, attr)
         is_owner_struct = dataclasses.is_dataclass(owner) or isinstance(owner, tuple)
         if isinstance(value, Config):
@@ -890,10 +920,16 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
         elif isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor)):
             if kind is None:
                 gs.raise_exception(f"'{attr}' holds an array that no struct or annotation gives a kind.")
-            yield ArrayItem(name, kind, value, change, invalidated_by)
+            # A placeholder holds none of the dimensions of its field, and a size given as () drops its own (see 'Data')
+            envs_axis = None
+            if shape is not None and len(shape) == len(value.shape):
+                envs_axis = next((i for i, dim in enumerate(shape) if dim is ENVS), None)
+            yield ArrayItem(name, kind, value, change, invalidated_by, envs_axis)
             if not isinstance(value, torch.Tensor) and value.has_grad():
                 yield ArrayItem(f"{name}.grad", kind, value.grad)
         elif dataclasses.is_dataclass(value) or isinstance(value, tuple):
+            if shape is None and isinstance(value, Data):
+                shape = type(value)._shape
             if dataclasses.is_dataclass(value):
                 members = [(field.name, field.metadata.get(_SPEC, _FieldSpec())) for field in dataclasses.fields(value)]
             else:
@@ -911,7 +947,15 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
                     member_invalidated_by = invalidated_by
                 if member_invalidated_by is None and is_member_array and isinstance(value, Data):
                     member_invalidated_by = type(value).invalidated_by
-                pending.append((value, member, member_kind, f"{name}.{member}", member_change, member_invalidated_by))
+                # A member takes the shape of its field, else the default of its class, else that of its holder
+                member_shape = member_spec.shape
+                if member_shape is None and isinstance(member_value, Data):
+                    member_shape = type(member_value)._shape
+                if member_shape is None:
+                    member_shape = shape
+                pending.append(
+                    (value, member, member_kind, f"{name}.{member}", member_change, member_invalidated_by, member_shape)
+                )
         elif isinstance(value, (bool, int, float)) and not is_owner_struct:
             if kind is None:
                 gs.raise_exception(f"'{attr}' holds a {type(value).__name__} that no annotation gives a kind.")

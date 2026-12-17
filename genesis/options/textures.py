@@ -1,6 +1,5 @@
 import os
 from collections.abc import Iterable, Sequence
-from functools import cached_property
 from typing import Annotated, Literal, cast
 
 import numpy as np
@@ -41,10 +40,7 @@ class Texture(Options):
     # is a valid key for caches such as the trimesh materials cache (see 'surface_uvs_to_trimesh_visual').
     __hash__ = object.__hash__
 
-    def __init__(self, **data):
-        super().__init__(**data)
-
-    @cached_property
+    @property
     def requires_uv(self) -> bool:
         raise NotImplementedError
 
@@ -67,7 +63,7 @@ class StaticTexture(Texture):
     def apply_cutoff(self, cutoff: float) -> None:
         raise NotImplementedError
 
-    @cached_property
+    @property
     def is_black(self) -> bool:
         raise NotImplementedError
 
@@ -85,7 +81,7 @@ class ColorTexture(StaticTexture):
 
     color: LaxFArrayType = (1.0, 1.0, 1.0)
 
-    def check_dim(self, dim: int) -> Texture | None:
+    def check_dim(self, dim: int) -> "ColorTexture | None":
         if len(self.color) > dim:
             self.color, res = self.color[:dim], self.color[dim]
             return ColorTexture(color=res)
@@ -100,13 +96,13 @@ class ColorTexture(StaticTexture):
         self.color = tuple(1.0 if c >= cutoff else 0.0 for c in self.color)
 
     @computed_field
-    @cached_property
+    @property
     def is_black(self) -> bool:
         assert gs.EPS is not None
         return all(c < gs.EPS for c in self.color)
 
     @computed_field
-    @cached_property
+    @property
     def requires_uv(self) -> bool:
         return False
 
@@ -222,11 +218,14 @@ class ImageTexture(StaticTexture, SerializationMixin):
         return data
 
     @computed_field
-    @cached_property
+    @property
     def is_black(self) -> bool:
         assert gs.EPS is not None
         assert self.image_color is not None
-        assert self.image_array is not None
+        # An HDR image stays unloaded for the renderers that read the file themselves, the others drawing it white (see
+        # 'mean_color'), so that its factors alone tell whether it is black
+        if self.image_array is None:
+            return all(factor < gs.EPS for factor in self.image_color)
         # Black when every channel's effective value (texel x factor) is zero. Testing the factor and the array
         # independently would miss a per-channel factor that masks the only nonzero channels (e.g. a green texture
         # scaled by a red-only factor).
@@ -236,7 +235,7 @@ class ImageTexture(StaticTexture, SerializationMixin):
         return all(factor < gs.EPS or peak == 0 for factor, peak in zip(self.image_color, channel_peaks))
 
     @computed_field
-    @cached_property
+    @property
     def requires_uv(self) -> bool:
         return True
 
@@ -248,13 +247,13 @@ class ImageTexture(StaticTexture, SerializationMixin):
         return self.image_array.shape[2] if self.image_array.ndim == 3 else 1
 
     @computed_field
-    @cached_property
+    @property
     def mean_color(self) -> NDArrayType:
         if self.image_array is None:
             return np.ones(3, dtype=np.float16)
         return cast(np.ndarray, (np.mean(self.image_array, axis=(0, 1), dtype=np.float32) / 255).astype(np.float16))
 
-    def check_dim(self, dim: int) -> Texture | None:
+    def check_dim(self, dim: int) -> "StaticTexture | None":
         if self.image_array is not None:
             if self.channel > dim:
                 # Both parts are copied to contiguous memory once, so that hashing them never copies them again
@@ -279,7 +278,7 @@ class ImageTexture(StaticTexture, SerializationMixin):
             return
         # The cutoff applies to the texel alpha scaled by the material's alpha factor, which image_color holds
         self.image_array = np.where(self.image_array * self.image_color >= 255.0 * cutoff, 255, 0).astype(np.uint8)
-        self.image_color = np.ones_like(self.image_color)
+        self.image_color = (1.0,) * len(self.image_color)
 
     def export(self, exporting: Exporting) -> dict | None:
         """Return the pixels of the image and how they are read, or None where a file can hold none of it.
@@ -407,19 +406,20 @@ class BatchTexture(StaticTexture):
         return BatchTexture(textures=[ColorTexture(color=color) for color in colors])
 
     @computed_field
-    @cached_property
+    @property
     def is_black(self) -> bool:
         return all(texture is None or texture.is_black for texture in self.textures)
 
     @computed_field
-    @cached_property
+    @property
     def requires_uv(self) -> bool:
         return any(texture is not None and texture.requires_uv for texture in self.textures)
 
-    def check_dim(self, dim: int) -> "BatchTexture":
-        return BatchTexture(
-            textures=[texture.check_dim(dim) if texture is not None else None for texture in self.textures]
-        ).check_simplify()
+    def check_dim(self, dim: int) -> "BatchTexture | None":
+        extracted = [texture.check_dim(dim) if texture is not None else None for texture in self.textures]
+        if all(texture is None for texture in extracted):
+            return None
+        return BatchTexture(textures=extracted).check_simplify()
 
     def check_simplify(self) -> "BatchTexture":
         self.textures = [texture.check_simplify() if texture is not None else None for texture in self.textures]
@@ -443,8 +443,10 @@ class DynamicTexture(Texture):
     ``set_texture``. Every environment shows the first variant at build and after a reset, and saved states and scene
     files keep the declaration alone. Only the rasterizer draws it.
 
-    The diffuse map holds 8-bit sRGB images whose alpha is the opacity. The emissive map holds 16-bit linear images, at
-    twice the memory, so that an emission may exceed 1.
+    The diffuse map holds 8-bit sRGB images whose alpha is the opacity. A float ``opacity`` or ``opacity_texture``
+    multiplies that alpha, ``opacity="opaque"`` discards it, and ``opacity="transparent"`` forces the transparent
+    render path without changing it. The emissive map holds 16-bit linear images, at twice the memory, so that an
+    emission may exceed 1.
 
     Parameters
     ----------
@@ -469,6 +471,6 @@ class DynamicTexture(Texture):
     is_batched: StrictBool = False
 
     @computed_field
-    @cached_property
+    @property
     def requires_uv(self) -> bool:
         return True

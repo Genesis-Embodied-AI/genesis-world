@@ -13,11 +13,11 @@ import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.render_context import (
     Arrows,
+    CircularArrows,
     DynamicMesh,
     Frames,
     Lines,
     Points,
-    ScopedRenderContext,
     SegmentationKeys,
     Shape,
     StaticMeshBatch,
@@ -25,6 +25,7 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.ext import pyrender
+from genesis.ext.pyrender.constants import MAX_N_LIGHTS
 from genesis.ext.pyrender.jit_render import JITRenderer
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin, tensor_to_array
@@ -35,6 +36,30 @@ POSE_MAX_ABS = 1e20
 
 # The levels of 'VisOptions.segmentation_level', in the order of the keys of SegmentationKeys
 SEGMENTATION_LEVELS = ("entity", "link", "geom")
+
+
+class _MaterialFactors(NamedTuple):
+    metallic_factor: float = 0.0
+    roughness_factor: float = 1.0
+    base_color_factor: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    transmission_factor: float = 0.0
+    ior: float | None = None
+    is_transparent: bool | None = None
+
+
+def _get_material_factors(surface: "gs.surfaces.Surface | None") -> _MaterialFactors:
+    # A mesh drawn without a surface (a marker, a debug geometry) takes the factors of the default surface
+    if surface is None:
+        return _MaterialFactors()
+    opacity_mode = surface.opacity_mode
+    return _MaterialFactors(
+        surface.metallic_factor,
+        surface.roughness_factor,
+        surface.base_color_factor,
+        surface.transmission_factor,
+        surface.ior,
+        None if opacity_mode is None else opacity_mode == gs.OPACITY_MODE.TRANSPARENT,
+    )
 
 
 class SegmentationColorMap:
@@ -210,7 +235,7 @@ class RasterizerContext(BuildableMixin):
             ambient_light=self.ambient_light, bg_color=self.background_color, n_envs=len(self.rendered_envs_idx)
         )
 
-        self.jit = JITRenderer(self._scene, [], [], self.scene.envs_offset[self.rendered_envs_idx])
+        self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx])
 
         self.on_lights()
 
@@ -474,15 +499,15 @@ class RasterizerContext(BuildableMixin):
                 self._remove_nodes(shape_nodes)
                 is_new = True
             if is_new:
-                # One node per mesh, holding one instance per rendered environment holding it. A single pyrender
-                # material is reused per genesis surface, and per trimesh material among the textured meshes (see
+                # One node per mesh, holding one instance per rendered environment holding it. Among the textured
+                # meshes, a single pyrender material is reused per genesis surface and per trimesh material (see
                 # 'surface_uvs_to_trimesh_visual'), so that meshes sharing either one (e.g. the many textured submeshes
                 # of a GLB, kept separate to preserve baked convex decompositions) expose the same Texture instances, of
-                # which the renderer keeps a single host copy and GPU upload. A surface keys its textured meshes and its
-                # untextured ones (without uvs) apart, since each kind is drawn with a material of its own. A horizontal
-                # plane wider than the environment spacing is one shared floor: one instance where the plane stands, in
-                # place of one copy per environment fighting over the same depth once laid out on the grid, which lies
-                # under every environment in a pass drawing one environment as well.
+                # which the renderer keeps a single host copy and GPU upload. An untextured mesh (without uvs) is drawn
+                # with a material of its own, its color being in its vertices, which a mesh given a material drops. A
+                # horizontal plane wider than the environment spacing is one shared floor: one instance where the plane
+                # stands, in place of one copy per environment fighting over the same depth once laid out on the grid,
+                # which lies under every environment in a pass drawing one environment as well.
                 # The pyrender material of each surface and of each trimesh material made so far, found by identity
                 vis_materials: list[tuple[tuple, "pyrender.Material"]] = []
                 envs_mask = self._get_envs_mask(shape_nodes)
@@ -528,11 +553,12 @@ class RasterizerContext(BuildableMixin):
                     # A marker is drawn with the colors its visual states alone, and a mesh showing a dynamic texture
                     # binds the texture arrays it is drawn from to a material of its own.
                     material_keys = []
-                    if geometry.surface is not None and not geometry.textures:
-                        is_textured = isinstance(mesh.visual, trimesh.visual.TextureVisuals)
-                        material_keys.append((geometry.surface, is_textured))
-                        if is_textured:
-                            material_keys.append((mesh.visual.material,))
+                    if (
+                        geometry.surface is not None
+                        and not geometry.textures
+                        and isinstance(mesh.visual, trimesh.visual.TextureVisuals)
+                    ):
+                        material_keys += [(geometry.surface,), (mesh.visual.material,)]
                     keys_material = [
                         next(
                             (
@@ -556,7 +582,9 @@ class RasterizerContext(BuildableMixin):
                         is_marker=is_marker,
                         views=0,
                         inst_tints=mesh_tints,
+                        **_get_material_factors(geometry.surface)._asdict(),
                     )
+                    mesh_node.primitives[0].material.wireframe = geometry.is_wireframe
                     vis_materials += [
                         (key, mesh_node.primitives[0].material)
                         for key, material in zip(material_keys, keys_material)
@@ -583,7 +611,6 @@ class RasterizerContext(BuildableMixin):
                 meshes, primitives = shape_nodes.meshes, shape_nodes.primitives
                 if not meshes:
                     return
-                # One transposed copy of the poses, which the buffer flush uploads as is: each node then takes a view
                 poses_T = poses_T.swapaxes(0, 1)
                 if len(meshes) < len(shape):
                     poses_T = poses_T[shape_nodes.meshes_posed]
@@ -598,7 +625,7 @@ class RasterizerContext(BuildableMixin):
                 for mesh, primitive, pose_T in zip(meshes, primitives, poses_T):
                     mesh._bounds = None
                     primitive.poses = pose_T
-                self.jit.update_buffer(primitives, "model", np.ascontiguousarray(poses_T.transpose((0, 1, 3, 2))))
+                self.jit.update_poses(primitives, poses_T)
                 for i in shape_nodes.floors_idx:
                     self.set_reflection_mat(poses_T[i])
                 if tints is not None:
@@ -668,6 +695,7 @@ class RasterizerContext(BuildableMixin):
                         is_marker=is_marker,
                         views=views,
                         inst_tints=None if tints is None else tints[i_r, None],
+                        **_get_material_factors(shape.surface)._asdict(),
                     )
                     nodes.append(self._add_node_seg(mesh_node, seg_keys=None if is_marker else shape.seg_keys))
                 if shape.textures:
@@ -700,9 +728,9 @@ class RasterizerContext(BuildableMixin):
                 if radius == 0.0:
                     sphere = None
                 elif shape.surface is None:
-                    sphere = mu.create_sphere(radius=radius, color=shape.color)
+                    sphere = mu.create_ellipsoid(radii=radius, color=shape.color)
                 else:
-                    sphere = mu.create_sphere(radius, subdivisions=1)
+                    sphere = mu.create_ellipsoid(radii=radius, subdivisions=1)
                     sphere.visual = mu.surface_uvs_to_trimesh_visual(shape.surface, n_verts=len(sphere.vertices))
                 is_tets = not is_marker and self.render_particle_as == "tet"
                 if is_tets:
@@ -711,6 +739,7 @@ class RasterizerContext(BuildableMixin):
                         shape.surface, n_verts=len(shape_nodes.tets_mesh.vertices)
                     )
                     vels = self._read(shape.vel, shape_nodes, arrays_host)
+                material_factors = _get_material_factors(shape.surface)._asdict()
                 for i_r, (env_i, pos) in enumerate(zip(nodes_env, poss)):
                     if sphere is None:
                         mesh_node = pyrender.Mesh.from_points(
@@ -721,10 +750,22 @@ class RasterizerContext(BuildableMixin):
                         tets_mesh.vertices = mu.transform_tets_mesh_verts(
                             tets_mesh.vertices, positions=pos, zs=vels[i_r]
                         )
-                        mesh_node = pyrender.Mesh.from_trimesh(tets_mesh, smooth=False, envs=env_i, views=views)
+                        mesh_node = pyrender.Mesh.from_trimesh(
+                            tets_mesh,
+                            smooth=False,
+                            envs=env_i,
+                            views=views,
+                            **material_factors,
+                        )
                     else:
                         mesh_node = pyrender.Mesh.from_trimesh(
-                            sphere, smooth=True, poses=gu.trans_to_T(pos), envs=env_i, is_marker=is_marker, views=views
+                            sphere,
+                            smooth=True,
+                            poses=gu.trans_to_T(pos),
+                            envs=env_i,
+                            is_marker=is_marker,
+                            views=views,
+                            **material_factors,
                         )
                     nodes.append(self._add_node_seg(mesh_node, seg_keys=None if is_marker else shape.seg_keys))
             elif shape_nodes.tets_mesh is not None:
@@ -734,8 +775,73 @@ class RasterizerContext(BuildableMixin):
                     self._update_vertices(node, tets_verts)
             else:
                 for node, pos in zip(nodes, poss):
-                    self.jit.update_buffer(node.mesh.primitives, "model", (gu.trans_to_T(pos).transpose((0, 2, 1)),))
-        elif isinstance(shape, (Frames, Arrows, Lines)):
+                    primitive = node.mesh.primitives[0]
+                    primitive.poses = gu.trans_to_T(pos)
+                    self.jit.update_poses((primitive,), primitive.poses[np.newaxis])
+        elif isinstance(shape, (Arrows, CircularArrows)):
+            # Each rendered environment holds batched arrow geometry so tube/shaft radii and arrowhead proportions stay
+            # independent of arrow length/ring radius. Circular arrows split the opaque rings and translucent axis
+            # cylinders into separate nodes so opaque rings remain in the opaque render pass.
+            pos = self._read(shape.pos, shape_nodes, arrays_host)
+            vecs = self._read(shape.vec, shape_nodes, arrays_host)
+            n_arrows = pos.shape[1]
+            if n_arrows == 0:
+                if not is_new:
+                    self._remove_nodes(shape_nodes)
+                return
+            radius = shape.radius
+            if isinstance(radius, torch.Tensor):
+                radius = tensor_to_array(x=radius[selection.rows] if radius.ndim == 2 else radius)
+            radius = np.broadcast_to(radius, vecs.shape[:2])
+            is_active = (
+                None
+                if shape.is_active is None
+                else self._read(shape.is_active, shape_nodes, arrays_host, dtype=np.bool_)
+            )
+            if isinstance(shape, Arrows):
+                arrow_verts, arrow_faces = mu.transform_arrows_verts(pos, vecs, radius, is_active)
+                parts = ((arrow_verts, arrow_faces, 1.0),)
+            else:
+                up = None if shape.up is None else self._read(shape.up, shape_nodes, arrays_host)
+                ring_verts, axis_verts, ring_faces, axis_faces = mu.transform_circular_arrows_verts(
+                    pos, vecs, radius, is_active, up
+                )
+                parts = ((ring_verts, ring_faces, 1.0), (axis_verts, axis_faces, 0.45))
+            if is_new:
+                rgba_base = mu.color_to_rgba(
+                    shape.color if isinstance(shape.color, tuple) else tensor_to_array(shape.color)
+                )
+                part_visuals = []
+                for verts_part, _, alpha_scale in parts:
+                    n_part_v = len(verts_part[0]) // n_arrows
+                    if alpha_scale != 1.0:
+                        rgba = rgba_base.copy()
+                        rgba[..., 3] *= alpha_scale
+                    else:
+                        rgba = rgba_base
+                    vc_u8 = mu.color_f32_to_u8(rgba)
+                    vc = (
+                        np.tile(vc_u8, (n_arrows * n_part_v, 1))
+                        if rgba.ndim == 1
+                        else np.repeat(vc_u8, n_part_v, axis=0)
+                    )
+                    part_visuals.append(trimesh.visual.ColorVisuals(vertex_colors=vc))
+                for i_r, env_i in enumerate(nodes_env):
+                    for (verts_part, faces_part, _), visual_part in zip(parts, part_visuals):
+                        mesh_node = pyrender.Mesh.from_trimesh(
+                            trimesh.Trimesh(verts_part[i_r], faces_part, visual=visual_part, process=False),
+                            smooth=True,
+                            envs=env_i,
+                            is_marker=True,
+                            views=views,
+                        )
+                        nodes.append(self.add_node(mesh_node))
+            else:
+                n_parts = len(parts)
+                for i_r in range(len(nodes_env)):
+                    for i_p, (verts_part, _, _) in enumerate(parts):
+                        self._update_vertices(nodes[n_parts * i_r + i_p], verts_part[i_r])
+        elif isinstance(shape, (Frames, Lines)):
             if isinstance(shape, Frames):
                 # The transforms of the instances of each node drawing the frames: one node per frame holding one
                 # instance per rendered environment when they are drawn apart, a single node holding every frame of
@@ -749,12 +855,8 @@ class RasterizerContext(BuildableMixin):
                 # The transform placing the unit mesh of each element in each rendered environment: the unit mesh
                 # stretched along its z axis by the length of the element and across by its radius gives the mesh of
                 # the element, an element of zero length collapsing to a point.
-                if isinstance(shape, Arrows):
-                    starts = self._read(shape.pos, shape_nodes, arrays_host)
-                    vecs = self._read(shape.vec, shape_nodes, arrays_host)
-                else:
-                    starts = self._read(shape.start, shape_nodes, arrays_host)
-                    vecs = self._read(shape.end, shape_nodes, arrays_host) - starts
+                starts = self._read(shape.start, shape_nodes, arrays_host)
+                vecs = self._read(shape.end, shape_nodes, arrays_host) - starts
                 radius = shape.radius
                 if isinstance(radius, torch.Tensor):
                     radius = tensor_to_array(x=radius[selection.rows] if radius.ndim == 2 else radius)
@@ -784,21 +886,17 @@ class RasterizerContext(BuildableMixin):
                 # One node per element, holding one instance per rendered environment of the unit mesh it stretches
                 colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color).tolist()
                 envs_mask = self._get_envs_mask(shape_nodes)
-                for i_e, element_T in enumerate(nodes_T):
-                    color = shape.color if colors is None else tuple(colors[i_e])
-                    if isinstance(shape, Arrows):
-                        mesh = mu.create_arrow(length=1.0, radius=1.0, body_color=color, head_color=color)
-                    else:
-                        mesh = mu.create_cylinder(radius=1.0, height=1.0, sections=12, color=color)
-                        mesh.apply_translation((0.0, 0.0, 0.5))
+                for i_el, element_T in enumerate(nodes_T):
+                    color = shape.color if colors is None else tuple(colors[i_el])
+                    mesh = mu.create_cylinder(radius=1.0, height=1.0, sections=12, color=color)
+                    mesh.apply_translation((0.0, 0.0, 0.5))
                     mesh_node = pyrender.Mesh.from_trimesh(mesh, poses=element_T, is_marker=True, envs=envs_mask)
                     nodes.append(self.add_node(mesh_node))
             else:
                 for node, node_T in zip(nodes, nodes_T):
-                    node.mesh.primitives[0].poses = node_T
-                    self.jit.update_buffer(
-                        node.mesh.primitives, "model", (node.mesh.primitives[0].poses.transpose((0, 2, 1)),)
-                    )
+                    primitive = node.mesh.primitives[0]
+                    primitive.poses = node_T
+                    self.jit.update_poses((primitive,), node_T[np.newaxis])
         if is_new:
             shape_nodes.nodes_views = None
             self._set_nodes_views(shape, shape_nodes)
@@ -812,18 +910,20 @@ class RasterizerContext(BuildableMixin):
             images = texture.variants
             if texture.batched is not None:
                 images = torch.cat((images, texture.batched[self._rendered_envs_t]))
-            # The arrays hold the images in the format of their map, which the shaders read from the type of the array
+            # The arrays hold the images in the format of their map, which the shaders read from the type of the array.
+            # An opaque base color texture drops its alpha channel so no alpha scan or blending runs.
+            is_rgba = texture.is_base_color and texture.variants.shape[-1] == 4
             texture_array = pyrender.Texture(
                 source=tensor_to_array(images),
-                source_channels="RGBA" if texture.is_base_color else "RGB",
+                source_channels=pyrender.TexChannels.RGBA if is_rgba else pyrender.TexChannels.RGB,
                 tex_type=GL_TEXTURE_2D_ARRAY,
                 data_format=GL_UNSIGNED_BYTE if texture.map_type == TEXTURE_MAP_TYPE.DIFFUSE else GL_HALF_FLOAT,
             )
             for primitive in primitives:
                 if texture.is_base_color:
-                    primitive.material.baseColorTexture = texture_array
+                    primitive.material.base_color_texture = texture_array
                 else:
-                    primitive.material.emissiveTexture = texture_array
+                    primitive.material.emissive_texture = texture_array
                 if primitive.texture_layers is None:
                     primitive.texture_layers = np.zeros((len(self.rendered_envs_idx), 2), dtype=np.float32)
             binding = TextureBinding(texture, texture_array, primitives, texture.changelog.track(StateChange.VISUAL))
@@ -850,12 +950,13 @@ class RasterizerContext(BuildableMixin):
             binding.texture_array.set_layers(n_variants + envs_pos_written, images)
             self._scene.updated_textures.add(binding.texture_array)
         envs_layer = np.where(is_batched, n_variants + np.arange(len(variants_idx)), variants_idx)
+        binding.texture_array.layers_shown = envs_layer
         column = 0 if texture.is_base_color else 1
         for primitive in binding.primitives:
             # A primitive standing in one environment samples its layer whichever row a pass reads
             env_idx = primitive.env_idx
             primitive.texture_layers[:, column] = envs_layer if env_idx is None else envs_layer[env_idx]
-            self.jit.update_texture_layers(primitive)
+        self.jit.update_texture_layers(binding.primitives)
 
     def _set_nodes_views(self, shape: Shape, shape_nodes: ShapeNodes) -> None:
         # The debug views draw the markers and the parts of the shapes the debug read holds, the other views the parts
@@ -877,17 +978,25 @@ class RasterizerContext(BuildableMixin):
             node = shape_nodes.nodes[i_n]
             if node is not None:
                 node.mesh.views = int(views[i_n])
-                self._scene._meshes_updated = True
+                self._scene.has_meshes_changed = True
                 # What the views draw changed, which the shadow maps follow (see 'pyrender.Scene.revision')
                 self._scene.bump_revision()
         shape_nodes.nodes_views = views
 
     def _update_vertices(self, node: "pyrender.Node", vverts: np.ndarray) -> None:
-        update_data = self._scene.reorder_vertices(node, vverts.astype(np.float32, copy=False))
+        (primitive,) = node.mesh.primitives
+        update_data = vverts.astype(np.float32, copy=False)
+        if primitive.vertex_mapping is not None:
+            update_data = update_data[primitive.vertex_mapping]
+        # Keep the CPU arrays and cached bounds current for primitives updated before their first render pass
+        primitive.positions = update_data
+        primitive._bounds = None
+        primitive._bounds_0 = None
         self.jit.update_buffer(node.mesh.primitives, "pos", (update_data,))
-        normal_data = self.jit.update_normal(node, update_data)
-        if normal_data is not None:
-            self.jit.update_buffer(node.mesh.primitives, "normal", (normal_data,))
+        if primitive.normals is not None:
+            normals = primitive.compute_normals(update_data)
+            primitive.normals = normals
+            self.jit.update_buffer(node.mesh.primitives, "normal", (normals,))
 
     def set_reflection_mat(self, geom_T):
         height = geom_T[0, 2, 3]
@@ -905,14 +1014,14 @@ class RasterizerContext(BuildableMixin):
         for light in self.lights:
             self.add_light(light)
 
-    def update(self, force_render: bool = False):
+    def update(self):
         """
         Sync the nodes with the state of the scene.
 
         The nodes of a shape are updated once the render context refreshed it, after a change of state of its solver.
         """
         # Early return if already updated previously
-        if not force_render and self._t >= self.scene.sim.cur_step_global:
+        if self._t >= self.scene.sim.cur_step_global:
             return
 
         # The interactive viewer draws from its own thread whatever is uploaded here
@@ -921,7 +1030,7 @@ class RasterizerContext(BuildableMixin):
             self._t = self.scene.sim.cur_step_global
 
             # Force updating rendering-only quantities that are not updated automatically during simulation
-            self.visualizer.update_cameras(force_render)
+            self.visualizer.update_cameras()
 
             # Reset scene bounds to trigger recomputation. They are involved in shadow map.
             self._scene._bounds = None
@@ -933,6 +1042,8 @@ class RasterizerContext(BuildableMixin):
                 self.update_camera_frustum(camera)
 
     def add_light(self, light):
+        if len(self._scene.light_nodes) >= MAX_N_LIGHTS:
+            gs.raise_exception(f"The rasterizer renders at most {MAX_N_LIGHTS} lights.")
         # light direction is light pose's -z frame
         if isinstance(light, gs.options.vis.DirectionalLight):
             pose = np.eye(4, dtype=np.float32)
@@ -942,7 +1053,12 @@ class RasterizerContext(BuildableMixin):
             pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
             self.add_node(pyrender.PointLight(color=light.color, intensity=light.intensity), pose=pose)
         else:
-            gs.raise_exception(f"Unsupported light: {light}")
+            pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
+            gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
+            spot_light = pyrender.SpotLight(
+                color=light.color, intensity=light.intensity, cone_angle=np.deg2rad(light.cutoff)
+            )
+            self.add_node(spot_light, pose=pose)
 
     def create_node_seg(self, seg_key, seg_node):
         seg_idxc = self.seg_color_map.seg_key_to_idxc(seg_key)

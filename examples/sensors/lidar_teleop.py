@@ -96,7 +96,6 @@ def main():
         pos_offset = (0.3, 0.0, 0.1)
 
     sensor_kwargs = dict(
-        entity_idx=robot.idx,
         pos_offset=pos_offset,
         euler_offset=(0.0, 0.0, 0.0),
         return_world_frame=True,
@@ -104,7 +103,12 @@ def main():
     )
 
     if args.pattern == "depth":
-        sensor = scene.add_sensor(gs.sensors.DepthCamera(pattern=gs.sensors.DepthCameraPattern(), **sensor_kwargs))
+        sensor = robot.add_sensor(
+            gs.sensors.DepthCamera(
+                pattern=gs.sensors.DepthCameraPattern(),
+                **sensor_kwargs,
+            ),
+        )
         scene.add_recorder(
             data_func=(lambda: sensor.read_image()[0]) if args.num_envs > 0 else sensor.read_image,
             rec_options=gs.recorders.MPLImagePlot(),
@@ -117,7 +121,12 @@ def main():
                 gs.logger.warning(f"Unrecognized raycaster pattern: {args.pattern}. Using 'spherical' instead.")
             pattern_cfg = gs.sensors.SphericalPattern()
 
-        sensor = scene.add_sensor(gs.sensors.Lidar(pattern=pattern_cfg, **sensor_kwargs))
+        sensor = robot.add_sensor(
+            gs.sensors.Lidar(
+                pattern=pattern_cfg,
+                **sensor_kwargs,
+            ),
+        )
 
     scene.build(n_envs=args.num_envs)
 
