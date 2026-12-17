@@ -363,24 +363,15 @@ class Mesh(RBC, serialization.SerializationMixin):
         geometry has no mass, and composes as a geom of no mass at the origin. The result is shared by reference across
         the meshes of one trimesh.
         """
-        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, and a flat or
-        # fewer-than-4-vertex mesh encloses zero volume without needing a convex hull.
+        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, such as the convex hull
+        # closing a non-watertight one whose vertices are coplanar.
         tmesh = trimesh.Trimesh(self.verts, self.faces, process=False)
-        is_flat = len(tmesh.vertices) < 4
-        if not is_flat:
-            singular_values = np.linalg.svd(tmesh.vertices - tmesh.vertices.mean(axis=0), compute_uv=False)
-            is_flat = singular_values[-1] <= trimesh.tol.merge * singular_values[0]
-        if is_flat:
-            volume = 0.0
-        else:
-            # The watertightness of the mesh is cached and counted on edge keys (see 'is_watertight'), while this fresh
-            # trimesh would group the rows of all its edges again.
-            if not self.is_watertight:
-                gs.logger.warning(
-                    "Mesh is not watertight. Falling back to convex hull for estimating inertial properties."
-                )
-                tmesh = mu.convex_hull(tmesh)
-            volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
+        # The watertightness of the mesh is cached and counted on edge keys (see 'is_watertight'), while this fresh
+        # trimesh would group the rows of all its edges again.
+        if not self.is_watertight:
+            gs.logger.warning("Mesh is not watertight. Falling back to convex hull for estimating inertial properties.")
+            tmesh = mu.convex_hull(tmesh)
+        volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
         if volume < 0.0:
             # Inward-facing winding gives a negative volume and inverted mass properties (e.g. a closed terrain block,
             # which bypasses watertighten since it is already watertight). Flip the mesh so that the inertia integral
@@ -1025,35 +1016,6 @@ def _get_sdf_grid(
     return sdf_grid
 
 
-def _convex_hull_2d_ccw(pts: np.ndarray) -> np.ndarray:
-    """Return vertex indices of the counter-clockwise 2D convex hull via Andrew's monotone chain."""
-    order = np.lexsort((pts[:, 1], pts[:, 0]))
-    pts_list = pts.tolist()
-    lower: list[int] = []
-    for idx in order.tolist():
-        px, py = pts_list[idx]
-        while len(lower) >= 2:
-            ax, ay = pts_list[lower[-2]]
-            bx, by = pts_list[lower[-1]]
-            if (bx - ax) * (py - ay) - (by - ay) * (px - ax) <= 0.0:
-                lower.pop()
-            else:
-                break
-        lower.append(idx)
-    upper: list[int] = []
-    for idx in reversed(order.tolist()):
-        px, py = pts_list[idx]
-        while len(upper) >= 2:
-            ax, ay = pts_list[upper[-2]]
-            bx, by = pts_list[upper[-1]]
-            if (bx - ax) * (py - ay) - (by - ay) * (px - ax) <= 0.0:
-                upper.pop()
-            else:
-                break
-        upper.append(idx)
-    return np.array(lower[:-1] + upper[:-1], dtype=gs.np_int)
-
-
 def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     """Compute the support table of the convex hull of a set of vertices over the cells of a grid of directions.
 
@@ -1099,32 +1061,41 @@ def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     # Principal axes of the vertices, from the eigenvectors of their 3x3 second moment, of fixed size
     _, _, frame = np.linalg.svd(verts_centered.T @ verts_centered)
     if verts_rank == 3:
-        hull = trimesh.convex.convex_hull(verts_centered)
-        orig_map = {pt: i for i, pt in enumerate(map(tuple, verts_centered.tolist()))}
-        hull_vid = np.array([orig_map[pt] for pt in map(tuple, hull.vertices.tolist())], dtype=gs.np_int)
-        simplices = hull_vid[hull.faces]
-        faces_normal = hull.face_normals
+        hull_faces = mu.get_convex_hull_faces(verts_centered)
+        hull_vid = np.unique(hull_faces)
+        faces_normal = np.cross(
+            verts_centered[hull_faces[:, 1]] - verts_centered[hull_faces[:, 0]],
+            verts_centered[hull_faces[:, 2]] - verts_centered[hull_faces[:, 0]],
+        )
+        faces_normal /= np.linalg.norm(faces_normal, axis=1, keepdims=True)
         faces_direction = np.repeat(faces_normal, repeats=3, axis=0)
-        faces_vid = simplices.reshape(-1)
-        adj = hull.face_adjacency
-        arcs_start = faces_normal[adj[:, 0]]
-        arcs_end = faces_normal[adj[:, 1]]
-        arcs_vid = hull_vid[hull.face_adjacency_edges]
+        faces_vid = hull_faces.reshape(-1)
+        # Each edge of the hull is run by two faces in opposite directions, and taken once, from the face running it
+        # from its smaller vertex
+        edges_vid = np.stack((hull_faces, np.roll(hull_faces, -1, axis=1)), axis=-1).reshape((-1, 2))
+        edges_key = edges_vid[:, 0] * len(verts) + edges_vid[:, 1]
+        edges_order = np.argsort(edges_key)
+        edges_idx = np.flatnonzero(edges_vid[:, 0] < edges_vid[:, 1])
+        twins_key = edges_vid[edges_idx, 1] * len(verts) + edges_vid[edges_idx, 0]
+        twins_idx = edges_order[np.searchsorted(edges_key[edges_order], twins_key)]
+        arcs_start = faces_normal[edges_idx // 3]
+        arcs_end = faces_normal[twins_idx // 3]
+        arcs_vid = edges_vid[edges_idx]
     elif verts_rank == 2:
-        pts_2d = verts_centered @ frame[:2].T
-        hull_vid = _convex_hull_2d_ccw(pts_2d)
-        simplices_2d = np.stack((hull_vid, np.roll(hull_vid, -1)), axis=-1)
-        edge_vecs = pts_2d[simplices_2d[:, 1]] - pts_2d[simplices_2d[:, 0]]
-        edge_n2 = np.column_stack((edge_vecs[:, 1], -edge_vecs[:, 0]))
-        edge_n2 /= np.linalg.norm(edge_n2, axis=1, keepdims=True)
-        edges_normal = edge_n2 @ frame[:2]
+        verts_flat = verts_centered @ frame[:2].T
+        hull_vid = mu.get_convex_polygon(verts_flat)
+        outline_vid = np.stack((hull_vid, np.roll(hull_vid, -1)), axis=-1)
+        outline_dir = verts_flat[outline_vid[:, 1]] - verts_flat[outline_vid[:, 0]]
+        # The outline runs counterclockwise, so its outward normals point to the right of it
+        edges_normal = np.stack((outline_dir[:, 1], -outline_dir[:, 0]), axis=-1) @ frame[:2]
+        edges_normal /= np.linalg.norm(edges_normal, axis=1, keepdims=True)
         faces_normal = np.stack((frame[2], -frame[2]))
         n_edges = len(edges_normal)
         faces_direction = np.repeat(faces_normal, repeats=len(hull_vid), axis=0)
         faces_vid = np.tile(hull_vid, reps=2)
         arcs_start = np.concatenate((np.tile(faces_normal[0], reps=(n_edges, 1)), edges_normal))
         arcs_end = np.concatenate((edges_normal, np.tile(faces_normal[1], reps=(n_edges, 1))))
-        arcs_vid = np.tile(simplices_2d, reps=(2, 1))
+        arcs_vid = np.tile(outline_vid, reps=(2, 1))
     else:
         verts_axial = verts_centered @ frame[0]
         hull_vid = np.array((np.argmin(verts_axial), np.argmax(verts_axial)))

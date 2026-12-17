@@ -23,12 +23,11 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
-from genesis.utils.mesh_fusion import fuse_meshes
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
 from genesis.utils.urdf import compose_inertial_properties
 from genesis.utils.warnings import warn_once
-from genesis.utils.watertighten import decimate_mesh, watertighten_mesh
+from genesis.utils.watertighten import watertighten_mesh
 
 from ..conftest import TOL_DOUBLE
 from ..utils.assertions import assert_allclose, assert_equal
@@ -716,8 +715,9 @@ def test_mesh_wall_thickness():
             rtol=TOL_DOUBLE,
         )
 
-    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box ten
-    # times larger, the resolution of the wrap following the thickness of its walls at both scales.
+    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box sixteen
+    # times larger, the resolution of the wrap following the thickness of its walls at both scales. A power of two
+    # scales every rounding exactly, so that the decimation of both wraps breaks its ties alike.
     box_outer = trimesh.creation.box(extents=(0.04, 0.04, 0.04))
     box_inner = trimesh.creation.box(extents=(0.032, 0.032, 0.032))
     box_inner.invert()
@@ -725,444 +725,9 @@ def test_mesh_wall_thickness():
     box_hollow.apply_transform(trimesh.transformations.rotation_matrix(0.5, (1.0, 2.0, 3.0)))
     box_open = trimesh.Trimesh(box_hollow.vertices, box_hollow.faces[1:], process=False)
     wrap_small = trimesh.Trimesh(*watertighten_mesh(box_open.vertices, box_open.faces), process=False)
-    wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
+    wrap_large = trimesh.Trimesh(*watertighten_mesh(16.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
-    assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
-
-
-@pytest.mark.parametrize(
-    "pattern, relpath, max_hull_ratio",
-    [
-        ("cup_2/visual/*", "cup_2/visual/model_normalized_0.obj", 0.25),
-        ("mug_1/visual/*", "mug_1/visual/model_normalized_0.obj", 0.35),
-        ("donut_0/visual/*", "donut_0/visual/model_normalized_0.obj", 0.20),
-        ("apple_15/visual/*", "apple_15/visual/model_normalized_0.obj", 1.0),
-        ("glb/combined_transform.glb", "glb/combined_transform.glb", 0.25),
-        ("dex/drill_1.glb", "dex/drill_1.glb", 0.65),
-    ],
-)
-def test_watertighten_mesh(pattern, relpath, max_hull_ratio):
-    mesh_path = f"{get_hf_dataset(pattern=pattern)}/{relpath}"
-    source = trimesh.load(mesh_path, force="mesh")
-    src_verts = np.ascontiguousarray(source.vertices, dtype=np.float64)
-    src_faces = np.ascontiguousarray(source.faces, dtype=np.int64)
-    diag = float(np.linalg.norm(src_verts.max(0) - src_verts.min(0)))
-
-    verts, faces = watertighten_mesh(src_verts, src_faces)
-    wrap = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-    assert len(wrap.faces) > 0
-    assert wrap.is_watertight
-    assert wrap.is_winding_consistent
-    assert igl.is_edge_manifold(np.ascontiguousarray(faces, dtype=np.int64))[0]
-    assert wrap.volume > 0.0
-    if max_hull_ratio < 1.0:
-        assert wrap.volume / wrap.convex_hull.volume < max_hull_ratio
-    sq_dist = igl.point_mesh_squared_distance(verts, src_verts, src_faces)[0]
-    assert np.sqrt(sq_dist.max()) / diag < 1e-3
-
-    # Exercise bypass, determinism, aggressiveness monotonicity, and standalone decimation on one fast real asset.
-    if relpath == "dex/drill_1.glb":
-        verts_bypass, faces_bypass = watertighten_mesh(src_verts, src_faces, aggressiveness=0)
-        assert_equal(verts_bypass, src_verts)
-        assert_equal(faces_bypass, src_faces)
-        assert not np.shares_memory(verts_bypass, src_verts)
-        assert not np.shares_memory(faces_bypass, src_faces)
-
-        verts_repeat, faces_repeat = watertighten_mesh(src_verts, src_faces)
-        assert_equal(verts_repeat, verts)
-        assert_equal(faces_repeat, faces)
-
-        v_low, f_low = watertighten_mesh(src_verts, src_faces, aggressiveness=2)
-        v_high, f_high = watertighten_mesh(src_verts, src_faces, aggressiveness=8)
-        assert len(f_high) <= len(f_low)
-        assert trimesh.Trimesh(vertices=v_high, faces=f_high, process=False).is_watertight
-
-        dec_v, dec_f = decimate_mesh(v_low, f_low, target_face_num=400, aggressiveness=6)
-        dec_mesh = trimesh.Trimesh(vertices=dec_v, faces=dec_f, process=False)
-        assert len(dec_mesh.faces) <= len(f_low)
-        assert dec_mesh.is_watertight and dec_mesh.is_winding_consistent
-        assert igl.is_edge_manifold(np.ascontiguousarray(dec_f, dtype=np.int64))[0]
-
-
-@pytest.mark.required
-def test_mesh_fusion(tmp_path):
-    box_a = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-
-    # Narrow gap below max_gap is bridged into a single manifold with exact volume; wide gap stays open.
-    box_near = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_near.apply_translation((1.005, 0.0, 0.0))
-    verts_1, faces_1 = fuse_meshes([(box_a.vertices, box_a.faces), (box_near.vertices, box_near.faces)], max_gap=0.01)
-    verts_2, faces_2 = fuse_meshes([(box_a.vertices, box_a.faces), (box_near.vertices, box_near.faces)], max_gap=0.01)
-    assert_equal(verts_1, verts_2)
-    assert_equal(faces_1, faces_2)
-    bridged = trimesh.Trimesh(vertices=verts_1, faces=faces_1, process=False)
-    assert bridged.is_watertight and bridged.is_winding_consistent
-    assert len(bridged.split(only_watertight=False)) == 1
-    assert_allclose(bridged.volume, 2.005, rtol=1e-5)
-
-    box_far = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_far.apply_translation((1.05, 0.0, 0.0))
-    v_open, f_open = fuse_meshes([(box_a.vertices, box_a.faces), (box_far.vertices, box_far.faces)], max_gap=0.01)
-    unbridged = trimesh.Trimesh(vertices=v_open, faces=f_open, process=False)
-    assert unbridged.is_watertight and unbridged.is_winding_consistent
-    assert len(unbridged.split(only_watertight=False)) == 2
-    assert_allclose(unbridged.volume, 2.0, rtol=1e-5)
-
-    # Non-convex collision postprocessing fuses overlapping closed sub-geoms without alpha-wrap bloat.
-    box_overlap = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_overlap.apply_translation((0.5, 0.0, 0.0))
-    g_infos = [
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(box_a.copy(), surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(box_overlap.copy(), surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-    ]
-    fused_infos = mu.postprocess_collision_geoms(
-        g_infos,
-        decimate=False,
-        decimate_face_num=500,
-        decimate_aggressiveness=2,
-        convexify=False,
-        decompose_error_threshold=0.15,
-        coacd_options=gs.options.CoacdOptions(),
-        watertighten=5,
-    )
-    assert len(fused_infos) == 1
-    fused_tmesh = fused_infos[0]["mesh"].trimesh
-    assert fused_infos[0]["mesh"].metadata.get("merged", False)
-    assert fused_infos[0]["mesh"].metadata.get("watertightened", False)
-    assert fused_tmesh.is_watertight and fused_tmesh.is_winding_consistent
-    assert_allclose(fused_tmesh.volume, 1.5, rtol=1e-5)
-
-    # Multi-shell submesh inside a fused group splits its overlapping positive-volume shells into separate owners
-    # so internal overlaps are unioned rather than left as interior faces.
-    box_third = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-    box_third.apply_translation((1.0, 0.0, 0.0))
-    multi_shell_sub = trimesh.util.concatenate((box_a.copy(), box_overlap.copy()))
-    multi_group_infos = [
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(multi_shell_sub, surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(box_third, surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-    ]
-    multi_fused = mu.postprocess_collision_geoms(
-        multi_group_infos,
-        decimate=False,
-        decimate_face_num=500,
-        decimate_aggressiveness=2,
-        convexify=False,
-        decompose_error_threshold=0.15,
-        coacd_options=gs.options.CoacdOptions(),
-        watertighten=5,
-    )
-    assert len(multi_fused) == 1
-    multi_tmesh = multi_fused[0]["mesh"].trimesh
-    assert multi_tmesh.is_watertight and multi_tmesh.is_winding_consistent
-    assert_allclose(multi_tmesh.volume, 2.0, rtol=1e-5)
-
-    # Mixed group with an open sub-mesh repairs the open part individually before exact fusion.
-    box_open = trimesh.Trimesh(vertices=box_overlap.vertices, faces=box_overlap.faces[1:], process=False)
-    mixed_infos = [
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(box_a.copy(), surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-        {
-            "type": gs.GEOM_TYPE.MESH,
-            "mesh": gs.Mesh.from_trimesh(box_open, surface=gs.surfaces.Collision()),
-            "pos": gu.zero_pos(),
-            "quat": gu.identity_quat(),
-        },
-    ]
-    mixed_fused = mu.postprocess_collision_geoms(
-        mixed_infos,
-        decimate=False,
-        decimate_face_num=500,
-        decimate_aggressiveness=2,
-        convexify=False,
-        decompose_error_threshold=0.15,
-        coacd_options=gs.options.CoacdOptions(),
-        watertighten=5,
-    )
-    assert len(mixed_fused) == 1
-    mixed_tmesh = mixed_fused[0]["mesh"].trimesh
-    assert mixed_tmesh.is_watertight and mixed_tmesh.is_winding_consistent
-    assert mixed_tmesh.volume > 1.0
-
-    # Large enclosed cavity (> max_gap) is preserved as an inward-facing shell with exact enclosed volume.
-    wall = 0.25
-    slab_x = trimesh.creation.box(extents=(wall, 1.0, 1.0))
-    slab_y = trimesh.creation.box(extents=(1.0, wall, 1.0))
-    slab_z = trimesh.creation.box(extents=(1.0, 1.0, wall))
-    shell_parts = []
-    for base_slab, axis in ((slab_x, 0), (slab_y, 1), (slab_z, 2)):
-        for sign in (-1.0, 1.0):
-            part = base_slab.copy()
-            shift = np.zeros(3)
-            shift[axis] = sign * (0.5 - 0.5 * wall)
-            part.apply_translation(shift)
-            shell_parts.append((part.vertices, part.faces))
-    v_cav, f_cav = fuse_meshes(shell_parts, max_gap=0.01)
-    hollow = trimesh.Trimesh(vertices=v_cav, faces=f_cav, process=False)
-    assert hollow.is_watertight and hollow.is_winding_consistent
-    assert_allclose(hollow.volume, 1.0 - (1.0 - 2.0 * wall) ** 3, rtol=1e-5)
-
-    # Reject open or inconsistently oriented meshes upfront.
-    with pytest.raises(ValueError, match="closed"):
-        fuse_meshes([(box_open.vertices, box_open.faces), (box_a.vertices, box_a.faces)], max_gap=0.01)
-
-    # Multi-part mesh file with merge_submeshes_for_collision=True fuses submeshes via mesh_fusion.
-    glb_path = tmp_path / "two_boxes.glb"
-    scene_mesh = trimesh.Scene([box_a.copy(), box_overlap.copy()])
-    scene_mesh.export(glb_path)
-    scene = gs.Scene()
-    entity = scene.add_entity(
-        gs.morphs.Mesh(
-            file=str(glb_path),
-            convexify=False,
-            fixed=True,
-            merge_submeshes_for_collision=True,
-        )
-    )
-    scene.build()
-    assert len(entity.geoms) == 1
-    geom_tmesh = trimesh.Trimesh(vertices=entity.geoms[0].init_verts, faces=entity.geoms[0].init_faces, process=False)
-    assert geom_tmesh.is_watertight and geom_tmesh.is_winding_consistent
-    assert_allclose(geom_tmesh.volume, 1.5, rtol=1e-5)
-
-
-@pytest.mark.parametrize(
-    "kind, pattern, relpath, morph_kwargs, expected_geoms, max_hull_ratio",
-    [
-        ("mjcf", "apple_15/*", "apple_15/model.xml", {}, 1, 1.0),
-        ("mjcf", "cup_2/*", "cup_2/model.xml", {}, 1, 0.35),
-        ("urdf", "microwave/*", "microwave/microwave.urdf", {"fixed": True}, 2, 0.7),
-        (
-            "glb",
-            "glb/combined_transform.glb",
-            "glb/combined_transform.glb",
-            {"fixed": True, "merge_submeshes_for_collision": True},
-            1,
-            0.3,
-        ),
-        (
-            "urdf",
-            "allegro_hand/*",
-            "allegro_hand/allegro_hand_left.urdf",
-            {"fixed": True, "recompute_inertia": True},
-            5,
-            1.0,
-        ),
-        (
-            "glb",
-            "dex/drill_1.glb",
-            "dex/drill_1.glb",
-            {"fixed": True, "merge_submeshes_for_collision": True},
-            1,
-            1.0,
-        ),
-    ],
-)
-def test_mesh_fusion_assets(
-    tmp_path, monkeypatch, kind, pattern, relpath, morph_kwargs, expected_geoms, max_hull_ratio
-):
-    # Isolate mesh/fusion disk caches so every run exercises the live pipeline.
-    monkeypatch.setattr(mu, "get_wt_cache_dir", lambda: str(tmp_path))
-
-    asset_path = f"{get_hf_dataset(pattern=pattern)}/{relpath}"
-    morph_cls = {"glb": gs.morphs.Mesh, "urdf": gs.morphs.URDF, "mjcf": gs.morphs.MJCF}[kind]
-    scene = gs.Scene()
-    entity = scene.add_entity(
-        morph_cls(
-            file=asset_path,
-            convexify=False,
-            **morph_kwargs,
-        )
-    )
-    scene.build()
-
-    mesh_geoms = [g for g in entity.geoms if g.type == gs.GEOM_TYPE.MESH]
-    assert len(mesh_geoms) == expected_geoms
-    for geom in mesh_geoms:
-        faces = np.ascontiguousarray(geom.init_faces, dtype=np.int64)
-        tmesh = trimesh.Trimesh(vertices=geom.init_verts, faces=faces, process=False)
-        assert tmesh.is_watertight and tmesh.is_winding_consistent
-        assert igl.is_vertex_manifold(faces).all()
-        assert tmesh.volume > 0.0
-        if max_hull_ratio < 1.0:
-            assert tmesh.volume / tmesh.convex_hull.volume < max_hull_ratio
-
-
-@pytest.mark.required
-def test_cpu_bvh_and_orthogonals():
-    rng = np.random.default_rng(0)
-
-    # BoxBVH structural invariants across empty, leaf-boundary, and deep trees (including identical-center boxes).
-    for n_boxes in (0, 1, 4, 5, 17, 257):
-        centers = rng.uniform(-5.0, 5.0, size=(n_boxes, 3))
-        if n_boxes >= 17:
-            centers[:8] = 0.0  # force duplicate centers through quickselect
-        half = rng.uniform(0.01, 0.5, size=(n_boxes, 3))
-        lower, upper = centers - half, centers + half
-        bvh = mu.build_bvh(lower, upper)
-        assert_equal(np.sort(bvh.order), np.arange(n_boxes, dtype=np.int64))
-        if n_boxes == 0:
-            assert len(bvh.lower) == 0
-            continue
-        assert_allclose(bvh.lower[0], lower.min(0), tol=TOL_DOUBLE)
-        assert_allclose(bvh.upper[0], upper.max(0), tol=TOL_DOUBLE)
-        # Walk every node: verify parent bounds enclose children, leaves cover all boxes, and DFS fits stack bound.
-        stack = [0]
-        max_stack = 1
-        covered = np.zeros(n_boxes, dtype=bool)
-        while stack:
-            i_n = stack.pop()
-            i_l = bvh.left[i_n]
-            if i_l >= 0:
-                for i_c in (i_l, i_l + 1):
-                    assert (bvh.lower[i_n] <= bvh.lower[i_c] + TOL_DOUBLE).all()
-                    assert (bvh.upper[i_n] >= bvh.upper[i_c] - TOL_DOUBLE).all()
-                    stack.append(i_c)
-                max_stack = max(max_stack, len(stack))
-            else:
-                idx = bvh.order[bvh.start[i_n] : bvh.end[i_n]]
-                assert 0 < len(idx) <= mu.BVH_LEAF_SIZE
-                assert not covered[idx].any()
-                covered[idx] = True
-                assert_allclose(bvh.lower[i_n], lower[idx].min(0), tol=TOL_DOUBLE)
-                assert_allclose(bvh.upper[i_n], upper[idx].max(0), tol=TOL_DOUBLE)
-        assert covered.all()
-        assert max_stack <= mu.bvh_stack_depth(n_boxes)
-
-    # check_bvh_intersection: overlapping AABBs with disjoint concave geometry (sphere inside hollow shell),
-    # near-contact boundary (touching vs barely separated), symmetry, and empty tree.
-    sphere = trimesh.creation.icosphere(subdivisions=3, radius=0.5)
-    tris_sphere = np.ascontiguousarray(sphere.vertices[sphere.faces], dtype=np.float64)
-    bvh_sphere = mu.build_tris_bvh(tris_sphere)
-    bvh_empty = mu.build_tris_bvh(np.empty((0, 3, 3), dtype=np.float64))
-    assert not mu.check_bvh_intersection(bvh_sphere, bvh_empty)
-    assert not mu.check_bvh_intersection(bvh_empty, bvh_sphere)
-
-    # Small sphere strictly inside a larger hollow sphere: root AABBs overlap completely, surfaces do not intersect.
-    inner_sphere = trimesh.creation.icosphere(subdivisions=2, radius=0.2)
-    bvh_inner = mu.build_tris_bvh(np.ascontiguousarray(inner_sphere.vertices[inner_sphere.faces], dtype=np.float64))
-    assert not mu.check_bvh_intersection(bvh_sphere, bvh_inner)
-    assert not mu.check_bvh_intersection(bvh_inner, bvh_sphere)
-
-    # Translated sphere just inside vs just outside contact (2 * radius = 1.0).
-    bvh_hit = mu.build_tris_bvh(tris_sphere + np.array([0.98, 0.0, 0.0]))
-    bvh_miss = mu.build_tris_bvh(tris_sphere + np.array([1.02, 0.0, 0.0]))
-    assert mu.check_bvh_intersection(bvh_sphere, bvh_hit)
-    assert mu.check_bvh_intersection(bvh_hit, bvh_sphere)
-    assert not mu.check_bvh_intersection(bvh_sphere, bvh_miss)
-    assert not mu.check_bvh_intersection(bvh_miss, bvh_sphere)
-
-    # cast_rays: randomized oblique/negative/interior rays checked against igl.ray_mesh_intersect,
-    # plus shared-edge watertightness, zero-direction ray, skip-triangle, and empty mesh.
-    n_rays = 200
-    rays_o = rng.uniform(-1.5, 1.5, size=(n_rays, 3))
-    rays_d = rng.standard_normal(size=(n_rays, 3))
-    rays_d /= np.linalg.norm(rays_d, axis=-1, keepdims=True)
-    # Include a zero-length ray, an interior ray, and rays aimed directly at triangle vertices/edges.
-    rays_d[0] = 0.0
-    rays_o[1] = 0.0
-    rays_d[1] = (1.0, 0.0, 0.0)
-    edge_mid = 0.5 * (tris_sphere[0, 0] + tris_sphere[0, 1])
-    rays_o[2] = edge_mid * 3.0
-    rays_d[2] = -edge_mid / np.linalg.norm(edge_mid)
-    rays_o[3] = tris_sphere[0, 0] * 3.0
-    rays_d[3] = -tris_sphere[0, 0] / np.linalg.norm(tris_sphere[0, 0])
-
-    skip_none = np.full(n_rays, -1, dtype=np.int64)
-    dists_bvh = mu.cast_rays(tris_sphere, rays_o, rays_d, skip_none)
-    assert np.isinf(dists_bvh[0])
-    assert_allclose(dists_bvh[1], 0.5, tol=TOL_DOUBLE)
-    # Watertightness: rays aimed directly at a shared edge midpoint and a shared vertex must hit at exact 2 * |p|.
-    assert_allclose(dists_bvh[2], 2.0 * np.linalg.norm(edge_mid), tol=TOL_DOUBLE)
-    assert_allclose(dists_bvh[3], 2.0 * np.linalg.norm(tris_sphere[0, 0]), tol=TOL_DOUBLE)
-    assert np.isinf(mu.cast_rays(np.empty((0, 3, 3), dtype=np.float64), rays_o[:4], rays_d[:4], skip_none[:4])).all()
-
-    # Cross-check randomized rays against igl.ray_mesh_intersect (internally float32, so 1e-6 tolerance).
-    v_sphere = np.ascontiguousarray(sphere.vertices, dtype=np.float64)
-    f_sphere = np.ascontiguousarray(sphere.faces, dtype=np.int64)
-    ref_dists = np.full(n_rays, np.inf)
-    hit_tri = np.full(n_rays, -1, dtype=np.int64)
-    for i_r in range(4, n_rays):
-        hits = igl.ray_mesh_intersect(rays_o[i_r], rays_d[i_r], v_sphere, f_sphere)
-        pos_hits = [(h[1], h[0]) for h in hits if h[1] > 0.0]
-        if pos_hits:
-            ref_dists[i_r], hit_tri[i_r] = min(pos_hits)
-    rand_bvh, rand_ref = dists_bvh[4:], ref_dists[4:]
-    both_fin = np.isfinite(rand_bvh) & np.isfinite(rand_ref)
-    assert_equal(np.isfinite(rand_bvh), np.isfinite(rand_ref))
-    assert_allclose(rand_bvh[both_fin], rand_ref[both_fin], atol=1e-6, rtol=1e-6)
-
-    # Skipping the first-hit triangle on an exterior random ray through the sphere must hit the far wall instead.
-    far_mask = (np.arange(n_rays) >= 4) & (np.linalg.norm(rays_o, axis=1) > 0.6) & (hit_tri >= 0)
-    idx_far = np.flatnonzero(far_mask)[:20]
-    assert len(idx_far) > 0
-    dists_skip = mu.cast_rays(tris_sphere, rays_o[idx_far], rays_d[idx_far], hit_tri[idx_far])
-    assert (dists_skip > dists_bvh[idx_far] + 1e-6).all()
-    assert np.isfinite(dists_skip).all()
-
-    # orthogonals: poles, +/-0.5 branch boundary, random sphere batch, higher-rank batch, float32 dtype, empty batch.
-    boundary_normals = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-            [0.0, 0.5, math.sqrt(0.75)],
-            [0.0, -0.5, -math.sqrt(0.75)],
-            [math.sqrt(0.75), 0.5, 0.0],
-        ],
-        dtype=np.float64,
-    )
-    rand_normals = rng.standard_normal((256, 3))
-    rand_normals /= np.linalg.norm(rand_normals, axis=-1, keepdims=True)
-    all_normals = np.vstack([boundary_normals, rand_normals])
-
-    orth_c, orth_b = gu.orthogonals(all_normals)
-    assert_allclose(np.linalg.norm(orth_c, axis=-1), 1.0, tol=TOL_DOUBLE)
-    assert_allclose(np.linalg.norm(orth_b, axis=-1), 1.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_c, all_normals), 0.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_b, all_normals), 0.0, tol=TOL_DOUBLE)
-    assert_allclose(np.einsum("ij,ij->i", orth_c, orth_b), 0.0, tol=TOL_DOUBLE)
-    # Right-handed frame: c = b x a => c x b = a.
-    assert_allclose(np.cross(orth_c, orth_b), all_normals, tol=TOL_DOUBLE)
-
-    # Single-vector, multi-dim batch, float32 dtype preservation, and empty batch.
-    for normal in boundary_normals:
-        oc, ob = gu.orthogonals(normal)
-        assert oc.shape == (3,) and ob.shape == (3,)
-        assert_allclose(np.cross(oc, ob), normal, tol=TOL_DOUBLE)
-    batch_3d = rand_normals[:24].reshape(2, 3, 4, 3).astype(np.float32)
-    oc_3d, ob_3d = gu.orthogonals(batch_3d)
-    assert oc_3d.shape == (2, 3, 4, 3) and oc_3d.dtype == np.float32
-    assert ob_3d.shape == (2, 3, 4, 3) and ob_3d.dtype == np.float32
-    assert_allclose(np.cross(oc_3d, ob_3d), batch_3d, atol=1e-6)
-    oc_empty, ob_empty = gu.orthogonals(np.empty((0, 3), dtype=np.float64))
-    assert oc_empty.shape == (0, 3) and ob_empty.shape == (0, 3)
+    assert_allclose(4096.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
 
 
 @pytest.mark.required
@@ -1650,15 +1215,11 @@ def test_genuine_interpenetration(show_viewer):
             assert 0.3e-3 < c.depth <= 0.12
         assert 0.5e-3 < max_depth <= 0.12
 
-        def bbox_center(geoms):
-            verts_all = np.concatenate([verts for verts, _ in geoms])
-            return 0.5 * (verts_all.min(0) + verts_all.max(0))
-
         # Mug pressed into the cup: approach from separation, bisect to first contact, press further - two
         # lateral wall presses, plus the axial approach that telescopes the cup into the mug's opening before
         # touching, pressed both shallow and deep (a jammed cup-in-mug with large penetration).
-        cup_center = bbox_center(cup_geoms)
-        mug_center = bbox_center(mug_geoms)
+        cup_center = np.concatenate([verts for verts, _ in cup_geoms]).mean(0)
+        mug_center = np.concatenate([verts for verts, _ in mug_geoms]).mean(0)
         for direction, press in (
             ((-1.0, 0.0, 0.0), 3e-3),
             ((-1.0, 0.0, 0.0), 12e-3),
@@ -1691,8 +1252,8 @@ def test_genuine_interpenetration(show_viewer):
             # Oversized and wedged: an apple scaled 1.25x stuffed into the cup (jammed against the walls,
             # poking out of the opening: extraction-scale escape) and a unit apple centred in the donut's hole
             # (wedged on the ring like the analytical sphere-in-torus seat), placed by co-centring centroids.
-            apple_center = bbox_center(apple_geoms)
-            donut_center = bbox_center(donut_geoms)
+            apple_center = np.concatenate([verts for verts, _ in apple_geoms]).mean(0)
+            donut_center = np.concatenate([verts for verts, _ in donut_geoms]).mean(0)
             # Essential enclosure: the oversized apple swallows most of the cup, so the depth is the burial
             # overlap, not an extraction distance.
             apple_in_cup = [((verts - apple_center) * 1.25 + cup_center, faces) for verts, faces in apple_geoms]

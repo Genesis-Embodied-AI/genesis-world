@@ -48,11 +48,14 @@ if TYPE_CHECKING:
 # identical by the on-disk caches. Orders of magnitude below the spacing of genuinely distinct geometry, and orders of
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
-# Bumped when watertighten or mesh_fusion output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
+# Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
 WT_CACHE_VERSION = 9
-# Gap-filling threshold for non-convex collision mesh fusion: 1% of group bounding-box diagonal, capped at 1 mm.
-FUSE_MAX_GAP_REL = 0.01
-FUSE_MAX_GAP_ABS = 1e-3
+# Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
+FUSE_CACHE_VERSION = 1
+# Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
+# most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
+FUSE_MAX_GAP_RTOL = 0.01
+FUSE_MAX_GAP_ATOL = 1e-3
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
 # Bumped when the particles sampled for a fixed key change or when the layout of an entry does: forces a cache miss on
@@ -172,20 +175,436 @@ def get_shell_volumes(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray,
     return comp_idx, np.bincount(comp_idx, weights=vols, minlength=n_comp)
 
 
-def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Compute the convex hull of a mesh, with its faces wound outward unless the vertices are coplanar.
+def get_tris_height(tris: np.ndarray) -> np.ndarray:
+    """Return the height of each triangle over its longest edge."""
+    normals_len = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    return normals_len / np.maximum(np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1), 1e-300)
 
-    The winding of a hull is repaired from the sign of the volume it encloses, which a flat hull does not have, so a
-    hull of coplanar vertices keeps the winding of each face as qhull computed it. The vertices are coplanar when the
-    thickness of their cloud relative to its extent is below the tolerance trimesh merges vertices with, since the
-    rounding of the coordinates alone already spreads the vertices of a flat mesh above machine precision.
+
+def get_faces_inner(
+    verts: np.ndarray, faces: np.ndarray, res: float, faces_idx: np.ndarray | None = None
+) -> np.ndarray:
+    """Flag the faces of a closed triangle mesh with solid or empty space on both sides.
+
+    Each side is probed at the smallest of 1e-3 times the size of the face and the resolution, so a slit or a fin
+    narrower than the resolution counts as a face with solid or empty space on both sides. A face thinner than the
+    resolution is not judged. Only the faces of 'faces_idx' are judged if given.
     """
-    # Fewer than 4 vertices enclose no volume
-    is_flat = len(tmesh.vertices) < 4
-    if not is_flat:
-        singular_values = np.linalg.svd(tmesh.vertices - tmesh.vertices.mean(axis=0), compute_uv=False)
-        is_flat = singular_values[-1] <= trimesh.tol.merge * singular_values[0]
-    return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
+    if faces_idx is None:
+        faces_idx = np.arange(len(faces))
+    faces_is_inner = np.zeros(len(faces), dtype=bool)
+    if not len(faces_idx):
+        return faces_is_inner
+    tris = verts[faces[faces_idx]]
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    areas2 = np.linalg.norm(normals, axis=1)
+    # A face thinner than the resolution has no side measurable at that scale
+    is_judged = areas2 > res * np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
+    faces_idx, tris, normals, areas2 = faces_idx[is_judged], tris[is_judged], normals[is_judged], areas2[is_judged]
+    if not len(faces_idx):
+        return faces_is_inner
+    probes_dist = np.minimum(1e-3 * np.sqrt(0.5 * areas2), res)
+    probes_offset = (probes_dist / areas2)[:, None] * normals
+    centers = tris.mean(axis=1)
+    probes = np.concatenate([centers + probes_offset, centers - probes_offset])
+    probes_is_out = np.arange(len(probes)) < len(centers)
+    # A few probes cost less to settle exactly than to approximate first
+    if len(probes) <= 2048:
+        is_in = igl.winding_number(verts, faces, probes) > 0.5
+        wrong = np.flatnonzero(np.where(probes_is_out, is_in, ~is_in))
+        faces_is_inner[faces_idx[wrong % len(centers)]] = True
+        return faces_is_inner
+    w = igl.fast_winding_number(verts, faces, probes)
+    n_c = len(centers)
+    w_out, w_in = w[:n_c], w[n_c:]
+    # The fast winding number is unreliable next to small or needle faces, and wherever it jumps by far less than one
+    # across a face, so both probes of those faces are settled exactly. Elsewhere only a probe whose fast winding number
+    # lies near the threshold is.
+    e0 = tris[:, 1] - tris[:, 0]
+    e1 = tris[:, 2] - tris[:, 1]
+    e2 = tris[:, 0] - tris[:, 2]
+    max_e2 = np.maximum(np.maximum((e0 * e0).sum(axis=1), (e1 * e1).sum(axis=1)), (e2 * e2).sum(axis=1))
+    both_mask = (
+        (areas2 < 2.0 * (10.0 * res) ** 2)
+        | (areas2 * areas2 < (0.1 * res) ** 2 * max_e2)
+        | (w_out < -0.5)
+        | (w_in > 1.5)
+        | (w_in - w_out < 0.15)
+    )
+    need_out = both_mask | (w_out > 0.45)
+    need_in = both_mask | (w_in < 0.55)
+    idx_out = np.flatnonzero(need_out)
+    idx_in = np.flatnonzero(need_in)
+    if len(idx_out) or len(idx_in):
+        idx = np.concatenate([idx_out, n_c + idx_in])
+        is_in = igl.winding_number(verts, faces, probes[idx]) > 0.5
+        wrong = np.where(idx < n_c, is_in, ~is_in)
+        faces_is_inner[faces_idx[idx[wrong] % n_c]] = True
+    return faces_is_inner
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_tris_pairs_intersect(tris: np.ndarray, pairs: np.ndarray) -> np.ndarray:
+    pairs_is_intersecting = np.zeros(len(pairs), dtype=np.bool_)
+    for i_p in range(len(pairs)):
+        pairs_is_intersecting[i_p] = _tris_intersect(tris[pairs[i_p, 0]], tris[pairs[i_p, 1]])
+    return pairs_is_intersecting
+
+
+def get_faces_crossing(verts: np.ndarray, faces: np.ndarray, res: float) -> np.ndarray:
+    """Flag the faces of a pair crossing each other by more than the resolution.
+
+    Each point where an edge of one face pierces the other face lies at some distance from the edges of the face it
+    pierces, and a pair is flagged when that distance exceeds the resolution at one of its points. Two faces touching
+    along an edge or at a point, or crossing within the resolution of their boundary, are left alone.
+    """
+    faces_is_crossing = np.zeros(len(faces), dtype=bool)
+    tris = verts[faces]
+    tris_lower, tris_upper = tris.min(axis=1), tris.max(axis=1)
+    pairs_a, pairs_b, _ = query_bvh_box_pairs(
+        tris_lower, tris_upper, tris_lower, tris_upper, build_bvh(tris_lower, tris_upper), 0.0
+    )
+    # Two faces sharing a vertex meet there by construction, which a crossing test cannot tell from a crossing
+    is_candidate = (pairs_a < pairs_b) & ~(faces[pairs_a][:, :, None] == faces[pairs_b][:, None, :]).any(axis=(1, 2))
+    pairs = np.stack([pairs_a[is_candidate], pairs_b[is_candidate]], axis=1)
+    pairs = pairs[_get_tris_pairs_intersect(tris, pairs)]
+    if not len(pairs):
+        return faces_is_crossing
+    depth = np.zeros(len(pairs))
+    for i_s, j_s in ((0, 1), (1, 0)):
+        tris_edges, tris_face = tris[pairs[:, i_s]], tris[pairs[:, j_s]]
+        normals = np.cross(tris_face[:, 1] - tris_face[:, 0], tris_face[:, 2] - tris_face[:, 0])
+        normals_len = np.maximum(np.linalg.norm(normals, axis=1), 1e-300)
+        for k in range(3):
+            p0, p1 = tris_edges[:, k], tris_edges[:, (k + 1) % 3]
+            d0 = np.einsum("ij,ij->i", p0 - tris_face[:, 0], normals)
+            d1 = np.einsum("ij,ij->i", p1 - tris_face[:, 0], normals)
+            is_crossing = (d0 * d1 <= 0.0) & (d0 != d1)
+            x = p0 + (d0 / np.where(is_crossing, d0 - d1, 1.0))[:, None] * (p1 - p0)
+            edges_dist = np.full(len(pairs), np.inf)
+            for j in range(3):
+                edge = tris_face[:, (j + 1) % 3] - tris_face[:, j]
+                dist = np.einsum("ij,ij->i", np.cross(edge, x - tris_face[:, j]), normals) / normals_len
+                edges_dist = np.minimum(edges_dist, dist / np.linalg.norm(edge, axis=1))
+            depth = np.maximum(depth, np.where(is_crossing, edges_dist, 0.0))
+    pairs = pairs[depth > res]
+    faces_is_crossing[pairs.ravel()] = True
+    return faces_is_crossing
+
+
+def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None:
+    """Describe what keeps a triangle mesh from being the surface of solids, judged at its resolution.
+
+    The surface of solids is closed, every edge shared by two faces running it in opposite directions, every face has
+    the solid on its inner side alone, and no two faces cross each other. The resolution is 1e-5 times the size of the
+    mesh: a face thinner than it, or a crossing within it of the boundary of the faces, goes unjudged.
+
+    Parameters
+    ----------
+    verts : np.ndarray
+        Positions of the vertices.
+    faces : np.ndarray
+        Indices of the vertices of each triangle.
+
+    Returns
+    -------
+    defect : str | None
+        Description of the first defect found, or None if the mesh is the surface of solids.
+    """
+    n_verts = len(verts)
+    edges_key = (faces * n_verts + np.roll(faces, -1, axis=1)).ravel()
+    twins_key = (np.roll(faces, -1, axis=1) * n_verts + faces).ravel()
+    edges_key_sorted = np.sort(edges_key)
+    if (np.diff(edges_key_sorted) == 0).any() or not np.isin(twins_key, edges_key_sorted).all():
+        return "it is not closed, or its faces are not wound consistently"
+    res = 1e-5 * np.linalg.norm(np.ptp(verts, axis=0))
+    if get_faces_inner(verts, faces, res).any():
+        return "some faces have solid or empty space on both sides, as overlapping parts or slits leave"
+    if get_faces_crossing(verts, faces, res).any():
+        return "some faces cross each other"
+    return None
+
+
+@nb.jit(nopython=True, cache=True)
+def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
+    """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
+
+    Points within 'eps' of the plane of a face count as lying on it, so the hull keeps no vertex that only bulges out of
+    a face by rounding. Return no face if the points span no volume within 'eps'.
+    """
+    n_points = len(points)
+    faces_empty = np.empty((0, 3), dtype=np.int64)
+    if n_points < 4:
+        return faces_empty
+
+    # Initial tetrahedron: the two points farthest apart along an axis, the point farthest from their line, and the
+    # point farthest from the plane of the three
+    i_0, i_1, span = 0, 0, -1.0
+    for k in range(3):
+        i_lo, i_hi = np.argmin(points[:, k]), np.argmax(points[:, k])
+        if points[i_hi, k] - points[i_lo, k] > span:
+            i_0, i_1, span = i_lo, i_hi, points[i_hi, k] - points[i_lo, k]
+    if span <= eps:
+        return faces_empty
+    axis = points[i_1] - points[i_0]
+    axis /= np.sqrt(axis @ axis)
+    i_2, dist_max = -1, eps
+    for i in range(n_points):
+        rel = points[i] - points[i_0]
+        dist = np.sqrt(max(rel @ rel - (rel @ axis) ** 2, 0.0))
+        if dist > dist_max:
+            i_2, dist_max = i, dist
+    if i_2 < 0:
+        return faces_empty
+    normal = np.cross(points[i_1] - points[i_0], points[i_2] - points[i_0])
+    normal /= np.sqrt(normal @ normal)
+    i_3, dist_max = -1, eps
+    for i in range(n_points):
+        dist = abs((points[i] - points[i_0]) @ normal)
+        if dist > dist_max:
+            i_3, dist_max = i, dist
+    if i_3 < 0:
+        return faces_empty
+    if (points[i_3] - points[i_0]) @ normal > 0.0:
+        i_1, i_2 = i_2, i_1
+
+    # A hull of h vertices has 2h - 4 faces and a fan of new faces is at most as large, and the slots of the faces a fan
+    # replaces are reused, so twice the faces of a hull of all the points never run out
+    capacity = 4 * n_points + 8
+    faces = np.empty((capacity, 3), dtype=np.int64)
+    faces_adjacent = np.empty((capacity, 3), dtype=np.int64)
+    faces_normal = np.empty((capacity, 3))
+    faces_offset = np.empty(capacity)
+    faces_is_alive = np.zeros(capacity, dtype=np.bool_)
+    # Points outside a face, as a linked list per face, with the farthest one
+    faces_head = np.full(capacity, -1, dtype=np.int64)
+    faces_far = np.full(capacity, -1, dtype=np.int64)
+    faces_far_dist = np.zeros(capacity)
+    points_next = np.full(n_points, -1, dtype=np.int64)
+
+    tetra = ((i_0, i_1, i_2), (i_0, i_3, i_1), (i_1, i_3, i_2), (i_2, i_3, i_0))
+    for i_f in range(4):
+        a, b, c = tetra[i_f]
+        faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, c
+        normal = np.cross(points[b] - points[a], points[c] - points[a])
+        faces_normal[i_f] = normal / np.sqrt(normal @ normal)
+        faces_offset[i_f] = faces_normal[i_f] @ points[a]
+        faces_is_alive[i_f] = True
+    # Edge k of a face runs from its vertex k to its vertex k + 1, and borders the face across it
+    for i_f in range(4):
+        for k in range(3):
+            a, b = faces[i_f, k], faces[i_f, (k + 1) % 3]
+            for j_f in range(4):
+                for l in range(3):
+                    if faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
+                        faces_adjacent[i_f, k] = j_f
+    n_faces = 4
+
+    for i in range(n_points):
+        i_best, dist_best = -1, eps
+        for i_f in range(4):
+            dist = faces_normal[i_f] @ points[i] - faces_offset[i_f]
+            if dist > dist_best:
+                i_best, dist_best = i_f, dist
+        if i_best >= 0:
+            points_next[i] = faces_head[i_best]
+            faces_head[i_best] = i
+            if dist_best > faces_far_dist[i_best]:
+                faces_far[i_best], faces_far_dist[i_best] = i, dist_best
+
+    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point.
+    pending = np.empty(capacity, dtype=np.int64)
+    n_pending = 0
+    for i_f in range(4):
+        if faces_head[i_f] >= 0:
+            pending[n_pending] = i_f
+            n_pending += 1
+    faces_is_visible = np.zeros(capacity, dtype=np.bool_)
+    stack = np.empty(capacity, dtype=np.int64)
+    visible = np.empty(capacity, dtype=np.int64)
+    horizon = np.empty((capacity, 3), dtype=np.int64)
+    new_by_start = np.full(n_points, -1, dtype=np.int64)
+    new_faces = np.empty(capacity, dtype=np.int64)
+    faces_free = np.empty(capacity, dtype=np.int64)
+    n_free = 0
+    while n_pending > 0:
+        # Grow the hull to the farthest point outside a pending face
+        n_pending -= 1
+        i_face = pending[n_pending]
+        # A pending face may have died, and its slot been reused by a face without points
+        if not faces_is_alive[i_face] or faces_far[i_face] < 0:
+            continue
+        eye = faces_far[i_face]
+
+        # Faces seeing the point, walked from the face it lies outside of across their edges, and the horizon: the
+        # edges of the visible faces bordering a face that does not see it, in the order of the walk
+        n_visible, n_horizon = 0, 0
+        stack[0] = i_face
+        n_stack = 1
+        faces_is_visible[i_face] = True
+        while n_stack > 0:
+            n_stack -= 1
+            i_f = stack[n_stack]
+            visible[n_visible] = i_f
+            n_visible += 1
+            for k in range(3):
+                j_f = faces_adjacent[i_f, k]
+                if faces_is_visible[j_f]:
+                    continue
+                if faces_normal[j_f] @ points[eye] - faces_offset[j_f] > eps:
+                    faces_is_visible[j_f] = True
+                    stack[n_stack] = j_f
+                    n_stack += 1
+                else:
+                    horizon[n_horizon, 0] = faces[i_f, k]
+                    horizon[n_horizon, 1] = faces[i_f, (k + 1) % 3]
+                    horizon[n_horizon, 2] = j_f
+                    n_horizon += 1
+
+        # One new face per horizon edge, joining it to the point
+        for i_h in range(n_horizon):
+            a, b, j_f = horizon[i_h, 0], horizon[i_h, 1], horizon[i_h, 2]
+            if n_free > 0:
+                n_free -= 1
+                i_f = faces_free[n_free]
+            else:
+                i_f = n_faces
+                n_faces += 1
+            new_faces[i_h] = i_f
+            faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, eye
+            normal = np.cross(points[b] - points[a], points[eye] - points[a])
+            normal_len = np.sqrt(normal @ normal)
+            faces_normal[i_f] = normal / max(normal_len, 1e-300)
+            faces_offset[i_f] = faces_normal[i_f] @ points[a]
+            faces_is_alive[i_f] = True
+            faces_head[i_f], faces_far[i_f], faces_far_dist[i_f] = -1, -1, 0.0
+            faces_adjacent[i_f, 0] = j_f
+            for l in range(3):
+                if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
+                    faces_adjacent[j_f, l] = i_f
+            new_by_start[a] = i_f
+        for i_h in range(n_horizon):
+            i_f = new_faces[i_h]
+            b = faces[i_f, 1]
+            # Edge (b, eye) borders the new face starting at b, across its edge (eye, b)
+            faces_adjacent[i_f, 1] = new_by_start[b]
+            faces_adjacent[new_by_start[b], 2] = i_f
+        for i_h in range(n_horizon):
+            new_by_start[horizon[i_h, 0]] = -1
+
+        # The points outside the visible faces move to the new face they lie farthest outside of
+        for i_v in range(n_visible):
+            i_f = visible[i_v]
+            faces_is_alive[i_f] = False
+            faces_is_visible[i_f] = False
+            i = faces_head[i_f]
+            while i >= 0:
+                i_next = points_next[i]
+                if i != eye:
+                    i_best, dist_best = -1, eps
+                    for i_h in range(n_horizon):
+                        j_f = new_faces[i_h]
+                        dist = faces_normal[j_f] @ points[i] - faces_offset[j_f]
+                        if dist > dist_best:
+                            i_best, dist_best = j_f, dist
+                    if i_best >= 0:
+                        if faces_head[i_best] < 0:
+                            if n_pending == capacity:
+                                # Faces that died while pending are dropped to make room
+                                n_kept = 0
+                                for i_p in range(n_pending):
+                                    if faces_is_alive[pending[i_p]]:
+                                        pending[n_kept] = pending[i_p]
+                                        n_kept += 1
+                                n_pending = n_kept
+                            pending[n_pending] = i_best
+                            n_pending += 1
+                        points_next[i] = faces_head[i_best]
+                        faces_head[i_best] = i
+                        if dist_best > faces_far_dist[i_best]:
+                            faces_far[i_best], faces_far_dist[i_best] = i, dist_best
+                i = i_next
+            faces_free[n_free] = i_f
+            n_free += 1
+
+    n_alive = 0
+    for i_f in range(n_faces):
+        n_alive += faces_is_alive[i_f]
+    faces_hull = np.empty((n_alive, 3), dtype=np.int64)
+    n_alive = 0
+    for i_f in range(n_faces):
+        if faces_is_alive[i_f]:
+            faces_hull[n_alive] = faces[i_f]
+            n_alive += 1
+    return faces_hull
+
+
+@nb.jit(nopython=True, cache=True)
+def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.ndarray:
+    """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points.
+
+    The points are walked in the order given, sorted along x then y. Points within 'eps' of an edge of the hull count as
+    lying on it and are left out (monotone chain).
+    """
+    chain = np.empty(2 * len(points) + 1, dtype=np.int64)
+    n_chain = 0
+    # Lower chain left to right, then upper chain right to left, each turning left at every vertex
+    for i_pass in range(2):
+        n_start = n_chain
+        for i_k in range(len(order)):
+            i = order[i_k] if i_pass == 0 else order[len(order) - 1 - i_k]
+            while n_chain - n_start >= 2:
+                a, b = points[chain[n_chain - 2]], points[chain[n_chain - 1]]
+                cross = (b[0] - a[0]) * (points[i, 1] - a[1]) - (b[1] - a[1]) * (points[i, 0] - a[0])
+                if cross > eps * np.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2):
+                    break
+                n_chain -= 1
+            chain[n_chain] = i
+            n_chain += 1
+        # The last vertex of a chain starts the next one
+        n_chain -= 1
+    return chain[:n_chain].copy()
+
+
+def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
+    """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
+
+    A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it. Return no face if
+    the points span no volume.
+    """
+    verts_centered = verts - verts.mean(axis=0)
+    scale = np.abs(verts_centered).max(initial=0.0)
+    if scale <= 0.0:
+        return np.empty((0, 3), dtype=np.int64)
+    return _quickhull(np.ascontiguousarray(verts_centered / scale), 1e-10)
+
+
+def get_convex_polygon(points: np.ndarray) -> np.ndarray:
+    """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points."""
+    scale = np.abs(points - points.mean(axis=0)).max(initial=0.0)
+    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), 1e-10 * scale)
+
+
+def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Compute the convex hull of a mesh, with its faces wound outward, or both sides of its outline if it is flat.
+
+    The vertices are coplanar when the thickness of their cloud relative to its extent is below the tolerance trimesh
+    merges vertices with, since the rounding of the coordinates alone already spreads the vertices of a flat mesh above
+    machine precision. The hull of collinear vertices has no face.
+    """
+    verts = np.asarray(tmesh.vertices)
+    verts_centered = verts - verts.mean(axis=0)
+    _, singular_values, frame = np.linalg.svd(verts_centered, full_matrices=False)
+    if len(verts) >= 4 and singular_values[-1] > trimesh.tol.merge * singular_values[0]:
+        faces = get_convex_hull_faces(verts)
+    elif len(verts) >= 3 and singular_values[1] > trimesh.tol.merge * singular_values[0]:
+        outline = get_convex_polygon(verts_centered @ frame[:2].T)
+        fan = np.stack((np.full(len(outline) - 2, outline[0]), outline[1:-1], outline[2:]), axis=1)
+        faces = np.concatenate((fan, fan[:, ::-1]))
+    else:
+        faces = np.empty((0, 3), dtype=np.int64)
+    verts_idx, faces = np.unique(faces, return_inverse=True)
+    return trimesh.Trimesh(verts[verts_idx], faces.reshape((-1, 3)), process=False)
 
 
 class BoxBVH(NamedTuple):
@@ -344,39 +763,46 @@ def query_bvh_box_pairs(
     """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` using ``bvh_b``.
 
     When ``max_pairs > 0`` and the number of overlapping pairs exceeds ``max_pairs``, stop early and return
-    empty arrays with ``is_capped=True``.
+    empty arrays with ``is_capped=True``. The pairs are counted in a first pass, so that they fill arrays of their exact
+    size in the second.
     """
     n_a = len(lo_a)
     order, nodes_lo, nodes_hi, nodes_start, nodes_end, nodes_left = bvh_b
     if n_a == 0 or len(nodes_lo) == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), False
     stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
-    counts = np.zeros(n_a, dtype=np.int64)
-    total = 0
-    for i_a in range(n_a):
-        ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
-        ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
-        stack[0] = 0
-        sp = 1
-        cnt = 0
-        while sp > 0:
-            sp -= 1
-            node = stack[sp]
-            if (
-                nodes_hi[node, 0] < ax0
-                or nodes_lo[node, 0] > ax1
-                or nodes_hi[node, 1] < ay0
-                or nodes_lo[node, 1] > ay1
-                or nodes_hi[node, 2] < az0
-                or nodes_lo[node, 2] > az1
-            ):
+    has_pairs = np.zeros(n_a, dtype=np.bool_)
+    n_pairs = 0
+    for i_pass in range(2):
+        if i_pass == 1:
+            out_a = np.empty(n_pairs, dtype=np.int64)
+            out_b = np.empty(n_pairs, dtype=np.int64)
+            n_pairs = 0
+        for i_a in range(n_a):
+            if i_pass == 1 and not has_pairs[i_a]:
                 continue
-            left = nodes_left[node]
-            if left >= 0:
-                stack[sp] = left
-                stack[sp + 1] = left + 1
-                sp += 2
-            else:
+            ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
+            ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
+            stack[0] = 0
+            sp = 1
+            while sp > 0:
+                sp -= 1
+                node = stack[sp]
+                if (
+                    nodes_hi[node, 0] < ax0
+                    or nodes_lo[node, 0] > ax1
+                    or nodes_hi[node, 1] < ay0
+                    or nodes_lo[node, 1] > ay1
+                    or nodes_hi[node, 2] < az0
+                    or nodes_lo[node, 2] > az1
+                ):
+                    continue
+                left = nodes_left[node]
+                if left >= 0:
+                    stack[sp] = left
+                    stack[sp + 1] = left + 1
+                    sp += 2
+                    continue
                 for k in range(nodes_start[node], nodes_end[node]):
                     i_b = order[k]
                     if (
@@ -387,54 +813,13 @@ def query_bvh_box_pairs(
                         and hi_b[i_b, 2] >= az0
                         and lo_b[i_b, 2] <= az1
                     ):
-                        cnt += 1
-                        if max_pairs > 0 and total + cnt > max_pairs:
+                        if i_pass == 1:
+                            out_a[n_pairs] = i_a
+                            out_b[n_pairs] = i_b
+                        has_pairs[i_a] = True
+                        n_pairs += 1
+                        if i_pass == 0 and max_pairs > 0 and n_pairs > max_pairs:
                             return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), True
-        counts[i_a] = cnt
-        total += cnt
-    out_a = np.empty(total, dtype=np.int64)
-    out_b = np.empty(total, dtype=np.int64)
-    if total == 0:
-        return out_a, out_b, False
-    pos = 0
-    for i_a in range(n_a):
-        if counts[i_a] == 0:
-            continue
-        ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
-        ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
-        stack[0] = 0
-        sp = 1
-        while sp > 0:
-            sp -= 1
-            node = stack[sp]
-            if (
-                nodes_hi[node, 0] < ax0
-                or nodes_lo[node, 0] > ax1
-                or nodes_hi[node, 1] < ay0
-                or nodes_lo[node, 1] > ay1
-                or nodes_hi[node, 2] < az0
-                or nodes_lo[node, 2] > az1
-            ):
-                continue
-            left = nodes_left[node]
-            if left >= 0:
-                stack[sp] = left
-                stack[sp + 1] = left + 1
-                sp += 2
-            else:
-                for k in range(nodes_start[node], nodes_end[node]):
-                    i_b = order[k]
-                    if (
-                        hi_b[i_b, 0] >= ax0
-                        and lo_b[i_b, 0] <= ax1
-                        and hi_b[i_b, 1] >= ay0
-                        and lo_b[i_b, 1] <= ay1
-                        and hi_b[i_b, 2] >= az0
-                        and lo_b[i_b, 2] <= az1
-                    ):
-                        out_a[pos] = i_a
-                        out_b[pos] = i_b
-                        pos += 1
     return out_a, out_b, False
 
 
@@ -1264,94 +1649,100 @@ def postprocess_collision_geoms(
     return result
 
 
-def _is_valid_fusion_submesh(verts: np.ndarray, faces: np.ndarray) -> bool:
-    if len(faces) == 0 or len(verts) == 0 or not np.isfinite(verts).all():
-        return False
-    if (faces[:, 0] == faces[:, 1]).any() or (faces[:, 1] == faces[:, 2]).any() or (faces[:, 2] == faces[:, 0]).any():
-        return False
-    tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-    if not (tmesh.is_watertight and tmesh.is_winding_consistent):
-        return False
-    normals = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
-    norm_len = np.linalg.norm(normals, axis=1)
-    return bool(np.isfinite(norm_len).all() and (norm_len > 0.0).all())
+def _close_collision_mesh(mesh: "gs.Mesh", watertighten: int | None) -> "gs.Mesh":
+    """Turn a non-convex collision mesh into the surface of solids, as the collision detection of such geoms needs.
 
-
-def _split_positive_shells(verts: np.ndarray, faces: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Split a closed multi-component mesh into separate shells when every component has positive volume."""
-    comp_idx, vols = get_shell_volumes(verts, faces)
-    if len(vols) <= 1 or (vols <= 0.0).any():
-        return [(verts, faces)]
-    shells = []
-    for i_c in range(len(vols)):
-        comp_faces = faces[comp_idx == i_c]
-        used_v, inv_v = np.unique(comp_faces, return_inverse=True)
-        shells.append((np.ascontiguousarray(verts[used_v], dtype=np.float64), inv_v.reshape((-1, 3))))
-    return shells
-
-
-def _fuse_collision_submeshes(
-    raw_submeshes: Sequence[tuple[np.ndarray, np.ndarray]], watertighten: int
-) -> tuple[np.ndarray, np.ndarray] | None:
+    The mesh is split into its sheets of connected faces. The open sheets are closed together by a watertight wrap of
+    aggressiveness 'watertighten', which may lose thin features, and are kept as they are if it is 0 or None. A closed
+    sheet wound inward lying inside another one bounds a cavity of it, and any other one wound inward is turned outward.
+    The solids are then fused into the surface of their union, bridging the cracks between parts meant to touch, within
+    a micrometer of their surfaces (see 'mesh_fusion.fuse_meshes'). If the union fails, the whole mesh is wrapped
+    instead, unless 'watertighten' is 0 or None.
+    """
     from .mesh_fusion import fuse_meshes
     from .watertighten import watertighten_mesh
 
-    submeshes: list[tuple[np.ndarray, np.ndarray]] = []
-    for verts_raw, faces_raw in raw_submeshes:
-        if len(faces_raw) == 0:
-            continue
-        verts_sub = np.ascontiguousarray(verts_raw, dtype=np.float64)
-        faces_sub = np.ascontiguousarray(faces_raw, dtype=np.int64)
-        if not _is_valid_fusion_submesh(verts_sub, faces_sub):
-            cache_sub = get_wt_cache(verts_sub, faces_sub, watertighten)
-            cached_sub = cache_sub.load()
-            if cached_sub is None:
-                cached_sub = watertighten_mesh(verts_sub, faces_sub, aggressiveness=watertighten)
-                cache_sub.save(cached_sub)
-            verts_sub = np.ascontiguousarray(cached_sub[0], dtype=np.float64)
-            faces_sub = np.ascontiguousarray(cached_sub[1], dtype=np.int64)
-            if not _is_valid_fusion_submesh(verts_sub, faces_sub):
-                return None
-        for shell_v, shell_f in _split_positive_shells(verts_sub, faces_sub):
-            if get_signed_volume(shell_v, shell_f) < 0.0:
-                shell_f = shell_f[:, [0, 2, 1]]
-            submeshes.append((shell_v, shell_f))
-
-    if len(submeshes) < 2:
-        return None
-    verts_all = np.concatenate([verts_sub for verts_sub, _ in submeshes])
-    offsets = np.cumsum([0, *(len(verts_sub) for verts_sub, _ in submeshes[:-1])])
-    faces_all = np.concatenate([faces_sub + offset for (_, faces_sub), offset in zip(submeshes, offsets)])
-    owner_face_counts = tuple(len(faces_sub) for _, faces_sub in submeshes)
-    # Use rotation-invariant extent (2 * max distance from centroid) so max_gap does not depend on coordinate frame.
-    diag = 2.0 * float(np.linalg.norm(verts_all - verts_all.mean(axis=0), axis=1).max())
-    max_gap = min(FUSE_MAX_GAP_REL * diag, FUSE_MAX_GAP_ABS)
-    if max_gap <= 0.0:
-        return None
+    tmesh = mesh.trimesh
+    name, path = mesh.metadata.get("name"), mesh.metadata.get("mesh_path")
+    mesh_descr = (f" '{name}'" if name else "") + (f" ({path})" if path else "")
     cache = MeshCache(
         get_wt_cache_dir(),
         "fuse",
-        verts_all,
-        faces_all,
-        owner_face_counts,
-        FUSE_MAX_GAP_REL,
-        FUSE_MAX_GAP_ABS,
-        WT_CACHE_VERSION,
+        tmesh.vertices,
+        tmesh.faces,
+        watertighten,
+        FUSE_MAX_GAP_RTOL,
+        FUSE_MAX_GAP_ATOL,
+        FUSE_CACHE_VERSION,
     )
-    cached_fused = cache.load()
-    if cached_fused is None:
-        fused = fuse_meshes(submeshes, max_gap=max_gap)
-        if fused is None:
-            gs.logger.warning(
-                "Mesh fusion could not produce a valid manifold surface for %d submeshes (max_gap=%.3e); "
-                "falling back to watertighten_mesh / unmodified geometry.",
-                len(submeshes),
-                max_gap,
-            )
-            return None
-        cached_fused = (fused.verts, fused.faces)
-        cache.save(cached_fused)
-    return cached_fused
+    payload = cache.load()
+    if payload is None:
+        # Parts touching along an edge or at a vertex share it once the vertices are welded, so their sheets are split
+        # apart there before telling the sheets apart. A face repeating a vertex has no surface, and libigl crashes on
+        # it, so such faces are dropped first.
+        faces = np.asarray(tmesh.faces, dtype=np.int64)
+        faces = faces[(faces != np.roll(faces, 1, axis=1)).all(axis=1)]
+        verts, faces, _ = igl.split_nonmanifold(np.asarray(tmesh.vertices), faces)
+        _, faces_sheet = igl.facet_components(faces)
+        sheets = []
+        for i_s in range(faces_sheet.max(initial=-1) + 1):
+            verts_idx, sheet_faces = np.unique(faces[faces_sheet == i_s], return_inverse=True)
+            sheets.append(trimesh.Trimesh(verts[verts_idx], sheet_faces.reshape((-1, 3)), process=False))
+        sheets_is_open = [not (sheet.is_watertight and sheet.is_winding_consistent) for sheet in sheets]
+        n_open = sum(sheets_is_open)
+        if n_open and not watertighten:
+            payload = (verts, faces, 0, False, False)
+        else:
+            # The open sheets are wrapped together, as an asset broken into many open patches would otherwise take a
+            # wrap per patch
+            sheets_open = [sheet for sheet, is_open in zip(sheets, sheets_is_open) if is_open]
+            sheets = [sheet for sheet, is_open in zip(sheets, sheets_is_open) if not is_open]
+            if sheets_open:
+                soup = trimesh.util.concatenate(sheets_open)
+                sheets.append(
+                    trimesh.Trimesh(*watertighten_mesh(soup.vertices, soup.faces, watertighten), process=False)
+                )
+            solids = [sheet for sheet in sheets if sheet.volume > 0.0]
+            for sheet in sheets:
+                if sheet.volume > 0.0:
+                    continue
+                # The cavity belongs to the smallest solid holding a point of it
+                holders_idx = [
+                    i
+                    for i, solid in enumerate(solids)
+                    if igl.winding_number(solid.vertices, solid.faces, sheet.vertices[:1])[0] > 0.5
+                ]
+                if holders_idx:
+                    i_h = min(holders_idx, key=lambda i: solids[i].volume)
+                    solids[i_h] = trimesh.util.concatenate([solids[i_h], sheet])
+                else:
+                    sheet.invert()
+                    solids.append(sheet)
+            size = np.linalg.norm(np.ptp(verts, axis=0))
+            max_gap = min(FUSE_MAX_GAP_RTOL * size, FUSE_MAX_GAP_ATOL)
+            surface = fuse_meshes([(solid.vertices, solid.faces) for solid in solids], max_gap)
+            is_united = surface is not None
+            is_wrapped = not is_united and bool(watertighten)
+            if is_wrapped:
+                surface = watertighten_mesh(verts, faces, watertighten)
+            payload = (*(surface or (verts, faces)), n_open, is_wrapped, is_united)
+        cache.save(payload)
+    verts, faces, n_open, is_wrapped, is_united = payload
+    if is_wrapped:
+        gs.logger.warning(
+            f"The collision mesh{mesh_descr} may lose thin features. Make each of its parts a closed solid whose faces "
+            "do not cross each other to keep it exact."
+        )
+    elif n_open:
+        gs.logger.warning(
+            f"{n_open} part(s) of the collision mesh{mesh_descr} may lose thin features. Close them to keep them exact."
+        )
+    if is_united:
+        gs.logger.debug(f"Parts of the collision mesh{mesh_descr} fused into one solid.")
+    metadata = mesh.metadata | {"united": is_united, "watertightened": bool(n_open) or is_wrapped}
+    return gs.Mesh.from_trimesh(
+        trimesh.Trimesh(verts, faces, process=False), surface=gs.surfaces.Collision(), metadata=metadata
+    )
 
 
 def _postprocess_collision_geoms_impl(
@@ -1517,20 +1908,10 @@ def _postprocess_collision_geoms_impl(
                 metadata &= set(mesh.metadata.items())
                 tmeshes.append(tmesh)
 
-            geom_metadata = dict(metadata) | {"merged": True}
-            cached_fused = (
-                _fuse_collision_submeshes([(sub.vertices, sub.faces) for sub in tmeshes], watertighten)
-                if not convexify and watertighten is not None and watertighten > 0
-                else None
+            tmesh = trimesh.util.concatenate(tmeshes)
+            mesh = gs.Mesh.from_trimesh(
+                mesh=tmesh, surface=gs.surfaces.Collision(), metadata=dict(metadata) | {"merged": True}
             )
-            if cached_fused is not None:
-                v_out, f_out = cached_fused
-                tmesh = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
-                geom_metadata["watertightened"] = True
-            else:
-                tmesh = trimesh.util.concatenate(tmeshes)
-
-            mesh = gs.Mesh.from_trimesh(mesh=tmesh, surface=gs.surfaces.Collision(), metadata=geom_metadata)
             sources_idx = tuple(i_s for i in fusion_group for i_s in g_infos[i]["sources_idx"])
             fused_infos.append(
                 {**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh, sources_idx=sources_idx)}
@@ -1553,49 +1934,22 @@ def _postprocess_collision_geoms_impl(
                 watertighten,
             )
 
-    # Nonconvex: watertighten each remaining open or fallback-fused surface into a closed mesh so the grid SDF is
-    # reliable. Fused groups are already closed manifold surfaces and skip this pass.
-    if not convexify and watertighten is not None and watertighten > 0:
-        from .watertighten import watertighten_mesh
-
-        for g_info, is_fused in zip(g_infos, geoms_is_fused):
-            if g_info["mesh"].metadata.get("watertightened", False):
-                continue
+    # Nonconvex: every mesh geom made of several parts, or not closed, becomes the surface of a solid, which the
+    # collision detection of non-convex geoms requires. The convex path skips this, as its hulls replace the surface.
+    if not convexify:
+        for g_info in g_infos:
             tmesh = g_info["mesh"].trimesh
-            if not is_fused and g_info["type"] == gs.GEOM_TYPE.MESH and len(tmesh.faces) > 0:
-                # A single mesh geom may contain multiple disconnected solid shells (for example, submeshes
-                # concatenated by merge_submeshes_for_collision or an authored multi-part OBJ/GLB). Fuse them
-                # when every shell has positive volume (leaving authored hollow meshes with inward cavities intact).
-                verts_c = np.ascontiguousarray(tmesh.vertices, dtype=np.float64)
-                faces_c = np.ascontiguousarray(tmesh.faces, dtype=np.int64)
-                _, vols_c = get_shell_volumes(verts_c, faces_c)
-                if len(vols_c) > 1 and (vols_c > 0.0).all():
-                    cached_fused = _fuse_collision_submeshes([(verts_c, faces_c)], watertighten)
-                    if cached_fused is not None:
-                        v_out, f_out = cached_fused
-                        fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
-                        metadata = g_info["mesh"].metadata.copy()
-                        metadata["merged"] = True
-                        metadata["watertightened"] = True
-                        g_info["mesh"] = gs.Mesh.from_trimesh(
-                            mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
-                        )
-                        continue
-            if not is_fused and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex):
+            if g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_convex:
                 continue
-
-            # On-disk cache keyed by (vertices, faces, aggressiveness): a repeated build on the same geom is a file read
-            # instead of a multi-second SDF + DC + QEM rebuild.
-            cache = get_wt_cache(tmesh.vertices, tmesh.faces, watertighten)
-            cached_mesh = cache.load()
-            if cached_mesh is None:
-                cached_mesh = watertighten_mesh(tmesh.vertices, tmesh.faces, aggressiveness=watertighten)
-                cache.save(cached_mesh)
-            v_out, f_out = cached_mesh
-            fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
-            metadata = g_info["mesh"].metadata.copy()
-            metadata["watertightened"] = True
-            g_info["mesh"] = gs.Mesh.from_trimesh(mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata)
+            # A single solid passes through as it is, while several parts may need to be fused even when each of them
+            # is a solid
+            faces = np.asarray(tmesh.faces, dtype=np.int64)
+            if (
+                igl.facet_components(faces)[0] == 1
+                and get_solid_surface_defect(tmesh.vertices.view(np.ndarray), faces) is None
+            ):
+                continue
+            g_info["mesh"] = _close_collision_mesh(g_info["mesh"], watertighten)
 
     if not is_authored and must_decompose:
         if math.isinf(volume_err_max):

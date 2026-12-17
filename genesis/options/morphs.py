@@ -664,13 +664,13 @@ class FileMorph(Morph):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 2.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh will be decomposed into multiple convex components if the convex hull is not
@@ -866,13 +866,13 @@ class Mesh(FileMorph, TetGenMixin):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 5.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh with be decomposed into multiple convex components if a single one is not
@@ -1057,13 +1057,13 @@ class MJCF(FileMorph):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 5.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh with be decomposed into multiple convex components if a single one is not
@@ -1194,13 +1194,13 @@ class URDF(FileMorph):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 5.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh with be decomposed into multiple convex components if a single one is not
@@ -1333,13 +1333,13 @@ class Drone(FileMorph):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 5.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh with be decomposed into multiple convex components if a single one is not
@@ -1699,13 +1699,13 @@ class USD(FileMorph):
         geometry if necessary. 8 does what needs to be done at all costs. Defaults to 2.
         **This is only used for RigidEntity.**
     watertighten : int, optional
-        Aggressiveness of the watertight wrap built for a non-convex (``convexify=False``) collision mesh, as an
-        integer from 0 to 8 on the same scale as ``decimate_aggressiveness``. The wrap closes an open or
-        self-intersecting mesh into the single watertight surface a grid signed distance field requires, decimating
-        it under a feature-preserving cost cutoff. 0 bypasses the wrap (mesh kept as-is), higher values collapse more
-        of it, and 8 is the strongest decimation the cutoff still allows (every level stays watertight and preserves
-        the closed shape rather than collapsing thin cross-sections). ``None`` skips watertightening altogether.
-        Defaults to 5. **This is only used for RigidEntity.**
+        Repair of the non-convex (``convexify=False``) collision meshes, which collision detection requires to be
+        closed solids. Overlapping or touching parts are merged exactly, while what stays open or self-intersecting is
+        replaced by a watertight wrap, which may lose thin features. This integer from 0 to 8, on the same scale as
+        ``decimate_aggressiveness``, sets how much the wrap is simplified: higher values give fewer faces at the cost
+        of fidelity. 0 keeps open parts as they are, and ``None`` also keeps the geoms of a link separate. A mesh that
+        is still not a closed solid is refused when the scene is built. Defaults to 5.
+        **This is only used for RigidEntity.**
     convexify : bool, optional
         Whether to convexify the entity. When convexify is True, all the meshes in the entity will each be converted
         to a set of convex hulls. The mesh will be decomposed into multiple convex components if the convex hull is not
