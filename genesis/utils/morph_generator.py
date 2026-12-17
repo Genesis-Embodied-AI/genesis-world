@@ -10,9 +10,51 @@ import trimesh
 from skimage.measure import marching_cubes
 
 import genesis as gs
+import genesis.utils.geom as gu
+from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidLink
+
+
+def get_links_neutral_geometry(links: "Sequence[RigidLink]") -> list[list[tuple[np.ndarray, np.ndarray]]]:
+    """Return the collision geoms of links at the neutral configuration of their entities.
+
+    It reads the entities as they are added, so it works before the scene builds.
+
+    Parameters
+    ----------
+    links : Sequence[RigidLink]
+        The links, of the rigid entities of a single scene.
+
+    Returns
+    -------
+    links_geoms_mesh : list[list[tuple[np.ndarray, np.ndarray]]]
+        The world vertices and the faces of each collision geom of each link.
+    """
+    solver = links[0].entity.solver if links else None
+    if solver is None or any(link.entity.solver is not solver for link in links):
+        gs.raise_exception("Expecting a non-empty sequence of links of the rigid entities of a single scene.")
+    for link in links:
+        if link.entity.desc.variants:
+            gs.raise_exception(f"Link '{link.name}' belongs to a heterogeneous entity, which has no single geometry.")
+
+    # The kinematics run over every entity of the solver in order, which holds the parent of an attached entity
+    _, _, geoms_pos, geoms_quat, *_ = compute_forward_kinematics(solver.entities, n_envs=1)
+    geoms_row = {geom: i for i, geom in enumerate(geom for entity in solver.entities for geom in entity.geoms)}
+    links_geoms_mesh = [
+        [
+            (
+                gu.transform_by_trans_quat(
+                    geom.init_verts, geoms_pos[0, geoms_row[geom]], geoms_quat[0, geoms_row[geom]]
+                ),
+                geom.init_faces,
+            )
+            for geom in link.geoms
+        ]
+        for link in links
+    ]
+    return links_geoms_mesh
 
 
 def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.MeshSet":
@@ -38,7 +80,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         gs.raise_exception(f"The thickness of a link shell must be positive and finite, got {thickness}.")
     if not links or not all(isinstance(link, gs.engine.entities.rigid_entity.RigidLink) for link in links):
         gs.raise_exception("Expecting a non-empty sequence of links of rigid entities.")
-    links_geoms_mesh = links[0].entity.solver.get_links_neutral_geometry(links)
+    links_geoms_mesh = get_links_neutral_geometry(links)
     for link, geoms_mesh in zip(links, links_geoms_mesh):
         if not geoms_mesh:
             gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")
