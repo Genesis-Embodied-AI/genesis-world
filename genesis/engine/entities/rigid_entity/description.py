@@ -138,17 +138,19 @@ class SignedDistanceFieldDescription:
                 np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces)
             )
             cell_size_target = min(cell_size_target, convex_width / 2.0)
-        else:
-            if mesh.is_watertight:
-                wall_thickness = mu.get_wall_thickness(
-                    np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces), quantile=0.25
-                )
-                cell_size_target = min(cell_size_target, wall_thickness / 2.0)
-            else:
+        elif geom_type == GEOM_TYPE.MESH:
+            # The collision detection of non-convex geoms tells the inside from the outside of the solids a mesh bounds
+            defect = mu.get_solid_surface_defect(verts, mesh.faces.view(np.ndarray))
+            if defect is not None:
                 mesh_descr = f" ({mesh.metadata['mesh_path']})" if "mesh_path" in mesh.metadata else ""
-                gs.logger.warning(
-                    f"Mesh{mesh_descr} is not watertight. Skipping the refinement of its SDF grid to its walls."
+                gs.raise_exception(
+                    f"The non-convex collision mesh{mesh_descr} is not the surface of solids: {defect}. Enable "
+                    "'watertighten' on the morph to repair it, or fix the asset."
                 )
+            wall_thickness = mu.get_wall_thickness(
+                np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces), quantile=0.25
+            )
+            cell_size_target = min(cell_size_target, wall_thickness / 2.0)
         cell_size = gs.EPS + np.clip(cell_size_target, cell_size_lower, cell_size_upper)
         return cls(
             n_nodes=tuple((np.ceil(grid_size / cell_size).astype(gs.np_int) + 1).tolist()),

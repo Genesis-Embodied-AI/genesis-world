@@ -715,8 +715,9 @@ def test_mesh_wall_thickness():
             rtol=TOL_DOUBLE,
         )
 
-    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box ten
-    # times larger, the resolution of the wrap following the thickness of its walls at both scales.
+    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box sixteen
+    # times larger, the resolution of the wrap following the thickness of its walls at both scales. A power of two
+    # scales every rounding exactly, so that the decimation of both wraps breaks its ties alike.
     box_outer = trimesh.creation.box(extents=(0.04, 0.04, 0.04))
     box_inner = trimesh.creation.box(extents=(0.032, 0.032, 0.032))
     box_inner.invert()
@@ -724,9 +725,9 @@ def test_mesh_wall_thickness():
     box_hollow.apply_transform(trimesh.transformations.rotation_matrix(0.5, (1.0, 2.0, 3.0)))
     box_open = trimesh.Trimesh(box_hollow.vertices, box_hollow.faces[1:], process=False)
     wrap_small = trimesh.Trimesh(*watertighten_mesh(box_open.vertices, box_open.faces), process=False)
-    wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
+    wrap_large = trimesh.Trimesh(*watertighten_mesh(16.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
-    assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+    assert_allclose(4096.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
 
 
 @pytest.mark.required

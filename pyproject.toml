@@ -23,6 +23,8 @@ dependencies = [
     "xacro",
     # * No pre-compiled wheels are distributed for LibIGL v2.6.2 on Windows OS
     "libigl!=2.6.2",
+    # Exact union of the parts of non-convex collision meshes
+    "manifold3d>=3.3.2",
     # Cross-platform library to get various kind of CPU information such as model name
     "py-cpuinfo",
     "mujoco>=3.2.5",

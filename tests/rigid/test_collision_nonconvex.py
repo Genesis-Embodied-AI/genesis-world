@@ -889,6 +889,65 @@ def test_convexify(euler, show_viewer, gjk_collision):
             assert_allclose(obj_pos[:2], (OBJ_OFFSET_X * (1.5 - i), OBJ_OFFSET_Y * (i - 1.5)), atol=6e-3)
 
 
+def test_mesh_parts_union():
+    # Unit boxes, so that the widest gap bridged between the parts of a mesh is 1 mm
+    box = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    cavity = trimesh.creation.box(extents=(0.5, 0.5, 0.5))
+    cavity.invert()
+    parts_by_mesh = (
+        (box, box.copy().apply_translation((0.5, 0.0, 0.0))),
+        (box, box.copy().apply_translation((1.0005, 0.0, 0.0))),
+        (box, box.copy().apply_translation((1.002, 0.0, 0.0))),
+        (box, cavity),
+    )
+    # A box whose corner is pushed through its opposite faces, a single closed shell whose faces cross each other
+    verts_crossed = box.vertices.copy()
+    verts_crossed[np.argmin(verts_crossed.sum(axis=1))] = (0.9, 0.9, 0.9)
+    box_crossed = trimesh.Trimesh(verts_crossed, box.faces)
+
+    scene = gs.Scene()
+    entities = [
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(trimesh.util.concatenate(parts),),
+                pos=(3.0 * i, 0.0, 0.0),
+                convexify=False,
+                fixed=True,
+            ),
+        )
+        for i, parts in enumerate(parts_by_mesh)
+    ]
+    # The build refuses any non-convex collision mesh that is not the surface of solids, so building this one proves
+    # that it was repaired
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(box_crossed,),
+            pos=(3.0 * len(parts_by_mesh), 0.0, 0.0),
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    scene.build()
+
+    tmeshes = [trimesh.Trimesh(entity.geoms[0].init_verts, entity.geoms[0].init_faces) for entity in entities]
+    # Overlapping parts fuse into one box, whose faces cut by the union are merged back
+    assert len(tmeshes[0].faces) == 12
+    # The cracks narrower than 1 mm are bridged, the wider ones kept, and so are the cavities of the parts
+    assert_allclose([tmesh.volume for tmesh in tmeshes], (1.5, 2.0005, 2.0, 0.875), tol=1e-6)
+    assert [len(tmesh.split(only_watertight=False)) for tmesh in tmeshes] == [1, 1, 2, 2]
+    # The authored surfaces stay within the resolution of the union, the bridges ending on them
+    for tmesh, parts in zip(tmeshes, parts_by_mesh):
+        _, dists, _ = trimesh.proximity.closest_point(trimesh.util.concatenate(parts), tmesh.vertices)
+        assert dists.max() < 1e-6
+
+    # An open mesh bounds no solid, and faces crossing each other leave no consistent inside, which collision
+    # detection cannot handle unrepaired
+    for tmesh in (trimesh.Trimesh(box.vertices, box.faces[1:]), box_crossed):
+        scene = gs.Scene()
+        with pytest.raises(gs.GenesisException, match="not the surface of solids"):
+            scene.add_entity(gs.morphs.MeshSet(files=(tmesh,), convexify=False, watertighten=None))
+
+
 @pytest.mark.required
 @pytest.mark.parametrize("convexify, watertighten", [(True, 5), (False, 5), (False, None)])
 @pytest.mark.parametrize("model_name", ["decompose_fusion_groups"])
@@ -926,14 +985,11 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
             assert_allclose(geom.init_verts.max(axis=0) - geom.init_verts.min(axis=0), 0.1, tol=5e-9)
         assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 2
     elif watertighten is not None:
-        # All multi-geom sub-groups are fused systematically, including bare primitives, and every fused geom is
-        # watertightened even when its sub-meshes are individually watertight. The mesh boxes with adjacent collision
-        # masks belong to distinct sub-groups and must survive as two separate geoms.
+        # All multi-geom sub-groups are fused systematically, including bare primitives. The mesh boxes with adjacent
+        # collision masks belong to distinct sub-groups and must survive as two separate geoms.
         assert all(geom.type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.MESH) for geom in entity.geoms)
-        geoms_merged = [geom for geom in entity.geoms if geom.metadata.get("merged", False)]
-        assert len(geoms_merged) == 3
+        assert len([geom for geom in entity.geoms if geom.metadata.get("merged", False)]) == 3
         assert len(entity.geoms) == 6
-        assert all(geom.metadata.get("watertightened", False) for geom in geoms_merged)
     else:
         # Disabling watertightening on the nonconvex path opts out of fusion entirely: every geom passes through.
         assert len(entity.geoms) == 9

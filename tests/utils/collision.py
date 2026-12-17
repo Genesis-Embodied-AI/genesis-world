@@ -8,6 +8,7 @@ import numpy as np
 
 import igl
 import numba as nb
+import trimesh
 
 from genesis.utils.misc import tensor_to_array
 
@@ -20,7 +21,65 @@ class Crossing(NamedTuple):
     depth: float  # separating translation for a crossing, deepest incursion for jammed/contact pairs (metres)
 
 
-def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is_exact=True):
+@nb.jit(nopython=True, cache=True)
+def _get_close_pairs(points, radius):
+    """Ordered pairs of distinct points closer than `radius`.
+
+    The points are hashed into cubic cells of that size, so that each point is only compared with those of the 27 cells
+    around it. The pairs are counted in a first pass, so that they fill an array of their exact size in the second.
+    """
+    n_points = len(points)
+    lower = np.empty(3)
+    for k in range(3):
+        lower[k] = points[:, k].min() if n_points else 0.0
+    cells = np.empty((n_points, 3), dtype=np.int64)
+    dims = np.ones(3, dtype=np.int64)
+    for i in range(n_points):
+        for k in range(3):
+            cells[i, k] = int((points[i, k] - lower[k]) / radius)
+            dims[k] = max(dims[k], cells[i, k] + 1)
+    keys = (cells[:, 0] * dims[1] + cells[:, 1]) * dims[2] + cells[:, 2]
+    order = np.argsort(keys)
+    keys_sorted = keys[order]
+    n_pairs = 0
+    for i_pass in range(2):
+        if i_pass == 1:
+            pairs = np.empty((n_pairs, 2), dtype=np.int64)
+            n_pairs = 0
+        for i in range(n_points):
+            for dx in range(-1, 2):
+                for dy in range(-1, 2):
+                    for dz in range(-1, 2):
+                        cx, cy, cz = cells[i, 0] + dx, cells[i, 1] + dy, cells[i, 2] + dz
+                        if cx < 0 or cy < 0 or cz < 0 or cx >= dims[0] or cy >= dims[1] or cz >= dims[2]:
+                            continue
+                        key = (cx * dims[1] + cy) * dims[2] + cz
+                        for i_key in range(np.searchsorted(keys_sorted, key), len(keys_sorted)):
+                            if keys_sorted[i_key] != key:
+                                break
+                            j = order[i_key]
+                            dist2 = 0.0
+                            for k in range(3):
+                                dist2 += (points[j, k] - points[i, k]) ** 2
+                            if j != i and dist2 <= radius * radius:
+                                if i_pass == 1:
+                                    pairs[n_pairs, 0] = i
+                                    pairs[n_pairs, 1] = j
+                                n_pairs += 1
+    return pairs
+
+
+def _antipodal_pairs(verts, normals, r_pair):
+    """Pairs of vertices closer than `r_pair` with opposing normals aligned with their offset."""
+    pairs = _get_close_pairs(verts, r_pair)
+    i_v, j_v = pairs.T
+    offsets = verts[j_v] - verts[i_v]
+    is_opposed = np.einsum("ij,ij->i", normals[i_v], normals[j_v]) < -0.5
+    is_aligned = np.abs(np.einsum("ij,ij->i", offsets, normals[i_v])) > 0.7 * np.linalg.norm(offsets, axis=1)
+    return pairs[is_opposed & is_aligned]
+
+
+def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is_exact=True, max_edge=5e-3):
     """Measure the deepest genuine interpenetration over all link pairs among `links` (each a list of
     `(verts, faces)` collision geoms), as the penetration-depth ground truth a collision algorithm is
     expected to resolve.
@@ -45,17 +104,18 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
       coherent only for one-faced breaches), floored by the incursion and capped by the separation.
 
     Separation means zero material overlap, not unlinked: chain-linked donuts pressed together separate by
-    the press depth. Insideness is vertex-sampled via generalized winding numbers (exact on the overlapping
-    closed components of convex decompositions, where pseudonormal signed distances break), so each mesh
-    must be tessellated finer than its partner's thinnest dimension. Searches run `n_dir` Fibonacci
-    directions, bracketed on a geometric ladder and bisected `n_bisect` times.
+    the press depth. Insideness is sampled via generalized winding numbers (exact on the overlapping closed
+    components of convex decompositions, where pseudonormal signed distances break) on the vertices of each
+    mesh, plus its faces near the partner subdivided down to `max_edge`, which must stay below the thinnest
+    dimension of the partner. Searches run `n_dir` Fibonacci directions, bracketed on a geometric ladder and
+    bisected `n_bisect` times.
 
     Returns `(max_depth, crossings)`: `max_depth` is the largest depth over ALL overlapping pairs, and
     `crossings` lists the pairs deeper than `cross_tol`, deepest first.
 
-    `is_exact` gates the insideness of the ground-truth `overlap` on the exact `igl.winding_number`; set it
-    False to use the faster tree approximation, whose platform-dependent error can shift `overlap` on
-    borderline geometry (see `inside_of`).
+    `is_exact` gates the insideness of the ground-truth `overlap` on the exact `igl.winding_number` wherever the
+    faster tree approximation is unreliable; set it False to use the approximation alone, whose platform-dependent
+    error can shift `overlap` on borderline geometry (see `inside_of`).
     """
     # Geoms may arrive as torch tensors (verts) or numpy arrays (faces); igl needs float64 verts and int64 faces.
     links = [
@@ -89,17 +149,29 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
             else (np.empty((0, 3)), np.empty((0, 3), dtype=np.int64))
         )
 
-    def inside_of(points, verts_other, faces_other, lo_other, hi_other, is_exact=False):
+    trees = [None] * len(links)
+    links_tris = [None] * len(links)
+
+    def inside_of(points, verts_other, faces_other, lo_other, hi_other, dists=None):
         # Winding-number insideness with an AABB prefilter: a point outside the partner's box can't be inside.
         # `igl.fast_winding_number` is a tree approximation whose error is platform-dependent (BLAS order),
-        # not float noise, so it can flip a vertex's insideness across platforms. `is_exact` uses the exact
-        # `igl.winding_number` for the one-shot calls that set `overlap`'s ground truth; the hot `separated_at`
-        # search keeps the fast one, where a wrong result only costs an extra bisection step.
+        # not float noise, so it can flip a vertex's insideness across platforms. It only errs that far for points
+        # almost on the partner's surface, and stays within a small fraction of the threshold everywhere else.
+        # Given the distances of the points to that surface, the one-shot calls that set `overlap`'s ground truth
+        # settle with the exact `igl.winding_number` the points nearer than a tenth of a millimetre or whose
+        # approximation lies near the threshold, the exact winding number of every point costing several times more.
+        # The hot `separated_at` search keeps the approximation alone, a wrong result costing one more bisection step.
         is_inside = np.zeros(len(points), dtype=bool)
         is_in_box = ((points >= lo_other) & (points <= hi_other)).all(1)
         if is_in_box.any():
-            winding_number = igl.winding_number if is_exact else igl.fast_winding_number
-            is_inside[is_in_box] = np.abs(winding_number(verts_other, faces_other, points[is_in_box])) > 0.5
+            points_box = points[is_in_box]
+            winding = np.abs(igl.fast_winding_number(verts_other, faces_other, points_box))
+            if dists is not None:
+                is_ambiguous = (dists[is_in_box] < 1e-4) | (np.abs(winding - 0.5) < 0.25)
+                if is_ambiguous.any():
+                    points_ambiguous = points_box[is_ambiguous]
+                    winding[is_ambiguous] = np.abs(igl.winding_number(verts_other, faces_other, points_ambiguous))
+            is_inside[is_in_box] = winding > 0.5
         return is_inside
 
     # Fibonacci direction sphere and the shift grid (each direction times each probe distance).
@@ -111,6 +183,8 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
     dirs = np.stack([r_dir * np.cos(azimuth), r_dir * np.sin(azimuth), z_dir], axis=1)
     probe = np.array([1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 4e-2, 8e-2, 1.2e-1])
 
+    # Distance below which a point counts as touching the partner, even outside it
+    touch_dist = 0.6e-3
     max_depth = 0.0
     crossings = []
     for i_la, geoms_a in enumerate(links):
@@ -122,17 +196,60 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
                 continue
             va, fa = merged[i_la]
             vb, fb = merged[i_lb]
+            # Distance tree and faces of a link built once, on its first overlapping pair, and shared by all its pairs
+            for i_l in (i_la, i_lb):
+                if trees[i_l] is None:
+                    verts, faces = merged[i_l]
+                    trees[i_l] = igl.AABB()
+                    trees[i_l].init(verts, faces)
+                    tris = verts[faces]
+                    links_tris[i_l] = (tris, tris.min(axis=1), tris.max(axis=1))
+            tree_a, tree_b = trees[i_la], trees[i_lb]
+            tris_a, lower_a, upper_a = links_tris[i_la]
+            tris_b, lower_b, upper_b = links_tris[i_lb]
+            # A long face crossing a thin wall of the partner may have no vertex inside it, so the faces of each side
+            # closer to the partner than their own size, which may cross it, are sampled down to 'max_edge', the
+            # others by their vertices alone. Sampling all of them alike keeps the density of the witnesses even
+            # around a crossing, which the pierce classification below relies on.
+            samples = []
+            for tris, lower, upper, verts, faces, tree_other, verts_other, faces_other, lo_other, hi_other in (
+                (tris_a, lower_a, upper_a, va, fa, tree_b, vb, fb, lo_b, hi_b),
+                (tris_b, lower_b, upper_b, vb, fb, tree_a, va, fa, lo_a, hi_a),
+            ):
+                faces_idx = np.flatnonzero(((lower <= hi_other) & (upper >= lo_other)).all(axis=1))
+                centers = tris[faces_idx].mean(axis=1)
+                radii = np.linalg.norm(tris[faces_idx] - centers[:, None], axis=2).max(axis=1)
+                sq_dists = tree_other.squared_distance(verts_other, faces_other, centers)[0]
+                faces_idx = faces_idx[sq_dists <= radii**2]
+                if not len(faces_idx):
+                    samples.append((verts, faces))
+                    continue
+                faces_is_near = np.zeros(len(faces), dtype=bool)
+                faces_is_near[faces_idx] = True
+                verts_s, faces_s = trimesh.remesh.subdivide_to_size(verts, faces[faces_is_near], max_edge=max_edge)
+                samples.append((verts_s, np.concatenate((faces_s, faces[~faces_is_near]))))
+            (pts_a, faces_sa), (pts_b, faces_sb) = samples
 
             # Incursion magnitudes from unsigned point-mesh distances gated by winding-number insideness. The
             # pseudonormal sign of igl.signed_distance is unreliable on the overlapping closed components of convex
             # decompositions, and for rare points its magnitude depends on the libc rand() state, which whatever ran
             # earlier in the process has advanced.
-            is_inside_a0 = inside_of(va, vb, fb, lo_b, hi_b, is_exact=is_exact)
-            is_inside_b0 = inside_of(vb, va, fa, lo_a, hi_a, is_exact=is_exact)
-            sq_dist_a0, faces_near_a = igl.point_mesh_squared_distance(va, vb, fb)[:2]
-            sq_dist_b0, faces_near_b = igl.point_mesh_squared_distance(vb, va, fa)[:2]
-            dist_a0 = np.sqrt(sq_dist_a0)
-            dist_b0 = np.sqrt(sq_dist_b0)
+            # Only the points within the box of the partner, padded by the distance at which a point counts as
+            # touching it, can penetrate or touch it, so the others keep an infinite distance
+            dists_near = []
+            for pts, tree_other, verts_other, faces_other, lo_other, hi_other in (
+                (pts_a, tree_b, vb, fb, lo_b, hi_b),
+                (pts_b, tree_a, va, fa, lo_a, hi_a),
+            ):
+                is_near = ((pts >= lo_other - touch_dist) & (pts <= hi_other + touch_dist)).all(axis=1)
+                sq_dists, faces_near = np.full(len(pts), np.inf), np.full(len(pts), -1)
+                sq_dists[is_near], faces_near[is_near] = tree_other.squared_distance(
+                    verts_other, faces_other, pts[is_near]
+                )[:2]
+                dists_near.append((np.sqrt(sq_dists), faces_near))
+            (dist_a0, faces_near_a), (dist_b0, faces_near_b) = dists_near
+            is_inside_a0 = inside_of(pts_a, vb, fb, lo_b, hi_b, dists=dist_a0 if is_exact else None)
+            is_inside_b0 = inside_of(pts_b, va, fa, lo_a, hi_a, dists=dist_b0 if is_exact else None)
             depth_a0 = np.where(is_inside_a0, dist_a0, 0.0)
             depth_b0 = np.where(is_inside_b0, dist_b0, 0.0)
             overlap = max(depth_a0.max(), depth_b0.max())
@@ -148,30 +265,23 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
             # sides of a body, not one wall. Near-touching verts count as penetrating here, since a
             # crossing exactly as deep as the wall leaves the far-face verts ON the partner's surface.
             r_pair = min(3.0 * overlap, 12e-3) + 1e-3
+            normals_a = igl.per_vertex_normals(pts_a, faces_sa)
+            normals_b = igl.per_vertex_normals(pts_b, faces_sb)
 
-            def antipodal_pairs(pen_pts, pen_normals):
-                pairs = [np.empty((0, 2), dtype=np.int64)]
-                for i_lo in range(0, len(pen_pts), 256):
-                    chunk = slice(i_lo, i_lo + 256)
-                    diff = pen_pts[None] - pen_pts[chunk, None]
-                    dist2 = (diff**2).sum(-1)
-                    dots = pen_normals[chunk] @ pen_normals.T
-                    is_aligned = np.abs(np.einsum("knj,kj->kn", diff, pen_normals[chunk])) > 0.7 * np.sqrt(dist2)
-                    i_v, j_v = np.nonzero((dist2 <= r_pair**2) & (dots < -0.5) & is_aligned)
-                    pairs.append(np.stack([i_v + i_lo, j_v], axis=1))
-                return np.concatenate(pairs)
-
-            normals_a = igl.per_vertex_normals(va, fa)
-            normals_b = igl.per_vertex_normals(vb, fb)
             normals_faces_a = np.cross(va[fa[:, 1]] - va[fa[:, 0]], va[fa[:, 2]] - va[fa[:, 0]])
             normals_faces_a /= np.maximum(np.linalg.norm(normals_faces_a, axis=1)[:, None], 1e-30)
             normals_faces_b = np.cross(vb[fb[:, 1]] - vb[fb[:, 0]], vb[fb[:, 2]] - vb[fb[:, 0]])
             normals_faces_b /= np.maximum(np.linalg.norm(normals_faces_b, axis=1)[:, None], 1e-30)
-            is_pen_a = is_inside_a0 | (dist_a0 <= 0.6e-3)
-            is_pen_b = is_inside_b0 | (dist_b0 <= 0.6e-3)
-            pairs_a = antipodal_pairs(va[is_pen_a], normals_a[is_pen_a])
-            pairs_b = antipodal_pairs(vb[is_pen_b], normals_b[is_pen_b])
+            is_pen_a = is_inside_a0 | (dist_a0 <= touch_dist)
+            is_pen_b = is_inside_b0 | (dist_b0 <= touch_dist)
+            pairs_a = _antipodal_pairs(pts_a[is_pen_a], normals_a[is_pen_a], r_pair)
+            pairs_b = _antipodal_pairs(pts_b[is_pen_b], normals_b[is_pen_b], r_pair)
             has_pierce = bool(len(pairs_a)) or bool(len(pairs_b))
+
+            # The search for separating shifts queries the verts, plus the face samples penetrating at rest, which
+            # are the witnesses of the crossing that a separating shift must bring out
+            query_a = np.concatenate((va, pts_a[len(va) :][is_pen_a[len(va) :]]))
+            query_b = np.concatenate((vb, pts_b[len(vb) :][is_pen_b[len(vb) :]]))
 
             def separated_at(offsets):
                 # A shift separates the pair when no vert of one link samples inside the other. Deeply
@@ -180,10 +290,10 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
                 offsets = np.atleast_2d(offsets)
                 is_separated = np.ones(len(offsets), dtype=bool)
                 for verts_query, sign, verts_other, faces_other, lo_other, hi_other in (
-                    (va[::8], 1.0, vb, fb, lo_b, hi_b),
-                    (vb[::8], -1.0, va, fa, lo_a, hi_a),
-                    (va, 1.0, vb, fb, lo_b, hi_b),
-                    (vb, -1.0, va, fa, lo_a, hi_a),
+                    (query_a[::8], 1.0, vb, fb, lo_b, hi_b),
+                    (query_b[::8], -1.0, va, fa, lo_a, hi_a),
+                    (query_a, 1.0, vb, fb, lo_b, hi_b),
+                    (query_b, -1.0, va, fa, lo_a, hi_a),
                 ):
                     idx = np.flatnonzero(is_separated)
                     if not len(idx):
@@ -210,8 +320,8 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
             clusters_sides = []
             has_press_normal = False
             for normals_pen, verts_pen, faces_near_pen, normals_faces_other, pairs_side, depths_pen in (
-                (normals_a[is_inside_a0], va[is_pen_a], faces_near_a[is_pen_a], normals_faces_b, pairs_a, depth_a0),
-                (normals_b[is_inside_b0], vb[is_pen_b], faces_near_b[is_pen_b], normals_faces_a, pairs_b, depth_b0),
+                (normals_a[is_inside_a0], pts_a[is_pen_a], faces_near_a[is_pen_a], normals_faces_b, pairs_a, depth_a0),
+                (normals_b[is_inside_b0], pts_b[is_pen_b], faces_near_b[is_pen_b], normals_faces_a, pairs_b, depth_b0),
             ):
                 side_dirs = []
                 side_is_press = []
@@ -242,7 +352,30 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
                             axis_mean /= np.linalg.norm(axis_mean)
                             side_dirs.append(np.outer([1.0, -1.0], axis_mean))
                             side_is_press += [False, False]
-                            side_clusters.append((axis_mean, verts_pen[verts_idx[in_cluster]]))
+                            # Walls facing the same way at different places (the opposite sides of a container) share
+                            # an axis, so each crossing is a patch of witnesses connected within the pair distance. A
+                            # crossing has witnesses nearest to both faces of the wall it goes through, whereas a
+                            # contact against one face, whose antipodal pairs straddle a sharp ridge of the surface,
+                            # has them all on that face, its push-back spanning the whole link.
+                            idx_cluster = verts_idx[in_cluster]
+                            verts_cluster = verts_pen[idx_cluster]
+                            sides_face = axes_pairs[in_cluster] @ axis_mean > 0.0
+                            i_edge, j_edge = _get_close_pairs(verts_cluster, r_pair).T
+                            # Each witness takes the smallest label among its neighbours, then the label of the
+                            # witness its label names, until every patch carries the smallest index of its witnesses.
+                            patches = np.arange(len(verts_cluster))
+                            for _ in range(len(verts_cluster)):
+                                patches_next = patches.copy()
+                                np.minimum.at(patches_next, i_edge, patches[j_edge])
+                                patches_next = patches_next[patches_next]
+                                if (patches_next == patches).all():
+                                    break
+                                patches = patches_next
+                            for i_patch in np.unique(patches):
+                                is_patch = patches == i_patch
+                                is_through = sides_face[is_patch].any() and not sides_face[is_patch].all()
+                                if is_patch.sum() >= 4 and is_through:
+                                    side_clusters.append((axis_mean, verts_cluster[is_patch]))
                         remaining &= ~in_cluster
                 dirs_informed_sides.append(np.concatenate(side_dirs) if side_dirs else np.empty((0, 3)))
                 is_press_sides.append(np.array(side_is_press, dtype=bool))
@@ -251,9 +384,21 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
             is_press_dir = np.concatenate([np.zeros(len(dirs), dtype=bool), *is_press_sides])
 
             # Smallest separating translation: bracket each direction's transition on the geometric ladder,
-            # then bisect in lockstep; np.inf when no direction separates within the ladder.
-            i_first = np.full(len(dirs_search), -1)
-            is_active = np.ones(len(dirs_search), dtype=bool)
+            # then bisect in lockstep; np.inf when no direction separates within the ladder. Only the minimum over
+            # all directions and the minima over the press directions of each side are read, so a direction leaves
+            # the search once its lower bound reaches the best upper bound of every group it belongs to: it can no
+            # longer hold the minimum of any of them, which leaves every minimum unchanged.
+            n_search = len(dirs_search)
+            groups_dir = [np.ones(n_search, dtype=bool)]
+            i_dir = len(dirs)
+            for is_press_side in is_press_sides:
+                group_dir = np.zeros(n_search, dtype=bool)
+                group_dir[i_dir : i_dir + len(is_press_side)] = is_press_side
+                groups_dir.append(group_dir)
+                i_dir += len(is_press_side)
+            groups_dir = np.stack(groups_dir)
+            i_first = np.full(n_search, -1)
+            is_active = np.ones(n_search, dtype=bool)
             for i_r in range(len(probe)):
                 if not is_active.any():
                     break
@@ -261,16 +406,23 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
                 is_separated = separated_at(dirs_search[idx] * probe[i_r])
                 i_first[idx[is_separated]] = i_r
                 is_active[idx[is_separated]] = False
-            seps_dir = np.full(len(dirs_search), np.inf)
+                # A direction still overlapping at this rung separates beyond it, past every group that already
+                # holds a separated direction.
+                is_group_open = ~(groups_dir & (i_first >= 0)).any(1)
+                is_active &= (groups_dir & is_group_open[:, None]).any(0)
+            seps_dir = np.full(n_search, np.inf)
             idx = np.flatnonzero(i_first >= 0)
             if len(idx):
                 lo = np.where(i_first[idx] > 0, probe[np.maximum(i_first[idx] - 1, 0)], 0.0)
                 hi = probe[i_first[idx]]
                 for _ in range(n_bisect):
-                    mid = 0.5 * (lo + hi)
-                    is_separated = separated_at(dirs_search[idx] * mid[:, None])
-                    lo = np.where(is_separated, lo, mid)
-                    hi = np.where(is_separated, mid, hi)
+                    seps_dir[idx] = hi
+                    seps_best = np.where(groups_dir, seps_dir, np.inf).min(1)
+                    is_bisected = (groups_dir[:, idx] & (lo < seps_best[:, None])).any(0)
+                    mid = 0.5 * (lo[is_bisected] + hi[is_bisected])
+                    is_separated = separated_at(dirs_search[idx[is_bisected]] * mid[:, None])
+                    lo[is_bisected] = np.where(is_separated, lo[is_bisected], mid)
+                    hi[is_bisected] = np.where(is_separated, mid, hi[is_bisected])
                 seps_dir[idx] = hi
             separation = seps_dir.min() if len(seps_dir) else np.inf
             seps_press_sides = []
@@ -338,7 +490,7 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
                 for i_side, side_clusters in enumerate(clusters_sides):
                     if not side_clusters:
                         continue
-                    verts_side = (va, vb)[i_side]
+                    verts_side = (pts_a, pts_b)[i_side]
                     heal_side = 0.0
                     for axis, verts_cluster in side_clusters:
                         proj_cluster = verts_cluster @ axis
