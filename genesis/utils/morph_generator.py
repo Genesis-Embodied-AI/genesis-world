@@ -18,9 +18,7 @@ if TYPE_CHECKING:
 
 
 def get_links_neutral_geometry(links: "Sequence[RigidLink]") -> list[list[tuple[np.ndarray, np.ndarray]]]:
-    """Return the collision geoms of links at the neutral configuration of their entities.
-
-    It reads the entities as they are added, so it works before the scene builds.
+    """Return the collision geoms of links at the neutral configuration of their entities, before the scene builds.
 
     Parameters
     ----------
@@ -32,6 +30,8 @@ def get_links_neutral_geometry(links: "Sequence[RigidLink]") -> list[list[tuple[
     links_geoms_mesh : list[list[tuple[np.ndarray, np.ndarray]]]
         The world vertices and the faces of each collision geom of each link.
     """
+    # FIXME: SIM-782 - Temporary design that runs the forward kinematics of the rigid entities outside their solver,
+    # until the entities expose their geometry to the other solvers before the scene builds.
     solver = links[0].entity.solver if links else None
     if solver is None or any(link.entity.solver is not solver for link in links):
         gs.raise_exception("Expecting a non-empty sequence of links of the rigid entities of a single scene.")
