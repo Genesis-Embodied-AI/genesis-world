@@ -1,6 +1,6 @@
 import functools
-from dataclasses import dataclass, field
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -121,6 +121,8 @@ class MPMEntity(ParticleEntity):
         """
         if not isinstance(parent_entity, gs.engine.entities.RigidEntity):
             gs.raise_exception(f"Particles attach to the links of a rigid entity, got {type(parent_entity).__name__}.")
+        if parent_entity.scene is not self.scene:
+            gs.raise_exception("Particles attach to the links of an entity of their own scene.")
         if not stiffness > 0.0:
             gs.raise_exception(f"The stiffness of the springs must be positive, got {stiffness}.")
         if parent_links_name is None:

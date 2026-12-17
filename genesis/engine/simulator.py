@@ -632,7 +632,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self.substep_pre_coupling()
         self._coupler.couple()
         self.substep_post_coupling()
-        # The springs attaching MPM particles to rigid links read the state both solvers reached in the substep
+        # The springs attaching MPM particles to rigid links read the state both solvers reached in the substep.
+        # FIXME: SIM-767 - Remove this hook specific to the legacy coupler once MPM-Rigid attachment is improved.
         if isinstance(self._coupler, LegacyCoupler):
             self._coupler.postprocess()
         if self.rigid_solver.is_active:

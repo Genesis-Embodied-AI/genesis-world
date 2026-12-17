@@ -253,7 +253,12 @@ def test_link_attachment(show_viewer):
     )
     with pytest.raises(gs.GenesisException, match="rigid entity"):
         skin.attach(cube)
+    other_robot = gs.Scene().add_entity(morph=gs.morphs.URDF(file="urdf/simple/two_link_arm.urdf"))
+    with pytest.raises(gs.GenesisException, match="own scene"):
+        skin.attach(other_robot)
     links_name = [link.name for link in arm_links]
+    # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
+    skin.attach(robot, parent_links_name=links_name[1])
     skin.attach(robot, parent_links_name=links_name)
     skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
     scene.build(n_envs=3)

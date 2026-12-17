@@ -1223,12 +1223,6 @@ def func_point_vel_after_two_way_collision_with_rigid_geom(
 
 
 @qd.func
-def func_add_particle_vel(i_p: int, i_b: int, vel: qd.types.vector(3), mpm_state: MPMState):
-    """Add a velocity to particle i_p of env i_b, as another coupling drives it."""
-    mpm_state.particles.vel[i_p, i_b] = mpm_state.particles.vel[i_p, i_b] + vel
-
-
-@qd.func
 def func_gather_grid_velocity(
     i_p: int,
     i_b: int,
