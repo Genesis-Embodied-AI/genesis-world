@@ -627,7 +627,9 @@ def func_add_diff_contact_input(
     # (a) Check if the face is degenerate.
     normal = func_plane_normal(mink_1, mink_2, mink_3)
     normal_norm = normal.norm()
-    is_face_degenerate = normal_norm < gjk_info.DIFF_CONTACT_MIN_NORMAL_NORM[None]
+    # Degeneracy is the sine of the angle between the edges, so that small faces of fine meshes stay valid.
+    edges_norm_prod = (mink_2 - mink_1).norm() * (mink_3 - mink_1).norm()
+    is_face_degenerate = normal_norm <= gjk_info.DIFF_CONTACT_MIN_NORMAL_NORM[None] * edges_norm_prod
 
     # (b) Check if the projection of the origin falls within the face. Outside of it, its affine coordinates extrapolate
     # the witness points beyond both geometries.
