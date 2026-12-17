@@ -24,7 +24,7 @@ dependencies = [
     # * No pre-compiled wheels are distributed for LibIGL v2.6.2 on Windows OS
     "libigl!=2.6.2",
     # Used for fast manifold mesh boolean unions in collision mesh fusion
-    "manifold3d>=4.0.0",
+    "manifold3d>=3.3.2",
     # Cross-platform library to get various kind of CPU information such as model name
     "py-cpuinfo",
     "mujoco>=3.2.5",
