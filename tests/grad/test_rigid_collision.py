@@ -3,6 +3,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 from genesis.utils import set_random_seed
@@ -257,10 +258,12 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
 
 
 @pytest.mark.required
-def test_contact_no_tunneling_forward(show_viewer):
+@pytest.mark.precision("32")
+def test_contact_no_tunneling_forward(show_viewer, asset_tmp_path):
     # Differentiable contact detection must route convex-convex pairs through the monolithic diff_gjk path so
     # stacked boxes keep colliding under requires_grad. Observable: each top box stays on its support and comes to
-    # rest instead of tunneling.
+    # rest instead of tunneling. The finely tessellated ball yields small faces of the Minkowski difference, which
+    # must stay valid contacts in single precision.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             requires_grad=True,
@@ -292,6 +295,21 @@ def test_contact_no_tunneling_forward(show_viewer):
                 ),
             )
         )
+    ball_path = str(asset_tmp_path / "contact_no_tunneling_ball.obj")
+    trimesh.creation.icosphere(subdivisions=4, radius=0.04).export(ball_path, file_type="obj")
+    scene.add_entity(
+        gs.morphs.Mesh(
+            file=ball_path,
+            pos=(0.0, 0.0, 0.04),
+            fixed=True,
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.01, 0.01, 0.01),
+            pos=(0.0, 0.0, 0.085),
+        ),
+    )
     scene.build()
 
     for _ in range(20):
@@ -300,6 +318,8 @@ def test_contact_no_tunneling_forward(show_viewer):
     for top, x in zip(tops, (0.8, -0.8)):
         assert_allclose(top.get_pos(), (x, 0.0, 0.6), atol=2e-4)
         assert_allclose(top.get_dofs_velocity(), 0.0, atol=0.05)
+    assert_allclose(box.get_pos(), (0.0, 0.0, 0.085), atol=5e-4)
+    assert_allclose(box.get_dofs_velocity(), 0.0, atol=0.05)
 
 
 @pytest.mark.required
