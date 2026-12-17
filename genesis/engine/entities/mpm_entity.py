@@ -13,6 +13,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.constants import STRUCTURE
 from genesis.utils.misc import broadcast_tensor
+from genesis.utils.morph_generator import get_links_neutral_geometry
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
 
@@ -132,7 +133,7 @@ class MPMEntity(ParticleEntity):
             particles_idx = np.atleast_1d(particles_idx[particles_idx_local])
 
         # Each particle goes to the link of the nearest collision geom, at the neutral configuration
-        links_geoms_mesh = parent_entity.solver.get_links_neutral_geometry(links)
+        links_geoms_mesh = get_links_neutral_geometry(links)
         if not any(links_geoms_mesh):
             gs.raise_exception("The links the particles are attached to hold no collision geom.")
         particles_pos = self._particles[particles_idx]
