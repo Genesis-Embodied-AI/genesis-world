@@ -1,9 +1,13 @@
 import numpy as np
 import pytest
 import torch
+
+import igl
 import trimesh
 
 import genesis as gs
+from genesis.utils.misc import tensor_to_array
+from genesis.utils.morph_generator import link_shell
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -183,6 +187,114 @@ def test_particle_constraints(show_viewer, tol):
     for _ in range(N_STEPS):
         scene.step()
     assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+
+
+@pytest.mark.required
+def test_link_attachment(show_viewer):
+    THICKNESS = 0.05
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=3e-3,
+            substeps=10,
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(0.0, 0.0, -0.2),
+            upper_bound=(1.0, 1.0, 1.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, 1.3, 0.5),
+            camera_lookat=(0.5, 0.5, 0.2),
+            camera_fov=40,
+        ),
+        show_viewer=show_viewer,
+    )
+    robot = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(0.45, 0.45, 0.2),
+            scale=0.2,
+            fixed=True,
+        ),
+        material=gs.materials.Rigid(
+            gravity_compensation=1.0,
+        ),
+        name="arm",
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.15, 0.15, 0.1),
+            size=(0.05, 0.05, 0.05),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    far_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(3.0, 0.45, 0.2),
+            size=(0.05, 0.05, 0.05),
+            fixed=True,
+        ),
+    )
+    arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
+    with pytest.raises(gs.GenesisException, match="thickness"):
+        link_shell(arm_links, thickness=0.0)
+    with pytest.raises(gs.GenesisException, match="non-empty"):
+        link_shell([], thickness=THICKNESS)
+    with pytest.raises(gs.GenesisException, match="too large"):
+        link_shell(arm_links, thickness=1e-3)
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        link_shell(robot.links, thickness=THICKNESS)
+    # Links far apart wrap in a shell around each of them
+    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=THICKNESS).files[0].vertices
+    assert (shell_verts[:, 0] < 1.0).any() and (shell_verts[:, 0] > 2.9).any()
+    skin = scene.add_entity(
+        morph=link_shell(arm_links, thickness=THICKNESS),
+        material=gs.materials.MPM.Elastic(),
+    )
+    with pytest.raises(gs.GenesisException, match="rigid entity"):
+        skin.attach(cube)
+    links_name = [link.name for link in arm_links]
+    skin.attach(robot, parent_links_name=links_name)
+    skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
+    scene.build(n_envs=3)
+    # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
+    # inactive skin neither weighs on the links nor moves
+    cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
+    skin.set_particles_active(gs.INACTIVE, envs_idx=[2])
+
+    # The link each particle is attached to is the one nearest to it as the scene builds
+    links_dist = np.stack(
+        [
+            igl.signed_distance(
+                skin.init_particles, tensor_to_array(link.geoms[0].get_verts())[0], link.geoms[0].init_faces
+            )[0]
+            for link in arm_links
+        ]
+    )
+    particles_link = links_dist.argmin(axis=0)
+    assert (np.bincount(particles_link, minlength=len(arm_links)) > 0).all()
+
+    # The weight of the skin turns the arm down about its base hinge, through the reaction of the springs on the links
+    for _ in range(10):
+        scene.step()
+    assert (robot.get_qpos()[:2, 0] > 5e-3).all()
+    assert_equal(robot.get_qpos()[2], 0.0)
+
+    # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
+    for _ in range(50):
+        robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0], [4.0, -4.0]])
+        scene.step()
+    assert (robot.get_qpos().abs() > 0.1).all()
+    assert_equal(skin.get_particles_vel()[2], 0.0)
+
+    # Each particle stands within the thickness of the skin of the geom of the link it is attached to, and outside of it
+    particles_pos = tensor_to_array(skin.get_particles_pos())
+    for i_l, link in enumerate(arm_links):
+        geom_verts = tensor_to_array(link.geoms[0].get_verts())
+        for i_b in range(2):
+            link_particles_pos = particles_pos[i_b, particles_link == i_l]
+            particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
+            assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
 
 
 @pytest.mark.required
