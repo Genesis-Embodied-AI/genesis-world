@@ -1433,6 +1433,12 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()  # sanity: in contact
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
+    gained_sensor.set_probe_gain(2.0 * GAIN)
+    scene.step()
+    gained_gt = gained_sensor.read_ground_truth().force
+    assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()
+    assert_allclose(gained_sensor.read().force, gained_gt * 2.0 * GAIN, tol=tol)
+
     taxel_box.set_pos((0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 + 0.2))
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
@@ -1544,8 +1550,13 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
     assert torch.linalg.norm(gained_gt, dim=-1).max() > tol  # sanity: in contact
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
+    gained_sensor.set_probe_gain(2.0 * GAIN)
     sphere.set_pos((LATERAL_SHIFT, 0.0, sphere_init_pos[2]))
     scene.step()
+
+    gained_gt = gained_sensor.read_ground_truth()
+    assert torch.linalg.norm(gained_gt, dim=-1).max() > tol
+    assert_allclose(gained_sensor.read(), gained_gt * 2.0 * GAIN, tol=tol)
 
     dilate_data = dilate_sensor.read_ground_truth()
     shear_data = shear_sensor.read_ground_truth()
