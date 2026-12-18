@@ -10,14 +10,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.ipc.barrier import (
-    func_barrier,
-    func_barrier_gradient_hessian,
-    func_barrier_normal_force,
-    func_mollified_barrier,
-    func_mollified_barrier_gradient_hessian,
-    func_point_halfplane_barrier_gradient_hessian,
-)
+from genesis.engine.ipc.barrier import func_barrier_normal_force
 from genesis.engine.ipc.broad_phase import (
     EFBroadPhase,
     func_ef_bounds_build,
@@ -38,15 +31,6 @@ from genesis.engine.ipc.distance import (
     func_point_triangle_flagged_distance_sq,
 )
 from genesis.engine.ipc.dop_bvh import DOPBVHHits
-from genesis.engine.ipc.friction import (
-    func_edge_edge_friction_frame,
-    func_friction_energy,
-    func_friction_gradient_hessian,
-    func_point_edge_friction_frame,
-    func_point_halfplane_friction_frame,
-    func_point_point_friction_frame,
-    func_point_triangle_friction_frame,
-)
 from genesis.engine.ipc.intersection import func_is_edge_triangle_intersecting
 from genesis.engine.numerics.bcoo import func_add_by_key, func_write_triplet
 from genesis.engine.numerics.newton import NEWTON_ERROR_CODE, NEWTON_STATUS, NewtonEnvsState, NewtonStages
@@ -230,8 +214,8 @@ class ContactPairs(Data, kind=DataKind.SCRATCH):
     n_pairs: qd.Tensor = field(int, shape=(2,), ndarray=True)
 
 
-class FrictionPairs(Data, kind=DataKind.SCRATCH):
-    """Substep-lagged friction pairs and their barrier normal forces."""
+class LaggedPairs(Data, kind=DataKind.SCRATCH):
+    """Pairs frozen when the substep opens, with their lagged closest-feature flags and barrier normal forces."""
 
     pt_idx: qd.Tensor = field((int, 3), shape=(PT_PAIRS,), ndarray=True)
     pt_flag: qd.Tensor = field(int, shape=(PT_PAIRS,), ndarray=True)
@@ -356,212 +340,6 @@ def func_flagged_distance_sq(x: qd.types.matrix(4, 3), contact_info: ContactInfo
             flag, x[0, :], x[1, :], x[2, :], x[3, :]
         )
     return flag, distance_sq, distance_sq_gradient
-
-
-@qd.func
-def func_pair_barrier(
-    x: qd.types.matrix(4, 3),
-    mollifier_threshold: float,
-    d_hat: float,
-    thickness: float,
-    kappa: float,
-    contact_info: ContactInfo,
-    is_edge_edge: bool,
-    is_assembly: qd.template(),
-):
-    """Compute the barrier energy (and gradient/PSD Hessian when `is_assembly`) of a PT or EE stencil."""
-    flag, distance_sq, distance_sq_gradient = func_flagged_distance_sq(x, contact_info, is_edge_edge)
-    is_active = distance_sq > thickness * thickness and distance_sq < (d_hat + thickness) * (d_hat + thickness)
-    energy = gs.qd_float(0.0)
-    gradient = qd.Vector.zero(gs.qd_float, 12)
-    hessian = qd.Matrix.zero(gs.qd_float, 12, 12)
-    gap = gs.qd_float(0.0)
-    if is_active:
-        is_mollified = False
-        cross_norm_sq = gs.qd_float(0.0)
-        if is_edge_edge:
-            cross_norm_sq = (x[1, :] - x[0, :]).cross(x[3, :] - x[2, :]).norm_sqr()
-            is_mollified = cross_norm_sq < mollifier_threshold
-        if is_mollified:
-            energy = func_mollified_barrier(distance_sq, cross_norm_sq, mollifier_threshold, d_hat, thickness, kappa)
-            if qd.static(is_assembly):
-                gradient, hessian = func_mollified_barrier_gradient_hessian(
-                    flag,
-                    x[0, :],
-                    x[1, :],
-                    x[2, :],
-                    x[3, :],
-                    distance_sq,
-                    distance_sq_gradient,
-                    mollifier_threshold,
-                    d_hat,
-                    thickness,
-                    kappa,
-                    contact_info.projection_rank_tolerance[None],
-                    contact_info.projection_eigen_tolerance[None],
-                    contact_info.projection_max_sweeps[None],
-                )
-        else:
-            energy, _, _ = func_barrier(distance_sq, d_hat, thickness, kappa)
-            if qd.static(is_assembly):
-                gradient, hessian = func_barrier_gradient_hessian(
-                    distance_sq, distance_sq_gradient, d_hat, thickness, kappa, contact_info.hessian_clamp_ratio[None]
-                )
-        gap = (qd.sqrt(distance_sq) - thickness) / d_hat
-    return flag, is_active, gap, energy, gradient, hessian
-
-
-@qd.func
-def func_flagged_friction_frame(flag: int, x_lagged: qd.types.matrix(4, 3), is_edge_edge: bool):
-    """Compute the tangent basis and 4 vertex weights of a lagged friction stencil."""
-    x1, x2, x3, x4 = x_lagged[0, :], x_lagged[1, :], x_lagged[2, :], x_lagged[3, :]
-    n_active = qd.math.popcnt(flag)
-    basis = qd.Matrix.zero(gs.qd_float, 3, 2)
-    weights = qd.Vector.zero(gs.qd_float, 4)
-    if n_active == 4:
-        if is_edge_edge:
-            basis, weights = func_edge_edge_friction_frame(x1, x2, x3, x4)
-        else:
-            basis, weights = func_point_triangle_friction_frame(x1, x2, x3, x4)
-    else:
-        i_v_point, i_v_lo, i_v_hi = 0, 1, 1
-        if is_edge_edge:
-            i_va = 0 if flag & 0x1 else 1
-            i_vb = 2 if flag & 0x4 else 3
-            is_point_on_a = (flag & 0x3) != 0x3
-            i_v_point = i_va if is_point_on_a else i_vb
-            i_v_lo = 2 if is_point_on_a else 0
-            i_v_hi = i_v_lo + 1
-            if n_active == 2:
-                i_v_point = i_va
-                i_v_lo = i_vb
-        else:
-            i_v_lo = 1 if flag & 0x2 else (2 if flag & 0x4 else 3)
-            i_v_hi = 3 if flag & 0x8 else (2 if flag & 0x4 else 1)
-        point = qd.select(i_v_point == 0, x1, qd.select(i_v_point == 1, x2, qd.select(i_v_point == 2, x3, x4)))
-        v_lo = qd.select(i_v_lo == 0, x1, qd.select(i_v_lo == 1, x2, qd.select(i_v_lo == 2, x3, x4)))
-        v_hi = qd.select(i_v_hi == 0, x1, qd.select(i_v_hi == 1, x2, qd.select(i_v_hi == 2, x3, x4)))
-        if n_active == 3:
-            basis_pe, weights_pe = func_point_edge_friction_frame(point, v_lo, v_hi)
-            basis = basis_pe
-            for k in qd.static(range(4)):
-                weights[k] = qd.select(
-                    k == i_v_point,
-                    weights_pe[0],
-                    qd.select(k == i_v_lo, weights_pe[1], qd.select(k == i_v_hi, weights_pe[2], 0.0)),
-                )
-        else:
-            basis_pp, weights_pp = func_point_point_friction_frame(point, v_lo)
-            basis = basis_pp
-            for k in qd.static(range(4)):
-                weights[k] = qd.select(k == i_v_point, weights_pp[0], qd.select(k == i_v_lo, weights_pp[1], 0.0))
-    return basis, weights
-
-
-@qd.func
-def func_pair_terms(
-    i_b: int,
-    i_a_prim: int,
-    i_b_prim: int,
-    flag_lagged: int,
-    normal_force: float,
-    contact_state: ContactState,
-    contact_info: ContactInfo,
-    is_assembly: qd.template(),
-    is_edge_edge: bool,
-    is_friction: bool,
-):
-    """Compute barrier or friction energy, gradient, and PSD Hessian of a single PT or EE pair."""
-    verts_idx, d_hat, thickness, area_weight, resistance, friction_mu = func_pair_parameters(
-        i_a_prim, i_b_prim, contact_info, is_edge_edge
-    )
-    kappa_scale = func_kappa_scale(i_b, verts_idx, contact_state)
-    x = func_stencil_positions(i_b, verts_idx, contact_state.vertices.pos)
-    flag, is_active, gap = gs.qd_int(0), False, gs.qd_float(0.0)
-    energy = gs.qd_float(0.0)
-    gradient = qd.Vector.zero(gs.qd_float, 12)
-    hessian = qd.Matrix.zero(gs.qd_float, 12, 12)
-    if is_friction:
-        x_lagged = func_stencil_positions(i_b, verts_idx, contact_state.vertices.pos_lagged)
-        basis, weights = func_flagged_friction_frame(flag_lagged, x_lagged, is_edge_edge)
-        eps_vh = contact_info.friction_eps_v[None] * contact_info.substep_dt[None]
-        force = kappa_scale * normal_force
-        energy = func_friction_energy(basis, weights, x - x_lagged, force, friction_mu, eps_vh)
-        if qd.static(is_assembly):
-            gradient, hessian = func_friction_gradient_hessian(basis, weights, x - x_lagged, force, friction_mu, eps_vh)
-    else:
-        mollifier_threshold = gs.qd_float(0.0)
-        if is_edge_edge:
-            mollifier_threshold = (
-                contact_info.mollifier_ratio[None]
-                * contact_info.edges.rest_length_sq[i_a_prim]
-                * contact_info.edges.rest_length_sq[i_b_prim]
-            )
-        flag, is_active, gap, energy, gradient, hessian = func_pair_barrier(
-            x,
-            mollifier_threshold,
-            d_hat,
-            thickness,
-            resistance * kappa_scale,
-            contact_info,
-            is_edge_edge,
-            is_assembly,
-        )
-    dt = contact_info.substep_dt[None]
-    scale = dt * dt * area_weight
-    return verts_idx, flag, is_active, gap, scale * energy, scale * gradient, scale * hessian
-
-
-@qd.func
-def func_halfplanes_terms(
-    i_v: int,
-    i_b: int,
-    contact_state: ContactState,
-    contact_info: ContactInfo,
-    is_assembly: qd.template(),
-):
-    """Compute barrier and friction terms of a vertex against all fixed scene halfplanes."""
-    x = contact_state.vertices.pos[i_v, i_b]
-    x_lagged = contact_state.vertices.pos_lagged[i_v, i_b]
-    thickness = contact_info.vertices.thickness[i_v]
-    d_hat = contact_info.vertices.d_hat[i_v]
-    kappa_scale = contact_state.vertices_kappa.scale[i_v, i_b]
-    kappa = kappa_scale * contact_info.vertices.resistance[i_v]
-    friction_mu = contact_info.vertices.friction_mu[i_v]
-    eps_vh = contact_info.friction_eps_v[None] * contact_info.substep_dt[None]
-    energy = gs.qd_float(0.0)
-    gradient = qd.Vector.zero(gs.qd_float, 3)
-    hessian = qd.Matrix.zero(gs.qd_float, 3, 3)
-    for i_h in range(contact_state.halfplanes.pos.shape[0]):
-        normal = contact_state.halfplanes.normal[i_h, i_b]
-        distance = normal.dot(x - contact_state.halfplanes.pos[i_h, i_b])
-        if distance > thickness and distance < thickness + d_hat:
-            barrier, _, _ = func_barrier(distance * distance, d_hat, thickness, kappa)
-            energy = energy + barrier
-            if qd.static(is_assembly):
-                gradient_pair, hessian_pair = func_point_halfplane_barrier_gradient_hessian(
-                    distance, normal, d_hat, thickness, kappa
-                )
-                gradient = gradient + gradient_pair
-                hessian = hessian + hessian_pair
-                gap = (distance - thickness) / d_hat
-                qd.atomic_min(contact_state.vertices_kappa.frame_min_gap[i_v, i_b], gap)
-                qd.atomic_min(contact_state.vertices_kappa.iter_min_gap[i_v, i_b], gap)
-        friction_force = contact_state.halfplanes.friction_force[i_v, i_h, i_b]
-        if friction_force > 0.0:
-            basis, weights = func_point_halfplane_friction_frame(normal)
-            displacements = qd.Matrix.rows([x - x_lagged])
-            force = kappa_scale * friction_force
-            energy = energy + func_friction_energy(basis, weights, displacements, force, friction_mu, eps_vh)
-            if qd.static(is_assembly):
-                gradient_pair, hessian_pair = func_friction_gradient_hessian(
-                    basis, weights, displacements, force, friction_mu, eps_vh
-                )
-                gradient = gradient + gradient_pair
-                hessian = hessian + hessian_pair
-    dt = contact_info.substep_dt[None]
-    scale = dt * dt * contact_info.vertices.area_weight[i_v] * d_hat
-    return scale * energy, scale * gradient, scale * hessian
 
 
 @qd.func
@@ -812,6 +590,7 @@ def _func_assemble_halfplanes(
     newton_rows: NewtonRowsState,
     contact_state: ContactState,
     contact_info: ContactInfo,
+    model: qd.template(),
 ):
     """Assemble fixed-halfplane barrier and friction gradients and diagonal Hessians."""
     n_envs = contact_state.vertices.pos.shape[1]
@@ -820,7 +599,7 @@ def _func_assemble_halfplanes(
         i_dof = contact_state.vertices.dof_idx[i_v, i_b]
         hessian = qd.Matrix.zero(gs.qd_float, 3, 3)
         if not contact_state.vertices.is_fixed[i_v, i_b]:
-            _energy, gradient, hessian_contact = func_halfplanes_terms(
+            _energy, gradient, hessian_contact = model.func_halfplanes_terms(
                 i_v, i_b, contact_state, contact_info, is_assembly=True
             )
             hessian = hessian_contact
@@ -840,9 +619,10 @@ def _func_assemble_pairs(
     triplet_start: int,
     newton_rows: NewtonRowsState,
     pairs: ContactPairs,
-    friction_pairs: FrictionPairs,
+    lagged_pairs: LaggedPairs,
     contact_state: ContactState,
     contact_info: ContactInfo,
+    model: qd.template(),
     has_moving_rigid: qd.template(),
 ):
     """Assemble PT/EE barrier and friction gradients and PSD Hessians (single-inlined `func_pair_terms`)."""
@@ -851,8 +631,8 @@ def _func_assemble_pairs(
     pt_slots = qd.static(RIGID_POINT_SLOTS if has_moving_rigid else PAIR_SLOTS)
     n_pt = qd.min(pairs.n_pairs[0], pairs.pt_idx.shape[0])
     n_ee = qd.min(pairs.n_pairs[1], pairs.ee_idx.shape[0])
-    n_fpt = qd.min(friction_pairs.n_pairs[0], friction_pairs.pt_idx.shape[0])
-    n_fee = qd.min(friction_pairs.n_pairs[1], friction_pairs.ee_idx.shape[0])
+    n_fpt = qd.min(lagged_pairs.n_pairs[0], lagged_pairs.pt_idx.shape[0])
+    n_fee = qd.min(lagged_pairs.n_pairs[1], lagged_pairs.ee_idx.shape[0])
     for i_pair in range(n_pt + n_ee + n_fpt + n_fee):
         pair = qd.Vector.zero(gs.qd_int, 3)
         flag_lagged = gs.qd_int(0)
@@ -873,20 +653,20 @@ def _func_assemble_pairs(
         elif i_pair < n_pt + n_ee + n_fpt:
             is_friction = True
             i_loc = i_pair - n_pt - n_ee
-            pair = friction_pairs.pt_idx[i_loc]
-            flag_lagged = friction_pairs.pt_flag[i_loc]
-            normal_force = friction_pairs.pt_normal_force[i_loc]
+            pair = lagged_pairs.pt_idx[i_loc]
+            flag_lagged = lagged_pairs.pt_flag[i_loc]
+            normal_force = lagged_pairs.pt_normal_force[i_loc]
             triplet_offset = pt_slots * n_pt + PAIR_SLOTS * n_ee + pt_slots * i_loc
         else:
             is_edge_edge = True
             is_friction = True
             i_loc = i_pair - n_pt - n_ee - n_fpt
-            pair = friction_pairs.ee_idx[i_loc]
-            flag_lagged = friction_pairs.ee_flag[i_loc]
-            normal_force = friction_pairs.ee_normal_force[i_loc]
+            pair = lagged_pairs.ee_idx[i_loc]
+            flag_lagged = lagged_pairs.ee_flag[i_loc]
+            normal_force = lagged_pairs.ee_normal_force[i_loc]
             triplet_offset = pt_slots * n_pt + PAIR_SLOTS * n_ee + pt_slots * n_fpt + PAIR_SLOTS * i_loc
         i_b = pair[0]
-        verts_idx, flag, is_active, gap, _energy, gradient, hessian = func_pair_terms(
+        verts_idx, flag, is_active, gap, _energy, gradient, hessian = model.func_pair_terms(
             i_b,
             pair[1],
             pair[2],
@@ -1016,9 +796,9 @@ def func_filter_sub_pairs(
 
 
 @qd.func(requires_top_level=True)
-def _func_freeze_friction_pairs(
+def _func_freeze_lagged_pairs(
     contact_pairs: ContactPairs,
-    friction_pairs: FrictionPairs,
+    lagged_pairs: LaggedPairs,
     contact_state: ContactState,
     contact_info: ContactInfo,
     penetration_errno: int,
@@ -1026,8 +806,8 @@ def _func_freeze_friction_pairs(
 ):
     """Freeze friction pairs and their barrier normal forces at the start of the substep."""
     for _ in range(1):
-        friction_pairs.n_pairs[0] = 0
-        friction_pairs.n_pairs[1] = 0
+        lagged_pairs.n_pairs[0] = 0
+        lagged_pairs.n_pairs[1] = 0
     for i_pair in range(
         qd.min(contact_pairs.n_pairs[0], contact_pairs.pt_idx.shape[0])
         + qd.min(contact_pairs.n_pairs[1], contact_pairs.ee_idx.shape[0])
@@ -1058,15 +838,15 @@ def _func_freeze_friction_pairs(
                 is_friction = False
         if is_friction:
             normal_force = func_barrier_normal_force(distance_sq, d_hat, thickness, resistance)
-            i_f = qd.atomic_add(friction_pairs.n_pairs[i_kind], 1)
+            i_f = qd.atomic_add(lagged_pairs.n_pairs[i_kind], 1)
             if is_edge_edge:
-                friction_pairs.ee_idx[i_f] = pair
-                friction_pairs.ee_flag[i_f] = flag
-                friction_pairs.ee_normal_force[i_f] = normal_force
+                lagged_pairs.ee_idx[i_f] = pair
+                lagged_pairs.ee_flag[i_f] = flag
+                lagged_pairs.ee_normal_force[i_f] = normal_force
             else:
-                friction_pairs.pt_idx[i_f] = pair
-                friction_pairs.pt_flag[i_f] = flag
-                friction_pairs.pt_normal_force[i_f] = normal_force
+                lagged_pairs.pt_idx[i_f] = pair
+                lagged_pairs.pt_flag[i_f] = flag
+                lagged_pairs.pt_normal_force[i_f] = normal_force
 
 
 # ------------------------------------------------------------------------------------
@@ -1094,6 +874,7 @@ class ContactSystem:
         self._n_cloth_vertices = n_cloth_vertices
         self._dyn_state = dyn_state
         self._dyn_info = dyn_info
+        self._model = None
         # FIXME: quadrants#1074 - keep retired Data structs alive with freed arrays until destroy()
         self._retired: list[Data] = []
 
@@ -1192,10 +973,16 @@ class ContactSystem:
             self.retire,
         )
         self.pairs = ContactPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
-        self.friction_pairs = FrictionPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
+        self.lagged_pairs = LaggedPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
+
+    def set_model(self, model) -> None:
+        """Register the contact model computing the energy, gradient, and Hessian of every contact stencil."""
+        assert self._model is None, "ContactSystem accepts a single contact model."
+        self._model = model
 
     def build(self, stages: NewtonStages) -> None:
         """Register contact term adaptation, assembly, energy, and step filtering into the Newton stages."""
+        assert self._model is not None
         stages.terms.add(self)
         stages.assembles.add(self)
         stages.energies.add(self)
@@ -1229,18 +1016,18 @@ class ContactSystem:
             capacity = self.grown_capacity(max(n_pt, n_ee), capacity)
             self.pairs = ContactPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
 
-    def ensure_friction_capacity(self) -> None:
-        """Ensure `friction_pairs` can hold all candidate pairs from the start-of-substep unswept search."""
+    def ensure_lagged_capacity(self) -> None:
+        """Ensure `lagged_pairs` can hold all candidate pairs from the start-of-substep unswept search."""
         capacity = self.pairs.pt_idx.shape[0]
-        if self.friction_pairs.pt_idx.shape[0] < capacity:
-            self.retire(self.friction_pairs)
-            self.friction_pairs = FrictionPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
+        if self.lagged_pairs.pt_idx.shape[0] < capacity:
+            self.retire(self.lagged_pairs)
+            self.lagged_pairs = LaggedPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity})
 
     def destroy(self) -> None:
         """Free dynamically grown buffers and clear retired struct references."""
         self.broad_phase.destroy_dynamic()
         self.retire(self.pairs)
-        self.retire(self.friction_pairs)
+        self.retire(self.lagged_pairs)
         self._retired.clear()
 
     # ---------------------- Coupler search & intersection stages (@qd.func) --------------
@@ -1403,8 +1190,8 @@ class ContactSystem:
             n_triplets = n_triplets + n_envs * self.contact_state.halfplanes.friction_force.shape[0]
         n_pt = qd.min(self.pairs.n_pairs[0], self.pairs.pt_idx.shape[0])
         n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
-        n_fpt = qd.min(self.friction_pairs.n_pairs[0], self.friction_pairs.pt_idx.shape[0])
-        n_fee = qd.min(self.friction_pairs.n_pairs[1], self.friction_pairs.ee_idx.shape[0])
+        n_fpt = qd.min(self.lagged_pairs.n_pairs[0], self.lagged_pairs.pt_idx.shape[0])
+        n_fee = qd.min(self.lagged_pairs.n_pairs[1], self.lagged_pairs.ee_idx.shape[0])
         pt_slots = qd.static(RIGID_POINT_SLOTS if self.contact_config.has_moving_rigid_vertices else PAIR_SLOTS)
         n_triplets = n_triplets + pt_slots * (n_pt + n_fpt) + PAIR_SLOTS * (n_ee + n_fee)
         if qd.static(self.contact_config.has_moving_rigid_vertices):
@@ -1414,9 +1201,9 @@ class ContactSystem:
     @qd.func(requires_top_level=True)
     def func_init_solve(self, errno: qd.Tensor):
         """Freeze substep friction pairs, sync halfplanes, and update per-solve adaptive kappa."""
-        _func_freeze_friction_pairs(
+        _func_freeze_lagged_pairs(
             self.pairs,
-            self.friction_pairs,
+            self.lagged_pairs,
             self.contact_state,
             self.contact_info,
             int(NEWTON_ERROR_CODE.INVALID_INITIAL_STATE),
@@ -1492,22 +1279,23 @@ class ContactSystem:
             for i_v, i_b in qd.ndrange(n_vertices, n_envs):
                 self.contact_state.vertices.gradient[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(self.contact_config.has_halfplanes):
-            _func_assemble_halfplanes(i_triplet, newton_rows, self.contact_state, self.contact_info)
+            _func_assemble_halfplanes(i_triplet, newton_rows, self.contact_state, self.contact_info, self._model)
             i_triplet = i_triplet + n_envs * self.contact_state.halfplanes.friction_force.shape[0]
         _func_assemble_pairs(
             i_triplet,
             newton_rows,
             self.pairs,
-            self.friction_pairs,
+            self.lagged_pairs,
             self.contact_state,
             self.contact_info,
+            self._model,
             has_moving_rigid=self.contact_config.has_moving_rigid_vertices,
         )
         if qd.static(self.contact_config.has_moving_rigid_vertices):
             n_pt = qd.min(self.pairs.n_pairs[0], self.pairs.pt_idx.shape[0])
             n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
-            n_fpt = qd.min(self.friction_pairs.n_pairs[0], self.friction_pairs.pt_idx.shape[0])
-            n_fee = qd.min(self.friction_pairs.n_pairs[1], self.friction_pairs.ee_idx.shape[0])
+            n_fpt = qd.min(self.lagged_pairs.n_pairs[0], self.lagged_pairs.pt_idx.shape[0])
+            n_fee = qd.min(self.lagged_pairs.n_pairs[1], self.lagged_pairs.ee_idx.shape[0])
             rigid_start = i_triplet + pt_slots * (n_pt + n_fpt) + PAIR_SLOTS * (n_ee + n_fee)
             func_contact_rigid_vertices(rigid_start, newton_rows, self.contact_state, self.contact_info)
 
@@ -1529,15 +1317,15 @@ class ContactSystem:
                     i_v = i_th % n_hp
                     if envs_mask[i_b] and not self.contact_state.vertices.is_fixed[i_v, i_b]:
                         i_b_key = i_b
-                        energy, _gradient, _hessian = func_halfplanes_terms(
+                        energy, _gradient, _hessian = self._model.func_halfplanes_terms(
                             i_v, i_b, self.contact_state, self.contact_info, is_assembly=False
                         )
                 func_add_by_key(i_b_key, energy, energies)
 
         n_pt = qd.min(self.pairs.n_pairs[0], self.pairs.pt_idx.shape[0])
         n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
-        n_fpt = qd.min(self.friction_pairs.n_pairs[0], self.friction_pairs.pt_idx.shape[0])
-        n_fee = qd.min(self.friction_pairs.n_pairs[1], self.friction_pairs.ee_idx.shape[0])
+        n_fpt = qd.min(self.lagged_pairs.n_pairs[0], self.lagged_pairs.pt_idx.shape[0])
+        n_fee = qd.min(self.lagged_pairs.n_pairs[1], self.lagged_pairs.ee_idx.shape[0])
         n_total = n_pt + n_ee + n_fpt + n_fee
         qd.loop_config(block_dim=BLOCK_DIM)
         for i_blk, tid in qd.ndrange((n_total + BLOCK_DIM - 1) // BLOCK_DIM, BLOCK_DIM):
@@ -1558,20 +1346,20 @@ class ContactSystem:
                 elif i_pair < n_pt + n_ee + n_fpt:
                     is_friction = True
                     i_loc = i_pair - n_pt - n_ee
-                    pair = self.friction_pairs.pt_idx[i_loc]
-                    flag = self.friction_pairs.pt_flag[i_loc]
-                    normal_force = self.friction_pairs.pt_normal_force[i_loc]
+                    pair = self.lagged_pairs.pt_idx[i_loc]
+                    flag = self.lagged_pairs.pt_flag[i_loc]
+                    normal_force = self.lagged_pairs.pt_normal_force[i_loc]
                 else:
                     is_edge_edge = True
                     is_friction = True
                     i_loc = i_pair - n_pt - n_ee - n_fpt
-                    pair = self.friction_pairs.ee_idx[i_loc]
-                    flag = self.friction_pairs.ee_flag[i_loc]
-                    normal_force = self.friction_pairs.ee_normal_force[i_loc]
+                    pair = self.lagged_pairs.ee_idx[i_loc]
+                    flag = self.lagged_pairs.ee_flag[i_loc]
+                    normal_force = self.lagged_pairs.ee_normal_force[i_loc]
                 i_b = pair[0]
                 if envs_mask[i_b]:
                     i_b_key = i_b
-                    _verts_idx, _flag, _is_active, _gap, energy, _gradient, _hessian = func_pair_terms(
+                    _verts_idx, _flag, _is_active, _gap, energy, _gradient, _hessian = self._model.func_pair_terms(
                         i_b,
                         pair[1],
                         pair[2],

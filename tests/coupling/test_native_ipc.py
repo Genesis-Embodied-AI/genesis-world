@@ -445,4 +445,152 @@ def test_articulated_gripper_cloth_interaction(show_viewer, cloth_grid_mesh, par
     assert cloth_pos_1[:, band_idx, 0].mean() < -0.02
     assert (cloth_pos_0[:, band_idx, 0] > left_face_x_env0[:, None] - 5e-3).all()
     assert (cloth_pos_1[:, band_idx, 0] < right_face_x_env1[:, None] + 5e-3).all()
-    assert len(scene.sim.coupler.find_intersections()) == 0
+    assert len(scene._sim._coupler.find_intersections()) == 0
+
+
+@pytest.mark.required
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_options_validation_and_inactive_without_cloth(show_viewer):
+    N_STEPS = 40
+    BOX_HALF_Z = 0.05
+
+    for invalid_rigid_options in (
+        gs.options.RigidOptions(
+            friction_cone=gs.friction_cone.elliptic,
+        ),
+        gs.options.RigidOptions(
+            constraint_solver=gs.constraint_solver.CG,
+        ),
+        gs.options.RigidOptions(
+            use_hibernation=True,
+        ),
+        gs.options.RigidOptions(
+            noslip_iterations=2,
+        ),
+    ):
+        with pytest.raises(gs.GenesisException, match="Incompatible RigidOptions"):
+            gs.Scene(
+                rigid_options=invalid_rigid_options,
+                coupler_options=gs.options.NativeIPCCouplerOptions(),
+                show_viewer=show_viewer,
+            )
+
+    scene = gs.Scene(
+        coupler_options=gs.options.NativeIPCCouplerOptions(),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.8, 0.35),
+            camera_lookat=(0.0, 0.0, 0.15),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.25),
+            size=(2.0 * BOX_HALF_Z, 2.0 * BOX_HALF_Z, 2.0 * BOX_HALF_Z),
+        ),
+    )
+    scene.build(n_envs=2)
+
+    for _ in range(N_STEPS):
+        scene.step()
+
+    assert_allclose(box.get_pos()[..., 2], BOX_HALF_Z, atol=2e-3)
+    assert_equal(box.get_pos(envs_idx=[0]), box.get_pos(envs_idx=[1]))
+
+
+@pytest.mark.required
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_same_process_plane_and_bending_variants(show_viewer, cloth_grid_mesh):
+    """Verify scenes toggling compile-time handler configs in one process do not reuse stale kernels."""
+    N_STEPS = 15
+    CLOTH_Z = 0.05
+    mesh_path, _, _ = cloth_grid_mesh
+
+    def _run_drop(*, with_plane: bool, bending: str):
+        scene = gs.Scene(
+            coupler_options=gs.options.NativeIPCCouplerOptions(kappa=1e4),
+            show_viewer=show_viewer,
+        )
+        if with_plane:
+            scene.add_entity(morph=gs.morphs.Plane())
+        cloth = scene.add_entity(
+            morph=gs.morphs.Mesh(pos=(0.0, 0.0, CLOTH_Z), file=mesh_path),
+            material=gs.materials.FEM.Cloth(bending=bending, bending_E=1e6),
+        )
+        scene.build(n_envs=0)
+        for _ in range(N_STEPS):
+            scene.step()
+        pos = cloth.get_verts_pos().clone()
+        intersections = len(scene._sim._coupler.find_intersections())
+        scene.destroy()
+        return pos, intersections
+
+    pos_no_plane, et_no_plane = _run_drop(with_plane=False, bending="hinge")
+    assert torch.isfinite(pos_no_plane).all()
+    assert (pos_no_plane[..., 2] < -0.02).all()
+    assert et_no_plane == 0
+
+    pos_with_plane, et_with_plane = _run_drop(with_plane=True, bending="quadratic")
+    assert torch.isfinite(pos_with_plane).all()
+    assert (pos_with_plane[..., 2] > 0.0).all()
+    assert et_with_plane == 0
+
+
+@pytest.mark.required
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_swept_growth_preserves_friction_snapshot(show_viewer, cloth_grid_mesh):
+    """Verify growing live contact pairs mid-step preserves the substep-frozen friction snapshot."""
+    mesh_path, _, _ = cloth_grid_mesh
+    scene = gs.Scene(
+        coupler_options=gs.options.NativeIPCCouplerOptions(kappa=1e4),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(morph=gs.morphs.Plane())
+    cloth_low = scene.add_entity(
+        morph=gs.morphs.Mesh(pos=(0.0, 0.0, 0.02), file=mesh_path),
+        material=gs.materials.FEM.Cloth(friction_mu=0.5),
+    )
+    cloth_high = scene.add_entity(
+        morph=gs.morphs.Mesh(pos=(0.0, 0.0, 0.0225), file=mesh_path),
+        material=gs.materials.FEM.Cloth(friction_mu=0.5),
+    )
+    scene.build(n_envs=0)
+    scene.step()
+
+    cs = scene._sim._coupler._contact_system
+    n_pairs_before = qd_to_numpy(cs.lagged_pairs.n_pairs, copy=True)
+    n_pt = int(n_pairs_before[0])
+    assert n_pt > 0
+    pt_idx_before = qd_to_numpy(cs.lagged_pairs.pt_idx, copy=True)[:n_pt]
+    pt_force_before = qd_to_numpy(cs.lagged_pairs.pt_normal_force, copy=True)[:n_pt]
+    assert (pt_force_before > 0.0).any()
+
+    old_capacity = cs.pairs.pt_idx.shape[0]
+    old_lagged_pairs = cs.lagged_pairs
+    summary = qd_to_numpy(cs.broad_phase.sub_pairs.summary, copy=True)
+    summary[4] = old_capacity + 1
+    cs.broad_phase.sub_pairs.summary.from_numpy(summary)
+    cs.grow_search()
+
+    assert cs.pairs.pt_idx.shape[0] > old_capacity
+    assert cs.lagged_pairs is old_lagged_pairs
+    assert_equal(qd_to_numpy(cs.lagged_pairs.n_pairs), n_pairs_before)
+    assert_equal(qd_to_numpy(cs.lagged_pairs.pt_idx)[:n_pt], pt_idx_before)
+    assert_equal(qd_to_numpy(cs.lagged_pairs.pt_normal_force)[:n_pt], pt_force_before)
+
+    cs.ensure_lagged_capacity()
+    assert cs.lagged_pairs.pt_idx.shape[0] == cs.pairs.pt_idx.shape[0]
+
+    scene.step()
+    assert torch.isfinite(cloth_low.get_verts_pos()).all()
+    assert torch.isfinite(cloth_high.get_verts_pos()).all()
+    assert len(scene._sim._coupler.find_intersections()) == 0
