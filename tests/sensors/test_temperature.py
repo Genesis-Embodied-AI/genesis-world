@@ -185,10 +185,17 @@ def test_grid_link_heat_exchange(show_viewer, tol, n_envs):
     for _ in range(100):
         scene.step()
 
-    assert_equal(sensor1.link_temperatures, sensor2.link_temperatures)
-
+    link_temps = sensor1.link_temperatures
     assert (link_temps[..., hot_box.base_link_idx] < HOT_BASE - 1.0).all(), "Hot box link should have cooled"
     assert (link_temps[..., cold_box.base_link_idx] > COLD_BASE + 1.0).all(), "Cold box link should have heated up"
 
     assert_allclose(torch.mean(sensor1.read()), link_temps[..., hot_box.base_link_idx], tol=2e-2)
     assert_allclose(torch.mean(sensor2.read()), link_temps[..., cold_box.base_link_idx], tol=2e-2)
+
+    # Reset restores both per-link temperatures and sensor grids to their material base temperatures
+    scene.reset()
+    link_temps_reset = sensor1.link_temperatures
+    assert_equal(link_temps_reset[..., hot_box.base_link_idx], HOT_BASE)
+    assert_equal(link_temps_reset[..., cold_box.base_link_idx], COLD_BASE)
+    assert_equal(sensor1.read(), HOT_BASE)
+    assert_equal(sensor2.read(), COLD_BASE)

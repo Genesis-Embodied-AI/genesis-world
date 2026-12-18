@@ -1990,7 +1990,7 @@ def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
 def _resolve_paths(
     paths: Iterable[tuple[str, ...]],
     objects: dict[str, Any],
-    used_argument_paths: set[str | tuple[str | int, ...]] | None = None,
+    used_argument_paths: set[tuple[str, ...]] | None = None,
 ) -> list[tuple[ChangeLog, int]]:
     """Return the tracked arrays some paths reach from the objects their first names stand for.
 
@@ -2022,13 +2022,7 @@ def _resolve_paths(
             if entry is not None:
                 # FIXME: quadrants#1001 - Use a public kernel read/write API when available instead of filtering
                 # source-derived accesses through private compiled member paths.
-                if (
-                    used_argument_paths is None
-                    or not is_dataclass_root
-                    or value_path in used_argument_paths
-                    # FIXME: Remove the __qd_ format once Genesis requires Quadrants with tuple argument paths.
-                    or "__qd_" + "__qd_".join(value_path) in used_argument_paths
-                ):
+                if used_argument_paths is None or not is_dataclass_root or value_path in used_argument_paths:
                     arrays[entry] = None
             elif dataclasses.is_dataclass(value) and not isinstance(value, type):
                 pending += [

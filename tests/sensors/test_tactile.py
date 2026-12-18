@@ -920,12 +920,12 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
-    # The raycast contact-depth path prefilters the sensor link's contacts into a capped per-sensor list before
-    # querying depth. The counterpart filter must run before that cap: otherwise a filtered manifold can fill the
-    # list and starve an allowed contact. Shrink the cap to 1 so a single filtered contact would exhaust it, then
-    # filter the sphere (whose contact is enumerated before the ground manifold). The allowed ground contact must
-    # still reach the bottom probe -- with the filter applied too late, both probes read zero.
-    monkeypatch.setattr("genesis.engine.sensors.kinematic_tactile._MAX_CONTACTS_PER_SENSOR", 1)
+    # The SDF contact-depth path prefilters the sensor link's opposing geoms into a capped per-sensor list before
+    # querying depth. The counterpart filter must run before the cap: otherwise a filtered geom can fill the list and
+    # starve an allowed contact. Shrink the geom cap to 1 so a single filtered geom would exhaust it, then filter the
+    # sphere (whose contact is enumerated before the ground manifold). The allowed ground contact must still reach the
+    # bottom probe -- with the filter applied too late, both probes read zero.
+    monkeypatch.setattr("genesis.engine.sensors.kinematic_tactile._MAX_GEOMS_PER_SENSOR", 1)
     BOX_SIZE = 0.2
     SPHERE_RADIUS = 0.1
     PENETRATION = 0.02
@@ -935,19 +935,22 @@ def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, 0.0),
         ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.8, -0.8, 0.4),
+            camera_lookat=(0.0, 0.0, 0.15),
         ),
         show_viewer=show_viewer,
     )
-    plane = scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
     box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, BOX_SIZE / 2 - PENETRATION),
         )
     )
-    sphere = scene.add_entity(
+    scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, BOX_SIZE + SPHERE_RADIUS - 2 * PENETRATION),
@@ -959,7 +962,7 @@ def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
         gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, BOX_SIZE / 2), (0.0, 0.0, -BOX_SIZE / 2)),
             probe_radius=PROBE_RADIUS,
-            contact_depth_query="raycast",
+            contact_depth_query="sdf",
             filter_link_idx=gs.indices.Entity.named("sphere"),
         )
     )
@@ -1876,11 +1879,8 @@ def test_heterogeneous_object(show_viewer, tol):
     # Per-variant sampling: each heterogeneous variant must receive the full n_sample_points budget so
     # every parallel env sees the requested point count regardless of which variant is active there.
     for pc_sensor, n_requested in ((proximity_taxel, 800), (elastomer_taxel, 800)):
-        array = pc_sensor._array
-        pc_start = int(array.sensor_pc_start[pc_sensor.idx_local].item())
-        pc_end = pc_start + int(array.sensor_pc_n[pc_sensor.idx_local].item())
-        per_env_active = array.pc_active_envs_mask[pc_start:pc_end].sum(dim=0)
-        assert_equal(per_env_active, torch.full_like(per_env_active, n_requested))
+        per_env_active = pc_sensor._array.pc_active_envs_mask.sum(dim=0)
+        assert_equal(per_env_active, n_requested)
 
     obj.set_pos(
         [

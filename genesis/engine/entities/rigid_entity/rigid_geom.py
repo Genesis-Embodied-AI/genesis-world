@@ -84,10 +84,6 @@ class RigidGeom(BuildableMixin, RBC):
         if desc.data is not None:
             self._data[: len(desc.data)] = desc.data
 
-        # Adjacency graph, shared by reference with sibling geoms that back the same processed geometry.
-        self.vert_neighbors, self.vert_n_neighbors, self.vert_neighbor_start = mesh.get_vert_adjacency()
-        assert self.n_verts == len(self.vert_n_neighbors)
-
     @gs.assert_unbuilt
     def _build(self) -> None:
         self._is_built = True

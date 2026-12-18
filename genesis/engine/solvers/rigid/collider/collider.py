@@ -20,6 +20,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
+from genesis.engine.bvh import PackedInstances, get_meshes_trees
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
@@ -39,7 +40,7 @@ from genesis.utils.sdf import SDF, SDFInfo
 
 from . import gjk, mpr, support_field
 from .broadphase import func_broad_phase
-from .constants import CCD_ALGORITHM_CODE
+from .constants import CCD_ALGORITHM_CODE, MESH_REFINE_MODE, NONCONVEX_PAIR_FLAG
 from .contact import (
     func_clamp_prune_contacts,
     func_clamp_prune_contacts_coop,
@@ -60,9 +61,9 @@ from .narrowphase import (
     func_narrowphase_convex_specializations,
     func_narrowphase_convex_vs_convex,
     func_narrowphase_multicontact,
-    func_narrowphase_nonconvex_vs_nonterrain,
     kernel_narrowphase_diff_convex_vs_convex,
 )
+from .nonconvex import func_narrowphase_nonconvex_vs_nonterrain
 from .support_field import SupportFieldInfo
 
 if TYPE_CHECKING:
@@ -143,6 +144,20 @@ class Collider:
 
         # Each narrowphase sub-component builds its own info
         self.sdf = SDF(rigid_solver)
+        if self.collider_config.has_nonconvex_nonterrain:
+            # Build BVH trees only for geoms that participate in at least one valid non-convex pair
+            faces_range = tuple(
+                (geom.face_start, geom.face_end) if self._nonconvex_geoms_mask[i_g] else (0, 0)
+                for i_g, geom in enumerate(rigid_solver.geoms)
+            )
+            self.meshes_trees = get_meshes_trees(
+                rigid_solver,
+                rigid_solver.dyn_info.verts.init_pos,
+                rigid_solver.dyn_info.faces.verts_idx,
+                faces_range,
+            )
+        else:
+            self.meshes_trees = PackedInstances(unused=True)
         self.mpr = mpr.MPR(rigid_solver)
         self.gjk = gjk.GJK(rigid_solver)
         self.support_field = support_field.SupportField(rigid_solver)
@@ -291,7 +306,20 @@ class Collider:
         # it would be left out.
         self._geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=gs.np_int)
         self._geoms_type = np.array([geom.type for geom in self._solver.geoms])
+        self._geoms_is_convex = np.array([geom.is_convex for geom in self._solver.geoms], dtype=bool)
         self._links_n_geoms = np.bincount(self._geoms_link_idx, minlength=self._solver.n_links_)
+
+        self._nonconvex_geoms_mask = np.zeros((self._solver.n_geoms,), dtype=bool)
+        if len(self._valid_geom_pairs):
+            pairs_type = self._geoms_type[self._valid_geom_pairs]
+            pairs_convex = self._geoms_is_convex[self._valid_geom_pairs]
+            self._nonconvex_pair_mask = ~(pairs_convex[:, 0] & pairs_convex[:, 1]) & (
+                pairs_type != gs.GEOM_TYPE.TERRAIN
+            ).all(axis=1)
+            if self._nonconvex_pair_mask.any():
+                self._nonconvex_geoms_mask[self._valid_geom_pairs[self._nonconvex_pair_mask]] = True
+        else:
+            self._nonconvex_pair_mask = np.zeros((0,), dtype=bool)
 
         has_prunable_contacts = gs.use_ndarray or has_nonconvex_nonterrain or has_terrain
         if not has_prunable_contacts and len(self._valid_geom_pairs):
@@ -308,6 +336,8 @@ class Collider:
             gs.use_ndarray or self._solver._options.contact_pruning_tolerance is not None
         )
 
+        self._nonconvex_data = self._prepare_nonconvex_data() if has_nonconvex_nonterrain else None
+
         self.collider_config = ColliderConfig(
             n_gpu_cores=get_gpu_core_count(),
             has_terrain=has_terrain,
@@ -323,10 +353,6 @@ class Collider:
         )
 
     def _init_collision_fields(self) -> None:
-        # Pre-compute fields, as they are needed to initialize the collider state and info.
-        verts_neighbors, verts_neighbor_start, verts_n_neighbors = self._compute_verts_connectivity()
-        n_verts_neighbors = len(verts_neighbors)
-
         # The link pairs holding a valid geom pair, oriented with the link carrying the most geoms first, whose geoms
         # the broad phase spreads its work over (see func_broad_phase_geoms).
         valid_link_pairs, *_ = unique_rows(np.sort(self._geoms_link_idx[self._valid_geom_pairs], axis=1))
@@ -390,18 +416,23 @@ class Collider:
                 terrain_aabb_max = (terrain_hf_shape[0] * xy_scale, terrain_hf_shape[1] * xy_scale, terrain_hf.max())
                 break
 
+        nonconvex_data = self._nonconvex_data
+
         # Initialize [info], which stores every data that must be considered mutable from Quadrants's perspective,
         # i.e. unknown at compile time, but IMMUTABLE from Genesis scene's perspective after build.
         self.collider_info = ColliderInfo(
             sizes=dict(
                 geoms=self._solver.n_geoms,
                 links=self._solver.n_links,
-                verts=self._solver.n_verts,
-                verts_neighbors=n_verts_neighbors,
+                nonconvex_verts=len(nonconvex_data[0]) if nonconvex_data is not None else 0,
+                nonconvex_faces=len(nonconvex_data[1]) if nonconvex_data is not None else 0,
+                large_faces=len(nonconvex_data[7]) if nonconvex_data is not None else 0,
+                valid_geom_pairs=self._n_valid_geom_pairs,
                 valid_link_pairs=n_valid_link_pairs,
                 terrain_rows=terrain_hf_shape[0],
                 terrain_cols=terrain_hf_shape[1],
             ),
+            unused=dict(nonconvex=not self.collider_config.has_nonconvex_nonterrain),
             values=dict(
                 max_raw_contacts=max_raw_contacts,
                 max_broad_pairs=max_broad_pairs,
@@ -439,8 +470,31 @@ class Collider:
             self.collider_info.links_aabb0_max.from_numpy(links_aabb0_max.astype(gs.np_float))
         if n_valid_link_pairs > 0:
             self.collider_info.valid_link_pairs_idx.from_numpy(valid_link_pairs)
-        self._init_verts_connectivity(verts_neighbors, verts_neighbor_start, verts_n_neighbors)
-        self._init_verts_spatial_grid()
+        if nonconvex_data is not None:
+            (
+                verts_pnormal,
+                edges_pnormal,
+                geoms_vert_pn_start,
+                geoms_face_pn_start,
+                geoms_refine_mode,
+                geoms_large_face_start,
+                geoms_large_face_end,
+                large_faces_idx,
+                valid_pairs_flags,
+            ) = nonconvex_data
+            mesh_pn = self.collider_info.mesh_pseudonormals
+            mesh_pn.geoms_vert_pnormal_start.from_numpy(geoms_vert_pn_start)
+            mesh_pn.geoms_face_pnormal_start.from_numpy(geoms_face_pn_start)
+            mesh_pn.geoms_refine_mode.from_numpy(geoms_refine_mode)
+            mesh_pn.geoms_large_face_start.from_numpy(geoms_large_face_start)
+            mesh_pn.geoms_large_face_end.from_numpy(geoms_large_face_end)
+            if len(verts_pnormal) > 0:
+                mesh_pn.verts_pnormal.from_numpy(verts_pnormal)
+            if len(edges_pnormal) > 0:
+                mesh_pn.edges_pnormal.from_numpy(edges_pnormal)
+            if len(large_faces_idx) > 0:
+                mesh_pn.large_faces_idx.from_numpy(large_faces_idx)
+            self.collider_info.valid_pairs_nonconvex_flags.from_numpy(valid_pairs_flags)
         self._init_terrain_state()
 
         # The cooperative kernel, a warp or a block of warps per env (see func_clamp_prune_contacts_coop), beats the
@@ -840,86 +894,195 @@ class Collider:
             large_contact_mask,
         )
 
-    def _compute_verts_connectivity(self):
-        """
-        Compute the vertex connectivity.
-        """
-        verts_neighbors = []
-        verts_neighbor_start = []
-        verts_n_neighbors = []
-        offset = 0
-        for geom in self._solver.geoms:
-            verts_neighbors.append(geom.vert_neighbors + geom.vert_start)
-            verts_neighbor_start.append(geom.vert_neighbor_start + offset)
-            verts_n_neighbors.append(geom.vert_n_neighbors)
-            offset = offset + len(geom.vert_neighbors)
+    def _prepare_nonconvex_data(self):
+        """Precompute pseudonormals, large-face indices, refine modes, and pair flags for non-convex collision."""
+        # Dihedral angles between adjacent faces: an edge with angle in (0.8 deg, 46 deg) belongs to a smooth curved
+        # surface, while angle >= 46 deg is a sharp polyhedral crease (||n1 + n2|| = 2 cos(theta / 2)).
+        curved_edge_norm_lo = 2.0 * np.cos(0.5 * np.radians(46.0))
+        curved_edge_norm_hi = 2.0 * np.cos(0.5 * np.radians(0.8))
+        # Faces whose centroid-to-furthest-vertex radius exceeds 5% of the geom's AABB diagonal span enough distance
+        # that interiors or edges can penetrate between vertices, so curved pairs also test them with Frank-Wolfe.
+        large_face_diag_ratio = 0.05
+        # Exact LBVH refinement also activates on curved meshes when their SDF cells exceed 8% of the paired geom's
+        # AABB diagonal, preventing voxel-scale normal tilt on coarse grids.
+        coarse_sdf_diag_ratio = 0.08
 
-        if self._solver.n_verts > 0:
-            verts_neighbors = np.concatenate(verts_neighbors, dtype=gs.np_int)
-            verts_neighbor_start = np.concatenate(verts_neighbor_start, dtype=gs.np_int)
-            verts_n_neighbors = np.concatenate(verts_n_neighbors, dtype=gs.np_int)
+        geoms = self._solver.geoms
+        n_geoms = len(geoms)
+        geoms_vert_pn_start = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_face_pn_start = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_refine_mode = np.full((n_geoms,), MESH_REFINE_MODE.NONE, dtype=gs.np_int)
+        geoms_large_face_start = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_large_face_end = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_diag = np.zeros((n_geoms,), dtype=np.float64)
+        geoms_h_max = np.zeros((n_geoms,), dtype=np.float64)
 
-        return verts_neighbors, verts_neighbor_start, verts_n_neighbors
-
-    def _init_verts_spatial_grid(self):
-        """
-        Sort each geom's collision verts into a fixed 8x8x8 grid over its local AABB, as a permutation of vert
-        indices ordered by grid cell (z fastest) plus per-cell vert ranges.
-
-        The nonconvex narrowphase visits only the cells overlapping the other geom's pulled-back AABB, skipping far
-        verts wholesale. Binning uses the same single-precision cell mapping as the kernel side; that mapping is
-        monotone, so a vert inside a (padded) query box always lands inside the visited cell range.
-        """
-        if self._solver.n_verts == 0:
-            return
-        n_geoms = len(self._solver.geoms)
-        verts_idx = []
-        verts_pos = []
-        cells_vert_start = []
-        geoms_origin = np.zeros((n_geoms, 3), dtype=gs.np_float)
-        geoms_inv_cell_size = np.zeros((n_geoms, 3), dtype=gs.np_float)
-        offset_vert = 0
-        for i_g, geom in enumerate(self._solver.geoms):
-            verts = geom.init_verts.astype(gs.np_float)
-            if len(verts) == 0:
-                verts_idx.append(np.zeros(0, dtype=gs.np_int))
-                verts_pos.append(np.zeros((0, 3), dtype=gs.np_float))
-                cells_vert_start.append(np.full(8**3 + 1, offset_vert, dtype=gs.np_int))
+        verts_chunks = []
+        faces_chunks = []
+        faces_geom_idx_chunks = []
+        faces_global_idx_chunks = []
+        v_offset = 0
+        f_offset = 0
+        for i_g, geom in enumerate(geoms):
+            if not self._nonconvex_geoms_mask[i_g]:
                 continue
-            origin = verts.min(axis=0)
-            extent = verts.max(axis=0) - origin
-            inv_cell_size = np.where(extent > 0.0, 8 / np.maximum(extent, gs.EPS), 0.0).astype(gs.np_float)
-            verts_cell = np.clip(np.floor((verts - origin) * inv_cell_size), 0, 7).astype(gs.np_int)
-            verts_cell_flat = (verts_cell[:, 0] * 8 + verts_cell[:, 1]) * 8 + verts_cell[:, 2]
-            order = np.argsort(verts_cell_flat, kind="stable")
-            verts_idx.append(order + geom.vert_start)
-            # The positions themselves are duplicated in spatial order: the scan streams them sequentially, where
-            # gathering through the permutation would defeat the prefetcher on the hot path.
-            verts_pos.append(verts[order])
-            counts = np.bincount(verts_cell_flat, minlength=8**3)
-            cells_vert_start.append(np.concatenate(([0], counts.cumsum())) + offset_vert)
-            geoms_origin[i_g] = origin
-            geoms_inv_cell_size[i_g] = inv_cell_size
-            offset_vert = offset_vert + len(verts)
+            geoms_vert_pn_start[i_g] = v_offset
+            geoms_face_pn_start[i_g] = f_offset
+            if geom.type == gs.GEOM_TYPE.MESH:
+                geoms_h_max[i_g] = max(geom.desc.sdf.cell_size)
+            verts_g = geom.init_verts.astype(np.float64, copy=False)
+            faces_g = geom.init_faces.astype(np.int64, copy=False)
+            if len(verts_g) > 0:
+                geoms_diag[i_g] = np.linalg.norm(verts_g.max(axis=0) - verts_g.min(axis=0))
+            if len(faces_g) > 0:
+                verts_chunks.append(verts_g)
+                faces_chunks.append(faces_g + v_offset)
+                faces_geom_idx_chunks.append(np.full(len(faces_g), i_g, dtype=np.int64))
+                faces_global_idx_chunks.append(np.arange(geom.face_start, geom.face_end, dtype=gs.np_int))
+                v_offset += len(verts_g)
+                f_offset += len(faces_g)
 
-        verts_spatial_grid = self.collider_info.verts_spatial_grid
-        verts_spatial_grid.verts_idx.from_numpy(np.concatenate(verts_idx, dtype=gs.np_int))
-        verts_spatial_grid.verts_pos.from_numpy(np.concatenate(verts_pos, dtype=gs.np_float))
-        verts_spatial_grid.cells_vert_start.from_numpy(np.concatenate(cells_vert_start, dtype=gs.np_int))
-        verts_spatial_grid.geoms_origin.from_numpy(geoms_origin)
-        verts_spatial_grid.geoms_inv_cell_size.from_numpy(geoms_inv_cell_size)
+        verts = np.concatenate(verts_chunks, axis=0)
+        faces = np.concatenate(faces_chunks, axis=0)
+        faces_geom_idx = np.concatenate(faces_geom_idx_chunks)
+        faces_global_idx = np.concatenate(faces_global_idx_chunks)
+        n_verts = len(verts)
+        n_faces = len(faces)
+
+        tri = verts[faces]
+        edges = np.roll(tri, -1, axis=1) - tri
+        cross = np.cross(edges[:, 0], -edges[:, 2])
+        cross_norm = np.linalg.norm(cross, axis=-1, keepdims=True)
+        face_normals = np.divide(cross, cross_norm, out=np.zeros_like(cross), where=cross_norm > 1e-12)
+
+        edge_norm = np.linalg.norm(edges, axis=-1, keepdims=True)
+        unit_edges = np.divide(edges, edge_norm, out=np.zeros_like(edges), where=edge_norm > 1e-12)
+        cos_ang = np.sum(unit_edges * (-np.roll(unit_edges, 1, axis=1)), axis=-1)
+        ang = np.arccos(np.clip(cos_ang, -1.0, 1.0))
+
+        verts_pnormal = np.zeros((n_verts, 3), dtype=np.float64)
+        np.add.at(verts_pnormal, faces.reshape(-1), (ang[..., None] * face_normals[:, None, :]).reshape(-1, 3))
+        vp_norm = np.linalg.norm(verts_pnormal, axis=-1, keepdims=True)
+        verts_pnormal = np.divide(verts_pnormal, vp_norm, out=np.zeros_like(verts_pnormal), where=vp_norm > 1e-12)
+
+        # Shared-edge pseudonormals (sum of incident unit face normals, normalized)
+        faces_next = np.roll(faces, -1, axis=1)
+        edge_lo = np.minimum(faces, faces_next).reshape(-1)
+        edge_hi = np.maximum(faces, faces_next).reshape(-1)
+        _, inv = np.unique(edge_lo * np.int64(n_verts) + edge_hi, return_inverse=True)
+        inv_faces = inv.reshape(n_faces, 3)
+        edges_sum = np.zeros((int(inv.max()) + 1, 3), dtype=np.float64)
+        np.add.at(edges_sum, inv, np.repeat(face_normals, 3, axis=0))
+        ep_norm = np.linalg.norm(edges_sum, axis=-1, keepdims=True)
+        edges_unit = np.divide(edges_sum, ep_norm, out=np.zeros_like(edges_sum), where=ep_norm > 1e-12)
+        edges_pnormal = edges_unit[inv_faces]
+
+        ep_norm_faces = ep_norm[inv_faces, 0]
+        is_curved_edge_mask = (ep_norm_faces > curved_edge_norm_lo) & (ep_norm_faces < curved_edge_norm_hi)
+        is_sharp_edge_mask = ep_norm_faces <= curved_edge_norm_lo
+        geoms_curved_edges = np.bincount(faces_geom_idx, weights=is_curved_edge_mask.sum(axis=1), minlength=n_geoms)
+        geoms_sharp_edges = np.bincount(faces_geom_idx, weights=is_sharp_edge_mask.sum(axis=1), minlength=n_geoms)
+        geoms_n_faces = np.bincount(faces_geom_idx, minlength=n_geoms)
+        # Watertight meshes whose non-coplanar edges are predominantly sharp creases (boxes, brackets, polygonal tubes)
+        # suffer B-spline corner rounding at those creases and always receive exact LBVH refinement and edge tracing.
+        is_watertight_mesh_mask = np.array(
+            [
+                self._nonconvex_geoms_mask[i_g]
+                and geom.type == gs.GEOM_TYPE.MESH
+                and geoms_n_faces[i_g] > 0
+                and geom.trimesh.is_watertight
+                for i_g, geom in enumerate(geoms)
+            ],
+            dtype=bool,
+        )
+        geoms_refine_mode[is_watertight_mesh_mask] = np.where(
+            geoms_sharp_edges[is_watertight_mesh_mask] > geoms_curved_edges[is_watertight_mesh_mask],
+            MESH_REFINE_MODE.FLAT,
+            MESH_REFINE_MODE.CURVED,
+        )
+
+        # Vectorized large-face selection across all participating geoms
+        tri_center = tri.mean(axis=1, keepdims=True)
+        tri_radius = np.linalg.norm(tri - tri_center, axis=-1).max(axis=1)
+        faces_diag = geoms_diag[faces_geom_idx]
+        is_large_face_mask = (faces_diag > 0.0) & (tri_radius > large_face_diag_ratio * faces_diag)
+        large_faces_idx = faces_global_idx[is_large_face_mask]
+        large_counts = np.bincount(faces_geom_idx[is_large_face_mask], minlength=n_geoms).astype(gs.np_int)
+        np.cumsum(large_counts, out=geoms_large_face_end)
+        geoms_large_face_start[1:] = geoms_large_face_end[:-1]
+
+        # Precompute per-valid-geom-pair canonical order and refinement flags once at build time.
+        # Place the bounded side at i_ga: PLANE has infinite extent so it always goes to i_gb. For non-PLANE pairs
+        # the smaller-AABB side goes to i_ga (its verts are dense relative to the contact patch, while the larger
+        # side's scan wastes cycles on verts far from any contact). The ascending geom-type order is the tiebreaker so
+        # smooth primitives (SPHERE/ELLIPSOID/CAPSULE/CYLINDER) stay at i_ga, where contacts project onto their
+        # analytic surface.
+        smooth_types = (
+            gs.GEOM_TYPE.SPHERE,
+            gs.GEOM_TYPE.ELLIPSOID,
+            gs.GEOM_TYPE.CAPSULE,
+            gs.GEOM_TYPE.CYLINDER,
+        )
+        flat_types = (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.BOX)
+        valid_pairs_flags = np.zeros((self._n_valid_geom_pairs,), dtype=gs.np_int)
+        if self._nonconvex_pair_mask.any():
+            pairs_sorted = np.sort(self._valid_geom_pairs[self._nonconvex_pair_mask], axis=1)
+            g0, g1 = pairs_sorted[:, 0], pairs_sorted[:, 1]
+            type_0, type_1 = self._geoms_type[g0], self._geoms_type[g1]
+            diag_0, diag_1 = geoms_diag[g0], geoms_diag[g1]
+            is_diag_equal_mask = np.isclose(diag_0, diag_1, atol=gs.EPS)
+            is_swap_mask = (type_0 == gs.GEOM_TYPE.PLANE) | (
+                (type_1 != gs.GEOM_TYPE.PLANE)
+                & (((diag_0 > diag_1) & ~is_diag_equal_mask) | (is_diag_equal_mask & (type_0 > type_1)))
+            )
+            ga = np.where(is_swap_mask, g1, g0)
+            gb = np.where(is_swap_mask, g0, g1)
+            type_a, type_b = self._geoms_type[ga], self._geoms_type[gb]
+            mode_a, mode_b = geoms_refine_mode[ga], geoms_refine_mode[gb]
+
+            is_flat_pair_mask = (np.isin(type_a, flat_types) | (mode_a == MESH_REFINE_MODE.FLAT)) & (
+                np.isin(type_b, flat_types) | (mode_b == MESH_REFINE_MODE.FLAT)
+            )
+            is_smooth_pair_mask = np.isin(type_a, smooth_types) | np.isin(type_b, smooth_types)
+            is_refine_b_mask = (type_b == gs.GEOM_TYPE.MESH) & (
+                (mode_b == MESH_REFINE_MODE.FLAT)
+                | ((mode_b == MESH_REFINE_MODE.CURVED) & (geoms_h_max[gb] > coarse_sdf_diag_ratio * geoms_diag[ga]))
+            )
+            is_refine_a_mask = (
+                (type_a == gs.GEOM_TYPE.MESH)
+                & (type_b != gs.GEOM_TYPE.PLANE)
+                & (
+                    (mode_a == MESH_REFINE_MODE.FLAT)
+                    | ((mode_a == MESH_REFINE_MODE.CURVED) & (geoms_h_max[ga] > coarse_sdf_diag_ratio * geoms_diag[gb]))
+                )
+            )
+            is_refined_mask = is_smooth_pair_mask | is_flat_pair_mask | is_refine_a_mask | is_refine_b_mask
+
+            flags = np.full(len(g0), NONCONVEX_PAIR_FLAG.IS_NONCONVEX, dtype=gs.np_int)
+            flags |= np.where(is_swap_mask, NONCONVEX_PAIR_FLAG.SWAP, 0)
+            flags |= np.where(is_refined_mask, NONCONVEX_PAIR_FLAG.IS_REFINED, 0)
+            flags |= np.where(is_refine_a_mask, NONCONVEX_PAIR_FLAG.REFINE_A, 0)
+            flags |= np.where(is_refine_b_mask, NONCONVEX_PAIR_FLAG.REFINE_B, 0)
+            flags |= np.where(is_flat_pair_mask, NONCONVEX_PAIR_FLAG.IS_FLAT_PAIR, 0)
+            valid_pairs_flags[self._nonconvex_pair_mask] = flags
+
+        return (
+            verts_pnormal.astype(gs.np_float),
+            edges_pnormal.astype(gs.np_float),
+            geoms_vert_pn_start,
+            geoms_face_pn_start,
+            geoms_refine_mode,
+            geoms_large_face_start,
+            geoms_large_face_end,
+            large_faces_idx,
+            valid_pairs_flags,
+        )
 
     def _init_geom_pair_idx(self, geom_pair_idx):
         if self._n_valid_geom_pairs == 0:
             self.collider_info.geom_pair_idx.fill(-1)
             return
         self.collider_info.geom_pair_idx.from_numpy(geom_pair_idx)
-
-    def _init_verts_connectivity(self, verts_neighbors, verts_neighbor_start, verts_n_neighbors):
-        if self._solver.n_verts > 0:
-            self.collider_info.verts_neighbors_idx.from_numpy(verts_neighbors)
-            self.collider_info.verts_neighbor_start.from_numpy(verts_neighbor_start)
-            self.collider_info.verts_n_neighbors.from_numpy(verts_n_neighbors)
 
     def _init_terrain_state(self):
         if self.collider_config.has_terrain:
@@ -1069,6 +1232,7 @@ class Collider:
             self.gjk.gjk_info,
             self.support_field.support_field_info,
             self.sdf.sdf_info,
+            self.meshes_trees,
             self._solver.rigid_config,
             self.collider_config,
             self.gjk.gjk_config,
@@ -1335,6 +1499,7 @@ def func_detection(
     gjk_info: GJKInfo,
     support_field_info: SupportFieldInfo,
     sdf_info: SDFInfo,
+    meshes_trees: PackedInstances,
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
@@ -1455,6 +1620,7 @@ def func_detection(
                 rigid_info,
                 collider_info,
                 sdf_info,
+                meshes_trees,
                 rigid_config,
                 collider_config,
                 is_masked,
@@ -1544,6 +1710,7 @@ def kernel_detection(
     gjk_info: GJKInfo,
     support_field_info: SupportFieldInfo,
     sdf_info: SDFInfo,
+    meshes_trees: PackedInstances,
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
@@ -1571,6 +1738,7 @@ def kernel_detection(
         gjk_info=gjk_info,
         support_field_info=support_field_info,
         sdf_info=sdf_info,
+        meshes_trees=meshes_trees,
         rigid_config=rigid_config,
         collider_config=collider_config,
         gjk_config=gjk_config,
@@ -1601,6 +1769,7 @@ def kernel_masked_detection(
     gjk_info: GJKInfo,
     support_field_info: SupportFieldInfo,
     sdf_info: SDFInfo,
+    meshes_trees: PackedInstances,
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
@@ -1628,6 +1797,7 @@ def kernel_masked_detection(
         gjk_info=gjk_info,
         support_field_info=support_field_info,
         sdf_info=sdf_info,
+        meshes_trees=meshes_trees,
         rigid_config=rigid_config,
         collider_config=collider_config,
         gjk_config=gjk_config,

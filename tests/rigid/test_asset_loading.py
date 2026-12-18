@@ -1182,7 +1182,6 @@ def test_mesh_primitive_COM(show_viewer):
     assert twin_geometry.verts is geometry.verts
     assert twin_geometry.faces is geometry.faces
     assert twin_geometry.get_unique_edges() is geometry.get_unique_edges()
-    assert twin_geometry.get_vert_adjacency() is geometry.get_vert_adjacency()
     assert twin_geometry.inertial is geometry.inertial
 
     rigid = scene.rigid_solver

@@ -2905,6 +2905,55 @@ def qd_hash01(k0, k1, k2, k3):
     return qd.cast(h >> qd.u32(8), gs.qd_float) * (1.0 / 16777216.0)
 
 
+@qd.func
+def qd_hash_randn(k0, k1, k2, k3):
+    """Counter-based standard normal draw from two independent ``qd_hash01`` keys (Box-Muller transform)."""
+    u1 = qd.max(qd_hash01(k0, k1, k2, k3), gs.qd_float(1.0 / 16777216.0))
+    u2 = qd_hash01(k0, k1, k2, qd.cast(k3, qd.u32) ^ qd.u32(0x517CC1B7))
+    return qd.sqrt(gs.qd_float(-2.0) * qd.log(u1)) * qd.cos(gs.qd_float(2.0 * math.pi) * u2)
+
+
+@qd.kernel(fastcache=True)
+def _kernel_hash_fill(
+    k0: int,
+    k1: int,
+    k3_offset: int,
+    k3_stride: int,
+    out: qd.types.ndarray(ndim=2),
+    is_normal: qd.template(),
+):
+    """Fill a ``(B, N)`` tensor with counter-based uniform or standard-normal draws."""
+    for i_b, i_n in qd.ndrange(out.shape[0], out.shape[1]):
+        k3 = k3_offset + i_n * k3_stride
+        if qd.static(is_normal):
+            out[i_b, i_n] = qd_hash_randn(k0, k1, i_b, k3)
+        else:
+            out[i_b, i_n] = qd_hash01(k0, k1, i_b, k3)
+
+
+def hash_fill(
+    shape: tuple[int, ...],
+    k0: int,
+    k1: int,
+    k3_offset: int,
+    k3_stride: int = 8,
+    *,
+    is_normal: bool = False,
+    dtype: torch.dtype | None = None,
+    device: torch.device | None = None,
+) -> torch.Tensor:
+    """Allocate a tensor filled with deterministic counter-based uniform or standard-normal draws via ``qd_hash01``."""
+    out = torch.empty(
+        shape,
+        dtype=gs.tc_float if dtype is None else dtype,
+        device=gs.device if device is None else device,
+    )
+    _kernel_hash_fill(k0, k1, k3_offset, k3_stride, out.reshape((shape[0], -1)), is_normal=is_normal)
+    if gs.backend == gs.metal:
+        qd.sync()
+    return out
+
+
 def fisheye_angle_range(distortion):
     """Return the widest angle to the line of sight that a fisheye lens of the Kannala-Brandt model images.
 
