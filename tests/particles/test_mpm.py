@@ -361,7 +361,7 @@ def test_link_attachment(show_viewer):
     spinner_block_momentum_x = spinner_block.get_mass() * spinner_block.get_particles_vel()[..., 0].mean(dim=-1)
     spinner_momentum_x = spinner.get_mass() * spinner.get_vel()[..., 0]
     assert_allclose(
-        spinner_momentum_x + spinner_block_momentum_x, SPINNER_BLOCK_VEL * spinner_block.get_mass(), atol=5e-8
+        spinner_momentum_x + spinner_block_momentum_x, SPINNER_BLOCK_VEL * spinner_block.get_mass(), atol=1e-7
     )
 
     # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with

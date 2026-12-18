@@ -715,7 +715,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             gs.raise_exception(f"link_idx must be a non-negative integer, got {link_idx}.")
         if not isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
             gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
-        particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
+        particles_mask = self._broadcast_particles_mask(particles_mask, particles_start, dtype=torch.bool)
         particles_link_idx = torch.full(particles_mask.shape, -1, dtype=gs.tc_int, device=gs.device)
         particles_link_idx[particles_mask] = link_idx
         particles_stiffness = torch.full((1, particles_mask.shape[1]), stiffness, dtype=gs.tc_float, device=gs.device)
@@ -727,14 +727,14 @@ Please decrease the simulation timestep or adjust the material parameters."""
         # FIXME: SIM-767 - Record this change in a change log of the coupler, which owns the springs.
         self.changelog.add(StateChange.MODEL)
 
-    def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:
+    def _broadcast_particles_mask(self, particles_mask, particles_start: int, *, dtype) -> torch.Tensor:
         # A missing mask selects every particle from `particles_start` on
         n_particles = -1
         if particles_mask is None:
             particles_mask = True
             n_particles = self.n_particles - particles_start
         particles_mask = broadcast_tensor(
-            particles_mask, gs.tc_bool, (self.n_envs_, n_particles), ("envs_idx", "particles_idx")
+            particles_mask, dtype, (self.n_envs_, n_particles), ("envs_idx", "particles_idx")
         ).contiguous()
         if particles_start < 0 or particles_start + particles_mask.shape[1] > self.n_particles:
             gs.raise_exception("The particle mask overruns the particles of the solver.")
@@ -756,7 +756,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             Global index of the particle the mask starts at. Defaults to 0.
         """
         if isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
-            particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
+            particles_mask = self._broadcast_particles_mask(particles_mask, particles_start, dtype=gs.tc_bool)
             self._sim.coupler.detach_mpm_particles(particles_mask, particles_start=particles_start)
             # See 'set_particle_constraints'
             self.changelog.add(StateChange.MODEL)

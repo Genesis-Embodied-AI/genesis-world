@@ -348,7 +348,7 @@ class MPMEntity(ParticleEntity):
             Spring stiffness for the constraint.
         """
         particles_mask = broadcast_tensor(
-            particles_mask, gs.tc_bool, (self._solver.n_envs_, self._n_particles), ("envs_idx", "particles_idx")
+            particles_mask, torch.bool, (self._solver.n_envs_, self._n_particles), ("envs_idx", "particles_idx")
         )
         self._solver.set_particle_constraints(particles_mask, link_idx, stiffness, particles_start=self._particle_start)
 
