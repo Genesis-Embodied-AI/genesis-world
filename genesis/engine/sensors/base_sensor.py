@@ -21,6 +21,7 @@ from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.options.sensors import SensorOptions
+from genesis.options.sensors.options import OffsettableSensorOptionsMixin
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumericType
 from genesis.utils.data import (
@@ -2060,27 +2061,30 @@ class _SolverLinkGroup(NamedTuple):
 class LinkAttachedSensorArrayMixin:
     """Array of sensors attached to a link, holding their attachment links and pose offsets per environment."""
 
+    # Whether the sensors of the array take a pose offset from their link (see OffsettableSensorMixin)
+    _has_pose_offsets: ClassVar[bool] = False
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
-        offsets_pos = torch.as_tensor(
-            [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        self.attachment_info = SensorAttachmentInfo(
+            sizes={"sensors": self.n_sensors, "envs": n_envs_},
+            unused={(SensorAttachmentInfo.offsets_pos, SensorAttachmentInfo.offsets_quat): not self._has_pose_offsets},
         )
-        offsets_quat = torch.as_tensor(
-            euler_to_quat([sensor.options.euler_offset for sensor in self._sensors]),
-            dtype=gs.tc_float,
-            device=gs.device,
-        )
-        self.attachment_info = SensorAttachmentInfo(sizes={"sensors": self.n_sensors, "envs": n_envs_})
         links_idx = np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int)
-        offsets_pos_env = offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous()
-        offsets_quat_env = offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous()
         self.attachment_info.links_idx.from_numpy(links_idx)
-        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos_env)
-        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat_env)
-        if gs.use_zerocopy and gs.backend == gs.metal:
-            torch.mps.synchronize()
+        # The cameras state their pose with options of their own, which their build writes (see CameraSensorArray)
+        if isinstance(self._sensors[0].options, OffsettableSensorOptionsMixin):
+            offsets_pos = torch.tensor(
+                [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+            )
+            offsets_euler = [sensor.options.euler_offset for sensor in self._sensors]
+            offsets_quat = torch.as_tensor(euler_to_quat(offsets_euler), dtype=gs.tc_float, device=gs.device)
+            qd_from_torch(self.attachment_info.offsets_pos, offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous())
+            qd_from_torch(self.attachment_info.offsets_quat, offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous())
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -2183,15 +2187,10 @@ class LinkAttachedSensorMixin:
         return entity.links[self._link_idx - entity.link_start]
 
 
-class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
-    """Handle of a link-attached sensor exposing pose-offset setters."""
+class OffsettableSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
+    """Handle of a sensor mounted at a pose offset from its link, exposing the setters of the offset."""
 
     @gs.assert_built
-    @property
-    def data(self) -> Iterator[DataItem | ConfigItem]:
-        yield from super().data
-        yield from iter_data(self, "attachment_info")
-
     def set_pos_offset(self, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         self._array.set_pos_offset(pos_offset, self._idx_local, envs_idx)
 
@@ -2200,7 +2199,7 @@ class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
         self._array.set_quat_offset(quat_offset, self._idx_local, envs_idx)
 
 
-class RigidSensorMixin(LinkPoseSensorMixin):
+class RigidSensorMixin(LinkAttachedSensorMixin):
     """Handle of a sensor attached to a RigidEntity (or static)."""
 
     _anchor_entity_cls = frozenset({None, RigidEntity})

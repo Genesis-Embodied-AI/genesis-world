@@ -90,6 +90,12 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
     bool_sensor_floor = floor.add_sensor(gs.sensors.Contact())
     bool_sensor_box_2 = box_2.add_sensor(gs.sensors.Contact())
     bool_sensor_box_3 = box_3.add_sensor(gs.sensors.Contact())
+    # The deprecated 'entity_idx' counts every entity of the scene, the kinematic one included
+    bool_sensor_box_2_legacy = scene.add_sensor(
+        gs.sensors.Contact(
+            entity_idx=box_2.idx,
+        )
+    )
     force_sensor = box.add_sensor(gs.sensors.ContactForce())
     force_sensor_box_2 = box_2.add_sensor(gs.sensors.ContactForce())
     force_sensor_noisy = box.add_sensor(
@@ -110,6 +116,8 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         scene.add_sensor(gs.sensors.Contact())
     with pytest.raises(gs.GenesisException, match="is attached to an entity"):
         scene.add_sensor(gs.sensors.ContactForce())
+    with pytest.raises(gs.GenesisException, match="pos_offset"):
+        gs.sensors.ContactForce(pos_offset=(0.0, 0.0, 0.1))
     scene.build(n_envs=n_envs)
 
     # Move CoM to get unbalanced forces on each contact points
@@ -132,6 +140,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
 
     assert not bool_sensor_floor.read().any(), "ContactSensor for floor should not detect any contact yet."
     assert not bool_sensor_box_2.read().any(), "ContactSensor for box_2 should not detect any contact yet."
+    assert not bool_sensor_box_2_legacy.read().any()
     assert_allclose(force_sensor_noisy.read_ground_truth(), 0.0, tol=gs.EPS)
     assert_allclose(force_sensor.read(), force_sensor_noisy.read_ground_truth(), tol=gs.EPS)
     assert_allclose(force_sensor_noisy.read(), BIAS, tol=NOISE * 3)
@@ -147,6 +156,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         scene.step()
 
     assert bool_sensor_box_2.read().all(), "ContactSensor for box_2 should detect contact with the ground"
+    assert bool_sensor_box_2_legacy.read().all()
     assert bool_sensor_box_3.read().all(), "ContactSensor for box_3 should detect contact with box_2"
 
     # Moving force back in world frame because box is not perfectly flat on the ground due to CoM offset

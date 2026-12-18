@@ -76,13 +76,14 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     )
     grid_res = RAYCAST_GRID_SIZE_X / (NUM_RAYS_XY[0] - 1)
     grid_size_y = grid_res * (NUM_RAYS_XY[1] - 1)
+    grid_pattern = gs.sensors.raycaster.GridPattern(
+        resolution=grid_res,
+        size=(RAYCAST_GRID_SIZE_X, grid_size_y),
+        direction=(0.0, 0.0, -1.0),  # pointing downwards to ground
+    )
     grid_raycaster = grid_sensor.add_sensor(
         gs.sensors.Raycaster(
-            pattern=gs.sensors.raycaster.GridPattern(
-                resolution=grid_res,
-                size=(RAYCAST_GRID_SIZE_X, grid_size_y),
-                direction=(0.0, 0.0, -1.0),  # pointing downwards to ground
-            ),
+            pattern=grid_pattern,
             pos_offset=(0.0, 0.0, -0.5 * RAYCAST_BOX_SIZE),
             return_world_frame=True,
             draw_debug=show_viewer,
@@ -90,6 +91,18 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             debug_ray_hit_color=(0.0, 1.0, 0.0, 1.0),
         )
     )
+    # The top of the obstacle is closer than min_range, while the ground is farther
+    grid_raycaster_min_range = grid_sensor.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=grid_pattern,
+            pos_offset=(0.0, 0.0, -0.5 * RAYCAST_BOX_SIZE),
+            min_range=RAYCAST_HEIGHT - 0.5 * BOX_SIZE,
+            no_hit_value=-1.0,
+            return_points=False,
+        )
+    )
+    with pytest.raises(gs.GenesisException, match="Jitter"):
+        gs.sensors.Raycaster(pattern=gs.sensors.raycaster.GridPattern(), jitter=0.01)
     depth_camera = spherical_sensor.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.raycaster.DepthCameraPattern(
@@ -137,6 +150,29 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             max_range=2.0 * GRAZE_RANGE,
             no_hit_value=-1.0,
         )
+    )
+    # A box only the visual target holds lies nearer than min_range, above the ground the collision target holds
+    near_raycaster = graze_sensor.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=gs.sensors.raycaster.GridPattern(
+                resolution=1.0,
+                size=(0.0, 0.0),
+                direction=(0.0, 0.0, -1.0),
+            ),
+            min_range=0.5 * GRAZE_FACE_Z,
+            no_hit_value=-1.0,
+        )
+    )
+    scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+                pos=(-(GRAZE_RANGE + 0.5 * BOX_SIZE), -RAYCAST_GRID_SIZE_X, 0.5 * GRAZE_FACE_Z),
+                collision=False,
+                fixed=True,
+            ),
+            use_visual_raycasting=True,
+        ),
     )
 
     obstacle_1 = scene.add_entity(
@@ -202,7 +238,14 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
         grid_distances_ref[(..., *hit_ij)] = RAYCAST_HEIGHT - obstacle_pos[..., 2] - 0.5 * BOX_SIZE
         assert_allclose(grid_distances, grid_distances_ref, tol=gs.EPS)
 
+        # A hit closer than min_range reads as a miss, and still hides the ground behind it
+        grid_distances_ref[(..., *hit_ij)] = -1.0
+        assert_allclose(grid_raycaster_min_range.read().distances, grid_distances_ref, tol=gs.EPS)
+
     assert_allclose(graze_raycaster.read().distances, GRAZE_RANGE, tol=gs.EPS)
+    # The closest hit over both targets reads as a miss, its point included
+    assert_equal(near_raycaster.read().distances, -1.0)
+    assert_equal(near_raycaster.read().points, 0.0)
 
     # Validate spherical raycast
     spherical_distances = spherical_raycaster.read().distances
@@ -219,6 +262,23 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     for angles, n_points in zip(full_rotation_angles, NUM_RAYS_XY):
         angles_ref = torch.deg2rad(torch.linspace(-180.0, 180.0, n_points + 1, dtype=gs.tc_float)[:-1])
         assert_allclose(angles, angles_ref, tol=tol)
+    # A given focal length is kept, and a focal length set by nothing equals the other one
+    depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fx=5.0)
+    assert_allclose((depth_pattern.fx, depth_pattern.fy), 5.0, tol=gs.EPS)
+    depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fov_vertical=90.0)
+    assert_allclose((depth_pattern.fx, depth_pattern.fy), 3.0, tol=gs.EPS)
+    with pytest.raises(gs.GenesisException, match="fov_horizontal"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
+    with pytest.raises(gs.GenesisException, match="fov_vertical"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=float("inf"))
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_horizontal=180.0)
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_vertical=0.0)
 
     # Check that we can read image from depth camera
     assert_equal(depth_camera.read_image().shape, batch_shape + NUM_RAYS_XY)
