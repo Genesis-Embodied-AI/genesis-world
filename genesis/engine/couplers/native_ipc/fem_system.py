@@ -9,7 +9,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.numerics.newton import NEWTON_ERROR_CODE, NewtonEnvsState, NewtonStages
+from genesis.engine.numerics.newton import NEWTON_ERROR_CODE, DofSegmentConfig, NewtonEnvsState, NewtonStages
 from genesis.engine.numerics.bcoo import func_write_triplet
 from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, func_read_vec3
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE, FEMSolver, FEMState, func_constraint_target
@@ -312,7 +312,7 @@ class FEMSystem:
         self._links_state = links_state
         self._contact_state = contact_state
         self._fem_errno = fem_solver._errno
-        self.segment_idx = -1
+        self.segment_config: DofSegmentConfig | None = None
         self.partition_idx = -1
 
         self.nodes_config = FEMNodesConfig(has_moving_rigid_vertices=has_moving_rigid_vertices)
@@ -338,7 +338,7 @@ class FEMSystem:
         """Register node prediction, contact surface publishing, DOFs, and contact routes into the coupler stages."""
         predict_handlers.add(self)
         kinematic_map_handlers.add(self)
-        self.segment_idx = stages.dofs.add(self)
+        self.segment_config = DofSegmentConfig(segment_idx=stages.dofs.add(self))
         n_vertices = self._fem_state.vertices.pos.shape[0]
         self.partition_idx = contact_system.add_vertex_partition(n_vertices, is_screw_path=False)
         contact_system.add_gradient_route(FEMGradientRoute(GradientRouteConfig(partition_idx=self.partition_idx)))
@@ -437,7 +437,7 @@ class FEMSystem:
         n_envs = self._fem_state.vertices.pos.shape[1]
         for i_v, i_b in qd.ndrange(n_vertices, n_envs):
             if envs.is_active[i_b]:
-                dof_start = newton_rows.segments_start[qd.static(self.segment_idx)]
+                dof_start = newton_rows.segments_start[qd.static(self.segment_config.segment_idx)]
                 displacement = qd.Vector.zero(gs.qd_float, 3)
                 if not self.nodes_state.is_fixed[i_v, i_b]:
                     i_dof = dof_start + 3 * (i_b * n_vertices + i_v)

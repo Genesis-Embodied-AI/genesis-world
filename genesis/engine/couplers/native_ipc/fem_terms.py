@@ -17,7 +17,7 @@ from genesis.engine.materials.FEM.cloth import (
     func_triangle_gradient_hessian,
 )
 from genesis.engine.numerics.bcoo import func_add_by_key, func_write_triplet
-from genesis.engine.numerics.newton import NewtonEnvsState, NewtonStages
+from genesis.engine.numerics.newton import DofSegmentConfig, NewtonEnvsState, NewtonStages
 from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, func_write_vec3
 from genesis.engine.solvers.fem_solver import FEMState
 from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
@@ -107,13 +107,13 @@ class FEMInertia:
 
     def __init__(
         self,
-        segment_idx: int,
+        segment_config: DofSegmentConfig,
         fem_state: FEMState,
         nodes_state: FEMNodesState,
         nodes_info: FEMNodesInfo,
         contact_state: ContactState,
     ) -> None:
-        self._segment_idx = segment_idx
+        self._segment_config = segment_config
         self._fem_state = fem_state
         self._nodes_state = nodes_state
         self._nodes_info = nodes_info
@@ -135,7 +135,7 @@ class FEMInertia:
         n_vertices = self._fem_state.vertices.pos.shape[0]
         n_envs = self._fem_state.vertices.pos.shape[1]
         for i_v, i_b in qd.ndrange(n_vertices, n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             pin_dist = self._nodes_info.constraint_pin_dist[None]
             if self._nodes_state.is_kinematic[i_v, i_b] and not self._nodes_state.is_fixed[i_v, i_b]:
                 pos_error = self._fem_state.vertices.pos_next[i_v, i_b] - self._nodes_state.target_pos[i_v, i_b]
@@ -197,13 +197,13 @@ class BaraffWitkinMembrane:
 
     def __init__(
         self,
-        segment_idx: int,
+        segment_config: DofSegmentConfig,
         rest: FEMShellRest,
         fem_state: FEMState,
         nodes_state: FEMNodesState,
         nodes_info: FEMNodesInfo,
     ) -> None:
-        self._segment_idx = segment_idx
+        self._segment_config = segment_config
         self._fem_state = fem_state
         self._nodes_state = nodes_state
         self._nodes_info = nodes_info
@@ -242,7 +242,7 @@ class BaraffWitkinMembrane:
         n_envs = self._fem_state.vertices.pos.shape[1]
         for i_t, i_b in qd.ndrange(n_triangles, n_envs):
             dt = self._nodes_info.substep_dt[None]
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             verts_idx = self.triangles_info.verts_idx[i_t]
             i_v1, i_v2, i_v3 = verts_idx[0], verts_idx[1], verts_idx[2]
             rest_inv = self.triangles_info.rest_inv[i_t]
@@ -312,13 +312,13 @@ class QuadraticBending:
 
     def __init__(
         self,
-        segment_idx: int,
+        segment_config: DofSegmentConfig,
         rest: FEMShellRest,
         fem_state: FEMState,
         nodes_state: FEMNodesState,
         nodes_info: FEMNodesInfo,
     ) -> None:
-        self._segment_idx = segment_idx
+        self._segment_config = segment_config
         self._fem_state = fem_state
         self._nodes_state = nodes_state
         self._nodes_info = nodes_info
@@ -354,7 +354,7 @@ class QuadraticBending:
         n_hinges = self.hinges_info.verts_idx.shape[0]
         for i_h, i_b in qd.ndrange(n_hinges, n_envs):
             dt = self._nodes_info.substep_dt[None]
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             verts_idx = self.hinges_info.verts_idx[i_h]
             positions = qd.Matrix.zero(gs.qd_float, 4, 3)
             for k in qd.static(range(4)):
@@ -409,13 +409,13 @@ class DihedralBending:
 
     def __init__(
         self,
-        segment_idx: int,
+        segment_config: DofSegmentConfig,
         rest: FEMShellRest,
         fem_state: FEMState,
         nodes_state: FEMNodesState,
         nodes_info: FEMNodesInfo,
     ) -> None:
-        self._segment_idx = segment_idx
+        self._segment_config = segment_config
         self._fem_state = fem_state
         self._nodes_state = nodes_state
         self._nodes_info = nodes_info
@@ -452,7 +452,7 @@ class DihedralBending:
         n_hinges = self.hinges_info.verts_idx.shape[0]
         for i_h, i_b in qd.ndrange(n_hinges, n_envs):
             dt = self._nodes_info.substep_dt[None]
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             verts_idx = self.hinges_info.verts_idx[i_h]
             positions = qd.Matrix.zero(gs.qd_float, 4, 3)
             for k in qd.static(range(4)):
