@@ -25,12 +25,18 @@ from .base_sensor import (
     FieldSpec,
     RigidSensorArrayMixin,
     RigidSensorMixin,
+    ScalarFieldPipelineState,
+    ScalarImperfectionData,
     Sensor,
     SensorAttachmentInfo,
+    SensorDelayInfo,
+    SensorStepCounters,
     SimpleSensor,
     SimpleSensorArray,
     _resolve_link_selectors,
     _uniform_or_tensor,
+    func_advance_step_counters,
+    func_finalize_float_field,
     func_sensor_link_pose,
 )
 from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, func_noised_probe_radius
@@ -153,32 +159,32 @@ class SurfaceDistanceState(Data, kind=DataKind.STATE):
     nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
 
 
-# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
-def _kernel_surface_distance_probe_bvh(
-    i_slot: int,
+@qd.func
+def _func_surface_distance_probe_bvh(
+    i_slot_in: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step_in: int,
     surface_state: SurfaceDistanceState,
+    counters: qd.template(),
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
     probes_info: ProbesInfo,
     bvh: SensorTrees,
     closest_query: qd.template(),
     eps: float,
+    use_counters: qd.template(),
 ):
-    """Find the closest point of the tracked triangles to each probe in every environment, within its radius.
-
-    The probe goes into the frame of the tracked link of each tree of its sensor, which the search walks (see
-    ClosestTriangle). A single search within the larger of the nominal radius and the noised one serves both: a branch
-    whose radius holds no triangle reads its radius as distance and the probe as closest point. The closest points
-    in the world and distances are written into `surface_state`.
-    """
+    """Find the closest point of the tracked triangles to each probe in every environment, within its radius."""
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0],
         surface_state.ground_truth_timeline.shape[2],
         axes=qd.static(eoa(surface_state.ground_truth_timeline)),
     ):
+        i_slot = i_slot_in
+        rng_step = rng_step_in
+        if qd.static(use_counters):
+            i_slot = counters.tl_idx[None]
+            rng_step = counters.rng_step[None]
         i_s = probes_info.probes_sensor_idx[i_p]
         i_l_sensor = attachment_info.links_idx[i_s]
         link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
@@ -228,6 +234,100 @@ def _kernel_surface_distance_probe_bvh(
         surface_state.measured_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
         surface_state.nearest_positions_gt[i_p, i_b] = point_gt
         surface_state.nearest_positions_measured[i_p, i_b] = point_m
+
+
+# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
+@qd.kernel
+def _kernel_surface_distance_probe_bvh(
+    i_slot: int,
+    rng_seed: int,
+    rng_step: int,
+    surface_state: SurfaceDistanceState,
+    dyn_state: DynState,
+    attachment_info: SensorAttachmentInfo,
+    probes_info: ProbesInfo,
+    bvh: SensorTrees,
+    closest_query: qd.template(),
+    eps: float,
+):
+    _func_surface_distance_probe_bvh(
+        i_slot,
+        rng_seed,
+        rng_step,
+        surface_state,
+        None,
+        dyn_state,
+        attachment_info,
+        probes_info,
+        bvh,
+        closest_query,
+        eps=eps,
+        use_counters=False,
+    )
+
+
+@qd.kernel(graph=True)
+def _kernel_surface_distance_step_graph(
+    rng_seed: int,
+    tl_depth: int,
+    ret_depth: int,
+    surface_state: SurfaceDistanceState,
+    pipe_state: ScalarFieldPipelineState,
+    imp_data: ScalarImperfectionData,
+    counters: SensorStepCounters,
+    dyn_state: DynState,
+    attachment_info: SensorAttachmentInfo,
+    probes_info: ProbesInfo,
+    bvh: SensorTrees,
+    delay_info: SensorDelayInfo,
+    closest_query: qd.template(),
+    eps: float,
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+    has_ret_ring: qd.template(),
+    is_uniform: qd.template(),
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Run the full SurfaceDistanceProbe step (BVH query, imperfections, rings, delay) as one compute graph."""
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
+    _func_surface_distance_probe_bvh(
+        0,
+        rng_seed,
+        0,
+        surface_state,
+        counters,
+        dyn_state,
+        attachment_info,
+        probes_info,
+        bvh,
+        closest_query,
+        eps=eps,
+        use_counters=True,
+    )
+    func_finalize_float_field(
+        0,
+        rng_seed,
+        pipe_state.ground_truth,
+        surface_state.ground_truth_timeline,
+        surface_state.measured_timeline,
+        pipe_state,
+        imp_data,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=False,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=is_uniform,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
 
 
 class SurfaceDistanceProbeSensorArray(
@@ -281,6 +381,36 @@ class SurfaceDistanceProbeSensorArray(
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
+    def step(self) -> None:
+        if type(self) is SurfaceDistanceProbeSensorArray and self._can_use_qd_graph and not self.has_any_dead_taxel:
+            _kernel_surface_distance_step_graph(
+                self._rng_seed,
+                self._tl_depth,
+                self._ret_depth,
+                self.surface_state,
+                self._pipe_states[0],
+                self._imp_data[0],
+                self._step_counters,
+                self.solver.dyn_state,
+                self.attachment_info,
+                self.probes_info,
+                self.bvh.sensor_trees,
+                self._delay_info,
+                self.bvh.closest_query,
+                eps=gs.EPS,
+                has_rw=self.has_any_random_walk,
+                has_noise=self.has_any_noise,
+                has_bias=self.has_any_bias,
+                has_res=self.has_any_resolution,
+                has_ret_ring=self._m_ret_rings is not None,
+                is_uniform=self._intermediate_layouts[0].is_uniform,
+                has_delay=self.has_any_delay,
+                has_jitter=self.has_any_jitter,
+            )
+            self._finish_graph_step()
+            return
+        super().step()
+
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         i_slot = self._tl_cursor.idx
         _kernel_surface_distance_probe_bvh(
@@ -331,6 +461,7 @@ class SurfaceDistanceProbeSensorArray(
             ``True`` always returns a fresh tensor, ``None`` returns a view when zero-copy allows it, and ``False``
             raises if allocation is required. Defaults to ``True``.
         """
+        self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
         qd_arr = (
             self.surface_state.nearest_positions_gt

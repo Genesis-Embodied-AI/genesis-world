@@ -375,9 +375,8 @@ class RaycasterScratch(Data, kind=DataKind.SCRATCH, shape=(RAYCAST_SENSORS, ENVS
     sensors_quat: qd.Tensor = field((float, 4))
 
 
-# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
-def kernel_cast_rays(
+@qd.func
+def func_cast_rays(
     raycaster_state: RaycasterState,
     raycaster_scratch: RaycasterScratch,
     raycaster_info: RaycasterInfo,
@@ -387,16 +386,7 @@ def kernel_cast_rays(
     is_merge: qd.template(),
     is_last: qd.template(),
 ):
-    """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast).
-
-    A negative point start marks a sensor with point output disabled.
-
-    `is_merge` and `is_last` chain the launches over several targets into one output: the first writes every slot and
-    each later one overwrites a slot only with a closer hit. A miss never beats a hit of another launch whatever the
-    `no_hit_value` of the sensor (it may lie below the range, e.g. 0 or -1): a miss of a launch before the last seeds
-    the slot with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on
-    the slots still holding the range.
-    """
+    """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast)."""
     B = raycaster_state.distances.shape[1]
     # On GPU the environment varies fastest so a warp reads the same trees; eoa flips to env-outer on CPU
     for i_ray, i_b in qd.ndrange(raycaster_info.rays_start.shape[0], B, axes=qd.static(eoa(raycaster_state.distances))):
@@ -434,6 +424,31 @@ def kernel_cast_rays(
         elif qd.static(is_last):
             if raycaster_state.distances[i_ray, i_b] >= max_range:
                 raycaster_state.distances[i_ray, i_b] = raycaster_info.sensors_no_hit_value[i_s]
+
+
+# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
+@qd.kernel
+def kernel_cast_rays(
+    raycaster_state: RaycasterState,
+    raycaster_scratch: RaycasterScratch,
+    raycaster_info: RaycasterInfo,
+    target: qd.template(),
+    eps: float,
+    has_any_points: qd.template(),
+    is_merge: qd.template(),
+    is_last: qd.template(),
+):
+    """Cast every ray of every sensor in every environment against a target (see func_cast_rays)."""
+    func_cast_rays(
+        raycaster_state,
+        raycaster_scratch,
+        raycaster_info,
+        target,
+        eps=eps,
+        has_any_points=has_any_points,
+        is_merge=is_merge,
+        is_last=is_last,
+    )
 
 
 @qd.kernel(fastcache=True)

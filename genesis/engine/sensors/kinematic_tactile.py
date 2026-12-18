@@ -30,10 +30,16 @@ from .base_sensor import (
     FieldSpec,
     RigidSensorArrayMixin,
     RigidSensorMixin,
+    ScalarFieldPipelineState,
+    ScalarImperfectionData,
     Sensor,
     SensorAttachmentInfo,
+    SensorDelayInfo,
+    SensorStepCounters,
     SimpleSensor,
     SimpleSensorArray,
+    func_advance_step_counters,
+    func_finalize_float_field,
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
@@ -467,13 +473,14 @@ def _kernel_kinematic_taxel(
         taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque_local_m
 
 
-@qd.kernel(fastcache=True)
-def _kernel_contact_depth_probe(
-    i_slot: int,
+@qd.func
+def _func_contact_depth_probe(
+    i_slot_in: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step_in: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
+    counters: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -482,6 +489,7 @@ def _kernel_contact_depth_probe(
     contact_filter_info: ContactFilterInfo,
     probes_info: ProbesInfo,
     eps: float,
+    use_counters: qd.template(),
 ):
     B = depth_state.ground_truth_timeline.shape[2]
     for i_s, i_b in qd.ndrange(attachment_info.links_idx.shape[0], B, axes=qd.static(eoa(prefilter_scratch.n_geoms))):
@@ -499,6 +507,11 @@ def _kernel_contact_depth_probe(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
+        i_slot = i_slot_in
+        rng_step = rng_step_in
+        if qd.static(use_counters):
+            i_slot = counters.tl_idx[None]
+            rng_step = counters.rng_step[None]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
         penetration_gt_max = gs.qd_float(0.0)
@@ -534,12 +547,8 @@ def _kernel_contact_depth_probe(
         depth_state.measured_timeline[i_slot, i_p, i_b] = penetration_m_gained
 
 
-# ============================ Raycast / BVH contact-depth path ============================
-
-
-# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
-def _kernel_contact_depth_probe_bvh(
+@qd.kernel(fastcache=True)
+def _kernel_contact_depth_probe(
     i_slot: int,
     rng_seed: int,
     rng_step: int,
@@ -547,11 +556,121 @@ def _kernel_contact_depth_probe_bvh(
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
     collider_state: ColliderState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
+    attachment_info: SensorAttachmentInfo,
+    contact_filter_info: ContactFilterInfo,
+    probes_info: ProbesInfo,
+    eps: float,
+):
+    _func_contact_depth_probe(
+        i_slot,
+        rng_seed,
+        rng_step,
+        depth_state,
+        prefilter_scratch,
+        None,
+        dyn_state,
+        collider_state,
+        dyn_info,
+        sdf_info,
+        attachment_info,
+        contact_filter_info,
+        probes_info,
+        eps=eps,
+        use_counters=False,
+    )
+
+
+@qd.kernel(graph=True, fastcache=True)
+def _kernel_contact_depth_step_graph(
+    rng_seed: int,
+    tl_depth: int,
+    ret_depth: int,
+    depth_state: ContactDepthState,
+    prefilter_scratch: ContactPrefilterScratch,
+    pipe_state: ScalarFieldPipelineState,
+    imp_data: ScalarImperfectionData,
+    counters: SensorStepCounters,
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    dyn_info: DynInfo,
+    sdf_info: SDFInfo,
+    attachment_info: SensorAttachmentInfo,
+    contact_filter_info: ContactFilterInfo,
+    probes_info: ProbesInfo,
+    delay_info: SensorDelayInfo,
+    eps: float,
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+    has_ret_ring: qd.template(),
+    is_uniform: qd.template(),
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Run the full SDF ContactDepthProbe step (prefilter, SDF query, imperfections, rings, delay) as one graph."""
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
+    _func_contact_depth_probe(
+        0,
+        rng_seed,
+        0,
+        depth_state,
+        prefilter_scratch,
+        counters,
+        dyn_state,
+        collider_state,
+        dyn_info,
+        sdf_info,
+        attachment_info,
+        contact_filter_info,
+        probes_info,
+        eps=eps,
+        use_counters=True,
+    )
+    func_finalize_float_field(
+        0,
+        rng_seed,
+        pipe_state.ground_truth,
+        depth_state.ground_truth_timeline,
+        depth_state.measured_timeline,
+        pipe_state,
+        imp_data,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=False,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=is_uniform,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
+
+
+# ============================ Raycast / BVH contact-depth path ============================
+
+
+@qd.func
+def _func_contact_depth_probe_bvh(
+    i_slot_in: int,
+    rng_seed: int,
+    rng_step_in: int,
+    depth_state: ContactDepthState,
+    prefilter_scratch: ContactPrefilterScratch,
+    counters: qd.template(),
+    dyn_state: DynState,
+    collider_state: ColliderState,
     attachment_info: SensorAttachmentInfo,
     contact_filter_info: ContactFilterInfo,
     probes_info: ProbesInfo,
     closest_query: qd.template(),
     eps: float,
+    use_counters: qd.template(),
 ):
     B = depth_state.ground_truth_timeline.shape[2]
     for i_s, i_b in qd.ndrange(
@@ -571,6 +690,11 @@ def _kernel_contact_depth_probe_bvh(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
+        i_slot = i_slot_in
+        rng_step = rng_step_in
+        if qd.static(use_counters):
+            i_slot = counters.tl_idx[None]
+            rng_step = counters.rng_step[None]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
         penetration_gt = gs.qd_float(0.0)
@@ -599,6 +723,108 @@ def _kernel_contact_depth_probe_bvh(
 
         depth_state.ground_truth_timeline[i_slot, i_p, i_b] = penetration_gt
         depth_state.measured_timeline[i_slot, i_p, i_b] = penetration_m_gained
+
+
+# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
+@qd.kernel
+def _kernel_contact_depth_probe_bvh(
+    i_slot: int,
+    rng_seed: int,
+    rng_step: int,
+    depth_state: ContactDepthState,
+    prefilter_scratch: ContactPrefilterScratch,
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    attachment_info: SensorAttachmentInfo,
+    contact_filter_info: ContactFilterInfo,
+    probes_info: ProbesInfo,
+    closest_query: qd.template(),
+    eps: float,
+):
+    _func_contact_depth_probe_bvh(
+        i_slot,
+        rng_seed,
+        rng_step,
+        depth_state,
+        prefilter_scratch,
+        None,
+        dyn_state,
+        collider_state,
+        attachment_info,
+        contact_filter_info,
+        probes_info,
+        closest_query,
+        eps=eps,
+        use_counters=False,
+    )
+
+
+@qd.kernel(graph=True)
+def _kernel_contact_depth_bvh_step_graph(
+    rng_seed: int,
+    tl_depth: int,
+    ret_depth: int,
+    depth_state: ContactDepthState,
+    prefilter_scratch: ContactPrefilterScratch,
+    pipe_state: ScalarFieldPipelineState,
+    imp_data: ScalarImperfectionData,
+    counters: SensorStepCounters,
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    attachment_info: SensorAttachmentInfo,
+    contact_filter_info: ContactFilterInfo,
+    probes_info: ProbesInfo,
+    delay_info: SensorDelayInfo,
+    closest_query: qd.template(),
+    eps: float,
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+    has_ret_ring: qd.template(),
+    is_uniform: qd.template(),
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Run the full BVH ContactDepthProbe step (prefilter, BVH query, imperfections, rings, delay) as one graph."""
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
+    _func_contact_depth_probe_bvh(
+        0,
+        rng_seed,
+        0,
+        depth_state,
+        prefilter_scratch,
+        counters,
+        dyn_state,
+        collider_state,
+        attachment_info,
+        contact_filter_info,
+        probes_info,
+        closest_query,
+        eps=eps,
+        use_counters=True,
+    )
+    func_finalize_float_field(
+        0,
+        rng_seed,
+        pipe_state.ground_truth,
+        depth_state.ground_truth_timeline,
+        depth_state.measured_timeline,
+        pipe_state,
+        imp_data,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=False,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=is_uniform,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
@@ -749,6 +975,73 @@ class ContactDepthProbeSensorArray(
 
     def _get_field_specs(self, sensor: Sensor) -> FieldSpec:
         return FieldSpec(sensor._probe_layout_shape, elem_ndim=0)
+
+    def step(self) -> None:
+        if (
+            type(self) is ContactDepthProbeSensorArray
+            and self._can_use_qd_graph
+            and not self.has_any_hysteresis
+            and not self.has_any_dead_taxel
+        ):
+            solver = self.solver
+            if self.contact_depth_query == "sdf":
+                _kernel_contact_depth_step_graph(
+                    self._rng_seed,
+                    self._tl_depth,
+                    self._ret_depth,
+                    self.depth_state,
+                    self.prefilter_scratch,
+                    self._pipe_states[0],
+                    self._imp_data[0],
+                    self._step_counters,
+                    solver.dyn_state,
+                    solver.collider.collider_state,
+                    solver.dyn_info,
+                    solver.collider.sdf.sdf_info,
+                    self.attachment_info,
+                    self.filter_info,
+                    self.probes_info,
+                    self._delay_info,
+                    eps=gs.EPS,
+                    has_rw=self.has_any_random_walk,
+                    has_noise=self.has_any_noise,
+                    has_bias=self.has_any_bias,
+                    has_res=self.has_any_resolution,
+                    has_ret_ring=self._m_ret_rings is not None,
+                    is_uniform=self._intermediate_layouts[0].is_uniform,
+                    has_delay=self.has_any_delay,
+                    has_jitter=self.has_any_jitter,
+                )
+            else:
+                _kernel_contact_depth_bvh_step_graph(
+                    self._rng_seed,
+                    self._tl_depth,
+                    self._ret_depth,
+                    self.depth_state,
+                    self.prefilter_scratch,
+                    self._pipe_states[0],
+                    self._imp_data[0],
+                    self._step_counters,
+                    solver.dyn_state,
+                    solver.collider.collider_state,
+                    self.attachment_info,
+                    self.filter_info,
+                    self.probes_info,
+                    self._delay_info,
+                    self.closest_query,
+                    eps=gs.EPS,
+                    has_rw=self.has_any_random_walk,
+                    has_noise=self.has_any_noise,
+                    has_bias=self.has_any_bias,
+                    has_res=self.has_any_resolution,
+                    has_ret_ring=self._m_ret_rings is not None,
+                    is_uniform=self._intermediate_layouts[0].is_uniform,
+                    has_delay=self.has_any_delay,
+                    has_jitter=self.has_any_jitter,
+                )
+            self._finish_graph_step()
+            return
+        super().step()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         solver = self.solver
