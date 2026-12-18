@@ -1,6 +1,7 @@
 import dataclasses
 import weakref
 from collections.abc import Iterator, Sequence
+from contextlib import nullcontext
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -54,6 +55,7 @@ from genesis.engine.state_change import (
     Tracker,
     guard_reads,
     mutates,
+    no_read_guard,
     scoped_kind,
     untracked_launches,
 )
@@ -1740,7 +1742,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             Integer tensor of colliding ``(geom_a, geom_b)`` pairs with shape ``(n_contacts, 2)`` for non-parallelized
             scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
         """
-        envs_idx_t = self.sim.sanitize_envs_idx(envs_idx)
+        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx)
         if self.collider._n_valid_geom_pairs == 0 or len(envs_idx_t) == 0:
             has_pairs = self.collider._n_valid_geom_pairs > 0
             width = self.collider.collider_state.contact_sort_idx.shape[0] if is_padded and has_pairs else 0
@@ -1748,9 +1750,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
         self._detect_collision(envs_idx_t if envs_idx is not None else None)
 
-        contacts = self.collider.get_contacts(
-            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=None
-        )
+        with no_read_guard() if envs_idx is not None else nullcontext():
+            contacts = self.collider.get_contacts(
+                as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=None
+            )
         return torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
 
     def _constraint_force_grad(self):

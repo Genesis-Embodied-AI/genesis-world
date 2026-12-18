@@ -656,12 +656,19 @@ def test_contact_api(n_envs, show_viewer):
         assert_equal(solver.get_links_net_contact_force(envs_idx=[1, 2]), net_force_after_step[1:])
 
         # Make envs 0 and 2 stale while env 1 stays fresh: partial detect_collision(envs_idx=[0]) must update env 0
-        # alone, leave env 2 stale, and keep env 1's forces intact; out-of-order [2, 0] and empty [] selections match.
+        # alone without a device sync, leave env 2 stale, and keep env 1's forces intact; out-of-order [2, 0] and
+        # empty [] selections match.
         compound.set_pos((-5.0, 0.0, 0.05 - 0.002), envs_idx=[0])
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[2])
-        pairs_env_0 = solver.detect_collision(is_padded=True, envs_idx=[0])
+        with no_cuda_sync():
+            pairs_env_0 = solver.detect_collision(is_padded=True, envs_idx=[0])
+            robot_pairs_env_0 = robot.detect_collision(is_padded=True, envs_idx=[0])
         contacts_env_0 = solver.collider.get_contacts(is_padded=True, envs_idx=[0])
         assert_equal(pairs_env_0, torch.stack((contacts_env_0["geom_a"], contacts_env_0["geom_b"]), dim=-1))
+        robot_contacts_env_0 = robot.get_contacts(is_padded=True, envs_idx=[0])
+        expected_robot_env_0 = torch.stack((robot_contacts_env_0["geom_a"], robot_contacts_env_0["geom_b"]), dim=-1)
+        expected_robot_env_0 = expected_robot_env_0.masked_fill(~robot_contacts_env_0["valid_mask"][..., None], -1)
+        assert_equal(robot_pairs_env_0, expected_robot_env_0)
         assert ((pairs_env_0[0] >= compound.geom_start) & (pairs_env_0[0] < compound.geom_end)).any()
         assert solver.collider.get_contacts(envs_idx=[2]) is None
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1])["force"], forces_after_step[1:2])
@@ -672,6 +679,20 @@ def test_contact_api(n_envs, show_viewer):
         assert not ((pairs_20[0] >= compound.geom_start) & (pairs_20[0] < compound.geom_end)).any()
         assert ((pairs_20[1] >= compound.geom_start) & (pairs_20[1] < compound.geom_end)).any()
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1])["force"], forces_after_step[1:2])
+
+        # Velocity-only change in env 1 leaves its contact points fresh across partial and full detect_collision
+        # while keeping its contact forces stale.
+        robot.set_dofs_velocity(robot.get_dofs_velocity(envs_idx=1), envs_idx=1)
+        compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[0])
+        with no_cuda_sync():
+            solver.detect_collision(is_padded=True, envs_idx=[0])
+        contacts_vel_1 = solver.collider.get_contacts(envs_idx=[1])
+        assert contacts_vel_1 is not None and contacts_vel_1["force"] is None
+        compound.set_pos((-5.0, 0.0, 0.05 - 0.002), envs_idx=[0])
+        with no_cuda_sync():
+            solver.detect_collision(is_padded=True)
+        contacts_vel_1_full = solver.collider.get_contacts(envs_idx=[1])
+        assert contacts_vel_1_full is not None and contacts_vel_1_full["force"] is None
 
         assert solver.detect_collision(is_padded=False, envs_idx=[]).shape == (0, 0, 2)
         assert solver.detect_collision(is_padded=True, envs_idx=[]).shape == (0, capacity, 2)

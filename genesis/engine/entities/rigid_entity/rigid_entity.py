@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from contextlib import nullcontext
 from itertools import chain
 from typing import TYPE_CHECKING, overload
 
@@ -8,6 +9,7 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
+from genesis.engine.state_change import no_read_guard
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -3021,29 +3023,6 @@ class RigidEntity(KinematicEntity):
         """
         return self.get_kinetic_energy(envs_idx=envs_idx) + self.get_potential_energy(envs_idx=envs_idx)
 
-    def _contact_pair_mask(
-        self, geom_a: torch.Tensor, geom_b: torch.Tensor, with_entity, exclude_self_contact: bool
-    ) -> torch.Tensor:
-        logical_operation = torch.logical_xor if exclude_self_contact else torch.logical_or
-        if with_entity is not None and self.idx == with_entity.idx:
-            if exclude_self_contact:
-                gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
-            logical_operation = torch.logical_and
-
-        valid_mask = logical_operation(
-            torch.logical_and(geom_a >= self.geom_start, geom_a < self.geom_end),
-            torch.logical_and(geom_b >= self.geom_start, geom_b < self.geom_end),
-        )
-        if with_entity is not None and self.idx != with_entity.idx:
-            valid_mask = torch.logical_and(
-                valid_mask,
-                torch.logical_or(
-                    torch.logical_and(geom_a >= with_entity.geom_start, geom_a < with_entity.geom_end),
-                    torch.logical_and(geom_b >= with_entity.geom_start, geom_b < with_entity.geom_end),
-                ),
-            )
-        return valid_mask
-
     @gs.assert_built
     def detect_collision(
         self, with_entity=None, exclude_self_contact: bool = False, is_padded: bool = False, envs_idx=None
@@ -3077,11 +3056,22 @@ class RigidEntity(KinematicEntity):
         if with_entity is not None and self.idx == with_entity.idx and exclude_self_contact:
             gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
 
-        pairs = self._solver.detect_collision(is_padded=is_padded, envs_idx=envs_idx)
-        valid_mask = self._contact_pair_mask(pairs[..., 0], pairs[..., 1], with_entity, exclude_self_contact)
-        if self._solver.n_envs == 0 and not is_padded:
-            return pairs[valid_mask]
-        return pairs.masked_fill_(~valid_mask[..., None], -1)
+        envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
+        if self._solver.collider._n_valid_geom_pairs == 0 or len(envs_idx_t) == 0:
+            return self._solver.detect_collision(is_padded=is_padded, envs_idx=envs_idx)
+
+        self._solver._detect_collision(envs_idx_t if envs_idx is not None else None)
+        with no_read_guard() if envs_idx is not None else nullcontext():
+            contacts = self.get_contacts(
+                with_entity=with_entity,
+                exclude_self_contact=exclude_self_contact,
+                is_padded=is_padded,
+                envs_idx=envs_idx,
+            )
+        pairs = torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
+        if self._solver.n_envs > 0 or is_padded:
+            return pairs.masked_fill_(~contacts["valid_mask"][..., None], -1)
+        return pairs
 
     @gs.assert_built
     def get_contacts(self, with_entity=None, exclude_self_contact=False, is_padded=False, envs_idx=None):
@@ -3143,9 +3133,28 @@ class RigidEntity(KinematicEntity):
         if is_padded:
             del contact_data["n_contacts"]
 
-        valid_mask = self._contact_pair_mask(
-            contact_data["geom_a"], contact_data["geom_b"], with_entity, exclude_self_contact
+        logical_operation = torch.logical_xor if exclude_self_contact else torch.logical_or
+        if with_entity is not None and self.idx == with_entity.idx:
+            if exclude_self_contact:
+                gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
+            logical_operation = torch.logical_and
+
+        valid_mask = logical_operation(
+            torch.logical_and(contact_data["geom_a"] >= self.geom_start, contact_data["geom_a"] < self.geom_end),
+            torch.logical_and(contact_data["geom_b"] >= self.geom_start, contact_data["geom_b"] < self.geom_end),
         )
+        if with_entity is not None and self.idx != with_entity.idx:
+            valid_mask = torch.logical_and(
+                valid_mask,
+                torch.logical_or(
+                    torch.logical_and(
+                        contact_data["geom_a"] >= with_entity.geom_start, contact_data["geom_a"] < with_entity.geom_end
+                    ),
+                    torch.logical_and(
+                        contact_data["geom_b"] >= with_entity.geom_start, contact_data["geom_b"] < with_entity.geom_end
+                    ),
+                ),
+            )
 
         if n_contacts is not None:
             slots = torch.arange(valid_mask.shape[-1], device=valid_mask.device)

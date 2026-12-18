@@ -1243,7 +1243,19 @@ class ChangeLog:
         if envs_idx is not None:
             if self.is_fresh(array, excluded=excluded):
                 return True
-            envs_is_changed = self.envs_stale(array)
+            tracked = _tracked_entry(array)
+            if tracked is None or tracked[0] is not self:
+                return False
+            entry = tracked[1]
+            meta = self._entries_meta[entry]
+            if meta.kind in _COMPUTED_KINDS:
+                production = self._production_of(entry)
+            else:
+                production = self._commit_production
+            if production is None:
+                return False
+            changes = None if meta.derived_refresh is not None else meta.invalidated_by
+            envs_is_changed = production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
             return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
@@ -1293,22 +1305,6 @@ class ChangeLog:
         self._arrays_is_fresh[key] = is_array_fresh
         return is_array_fresh()
 
-    def envs_stale(self, array: Any) -> torch.Tensor | None:
-        """Return the mask of environments where a tracked array is stale, None for every environment.
-
-        Assumes 'is_fresh(array)' is False.
-        """
-        tracked = _tracked_entry(array)
-        if tracked is None or tracked[0] is not self:
-            return None
-        entry = tracked[1]
-        meta = self._entries_meta[entry]
-        production = self._production_of(entry) if meta.kind in _COMPUTED_KINDS else self._commit_production
-        if production is None:
-            return None
-        changes = None if meta.derived_refresh is not None else meta.invalidated_by
-        return production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
-
     def refresh_stale(
         self, array: Any, fn: Callable[[torch.Tensor | None], None], envs_idx: IndexType | None = None
     ) -> None:
@@ -1329,7 +1325,15 @@ class ChangeLog:
         if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER) or self.n_envs == 1:
             fn(None)
             return
-        envs_stale = self.envs_stale(array)
+        envs_stale = None
+        tracked = _tracked_entry(array)
+        if tracked is not None and tracked[0] is self:
+            entry = tracked[1]
+            meta = self._entries_meta[entry]
+            production = self._production_of(entry) if meta.kind in _COMPUTED_KINDS else self._commit_production
+            if production is not None:
+                changes = None if meta.derived_refresh is not None else meta.invalidated_by
+                envs_stale = production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
         envs_mask = None if envs_idx is None else _selections_mask(self.n_envs, (envs_idx,), self._true)
         is_completing_all = envs_mask is None
         if is_completing_all:

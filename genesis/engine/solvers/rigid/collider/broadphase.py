@@ -75,7 +75,7 @@ def func_collision_clear(
     collider_config: qd.template(),
     is_masked: qd.template(),
 ):
-    """Clear the contacts and the broad link pairs of every environment, and fit the bounding box of every link.
+    """Clear the contacts and the broad link pairs of the active environments, and fit the bounding box of every link.
 
     The contact cache of the broad pairs of the last broad phase whose bounding boxes no longer overlap is cleared too.
     The narrow phase writes the cache of the broad pairs alone, so a pair holding a cached normal was a broad pair of
@@ -167,7 +167,7 @@ def _func_broad_phase_links_sap(
     rigid_config: qd.template(),
     is_masked: qd.template(),
 ):
-    """Find the link pairs of every environment whose boxes overlap by sweep-and-prune (SAP) along the x axis.
+    """Find the link pairs of the active environments whose boxes overlap by sweep-and-prune (SAP) along the x axis.
 
     The link boxes are kept sorted from one call to the next, so the insertion sort runs in near linear time.
     """
@@ -248,7 +248,7 @@ def _func_broad_phase_links_all_vs_all(
     rigid_config: qd.template(),
     is_masked: qd.template(),
 ):
-    """Find the link pairs of every environment whose boxes overlap by testing every valid link pair in parallel."""
+    """Find the link pairs of the active environments whose boxes overlap by testing every valid link pair in parallel."""
     B = collider_state.n_contacts.shape[0]
     n_valid_link_pairs = collider_info.n_valid_link_pairs[None]
 
@@ -288,7 +288,7 @@ def func_broad_phase_geoms(
     is_masked: qd.template(),
     errno: qd.Tensor,
 ):
-    """Find the geom pairs whose boxes overlap under the candidate link pairs of every environment.
+    """Find the geom pairs whose boxes overlap under the candidate link pairs of the active environments.
 
     Splits the active candidate link pairs of each environment across parallel workers on GPU to saturate the device at
     any batch size, and splits the outer link geoms as well when few link pairs are valid at small batch sizes.
