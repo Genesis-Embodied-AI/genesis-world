@@ -478,6 +478,7 @@ class KinematicSolver(Solver):
                 np.concatenate([joint.desc.dofs_motion_ang for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_motion_vel for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_limit for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_vel_limit for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_invweight for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_stiffness for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_damping for joint in joints], dtype=gs.np_float),
@@ -712,6 +713,7 @@ class KinematicSolver(Solver):
             (dofs_info.motion_ang, "dofs_motion_ang"),
             (dofs_info.motion_vel, "dofs_motion_vel"),
             (dofs_info.limit, "dofs_limit"),
+            (dofs_info.vel_limit, "dofs_vel_limit"),
             (dofs_info.stiffness, "dofs_stiffness"),
             (dofs_info.damping, "dofs_damping"),
             (dofs_info.frictionloss, "dofs_frictionloss"),
@@ -1093,6 +1095,12 @@ class KinematicSolver(Solver):
         if self.n_envs == 0 and self._options.batch_dofs_info:
             limit = limit[0]
         return limit[..., 0], limit[..., 1]
+
+    def get_dofs_vel_limit(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
+        if not self._options.batch_dofs_info and envs_idx is not None:
+            gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
+        vel_limit = qd_to_torch(self.dyn_info.dofs.vel_limit, envs_idx, dofs_idx, transpose=True, copy=copy)
+        return vel_limit[0] if self.n_envs == 0 and self._options.batch_dofs_info else vel_limit
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Jacobian & IK ------------------------------------

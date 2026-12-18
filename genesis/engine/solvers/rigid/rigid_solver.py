@@ -106,6 +106,7 @@ from .abd.accessor import (
     kernel_set_dofs_limit,
     kernel_set_dofs_position,
     kernel_set_dofs_stiffness,
+    kernel_set_dofs_vel_limit,
     kernel_set_drone_rpm,
     kernel_set_geoms_friction_ratio,
     kernel_set_global_sol_params,
@@ -186,6 +187,7 @@ from .constraint.solver import (
     func_resolve_post,
     solve_body,
 )
+from .planner import Planner
 from .render import VARIANTS, RigidRenderGeoms
 
 if TYPE_CHECKING:
@@ -345,12 +347,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.collider = None
         self.island_state = None
         self.constraint_solver = None
+        self._planner: Planner | None = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
         self.qpos: qd.Tensor | qd.Field | qd.Ndarray | None = None
+
+    @property
+    def planner(self) -> Planner:
+        if self._planner is None:
+            self._planner = Planner(self)
+        return self._planner
 
     def add_entity(
         self,
@@ -512,6 +521,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 RIGID_ERROR_CODE.INVALID_ACC_NAN: lambda: (
                     "Invalid accelerations causing 'nan' or 'inf'. Please decrease Rigid simulation timestep, or check "
                     "the controls given to the dofs."
+                ),
+                RIGID_ERROR_CODE.OVERFLOW_PLANNER_EXCLUSIONS: lambda: (
+                    "Too many boundary-configuration contacts for the planner exclusion lists. The start or goal "
+                    "configuration is deeply entangled with the world."
                 ),
             },
         )
@@ -2519,6 +2532,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "damping",
             "frictionloss",
             "limit",
+            "vel_limit",
         }:
             mask = indices_to_mask(*((envs_idx, dofs_idx) if self._options.batch_dofs_info else (dofs_idx,)))
             if name == "kp":
@@ -2574,6 +2588,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_set_dofs_frictionloss(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "limit":
             kernel_set_dofs_limit(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
+        elif name == "vel_limit":
+            kernel_set_dofs_vel_limit(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "act_gain":
             kernel_set_dofs_act_gain(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "act_bias":
@@ -2610,6 +2626,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def set_dofs_limit(self, lower, upper, dofs_idx=None, envs_idx=None):
         self._set_dofs_info([lower, upper], dofs_idx, "limit", envs_idx)
+
+    def set_dofs_vel_limit(self, vel_limit, dofs_idx=None, envs_idx=None):
+        self._set_dofs_info([vel_limit], dofs_idx, "vel_limit", envs_idx)
 
     @mutates
     def set_dofs_position(self, position, dofs_idx=None, envs_idx=None):
