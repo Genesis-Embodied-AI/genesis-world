@@ -621,7 +621,7 @@ def test_contact_api(n_envs, show_viewer):
             if n_envs > 0 or is_padded:
                 expected = expected.masked_fill(~entity_contacts["valid_mask"][..., None], -1)
             assert_equal(pairs, expected)
-            if kwargs == {"with_entity": plane}:
+            if kwargs in ({}, {"with_entity": plane}):
                 assert (pairs[..., 0] >= 0).any()
             elif kwargs == {"with_entity": compound}:
                 assert not (pairs[..., 0] >= 0).any()
@@ -672,8 +672,8 @@ def test_contact_api(n_envs, show_viewer):
     # Explicit detection right after step invalidates solved forces while keeping contact points readable without sync.
     scene.step()
     with no_cuda_sync():
-        contacts_post_step = solver.collider.get_contacts(is_padded=True, force_update=True)
         pairs_post_step = solver.detect_collision(is_padded=True)
+        contacts_post_step = solver.collider.get_contacts(is_padded=True)
     assert contacts_post_step["force"] is None
     assert solver.get_links_net_contact_force() is None
     assert_equal(pairs_post_step, torch.stack((contacts_post_step["geom_a"], contacts_post_step["geom_b"]), dim=-1))

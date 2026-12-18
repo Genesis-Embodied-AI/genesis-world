@@ -1140,7 +1140,7 @@ class Collider:
         for keys, cache in self._contacts_caches:
             if keys is _CONTACT_POINT_KEYS and (force_update or self._is_all_contacts_valid):
                 results = self._detected_contacts_cache if envs_idx is None and self._is_all_contacts_valid else {}
-            elif force_update:
+            elif force_update and len(envs_idx_t) > 0:
                 results = None
             else:
                 results = cache.get(envs_idx_t if envs_idx is not None else None)
