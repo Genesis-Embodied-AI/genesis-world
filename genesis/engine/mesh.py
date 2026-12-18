@@ -44,10 +44,14 @@ class SDFGrid:
 
     value: np.ndarray
     """Signed distance at each node."""
-    grad: np.ndarray
-    """Gradient of the signed distance at each node."""
-    closest_verts_idx: np.ndarray
-    """Index of the vertex of the geometry closest to each node."""
+    tile_idx: np.ndarray
+    """Flat offset into 'tiles_coeff' for each active narrow-band tile, -1 outside the narrow band."""
+    tiles_coeff: np.ndarray
+    """Flattened quadratic B-spline coefficients of active narrow-band tiles."""
+    tiles_min_coeff: np.ndarray
+    """Minimum B-spline coefficient of each active narrow-band tile."""
+    coarse_val: np.ndarray
+    """Flattened far-field signed distances sampled on the coarse grid."""
     max_value: float
     """Largest signed distance of the grid."""
     T_mesh_to_sdf: np.ndarray
@@ -387,8 +391,8 @@ class Mesh(RBC, serialization.SerializationMixin):
     def get_sdf_grid(self, sdf: "SignedDistanceFieldDescription") -> SDFGrid:
         """Return the signed distance field (SDF) of the geometry, sampled on a grid centered on its bounding box.
 
-        'sdf' describes the grid. It carries the gradient of the field if the description asks for it, and zeros
-        otherwise. The signed distance is measured against the mesh 'sdf_mesh' of the metadata when it holds one.
+        'sdf' describes the grid. The signed distance is measured against the mesh 'sdf_mesh' of the metadata when it
+        holds one.
 
         The grid is loaded from the preprocessing cache on disk when it holds it, and is computed and stored there
         otherwise. It is shared by reference across the meshes of one trimesh (see 'tmesh_hash').
@@ -405,23 +409,6 @@ class Mesh(RBC, serialization.SerializationMixin):
         by reference across the meshes of one trimesh (see 'tmesh_hash').
         """
         return _get_support_table(self.verts, support_res)
-
-    @cached_by_tmesh
-    def get_vert_adjacency(self):
-        """
-        Get the per-vertex adjacency graph as flat arrays (vert_neighbors, vert_n_neighbors, vert_neighbor_start).
-
-        vert_neighbors concatenates each vertex's neighbor indices, vert_n_neighbors holds the neighbor count of each
-        vertex, and vert_neighbor_start the offset of each vertex's slice into vert_neighbors.
-        """
-        # The unique edges are sorted with their smaller vertex first, so listing them from their larger vertex then
-        # their smaller one and grouping by vertex with a stable sort gives the neighbors of each vertex in order.
-        edges = self.get_unique_edges()
-        verts_idx = np.concatenate((edges[:, 1], edges[:, 0]))
-        vert_neighbors = np.concatenate((edges[:, 0], edges[:, 1]))[np.argsort(verts_idx, kind="stable")]
-        vert_n_neighbors = np.bincount(verts_idx, minlength=len(self.verts))
-        vert_neighbor_start = np.concatenate(((0,), np.cumsum(vert_n_neighbors[:-1])), dtype=gs.np_int)
-        return vert_neighbors.astype(gs.np_int), vert_n_neighbors.astype(gs.np_int), vert_neighbor_start
 
     def copy(self):
         """
@@ -968,22 +955,11 @@ def _get_sdf_grid(
         query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
 
         # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
-        signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
+        signed_distance, _, _, _ = igl.signed_distance(
             query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
         )
         sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
-
-        # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
-        # it is measured against that mesh
-        closest_faces = sdf_closest_faces
-        if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
-            # Unsigned, since the closest faces alone are read
-            _, closest_faces, *_ = igl.signed_distance(
-                query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
-            )
-        verts_idx = faces[closest_faces]
-        verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
-        sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
+        tile_idx, tiles_coeff, tiles_min_coeff, coarse_val = mu.pack_sparse_bspline_grid(sdf_value, cell_size)
 
         T_mesh_to_centered = np.eye(4)
         T_mesh_to_centered[:3, 3] = -center
@@ -992,22 +968,14 @@ def _get_sdf_grid(
         T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
         T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
 
-        # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
-        # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
-        # the field has a kink, it is the gradient on the side of the closest face found.
-        sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
-        if sdf.has_grad:
-            offset = query_points - closest_points
-            dist = np.linalg.norm(offset, axis=-1, keepdims=True)
-            grad = np.where(
-                dist > gs.EPS,
-                np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
-                sdf_tmesh.face_normals[sdf_closest_faces],
-            )
-            sdf_grad[:] = grad.reshape((*n_nodes, 3))
-
         sdf_grid = SDFGrid(
-            sdf_value, sdf_grad, sdf_closest_verts_idx.reshape(n_nodes), np.max(sdf_value), T_mesh_to_sdf
+            sdf_value,
+            tile_idx,
+            tiles_coeff,
+            tiles_min_coeff,
+            coarse_val,
+            np.max(sdf_value),
+            T_mesh_to_sdf,
         )
         os.makedirs(os.path.dirname(gsd_path), exist_ok=True)
         with open(gsd_path, "wb") as file:

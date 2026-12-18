@@ -457,7 +457,6 @@ def test_export_and_load(
             assert np.shares_memory(geom.mesh.verts, twin_geom.mesh.verts)
             assert np.shares_memory(geom.mesh.faces, twin_geom.mesh.faces)
             assert np.shares_memory(geom.mesh.get_unique_edges(), twin_geom.mesh.get_unique_edges())
-            assert np.shares_memory(geom.mesh.get_vert_adjacency()[0], twin_geom.mesh.get_vert_adjacency()[0])
             assert geom.mesh.inertial is twin_geom.mesh.inertial
 
     # A restored scene keeps exactly the description it loaded, orientations included to the last bit, so a second

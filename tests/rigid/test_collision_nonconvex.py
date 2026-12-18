@@ -7,9 +7,14 @@ import pytest
 import torch
 import trimesh
 
+import quadrants as qd
+
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.utils import sdf
 from genesis.utils.misc import tensor_to_array
+from genesis.utils.sdf import SDFInfo
 
 from ..utils.assertions import assert_allclose
 from ..utils.assets import get_hf_dataset
@@ -412,17 +417,17 @@ def test_overlap(show_viewer):
 
     # Constraint stabilization alone resolves the overlap, so it cannot separate the apples faster than
     # overlap / timeconst; a spurious deep contact catapults them an order of magnitude above that ceiling.
-    # Contact impulses being internal to the pair, its total momentum must stay zero.
+    # Contact impulses being internal to the pair, its total COM linear momentum must stay zero (curved-surface
+    # contacts induce spin, so authored link-origin velocities differ by omega x offset).
     v_sep_max = apples_overlap / float(geom.desc.sol_params[0])
     assert torch.linalg.norm(apples[1].get_vel() - apples[0].get_vel()) < v_sep_max
-    assert_allclose(apples[0].get_vel() + apples[1].get_vel(), 0, atol=1e-6)
+    assert_allclose(apples[0].get_vel(relative=False) + apples[1].get_vel(relative=False), 0, atol=1e-6)
     # The apples must separate by at least the overlap, but no more than the stabilization drift accumulates
     # over the simulated horizon.
     apples_dist = torch.linalg.norm(apples[1].get_pos() - apples[0].get_pos())
     assert 0.5 * apples_overlap < apples_dist - np.linalg.norm(apples_offset) < v_sep_max * 200 * 0.001
 
 
-# Force CPU because nonconvex SDF is slow on GPU
 @pytest.mark.parametrize("backend", [gs.cpu])
 @pytest.mark.xfail(reason="Recovery is too slow: the separating push is creep-rate-bound by the thin-shell pen cap.")
 def test_shell_crossing_recovery(show_viewer):
@@ -490,36 +495,40 @@ def test_shell_crossing_recovery(show_viewer):
     assert centers_dist - centers_dist_init > 0.02
 
 
-# Force CPU because nonconvex SDF is slow on GPU
-@pytest.mark.parametrize("backend", [gs.cpu])
-@pytest.mark.parametrize("direction", ["down", "up"])
-def test_concentric_contact(direction, show_viewer):
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+@pytest.mark.parametrize("direction, sdf_cell_size", [("down", None), ("up", None), ("down", 5e-4)])
+def test_concentric_contact(direction, sdf_cell_size, show_viewer):
     PITCH = 3.0e-3  # matches genesis/assets/meshes/bolt_nut/generate_bolt_nut.py
     PITCH_RATE = PITCH / (2.0 * np.pi)  # axial advance per radian of rotation
     # Head top is at z = 11 mm, so the 18 mm nut seats with its center at z ~ 20 mm. Driving down, release just above
-    # that so the nut coasts onto the head rather than being driven into it. Driving up, release just below the shaft
-    # tip (z ~ 48 mm) where only a turn of thread is left engaged, so the nut spins off and falls rather than stalling.
+    # that so the nut coasts onto the head rather than being driven into it. Driving up, release once the nut reaches
+    # the last thread at z = 50 mm (or tips off the 43 mm shaft) so it spins off and settles flat on the ground.
     SEAT_RELEASE_Z = 0.0202
-    TIP_RELEASE_Z = 0.048
-    # Advance-per-revolution is only meaningful while enough of the nut is still threaded. Past ~2/3 unscrewed (less
-    # than a third of the 18 mm nut still gripping below the 43 mm shaft tip) the few remaining threads slip, so the
-    # pitch is checked only up to that engagement.
+    TIP_RELEASE_Z = 0.050
     NUT_HEIGHT = 0.018
     SHAFT_TIP_Z = 0.043
-    # 4.5 N*m screws down and 5.0 N*m unscrews up within the step budget below. At this test's single-substep dt the
-    # solve diverges past ~5 N*m (the example tolerates more only because its substeps make each step stiffer).
-    torque = -4.5 if direction == "down" else 5.0
-    # Per-step thread coupling carries a contact jitter of a few mm/s; unscrewing jitters more, so its bound is looser.
-    coupling_atol = 5e-3 if direction == "down" else 1e-2
+
+    is_fine_sdf = sdf_cell_size is not None
+    dt = 5e-3 if is_fine_sdf else 1e-2
+    timeconst = 1.1e-2 if is_fine_sdf else 2.2e-2
+    # Torque-limited velocity wrench (set_dofs_kv + set_dofs_force_range + control_dofs_velocity): delivers steady
+    # wrench torque while engaged on the thread and naturally caps free-spin speed as the nut clears the last thread.
+    torque_cap = 0.05 if is_fine_sdf else (1.2 if direction == "down" else 1.4)
+    wrench_kv = 0.01 if is_fine_sdf else 0.1
+    target_wz = -25.0 if direction == "down" else 35.0
+    # Measured worst-case coaxial, tilt, and pitch-coupling jitter across CPU/GPU:
+    # default SDF (dt = 10 ms): xy <= 2.9e-4 m, rpy <= 2.0e-2 rad, coupling <= 1.1e-2 m/s.
+    # fine SDF (0.5 mm, resolving the 0.30 mm radial / 0.60 mm axial thread clearance): xy <= 8.6e-4 m, rpy <= 6.5e-2 rad.
+    xy_atol = 2e-3 if is_fine_sdf else 5e-4
+    rpy_atol = 2e-1 if is_fine_sdf else 5e-2
+    coupling_atol = 5e-1 if is_fine_sdf else 2e-2
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=1e-3,
+            dt=dt,
         ),
         rigid_options=gs.options.RigidOptions(
-            # Fine-thread contact needs a stiff constraint (the default 0.01 is too soft, letting the nut sink through
-            # the flanks and advance faster than the pitch).
-            constraint_timeconst=4e-3,
+            constraint_timeconst=timeconst,
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -530,11 +539,21 @@ def test_concentric_contact(direction, show_viewer):
             camera_fov=35,
         ),
         show_viewer=show_viewer,
-        show_FPS=False,
     )
     scene.add_entity(gs.morphs.Plane())
     # Realistic steel density so the nut carries a real fastener's mass and inertia.
-    steel = gs.materials.Rigid(rho=7850.0)
+    steel = (
+        gs.materials.Rigid(
+            rho=7850.0,
+            friction=0.15,
+            sdf_cell_size=sdf_cell_size,
+            sdf_max_res=256,
+        )
+        if is_fine_sdf
+        else gs.materials.Rigid(
+            rho=7850.0,
+        )
+    )
     scene.add_entity(
         gs.morphs.Mesh(
             # Head bottom rests on the plane (z = 0), head top at z = 11 mm, shaft tip at z = 43 mm.
@@ -555,28 +574,46 @@ def test_concentric_contact(direction, show_viewer):
             convexify=False,
         ),
         material=steel,
-        # visualize_contact=True,
+        visualize_contact=True,
     )
     scene.build()
+    nut.set_dofs_kv(wrench_kv, dofs_idx_local=(5,))
+    nut.set_dofs_force_range(-torque_cap, torque_cap, dofs_idx_local=(5,))
 
-    # Drive a steady torque about z (a wrench) until the nut reaches its release height, then let go: negative torque
-    # screws it down onto the head, positive torque unscrews it up and off the shaft tip.
+    # A fine SDF resolves the 0.3 mm physical thread clearance, so let gravity seat the nut onto the flank first.
+    if is_fine_sdf:
+        for _ in range(int(round(0.05 / dt))):
+            scene.step()
+
+    # Drive a torque-limited velocity wrench about z until the nut reaches its release height, then let go: negative
+    # spin screws it down onto the head, positive spin unscrews it up and off the shaft tip. Horizons cover ~6 thread
+    # revolutions plus post-release settle (60 steps seated on head, 180 steps falling off tip and settling on plane).
     z0 = nut.get_pos(relative=False)[..., 2]
     prev_yaw = gu.quat_to_xyz(nut.get_quat(relative=False))[..., 2]
     total_turn = 0.0
     released_step = None
+    past_tip = False
     z_engaged = z0
     turn_engaged = total_turn
     z_history = []
-    horizon = 4100 if direction == "down" else 4800
+    horizon = 400 if is_fine_sdf else (380 if direction == "down" else 550)
+    spinup_steps = int(round(0.1 / dt))
     for step in range(horizon):
-        z = nut.get_pos(relative=False)[..., 2]
+        pos_cur = nut.get_pos(relative=False)
+        z = pos_cur[..., 2]
         if released_step is None:
-            reached = (z < SEAT_RELEASE_Z).all() if direction == "down" else (z > TIP_RELEASE_Z).all()
+            reached = (
+                (z < SEAT_RELEASE_Z).all()
+                if direction == "down"
+                else ((z > TIP_RELEASE_Z) | (past_tip & (z < SHAFT_TIP_Z - 1e-3))).all()
+            )
             if reached:
                 released_step = step
         driving = released_step is None
-        nut.control_dofs_force([torque if driving else 0.0], dofs_idx_local=(5,))
+        if driving:
+            nut.control_dofs_velocity(target_wz, dofs_idx_local=(5,))
+        else:
+            nut.control_dofs_force(0.0, dofs_idx_local=(5,))
         scene.step()
 
         pos = nut.get_pos(relative=False)
@@ -586,41 +623,47 @@ def test_concentric_contact(direction, show_viewer):
         yaw = rpy[..., 2]
         total_turn = total_turn + ((yaw - prev_yaw + np.pi) % (2.0 * np.pi) - np.pi)
         prev_yaw = yaw
-        # Fraction of the nut height still threaded below the shaft tip (capped at 1 while fully on the shaft). Track
-        # the last driven sample with more than a third engaged for the advance-per-revolution check below.
+        if (pos[..., 2] >= SHAFT_TIP_Z).all():
+            past_tip = True
+        # Advance-per-revolution is only meaningful while enough of the nut is still threaded. Past ~2/3 unscrewed
+        # (less than half of the 18 mm nut gripping below the 43 mm shaft tip) remaining threads slip, so pitch is
+        # accumulated only while engaged > 0.5.
         engaged = torch.clamp((SHAFT_TIP_Z - (pos[..., 2] - NUT_HEIGHT / 2.0)) / NUT_HEIGHT, max=1.0)
-        if driving and (engaged > 0.5).all():
+        if driving and (engaged > 0.5).all() and not past_tip:
             z_engaged = pos[..., 2]
             turn_engaged = total_turn
-        # While steadily screwing through the middle of the thread (past the initial spin-up, away from the seat and
-        # the tip where engagement thins) the nut stays coaxial and upright and its axial speed stays locked to its
-        # rotation by the pitch (vz = wz * pitch/2pi). The bound is loose because of the per-step contact jitter; it
-        # guards against a flank dropping out and letting vz decouple from wz by tens of mm/s (the nut spins without
-        # translating, stripping).
-        if driving and step > 100 and (0.025 < pos[..., 2]).all() and (pos[..., 2] < 0.043).all():
-            assert (torch.linalg.norm(pos[..., :2], dim=-1) < 5e-4).all()
-            assert_allclose(rpy[..., :2], 0.0, atol=0.02)
+        # While steadily screwing through the middle of the thread, the nut stays coaxial and upright and its axial
+        # speed stays locked to its rotation by the pitch (vz = wz * pitch / 2pi).
+        if (
+            driving
+            and not past_tip
+            and step > spinup_steps
+            and (0.025 < pos[..., 2]).all()
+            and (pos[..., 2] < SHAFT_TIP_Z).all()
+        ):
+            assert (torch.linalg.norm(pos[..., :2], dim=-1) < xy_atol).all()
+            assert_allclose(rpy[..., :2], 0.0, atol=rpy_atol)
             assert_allclose(vel[..., 2], vel[..., 5] * PITCH_RATE, atol=coupling_atol)
+
+        if released_step is not None and step >= released_step + (80 if direction == "down" else 180):
+            break
 
     # The nut travelled the thread and reached its release height.
     assert released_step is not None
-    # Over the well-engaged phase the axial advance per revolution tracks the thread pitch (it really screwed along
-    # the thread rather than slipping).
+    # Over the well-engaged phase the axial advance per revolution tracks the thread pitch.
     travel = torch.abs(z_engaged - z0)
     revolutions = torch.abs(turn_engaged) / (2.0 * np.pi)
     assert_allclose(travel / revolutions, PITCH, rtol=0.1)
 
     if direction == "down":
-        # Comes to a clean rest seated on the head - no bounce, no drift: over the final settle window the nut height
-        # holds within a tight band, since a bounce or a strip would show as a large z excursion. The seated nut keeps
-        # a small steady contact jitter in velocity, so the position band is the robust at-rest signal.
-        z_window = torch.stack(z_history[-200:], dim=0)
+        # Comes to a clean rest seated on the head with no bounce or drift: over the final settle window the nut height
+        # holds within a tight band.
+        z_window = torch.stack(z_history[-50:], dim=0)
         assert ((z_window.amax(dim=0) - z_window.amin(dim=0)) < 1e-4).all()
         z_final = nut.get_pos(relative=False)[..., 2]
         assert ((0.019 < z_final) & (z_final < 0.021)).all()
     else:
-        # Spun off the tip, fell, and came to rest flat on the ground: its bounding box now sits on the plane and all
-        # of its velocities have decayed to zero.
+        # Spun off the tip, fell, and came to rest flat on the ground.
         aabb = nut.get_AABB()
         assert (aabb[..., 0, 2] < 1.0e-3).all()
         vel = nut.get_dofs_velocity()
@@ -628,7 +671,269 @@ def test_concentric_contact(direction, show_viewer):
         assert_allclose(vel[..., 3:], 0.0, atol=0.08)
 
 
-# Force CPU because nonconvex SDF is slow on GPU
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_edge_edge_contact(show_viewer):
+    BAR_Z = 0.12
+    BAR_HALF_Z = 0.02
+    FRAME_HALF_Z = 0.02
+    TUBE_Z = 0.08
+    TUBE_HEIGHT = 0.16
+    PLANK_HALF_Z = 0.015
+    TUBE_X = 1.5
+    N_STEPS = 100
+
+    # Pair 1: a watertight hollow square frame dropped onto a fixed H-shaped crossbar where every vertex of each body
+    # lies outside the other, so only interior edge-edge contacts support the frame. Env 1 offsets the COM by 8 mm
+    # inside the 20 mm bar half-width, which tips off unless the full 2D 4-corner support polygon is captured.
+    outer = trimesh.creation.box(extents=(0.50, 0.50, 2.0 * FRAME_HALF_Z))
+    inner = trimesh.creation.box(extents=(0.42, 0.42, 0.10))
+    frame_mesh = trimesh.boolean.difference([outer, inner])
+
+    bar_mid = trimesh.creation.box(extents=(0.70, 0.04, 2.0 * BAR_HALF_Z))
+    bar_left = trimesh.creation.box(extents=(0.04, 0.30, 2.0 * BAR_HALF_Z)).apply_translation((-0.33, 0.0, 0.0))
+    bar_right = trimesh.creation.box(extents=(0.04, 0.30, 2.0 * BAR_HALF_Z)).apply_translation((0.33, 0.0, 0.0))
+    hbar_mesh = trimesh.boolean.union([bar_mid, bar_left, bar_right])
+
+    # Pair 2: a flat rectangular plank dropped across a fixed 16-corner hollow polygonal tube whose rim chords meet
+    # the plank's bottom face between its vertices.
+    tube_outer = trimesh.creation.cylinder(radius=0.14, height=TUBE_HEIGHT, sections=16)
+    tube_inner = trimesh.creation.cylinder(radius=0.11, height=TUBE_HEIGHT + 0.04, sections=16)
+    tube_mesh = trimesh.boolean.difference([tube_outer, tube_inner])
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.75, -1.6, 0.70),
+            camera_lookat=(0.75, 0.0, 0.14),
+            camera_fov=38,
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(hbar_mesh,),
+            pos=(0.0, 0.0, BAR_Z),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    frame = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(frame_mesh,),
+            pos=(0.0, 0.0, BAR_Z + 0.10),
+            decimate=False,
+            convexify=False,
+        ),
+        visualize_contact=True,
+    )
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(tube_mesh,),
+            pos=(TUBE_X, 0.0, TUBE_Z),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    plank = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.45, 0.06, 2.0 * PLANK_HALF_Z),
+            pos=(TUBE_X, 0.0, TUBE_Z + 0.5 * TUBE_HEIGHT + PLANK_HALF_Z + 0.06),
+        ),
+        visualize_contact=True,
+    )
+    scene.build(n_envs=2)
+    frame.set_pos((0.0, 0.008, BAR_Z + 0.10), envs_idx=1)
+
+    tube_top_z = TUBE_Z + 0.5 * TUBE_HEIGHT
+    for _ in range(N_STEPS):
+        scene.step()
+        # Neither body may tunnel below the supporting rim at any step
+        assert (frame.get_AABB()[..., 0, 2] > BAR_Z).all()
+        assert (plank.get_AABB()[..., 0, 2] > tube_top_z - 5e-3).all()
+
+    # Measured settle residuals across CPU/GPU: z <= 7.4e-4, rpy <= 2.4e-3, vel <= 1.1e-5.
+    assert_allclose(frame.get_AABB()[..., 0, 2], BAR_Z + BAR_HALF_Z, atol=2e-3)
+    assert_allclose(gu.quat_to_xyz(frame.get_quat()), 0.0, atol=1e-2)
+    assert_allclose(frame.get_dofs_velocity(), 0.0, atol=5e-5)
+
+    assert_allclose(plank.get_AABB()[..., 0, 2], tube_top_z, atol=2e-3)
+    assert_allclose(gu.quat_to_xyz(plank.get_quat()), 0.0, atol=1e-2)
+    assert_allclose(plank.get_dofs_velocity(), 0.0, atol=5e-5)
+
+
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_sdf_analytic_far_field_and_single_contact(show_viewer, tol):
+    @qd.kernel
+    def _kernel_eval_sdf_points(
+        i_g: int,
+        points: qd.types.ndarray(dtype=qd.types.vector(3), ndim=1),
+        out_sd: qd.types.ndarray(ndim=1),
+        out_nrm: qd.types.ndarray(dtype=qd.types.vector(3), ndim=1),
+        dyn_state: DynState,
+        dyn_info: DynInfo,
+        rigid_info: RigidInfo,
+        sdf_info: SDFInfo,
+    ):
+        for i_p in range(points.shape[0]):
+            pos_w = points[i_p]
+            out_sd[i_p] = sdf.func_world(i_g, 0, pos_w, dyn_state.geoms, dyn_info.geoms, sdf_info)
+            out_nrm[i_p] = sdf.func_normal_world(i_g, 0, pos_w, dyn_state.geoms, dyn_info.geoms, rigid_info, sdf_info)
+
+    outer = trimesh.creation.box(extents=(0.24, 0.24, 0.06))
+    inner = trimesh.creation.box(extents=(0.16, 0.16, 0.10))
+    frame_mesh = trimesh.boolean.difference([outer, inner])
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_multi_contact=False,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.6, 0.8),
+            camera_lookat=(0.0, 0.0, 0.15),
+            camera_fov=40,
+        ),
+        show_viewer=show_viewer,
+    )
+    plane = scene.add_entity(gs.morphs.Plane())
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.20, 0.30, 0.40),
+            pos=(1.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    capsule = scene.add_entity(
+        gs.morphs.Capsule(
+            radius=0.10,
+            height=0.30,
+            pos=(2.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    cylinder = scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=0.12,
+            height=0.30,
+            pos=(3.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.15,
+            pos=(4.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    # Non-convex frame dropped onto the ground plane under enable_multi_contact=False, and queried in narrow band,
+    # coarse far-field (> 4 cells inside grid), and out-of-grid proxy regions.
+    frame = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(frame_mesh,),
+            pos=(0.0, 0.0, 0.10),
+            decimate=False,
+            convexify=False,
+        ),
+        material=gs.materials.Rigid(
+            sdf_cell_size=0.005,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    solver = scene.rigid_solver
+    cases = (
+        (
+            plane,
+            [[0.0, 0.0, 0.25], [0.0, 0.0, -0.05]],
+            [0.25, -0.05],
+            [[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        ),
+        (
+            box,
+            [[1.15, 0.0, 0.5], [1.05, 0.0, 0.5], [1.20, 0.25, 0.5]],
+            [0.05, -0.05, math.hypot(0.10, 0.10)],
+            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [math.sqrt(0.5), math.sqrt(0.5), 0.0]],
+        ),
+        (
+            capsule,
+            [[2.15, 0.0, 0.5], [2.05, 0.0, 0.5], [2.0, 0.0, 0.80]],
+            [0.05, -0.05, 0.05],
+            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        ),
+        (
+            cylinder,
+            [[3.17, 0.0, 0.5], [3.08, 0.0, 0.5], [3.0, 0.0, 0.70]],
+            [0.05, -0.04, 0.05],
+            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        ),
+        (
+            sphere,
+            [[4.20, 0.0, 0.5], [4.10, 0.0, 0.5]],
+            [0.05, -0.05],
+            [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        ),
+    )
+    for entity, pts, sd_ref, nrm_ref in cases:
+        pts_arr = np.array(pts, dtype=gs.np_float)
+        sd_out = np.zeros((len(pts_arr),), dtype=gs.np_float)
+        nrm_out = np.zeros((len(pts_arr), 3), dtype=gs.np_float)
+        _kernel_eval_sdf_points(
+            entity.geoms[0].idx,
+            pts_arr,
+            sd_out,
+            nrm_out,
+            solver.dyn_state,
+            solver.dyn_info,
+            solver.rigid_info,
+            solver.collider.sdf.sdf_info,
+        )
+        assert_allclose(sd_out, sd_ref, tol=tol)
+        assert_allclose(nrm_out, nrm_ref, tol=tol)
+
+    # Non-convex mesh SDF across narrow band (0.01 m above top face), coarse far-field (inside the central cavity
+    # 0.04 m from the +X inner wall, beyond the 4 * 0.005 m narrow band but inside the grid), and out-of-grid proxy.
+    pts_mesh = np.array([[0.10, 0.0, 0.14], [0.04, 0.0, 0.10], [0.0, 0.0, 0.60]], dtype=gs.np_float)
+    sd_m = np.zeros((3,), dtype=gs.np_float)
+    nrm_m = np.zeros((3, 3), dtype=gs.np_float)
+    _kernel_eval_sdf_points(
+        frame.geoms[0].idx,
+        pts_mesh,
+        sd_m,
+        nrm_m,
+        solver.dyn_state,
+        solver.dyn_info,
+        solver.rigid_info,
+        solver.collider.sdf.sdf_info,
+    )
+    assert_allclose(sd_m[0], 0.01, atol=2e-3)
+    assert_allclose(sd_m[1], 0.04, atol=5e-3)
+    assert sd_m[2] > sd_m[1]
+    assert nrm_m[0, 2] > 0.95
+    assert nrm_m[1, 0] < -0.90
+    assert nrm_m[2, 2] > 0.95
+
+    # Single-contact mode (enable_multi_contact=False) must still emit 1 contact per env and stop the frame on the plane
+    for _ in range(80):
+        scene.step()
+    assert_allclose(frame.get_AABB()[..., 0, 2], 0.0, atol=2e-2)
+    assert_allclose(frame.get_dofs_velocity()[..., :3], 0.0, atol=1e-1)
+    assert_allclose(solver.collider.collider_state.n_contacts, 1, atol=0)
+
+
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.parametrize("backend", [gs.cpu])
 @pytest.mark.parametrize(

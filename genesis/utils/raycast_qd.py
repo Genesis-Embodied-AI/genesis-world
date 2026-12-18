@@ -1,3 +1,5 @@
+from enum import IntEnum, auto
+
 import numpy as np
 
 import quadrants as qd
@@ -236,12 +238,23 @@ def ray_aabb_intersection(
     return result
 
 
+class TRI_REGION(IntEnum):
+    """Voronoi feature region of a triangle returned by 'closest_point_on_triangle_with_region'."""
+
+    V0 = auto()
+    V1 = auto()
+    V2 = auto()
+    EDGE_01 = auto()
+    EDGE_12 = auto()
+    EDGE_20 = auto()
+    FACE = auto()
+
+
 @qd.func
-def closest_point_on_triangle(
+def closest_point_on_triangle_with_region(
     point: qd.types.vector(3), v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.types.vector(3)
-) -> qd.types.vector(3):
-    """
-    Closest point on a triangle to a query point.
+):
+    """Return the closest point on a triangle to a query point and its Voronoi feature region (see 'TRI_REGION').
 
     Reference: Christer Ericson, Real-Time Collision Detection section 5.1.5.
     """
@@ -253,6 +266,7 @@ def closest_point_on_triangle(
     d2 = ac.dot(ap)
 
     closest = v0
+    region = int(TRI_REGION.V0)
     if not (d1 <= 0.0 and d2 <= 0.0):
         bp = point - v1
         d3 = ab.dot(bp)
@@ -260,6 +274,7 @@ def closest_point_on_triangle(
 
         if d3 >= 0.0 and d4 <= d3:
             closest = v1
+            region = int(TRI_REGION.V1)
         else:
             cp = point - v2
             d5 = ab.dot(cp)
@@ -267,26 +282,40 @@ def closest_point_on_triangle(
 
             if d6 >= 0.0 and d5 <= d6:
                 closest = v2
+                region = int(TRI_REGION.V2)
             else:
                 vc = d1 * d4 - d3 * d2
                 if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
                     w = d1 / (d1 - d3)
                     closest = v0 + w * ab
+                    region = int(TRI_REGION.EDGE_01)
                 else:
                     vb = d5 * d2 - d1 * d6
                     if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
                         w = d2 / (d2 - d6)
                         closest = v0 + w * ac
+                        region = int(TRI_REGION.EDGE_20)
                     else:
                         va = d3 * d6 - d5 * d4
                         if va <= 0.0 and (d4 - d3) >= 0.0 and (d5 - d6) >= 0.0:
                             w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
                             closest = v1 + w * (v2 - v1)
+                            region = int(TRI_REGION.EDGE_12)
                         else:
                             denom = 1.0 / (va + vb + vc)
                             v = vb * denom
                             w = vc * denom
                             closest = v0 + v * ab + w * ac
+                            region = int(TRI_REGION.FACE)
+    return closest, region
+
+
+@qd.func
+def closest_point_on_triangle(
+    point: qd.types.vector(3), v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.types.vector(3)
+) -> qd.types.vector(3):
+    """Return the closest point on a triangle to a query point."""
+    closest, _ = closest_point_on_triangle_with_region(point, v0, v1, v2)
     return closest
 
 

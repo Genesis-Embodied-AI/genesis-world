@@ -1040,7 +1040,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.dyn_info.geoms,
                 self.rigid_solver.rigid_info,
                 self.rigid_solver.collider.sdf.sdf_info,
-                self.rigid_solver.collider.collider_config,
             )
 
     def couple(self) -> None:
@@ -1062,7 +1061,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.legacy_coupler_info,
                 self.mpm_solver.mpm_config,
                 self.legacy_coupler_config,
-                self.rigid_solver.collider.collider_config,
                 self.mpm_solver.force_fields,
                 is_backward=False,
             )
@@ -1095,7 +1093,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.dyn_info.geoms,
                 self.rigid_solver.rigid_info,
                 self.rigid_solver.collider.sdf.sdf_info,
-                self.rigid_solver.collider.collider_config,
             )
 
             # 1-way: animate particles by links, over the substep interval and no faster than the clamp allows.
@@ -1122,7 +1119,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.collider.sdf.sdf_info,
                 self.legacy_coupler_info,
                 self.legacy_coupler_config,
-                self.rigid_solver.collider.collider_config,
             )
 
     @property
@@ -1167,7 +1163,6 @@ def func_rigid_geom_influence(
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
-    collider_config: qd.template(),
     skip_weak_normal: qd.template(),
 ):
     """
@@ -1187,9 +1182,7 @@ def func_rigid_geom_influence(
     if qd.static(skip_weak_normal):
         is_normal_needed = influence > legacy_coupler_info.INFLUENCE_MIN[None]
     if is_normal_needed:
-        normal_rigid = sdf.func_normal_world(
-            i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
-        )
+        normal_rigid = sdf.func_normal_world(i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info)
     return sd, influence, normal_rigid
 
 
@@ -1208,7 +1201,6 @@ def func_point_vel_after_collisions_with_rigid_geoms(
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     mpm_config: qd.template(),
-    collider_config: qd.template(),
     is_backward: qd.template(),
 ):
     """
@@ -1228,7 +1220,6 @@ def func_point_vel_after_collisions_with_rigid_geoms(
                 rigid_info,
                 sdf_info,
                 legacy_coupler_info,
-                collider_config,
                 skip_weak_normal=True,
             )
             if influence > legacy_coupler_info.INFLUENCE_MIN[None]:
@@ -1296,7 +1287,6 @@ def kernel_mpm_grid_update(
     legacy_coupler_info: LegacyCouplerInfo,
     mpm_config: qd.template(),
     legacy_coupler_config: qd.template(),
-    collider_config: qd.template(),
     force_fields: qd.template(),
     is_backward: qd.template(),
 ):
@@ -1338,7 +1328,6 @@ def kernel_mpm_grid_update(
                     sdf_info,
                     legacy_coupler_info,
                     mpm_config,
-                    collider_config,
                     is_backward,
                 )
 
@@ -1384,7 +1373,6 @@ def kernel_mpm_surface_to_particle(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """Update the normal of the rigid geoms each active MPM particle sees, as long as it stays on the same side."""
     for i_p, i_b in qd.ndrange(
@@ -1401,7 +1389,6 @@ def kernel_mpm_surface_to_particle(
                         geoms_info,
                         rigid_info,
                         sdf_info,
-                        collider_config,
                     )
                     # The normal is updated as long as the particle stays on the same side of the geom
                     if sdf_normal.dot(mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b]) >= 0:
@@ -1424,7 +1411,6 @@ def kernel_fem_surface_force(
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     legacy_coupler_config: qd.template(),
-    collider_config: qd.template(),
 ):
     """Update the velocity of the surface vertices of the FEM entities by their collisions with the other solvers."""
     # TODO: all collisions are on vertices instead of surface and edge
@@ -1457,7 +1443,6 @@ def kernel_fem_surface_force(
                         rigid_info,
                         sdf_info,
                         legacy_coupler_info,
-                        collider_config,
                         skip_weak_normal=True,
                     )
                     if influence > legacy_coupler_info.INFLUENCE_MIN[None]:
@@ -1588,7 +1573,6 @@ def func_pbd_collide_with_rigid_geom(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """
     Push a sorted particle penetrating a rigid geom back to its surface, and apply the reaction to the geom.
@@ -1596,9 +1580,7 @@ def func_pbd_collide_with_rigid_geom(
     The particle takes the velocity of its displacement over the substep, friction left out.
     """
     sd = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
-    contact_normal = sdf.func_normal_world(
-        i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
-    )
+    contact_normal = sdf.func_normal_world(i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info)
     pos_proj = pos_world
     vel_proj = vel
     particle_radius = pbd_info.particle_size[None] / 2
@@ -1630,7 +1612,6 @@ def kernel_pbd_rigid_collide(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """Collide the sorted active PBD particles with the rigid geoms that couple."""
     for i_p_, i_b in qd.ndrange(
@@ -1655,7 +1636,6 @@ def kernel_pbd_rigid_collide(
                         geoms_info,
                         rigid_info,
                         sdf_info,
-                        collider_config,
                     )
                     pbd_state.particles_reordered.pos[i_p_, i_b] = pos
                     pbd_state.particles_reordered.vel[i_p_, i_b] = vel

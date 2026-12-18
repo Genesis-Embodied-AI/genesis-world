@@ -280,7 +280,7 @@ def _func_delta(i_t: int, i_leaf_: int, j_leaf_: int, bvh_state: BVHState) -> in
         key_i = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_]
         key_j = bvh_state.leaves_keys[i_t * n_leaves + j_leaf_]
         # The keys of one tree differ at least in their leaf bits, so the prefix is shorter than the key
-        delta = qd.math.clz(key_i ^ key_j)
+        delta = qd.cast(qd.math.clz(key_i ^ key_j), gs.qd_int)
     return delta
 
 
@@ -547,8 +547,8 @@ def build_packed_bvh(
             sizes=dict(bvh_trees=1, bvh_nodes=0, bvh_leaves=0, bvh_packed_trees=0, **sizes),
             unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root_idx, BVHPackedTrees.trees_leaf_offset): True},
         )
-    trees_leaf_start = np.cumsum(trees_n_leaves) - trees_n_leaves
-    trees_root_idx = np.cumsum(2 * trees_n_leaves - 1) - (2 * trees_n_leaves - 1)
+    trees_leaf_start = np.cumsum(trees_n_leaves, dtype=gs.np_int) - trees_n_leaves
+    trees_root_idx = np.cumsum(2 * trees_n_leaves - 1, dtype=gs.np_int) - (2 * trees_n_leaves - 1)
     trees_leaf_offset = trees_root_idx + trees_n_leaves - 1 - trees_leaf_start
     nodes_left_idx = np.empty(2 * n_leaves - n_trees, dtype=gs.np_int)
     nodes_right_idx = np.empty_like(nodes_left_idx)

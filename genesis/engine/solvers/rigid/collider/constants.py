@@ -2,7 +2,7 @@
 Constants and enums for the collider module.
 """
 
-from enum import IntEnum
+from enum import IntEnum, IntFlag, auto
 
 
 class CCD_ALGORITHM_CODE(IntEnum):
@@ -170,3 +170,32 @@ class EPA_POLY_INIT_RETURN_CODE(IntEnum):
     P3_MISSING_ORIGIN = 6
     P3_ORIGIN_ON_FACE = 7
     P4_FALLBACK3 = 9
+
+
+class MESH_REFINE_MODE(IntEnum):
+    """Exact closest-triangle refinement policy for a geometry in non-convex collision detection."""
+
+    # Non-mesh or non-watertight geometry without exact LBVH closest-triangle refinement
+    NONE = auto()
+    # Watertight curved mesh refined only when its SDF cells are coarse relative to the paired geometry
+    CURVED = auto()
+    # Watertight flat polyhedron always refined with exact LBVH closest-triangle queries and edge tracing
+    FLAT = auto()
+
+
+class NONCONVEX_PAIR_FLAG(IntFlag):
+    """Precomputed per-valid-geom-pair routing and refinement flags for non-convex collision detection."""
+
+    NONE = 0
+    # Pair belongs to the non-convex non-terrain narrowphase
+    IS_NONCONVEX = auto()
+    # Swap the ascending-index pair (i_ga < i_gb) into canonical narrowphase order
+    SWAP = auto()
+    # Route to the BVH + LBVH / edge-edge / smooth-primitive refined pass instead of the fast curved pass
+    IS_REFINED = auto()
+    # Enable exact LBVH closest-triangle refinement when testing against canonical geom a (phase 1)
+    REFINE_A = auto()
+    # Enable exact LBVH closest-triangle refinement when testing against canonical geom b (phase 0)
+    REFINE_B = auto()
+    # Both canonical geoms are flat polyhedra, planes, or boxes (enables edge-edge corner tracing)
+    IS_FLAT_PAIR = auto()

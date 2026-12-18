@@ -3043,6 +3043,179 @@ def check_exr_compression(exr_path):
     return exr_path
 
 
+# Sparse narrow-band SDF tile layout (6^3 interior centers per 8^3 padded tile) and coarse grid downsampling stride
+SDF_TILE_INNER = 6
+SDF_TILE_SIZE = SDF_TILE_INNER + 2
+SDF_TILE_VOL = SDF_TILE_SIZE**3
+SDF_COARSE_STRIDE = 4
+# Half-width of the full-resolution narrow band in units of the maximum voxel spacing
+SDF_NARROW_BAND_CELLS = 4.0
+
+
+@nb.jit(nopython=True, cache=True)
+def pack_sparse_bspline_grid(
+    values: np.ndarray, cell_size: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Prefilter an SDF grid and pack active narrow-band 8^3 tiles and a coarse far-field fallback grid.
+
+    Computes 3D interpolating quadratic B-spline coefficients via three separable tridiagonal solves, where every
+    interior node satisfies ``(1/8) c[i-1] + (6/8) c[i] + (1/8) c[i+1] = values[i]`` with ``c[0] = values[0]`` and
+    ``c[N-1] = values[N-1]``. Linear fields are reproduced identically and smooth fields achieve O(h^3) value accuracy
+    with a conservative C1 gradient.
+
+    Returns
+    -------
+    tile_idx : np.ndarray
+        Flat per-tile offset into ``tiles_coeff`` (in elements, multiple of ``SDF_TILE_VOL``), or -1 outside the band.
+    tiles_coeff : np.ndarray
+        Flattened quadratic B-spline coefficients of all active narrow-band 8^3 tiles.
+    tiles_min_coeff : np.ndarray
+        Minimum B-spline coefficient of each active tile, giving an exact lower bound on every B-spline evaluation in it.
+    coarse_val : np.ndarray
+        Flattened trilinearly sampled far-field grid at stride ``SDF_COARSE_STRIDE``.
+    """
+    res = np.array(values.shape)
+    tile_res = (res + SDF_TILE_INNER - 1) // SDF_TILE_INNER
+    coarse_res = np.maximum(2, (res - 1) // SDF_COARSE_STRIDE + 1)
+
+    # Trilinearly sample the grid onto a coarser far-field fallback spanning the exact same index range [0, R - 1]
+    c_max = int(np.max(coarse_res))
+    c_base = np.empty((3, c_max), dtype=np.int64)
+    c_frac = np.empty((3, c_max), dtype=np.float64)
+    for axis in range(3):
+        n_src, n_dst = res[axis], coarse_res[axis]
+        coords = np.linspace(0.0, n_src - 1, n_dst)
+        b = np.minimum(np.floor(coords).astype(np.int64), max(n_src - 2, 0))
+        c_base[axis, :n_dst] = b
+        c_frac[axis, :n_dst] = coords - b
+
+    coarse_val = np.empty(int(np.prod(coarse_res)), dtype=values.dtype)
+    i_out = 0
+    for ix in range(coarse_res[0]):
+        x0 = c_base[0, ix]
+        x1 = min(x0 + 1, res[0] - 1)
+        wx1 = c_frac[0, ix]
+        wx0 = 1.0 - wx1
+        for iy in range(coarse_res[1]):
+            y0 = c_base[1, iy]
+            y1 = min(y0 + 1, res[1] - 1)
+            wy1 = c_frac[1, iy]
+            wy0 = 1.0 - wy1
+            w00, w01, w10, w11 = wx0 * wy0, wx0 * wy1, wx1 * wy0, wx1 * wy1
+            for iz in range(coarse_res[2]):
+                z0 = c_base[2, iz]
+                z1 = min(z0 + 1, res[2] - 1)
+                wz1 = c_frac[2, iz]
+                v0 = (
+                    w00 * values[x0, y0, z0]
+                    + w01 * values[x0, y1, z0]
+                    + w10 * values[x1, y0, z0]
+                    + w11 * values[x1, y1, z0]
+                )
+                v1 = (
+                    w00 * values[x0, y0, z1]
+                    + w01 * values[x0, y1, z1]
+                    + w10 * values[x1, y0, z1]
+                    + w11 * values[x1, y1, z1]
+                )
+                coarse_val[i_out] = (1.0 - wz1) * v0 + wz1 * v1
+                i_out += 1
+
+    tile_idx = np.full(int(np.prod(tile_res)), -1, dtype=np.int32)
+    if np.any(res < 3):
+        return tile_idx, np.empty(0, dtype=values.dtype), np.empty(0, dtype=values.dtype), coarse_val
+
+    # Separable Toeplitz tridiagonal prefilter (1/8, 6/8, 1/8); one O(max_n) factorization serves all three axes
+    n_max = int(np.max(res))
+    c_prime = np.zeros(n_max, dtype=np.float64)
+    inv_denom = np.ones(n_max, dtype=np.float64)
+    for i in range(1, n_max - 1):
+        inv_d = 1.0 / (0.75 - 0.125 * c_prime[i - 1])
+        inv_denom[i] = inv_d
+        c_prime[i] = 0.125 * inv_d
+
+    coeff = values.astype(np.float64)
+    for ix in range(1, res[0] - 1):
+        inv_d = inv_denom[ix]
+        for iy in range(res[1]):
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix - 1, iy, iz]) * inv_d
+    for ix in range(res[0] - 2, 0, -1):
+        cp = c_prime[ix]
+        for iy in range(res[1]):
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] -= cp * coeff[ix + 1, iy, iz]
+
+    for ix in range(res[0]):
+        for iy in range(1, res[1] - 1):
+            inv_d = inv_denom[iy]
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix, iy - 1, iz]) * inv_d
+        for iy in range(res[1] - 2, 0, -1):
+            cp = c_prime[iy]
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] -= cp * coeff[ix, iy + 1, iz]
+
+    for ix in range(res[0]):
+        for iy in range(res[1]):
+            for iz in range(1, res[2] - 1):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix, iy, iz - 1]) * inv_denom[iz]
+            for iz in range(res[2] - 2, 0, -1):
+                coeff[ix, iy, iz] -= c_prime[iz] * coeff[ix, iy, iz + 1]
+
+    # Identify active narrow-band 8^3 tiles (6^3 interior + 1-voxel halo on each side, edge-clamped at grid bounds)
+    band = SDF_NARROW_BAND_CELLS * np.max(cell_size)
+    n_active = 0
+    for tx in range(tile_res[0]):
+        x_lo, x_hi = max(tx * SDF_TILE_INNER - 1, 0), min(tx * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[0])
+        for ty in range(tile_res[1]):
+            y_lo, y_hi = max(ty * SDF_TILE_INNER - 1, 0), min(ty * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[1])
+            for tz in range(tile_res[2]):
+                z_lo, z_hi = max(tz * SDF_TILE_INNER - 1, 0), min(tz * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[2])
+                is_active = False
+                for gx in range(x_lo, x_hi):
+                    for gy in range(y_lo, y_hi):
+                        for gz in range(z_lo, z_hi):
+                            if abs(values[gx, gy, gz]) <= band:
+                                is_active = True
+                                break
+                        if is_active:
+                            break
+                    if is_active:
+                        break
+                if is_active:
+                    tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz] = n_active * SDF_TILE_VOL
+                    n_active += 1
+
+    tiles_coeff = np.empty(n_active * SDF_TILE_VOL, dtype=values.dtype)
+    tiles_min_coeff = np.empty(n_active, dtype=values.dtype)
+    for tx in range(tile_res[0]):
+        x_base = tx * SDF_TILE_INNER - 1
+        for ty in range(tile_res[1]):
+            y_base = ty * SDF_TILE_INNER - 1
+            for tz in range(tile_res[2]):
+                tile_base = tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz]
+                if tile_base < 0:
+                    continue
+                z_base = tz * SDF_TILE_INNER - 1
+                tile_min = np.inf
+                i_local = tile_base
+                for lx in range(SDF_TILE_SIZE):
+                    gx = min(max(x_base + lx, 0), res[0] - 1)
+                    for ly in range(SDF_TILE_SIZE):
+                        gy = min(max(y_base + ly, 0), res[1] - 1)
+                        for lz in range(SDF_TILE_SIZE):
+                            gz = min(max(z_base + lz, 0), res[2] - 1)
+                            tiles_coeff[i_local] = coeff[gx, gy, gz]
+                            val = tiles_coeff[i_local]
+                            if val < tile_min:
+                                tile_min = val
+                            i_local += 1
+                tiles_min_coeff[tile_base // SDF_TILE_VOL] = tile_min
+
+    return tile_idx, tiles_coeff, tiles_min_coeff, coarse_val
+
+
 def sdf_grid_to_trimesh(sdf_val: np.ndarray, T_mesh_to_sdf: np.ndarray) -> trimesh.Trimesh:
     """Return the zero level set of a signed distance field (SDF) grid, in the frame of its mesh.
 
