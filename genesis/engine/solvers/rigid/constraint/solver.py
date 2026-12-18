@@ -654,10 +654,12 @@ def _func_contact_row_direction(
     lin_dir = -normal
     ang_dir = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(rigid_config.enable_elliptic_friction):
+        # A zero sliding coefficient zeroes both tangent rows like the torsional and rolling rows below, so a
+        # frictionless contact carries a pure normal row without leaking viscous tangential drag.
         if i_row_ == 1:
-            lin_dir = d1
+            lin_dir = d1 if friction > 0.0 else qd.Vector.zero(gs.qd_float, 3)
         elif i_row_ == 2:
-            lin_dir = d2
+            lin_dir = d2 if friction > 0.0 else qd.Vector.zero(gs.qd_float, 3)
         if qd.static(rigid_config.enable_torsional_friction):
             # The spin axis opposes the contact normal like the normal row. A zero coefficient must zero the whole
             # row: the cone never bounds a zero-weighted axis, so its regularization alone would leak a spurious
@@ -673,8 +675,14 @@ def _func_contact_row_direction(
                 if friction_rolling > 0.0:
                     ang_dir = d1 if i_row_ == 4 else d2
     else:
-        d = (2 * (i_row_ % 2) - 1) * (d1 if i_row_ < 2 else d2)
-        lin_dir = d * friction - normal
+        if i_row_ < 4:
+            if friction > 0.0:
+                d = (2 * (i_row_ % 2) - 1) * (d1 if i_row_ < 2 else d2)
+                lin_dir = d * friction - normal
+            elif i_row_ > 0 or friction_torsional > 0.0 or friction_rolling > 0.0:
+                # Without sliding friction, keep row 0 as a single pure-normal row when no angular pyramid rows
+                # carry the normal; otherwise zero rows 0..3 so active angular pairs alone bear the normal load.
+                lin_dir = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(rigid_config.enable_torsional_friction):
             # A zero coefficient zeroes the pair (aref alongside, see _func_add_contact_row): the rows would
             # otherwise degenerate to two extra pure-normal rows that stiffen the normal response and report phantom
@@ -692,6 +700,98 @@ def _func_contact_row_direction(
                     lin_dir = -normal
                     ang_dir = ((2 * (i_row_ % 2) - 1) * friction_rolling) * (d1 if i_row_ < 8 else d2)
     return lin_dir, ang_dir
+
+
+@qd.func
+def _func_write_contact_row_params(
+    i_row: int,
+    i_row_: int,
+    i_b: int,
+    invweight: float,
+    jac_qvel: float,
+    penetration: float,
+    sol_params: qd.types.vector(7),
+    friction: float,
+    friction_torsional: float,
+    friction_rolling: float,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Write diag, aref, efc_D (and efc_frictionloss under elliptic cone) for one contact constraint row."""
+    EPS = rigid_info.EPS[None]
+    diag = gs.qd_float(0.0)
+    aref = gs.qd_float(0.0)
+    if qd.static(rigid_config.enable_elliptic_friction):
+        # Friction rows carry no positional error (pure damping reference); the normal row references the penetration
+        # depth. The impedance is shared (it depends only on penetration), and the friction rows are impratio times
+        # stiffer than the normal row (R_t = R_n / impratio), matching MuJoCo's elliptic cone.
+        pos_ref = -penetration if i_row_ == 0 else gs.qd_float(0.0)
+        imp, aref = gu.func_imp_aref(sol_params, -penetration, jac_qvel, pos_ref)
+        diag = invweight * (1 - imp) / imp
+        if i_row_ > 0:
+            diag = diag / rigid_info.impratio[None]
+        # Under convex resolution, the head row stores the cone's master coefficient so a zero sliding coefficient
+        # paired with torsional or rolling friction still scales the active ellipsoid axes without dividing by zero.
+        friction_ref = friction
+        if qd.static(not rigid_config.enable_signorini_contact):
+            if friction_ref <= 0.0:
+                if qd.static(rigid_config.enable_torsional_friction):
+                    friction_ref = qd.max(friction_ref, friction_torsional)
+                if qd.static(rigid_config.enable_rolling_friction):
+                    friction_ref = qd.max(friction_ref, friction_rolling)
+        efc_frictionloss = friction_ref if i_row_ == 0 else gs.qd_float(0.0)
+        if qd.static(rigid_config.enable_torsional_friction):
+            # The mu ratio lives in the spin row's regularization (jacobian unscaled), matching MuJoCo's elliptic
+            # cone: it is what bounds the torsional torque at friction_torsional times the normal force once every
+            # axis shares one ellipsoid. The 'signorini' resolution bounds each block by its own coefficient
+            # explicitly, so rescaling there would only distort the row's stick stiffness. A zero coefficient keeps
+            # the shared regularization: the row is zeroed at the source, so the value just has to stay finite.
+            if i_row_ == 3:
+                if qd.static(not rigid_config.enable_signorini_contact):
+                    if friction_torsional > 0.0:
+                        diag = diag * friction_ref**2 / friction_torsional**2
+                efc_frictionloss = friction_torsional
+        if qd.static(rigid_config.enable_rolling_friction):
+            # The rolling rows carry the mu ratio in their regularization like the spin row.
+            if i_row_ >= 4:
+                if qd.static(not rigid_config.enable_signorini_contact):
+                    if friction_rolling > 0.0:
+                        diag = diag * friction_ref**2 / friction_rolling**2
+                efc_frictionloss = friction_rolling
+        constraint_state.efc_frictionloss[i_row, i_b] = efc_frictionloss
+    else:
+        imp, aref = gu.func_imp_aref(sol_params, -penetration, jac_qvel, -penetration)
+        if friction > 0.0:
+            # MuJoCo's regularized pyramid impedance: impratio shrinks the effective cone coefficient
+            # (mu_reg^2 = mu^2 / impratio), stiffening the friction-mixed rows. Because every pyramid row mixes the
+            # normal direction, a high ratio also stiffens the normal response - the reason to raise impratio with
+            # the elliptic cone instead.
+            friction_sq_reg = friction * friction / rigid_info.impratio[None]
+            diag = invweight + friction_sq_reg * invweight
+            diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
+        else:
+            has_ang_friction = friction_torsional > 0.0 or friction_rolling > 0.0
+            diag = invweight * (1 - imp) / imp
+            if has_ang_friction:
+                # Active angular pyramid pairs split the normal load across two opposing edges, so doubling diag
+                # keeps the effective normal impedance equal to a single pure-normal row.
+                diag = 2.0 * diag
+            if i_row_ < 4 and (i_row_ > 0 or has_ang_friction):
+                aref = gs.qd_float(0.0)
+        if qd.static(rigid_config.enable_torsional_friction):
+            # A zeroed torsional pair (see _func_contact_row_direction) must also drop the positional reference:
+            # with it, the zero-jacobian rows would carry a phantom force that pollutes the reported contact force.
+            if i_row_ >= 4 and i_row_ < 6 and friction_torsional <= 0.0:
+                aref = gs.qd_float(0.0)
+        if qd.static(rigid_config.enable_rolling_friction):
+            # A zeroed rolling pair drops its positional reference like the torsional pair.
+            if i_row_ >= 6 and friction_rolling <= 0.0:
+                aref = gs.qd_float(0.0)
+    diag = qd.max(diag, EPS)
+    constraint_state.diag[i_row, i_b] = diag
+    constraint_state.aref[i_row, i_b] = aref
+    constraint_state.efc_D[i_row, i_b] = 1 / diag
 
 
 @qd.func
@@ -808,62 +908,21 @@ def _func_add_contact_row(
     constraint_state.jac_n_dofs[i_row, i_b] = n_dofs_row
     _func_sort_relevant_dofs_descending(i_row, i_b, n_dofs_row, constraint_state, rigid_config)
 
-    diag = gs.qd_float(0.0)
-    aref = gs.qd_float(0.0)
-    if qd.static(rigid_config.enable_elliptic_friction):
-        # Friction rows carry no positional error (pure damping reference); the normal row references the penetration
-        # depth. The impedance is shared (it depends only on penetration), and the friction rows are impratio times
-        # stiffer than the normal row (R_t = R_n / impratio), matching MuJoCo's elliptic cone.
-        pos_ref = -contact_data_penetration if i_row_ == 0 else 0.0
-        imp, aref = gu.func_imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
-        diag = invweight * (1 - imp) / imp
-        if i_row_ > 0:
-            diag = diag / rigid_info.impratio[None]
-        # The cone solver reads the contact friction coefficient off the head (normal) row, and the torsional and
-        # rolling ones off their own rows.
-        efc_frictionloss = contact_data_friction if i_row_ == 0 else gs.qd_float(0.0)
-        if qd.static(rigid_config.enable_torsional_friction):
-            # The mu ratio lives in the spin row's regularization (jacobian unscaled), matching MuJoCo's elliptic
-            # cone: it is what bounds the torsional torque at friction_torsional times the normal force once every
-            # axis shares one ellipsoid. The 'signorini' resolution bounds each block by its own coefficient
-            # explicitly, so rescaling there would only distort the row's stick stiffness. A zero coefficient keeps
-            # the shared regularization: the row is zeroed at the source, so the value just has to stay finite.
-            if i_row_ == 3:
-                if qd.static(not rigid_config.enable_signorini_contact):
-                    if contact_data_friction_torsional > 0.0:
-                        diag = diag * contact_data_friction**2 / contact_data_friction_torsional**2
-                efc_frictionloss = contact_data_friction_torsional
-        if qd.static(rigid_config.enable_rolling_friction):
-            # The rolling rows carry the mu ratio in their regularization like the spin row.
-            if i_row_ >= 4:
-                if qd.static(not rigid_config.enable_signorini_contact):
-                    if contact_data_friction_rolling > 0.0:
-                        diag = diag * contact_data_friction**2 / contact_data_friction_rolling**2
-                efc_frictionloss = contact_data_friction_rolling
-        constraint_state.efc_frictionloss[i_row, i_b] = efc_frictionloss
-    else:
-        imp, aref = gu.func_imp_aref(
-            contact_data_sol_params, -contact_data_penetration, jac_qvel, -contact_data_penetration
-        )
-        # MuJoCo's regularized pyramid impedance: impratio shrinks the effective cone coefficient (mu_reg^2 = mu^2 /
-        # impratio), stiffening the friction-mixed rows. Because every pyramid row mixes the normal direction, a high
-        # ratio also stiffens the normal response - the reason to raise impratio with the elliptic cone instead.
-        friction_sq_reg = contact_data_friction * contact_data_friction / rigid_info.impratio[None]
-        diag = invweight + friction_sq_reg * invweight
-        diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
-        if qd.static(rigid_config.enable_torsional_friction):
-            # A zeroed torsional pair (see _func_contact_row_direction) must also drop the positional reference:
-            # with it, the zero-jacobian rows would carry a phantom force that pollutes the reported contact force.
-            if i_row_ >= 4 and i_row_ < 6 and contact_data_friction_torsional <= 0.0:
-                aref = gs.qd_float(0.0)
-        if qd.static(rigid_config.enable_rolling_friction):
-            # A zeroed rolling pair drops its positional reference like the torsional pair.
-            if i_row_ >= 6 and contact_data_friction_rolling <= 0.0:
-                aref = gs.qd_float(0.0)
-    diag = qd.max(diag, EPS)
-    constraint_state.diag[i_row, i_b] = diag
-    constraint_state.aref[i_row, i_b] = aref
-    constraint_state.efc_D[i_row, i_b] = 1 / diag
+    _func_write_contact_row_params(
+        i_row,
+        i_row_,
+        i_b,
+        invweight,
+        jac_qvel,
+        contact_data_penetration,
+        contact_data_sol_params,
+        contact_data_friction,
+        contact_data_friction_torsional,
+        contact_data_friction_rolling,
+        constraint_state,
+        rigid_info,
+        rigid_config,
+    )
 
 
 @qd.func
@@ -1022,53 +1081,21 @@ def _func_add_contact_constraints_per_contact(
                 for i_d_ in range(n_dofs_row):
                     i_d = constraint_state.jac_dofs_idx[i_row_start, i_d_, i_b]
                     jac_qvel = jac_qvel + constraint_state.jac[i_row, i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-                diag = gs.qd_float(0.0)
-                aref = gs.qd_float(0.0)
-                if qd.static(rigid_config.enable_elliptic_friction):
-                    # Friction rows carry no positional error (pure damping reference) and are impratio times stiffer
-                    # than the normal row; the head (normal) row stores the contact friction for the cone solver.
-                    pos_ref = -contact_data_penetration if i_row_ == 0 else 0.0
-                    imp, aref = gu.func_imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
-                    diag = invweight * (1 - imp) / imp
-                    if i_row_ > 0:
-                        diag = diag / rigid_info.impratio[None]
-                    efc_frictionloss = contact_data_friction if i_row_ == 0 else gs.qd_float(0.0)
-                    if qd.static(rigid_config.enable_torsional_friction):
-                        # Spin-row regularization and torsional coefficient storage: see _func_add_contact_row.
-                        if i_row_ == 3:
-                            if qd.static(not rigid_config.enable_signorini_contact):
-                                if contact_data_friction_torsional > 0.0:
-                                    diag = diag * contact_data_friction**2 / contact_data_friction_torsional**2
-                            efc_frictionloss = contact_data_friction_torsional
-                    if qd.static(rigid_config.enable_rolling_friction):
-                        # Rolling-row regularization and coefficient storage: see _func_add_contact_row.
-                        if i_row_ >= 4:
-                            if qd.static(not rigid_config.enable_signorini_contact):
-                                if contact_data_friction_rolling > 0.0:
-                                    diag = diag * contact_data_friction**2 / contact_data_friction_rolling**2
-                            efc_frictionloss = contact_data_friction_rolling
-                    constraint_state.efc_frictionloss[i_row, i_b] = efc_frictionloss
-                else:
-                    imp, aref = gu.func_imp_aref(
-                        contact_data_sol_params, -contact_data_penetration, jac_qvel, -contact_data_penetration
-                    )
-                    # MuJoCo's regularized pyramid impedance: impratio shrinks the effective cone coefficient
-                    # (mu_reg^2 = mu^2 / impratio), stiffening the friction-mixed rows.
-                    friction_sq_reg = contact_data_friction * contact_data_friction / rigid_info.impratio[None]
-                    diag = invweight + friction_sq_reg * invweight
-                    diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
-                    if qd.static(rigid_config.enable_torsional_friction):
-                        # A zeroed torsional pair drops its positional reference: see _func_add_contact_row.
-                        if i_row_ >= 4 and i_row_ < 6 and contact_data_friction_torsional <= 0.0:
-                            aref = gs.qd_float(0.0)
-                    if qd.static(rigid_config.enable_rolling_friction):
-                        # A zeroed rolling pair drops its positional reference: see _func_add_contact_row.
-                        if i_row_ >= 6 and contact_data_friction_rolling <= 0.0:
-                            aref = gs.qd_float(0.0)
-                diag = qd.max(diag, EPS)
-                constraint_state.diag[i_row, i_b] = diag
-                constraint_state.aref[i_row, i_b] = aref
-                constraint_state.efc_D[i_row, i_b] = 1 / diag
+                _func_write_contact_row_params(
+                    i_row,
+                    i_row_,
+                    i_b,
+                    invweight,
+                    jac_qvel,
+                    contact_data_penetration,
+                    contact_data_sol_params,
+                    contact_data_friction,
+                    contact_data_friction_torsional,
+                    contact_data_friction_rolling,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                )
 
 
 @qd.func
@@ -4593,24 +4620,29 @@ def _func_cone_zone(rows_jaref, mu: float, rows_friction, latch: float, rigid_co
         if N <= 0.0:
             zone = 0
     else:
-        N = mu * rows_jaref[0]
-        T_sq = gs.qd_float(0.0)
-        for i in qd.static(range(1, rows_jaref.n)):
-            T_i = rows_friction[i] * rows_jaref[i]
-            T_sq = T_sq + T_i**2
-        T = qd.sqrt(T_sq)
-        # A residual on the polar boundary leaves the sign of mu * N + T to rounding, and the two zones supply
-        # different curvature models, so two rigidly rotated copies of one scene take different search directions from
-        # the same iterate. Claiming the band for the coupled zone keeps the choice a property of the geometry: force
-        # and cost agree across the boundary, only the Hessian differs. The reference behaviour keeps the bare sign.
-        POLAR_TIE_RATIO = qd.static(1e-3)
-        polar_tie_tol = gs.qd_float(0.0)
-        if qd.static(not rigid_config.enable_mujoco_compatibility):
-            polar_tie_tol = POLAR_TIE_RATIO * T
-        if N >= mu * T or (T <= 0.0 and N >= 0.0):
-            zone = 0
-        elif mu * N + T <= -polar_tie_tol or (T <= 0.0 and N < 0.0):
-            zone = 1
+        if mu <= 0.0:
+            # A completely frictionless contact reduces to a single unilateral normal row; never enter the coupled
+            # middle zone, whose impedance divides by mu^2.
+            zone = 0 if rows_jaref[0] >= 0.0 else 1
+        else:
+            N = mu * rows_jaref[0]
+            T_sq = gs.qd_float(0.0)
+            for i in qd.static(range(1, rows_jaref.n)):
+                T_i = rows_friction[i] * rows_jaref[i]
+                T_sq = T_sq + T_i**2
+            T = qd.sqrt(T_sq)
+            # A residual on the polar boundary leaves the sign of mu * N + T to rounding, and the two zones supply
+            # different curvature models, so two rigidly rotated copies of one scene take different search directions from
+            # the same iterate. Claiming the band for the coupled zone keeps the choice a property of the geometry: force
+            # and cost agree across the boundary, only the Hessian differs. The reference behaviour keeps the bare sign.
+            POLAR_TIE_RATIO = qd.static(1e-3)
+            polar_tie_tol = gs.qd_float(0.0)
+            if qd.static(not rigid_config.enable_mujoco_compatibility):
+                polar_tie_tol = POLAR_TIE_RATIO * T
+            if N >= mu * T or (T <= 0.0 and N >= 0.0):
+                zone = 0
+            elif mu * N + T <= -polar_tie_tol or (T <= 0.0 and N < 0.0):
+                zone = 1
     return zone, N, T
 
 

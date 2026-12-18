@@ -1882,6 +1882,45 @@ def _postprocess_collision_geoms_impl(
             else:
                 fusion_groups.append([i])
 
+        # On the convex path, split each contact-parameter sub-group into connected components of overlapping
+        # link-space bounding boxes before fusion. Fusing spatially disjoint geoms (such as separate static obstacles
+        # on worldbody) inflates the union bounding box that CoACD normalizes its concavity threshold against and
+        # starves its convex-hull budget, flattening concave features into convex hulls.
+        if convexify:
+            split_groups: list[list[int]] = []
+            for fusion_group in fusion_groups:
+                if len(fusion_group) == 1 or not any(geoms_must_decompose[i] for i in fusion_group):
+                    split_groups.append(fusion_group)
+                    continue
+                aabbs = []
+                for i in fusion_group:
+                    g_info = g_infos[i]
+                    verts_link = gu.transform_by_trans_quat(
+                        g_info["mesh"].verts,
+                        g_info.get("pos", gu.zero_pos()),
+                        g_info.get("quat", gu.identity_quat()),
+                    )
+                    aabbs.append((verts_link.min(axis=0), verts_link.max(axis=0)))
+                visited = [False] * len(fusion_group)
+                for start in range(len(fusion_group)):
+                    if visited[start]:
+                        continue
+                    visited[start] = True
+                    stack = [start]
+                    component = []
+                    while stack:
+                        u = stack.pop()
+                        component.append(fusion_group[u])
+                        u_min, u_max = aabbs[u]
+                        for v in range(len(fusion_group)):
+                            if not visited[v]:
+                                v_min, v_max = aabbs[v]
+                                if np.all(u_min <= v_max + gs.EPS) and np.all(v_min <= u_max + gs.EPS):
+                                    visited[v] = True
+                                    stack.append(v)
+                    split_groups.append(component)
+            fusion_groups = split_groups
+
         fused_infos = []
         geoms_is_fused = []
         for fusion_group in fusion_groups:

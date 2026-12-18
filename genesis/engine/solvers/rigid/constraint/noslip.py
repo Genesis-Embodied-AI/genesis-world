@@ -376,7 +376,7 @@ def func_noslip_update_row(
                     else:
                         A_block[1, 1] = dot
 
-            if i_row_ == 1:
+            if i_row_ == 1 and A_block[0, 0] >= EPS and A_block[1, 1] >= EPS:
                 A_block[1, 0] = A_block[0, 1]
                 for i in qd.static(range(2)):
                     res[i] = (

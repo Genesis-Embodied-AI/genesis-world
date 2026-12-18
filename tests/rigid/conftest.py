@@ -536,6 +536,66 @@ def decompose_fusion_groups(asset_tmp_path):
 
 
 @pytest.fixture(scope="session")
+def disjoint_concave_supports(asset_tmp_path):
+    """Generate an MJCF model with four spatially disjoint supports on worldbody (one convex pyramid and three concave
+    surfaces: V-crack, square hole, saddle) and four prismatic-guided pyramid probes released above them."""
+    width = 0.04
+    height = 3.0 * width
+    slope = height / (0.5 * width)
+    half = 0.8 * width
+    perimeter = half * np.array(((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)))
+    xy = np.vstack((np.zeros((1, 2)), perimeter))
+    n = len(xy)
+    top = np.array([(0, i, (i % 8) + 1) for i in range(1, n)], dtype=np.int32)
+    faces = [tuple(f) for f in top] + [tuple(f[::-1] + n) for f in top]
+    for _, i, j in top:
+        faces.extend(((i, i + n, j + n), (i, j + n, j)))
+    faces_arr = np.array(faces, dtype=np.int32)
+
+    features = (
+        ("spike_on_spike", lambda x, y: -slope * max(abs(x), abs(y))),
+        ("spike_in_crack", lambda x, y: abs(x)),
+        ("spike_in_hole", lambda x, y: max(abs(x), abs(y))),
+        ("spike_on_saddle", lambda x, y: abs(x) - abs(y)),
+    )
+
+    probe_verts = np.array(
+        [
+            (-0.5 * width, -0.5 * width, 0.25 * height),
+            (0.5 * width, -0.5 * width, 0.25 * height),
+            (0.5 * width, 0.5 * width, 0.25 * height),
+            (-0.5 * width, 0.5 * width, 0.25 * height),
+            (0.0, 0.0, -0.75 * height),
+        ],
+        dtype=np.float64,
+    )
+    probe_mesh = trimesh.Trimesh(vertices=probe_verts).convex_hull
+    probe_path = asset_tmp_path / "feature_probe.obj"
+    if not probe_path.exists():
+        probe_mesh.export(probe_path)
+
+    mjcf = ET.Element("mujoco", model="disjoint_concave_supports")
+    asset = ET.SubElement(mjcf, "asset")
+    ET.SubElement(asset, "mesh", name="probe", file=str(probe_path))
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    release_gap = 0.012
+    tip_offset = 0.75 * height
+    for idx, (name, height_fn) in enumerate(features):
+        upper = np.column_stack((xy, [height_fn(x, y) for x, y in xy]))
+        lower = np.column_stack((xy, np.full(n, np.min(upper[:, 2]) - 0.25 * width)))
+        support_path = asset_tmp_path / f"feature_support_{name}.obj"
+        if not support_path.exists():
+            trimesh.Trimesh(np.vstack((upper, lower)), faces_arr, process=False).export(support_path)
+        ET.SubElement(asset, "mesh", name=name, file=str(support_path))
+        y = 0.4 * idx
+        ET.SubElement(worldbody, "geom", type="mesh", mesh=name, pos=f"0 {y} 0", friction="0 0 0")
+        body = ET.SubElement(worldbody, "body", name=f"probe_{name}", pos=f"0 {y} {tip_offset + release_gap}")
+        ET.SubElement(body, "joint", name=f"guide_{name}", type="slide", axis="0 0 1")
+        ET.SubElement(body, "geom", type="mesh", mesh="probe", density="1000", friction="0 0 0")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def mjcf_include_default_and_asset_mesh(asset_tmp_path):
     """Scene MJCF that <include>s a subdirectory model mixing a file-less <default> mesh class with a real <asset>
     mesh, so the include preprocessing must rewrite only the asset mesh path (relative to the included file). Returns

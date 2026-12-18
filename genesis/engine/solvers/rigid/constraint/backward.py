@@ -505,8 +505,10 @@ def kernel_manual_add_contact_constraints_bw(
 
             # diag = diag_scale * (1-imp)/imp with the impratio-regularized cone coefficient of the forward:
             # friction_sq_reg = friction^2 / impratio (see func_add_contact_constraints in solver.py).
-            friction_sq_reg = friction * friction / rigid_info.impratio[None]
-            diag_scale = (invweight + friction_sq_reg * invweight) * 2.0 * friction_sq_reg
+            diag_scale = invweight
+            if friction > 0.0:
+                friction_sq_reg = friction * friction / rigid_info.impratio[None]
+                diag_scale = (invweight + friction_sq_reg * invweight) * 2.0 * friction_sq_reg
             diag_raw = diag_scale * (1.0 - imp) / imp
             diag = qd.max(diag_raw, EPS)
 
@@ -526,80 +528,81 @@ def kernel_manual_add_contact_constraints_bw(
             # Offset past equality + frictionloss.
             nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
             for i_row_ in range(qd.static(rigid_config.rows_per_contact)):
-                sign_d = gs.qd_float(2 * (i_row_ % 2) - 1)
-                d = sign_d * d1 if i_row_ < 2 else sign_d * d2
-                lin_dir = d * friction - normal
-                i_row = nef + i_c_ * qd.static(rigid_config.rows_per_contact) + i_row_
+                if friction > 0.0 or i_row_ == 0:
+                    sign_d = gs.qd_float(2 * (i_row_ % 2) - 1)
+                    d = sign_d * d1 if i_row_ < 2 else sign_d * d2
+                    lin_dir = d * friction - normal
+                    i_row = nef + i_c_ * qd.static(rigid_config.rows_per_contact) + i_row_
 
-                aref_grad = constraint_state.aref_grad[i_row, i_b]
-                efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
+                    aref_grad = constraint_state.aref_grad[i_row, i_b]
+                    efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
-                # aref = -damping*jac_qvel + stiffness*imp*penetration  (pos arg = -penetration)
-                d_aref_d_imp = stiffness * penetration
-                d_aref_d_penetration_direct = stiffness * imp
-                d_aref_d_jac_qvel = -damping
+                    # aref = -damping*jac_qvel + stiffness*imp*penetration  (pos arg = -penetration)
+                    d_aref_d_imp = stiffness * penetration
+                    d_aref_d_penetration_direct = stiffness * imp
+                    d_aref_d_jac_qvel = -damping
 
-                imp_grad = aref_grad * d_aref_d_imp + efc_D_grad * d_efc_D_d_imp
-                penetration_grad_row = (
-                    aref_grad * d_aref_d_penetration_direct + imp_grad * d_imp_d_imp_x * d_imp_x_d_penetration
-                )
-                penetration_grad += penetration_grad_row
-                jac_qvel_grad = aref_grad * d_aref_d_jac_qvel
-
-                # d(jac_qvel)/d(vel[i_d]) = jac[i_row, i_d]: accumulate once per relevant dof recorded by the
-                # forward row assembly - the chain walk below visits shared ancestor dofs of same-root pairs
-                # twice (see _func_append_relevant_dof in solver.py).
-                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                    qd.atomic_add(
-                        dyn_state.dofs.vel.grad[i_d, i_b], jac_qvel_grad * constraint_state.jac[i_row, i_d, i_b]
+                    imp_grad = aref_grad * d_aref_d_imp + efc_D_grad * d_efc_D_d_imp
+                    penetration_grad_row = (
+                        aref_grad * d_aref_d_penetration_direct + imp_grad * d_imp_d_imp_x * d_imp_x_d_penetration
                     )
+                    penetration_grad += penetration_grad_row
+                    jac_qvel_grad = aref_grad * d_aref_d_jac_qvel
 
-                # Reverse jac[i_row, i_d] over the kinematic chain.
-                lin_dir_grad = gs.qd_vec3(0.0, 0.0, 0.0)
-                for i_side in range(2):
-                    sign = gs.qd_float(-1.0)
-                    i_l = i_la
-                    if i_side == 1:
-                        sign = gs.qd_float(1.0)
-                        i_l = i_lb
-                    while i_l > -1:
-                        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                    # d(jac_qvel)/d(vel[i_d]) = jac[i_row, i_d]: accumulate once per relevant dof recorded by the
+                    # forward row assembly - the chain walk below visits shared ancestor dofs of same-root pairs
+                    # twice (see _func_append_relevant_dof in solver.py).
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        qd.atomic_add(
+                            dyn_state.dofs.vel.grad[i_d, i_b], jac_qvel_grad * constraint_state.jac[i_row, i_d, i_b]
+                        )
 
-                            cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-                            cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
-                            offset = contact_pos - dyn_state.links.root_COM[i_l, i_b]
-                            vel_motion = cdof_vel - offset.cross(cdof_ang)
+                    # Reverse jac[i_row, i_d] over the kinematic chain.
+                    lin_dir_grad = gs.qd_vec3(0.0, 0.0, 0.0)
+                    for i_side in range(2):
+                        sign = gs.qd_float(-1.0)
+                        i_l = i_la
+                        if i_side == 1:
+                            sign = gs.qd_float(1.0)
+                            i_l = i_lb
+                        while i_l > -1:
+                            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+                                i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
 
-                            jac_grad = (
-                                constraint_state.jac_grad[i_row, i_d, i_b]
-                                + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
-                            )
+                                cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+                                cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
+                                offset = contact_pos - dyn_state.links.root_COM[i_l, i_b]
+                                vel_motion = cdof_vel - offset.cross(cdof_ang)
 
-                            # jac_contrib = (sign * vel_motion) . lin_dir
-                            lin_dir_grad += jac_grad * sign * vel_motion
-                            # dL/d(vel_motion)
-                            vel_motion_grad = jac_grad * sign * lin_dir
+                                jac_grad = (
+                                    constraint_state.jac_grad[i_row, i_d, i_b]
+                                    + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
+                                )
 
-                            # vel_motion = cdof_vel - offset x cdof_ang
-                            qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], vel_motion_grad)
-                            qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], offset.cross(vel_motion_grad))
-                            # dL/d(offset)
-                            offset_grad = -cdof_ang.cross(vel_motion_grad)
-                            pos_grad += offset_grad
-                            qd.atomic_sub(dyn_state.links.root_COM.grad[i_l, i_b], offset_grad)
+                                # jac_contrib = (sign * vel_motion) . lin_dir
+                                lin_dir_grad += jac_grad * sign * vel_motion
+                                # dL/d(vel_motion)
+                                vel_motion_grad = jac_grad * sign * lin_dir
 
-                        i_l = dyn_info.links.parent_idx[I_l]
+                                # vel_motion = cdof_vel - offset x cdof_ang
+                                qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], vel_motion_grad)
+                                qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], offset.cross(vel_motion_grad))
+                                # dL/d(offset)
+                                offset_grad = -cdof_ang.cross(vel_motion_grad)
+                                pos_grad += offset_grad
+                                qd.atomic_sub(dyn_state.links.root_COM.grad[i_l, i_b], offset_grad)
 
-                # lin_dir = d*friction - normal
-                normal_grad += -lin_dir_grad
-                d_grad = lin_dir_grad * friction
-                if i_row_ < 2:
-                    d1_grad += sign_d * d_grad
-                else:
-                    d2_grad += sign_d * d_grad
+                            i_l = dyn_info.links.parent_idx[I_l]
+
+                    # lin_dir = d*friction - normal
+                    normal_grad += -lin_dir_grad
+                    d_grad = lin_dir_grad * friction
+                    if i_row_ < 2:
+                        d1_grad += sign_d * d_grad
+                    else:
+                        d2_grad += sign_d * d_grad
 
             # Reverse qd_orthogonals: d1 = d2 x normal, d2 = normalize(d2_raw(normal)).
             d2_grad_total = d2_grad + normal.cross(d1_grad)

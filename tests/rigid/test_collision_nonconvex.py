@@ -1343,6 +1343,52 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
         assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 3
 
 
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["disjoint_concave_supports"])
+def test_disjoint_concave_meshes_drop(xml_path, show_viewer):
+    GRAVITY = 9.81
+    DT = 0.002
+    N_STEPS = 120
+    RELEASE_GAP = 0.012
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            constraint_timeconst=None,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.9, 0.6, 0.35),
+            camera_lookat=(0.0, 0.6, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    entity = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+            decimate=False,
+            convexify=True,
+            decompose_robot_error_threshold=0.0,
+            coacd_options=gs.options.CoacdOptions(
+                threshold=0.05,
+            ),
+            recompute_inertia=True,
+            align=False,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # Every probe starts RELEASE_GAP above z=0 on its support's center feature (pyramid tip, V-crack bottom,
+    # square-hole bottom, saddle origin) and must settle at q = -RELEASE_GAP rather than catching on a convexified lid.
+    assert_allclose(entity.get_dofs_position(), -RELEASE_GAP, atol=5e-4)
+    assert_allclose(entity.get_dofs_velocity(), 0.0, atol=5e-3)
+
+
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.slow
 @pytest.mark.precision("32")
