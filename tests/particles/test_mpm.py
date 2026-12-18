@@ -220,7 +220,7 @@ def test_material_dispatch(variant, show_viewer):
     elastic_twin = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.08, 0.08, 0.08),
-            pos=(0.025, 0.25, 0.2),
+            pos=(-0.1, 0.2, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             E=3e5,
@@ -238,58 +238,86 @@ def test_material_dispatch(variant, show_viewer):
             viscous=liquid_viscous,
         ),
     )
-    # The sand, the elasto-plastic blocks and the snow read the singular value decomposition
+    # The blocks below are thrown at the ground, sampled on one lattice, so that only their laws tell them apart
+    impacts = {}
+    impacts["elastic"] = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.08, 0.08, 0.08),
+            pos=(0.3, 0.3, 0.045),
+        ),
+        material=gs.materials.MPM.Elastic(
+            model=elastic_model,
+            sampler="regular",
+        ),
+    )
+    # The sand, the elasto-plastic blocks, the snow and the viscous liquid read the singular value decomposition
     if variant == "svd":
-        sand = scene.add_entity(
+        impacts["von_mises"] = scene.add_entity(
             morph=gs.morphs.Box(
                 size=(0.08, 0.08, 0.08),
-                pos=(-0.15, -0.25, 0.1),
+                pos=(-0.3, 0.3, 0.045),
             ),
-            material=gs.materials.MPM.Sand(),
-        )
-        elasto_plastic = scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(0.08, 0.08, 0.08),
-                pos=(-0.15, 0.25, 0.2),
+            material=gs.materials.MPM.ElastoPlastic(
+                sampler="regular",
             ),
-            material=gs.materials.MPM.ElastoPlastic(),
         )
-        # A low compression bound makes the yield clamp flatten the block for good on impact
-        elasto_plastic_clamp = scene.add_entity(
+        # A low compression bound makes the yield clamp flatten the block for good
+        impacts["yield_clamp"] = scene.add_entity(
             morph=gs.morphs.Box(
                 size=(0.08, 0.08, 0.08),
-                pos=(0.2, 0.25, 0.2),
+                pos=(0.1, 0.3, 0.045),
             ),
             material=gs.materials.MPM.ElastoPlastic(
                 yield_lower=5e-3,
                 use_von_mises=False,
+                sampler="regular",
             ),
         )
-        snow = scene.add_entity(
+        # The snow differs from an elasto-plastic block of the same yield bounds by its hardening under compression
+        impacts["snow"] = scene.add_entity(
             morph=gs.morphs.Box(
                 size=(0.08, 0.08, 0.08),
-                pos=(0.2, -0.25, 0.2),
-            ),
-            material=gs.materials.MPM.Snow(),
-        )
-        # A snow block differs from an elasto-plastic block of the same yield bounds by its hardening under compression
-        # alone. Both sample their particles on the same lattice.
-        snow_regular = scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(0.08, 0.08, 0.08),
-                pos=(-0.3, 0.1, 0.2),
+                pos=(-0.3, 0.0, 0.045),
             ),
             material=gs.materials.MPM.Snow(
                 sampler="regular",
             ),
         )
-        elasto_plastic_unhardened = scene.add_entity(
+        impacts["unhardened"] = scene.add_entity(
             morph=gs.morphs.Box(
                 size=(0.08, 0.08, 0.08),
-                pos=(-0.3, -0.1, 0.2),
+                pos=(-0.3, -0.3, 0.045),
             ),
             material=gs.materials.MPM.ElastoPlastic(
                 use_von_mises=False,
+                sampler="regular",
+            ),
+        )
+        impacts["sand"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.08, 0.08, 0.08),
+                pos=(0.3, 0.12, 0.045),
+            ),
+            material=gs.materials.MPM.Sand(
+                sampler="regular",
+            ),
+        )
+        impacts["viscous_liquid"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.08, 0.08, 0.08),
+                pos=(-0.05, -0.3, 0.045),
+            ),
+            material=gs.materials.MPM.Liquid(
+                viscous=True,
+                sampler="regular",
+            ),
+        )
+        impacts["liquid"] = scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.08, 0.08, 0.08),
+                pos=(0.25, -0.3, 0.045),
+            ),
+            material=gs.materials.MPM.Liquid(
                 sampler="regular",
             ),
         )
@@ -303,8 +331,11 @@ def test_material_dispatch(variant, show_viewer):
 
     init_elastic_pos = elastic.get_particles_pos()
     init_liquid_pos = liquid.get_particles_pos()
-    if variant == "svd":
-        init_snow_pos = snow.get_particles_pos()
+    init_heights = {}
+    for name, entity in impacts.items():
+        entity.set_velocity((0.0, 0.0, -2.0))
+        z = entity.get_particles_pos()[..., 2]
+        init_heights[name] = z.amax(dim=-1) - z.amin(dim=-1)
 
     for _ in range(100):
         scene.step()
@@ -321,30 +352,24 @@ def test_material_dispatch(variant, show_viewer):
     assert final_elastic_pos[..., 2].min() > -1e-3
     assert final_liquid_pos[..., 2].min() > -2e-3
 
-    # Each entity follows the law of its own material once landed: the elastic cube keeps its height, the liquid
-    # spreads, the sand slumps under its own weight while its friction holds a pile, and the elasto-plastic blocks and
-    # the snow keep the flattening of their impact.
-    elastic_height = final_elastic_pos[..., 2].amax(dim=-1) - final_elastic_pos[..., 2].amin(dim=-1)
-    liquid_height = final_liquid_pos[..., 2].amax(dim=-1) - final_liquid_pos[..., 2].amin(dim=-1)
-    assert (liquid_height < 0.9 * elastic_height).all()
+    # Each block follows the law of its own material once the impact is over. The elastic block recovers its height,
+    # the plastic ones and the sand keep part of the flattening of the impact, and the snow hardens as it compacts.
+    flattening = {}
+    for name, entity in impacts.items():
+        z = entity.get_particles_pos()[..., 2]
+        flattening[name] = 1.0 - (z.amax(dim=-1) - z.amin(dim=-1)) / init_heights[name]
+    assert (flattening["elastic"].abs() < 2e-3).all()
     if variant == "svd":
-        sand_pos = sand.get_particles_pos()
-        elasto_plastic_pos = elasto_plastic.get_particles_pos()
-        elasto_plastic_clamp_pos = elasto_plastic_clamp.get_particles_pos()
-        snow_pos = snow.get_particles_pos()
-        sand_height = sand_pos[..., 2].amax(dim=-1) - sand_pos[..., 2].amin(dim=-1)
-        elasto_plastic_height = elasto_plastic_pos[..., 2].amax(dim=-1) - elasto_plastic_pos[..., 2].amin(dim=-1)
-        clamp_height = elasto_plastic_clamp_pos[..., 2].amax(dim=-1) - elasto_plastic_clamp_pos[..., 2].amin(dim=-1)
-        init_snow_height = init_snow_pos[..., 2].amax(dim=-1) - init_snow_pos[..., 2].amin(dim=-1)
-        snow_height = snow_pos[..., 2].amax(dim=-1) - snow_pos[..., 2].amin(dim=-1)
-        assert ((0.3 * elastic_height < sand_height) & (sand_height < 0.5 * elastic_height)).all()
-        assert (elasto_plastic_height < (1.0 - 2e-2) * elastic_height).all()
-        assert (clamp_height < (1.0 - 5e-2) * elastic_height).all()
-        assert (snow_height < (1.0 - 5e-3) * init_snow_height).all()
-        # The hardened snow compresses less on impact, which keeps its particles higher
-        snow_regular_z = snow_regular.get_particles_pos()[..., 2].mean(dim=-1)
-        elasto_plastic_unhardened_z = elasto_plastic_unhardened.get_particles_pos()[..., 2].mean(dim=-1)
-        assert (snow_regular_z - elasto_plastic_unhardened_z > 2e-3).all()
+        assert (flattening["von_mises"] > 5e-2).all()
+        assert (flattening["yield_clamp"] > 1e-1).all()
+        assert (flattening["unhardened"] - flattening["snow"] > 1e-2).all()
+        assert (flattening["sand"] > 2e-1).all()
+        # The viscous liquid resists the shear that spreads the inviscid one over the ground
+        spreads = {}
+        for name in ("viscous_liquid", "liquid"):
+            xy = impacts[name].get_particles_pos()[..., :2]
+            spreads[name] = (xy - xy.mean(dim=-2, keepdim=True)).norm(dim=-1).mean(dim=-1)
+        assert (spreads["liquid"] > 2.0 * spreads["viscous_liquid"]).all()
 
 
 @pytest.mark.required
