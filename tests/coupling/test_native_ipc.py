@@ -524,8 +524,8 @@ def test_same_process_plane_and_bending_variants(is_reversed, show_viewer, cloth
 
     mesh_path, corners, _ = cloth_grid_mesh
 
-    # Scenes differing in their ground plane, their bending model and their screw-path proxies, built one after the
-    # other in one process, must each run their own kernels
+    # Scenes built one after the other in one process must each run their own kernels. The two drapes share every
+    # handler type and differ in their ground plane alone. The moving box adds quadratic bending and screw-path proxies.
     scenes_kind = ["groundless_drape", "ground_drape", "moving_box"]
     if is_reversed:
         scenes_kind.reverse()
@@ -555,7 +555,7 @@ def test_same_process_plane_and_bending_variants(is_reversed, show_viewer, cloth
                     file=mesh_path,
                 ),
                 material=gs.materials.FEM.Cloth(
-                    bending="hinge",
+                    bending="quadratic",
                     bending_E=1e6,
                 ),
             )
@@ -582,7 +582,7 @@ def test_same_process_plane_and_bending_variants(is_reversed, show_viewer, cloth
                     file=mesh_path,
                 ),
                 material=gs.materials.FEM.Cloth(
-                    bending="hinge" if scene_kind == "groundless_drape" else "quadratic",
+                    bending="hinge",
                     bending_E=1e6,
                 ),
             )
