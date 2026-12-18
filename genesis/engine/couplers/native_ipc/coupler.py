@@ -46,7 +46,6 @@ from genesis.utils.misc import (
 from .contact_system import (
     INIT_PAIR_CAPACITY_PER_ENV,
     PAIR_TRIPLETS,
-    RIGID_POINT_PAIR_TRIPLETS,
     ContactSystem,
     SurfacePrimitives,
 )
@@ -299,7 +298,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._contact_system = ContactSystem(
             n_envs=self.n_envs_,
             substep_dt=substep_dt,
-            n_cloth_vertices=self._fem_solver.n_vertices,
+            n_halfplane_vertices=self._fem_solver.n_vertices,
             surface=surface,
             halfplanes_geom_idx=halfplanes_geom_idx,
             has_moving_rigid_vertices=has_moving_proxies,
@@ -345,6 +344,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             self._newton_stages,
             predict_handlers=self._predict_handlers,
             kinematic_map_handlers=self._kinematic_map_handlers,
+            contact_system=self._contact_system,
         )
         # Inertia writes the FEM rows first, and the registration order sets the summation order of the assembly
         fem_state = self._fem_solver.fem_state
@@ -364,7 +364,10 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             self._rigid_solver_adapter.build(self._newton_stages)
         if self._rigid_contact_proxy_system is not None:
             self._rigid_contact_proxy_system.build(
-                self._newton_stages, kinematic_map_handlers=self._kinematic_map_handlers
+                self._newton_stages,
+                kinematic_map_handlers=self._kinematic_map_handlers,
+                contact_system=self._contact_system,
+                fem_partition_idx=fem_system.partition_idx,
             )
         self._contact_system.set_model(IPCContactModel())
         self._contact_system.build(self._newton_stages)
@@ -387,13 +390,14 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         n_fem_blocks = self.n_envs_ * self._fem_solver.n_vertices
         n_proxy_blocks = 2 * self.n_envs_ * len(contact_proxies.links_idx) if has_moving_proxies else 0
         init_dofs = max(3 * (n_fem_blocks + n_proxy_blocks), 3)
-        pt_slots = RIGID_POINT_PAIR_TRIPLETS if has_moving_proxies else PAIR_TRIPLETS
+        # Initial guess of the contact triplets of a pair, proxy rows taking several triplets per vertex-space block
+        pair_triplets = (2 if has_moving_proxies else 1) * PAIR_TRIPLETS
         init_triplets = max(
             n_fem_blocks
             + n_proxy_blocks
             + 6 * self.n_envs_ * self._fem_solver.n_elements
             + 20 * self.n_envs_ * self._fem_solver.n_elements
-            + (pt_slots + PAIR_TRIPLETS) * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_,
+            + 2 * pair_triplets * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_,
             64,
         )
         self._newton_rows = grow_newton_rows(init_dofs, init_triplets, n_segments, None, self._newton_rows_retired)

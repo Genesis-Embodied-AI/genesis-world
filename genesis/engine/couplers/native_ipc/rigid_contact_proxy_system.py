@@ -21,7 +21,7 @@ from genesis.engine.ipc.se3 import (
     func_proxy_constraint,
     func_proxy_maps,
 )
-from genesis.engine.numerics.bcoo import func_read_entry
+from genesis.engine.numerics.bcoo import func_read_entry, func_write_triplet
 from genesis.engine.numerics.newton import (
     LINE_SEARCH_STATE,
     NEWTON_ERROR_CODE,
@@ -36,7 +36,17 @@ from genesis.engine.solvers.rigid.data import LinksInfo, LinksState
 from genesis.options.solvers import NativeIPCCouplerOptions
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, HandlerGroup, Size, field, iter_data
 
-from .contact_system import ContactState, SurfacePrimitives, surface_area_weights
+from .contact_system import (
+    BlockRouteConfig,
+    ContactBlocks,
+    ContactInfo,
+    ContactState,
+    ContactSystem,
+    GradientRouteConfig,
+    SurfacePrimitives,
+    func_read_block,
+    surface_area_weights,
+)
 from .rigid_solver_adapter import NewtonRigidLinks, RigidSolverAdapter
 
 if TYPE_CHECKING:
@@ -224,7 +234,6 @@ def build_contact_proxies(
         vertices_body_idx=np.concatenate(vertices_body_idx),
         # Tag 1 marks rigid surfaces so rigid-rigid pairs are excluded from IPC (RigidSolver resolves them)
         vertices_tag=np.ones(n_verts, dtype=gs.np_int),
-        vertices_is_rigid=np.ones(n_verts, dtype=bool),
         edges_verts_idx=edges_verts_idx,
         edges_area_weight=edges_area_weight,
         edges_rest_length_sq=edges_rest_length_sq,
@@ -502,6 +511,145 @@ def _func_proxies_publish_contact(
 
 
 # ------------------------------------------------------------------------------------
+# ---------------------------------- contact routes ----------------------------------
+# ------------------------------------------------------------------------------------
+
+
+@qd.data_oriented
+class RigidGradientRoute:
+    """Route lifting the contact gradient of every proxy vertex onto the SE(3) rows of its proxy.
+
+    A vertex at lever r from the proxy origin adds its gradient g to the translation rows and r x g to the rotation
+    rows, along with the positive semi-definite (PSD) projection of the rotational curvature of g as one triplet.
+    """
+
+    TRIPLETS_PER_VERTEX = 1
+
+    def __init__(self, route_config: GradientRouteConfig) -> None:
+        self.route_config = route_config
+
+    @qd.func(requires_top_level=True)
+    def func_distribute(
+        self,
+        vertex_start: int,
+        vertex_end: int,
+        triplet_start: int,
+        newton_rows: NewtonRowsState,
+        contact_state: ContactState,
+        contact_info: ContactInfo,
+    ):
+        n_vertices = vertex_end - vertex_start
+        for i_v_, i_b in qd.ndrange(n_vertices, contact_state.vertices.pos.shape[1]):
+            i_v = vertex_start + i_v_
+            i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+            block = qd.Matrix.zero(gs.qd_float, 3, 3)
+            i_dof_block = i_dof
+            if not contact_state.vertices.is_fixed[i_v, i_b]:
+                gradient = contact_state.vertices.gradient[i_v, i_b]
+                lever = contact_state.vertices.pos[i_v, i_b] - contact_state.vertices.pivot[i_v, i_b]
+                func_add_vec3(newton_rows.gradient, i_dof, gradient)
+                func_add_vec3(newton_rows.gradient, i_dof + 3, lever.cross(gradient))
+                curvature = 0.5 * (gradient.outer_product(lever) + lever.outer_product(gradient)) - gradient.dot(
+                    lever
+                ) * qd.Matrix.identity(gs.qd_float, 3)
+                block = gu.qd_project_psd(
+                    curvature,
+                    3,
+                    contact_info.projection_rank_tolerance[None],
+                    contact_info.projection_eigen_tolerance[None],
+                    contact_info.projection_max_sweeps[None],
+                )
+                i_dof_block = i_dof + 3
+            i_t = triplet_start + i_b * n_vertices + i_v_
+            func_write_triplet(i_t, i_dof_block, i_dof_block, block, newton_rows.matrix, is_symmetric=True)
+
+
+@qd.data_oriented
+class RigidBlockRoute:
+    """Route projecting every contact Hessian block between two vertices of one proxy onto its SE(3) rows.
+
+    The block H between vertices at levers r_i and r_j adds H, -H [r_j]x, and -[r_i]x H [r_j]x to the translation,
+    translation-rotation, and rotation blocks of the proxy, H^T contributing alike for the mirrored pair.
+    """
+
+    TRIPLETS_PER_BLOCK = 3
+
+    def __init__(self, route_config: BlockRouteConfig) -> None:
+        self.route_config = route_config
+
+    @qd.func(requires_top_level=True)
+    def func_distribute(
+        self,
+        entry_start: int,
+        entry_end: int,
+        triplet_start: int,
+        newton_rows: NewtonRowsState,
+        contact_blocks: ContactBlocks,
+        contact_state: ContactState,
+        contact_info: ContactInfo,
+    ):
+        for i_entry in range(entry_start, entry_end):
+            i_b, i_v, j_v, block = func_read_block(i_entry, contact_blocks, contact_state)
+            i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+            skew_i = gu.qd_vec_to_skew(contact_state.vertices.pos[i_v, i_b] - contact_state.vertices.pivot[i_v, i_b])
+            skew_j = gu.qd_vec_to_skew(contact_state.vertices.pos[j_v, i_b] - contact_state.vertices.pivot[j_v, i_b])
+            block_tt = block
+            block_tr = -block @ skew_j
+            block_rr = -skew_i @ block @ skew_j
+            if i_v != j_v:
+                block_tt = block_tt + block.transpose()
+                block_tr = block_tr - block.transpose() @ skew_i
+                block_rr = block_rr - skew_j @ block.transpose() @ skew_i
+            if contact_state.vertices.is_fixed[i_v, i_b]:
+                block_tt = qd.Matrix.zero(gs.qd_float, 3, 3)
+                block_tr = qd.Matrix.zero(gs.qd_float, 3, 3)
+                block_rr = qd.Matrix.zero(gs.qd_float, 3, 3)
+            i_t = triplet_start + 3 * (i_entry - entry_start)
+            func_write_triplet(i_t, i_dof, i_dof, block_tt, newton_rows.matrix, is_symmetric=True)
+            func_write_triplet(i_t + 1, i_dof, i_dof + 3, block_tr, newton_rows.matrix, is_symmetric=True)
+            func_write_triplet(i_t + 2, i_dof + 3, i_dof + 3, block_rr, newton_rows.matrix, is_symmetric=True)
+
+
+@qd.data_oriented
+class FEMRigidBlockRoute:
+    """Route writing every contact Hessian block between an FEM vertex and a proxy vertex on their rows.
+
+    The block H between an FEM node and a proxy vertex at lever r maps onto the proxy translation and rotation rows as
+    H and -H [r]x.
+    """
+
+    TRIPLETS_PER_BLOCK = 2
+
+    def __init__(self, route_config: BlockRouteConfig) -> None:
+        self.route_config = route_config
+
+    @qd.func(requires_top_level=True)
+    def func_distribute(
+        self,
+        entry_start: int,
+        entry_end: int,
+        triplet_start: int,
+        newton_rows: NewtonRowsState,
+        contact_blocks: ContactBlocks,
+        contact_state: ContactState,
+        contact_info: ContactInfo,
+    ):
+        for i_entry in range(entry_start, entry_end):
+            i_b, i_v, j_v, block = func_read_block(i_entry, contact_blocks, contact_state)
+            i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+            j_dof = contact_state.vertices.dof_idx[j_v, i_b]
+            lever = contact_state.vertices.pos[j_v, i_b] - contact_state.vertices.pivot[j_v, i_b]
+            block_t = block
+            block_r = -block @ gu.qd_vec_to_skew(lever)
+            if contact_state.vertices.is_fixed[i_v, i_b] or contact_state.vertices.is_fixed[j_v, i_b]:
+                block_t = qd.Matrix.zero(gs.qd_float, 3, 3)
+                block_r = qd.Matrix.zero(gs.qd_float, 3, 3)
+            i_t = triplet_start + 2 * (i_entry - entry_start)
+            func_write_triplet(i_t, i_dof, j_dof, block_t, newton_rows.matrix, is_symmetric=True)
+            func_write_triplet(i_t + 1, i_dof, j_dof + 3, block_r, newton_rows.matrix, is_symmetric=True)
+
+
+# ------------------------------------------------------------------------------------
 # -------------------------------- polymorphic system --------------------------------
 # ------------------------------------------------------------------------------------
 
@@ -575,11 +723,26 @@ class RigidContactProxySystem:
                 }
             )
 
-    def build(self, stages: NewtonStages, *, kinematic_map_handlers: HandlerGroup) -> None:
-        """Register surface publishing (always) and moving proxy DOF, KKT, and line-search stages."""
+    def build(
+        self,
+        stages: NewtonStages,
+        *,
+        kinematic_map_handlers: HandlerGroup,
+        contact_system: ContactSystem,
+        fem_partition_idx: int,
+    ) -> None:
+        """Register surface publishing and the contact vertex partition (always), then the moving proxy DOF, contact
+        route, KKT, and line-search stages."""
         kinematic_map_handlers.add(self)
+        n_vertices = self.proxy_vertices_info.proxy_idx.shape[0]
+        partition_idx = contact_system.add_vertex_partition(n_vertices, is_screw_path=self.has_moving_proxies)
         if not self.has_moving_proxies:
             return
+        contact_system.add_gradient_route(RigidGradientRoute(GradientRouteConfig(partition_idx=partition_idx)))
+        self_route_config = BlockRouteConfig(partition_a_idx=partition_idx, partition_b_idx=partition_idx)
+        contact_system.add_block_route(RigidBlockRoute(self_route_config))
+        fem_route_config = BlockRouteConfig(partition_a_idx=fem_partition_idx, partition_b_idx=partition_idx)
+        contact_system.add_block_route(FEMRigidBlockRoute(fem_route_config))
         self._segment_idx = stages.dofs.add(self)
         stages.kkt.add(self)
         stages.line_search.add(self)
