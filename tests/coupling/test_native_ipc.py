@@ -666,28 +666,28 @@ def test_swept_growth_preserves_friction_snapshot(show_viewer, cloth_grid_mesh):
     scene.step()
 
     cs = scene._sim._coupler._contact_system
-    n_pairs_before = qd_to_numpy(cs.friction_pairs.n_pairs, copy=True)
+    n_pairs_before = qd_to_numpy(cs.lagged_pairs.n_pairs, copy=True)
     n_pt = int(n_pairs_before[0])
     assert n_pt > 0
-    pt_idx_before = qd_to_numpy(cs.friction_pairs.pt_idx, copy=True)[:n_pt]
-    pt_force_before = qd_to_numpy(cs.friction_pairs.pt_normal_force, copy=True)[:n_pt]
+    pt_idx_before = qd_to_numpy(cs.lagged_pairs.pt_idx, copy=True)[:n_pt]
+    pt_force_before = qd_to_numpy(cs.lagged_pairs.pt_normal_force, copy=True)[:n_pt]
     assert (pt_force_before > 0.0).any()
 
     old_capacity = cs.pairs.pt_idx.shape[0]
-    old_friction_pairs = cs.friction_pairs
+    old_lagged_pairs = cs.lagged_pairs
     summary = qd_to_numpy(cs.broad_phase.sub_pairs.summary, copy=True)
     summary[4] = old_capacity + 1
     cs.broad_phase.sub_pairs.summary.from_numpy(summary)
     cs.grow_search()
 
     assert cs.pairs.pt_idx.shape[0] > old_capacity
-    assert cs.friction_pairs is old_friction_pairs
-    assert_equal(qd_to_numpy(cs.friction_pairs.n_pairs), n_pairs_before)
-    assert_equal(qd_to_numpy(cs.friction_pairs.pt_idx)[:n_pt], pt_idx_before)
-    assert_equal(qd_to_numpy(cs.friction_pairs.pt_normal_force)[:n_pt], pt_force_before)
+    assert cs.lagged_pairs is old_lagged_pairs
+    assert_equal(qd_to_numpy(cs.lagged_pairs.n_pairs), n_pairs_before)
+    assert_equal(qd_to_numpy(cs.lagged_pairs.pt_idx)[:n_pt], pt_idx_before)
+    assert_equal(qd_to_numpy(cs.lagged_pairs.pt_normal_force)[:n_pt], pt_force_before)
 
-    cs.ensure_friction_capacity()
-    assert cs.friction_pairs.pt_idx.shape[0] == cs.pairs.pt_idx.shape[0]
+    cs.ensure_lagged_capacity()
+    assert cs.lagged_pairs.pt_idx.shape[0] == cs.pairs.pt_idx.shape[0]
 
     scene.step()
     assert torch.isfinite(cloth_low.get_verts_pos()).all()

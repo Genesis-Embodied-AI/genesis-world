@@ -50,6 +50,7 @@ from .contact_system import (
     ContactSystem,
     SurfacePrimitives,
 )
+from .contact_model import IPCContactModel
 from .fem_system import FEMShell, FEMSystem, build_fem_contact_surface, build_fem_shell_rest
 from .fem_terms import BaraffWitkinMembrane, DihedralBending, FEMInertia, QuadraticBending
 from .rigid_contact_proxy_system import RigidContactProxySystem, build_contact_proxies
@@ -365,6 +366,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             self._rigid_contact_proxy_system.build(
                 self._newton_stages, kinematic_map_handlers=self._kinematic_map_handlers
             )
+        self._contact_system.set_model(IPCContactModel())
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)
@@ -540,7 +542,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         # 1. Free prediction, contact surface publishing, and start-of-substep unswept contact search
         kernel_predict(loops, self._predict_handlers, self._kinematic_map_handlers)
         self._search_with_growth(is_swept=False)
-        self._contact_system.ensure_friction_capacity()
+        self._contact_system.ensure_lagged_capacity()
 
         # 2. Initialize Newton solve state and starting per-env energies
         kernel_init_newton_solve(
