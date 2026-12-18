@@ -431,12 +431,8 @@ def func_cast_rays(
     """
     Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast).
 
-    `is_merge` and `is_last` chain the launches over several targets into one output: the first writes every slot and
-    each later one overwrites a slot only with a closer hit. A miss never beats a hit of another launch whatever the
-    `no_hit_value` of the sensor (it may lie below the range, e.g. 0 or -1): a miss of the first launch seeds the slot
-    with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on the slots
-    still holding the range. The last launch also stamps it over a hit closer than the minimum range, which is settled
-    only then because that hit still occludes what lies behind it.
+    Several launches over different targets chain into one output: `is_merge` marks every launch after the first, and
+    `is_last` the final one.
     """
     B = raycaster_state.distances.shape[1]
     # On GPU the environment varies fastest so a warp reads the same trees; eoa flips to env-outer on CPU
@@ -451,7 +447,9 @@ def func_cast_rays(
         distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
-        # A launch merging into the output of an earlier one keeps a hit only where it is closer
+        # A launch merging into the output of an earlier one keeps a hit only where it is closer. The first launch seeds
+        # a missed slot with the range, which every hit lies strictly below, so that a miss never replaces a hit of
+        # another launch whatever the `no_hit_value` of the sensor (it may lie below the range, e.g. 0 or -1).
         is_written = is_hit
         if qd.static(is_merge):
             is_written = is_hit and distance < raycaster_state.distances[i_ray, i_b]
@@ -467,6 +465,8 @@ def func_cast_rays(
                     raycaster_state.points[i_pt, i_b] = hit_point
         elif qd.static(not is_merge):
             raycaster_state.distances[i_ray, i_b] = max_range
+        # The last launch alone stamps `no_hit_value` on the slots still holding the range, and over a hit closer than
+        # the minimum range, which is settled only then because that hit still occludes what lies behind it.
         if qd.static(is_last):
             distance_best = raycaster_state.distances[i_ray, i_b]
             if distance_best >= max_range or distance_best < raycaster_info.sensors_min_range[i_s]:
