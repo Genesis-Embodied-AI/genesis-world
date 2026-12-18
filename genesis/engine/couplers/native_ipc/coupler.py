@@ -1,4 +1,4 @@
-"""Native Incremental Potential Contact (IPC) coupler for cloth and rigid-body simulation."""
+"""Native Incremental Potential Contact (IPC) coupler between FEM shells and rigid bodies."""
 
 from collections.abc import Iterator
 
@@ -163,10 +163,12 @@ def kernel_check_intersections(
 
 
 class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
-    """Native Incremental Potential Contact (IPC) coupler for cloth and rigid-body simulation.
+    """Native Incremental Potential Contact (IPC) coupler between FEM shells and rigid bodies.
 
-    Active only when the scene contains ``gs.materials.FEM.Cloth`` entities; without cloth, the coupler stays inactive
-    and ``RigidSolver`` runs its standard path.
+    The coupler builds one system per role (the FEM shells and their energy terms, the rigid solver adapter, the rigid
+    contact proxies and the contact system), registers them into the stages of a single Newton solve, and runs that
+    solve every substep. It is active when the scene holds FEM shell entities (``gs.materials.FEM.Cloth``). Otherwise
+    ``RigidSolver`` runs its standard path.
     """
 
     is_checkpointable = True
@@ -206,7 +208,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
 
     @property
     def is_active(self) -> bool:
-        """Whether the coupler is active in this scene (requires at least one FEM.Cloth entity)."""
+        """Whether the coupler is active in this scene, which holds at least one FEM shell entity."""
         return self._is_active
 
     @property
@@ -222,7 +224,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             return
 
         if gs.np_float == np.float32:
-            # FIXME: remove once cloth IPC barrier and bending are numerically stable in single precision
+            # FIXME: remove once the IPC barrier and the shell bending are numerically stable in single precision
             gs.raise_exception("NativeIPCCoupler requires double precision (`gs.init(precision='64')`) for cloth.")
         if self._fem_solver.has_volume_entities:
             gs.raise_exception("NativeIPCCoupler supports FEM.Cloth entities alone, not volumetric FEM entities.")
