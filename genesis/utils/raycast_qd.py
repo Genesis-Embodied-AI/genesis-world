@@ -22,7 +22,7 @@ from genesis.engine.render_context import (
     StaticMeshBatch,
 )
 from genesis.engine.state_change import StateChange
-from genesis.utils.data import ENVS, Data, DataKind, Size, field
+from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
 from genesis.utils.misc import tensor_to_array
 
 
@@ -343,21 +343,44 @@ def kernel_cast_ray(
             target.hits.hit_point[i_b] = ray_start + distance * ray_dir
 
 
+RAYS = Size("rays")
+POINT_RAYS = Size("point_rays")
+RAYCAST_SENSORS = Size("raycast_sensors")
+
+
+class RaycasterState(Data, kind=DataKind.DERIVED):
+    """Per-step raw hit distances and optional hit points of a raycaster array."""
+
+    points: qd.Tensor = field((float, 3), shape=(POINT_RAYS, ENVS))
+    distances: qd.Tensor = field(float, shape=(RAYS, ENVS))
+
+
+class RaycasterInfo(Data, kind=DataKind.CONSTANT):
+    """Static ray pattern and per-sensor casting configuration of a raycaster array."""
+
+    rays_sensor_idx: qd.Tensor = field(int, shape=(RAYS,))
+    rays_start: qd.Tensor = field((float, 3), shape=(RAYS,))
+    rays_dir: qd.Tensor = field((float, 3), shape=(RAYS,))
+    sensors_ray_start: qd.Tensor = field(int, shape=(RAYCAST_SENSORS,))
+    sensors_point_start: qd.Tensor = field(int, shape=(RAYCAST_SENSORS,))
+    sensors_max_range: qd.Tensor = field(float, shape=(RAYCAST_SENSORS,))
+    sensors_no_hit_value: qd.Tensor = field(float, shape=(RAYCAST_SENSORS,))
+    sensors_return_world_frame: qd.Tensor = field(bool, shape=(RAYCAST_SENSORS,))
+
+
+class RaycasterScratch(Data, kind=DataKind.SCRATCH, shape=(RAYCAST_SENSORS, ENVS)):
+    """Per-step composed sensor world poses gathered for a raycaster array."""
+
+    sensors_pos: qd.Tensor = field((float, 3))
+    sensors_quat: qd.Tensor = field((float, 4))
+
+
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def kernel_cast_rays(
-    rays_sensor_idx: qd.types.ndarray(ndim=1),
-    sensors_pos: qd.types.ndarray(ndim=3),
-    sensors_quat: qd.types.ndarray(ndim=3),
-    rays_start: qd.types.ndarray(ndim=2),
-    rays_dir: qd.types.ndarray(ndim=2),
-    sensors_max_range: qd.types.ndarray(ndim=1),
-    sensors_no_hit_value: qd.types.ndarray(ndim=1),
-    sensors_return_world_frame: qd.types.ndarray(ndim=1),
-    sensors_ray_start: qd.types.ndarray(ndim=1),
-    sensors_point_start: qd.types.ndarray(ndim=1),
-    output_points: qd.types.ndarray(ndim=3),
-    output_distances: qd.types.ndarray(ndim=2),
+    raycaster_state: RaycasterState,
+    raycaster_scratch: RaycasterScratch,
+    raycaster_info: RaycasterInfo,
     target: qd.template(),
     eps: float,
     has_any_points: qd.template(),
@@ -366,9 +389,7 @@ def kernel_cast_rays(
 ):
     """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast).
 
-    ``output_distances`` has shape ``(total_rays, B)`` and ``output_points`` has shape ``(total_point_rays, B, 3)``
-    with the environment varying fastest for coalesced memory writes. ``sensors_point_start[i_s]`` is ``-1`` when
-    sensor ``i_s`` has ``return_points=False``.
+    A negative point start marks a sensor with point output disabled.
 
     `is_merge` and `is_last` chain the launches over several targets into one output: the first writes every slot and
     each later one overwrites a slot only with a closer hit. A miss never beats a hit of another launch whatever the
@@ -376,47 +397,43 @@ def kernel_cast_rays(
     the slot with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on
     the slots still holding the range.
     """
-    B = output_distances.shape[1]
-    # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
-    for i_ray, i_b in qd.ndrange(rays_start.shape[0], B):
-        i_s = rays_sensor_idx[i_ray]
-        sensor_pos = qd.Vector([sensors_pos[i_b, i_s, i] for i in qd.static(range(3))])
-        sensor_quat = qd.Vector([sensors_quat[i_b, i_s, i] for i in qd.static(range(4))])
-        ray_start = gu.qd_transform_by_trans_quat(
-            qd.Vector([rays_start[i_ray, 0], rays_start[i_ray, 1], rays_start[i_ray, 2]]), sensor_pos, sensor_quat
-        )
-        ray_dir_local = qd.Vector([rays_dir[i_ray, 0], rays_dir[i_ray, 1], rays_dir[i_ray, 2]])
+    B = raycaster_state.distances.shape[1]
+    # On GPU the environment varies fastest so a warp reads the same trees; eoa flips to env-outer on CPU
+    for i_ray, i_b in qd.ndrange(raycaster_info.rays_start.shape[0], B, axes=qd.static(eoa(raycaster_state.distances))):
+        i_s = raycaster_info.rays_sensor_idx[i_ray]
+        sensor_pos = raycaster_scratch.sensors_pos[i_s, i_b]
+        sensor_quat = raycaster_scratch.sensors_quat[i_s, i_b]
+        ray_start = gu.qd_transform_by_trans_quat(raycaster_info.rays_start[i_ray], sensor_pos, sensor_quat)
+        ray_dir_local = raycaster_info.rays_dir[i_ray]
         ray_dir = gu.qd_normalize(gu.qd_transform_by_quat(ray_dir_local, sensor_quat), eps)
-        max_range = sensors_max_range[i_s]
+        max_range = raycaster_info.sensors_max_range[i_s]
         distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
         # A launch merging into the output of an earlier one keeps a hit only where it is closer
         is_written = is_hit
         if qd.static(is_merge):
-            is_written = is_hit and distance < output_distances[i_ray, i_b]
+            is_written = is_hit and distance < raycaster_state.distances[i_ray, i_b]
         if is_written:
-            output_distances[i_ray, i_b] = distance
+            raycaster_state.distances[i_ray, i_b] = distance
             if qd.static(has_any_points):
-                i_pt_start = sensors_point_start[i_s]
+                i_pt_start = raycaster_info.sensors_point_start[i_s]
                 if i_pt_start >= 0:
-                    i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
+                    i_pt = i_pt_start + (i_ray - raycaster_info.sensors_ray_start[i_s])
                     hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
-                    if sensors_return_world_frame[i_s]:
+                    if raycaster_info.sensors_return_world_frame[i_s]:
                         hit_point = ray_start + distance * ray_dir
-                    for i in qd.static(range(3)):
-                        output_points[i_pt, i_b, i] = hit_point[i]
+                    raycaster_state.points[i_pt, i_b] = hit_point
         elif qd.static(not is_merge):
             if qd.static(has_any_points):
-                i_pt_start = sensors_point_start[i_s]
+                i_pt_start = raycaster_info.sensors_point_start[i_s]
                 if i_pt_start >= 0:
-                    i_pt = i_pt_start + (i_ray - sensors_ray_start[i_s])
-                    for i in qd.static(range(3)):
-                        output_points[i_pt, i_b, i] = 0.0
-            output_distances[i_ray, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
+                    i_pt = i_pt_start + (i_ray - raycaster_info.sensors_ray_start[i_s])
+                    raycaster_state.points[i_pt, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            raycaster_state.distances[i_ray, i_b] = raycaster_info.sensors_no_hit_value[i_s] if is_last else max_range
         elif qd.static(is_last):
-            if output_distances[i_ray, i_b] >= max_range:
-                output_distances[i_ray, i_b] = sensors_no_hit_value[i_s]
+            if raycaster_state.distances[i_ray, i_b] >= max_range:
+                raycaster_state.distances[i_ray, i_b] = raycaster_info.sensors_no_hit_value[i_s]
 
 
 @qd.kernel(fastcache=True)
@@ -654,6 +671,17 @@ class ClosestQuery:
     def __init__(self, instances_query: InstancesQuery, bvh_state: BVHState) -> None:
         self.instances_query = instances_query
         self.bvh_state = bvh_state
+
+    @qd.func
+    def func_clear_candidates(self, i_s: int, i_b: int) -> None:
+        """Clear every candidate-geom flag of sensor ``i_s`` in environment ``i_b``."""
+        for i_g in range(self.instances_query.inner.candidate_geoms.is_candidate.shape[1]):
+            self.instances_query.inner.candidate_geoms.is_candidate[i_s, i_g, i_b] = False
+
+    @qd.func
+    def func_mark_candidate(self, i_s: int, i_g: int, i_b: int) -> None:
+        """Mark geom ``i_g`` as a closest-point candidate of sensor ``i_s`` in environment ``i_b``."""
+        self.instances_query.inner.candidate_geoms.is_candidate[i_s, i_g, i_b] = True
 
     @qd.func
     def func_closest(self, i_b: int, i_query: int, point: qd.types.vector(3), radius: float):

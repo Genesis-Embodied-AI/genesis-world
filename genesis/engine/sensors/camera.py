@@ -26,7 +26,7 @@ from genesis.utils.geom import (
     transform_by_trans_quat,
     transform_quat_by_quat,
 )
-from genesis.utils.misc import indices_to_mask, tensor_to_array
+from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer
 from genesis.vis.rasterizer_context import RasterizerContext
@@ -174,7 +174,9 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         n_envs_ = self.n_envs_
         # Populate the inherited pose-offset tables from each camera's offset_T or (pos, lookat, up) so get_pos,
         # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share one source of truth.
-        for i_s, sensor in enumerate(self._sensors):
+        offsets_pos_list: list[torch.Tensor] = []
+        offsets_quat_list: list[torch.Tensor] = []
+        for sensor in self._sensors:
             options = sensor.options
             if sensor.link is not None and options.offset_T is not None:
                 offset_T = torch.as_tensor(options.offset_T, dtype=gs.tc_float, device=gs.device)
@@ -185,8 +187,12 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
                 lookat = torch.as_tensor(options.lookat, dtype=gs.tc_float, device=gs.device)
                 up = torch.as_tensor(options.up, dtype=gs.tc_float, device=gs.device)
                 offset_quat = T_to_quat(pos_lookat_up_to_T(offset_pos, lookat, up))
-            self.offsets_pos[:, i_s] = offset_pos
-            self.offsets_quat[:, i_s] = offset_quat
+            offsets_pos_list.append(offset_pos)
+            offsets_quat_list.append(offset_quat)
+        offsets_pos = torch.stack(offsets_pos_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
+        offsets_quat = torch.stack(offsets_quat_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
+        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos)
+        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat)
 
         # The frames of each camera, written by the renders and served by the reads
         for sensor in self._sensors:
@@ -227,9 +233,8 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         is_scalar = isinstance(sensors_idx, (int, np.integer))
         resolved = self._resolve_sensors_idx(sensors_idx)
         sensor_sel: Any = resolved[0] if is_scalar else slice(None) if sensors_idx is None else list(resolved)
-        env_mask = indices_to_mask(envs_idx, boolean_mask=False)
-        offset_pos = self.offsets_pos[env_mask]
-        offset_quat = self.offsets_quat[env_mask]
+        offset_pos = qd_to_torch(self.attachment_info.offsets_pos, envs_idx, transpose=True)
+        offset_quat = qd_to_torch(self.attachment_info.offsets_quat, envs_idx, transpose=True)
         n_envs_sel = offset_pos.shape[0]
 
         links_pos = torch.zeros((n_envs_sel, self.n_sensors, 3), dtype=gs.tc_float, device=gs.device)

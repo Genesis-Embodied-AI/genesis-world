@@ -10,14 +10,18 @@ import genesis.utils.geom as gu
 from genesis.engine.render_context import Arrows, CircularArrows, Shape
 from genesis.engine.solvers.rigid.data import DynState, RigidInfo
 from genesis.engine.state_change import StateChange
-from genesis.options.sensors import IMU as IMUOptions, CrossCouplingAxisType
+from genesis.options.sensors import CrossCouplingAxisType, IMU as IMUOptions
 from genesis.typing import IndexType
+from genesis.utils.data import ENVS, Data, DataKind, eoa, field
+from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 from .base_sensor import (
+    SENSORS,
     FieldSpec,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorAttachmentInfo,
     SimpleSensor,
     SimpleSensorArray,
     _StructuredTimeline,
@@ -34,17 +38,36 @@ class _INSTRUMENT(IntEnum):
     MAGNETOMETER = 2
 
 
+class IMUSample(Data):
+    """Triplet of 3-vector readings of an IMU array."""
+
+    lin_acc: qd.Tensor = field((float, 3))
+    ang_vel: qd.Tensor = field((float, 3))
+    mag: qd.Tensor = field((float, 3))
+
+
+class IMUState(Data, kind=DataKind.DERIVED):
+    """Per-step raw ground-truth readings of an IMU array."""
+
+    ground_truth: IMUSample = field(shape=(SENSORS, ENVS))
+
+
+class IMUInfo(Data, kind=DataKind.INFO):
+    """Per-environment magnetic field and 3x3 cross-axis alignment matrices of an IMU array."""
+
+    magnetic_field: qd.Tensor = field((float, 3), shape=(SENSORS, ENVS), kind=DataKind.CONSTANT)
+    alignment_acc: qd.Tensor = field((float, (3, 3)), shape=(SENSORS, ENVS))
+    alignment_gyro: qd.Tensor = field((float, (3, 3)), shape=(SENSORS, ENVS))
+    alignment_mag: qd.Tensor = field((float, (3, 3)), shape=(SENSORS, ENVS))
+
+
 @qd.kernel(fastcache=True)
 def _kernel_update_imu_raw_data(
-    sensors_link_idx: qd.types.ndarray(),
-    offsets_pos: qd.types.ndarray(),
-    offsets_quat: qd.types.ndarray(),
-    magnetic_field_vector: qd.types.ndarray(),
-    out_acc: qd.types.ndarray(),
-    out_gyro: qd.types.ndarray(),
-    out_mag: qd.types.ndarray(),
+    imu_state: IMUState,
     dyn_state: DynState,
     rigid_info: RigidInfo,
+    attachment_info: SensorAttachmentInfo,
+    imu_info: IMUInfo,
 ):
     """
     Compute the raw (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame.
@@ -52,17 +75,15 @@ def _kernel_update_imu_raw_data(
     Reading the link state directly keeps the whole per-step update to a single launch, which is what the cost of the
     sensor is made of: the arithmetic itself is negligible next to a simulation step.
     """
-    for i_s, i_b in qd.ndrange(sensors_link_idx.shape[0], out_acc.shape[1]):
-        i_l = sensors_link_idx[i_s]
-
-        offset_pos = qd.Vector.zero(gs.qd_float, 3)
-        mag = qd.Vector.zero(gs.qd_float, 3)
-        for i in qd.static(range(3)):
-            offset_pos[i] = offsets_pos[i_b, i_s, i]
-            mag[i] = magnetic_field_vector[i_b, i_s, i]
-        offset_quat = qd.Vector.zero(gs.qd_float, 4)
-        for i in qd.static(range(4)):
-            offset_quat[i] = offsets_quat[i_b, i_s, i]
+    for i_s, i_b in qd.ndrange(
+        attachment_info.links_idx.shape[0],
+        imu_state.ground_truth.lin_acc.shape[1],
+        axes=qd.static(eoa(imu_state.ground_truth.lin_acc)),
+    ):
+        i_l = attachment_info.links_idx[i_s]
+        offset_pos = attachment_info.offsets_pos[i_s, i_b]
+        offset_quat = attachment_info.offsets_quat[i_s, i_b]
+        mag = imu_info.magnetic_field[i_s, i_b]
 
         # Spatial velocity and acceleration are expressed at the root of the kinematic tree, hence the transport to the
         # link origin before converting the spatial acceleration to the classical one.
@@ -79,14 +100,11 @@ def _kernel_update_imu_raw_data(
 
         # An accelerometer measures proper acceleration, so gravity is subtracted before rotating into the sensor frame
         sensor_quat = gu.qd_transform_quat_by_quat(quat, offset_quat)
-        local_acc = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], sensor_quat)
-        local_ang = gu.qd_inv_transform_by_quat(ang, sensor_quat)
-        local_mag = gu.qd_inv_transform_by_quat(mag, sensor_quat)
-
-        for i in qd.static(range(3)):
-            out_acc[i_s, i_b, i] = local_acc[i]
-            out_gyro[i_s, i_b, i] = local_ang[i]
-            out_mag[i_s, i_b, i] = local_mag[i]
+        imu_state.ground_truth.lin_acc[i_s, i_b] = gu.qd_inv_transform_by_quat(
+            acc_imu - rigid_info.gravity[i_b], sensor_quat
+        )
+        imu_state.ground_truth.ang_vel[i_s, i_b] = gu.qd_inv_transform_by_quat(ang, sensor_quat)
+        imu_state.ground_truth.mag[i_s, i_b] = gu.qd_inv_transform_by_quat(mag, sensor_quat)
 
 
 def _get_cross_axis_coupling_to_alignment_matrix(
@@ -121,10 +139,17 @@ class IMUReturnType(NamedTuple):
 class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
     """Array of all IMU sensors in the scene."""
 
+    def _build_field_storage(self):
+        self.imu_state = IMUState(sizes={"sensors": self.n_sensors, "envs": self.n_envs_})
+        gt = self.imu_state.ground_truth
+        return (gt.lin_acc, gt.ang_vel, gt.mag), (None, None, None), (None, None, None)
+
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
+        self.imu_info = IMUInfo(sizes={"sensors": self.n_sensors, "envs": n_envs_})
+        alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
         inst_matrices = [
             torch.stack([_get_cross_axis_coupling_to_alignment_matrix(coupling) for coupling in couplings])
             for couplings in (
@@ -133,15 +158,18 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
                 (sensor.options.mag_cross_axis_coupling for sensor in self._sensors),
             )
         ]
-        # Shape: (n_envs_, 3, n_sensors, 3, 3), indexed by (env, instrument, sensor)
-        self.alignment_rot_matrix = torch.stack([torch.stack(inst_matrices)] * n_envs_)
+        for target_field, mat in zip(alignment_fields, inst_matrices):
+            mat_env = mat[:, None].expand(-1, n_envs_, -1, -1).contiguous()
+            qd_from_torch(target_field, mat_env)
         eye = torch.eye(3, dtype=gs.tc_float, device=gs.device)
-        self.has_any_alignment: bool = any(not torch.allclose(mat, eye, atol=gs.EPS) for mat in inst_matrices)
+        self.has_any_alignment: bool = any(((mat - eye).abs() > gs.EPS).any().item() for mat in inst_matrices)
 
         magnetic_fields = [sensor.options.magnetic_field for sensor in self._sensors]
-        self.magnetic_field_vector = torch.stack(
-            [torch.as_tensor(magnetic_fields, dtype=gs.tc_float, device=gs.device)] * n_envs_
-        )
+        magnetic_field = torch.as_tensor(magnetic_fields, dtype=gs.tc_float, device=gs.device)
+        magnetic_field_env = magnetic_field[:, None].expand(-1, n_envs_, -1).contiguous()
+        qd_from_torch(self.imu_info.magnetic_field, magnetic_field_env)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def _get_field_specs(self, sensor: Sensor) -> IMUReturnType:
         return IMUReturnType(FieldSpec((3,)), FieldSpec((3,)), FieldSpec((3,)))
@@ -155,29 +183,34 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         instrument: _INSTRUMENT,
     ) -> None:
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
-        self._set_field(rot_matrix, self.alignment_rot_matrix[:, instrument], sensors_idx, envs_idx)
+        alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
+        self._set_field(rot_matrix, alignment_fields[instrument], sensors_idx, envs_idx)
         self.has_any_alignment = True
 
     def _update_raw_data(self, raw_data: IMUReturnType) -> None:
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            # Flush any prior step's Torch reads/writes on the shared zero-copy buffer before the kernel overwrites it
+            torch.mps.synchronize()
         _kernel_update_imu_raw_data(
-            self.links_idx,
-            self.offsets_pos,
-            self.offsets_quat,
-            self.magnetic_field_vector,
-            raw_data.lin_acc.transpose(0, 1),
-            raw_data.ang_vel.transpose(0, 1),
-            raw_data.mag.transpose(0, 1),
+            self.imu_state,
             self.solver.dyn_state,
             self.solver.rigid_info,
+            self.attachment_info,
+            self.imu_info,
         )
+        if not gs.use_zerocopy:
+            for raw, leaf in zip(self._gt_raws, raw_data):
+                leaf.copy_(qd_to_torch(raw, transpose=True))
 
     def _apply_transform(self, data: IMUReturnType, timeline: _StructuredTimeline, *, is_measured: bool) -> None:
         # Apply alignment rotation to each (lin_acc, ang_vel, mag) field in place. Branch-symmetric stateless transform:
         # `timeline` and `is_measured` are received for API uniformity but not read.
         if not self.has_any_alignment:
             return
-        for i_inst, leaf in enumerate(data):
-            leaf.copy_(torch.matmul(self.alignment_rot_matrix[:, i_inst], leaf.unsqueeze(-1)).squeeze(-1))
+        alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
+        for target_field, leaf in zip(alignment_fields, data):
+            alignment_rot = qd_to_torch(target_field, transpose=True)
+            leaf.copy_(torch.matmul(alignment_rot, leaf.unsqueeze(-1)).squeeze(-1))
 
     def _update_markers(
         self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
@@ -262,8 +295,8 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
                 links_quat[..., self._debug_attached_local_idx, :] = attached_quat
 
         row_idx = 0 if self.n_envs == 0 else (slice(None) if envs_idx is None else envs_idx)
-        offset_pos = self.offsets_pos[row_idx][..., debug_idx, :]
-        offset_quat = self.offsets_quat[row_idx][..., debug_idx, :]
+        offset_pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True)[row_idx][..., debug_idx, :]
+        offset_quat = qd_to_torch(self.attachment_info.offsets_quat, transpose=True)[row_idx][..., debug_idx, :]
         pos = links_pos + gu.transform_by_quat(offset_pos, links_quat)
         sensor_quat = gu.transform_quat_by_quat(offset_quat, links_quat)
 
@@ -272,10 +305,10 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         if fields[0].ndim > pos.ndim:
             fields = tuple(f[..., 0, :, :] for f in fields)
         env_sel = slice(None) if envs_idx is None else envs_idx
-        for i_m, (marker, field) in enumerate(zip(markers, fields)):
+        for i_m, (marker, reading) in enumerate(zip(markers, fields)):
             arrows_pos, arrows_vec = marker.pos, marker.vec
             arrows_pos[env_sel] = pos
-            arrows_vec[env_sel] = gu.transform_by_quat(field * self._debug_scales[i_m], sensor_quat)
+            arrows_vec[env_sel] = gu.transform_by_quat(reading * self._debug_scales[i_m], sensor_quat)
         return markers
 
 

@@ -15,23 +15,25 @@ from genesis.engine.solvers.rigid.data import DynState
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import SurfaceDistanceProbe as SurfaceDistanceProbeOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, field
-from genesis.utils.misc import indices_to_mask
+from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.misc import qd_to_torch
 from genesis.utils.raycast_qd import closest_point_on_triangle, func_sphere_intersects_aabb
 
 from .base_sensor import (
+    TIMELINE_DEPTH,
     FieldSpec,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
+    SensorAttachmentInfo,
     SimpleSensor,
     SimpleSensorArray,
     _resolve_link_selectors,
     _uniform_or_tensor,
     func_sensor_link_pose,
 )
-from .probe import ProbeSensorArrayMixin, ProbeSensorMixin, func_noised_probe_radius
-from .tactile_shared import BVHMetadata, SensorTrees, func_vec3_at, get_geoms_mesh
+from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, func_noised_probe_radius
+from .tactile_shared import BVHMetadata, SensorTrees, get_geoms_mesh
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
@@ -141,21 +143,25 @@ class TriangleMeshBVH(BVHMetadata):
         self.closest_query = ClosestTriangle(triangles, points)
 
 
+class SurfaceDistanceState(Data, kind=DataKind.STATE):
+    """Timelines and world-frame nearest surface points of a surface distance probe array."""
+
+    ground_truth_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
+    measured_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
+    nearest_positions_gt: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
+    nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
+
+
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def _kernel_surface_distance_probe_bvh(
-    probes_sensor_idx: qd.types.ndarray(),
-    sensors_link_idx: qd.types.ndarray(),
-    probes_pos_local: qd.types.ndarray(),
-    probes_radius: qd.types.ndarray(),
-    probes_radius_noise: qd.types.ndarray(),
+    i_slot: int,
+    surface_state: SurfaceDistanceState,
+    dyn_state: DynState,
+    attachment_info: SensorAttachmentInfo,
+    probes_info: ProbesInfo,
     bvh: SensorTrees,
     closest_query: qd.template(),
-    positions_gt: qd.types.ndarray(),
-    positions_measured: qd.types.ndarray(),
-    output_gt: qd.types.ndarray(),
-    output_measured: qd.types.ndarray(),
-    dyn_state: DynState,
     eps: float,
 ):
     """Find the closest point of the tracked triangles to each probe in every environment, within its radius.
@@ -163,18 +169,22 @@ def _kernel_surface_distance_probe_bvh(
     The probe goes into the frame of the tracked link of each tree of its sensor, which the search walks (see
     ClosestTriangle). A single search within the larger of the nominal radius and the noised one serves both: a branch
     whose radius holds no triangle reads its radius as distance and the probe as closest point. The closest points
-    in the world are written to `positions_*` and the distances to `output_*`.
+    in the world and distances are written into `surface_state`.
     """
-    for i_p, i_b in qd.ndrange(probes_pos_local.shape[0], output_gt.shape[1]):
-        i_s = probes_sensor_idx[i_p]
-        i_l_sensor = sensors_link_idx[i_s]
+    for i_p, i_b in qd.ndrange(
+        probes_info.positions.shape[0],
+        surface_state.ground_truth_timeline.shape[2],
+        axes=qd.static(eoa(surface_state.ground_truth_timeline)),
+    ):
+        i_s = probes_info.probes_sensor_idx[i_p]
+        i_l_sensor = attachment_info.links_idx[i_s]
         link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-        probe_pos = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probes_pos_local), link_pos, link_quat)
+        probe_pos = gu.qd_transform_by_trans_quat(probes_info.positions[i_p], link_pos, link_quat)
 
-        radius_gt = probes_radius[i_p]
+        radius_gt = probes_info.radii[i_p]
         radius_m = radius_gt
-        if probes_radius_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probes_radius_noise[i_p], eps)
+        if probes_info.radii_noise[i_p] > eps:
+            radius_m = func_noised_probe_radius(radius_gt, probes_info.radii_noise[i_p], eps)
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
@@ -209,17 +219,26 @@ def _kernel_surface_distance_probe_bvh(
         point_m = probe_pos
         if dist_sq < radius_m * radius_m:
             point_m = point
-        output_gt[i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
-        output_measured[i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
-        for i in qd.static(range(3)):
-            positions_gt[i_p, i_b, i] = point_gt[i]
-            positions_measured[i_p, i_b, i] = point_m[i]
+        surface_state.ground_truth_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
+        surface_state.measured_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
+        surface_state.nearest_positions_gt[i_p, i_b] = point_gt
+        surface_state.nearest_positions_measured[i_p, i_b] = point_m
 
 
 class SurfaceDistanceProbeSensorArray(
     ProbeSensorArrayMixin, RigidSensorArrayMixin, SimpleSensorArray[SurfaceDistanceProbeOptions, torch.Tensor]
 ):
     """Array of all SurfaceDistanceProbe sensors in a scene."""
+
+    def _build_field_storage(self):
+        self.surface_state = SurfaceDistanceState(
+            sizes={
+                "timeline_depth": self._tl_depth,
+                "probes": self._intermediate_layouts[0].total_count,
+                "envs": self.n_envs_,
+            }
+        )
+        return (None,), (self.surface_state.ground_truth_timeline,), (self.surface_state.measured_timeline,)
 
     def _get_field_specs(self, sensor: Sensor) -> FieldSpec:
         # Mirror the probe layout so a grid ``probe_local_pos`` (M, N, 3) reads back as (..., M, N), consistent with
@@ -238,39 +257,37 @@ class SurfaceDistanceProbeSensorArray(
 
         self.bvh.build_closest_query(self.total_n_probes, self.n_envs_)
 
-        self._nearest_positions_raw = torch.zeros(
-            (self.total_n_probes, self.n_envs_, 3), dtype=gs.tc_float, device=gs.device
-        )
-        self._nearest_positions_measured_raw = torch.zeros(
-            (self.total_n_probes, self.n_envs_, 3), dtype=gs.tc_float, device=gs.device
-        )
-        self.nearest_positions = self._nearest_positions_raw.transpose(0, 1)
-        self.nearest_positions_measured = self._nearest_positions_measured_raw.transpose(0, 1)
-
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
-        envs_mask = indices_to_mask(envs_idx)
         # Pre-first-step placeholder. The kernel writes world-frame nearest points on each step; before that, an
         # uninitialized read returns zeros rather than misleading link-local positions.
-        self.nearest_positions[envs_mask] = 0.0
-        self.nearest_positions_measured[envs_mask] = 0.0
+        self._fill_qd_field(self.surface_state.nearest_positions_gt, envs_idx, 0.0)
+        self._fill_qd_field(self.surface_state.nearest_positions_measured, envs_idx, 0.0)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
+        i_slot = int(self._tl_idx)
         _kernel_surface_distance_probe_bvh(
-            self.probe_sensor_idx,
-            self.links_idx,
-            self.probe_positions,
-            self.probe_radii,
-            self.probe_radii_noise,
+            i_slot,
+            self.surface_state,
+            self.solver.dyn_state,
+            self.attachment_info,
+            self.probes_info,
             self.bvh.sensor_trees,
             self.bvh.closest_query,
-            self._nearest_positions_raw,
-            self._nearest_positions_measured_raw,
-            ground_truth_slot_0.transpose(0, 1),
-            measured_slot_0.transpose(0, 1),
-            self.solver.dyn_state,
             eps=gs.EPS,
         )
+        if gs.use_zerocopy:
+            if gs.backend == gs.metal:
+                qd.sync()
+        else:
+            ground_truth_slot_0.copy_(
+                qd_to_torch(self.surface_state.ground_truth_timeline, None, i_slot, keepdim=False, transpose=True)
+            )
+            measured_slot_0.copy_(
+                qd_to_torch(self.surface_state.measured_timeline, None, i_slot, keepdim=False, transpose=True)
+            )
 
     def get_nearest_points(
         self,
@@ -298,19 +315,18 @@ class SurfaceDistanceProbeSensorArray(
             raises if allocation is required. Defaults to ``True``.
         """
         self._check_envs_idx(envs_idx)
-        buf = self.nearest_positions if is_ground_truth else self.nearest_positions_measured
+        qd_arr = (
+            self.surface_state.nearest_positions_gt
+            if is_ground_truth
+            else self.surface_state.nearest_positions_measured
+        )
         is_scalar = isinstance(sensors_idx, (int, np.integer))
         resolved = self._resolve_sensors_idx(sensors_idx)
         probe_sel = slice(None) if sensors_idx is None else self._resolve_probes_sel(resolved)[0]
-        mask = indices_to_mask(envs_idx, probe_sel, boolean_mask=False, allow_fancy=copy is not False)
-        points = buf[mask]
+        points = qd_to_torch(qd_arr, envs_idx, probe_sel, transpose=True, copy=copy)
         if is_scalar:
             points = points.reshape((points.shape[0], *self._sensors[resolved[0]]._probe_layout_shape, 3))
-        if copy is True and not any(isinstance(entry, torch.Tensor) for entry in mask):
-            points = points.clone()
-        if self.n_envs == 0:
-            points = points[0]
-        return points
+        return points[0] if self.n_envs == 0 else points
 
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         # The probes, their nearest surface points and the lines joining them, which follow the configuration
