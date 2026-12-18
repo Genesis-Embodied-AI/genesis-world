@@ -40,9 +40,9 @@ from genesis.utils.misc import (
     assign_indexed_tensor,
     indices_to_mask,
     qd_to_numpy,
+    tensor_to_array,
 )
 
-from .cloth_system import ClothSystem, build_cloth_contact_surface
 from .contact_system import (
     INIT_PAIR_CAPACITY_PER_ENV,
     PAIR_TRIPLETS,
@@ -50,6 +50,8 @@ from .contact_system import (
     ContactSystem,
     SurfacePrimitives,
 )
+from .fem_system import FEMShell, FEMSystem, build_fem_contact_surface, build_fem_shell_rest
+from .fem_terms import BaraffWitkinMembrane, DihedralBending, FEMInertia, QuadraticBending
 from .rigid_contact_proxy_system import RigidContactProxySystem, build_contact_proxies
 from .rigid_solver_adapter import RigidSolverAdapter, validate_rigid_options
 
@@ -183,7 +185,9 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._newton_rows_retired: list[NewtonRowsState] = []
         self._is_dynamic_destroyed = False
 
-        self._cloth_system: ClothSystem | None = None
+        self._fem_system: FEMSystem | None = None
+        self._fem_inertia: FEMInertia | None = None
+        self._fem_terms: list[BaraffWitkinMembrane | QuadraticBending | DihedralBending] = []
         self._rigid_solver_adapter: RigidSolverAdapter | None = None
         self._rigid_contact_proxy_system: RigidContactProxySystem | None = None
         self._contact_system: ContactSystem | None = None
@@ -225,10 +229,40 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 assert geom.is_fixed
                 halfplanes_geom_idx.append(geom.idx)
 
-        surface = build_cloth_contact_surface(self._fem_solver, self.options)
-        n_cloth_bodies = int(surface.vertices_body_idx.max(initial=-1)) + 1
+        # The cloth material is translated into FEM shell parameters here, once for the whole native IPC backend
+        shells = []
+        for entity in self._fem_solver.entities:
+            material = entity.material
+            assert isinstance(material, gs.materials.FEM.Cloth)
+            if material.contact_resistance is not None:
+                contact_resistance = material.contact_resistance
+            elif self.options.kappa is not None:
+                contact_resistance = self.options.kappa
+            else:
+                contact_resistance = max(1e4, material.E)
+            shells.append(
+                FEMShell(
+                    pos=tensor_to_array(entity.init_positions, dtype=gs.np_float),
+                    tris=entity.elems,
+                    v_start=entity.v_start,
+                    thickness=material.thickness,
+                    rho=material.rho,
+                    E=material.E,
+                    shear_modulus=material.E / 2.0 if material.shear_modulus is None else material.shear_modulus,
+                    bending=material.bending,
+                    bending_E=material.E if material.bending_E is None else material.bending_E,
+                    strain_limit_multiplier=material.strain_limit_multiplier,
+                    contact_thickness=(
+                        material.thickness if material.contact_thickness is None else material.contact_thickness
+                    ),
+                    contact_resistance=contact_resistance,
+                    friction_mu=material.friction_mu,
+                )
+            )
+        surface = build_fem_contact_surface(shells, self.options)
+        n_fem_bodies = int(surface.vertices_body_idx.max(initial=-1)) + 1
         contact_proxies = (
-            build_contact_proxies(self._rigid_solver, self.options, n_cloth_bodies)
+            build_contact_proxies(self._rigid_solver, self.options, n_fem_bodies)
             if self._rigid_solver.is_active
             else None
         )
@@ -272,10 +306,12 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             dyn_info=dyn_info,
             options=self.options,
         )
-        self._cloth_system = ClothSystem(
+        rest = build_fem_shell_rest(shells)
+        self._fem_system = FEMSystem(
             n_envs=self.n_envs_,
             substep_dt=substep_dt,
             fem_solver=self._fem_solver,
+            nodes_mass=rest.vertices_mass,
             links_state=self._rigid_solver.dyn_state.links,
             contact_state=self._contact_system.contact_state,
             has_moving_rigid_vertices=has_moving_proxies,
@@ -303,11 +339,26 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._newton_stages = NewtonStages()
         self._predict_handlers = PredictHandlers()
         self._kinematic_map_handlers = KinematicMapHandlers()
-        self._cloth_system.build(
+        fem_system = self._fem_system
+        fem_system.build(
             self._newton_stages,
             predict_handlers=self._predict_handlers,
             kinematic_map_handlers=self._kinematic_map_handlers,
         )
+        # Inertia writes the FEM rows first, and the registration order sets the summation order of the assembly
+        fem_state = self._fem_solver.fem_state
+        nodes = (fem_system.nodes_state, fem_system.nodes_info)
+        self._fem_inertia = FEMInertia(fem_system.segment_idx, fem_state, *nodes, self._contact_system.contact_state)
+        self._fem_inertia.build(self._newton_stages)
+        for term_cls, n_elements in (
+            (BaraffWitkinMembrane, len(rest.triangles_verts_idx)),
+            (QuadraticBending, len(rest.quadratic_hinges_verts_idx)),
+            (DihedralBending, len(rest.dihedral_hinges_verts_idx)),
+        ):
+            if n_elements > 0:
+                self._fem_terms.append(term_cls(fem_system.segment_idx, rest, fem_state, *nodes))
+        for term in self._fem_terms:
+            term.build(self._newton_stages)
         if self._rigid_solver_adapter is not None:
             self._rigid_solver_adapter.build(self._newton_stages)
         if self._rigid_contact_proxy_system is not None:
@@ -331,12 +382,12 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             },
         )
 
-        n_cloth_blocks = self.n_envs_ * self._fem_solver.n_vertices
+        n_fem_blocks = self.n_envs_ * self._fem_solver.n_vertices
         n_proxy_blocks = 2 * self.n_envs_ * len(contact_proxies.links_idx) if has_moving_proxies else 0
-        init_dofs = max(3 * (n_cloth_blocks + n_proxy_blocks), 3)
+        init_dofs = max(3 * (n_fem_blocks + n_proxy_blocks), 3)
         pt_slots = RIGID_POINT_PAIR_TRIPLETS if has_moving_proxies else PAIR_TRIPLETS
         init_triplets = max(
-            n_cloth_blocks
+            n_fem_blocks
             + n_proxy_blocks
             + 6 * self.n_envs_ * self._fem_solver.n_elements
             + 20 * self.n_envs_ * self._fem_solver.n_elements
@@ -570,12 +621,14 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         assert (
             self._errno_data is not None
             and self._newton_state is not None
-            and self._cloth_system is not None
+            and self._fem_system is not None
             and self._contact_system is not None
         )
         yield from iter_data(self, "_errno_data")
         yield from iter_data(self, "_newton_state")
-        yield from self._cloth_system.iter_fixed_data()
+        yield from self._fem_system.iter_fixed_data()
+        for term in self._fem_terms:
+            yield from term.iter_fixed_data()
         if self._rigid_solver_adapter is not None:
             yield from self._rigid_solver_adapter.iter_fixed_data()
         if self._rigid_contact_proxy_system is not None:
