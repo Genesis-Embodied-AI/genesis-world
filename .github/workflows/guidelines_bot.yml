@@ -1,6 +1,6 @@
 name: Guidelines Bot
 
-# Checks every new issue and pull request of an external contributor against the contributor guidelines (see
+# Checks every new issue and pull request of an author outside the organization against the contributor guidelines (see
 # .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with a token of the Genesis CI GitHub
 # App and an Anthropic access token, so it never checks out the code of a pull request: Claude reads the item, its diff
 # and the guidelines in its prompt, without any tool. It runs only once the variable GUIDELINES_BOT_SINCE is set.
@@ -169,6 +169,7 @@ jobs:
           private-key: ${{ secrets.GENESIS_CI_APP_PRIVATE_KEY }}
           permission-issues: write
           permission-pull-requests: write
+          permission-members: read
 
       - name: Checkout the guidelines
         uses: actions/checkout@v7

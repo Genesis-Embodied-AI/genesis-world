@@ -123,10 +123,14 @@ def gh_unless(statuses, *args):
 
 
 @functools.cache
-def is_collaborator(repo, login):
-    # The association of an item misses the organization members whose membership is private, so the collaborator
-    # list is asked of the API instead, which answers 404 for a user who is no collaborator.
-    return gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None
+def is_team_member(repo, login):
+    # A collaborator of the repository or a member of its organization, including a member without access to the
+    # repository. The association of an item misses the members whose membership is private, so both lists are asked of
+    # the API instead, which answers 404 for a user absent from the list. Private members are visible to a token with
+    # the organization permission Members: read alone.
+    org = repo.split("/")[0]
+    paths = [f"repos/{repo}/collaborators/{login}", f"orgs/{org}/members/{login}"]
+    return any(gh_unless([404], "api", path) is not None for path in paths)
 
 
 @functools.cache
@@ -160,11 +164,25 @@ def item_context(repo, number, kind):
     # GitHub answers 406 for the diff of a pull request that changes more than 300 files.
     diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
     diff = diff if diff is not None else "[diff too large for GitHub to render]"
-    if len(diff) > MAX_DIFF_CHARS:
-        diff = diff[:MAX_DIFF_CHARS] + f"\n[diff truncated after {MAX_DIFF_CHARS} characters]"
+    # Each file gets an equal share of the budget that the smaller files leave, so that the files sorted first in the
+    # diff never hide the others. A file within its share is kept whole.
+    files_diffs = re.split(r"(?m)^(?=diff --git )", diff)
+    budget, cap = MAX_DIFF_CHARS, None
+    for i, size in enumerate(sorted(map(len, files_diffs))):
+        share = budget // (len(files_diffs) - i)
+        if size > share:
+            cap = share
+            break
+        budget -= size
+    if cap is not None:
+        truncated = f"\n[diff of this file truncated after {cap} characters]\n"
+        diff = "".join(d if len(d) <= cap else d[:cap] + truncated for d in files_diffs)
     context["diff"] = diff
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
-    context["changed_files"] = [f"{f['filename']} (+{f['additions']} -{f['deletions']})" for f in files]
+    context["changed_files"] = [f"{f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})" for f in files]
+    context["has_new_engine_module"] = any(
+        f["status"] == "added" and f["filename"].startswith("genesis/") and f["filename"].endswith(".py") for f in files
+    )
     # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
     # of another repository says nothing about this one. A reference may name the repository before a rename, which
     # keeps its owner, so only the names under that owner are looked up, which bounds the requests a body can cost.
@@ -244,20 +262,27 @@ def review(repo, number, kind):
             "high_confidence_coding_guidelines_violations": {"type": "integer"},
         },
     }
-    response = anthropic.Anthropic().beta.messages.create(
+    # Effort "xhigh" rather than the default "high", at which adaptive thinking can skip reasoning over a long diff and
+    # return a severe verdict on a glance. The thinking needs a large max_tokens, which the SDK only streams.
+    with anthropic.Anthropic().beta.messages.stream(
         model=MODEL,
-        max_tokens=16000,
+        max_tokens=64000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
-        output_config={"format": {"type": "json_schema", "schema": schema}},
+        output_config={"effort": "xhigh", "format": {"type": "json_schema", "schema": schema}},
         messages=[{"role": "user", "content": prompt}],
-    )
+    ) as stream:
+        response = stream.get_final_message()
     if response.stop_reason != "end_turn":
         raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
     output = json.loads(next(block.text for block in response.content if block.type == "text"))
-    usage = f"{response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
+    usage = f"{response.model}, {response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
     violations = list(dict.fromkeys(output["violations"]))
     if kind == "pr":
+        # A pull request adding a module to the engine is neither a documentation, formatting or warning-only change
+        # nor a check of invalid input, so `pr_not_accepted` on it is a misreading that would close it for good.
+        if context["has_new_engine_module"]:
+            violations = [v for v in violations if v != "pr_not_accepted"]
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
         if not issues:
             violations.append("pr_no_issue")
@@ -353,11 +378,11 @@ def apply(repo, number, verdict, is_closed):
 
 
 def is_overridden(repo, number):
-    # A collaborator reopening an item or removing its label overrides the verdict of the bot, which would otherwise
+    # A team member reopening an item or removing its label overrides the verdict of the bot, which would otherwise
     # close it again. The bot removes the label itself from an item that passes, so its own events do not count.
     events = gh_json("api", f"repos/{repo}/issues/{number}/events", "--paginate")
     return any(
-        e["actor"]["login"] != bot_login() and is_collaborator(repo, e["actor"]["login"])
+        e["actor"]["login"] != bot_login() and is_team_member(repo, e["actor"]["login"])
         for e in events
         if e["event"] == "reopened" or (e["event"] == "unlabeled" and e["label"]["name"] == LABEL)
     )
@@ -383,11 +408,11 @@ def review_item(repo, number, include_collaborators, dry_run):
     if item["created_at"] < since:
         print(f"#{number}: skipped, opened before {since}")
         return
-    if is_collaborator(repo, author) and not include_collaborators:
-        print(f"#{number}: skipped, {author} is a collaborator")
+    if is_team_member(repo, author) and not include_collaborators:
+        print(f"#{number}: skipped, {author} is a collaborator or a member of the organization")
         return
     if is_overridden(repo, number):
-        print(f"#{number}: skipped, a collaborator reopened it or removed its label")
+        print(f"#{number}: skipped, a team member reopened it or removed its label")
         return
     verdict, usage = review(repo, number, kind)
     print(f"#{number} ({kind}): {verdict}, {usage}")
