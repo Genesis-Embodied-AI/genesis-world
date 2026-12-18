@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 import quadrants as qd
+from quadrants.lang.util import to_numpy_type
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -142,8 +143,7 @@ class MPMMaterialsInfo(Data, kind=DataKind.CONSTANT, shape=(MATERIALS,)):
 
     `model` is the constitutive model of a material (see MPM_MODEL) and `mu` and `lam` its Lame parameters. The yield
     bounds, the von Mises yield stress and the coefficient `sand_alpha` of the Drucker-Prager yield surface belong to
-    the plastic models reading them. `is_muscle` is whether the material is a muscle, of active stiffness
-    `muscle_stiffness`.
+    the plastic models reading them. `is_muscle` marks a muscle, whose active stiffness is `muscle_stiffness`.
     """
 
     model: qd.Tensor = field(int)
@@ -414,11 +414,10 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             )
 
         materials = tuple(self._materials_idx)
-        models = {material.model_id for material in materials}
+        models = {m.model_id for m in materials}
         # When no material reads U, S, V, the transfer to the grid takes J from the determinant of the advected
         # deformation gradient, which spares the singular value decomposition. The neo-Hookean model and the inviscid
-        # liquid alone leave U, S, V unread (see func_particle_material). The backward pass reverses the decomposition
-        # alone.
+        # liquid alone leave U, S, V unread (see func_particle_material). The backward pass always decomposes.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
         self.mpm_config = MPMConfig(
             is_svd_needed=self._requires_grad or bool(models - {MPM_MODEL.NEOHOOKEAN, MPM_MODEL.LIQUID}),
@@ -433,7 +432,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             has_viscous_liquid=MPM_MODEL.VISCOUS_LIQUID in models,
             has_sand=MPM_MODEL.SAND in models,
             has_snow=MPM_MODEL.SNOW in models,
-            has_muscle=any([isinstance(material, MPM.Muscle) for material in materials]),
+            has_muscle=any([isinstance(m, MPM.Muscle) for m in materials]),
         )
 
         self.data_manager = MPMData(self)
@@ -445,38 +444,29 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         if self.is_active:
             kernel_clear_particle_constraints(self.particle_constraints)
             # The parameters a material leaves out are zero, which the models reading them never see
-            materials_values = []
-            for material in materials:
-                is_elasto_plastic = isinstance(material, MPM.ElastoPlastic)
-                is_muscle = isinstance(material, MPM.Muscle)
-                materials_values.append(
-                    (
-                        material.model_id,
-                        material.mu,
-                        material.lam,
-                        material.yield_lower if is_elasto_plastic else 0.0,
-                        material.yield_higher if is_elasto_plastic else 0.0,
-                        material.von_mises_yield_stress if is_elasto_plastic else 0.0,
-                        material.alpha if isinstance(material, MPM.Sand) else 0.0,
-                        is_muscle,
-                        material.E if is_muscle else 0.0,
-                    )
-                )
             materials_info = self.mpm_info.materials
-            materials_arrays = (
-                materials_info.model,
-                materials_info.mu,
-                materials_info.lam,
-                materials_info.yield_lower,
-                materials_info.yield_higher,
-                materials_info.von_mises_yield_stress,
-                materials_info.sand_alpha,
-                materials_info.is_muscle,
-                materials_info.muscle_stiffness,
-            )
-            np_dtypes = {gs.qd_float: gs.np_float, gs.qd_int: gs.np_int, gs.qd_bool: gs.np_bool}
-            for array, values in zip(materials_arrays, zip(*materials_values)):
-                array.from_numpy(np.array(values, dtype=np_dtypes[array.dtype]))
+            materials_values = [
+                (materials_info.model, [m.model_id for m in materials]),
+                (materials_info.mu, [m.mu for m in materials]),
+                (materials_info.lam, [m.lam for m in materials]),
+                (
+                    materials_info.yield_lower,
+                    [m.yield_lower if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (
+                    materials_info.yield_higher,
+                    [m.yield_higher if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (
+                    materials_info.von_mises_yield_stress,
+                    [m.von_mises_yield_stress if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (materials_info.sand_alpha, [m.alpha if isinstance(m, MPM.Sand) else 0.0 for m in materials]),
+                (materials_info.is_muscle, [isinstance(m, MPM.Muscle) for m in materials]),
+                (materials_info.muscle_stiffness, [m.E if isinstance(m, MPM.Muscle) else 0.0 for m in materials]),
+            ]
+            for array, values in materials_values:
+                array.from_numpy(np.array(values, dtype=to_numpy_type(array.dtype)))
         # The errors of each env, raised at the beginning of the next step (see 'Solver.register_errors')
         self.register_errors(
             self.data_manager.errno,
@@ -913,7 +903,7 @@ def func_particle_material(
     Jp_proj = Jp
     if qd.static(mpm_config.has_von_mises):
         if model == MPM_MODEL.VON_MISES:
-            F_proj, S_proj = func_von_mises_projection(
+            F_proj = func_von_mises_projection(
                 mu, mpm_info.materials.von_mises_yield_stress[i_mat], F_tmp, U, S, V, eps
             )
     if qd.static(mpm_config.has_yield_clamp or mpm_config.has_snow):

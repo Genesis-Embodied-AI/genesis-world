@@ -1,6 +1,6 @@
-from typing import ClassVar
+from typing import Any, ClassVar
 
-from pydantic import StrictBool
+from pydantic import StrictBool, model_validator
 
 from genesis.constants import STRUCTURE
 
@@ -20,12 +20,19 @@ class Liquid(Base):
     rho : float, optional
         Density (kg/m³). Default is 1000.
     viscous : bool, optional
-        Whether the liquid resists shear through `mu`, which an inviscid liquid ignores. Default is False.
+        Whether the liquid is viscous. Simply sets mu to zero when non-viscous. Default is False.
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.AMORPHOUS
 
     viscous: StrictBool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _zero_mu_if_inviscid(cls, data: dict[str, Any]) -> dict[str, Any]:
+        if not data.get("viscous", False):
+            data = {**data, "mu": 0.0}
+        return data
 
     @property
     def model_id(self) -> MPM_MODEL:

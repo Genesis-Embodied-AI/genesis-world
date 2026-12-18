@@ -50,7 +50,7 @@ def func_von_mises_projection(
     V: qd.types.matrix(3, 3),
     eps: float,
 ):
-    """Return the deformation gradient and its singular values once projected back onto the von Mises yield surface."""
+    """Return the deformation gradient once projected back onto the von Mises yield surface."""
     # The singular values are bounded away from zero, whose logarithm would be infinite
     S_proj = qd.max(S, 0.05)
     epsilon = qd.Vector([qd.log(S_proj[0, 0]), qd.log(S_proj[1, 1]), qd.log(S_proj[2, 2])])
@@ -65,7 +65,7 @@ def func_von_mises_projection(
         for i in qd.static(range(3)):
             S_proj[i, i] = qd.exp(epsilon[i])
         F_proj = U @ S_proj @ V.transpose()
-    return F_proj, S_proj
+    return F_proj
 
 
 @qd.func

@@ -48,7 +48,12 @@ class Sand(Base):
 
 @qd.func
 def func_sand_projection(mu: float, lam: float, alpha: float, S: qd.types.matrix(3, 3), Jp: float, eps: float):
-    """Return the singular values and the plastic volume ratio projected back onto the Drucker-Prager yield surface."""
+    """
+    Return the singular values projected back onto the Drucker-Prager yield surface, and the new volume correction.
+
+    The volume correction `Jp` is the logarithmic volume change that the sand has taken under tension, added to the
+    trace of its log strain. It holds the trace under tension and resets to zero under compression.
+    """
     S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
     epsilon = qd.Vector.zero(gs.qd_float, 3)
     for i in qd.static(range(3)):
