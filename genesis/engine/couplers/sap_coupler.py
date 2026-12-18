@@ -1402,7 +1402,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 self._has_joint_equalities = gs.EQUALITY_TYPE.JOINT in equalities_type
                 self._has_link_equalities = (
                     any([eq_type != gs.EQUALITY_TYPE.JOINT for eq_type in equalities_type])
-                    or self.rigid_solver.options.max_dynamic_constraints > 0
+                    or self.rigid_solver.options.constraint_solver.max_dynamic_constraints > 0
                 )
 
         # The floor holds each FEM entity as a rigid half-space holds it in hydroelastic contact, the pressure growing
@@ -1725,7 +1725,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             has_fem_contacts=max_fem_incidence > 0,
             has_link_constraints=has_link_constraints,
             enable_lagged_friction=self._enable_lagged_friction,
-            batch_links_info=self.rigid_solver.options.batch_links_info,
+            batch_links_info=self.rigid_solver.rigid_config.batch_links_info,
             enable_cooperative_kernels=enable_cooperative_kernels,
             chain_storage=chain_storage,
             max_chain_dofs=max_chain_dofs,

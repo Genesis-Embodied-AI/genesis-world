@@ -1009,8 +1009,10 @@ def test_split_vs_monolithic_narrowphase(
     half_length = 0.25
 
     scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
+        sim_options=gs.options.SimOptions(
             enable_mujoco_compatibility=enable_mujoco_compatibility,
+        ),
+        rigid_options=gs.options.RigidOptions(
             use_gjk_collision=True,
         ),
         vis_options=gs.options.VisOptions(
@@ -1412,7 +1414,7 @@ def test_mesh_support_exactness(show_viewer, tol):
         meshes.append(trimesh.Trimesh(scale * verts * np.random.uniform(0.5, 1.5, 3)).convex_hull)
 
     scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
+        sim_options=gs.options.SimOptions(
             enable_mujoco_compatibility=True,
         ),
         vis_options=gs.options.VisOptions(

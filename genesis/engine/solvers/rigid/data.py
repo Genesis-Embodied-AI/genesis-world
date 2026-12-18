@@ -709,14 +709,16 @@ class RigidData(Data):
             fixed_roots=solver.n_fixed_roots_,
             trees=solver.n_trees_,
             entities=solver.n_entities_,
-            link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
+            link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1
+            if solver.rigid_config.requires_grad
+            else 1,
             entity_dofs=max_entity_dofs,
         )
-        if not options.batch_dofs_info:
+        if not solver.rigid_config.batch_dofs_info:
             sizes[RigidData.dyn_info.dofs] = dict(envs=())
-        if not options.batch_links_info:
+        if not solver.rigid_config.batch_links_info:
             sizes[RigidData.dyn_info.links] = dict(envs=())
-        if not options.batch_joints_info:
+        if not solver.rigid_config.batch_joints_info:
             sizes[RigidData.dyn_info.joints] = dict(envs=())
         values = dict(EPS=gs.EPS)
         if is_dynamic:
@@ -733,13 +735,13 @@ class RigidData(Data):
             )
             values.update(
                 substep_dt=solver._substep_dt,
-                iterations=options.iterations,
-                tolerance=options.tolerance,
-                ls_iterations=options.ls_iterations,
-                ls_tolerance=options.ls_tolerance,
-                noslip_iterations=options.noslip_iterations,
-                noslip_tolerance=options.noslip_tolerance,
-                impratio=options.impratio,
+                iterations=options.constraint_solver.iterations,
+                tolerance=options.constraint_solver.tolerance,
+                ls_iterations=options.constraint_solver.ls_iterations,
+                ls_tolerance=options.constraint_solver.ls_tolerance,
+                noslip_iterations=options.constraint_solver.noslip_iterations,
+                noslip_tolerance=options.constraint_solver.noslip_tolerance,
+                impratio=options.constraint_solver.impratio,
                 n_equalities=solver.n_equalities,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )
@@ -760,11 +762,11 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
-                backward=not solver._requires_grad,
+                backward=not solver.rigid_config.requires_grad,
                 kinematics=max_entity_dofs == 0,
                 hibernation=not config.use_hibernation,
             ),
-            requires_grad=solver._requires_grad,
+            requires_grad=solver.rigid_config.requires_grad,
         )
         if is_external_wrench_exact:
             # Units from 2^-120 up to 2^104 N or N.m, 2^32 apart (see ExactSums)

@@ -622,12 +622,6 @@ def test_export_unbuilt_scene(n_envs, checkpoint_scene, tmp_path, caplog):
     destroyed_trajectory.seek(20)
     assert_equal(scene.entities[1].get_pos(), box_pos)
 
-    # A build resolves the options it sizes its buffers from, so a file written after one states those
-    built = tmp_path / f"built{SCENE_FORMAT}"
-    scene.export(built)
-    assert scene.options.rigid.max_contacts is not None
-    assert gs.Scene.load(built).options.rigid.max_contacts == scene.options.rigid.max_contacts
-
     # A file asking for a viewer thread opens on every platform, in the main thread where that is the only one
     threaded_scene = gs.Scene(viewer_options=gs.options.ViewerOptions(run_in_thread=True))
     threaded = tmp_path / f"threaded{SCENE_FORMAT}"

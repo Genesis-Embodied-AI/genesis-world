@@ -1118,6 +1118,89 @@ def test_per_solver_gravity():
 
 
 @pytest.mark.required
+def test_rigid_component_options(show_viewer):
+    # A field given both flat and through component options, a component options class given twice, an unrelated
+    # options class given positionally, and the moved MuJoCo compatibility flag all raise.
+    with pytest.raises(gs.GenesisException, match="both by keyword"):
+        gs.options.RigidOptions(gs.options.ColliderOptions(max_collision_pairs=10), max_collision_pairs=20)
+    with pytest.raises(gs.GenesisException, match="given twice"):
+        gs.options.RigidOptions(gs.options.GJKOptions(), gs.options.GJKOptions())
+    with pytest.raises(gs.GenesisException, match="given twice"):
+        gs.options.RigidOptions(gs.options.ColliderOptions(), collider=gs.options.ColliderOptions())
+    with pytest.raises(gs.GenesisException, match="holds no 'SimOptions'"):
+        gs.options.RigidOptions(gs.options.SimOptions())
+    with pytest.raises(gs.GenesisException, match="SimOptions"):
+        gs.options.RigidOptions(enable_mujoco_compatibility=True)
+
+    # Flat keyword aliases and nested component options produce identical options, preserve caller dicts on
+    # model_validate, and propagate bound updates through model_copy into the nested holder.
+    flat = gs.options.RigidOptions(constraint_solver=gs.constraint_solver.CG, iterations=10, max_contacts=1)
+    nested = gs.options.RigidOptions(
+        gs.options.ColliderOptions(max_contacts=1),
+        gs.options.ConstraintSolverOptions(solver_type=gs.constraint_solver.CG, iterations=10),
+    )
+    assert flat == nested
+    assert nested.max_contacts == 1
+    assert nested.iterations == 10
+    assert nested.constraint_solver.solver_type == gs.constraint_solver.CG
+
+    raw = {"max_contacts": 1}
+    assert gs.options.RigidOptions.model_validate(raw).max_contacts == 1
+    assert raw == {"max_contacts": 1}
+
+    copied = gs.options.RigidOptions().model_copy(update={"iterations": 7})
+    assert copied.iterations == 7
+    assert copied.constraint_solver.iterations == 7
+    assert gs.options.SceneOptions(rigid=copied).rigid.iterations == 7
+
+    rigid_options = gs.options.RigidOptions(
+        gs.options.ColliderOptions(
+            max_contacts=1,
+        ),
+    )
+    scene = gs.Scene(
+        rigid_options=rigid_options,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.25, -1.5, 0.5),
+            camera_lookat=(0.25, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    for i in range(2):
+        scene.add_entity(
+            gs.morphs.Sphere(
+                pos=(0.5 * i, 0.0, 0.0999),
+                radius=0.1,
+            ),
+        )
+    scene.build()
+
+    # Every solver and component option field is frozen, and building resolves defaults onto the solver's own copy
+    # without mutating the caller's or scene's options.
+    with pytest.raises(gs.GenesisException, match="'enable_collision' is frozen"):
+        scene.options.rigid.enable_collision = False
+    with pytest.raises(gs.GenesisException, match="'use_gjk_collision' is frozen"):
+        scene.options.rigid.collider.use_gjk_collision = True
+    with pytest.raises(gs.GenesisException, match="'tolerance' is frozen"):
+        scene.options.rigid.constraint_solver.tolerance = 1e-2
+    with pytest.raises(gs.GenesisException, match="'enable_contact_patch' is frozen"):
+        scene.options.rigid.gjk.enable_contact_patch = True
+    assert rigid_options.tolerance is None
+    assert scene.options.rigid.tolerance is None
+    assert scene.rigid_solver.options.tolerance is not None
+
+    # Two spheres resting on the plane against a budget of one contact, which the collider received through its
+    # component options. An error flagged by a step raises at the next step on CPU, and at worst at the one after it on
+    # GPU, where the check may not block.
+    with pytest.raises(gs.GenesisException, match="max number of post-pruning contact points"):
+        for _ in range(3):
+            scene.step()
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 3])
 def test_per_env_time(show_viewer, n_envs, tol):
     DT = 0.01

@@ -1,12 +1,12 @@
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import ConfigDict, Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
 
 import genesis as gs
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
-from .options import Options
+from .options import Bind, Options
 
 ############################ Top level: simulator and coupler ############################
 """
@@ -42,12 +42,25 @@ class SimOptions(Options):
         Whether to enable differentiable mode. Defaults to False.
     use_hydroelastic_contact : bool, optional
         Whether to use hydroelastic contact. Defaults to False.
+    enable_mujoco_compatibility : bool, optional
+        Whether the rigid solver reproduces the dynamics of MuJoCo to floating-point tolerance, which validates a scene
+        against that reference at the cost of the speed and the robustness Genesis adds beyond it. It serves validation
+        and debugging, never production. A scene enabling it holds rigid and kinematic entities alone, refuses the SAP
+        and IPC couplers, and is not differentiable. Defaults to False.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     dt: PositiveFloat = 1e-2
     substeps: PositiveInt = 1
     gravity: Vec3FType = (0.0, 0.0, -9.81)
     requires_grad: StrictBool = False
+    enable_mujoco_compatibility: StrictBool = False
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if self.enable_mujoco_compatibility and self.requires_grad:
+            gs.raise_exception("'enable_mujoco_compatibility' cannot be True when 'requires_grad' is True.")
 
 
 class BaseCouplerOptions(Options):
@@ -55,7 +68,7 @@ class BaseCouplerOptions(Options):
     Base class for all coupler options.
     """
 
-    pass
+    model_config = ConfigDict(frozen=True)
 
 
 class LegacyCouplerOptions(BaseCouplerOptions):
@@ -389,6 +402,8 @@ class TimeBasedMixin(Options):
         solver integrates over the interval the other options settle on. Defaults to None.
     """
 
+    model_config = ConfigDict(frozen=True)
+
     dt: PositiveFloat | None = None
 
 
@@ -403,6 +418,8 @@ class GravityMixin(Options):
         can be simulated weightless next to another. If none, the value carried by `SimOptions` is used. Defaults to
         None.
     """
+
+    model_config = ConfigDict(frozen=True)
 
     gravity: Vec3FType | None = None
 
@@ -568,6 +585,8 @@ class KinematicOptions(Options):
         The markers the solver draws (see ``gs.options.KinematicVisOptions``).
     """
 
+    model_config = ConfigDict(frozen=True)
+
     batch_links_info: StrictBool = False
     batch_joints_info: StrictBool = False
     batch_dofs_info: StrictBool = False
@@ -575,16 +594,14 @@ class KinematicOptions(Options):
     vis: KinematicVisOptions = Field(default_factory=KinematicVisOptions)
 
 
-class RigidOptions(GravityMixin, TimeBasedMixin):
+class ColliderOptions(Options):
     """
-    Options configuring the RigidSolver.
+    Options configuring the collision detection of the rigid solver.
+
+    They are the field 'collider' of ``gs.options.RigidOptions``, which also takes them positionally.
 
     Parameters
     ----------
-    enable_collision : bool, optional
-        Whether to enable collision detection. Defaults to True.
-    enable_joint_limit : bool, optional
-        Whether to enable joint limit. Defaults to True.
     enable_self_collision : bool, optional
         Whether to enable self collision within each entity. Defaults to True.
     enable_neutral_collision : bool, optional
@@ -592,14 +609,13 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         False.
     enable_adjacent_collision : bool, optional
         Whether to enable collision between successive parent-child body pairs within each entity. Defaults to False.
-    disable_constraint: bool, optional
-        Whether to disable all constraints. Defaults to False.
     max_collision_pairs : int, optional
         Maximum number of collision pairs. Defaults to 150.
     max_contacts : int, optional
-        Maximum number of simultaneous contact points per environment that the constraint solver can handle, which
-        determines the size of the contact constraint buffers (3 to 10 constraint rows per contact point depending on
-        'friction_cone', 'enable_torsional_friction', and 'enable_rolling_friction'). Defaults to None.
+        Maximum number of simultaneous contact points per environment that collision detection keeps after pruning,
+        which also determines the size of the contact constraint buffers (3 to 10 constraint rows per contact point
+        depending on 'ConstraintSolverOptions.friction_cone', 'ConstraintSolverOptions.enable_torsional_friction', and
+        'ConstraintSolverOptions.enable_rolling_friction'). Defaults to None.
 
         This limit applies to the final contact points after pruning, not to the contact points that collision
         detection emits before pruning (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
@@ -613,32 +629,66 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         (capped by the number of colliding geom pairs in the scene). Raise it when the simulation halts with an error
         reporting too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each
         other. Defaults to 8.
-    integrator : gs.integrator, optional
-        Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
-        'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
-        counterpart. 'approximate_implicitfast' is an even faster approximation of 'implicitfast', which avoid
-        computing the inverse mass matrix twice by considering the first order correction terms of the implicit
-        integration scheme systematically, including for computing the acceleration resulting from the constraints
-        and external forces. Although this approximation is wrong in theory, it works reasonably well in practice.
-        Defaults to 'approximate_implicitfast'.
-    IK_max_targets : int, optional
-        Maximum number of IK targets. Increasing this doesn't affect IK solving speed, but will increase memory usage.
-        Defaults to 6.
-    batch_links_info : bool, optional
-        Whether the model parameters of a link, such as its mass or its inertia, are stored per environment rather
-        than shared by the whole batch. Storing them per environment is what lets each environment carry its own
-        values, which domain randomization needs, and what makes a per-environment write possible at all. It costs one
-        copy of every link parameter per environment, in memory and in the bandwidth to read it, which slows down the
-        memory-bound kernels. Automatically enabled for heterogeneous simulation. Defaults to False.
-    batch_joints_info : bool, optional
-        Whether the model parameters of a joint are stored per environment rather than shared by the whole batch,
-        with the same tradeoff as `batch_links_info`. Automatically enabled for heterogeneous simulation. Defaults to
-        False.
-    batch_dofs_info : bool, optional
-        Whether the model parameters of a degree of freedom are stored per environment rather than shared by the
-        whole batch, with the same tradeoff as `batch_links_info`. Automatically enabled for heterogeneous simulation.
-        Defaults to False.
-    constraint_solver : gs.constraint_solver, optional
+    use_gjk_collision : bool, optional
+        Whether to use GJK for collision detection instead of MPR. More stable but much slower. Differentiable
+        simulation requires it. If None, enabled when 'SimOptions.requires_grad' is True and disabled otherwise.
+        Defaults to None.
+    broadphase_traversal : gs.broadphase_traversal, optional
+        Broadphase traversal strategy. ``SAP`` (sweep-and-prune) or ``ALL_VS_ALL`` (parallel pair iteration). Defaults
+        to ``None`` (auto: ``SAP`` on CPU or with heterogeneous entities, ``ALL_VS_ALL`` on GPU otherwise). See
+        ``gs.broadphase_traversal`` for details on each strategy.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enable_self_collision: StrictBool = True
+    enable_neutral_collision: StrictBool = False
+    enable_adjacent_collision: StrictBool = False
+    max_collision_pairs: NonNegativeInt = 150
+    max_contacts: NonNegativeInt | None = None
+    multiplier_collision_broad_phase: PositiveInt = 8
+    contact_pruning_tolerance: PositiveFloat | None = 0.02
+    box_box_detection: StrictBool = False
+
+    # Experimental option mainly intended for debug purpose and unit tests
+    enable_multi_contact: StrictBool = True
+
+    use_gjk_collision: StrictBool | None = None
+
+    broadphase_traversal: StrEnumType[gs.broadphase_traversal] | None = None
+
+
+class GJKOptions(Options):
+    """
+    Options configuring the GJK collision detection of the rigid solver.
+
+    They are the field 'gjk' of ``gs.options.RigidOptions``, which also takes them positionally.
+
+    Parameters
+    ----------
+    enable_contact_patch : bool, optional
+        Whether to recover the full contact patch from the touching faces inside GJK, in a single detection pass,
+        instead of through perturbed re-detections. The contact patch is cheaper and reports the exact contact
+        polygon, but it is discouraged: it is less reliable than the perturbation-based detection, which is extremely
+        robust at the cost of extra detection passes. Requires GJK collision detection (see
+        ``ColliderOptions.use_gjk_collision``), and raises otherwise. If None, it is enabled when MuJoCo compatibility
+        is enabled together with GJK and multi-contact, and disabled otherwise. Defaults to None.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enable_contact_patch: StrictBool | None = None
+
+
+class ConstraintSolverOptions(Options):
+    """
+    Options configuring the constraint solver of the rigid solver.
+
+    They are the field 'constraint_solver' of ``gs.options.RigidOptions``, which also takes them positionally.
+
+    Parameters
+    ----------
+    solver_type : gs.constraint_solver, optional
         Constraint solver type. Current supported constraint solvers are 'gs.constraint_solver.CG' (conjugate gradient)
         and 'gs.constraint_solver.Newton' (Newton's method). Defaults to 'Newton'.
     iterations : int, optional
@@ -647,8 +697,8 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         whose hardest contacts never converge at the price of every such step. Defaults to 25.
     tolerance : float, optional
         Tolerance for the constraint solver. If None, resolved based on the floating-point precision selected via
-        `gs.init(precision=...)`: 1e-5 for single precision ("32") and 1e-8 for double precision ("64"). Defaults
-        to None.
+        `gs.init(precision=...)`: 1e-6 for single precision ("32") and 1e-9 for double precision ("64"), ten times as
+        much when MuJoCo compatibility is enabled. Defaults to None.
     ls_iterations : int, optional
         Number of line search iterations for the constraint solver. Defaults to 50.
     ls_tolerance : float, optional
@@ -701,6 +751,110 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         when the scene has block structure - at least two DOF-carrying bodies or at least two free joints - so the
         Hessian band stays much tighter than its dimension. Never enabled on GPU, where the dense tiled factorization
         is faster. Set True or False to override the automatic choice; True is ignored with a warning on GPU.
+    max_dynamic_constraints : int, optional
+        Maximum number of dynamic constraints (like suction cup) per environment. Adding one past it raises. Defaults
+        to 8.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    solver_type: StrEnumType[gs.constraint_solver] = gs.constraint_solver.Newton
+    iterations: PositiveInt = 25
+    tolerance: PositiveFloat | None = None
+    ls_iterations: PositiveInt = 50
+    ls_tolerance: PositiveFloat = 1e-2
+    noslip_iterations: NonNegativeInt = 0
+    noslip_tolerance: PositiveFloat = 1e-6
+    friction_cone: StrEnumType[gs.friction_cone] | None = None
+    contact_resolution: StrEnumType[gs.contact_resolution] | None = None
+    impratio: PositiveFloat | None = None
+    enable_torsional_friction: StrictBool = False
+    enable_rolling_friction: StrictBool = False
+    sparse_solve: StrictBool | None = None
+    max_dynamic_constraints: NonNegativeInt = 8
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        # The default is written past the frozen field, and left out of the fields given, so that options rebuilt from
+        # the given ones with a value bound to them (see 'Bind') resolve it again
+        if self.friction_cone is None:
+            self.__dict__["friction_cone"] = (
+                gs.friction_cone.elliptic
+                if self.contact_resolution == gs.contact_resolution.signorini
+                else gs.friction_cone.pyramidal
+            )
+        if self.friction_cone == gs.friction_cone.elliptic and self.noslip_iterations > 0:
+            gs.raise_exception("The elliptic friction cone is not supported with the noslip solver.")
+        if self.enable_rolling_friction and not self.enable_torsional_friction:
+            gs.raise_exception("'enable_rolling_friction' requires 'enable_torsional_friction'.")
+        # Bounding friction against the developed normal force needs the contact to split into a normal row and a
+        # friction disc, which only the elliptic cone provides. The disc radius is relatched every iteration, making
+        # the solve a successive approximation whose objective moves underneath the solver: only Newton re-derives its
+        # curvature each iteration and lands on the fixed point, while conjugate gradient carries a search history that
+        # the moving objective invalidates, leaving friction short.
+        if self.contact_resolution == gs.contact_resolution.signorini:
+            if self.friction_cone != gs.friction_cone.elliptic:
+                gs.raise_exception(
+                    "'contact_resolution' cannot be 'gs.contact_resolution.signorini' when it requires 'friction_cone' "
+                    "to be 'gs.friction_cone.elliptic'."
+                )
+            if self.solver_type != gs.constraint_solver.Newton:
+                gs.raise_exception(
+                    "'contact_resolution' cannot be 'gs.contact_resolution.signorini' when it requires 'solver_type' "
+                    "to be 'gs.constraint_solver.Newton'."
+                )
+
+
+class RigidOptions(GravityMixin, TimeBasedMixin):
+    """
+    Options configuring the RigidSolver.
+
+    The rigid solver delegates collision detection and the constraint solve to components configured by options of their
+    own, which these options hold. They are given by keyword or positionally, e.g.
+    ``RigidOptions(ColliderOptions(max_collision_pairs=500), enable_collision=True)``, and a component options class
+    given twice raises. Every field of the options of the collider, GJK and the constraint solver is also accepted flat
+    under its own name, e.g. ``RigidOptions(max_collision_pairs=500)``, except the type of the constraint solver, which
+    ``constraint_solver`` takes flat. A field given both flat and through its component options raises.
+
+    Parameters
+    ----------
+    collider : gs.options.ColliderOptions, optional
+        The options of the collision detection (see ``gs.options.ColliderOptions``).
+    gjk : gs.options.GJKOptions, optional
+        The options of the GJK collision detection (see ``gs.options.GJKOptions``).
+    constraint_solver : gs.options.ConstraintSolverOptions, optional
+        The options of the constraint solver (see ``gs.options.ConstraintSolverOptions``).
+    enable_collision : bool, optional
+        Whether to enable collision detection. Defaults to True.
+    enable_joint_limit : bool, optional
+        Whether to enable joint limit. Defaults to True.
+    disable_constraint : bool, optional
+        Whether to disable all constraints. Defaults to False.
+    integrator : gs.integrator, optional
+        Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
+        'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
+        counterpart. 'approximate_implicitfast' is an even faster approximation of 'implicitfast', which avoid
+        computing the inverse mass matrix twice by considering the first order correction terms of the implicit
+        integration scheme systematically, including for computing the acceleration resulting from the constraints
+        and external forces. Although this approximation is wrong in theory, it works reasonably well in practice.
+        Defaults to 'approximate_implicitfast'.
+    IK_max_targets : int, optional
+        Maximum number of IK targets. Increasing this doesn't affect IK solving speed, but will increase memory usage.
+        Defaults to 6.
+    batch_links_info : bool, optional
+        Whether the model parameters of a link, such as its mass or its inertia, are stored per environment rather
+        than shared by the whole batch. Storing them per environment is what lets each environment carry its own
+        values, which domain randomization needs, and what makes a per-environment write possible at all. It costs one
+        copy of every link parameter per environment, in memory and in the bandwidth to read it, which slows down the
+        memory-bound kernels. Automatically enabled for heterogeneous simulation. Defaults to False.
+    batch_joints_info : bool, optional
+        Whether the model parameters of a joint are stored per environment rather than shared by the whole batch,
+        with the same tradeoff as `batch_links_info`. Automatically enabled for heterogeneous simulation. Defaults to
+        False.
+    batch_dofs_info : bool, optional
+        Whether the model parameters of a degree of freedom are stored per environment rather than shared by the
+        whole batch, with the same tradeoff as `batch_links_info`. Automatically enabled for heterogeneous simulation.
+        Defaults to False.
     contact_resolve_time : float, optional
         Please note that this option will be deprecated in a future version. Use 'constraint_timeconst'
         instead.
@@ -720,23 +874,6 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         is weighted by the body's swept radius, so the tolerance is a single linear speed that applies uniformly to
         translation and rotation. If None, it is set to 1e-4 when MuJoCo compatibility is enabled (matching MuJoCo's
         default) and 2e-3 otherwise. Defaults to None.
-    max_dynamic_constraints : int, optional
-        Maximum number of dynamic constraints (like suction cup) per environment. Adding one past it raises. Defaults
-        to 8.
-    use_gjk_collision: bool, optional
-        Whether to use GJK for collision detection instead of MPR. More stable but much slower. Defaults to
-        `sim_options.requires_grad`.
-    enable_contact_patch: bool, optional
-        Whether to recover the full contact patch from the touching faces inside GJK, in a single detection pass,
-        instead of through perturbed re-detections. The contact patch is cheaper and reports the exact contact
-        polygon, but it is discouraged: it is less reliable than the perturbation-based detection, which is extremely
-        robust at the cost of extra detection passes. Requires GJK collision detection, and raises otherwise. If
-        None, it is enabled when MuJoCo compatibility is enabled together with GJK and multi-contact, and disabled
-        otherwise. Defaults to None.
-    broadphase_traversal : gs.broadphase_traversal, optional
-        Broadphase traversal strategy. ``SAP`` (sweep-and-prune) or ``ALL_VS_ALL`` (parallel pair iteration). Defaults
-        to ``None`` (auto: ``SAP`` on CPU or with heterogeneous entities, ``ALL_VS_ALL`` on GPU otherwise). See
-        ``gs.broadphase_traversal`` for details on each strategy.
     vis : gs.options.RigidVisOptions, optional
         The markers the solver draws (see ``gs.options.RigidVisOptions``).
 
@@ -745,15 +882,13 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     Hibernation hasn't been robustly tested and will be fully supported soon.
     """
 
+    collider: ColliderOptions = Field(default_factory=ColliderOptions)
+    gjk: GJKOptions = Field(default_factory=GJKOptions)
+    constraint_solver: ConstraintSolverOptions = Field(default_factory=ConstraintSolverOptions)
+
     enable_collision: StrictBool = True
     enable_joint_limit: StrictBool = True
-    enable_self_collision: StrictBool = True
-    enable_neutral_collision: StrictBool = False
-    enable_adjacent_collision: StrictBool = False
     disable_constraint: StrictBool = False
-    max_collision_pairs: NonNegativeInt = 150
-    max_contacts: NonNegativeInt | None = None
-    multiplier_collision_broad_phase: PositiveInt = 8
     integrator: StrEnumType[gs.integrator] = gs.integrator.approximate_implicitfast
     IK_max_targets: PositiveInt = 6
 
@@ -762,46 +897,61 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     batch_joints_info: StrictBool = False
     batch_dofs_info: StrictBool = False
 
-    # constraint solver
-    constraint_solver: StrEnumType[gs.constraint_solver] = gs.constraint_solver.Newton
-    iterations: PositiveInt = 25
-    tolerance: PositiveFloat | None = None
-    ls_iterations: PositiveInt = 50
-    ls_tolerance: PositiveFloat = 1e-2
-    noslip_iterations: NonNegativeInt = 0
-    noslip_tolerance: PositiveFloat = 1e-6
-    friction_cone: StrEnumType[gs.friction_cone] | None = None
-    contact_resolution: StrEnumType[gs.contact_resolution] | None = None
-    enable_torsional_friction: StrictBool = False
-    enable_rolling_friction: StrictBool = False
-    impratio: PositiveFloat | None = None
-    contact_pruning_tolerance: PositiveFloat | None = 0.02
-    sparse_solve: StrictBool | None = None
     constraint_timeconst: PositiveFloat | None = 0.01
-    box_box_detection: StrictBool = False
 
     # hibernation threshold
     use_hibernation: StrictBool = False
     hibernation_thresh_vel: PositiveFloat | None = None
 
-    # for dynamic properties
-    max_dynamic_constraints: NonNegativeInt = 8
-
-    # Experimental options mainly intended for debug purpose and unit tests
-    enable_multi_contact: StrictBool = True
-    enable_mujoco_compatibility: StrictBool = False
-
-    # GJK collision detection
-    use_gjk_collision: StrictBool | None = None
-    enable_contact_patch: StrictBool | None = None
-
-    # broadphase configuration
-    broadphase_traversal: StrEnumType[gs.broadphase_traversal] | None = None
-
     vis: RigidVisOptions = Field(default_factory=RigidVisOptions)
 
-    def __init__(self, *, contact_resolve_time: float | None = None, use_contact_island: bool | None = None, **data):
-        super().__init__(**data)
+    # Aliases of the fields of the component options, taken flat by keyword. The type of the constraint solver goes flat
+    # through 'constraint_solver' (see '__init__').
+    enable_self_collision: bool = Bind(ColliderOptions)
+    enable_neutral_collision: bool = Bind(ColliderOptions)
+    enable_adjacent_collision: bool = Bind(ColliderOptions)
+    max_collision_pairs: int = Bind(ColliderOptions)
+    max_contacts: int | None = Bind(ColliderOptions)
+    multiplier_collision_broad_phase: int = Bind(ColliderOptions)
+    contact_pruning_tolerance: float | None = Bind(ColliderOptions)
+    box_box_detection: bool = Bind(ColliderOptions)
+    enable_multi_contact: bool = Bind(ColliderOptions)
+    use_gjk_collision: bool | None = Bind(ColliderOptions)
+    broadphase_traversal: StrEnumType[gs.broadphase_traversal] | None = Bind(ColliderOptions)
+    enable_contact_patch: bool | None = Bind(GJKOptions)
+    iterations: int = Bind(ConstraintSolverOptions)
+    tolerance: float | None = Bind(ConstraintSolverOptions)
+    ls_iterations: int = Bind(ConstraintSolverOptions)
+    ls_tolerance: float = Bind(ConstraintSolverOptions)
+    noslip_iterations: int = Bind(ConstraintSolverOptions)
+    noslip_tolerance: float = Bind(ConstraintSolverOptions)
+    friction_cone: StrEnumType[gs.friction_cone] | None = Bind(ConstraintSolverOptions)
+    contact_resolution: StrEnumType[gs.contact_resolution] | None = Bind(ConstraintSolverOptions)
+    impratio: float | None = Bind(ConstraintSolverOptions)
+    enable_torsional_friction: bool = Bind(ConstraintSolverOptions)
+    enable_rolling_friction: bool = Bind(ConstraintSolverOptions)
+    sparse_solve: bool | None = Bind(ConstraintSolverOptions)
+    max_dynamic_constraints: int = Bind(ConstraintSolverOptions)
+
+    def __init__(
+        self,
+        /,
+        *components: ColliderOptions | GJKOptions | ConstraintSolverOptions,
+        contact_resolve_time: float | None = None,
+        use_contact_island: bool | None = None,
+        **data,
+    ):
+        if "enable_mujoco_compatibility" in data:
+            gs.raise_exception(
+                "'enable_mujoco_compatibility' is an option of the simulator. Set it through "
+                "'gs.options.SimOptions(enable_mujoco_compatibility=...)'."
+            )
+        # The keyword 'constraint_solver' takes the options of the constraint solver or, flat, the type of the solver.
+        # The flat value shares its name with the field holding these options, which no alias can bind (see 'Bind').
+        solver_type = data.get("constraint_solver")
+        if isinstance(solver_type, str):
+            data["constraint_solver"] = ConstraintSolverOptions(solver_type=solver_type)
+        super().__init__(*components, **data)
         if contact_resolve_time is not None:
             gs.logger.warning("'contact_resolve_time' is deprecated. Use 'constraint_timeconst' instead.")
         if use_contact_island is not None:
@@ -814,25 +964,12 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
 
     def model_post_init(self, context):
         super().model_post_init(context)
-        if self.contact_pruning_tolerance is not None and self.enable_mujoco_compatibility:
-            if "contact_pruning_tolerance" in self.model_fields_set:
-                gs.raise_exception(
-                    "'contact_pruning_tolerance' is not supported when 'enable_mujoco_compatibility' is True"
-                )
-            # User did not explicitly request pruning, silently disable to guarantee mujoco compatibility
-            self.contact_pruning_tolerance = None
-        if self.friction_cone is None:
-            self.friction_cone = (
-                gs.friction_cone.elliptic
-                if self.contact_resolution == gs.contact_resolution.signorini
-                else gs.friction_cone.pyramidal
-            )
-        if self.friction_cone == gs.friction_cone.elliptic and self.noslip_iterations > 0:
-            gs.raise_exception("The elliptic friction cone is not supported with the noslip solver.")
-        if self.enable_rolling_friction and not self.enable_torsional_friction:
-            gs.raise_exception("'enable_rolling_friction' requires 'enable_torsional_friction'.")
         if self.vis.hibernation and not self.use_hibernation:
             gs.raise_exception("'RigidVisOptions.hibernation' requires 'RigidOptions.use_hibernation'.")
+        # The contact patch spans the options of the collider and of GJK. The rigid solver checks its requirement of GJK
+        # once 'use_gjk_collision' is resolved from the scene options (see 'RigidSolver.__init__').
+        if self.gjk.enable_contact_patch and not self.collider.enable_multi_contact:
+            gs.raise_exception("'enable_contact_patch' requires 'enable_multi_contact'.")
 
 
 class MPMOptions(GravityMixin, TimeBasedMixin):
@@ -863,7 +1000,8 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
         How the entities of the solver are drawn and the markers it draws (see ``gs.options.MPMVisOptions``).
     """
 
-    particle_size: PositiveFloat | None = None  # in meters. Will be computed automatically if it's None.
+    # in meters. Will be computed automatically if it's None.
+    particle_size: PositiveFloat | None = None
     grid_density: PositiveFloat = 64
     enable_CPIC: StrictBool = False
 
@@ -938,8 +1076,10 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
     upper_bound: Vec3FType = (100.0, 100.0, 100.0)
 
     # spatial hashing
-    hash_grid_res: Vec3FType | None = None  # size of the spatially-repetitive hash grid in meters
-    hash_grid_cell_size: PositiveFloat | None = None  # size of the cubic cell in meters
+    # size of the spatially-repetitive hash grid in meters
+    hash_grid_res: Vec3FType | None = None
+    # size of the cubic cell in meters
+    hash_grid_cell_size: PositiveFloat | None = None
 
     # DFSPH parameters
     max_divergence_error: PositiveFloat = 0.1
@@ -1024,8 +1164,10 @@ class PBDOptions(GravityMixin, TimeBasedMixin):
     particle_size: PositiveFloat = 1e-2
 
     # spatial hashing
-    hash_grid_res: Vec3FType | None = None  # size of the spatially-repetitive hash grid in meters
-    hash_grid_cell_size: PositiveFloat | None = None  # size of the cubic cell in meters
+    # size of the spatially-repetitive hash grid in meters
+    hash_grid_res: Vec3FType | None = None
+    # size of the cubic cell in meters
+    hash_grid_cell_size: PositiveFloat | None = None
 
     lower_bound: Vec3FType = (-100.0, -100.0, 0.0)
     upper_bound: Vec3FType = (100.0, 100.0, 100.0)

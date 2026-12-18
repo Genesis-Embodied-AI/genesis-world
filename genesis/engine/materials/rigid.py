@@ -33,7 +33,7 @@ class Rigid(Kinematic["RigidEntity"]):
         Deprecated: use ``use_visual_raycasting`` of the entity spec (see ``gs.entities.Rigid``).
     rho : float or None, optional
         The density of the material used to estimate mass if necessary. When None, the default depends on context:
-        1000 kg/m^3 if MuJoCo compatibility is enabled (``RigidOptions.enable_mujoco_compatibility``),
+        1000 kg/m^3 if MuJoCo compatibility is enabled (``SimOptions.enable_mujoco_compatibility``),
         otherwise 600 kg/m^3 for basic rigid objects (mug, table...) vs 1500 kg/m^3 for poly-articulated
         robots. Default is None.
     friction : float, optional

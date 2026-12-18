@@ -526,9 +526,11 @@ def test_dof_length_scaling_with_link_size(offset_hinge_box, mujoco_compatibilit
     variant_radii = (0.02, 0.06)
     hinge_scales = (1.0, 2.0)
     scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            enable_mujoco_compatibility=mujoco_compatibility,
+        ),
         rigid_options=gs.options.RigidOptions(
             use_hibernation=True,
-            enable_mujoco_compatibility=mujoco_compatibility,
         ),
         show_viewer=False,
     )

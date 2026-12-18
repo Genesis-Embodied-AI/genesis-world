@@ -1753,7 +1753,7 @@ class RigidEntity(KinematicEntity):
             # rather than from this one.
             rho = link.entity.material.rho
             if rho is None:
-                if self._solver._enable_mujoco_compatibility:
+                if self._solver._sim_options.enable_mujoco_compatibility:
                     rho = RHO_MUJOCO
                 else:
                     rho = RHO_ROBOT if desc.is_robot else RHO_OBJECT
@@ -3341,7 +3341,7 @@ class RigidEntity(KinematicEntity):
         links_idx = [link.idx for link in self.links if not link.is_fixed]
         links_mass = self._solver.get_links_mass(links_idx, envs_idx)
         mass_entity = links_mass.sum(dim=-1, keepdim=True)
-        dim_names = ("envs_idx", "") if self._solver.is_links_info_batched else ("",)
+        dim_names = ("envs_idx", "") if self._solver.rigid_config.batch_links_info else ("",)
         mass_target = broadcast_tensor(mass, gs.tc_float, mass_entity.shape, dim_names)
         # A body brought to a mass behaves as one built at it, so the inertia of every link grows with its share.
         self._solver.set_links_mass(links_mass * mass_target / mass_entity, links_idx, envs_idx, scale_inertia=True)

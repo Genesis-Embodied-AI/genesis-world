@@ -11,13 +11,13 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.entities.rigid_entity.inertial import RHO_MUJOCO, RHO_OBJECT, RHO_ROBOT
+from genesis.engine.entities.rigid_entity.inertial import RHO_OBJECT, RHO_ROBOT
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.materials.FEM.cloth import Cloth
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import LinksState
-from genesis.options.solvers import IPCCouplerOptions, RigidOptions
+from genesis.options.solvers import IPCCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, Data, DataKind, field
 from genesis.utils.misc import (
@@ -234,14 +234,12 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self.register_errors(self.ipc_coupler_state.errno, {})
         # IPC coupler builds a single IPC scene shared across all envs, so it requires
         # identical geometry topology (links, joints, geoms) across environments.
-        # Batched info options allow per-env topology which is incompatible.
+        # The IPC world is built from one set of rigid model parameters for all environments. The configuration resolves
+        # whether they are stored per environment, from the batching options and the heterogeneous entities alike.
         if self.rigid_solver.is_active:
-            rigid_options = cast(RigidOptions, self.rigid_solver.options)
-            if rigid_options.batch_links_info or rigid_options.batch_dofs_info or rigid_options.batch_joints_info:
-                gs.raise_exception(
-                    "IPC coupler does not support batched rigid info (batch_links_info, batch_dofs_info, "
-                    "batch_joints_info). Please disable these options when using IPC coupling."
-                )
+            config = self.rigid_solver.rigid_config
+            if config.batch_links_info or config.batch_dofs_info or config.batch_joints_info:
+                gs.raise_exception("IPC coupler does not support rigid model parameters stored per environment.")
 
         # The IPC world is built with one gravity, the scene's, and applies it to every body it couples, whether the
         # coupling runs one way or two. A solver asking for a different one is therefore refused, while a solver asking
@@ -617,10 +615,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
                 rho = entity.material.rho
                 if rho is None:
-                    if self.rigid_solver.options.enable_mujoco_compatibility:
-                        rho = RHO_MUJOCO
-                    else:
-                        rho = RHO_ROBOT if target_link.desc.is_robot else RHO_OBJECT
+                    rho = RHO_ROBOT if target_link.desc.is_robot else RHO_OBJECT
                 self._ipc_abd.apply_to(rigid_link_geo, kappa=ABD_KAPPA * uipc.unit.MPa, mass_density=rho)
 
                 # Apply SoftTransformConstraint and animator for coupled links
