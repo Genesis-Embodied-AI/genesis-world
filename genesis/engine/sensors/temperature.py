@@ -557,11 +557,11 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             aabb_min_local = gu.inv_transform_by_trans_quat(aabb_min_w, link_pos, link_quat)
             aabb_max_local = gu.inv_transform_by_trans_quat(aabb_max_w, link_pos, link_quat)
             aabb_extent = (aabb_max_local - aabb_min_local).reshape(3)
-            grid_size_t = torch.tensor(opts.grid_size, dtype=gs.tc_int, device=gs.device)
-            voxel_size = aabb_extent / grid_size_t
+            grid_size = torch.tensor(opts.grid_size, dtype=gs.tc_int, device=gs.device)
+            voxel_size = aabb_extent / grid_size
 
             aabb_min_list.append(aabb_min_local)
-            grid_size_list.append(grid_size_t)
+            grid_size_list.append(grid_size)
             voxel_size_list.append(voxel_size)
             voxel_volume_list.append(voxel_size.prod())
 

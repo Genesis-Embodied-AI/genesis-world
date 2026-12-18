@@ -890,9 +890,9 @@ class KinematicSolver(Solver):
     @mutates
     def set_qpos(self, qpos, qs_idx=None, envs_idx=None):
         if gs.use_zerocopy:
-            qpos_t = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
+            qpos_view = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
-            assign_indexed_tensor(qpos_t, mask, qpos)
+            assign_indexed_tensor(qpos_view, mask, qpos)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
@@ -1233,21 +1233,19 @@ class KinematicSolver(Solver):
                 (targets.link_pos_mask, link_pos_mask),
                 (targets.link_rot_mask, link_rot_mask),
             ):
-                member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links] = data
-            dofs_idx_t = qd_to_torch(targets.dofs_idx, copy=False)
-            dofs_idx_t[: len(dofs_idx)] = dofs_idx
-            envs_idx_t = qd_to_torch(targets.envs_idx, copy=False)
-            envs_idx_t[: len(envs_idx)] = envs_idx
-            pos_mask_t = qd_to_torch(targets.pos_mask, copy=False)
-            pos_mask_t[:] = pos_mask
-            rot_mask_t = qd_to_torch(targets.rot_mask, copy=False)
-            rot_mask_t[:] = rot_mask
+                member = qd_to_torch(member, copy=False)
+                member[:n_links] = data
+            for member, data in ((targets.dofs_idx, dofs_idx), (targets.envs_idx, envs_idx)):
+                member = qd_to_torch(member, copy=False)
+                member[: len(data)] = data
+            for member, data in ((targets.pos_mask, pos_mask), (targets.rot_mask, rot_mask)):
+                member = qd_to_torch(member, copy=False)
+                member[:] = data
             for member, data in ((targets.pos, poss), (targets.quat, quats)):
-                member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links, envs_idx] = data
-            init_qpos_t = qd_to_torch(targets.init_qpos, copy=False)
-            init_qpos_t[:n_qs, envs_idx] = init_qpos.T
+                member = qd_to_torch(member, copy=False)
+                member[:n_links, envs_idx] = data
+            target_init_qpos = qd_to_torch(targets.init_qpos, copy=False)
+            target_init_qpos[:n_qs, envs_idx] = init_qpos.T
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:

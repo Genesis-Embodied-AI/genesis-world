@@ -1098,7 +1098,6 @@ def test_hibernation_wakeup_on_collision(show_viewer, n_envs, broadphase_travers
     # The contacts of the bodies that stay asleep through the strike are listed as they stood before it.
     is_base_asleep = qd_to_numpy(solver.dyn_state.links.is_hibernated, multibody_bases_idx).all(axis=-1)
     sleepers_links_idx = [idx for idx, is_asleep in zip(multibody_bases_idx, is_base_asleep) if is_asleep]
-    sleepers_links_idx_t = torch.tensor(sleepers_links_idx, dtype=gs.tc_int, device=gs.device)
     contacts_before = multibody.get_contacts()
 
     box_hit.set_dofs_velocity([-2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -1108,11 +1107,12 @@ def test_hibernation_wakeup_on_collision(show_viewer, n_envs, broadphase_travers
         if rest_z_at_wake is None and not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_rest.idx).any():
             rest_z_at_wake = box_rest.get_pos()[..., 2]
     assert qd_to_numpy(solver.dyn_state.links.is_hibernated, sleepers_links_idx).all()
+    sleepers_links_idx = torch.tensor(sleepers_links_idx, dtype=gs.tc_int, device=gs.device)
     sleepers_contacts = []
     for contacts in (contacts_before, multibody.get_contacts()):
         links_a, links_b = contacts["link_a"], contacts["link_b"]
-        is_sleeper = (links_a[..., None] == sleepers_links_idx_t).any(dim=-1) | (
-            links_b[..., None] == sleepers_links_idx_t
+        is_sleeper = (links_a[..., None] == sleepers_links_idx).any(dim=-1) | (
+            links_b[..., None] == sleepers_links_idx
         ).any(dim=-1)
         if n_envs > 0:
             is_sleeper &= contacts["valid_mask"]

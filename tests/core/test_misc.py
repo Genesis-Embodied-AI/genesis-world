@@ -621,17 +621,17 @@ def test_tensor_read_write_mixed_selection():
             for dtype in (gs.tc_float, torch.uint32):
                 tensor_scalar = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
                 tensor_block = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
-                block = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
-                block_t = torch.as_tensor(block, dtype=dtype, device=gs.device)
+                block_np = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
+                block = torch.as_tensor(block_np, dtype=dtype, device=gs.device)
                 with no_cuda_sync():
                     mask = indices_to_mask(selection_0, selection_1)
                     assign_indexed_tensor(tensor_scalar, mask, 7)
-                    assign_indexed_tensor(tensor_block, mask, block_t)
+                    assign_indexed_tensor(tensor_block, mask, block)
                 expected_scalar = tensor_ref.copy()
                 expected_scalar[idx] = 7
                 assert_equal(tensor_scalar, expected_scalar)
                 expected_block = tensor_ref.copy()
-                expected_block[idx] = block
+                expected_block[idx] = block_np
                 assert_equal(tensor_block, expected_block)
 
     # 'allow_fancy=False' turns a single-element device tensor into a slice view and rejects multi-element selections.

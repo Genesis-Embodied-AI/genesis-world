@@ -124,10 +124,10 @@ class TimeBasedMixin:
 
 
 def _or_errno(errno: qd.Tensor, flags: torch.Tensor) -> None:
-    errno_t = qd_to_torch(errno, copy=not gs.use_zerocopy)
-    errno_t |= flags
+    errno_view = qd_to_torch(errno, copy=not gs.use_zerocopy)
+    errno_view |= flags
     if not gs.use_zerocopy:
-        qd_from_torch(errno, errno_t)
+        qd_from_torch(errno, errno_view)
     elif gs.backend == gs.metal:
         torch.mps.synchronize()
 
@@ -525,8 +525,8 @@ class GravityMixin(BuildableMixin):
         # syncs, and this may run every step.
         if gs.use_zerocopy:
             envs_mask = indices_to_mask(envs_idx)
-            gravity_t = qd_to_torch(self._gravity, transpose=True, copy=False)
-            assign_indexed_tensor(gravity_t, envs_mask, gravity)
+            gravity_view = qd_to_torch(self._gravity, transpose=True, copy=False)
+            assign_indexed_tensor(gravity_view, envs_mask, gravity)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return

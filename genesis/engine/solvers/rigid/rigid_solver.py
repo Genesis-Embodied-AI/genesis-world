@@ -649,15 +649,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
                 for envs_idx, items in record.selections or ((None, None),):
-                    envs_idx_t = solver._sim.sanitize_envs_idx(envs_idx)
+                    envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
-                            links_idx_t = sanitize_index(
+                            links_idx = sanitize_index(
                                 items_idx, expected_size=-1, max_size=solver.n_links, dim=0, name=name
                             )
                             kernel_wake_up_entities_by_links(
-                                links_idx_t,
-                                envs_idx_t,
+                                links_idx,
+                                envs_idx,
                                 links_is_reached,
                                 solver.dyn_state,
                                 solver.island_state,
@@ -668,12 +668,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                             )
                         else:
                             n_items = solver.n_dofs if name == "dofs_idx" else solver.n_qs
-                            items_idx_t = sanitize_index(
-                                items_idx, expected_size=-1, max_size=n_items, dim=0, name=name
-                            )
+                            items_idx = sanitize_index(items_idx, expected_size=-1, max_size=n_items, dim=0, name=name)
                             kernel_wake_up_entities_by_items(
-                                items_idx_t,
-                                envs_idx_t,
+                                items_idx,
+                                envs_idx,
                                 solver.dyn_state,
                                 solver.island_state,
                                 solver.dyn_info,
@@ -2432,9 +2430,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         envs_idx: IndexType | None = None,
     ) -> None:
         if gs.use_zerocopy:
-            qpos_t = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
+            qpos_view = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
-            assign_indexed_tensor(qpos_t, mask, qpos)
+            assign_indexed_tensor(qpos_view, mask, qpos)
             if mask and isinstance(mask[0], torch.Tensor):
                 envs_idx = mask[0].reshape((-1,))
             if gs.backend == gs.metal:
@@ -3293,25 +3291,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
-        values_t = torch.as_tensor(values)
+        values_tensor = torch.as_tensor(values)
         if name == "friction":
-            if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
+            if not ((values_tensor >= 1e-2) & (values_tensor <= 5.0)).all():
                 gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
             field = self.dyn_info.geoms.friction
         elif name == "friction_torsional":
-            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+            if not ((values_tensor >= 0.0) & torch.isfinite(values_tensor)).all():
                 gs.raise_exception("`friction_torsional` must be non-negative.")
             field = self.dyn_info.geoms.friction_torsional
         elif name == "friction_rolling":
-            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+            if not ((values_tensor >= 0.0) & torch.isfinite(values_tensor)).all():
                 gs.raise_exception("`friction_rolling` must be non-negative.")
             field = self.dyn_info.geoms.friction_rolling
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
 
         if gs.use_zerocopy:
-            field_t = qd_to_torch(field, copy=False)
-            assign_indexed_tensor(field_t, indices_to_mask(geoms_idx), values)
+            field = qd_to_torch(field, copy=False)
+            assign_indexed_tensor(field, indices_to_mask(geoms_idx), values)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3516,8 +3514,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def clear_external_force(self):
         if gs.use_zerocopy:
             for cfrc_input in (self.dyn_state.links.cfrc_input_ang, self.dyn_state.links.cfrc_input_vel):
-                cfrc_input_t = qd_to_torch(cfrc_input, copy=False)
-                cfrc_input_t.zero_()
+                cfrc_input = qd_to_torch(cfrc_input, copy=False)
+                cfrc_input.zero_()
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
