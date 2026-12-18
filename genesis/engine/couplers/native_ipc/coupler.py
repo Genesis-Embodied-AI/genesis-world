@@ -301,7 +301,6 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             n_halfplane_vertices=self._fem_solver.n_vertices,
             surface=surface,
             halfplanes_geom_idx=halfplanes_geom_idx,
-            has_moving_rigid_vertices=has_moving_proxies,
             dyn_state=dyn_state,
             dyn_info=dyn_info,
             options=self.options,
@@ -314,7 +313,6 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             nodes_mass=rest.vertices_mass,
             links_state=self._rigid_solver.dyn_state.links,
             contact_state=self._contact_system.contact_state,
-            has_moving_rigid_vertices=has_moving_proxies,
             options=self.options,
         )
         if has_moving_proxies:

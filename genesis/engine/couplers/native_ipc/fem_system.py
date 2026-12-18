@@ -187,12 +187,6 @@ def build_fem_contact_surface(shells: list[FEMShell], options: NativeIPCCouplerO
     return SurfacePrimitives(*[np.concatenate(arrays) for arrays in zip(*shells_primitives)])
 
 
-class FEMNodesConfig(Config):
-    """Compile-time flags of the FEM node contact publishing."""
-
-    has_moving_rigid_vertices: bool
-
-
 class FEMNodesInfo(Data, kind=DataKind.CONSTANT):
     """Lumped node masses and scalar constants of the FEM nodes."""
 
@@ -221,7 +215,6 @@ def _func_fem_publish_vertex(
     fem_state: FEMState,
     nodes_state: FEMNodesState,
     contact_state: ContactState,
-    has_moving_rigid: qd.template(),
 ):
     """Publish one FEM node position into the contact surface."""
     x = fem_state.vertices.pos[i_v, i_b]
@@ -229,10 +222,6 @@ def _func_fem_publish_vertex(
     contact_state.vertices.pos_lagged[i_v, i_b] = x
     contact_state.vertices.displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
     contact_state.vertices.is_fixed[i_v, i_b] = nodes_state.is_fixed[i_v, i_b]
-    if qd.static(has_moving_rigid):
-        contact_state.vertices.pivot[i_v, i_b] = x
-        contact_state.vertices.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        contact_state.vertices.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.data_oriented
@@ -303,7 +292,6 @@ class FEMSystem:
         nodes_mass: np.ndarray,
         links_state: LinksState,
         contact_state: ContactState,
-        has_moving_rigid_vertices: bool,
         options: NativeIPCCouplerOptions,
     ) -> None:
         self._fem_state = fem_solver.fem_state
@@ -315,7 +303,6 @@ class FEMSystem:
         self.segment_config: DofSegmentConfig | None = None
         self.partition_idx = -1
 
-        self.nodes_config = FEMNodesConfig(has_moving_rigid_vertices=has_moving_rigid_vertices)
         self.nodes_info = FEMNodesInfo(
             sizes={FEM_NODES: fem_solver.n_vertices},
             values={
@@ -393,7 +380,6 @@ class FEMSystem:
                 self._fem_state,
                 self.nodes_state,
                 self._contact_state,
-                self.nodes_config.has_moving_rigid_vertices,
             )
 
     @qd.func(requires_top_level=True)
@@ -407,7 +393,6 @@ class FEMSystem:
                     self._fem_state,
                     self.nodes_state,
                     self._contact_state,
-                    self.nodes_config.has_moving_rigid_vertices,
                 )
 
     # ---------------------- Newton DOF system protocol (@qd.func) ------------------------
@@ -425,10 +410,6 @@ class FEMSystem:
             self._contact_state.vertices.pos[i_v, i_b] = x
             self._contact_state.vertices.pos_lagged[i_v, i_b] = self._fem_state.vertices.pos[i_v, i_b]
             self._contact_state.vertices.is_fixed[i_v, i_b] = self.nodes_state.is_fixed[i_v, i_b]
-            if qd.static(self.nodes_config.has_moving_rigid_vertices):
-                self._contact_state.vertices.pivot[i_v, i_b] = x
-                self._contact_state.vertices.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                self._contact_state.vertices.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     @qd.func(requires_top_level=True)
     def func_retrieve_solution(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
@@ -446,8 +427,6 @@ class FEMSystem:
                 self.nodes_state.pos_start[i_v, i_b] = x
                 self.nodes_state.displacement[i_v, i_b] = displacement
                 self._contact_state.vertices.displacement[i_v, i_b] = displacement
-                if qd.static(self.nodes_config.has_moving_rigid_vertices):
-                    self._contact_state.vertices.pivot_displacement[i_v, i_b] = displacement
                 qd.atomic_max(envs.max_displacement[i_b], qd.max(qd.abs(displacement).max(), 0.0))
 
     @qd.func(requires_top_level=True)
@@ -458,8 +437,6 @@ class FEMSystem:
                 displacement = scale[i_b] * self.nodes_state.displacement[i_v, i_b]
                 self.nodes_state.displacement[i_v, i_b] = displacement
                 self._contact_state.vertices.displacement[i_v, i_b] = displacement
-                if qd.static(self.nodes_config.has_moving_rigid_vertices):
-                    self._contact_state.vertices.pivot_displacement[i_v, i_b] = displacement
 
     @qd.func(requires_top_level=True)
     def func_step_forward(self, envs_mask: qd.Tensor, alpha: qd.Tensor, errno: qd.Tensor):
@@ -469,8 +446,6 @@ class FEMSystem:
                 x = self.nodes_state.pos_start[i_v, i_b] + alpha[i_b] * self.nodes_state.displacement[i_v, i_b]
                 self._fem_state.vertices.pos_next[i_v, i_b] = x
                 self._contact_state.vertices.pos[i_v, i_b] = x
-                if qd.static(self.nodes_config.has_moving_rigid_vertices):
-                    self._contact_state.vertices.pivot[i_v, i_b] = x
 
     @qd.func(requires_top_level=True)
     def func_commit_solve(self, envs: NewtonEnvsState, errno: qd.Tensor):
