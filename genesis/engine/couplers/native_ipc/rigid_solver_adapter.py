@@ -658,6 +658,11 @@ class RigidSolverAdapter:
         return gs.qd_int(0)
 
     @qd.func(requires_top_level=True)
+    def func_derive_solve_scope(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        """Rigid DOFs own no rows, so their solve scope publishes nothing."""
+        pass
+
+    @qd.func(requires_top_level=True)
     def func_init_solve(self, envs: NewtonEnvsState):
         """Initialize rigid DOF unknowns and group RigidSolver constraint rows by island."""
         n_envs = self.rigid_dofs.x.shape[1]

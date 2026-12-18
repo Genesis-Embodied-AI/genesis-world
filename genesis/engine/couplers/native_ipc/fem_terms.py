@@ -25,13 +25,11 @@ from genesis.engine.numerics.newton_rows import (
     NewtonStaticBin,
     func_add_vec3,
     func_write_static_block,
-    func_write_vec3,
 )
 from genesis.engine.solvers.fem_solver import FEMState
 from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
 from genesis.utils.misc import qd_to_numpy
 
-from .contact_system import ContactState
 from .fem_system import FEMNodesInfo, FEMNodesState, FEMShellRest
 
 MEMBRANE_TRIANGLES = Size("membrane_triangles")
@@ -118,11 +116,7 @@ def func_add_fem_stencil_terms(
 
 @qd.data_oriented
 class FEMInertia:
-    """Inertia and vertex-constraint pull of the FEM nodes.
-
-    Writes the FEM rows first in every assembly (their environment index and their gradient), so it is registered
-    before every other term of these rows.
-    """
+    """Inertia and vertex-constraint pull of the FEM nodes."""
 
     def __init__(
         self,
@@ -130,13 +124,11 @@ class FEMInertia:
         fem_state: FEMState,
         nodes_state: FEMNodesState,
         nodes_info: FEMNodesInfo,
-        contact_state: ContactState,
     ) -> None:
         self._segment_config = segment_config
         self._fem_state = fem_state
         self._nodes_state = nodes_state
         self._nodes_info = nodes_info
-        self._contact_state = contact_state
 
     def build(self, stages: NewtonStages) -> None:
         """Register the inertia assembly and energy into the Newton stages."""
@@ -157,20 +149,12 @@ class FEMInertia:
     def func_assemble(
         self, position_start: int, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState
     ):
-        """Pin converged kinematic nodes, publish their DOF indices, and assemble inertia/constraint diagonals."""
+        """Assemble the inertia and vertex-constraint gradients and diagonal Hessian blocks."""
         n_vertices = self._fem_state.vertices.pos.shape[0]
         n_envs = self._fem_state.vertices.pos.shape[1]
         for i_v, i_b in qd.ndrange(n_vertices, n_envs):
             dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
-            pin_dist = self._nodes_info.constraint_pin_dist[None]
-            if self._nodes_state.is_kinematic[i_v, i_b] and not self._nodes_state.is_fixed[i_v, i_b]:
-                pos_error = self._fem_state.vertices.pos_next[i_v, i_b] - self._nodes_state.target_pos[i_v, i_b]
-                if pos_error.norm_sqr() < pin_dist * pin_dist:
-                    self._nodes_state.is_fixed[i_v, i_b] = True
-                    self._contact_state.vertices.is_fixed[i_v, i_b] = True
             i_dof = dof_start + 3 * (i_b * n_vertices + i_v)
-            self._contact_state.vertices.dof_idx[i_v, i_b] = i_dof
-            gradient = qd.Vector.zero(gs.qd_float, 3)
             hessian = qd.Matrix.identity(gs.qd_float, 3)
             if not self._nodes_state.is_fixed[i_v, i_b]:
                 mass = self._nodes_info.mass[i_v]
@@ -182,9 +166,7 @@ class FEMInertia:
                     x - self._nodes_state.target_pos[i_v, i_b]
                 )
                 hessian = (mass + constraint_mass) * qd.Matrix.identity(gs.qd_float, 3)
-            for k in qd.static(range(3)):
-                newton_rows.dofs_env_idx[i_dof + k] = i_b
-            func_write_vec3(newton_rows.gradient, i_dof, gradient)
+                func_add_vec3(newton_rows.gradient, i_dof, gradient)
             func_write_static_block(position_start + i_v, i_b, i_v, i_v, hessian, static_bin)
 
     @qd.func(requires_top_level=True)

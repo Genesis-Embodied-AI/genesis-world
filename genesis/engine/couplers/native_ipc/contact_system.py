@@ -222,7 +222,7 @@ class ContactInfo(Data, kind=DataKind.CONSTANT):
 
 
 class PartitionsInfo(Data, kind=DataKind.CONSTANT, shape=(PARTITIONS,)):
-    """Contact vertex range of each partition, and their motion path over a Newton step, a screw path or a straight one."""
+    """Contact vertex range of each partition and its motion path over a Newton step, a screw path or a straight one."""
 
     vertex_start: qd.Tensor = field(int)
     vertex_end: qd.Tensor = field(int)
@@ -434,7 +434,7 @@ def func_write_block(
     contact_state: ContactState,
     contact_info: ContactInfo,
 ):
-    """Write the Hessian block between two contact vertices into a slot, transposed so that its row vertex comes first."""
+    """Write the Hessian block between two contact vertices into a slot, transposed so its row vertex comes first."""
     n_vertices = contact_state.vertices.pos.shape[0]
     n_envs = contact_state.vertices.pos.shape[1]
     n_partitions = contact_blocks.categories_start.shape[0]
