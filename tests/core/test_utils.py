@@ -137,6 +137,7 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         (gu.qd_xyz_to_quat, gu.xyz_to_quat, [[3]], [[4]]),
         (gu.qd_quat_to_R, gu.quat_to_R, [[4]], [[3, 3]], gs.EPS),
         (gu.qd_quat_to_xyz, gu.quat_to_xyz, [[4]], [[3]], gs.EPS),
+        (gu.qd_quat_to_xyz, partial(gu.quat_to_xyz, rpy=True), [[4]], [[3]], gs.EPS, True),
         (gu.qd_quat_to_rotvec, gu.quat_to_rotvec, [[4]], [[3]]),
         (gu.qd_trans_quat_to_T, gu.trans_quat_to_T, [[3], [4]], [[4, 4]], gs.EPS),
         (gu.qd_transform_quat_by_quat, gu.transform_quat_by_quat, [[4], [4]], [[4]]),
