@@ -1933,10 +1933,7 @@ class Scene(BuildableMixin, RBC):
         for desc in described.entities:
             scene._sim.add_entity(desc=desc)
         for sensor_desc in described.sensors:
-            anchor = None
-            if sensor_desc.entity_name is not None:
-                entity = scene.get_entity(name=sensor_desc.entity_name)
-                anchor = entity if sensor_desc.link_idx_local is None else entity.links[sensor_desc.link_idx_local]
+            anchor = None if sensor_desc.anchor is None else sensor_desc.anchor.resolve(scene)
             with namespace(scene._namespace):
                 sensor = scene._sim.add_sensor(sensor_desc.options, anchor)
             if sensor.entity is not None:

@@ -15,7 +15,7 @@ import trimesh
 
 import genesis as gs
 from genesis.engine.scene import SCENE_FORMAT, description_digest
-from genesis.engine.sensors.base_sensor import FieldSpec, Sensor, SensorArray
+from genesis.engine.sensors.base_sensor import EntityAnchor, FieldSpec, LinkAnchor, Sensor, SensorArray
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.data import DataKind
@@ -1665,8 +1665,10 @@ def test_sensors_export_and_load(mimic_hinges, tmp_path, show_viewer):
     restored = gs.Scene.load(exported, show_viewer=show_viewer)
     assert description_digest(restored._desc) == description_digest(scene._desc)
     assert [type(s) for s in restored.sensors] == [type(s) for s in scene.sensors]
-    assert [s.desc.entity_name for s in restored.sensors] == [s.desc.entity_name for s in scene.sensors]
-    assert [s.desc.link_idx_local for s in restored.sensors] == [s.desc.link_idx_local for s in scene.sensors]
+    assert [s.desc.anchor for s in restored.sensors] == [s.desc.anchor for s in scene.sensors]
+    assert restored.sensors[0].desc.anchor is None
+    assert restored.sensors[1].desc.anchor == LinkAnchor(entity_name="arm", link_idx_local=1)
+    assert restored.sensors[2].desc.anchor == EntityAnchor(entity_name="box")
 
     scene.build(n_envs=2)
     restored.build(n_envs=2)

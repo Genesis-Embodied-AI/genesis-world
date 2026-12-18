@@ -53,6 +53,7 @@ from genesis.utils.ring_buffer import RingCursor, TensorRingBuffer
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
@@ -806,17 +807,49 @@ class SharedSensorContext(ABC):
 
 
 @dataclass
+class SensorAnchor(ABC):
+    """Describe what a sensor is attached to, so a scene recreated from its description can re-attach it.
+
+    Subclass this to describe a new attachment target (such as a deformable vertex, a surface point, or a custom
+    plugin frame); ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
+    """
+
+    @abstractmethod
+    def resolve(self, scene: "Scene") -> Any:
+        """Return the runtime anchor object in ``scene`` that this description names."""
+
+
+@dataclass
+class EntityAnchor(SensorAnchor):
+    """Attach a sensor to an entity as a whole, identified by its scene name."""
+
+    entity_name: str
+
+    def resolve(self, scene: "Scene") -> Entity:
+        return scene.get_entity(name=self.entity_name)
+
+
+@dataclass
+class LinkAnchor(SensorAnchor):
+    """Attach a sensor to one link of a kinematic entity, identified by entity name and local link index."""
+
+    entity_name: str
+    link_idx_local: int
+
+    def resolve(self, scene: "Scene") -> "KinematicLink":
+        return scene.get_entity(name=self.entity_name).links[self.link_idx_local]
+
+
+@dataclass
 class SensorDescription:
     """Describe one sensor as it was added to a scene: its options and what it is attached to.
 
-    ``entity_name`` names the entity the sensor is attached to, or None for a static sensor. When attached to a
-    specific link of a kinematic entity rather than the entity as a whole, ``link_idx_local`` holds that link's
-    local index within the entity; None means the anchor was the entity itself.
+    ``anchor`` is None for a static sensor, or a ``SensorAnchor`` describing the entity, link, or other scene target
+    the sensor is attached to.
     """
 
     options: SensorOptions
-    entity_name: str | None = None
-    link_idx_local: int | None = None
+    anchor: SensorAnchor | None = None
 
 
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
@@ -891,9 +924,21 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         self._idx_local: int = self._array.n_sensors
         self._desc: SensorDescription = SensorDescription(
             options=self._options,
-            entity_name=None if entity is None else entity.name,
-            link_idx_local=None if anchor is None or isinstance(anchor, Entity) else anchor.idx_local,
+            anchor=self._describe_anchor(anchor),
         )
+
+    @classmethod
+    def _describe_anchor(cls, anchor: "Entity | KinematicLink | None") -> SensorAnchor | None:
+        """Build the serializable ``SensorAnchor`` for a runtime anchor object.
+
+        Override in a sensor subclass that accepts a custom anchor type alongside a matching ``SensorAnchor``
+        subclass.
+        """
+        if anchor is None:
+            return None
+        if isinstance(anchor, Entity):
+            return EntityAnchor(entity_name=anchor.name)
+        return LinkAnchor(entity_name=anchor.entity.name, link_idx_local=anchor.idx_local)
 
     @property
     def desc(self) -> SensorDescription:
