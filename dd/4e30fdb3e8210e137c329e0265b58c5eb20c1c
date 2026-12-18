@@ -1,0 +1,22 @@
+tests/coupling/test_sap_coupler.py
+  s_c03af9ab6190de::t_2c87370e925a4f 1-10,12-686
+  s_c03af9ab6190de::t_a6411a9a750763 11
+tests/coupling/test_legacy_coupler.py
+  s_c03af9ab6190de::t_2c87370e925a4f 1-443
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd4e30fdb3e8210e137c329e0265b58c5eb20c1c",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

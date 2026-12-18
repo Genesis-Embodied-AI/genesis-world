@@ -1,0 +1,21 @@
+genesis/engine/materials/hybrid.py
+  s_c03af9ab6190de::t_e09257cce35e91 1-11
+genesis/engine/materials/__init__.py
+  s_c03af9ab6190de::t_e09257cce35e91 2
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a3a857dbbe7e43169facdd6baf8a402d561afc81",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
