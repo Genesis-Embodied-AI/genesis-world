@@ -525,7 +525,9 @@ def decompose_fusion_groups(asset_tmp_path):
     worldbody = ET.SubElement(mjcf, "worldbody")
     ET.SubElement(worldbody, "geom", type="plane", size="5 5 0.1")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="lshape", pos="0 0.5 1")
-    ET.SubElement(worldbody, "geom", type="box", size="0.01 0.01 0.01", pos="-0.01 0.5 1.06")
+    ET.SubElement(worldbody, "geom", type="box", size="0.05 0.05 0.05", pos="-0.15 0.5 1.0")
+    # Disjoint box sitting inside the union AABB of lshape + bottom extension above, outside either individual AABB.
+    ET.SubElement(worldbody, "geom", type="box", size="0.02 0.02 0.02", pos="-0.16 0.5 1.25")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="-0.055 0 1", friction="0.5")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="0.055 0 1", friction="0.5")
     ET.SubElement(worldbody, "geom", type="box", size="0.02 0.02 0.02", pos="0.3 0 1", friction="0.8")

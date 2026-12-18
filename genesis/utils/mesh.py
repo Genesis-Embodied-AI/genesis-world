@@ -1745,6 +1745,54 @@ def _close_collision_mesh(mesh: "gs.Mesh", watertighten: int | None) -> "gs.Mesh
     )
 
 
+@nb.jit(nopython=True, cache=True)
+def _aabb_connected_components(aabb_mins: np.ndarray, aabb_maxs: np.ndarray, eps: float) -> np.ndarray:
+    """Return connected-component roots for axis-aligned bounding boxes overlapping within eps."""
+    n = aabb_mins.shape[0]
+    parent = np.arange(n, dtype=np.int32)
+    # Sweep along the axis with the largest spread so disjoint chains prune in O(n log n).
+    axis = 0
+    best_span = -1.0
+    for k in range(3):
+        span = np.max(aabb_maxs[:, k]) - np.min(aabb_mins[:, k])
+        if span > best_span:
+            best_span = span
+            axis = k
+    order = np.argsort(aabb_mins[:, axis])
+    for ii in range(n):
+        u = order[ii]
+        u_max_a = aabb_maxs[u, axis] + eps
+        for jj in range(ii + 1, n):
+            v = order[jj]
+            if aabb_mins[v, axis] > u_max_a:
+                break
+            overlaps = True
+            for k in range(3):
+                if aabb_mins[u, k] > aabb_maxs[v, k] + eps or aabb_mins[v, k] > aabb_maxs[u, k] + eps:
+                    overlaps = False
+                    break
+            if overlaps:
+                ru = u
+                while parent[ru] != ru:
+                    parent[ru] = parent[parent[ru]]
+                    ru = parent[ru]
+                rv = v
+                while parent[rv] != rv:
+                    parent[rv] = parent[parent[rv]]
+                    rv = parent[rv]
+                if ru != rv:
+                    if ru < rv:
+                        parent[rv] = ru
+                    else:
+                        parent[ru] = rv
+    for i in range(n):
+        r = i
+        while parent[r] != r:
+            r = parent[r]
+        parent[i] = r
+    return parent
+
+
 def _postprocess_collision_geoms_impl(
     g_infos,
     decimate,
@@ -1754,6 +1802,7 @@ def _postprocess_collision_geoms_impl(
     decompose_error_threshold,
     coacd_options,
     watertighten,
+    _allow_fusion=True,
 ):
     # Early return if there is no geometry to process
     if not g_infos:
@@ -1854,7 +1903,11 @@ def _postprocess_collision_geoms_impl(
     # terrains. On the nonconvex path, sub-groups are systematically fused unless watertightening is disabled; on the
     # convex path, only when one of their members requires decomposition.
     geoms_is_fused = [False] * len(g_infos)
-    if len(g_infos) > 1 and ((not convexify and watertighten is not None) or (not is_authored and must_decompose)):
+    if (
+        _allow_fusion
+        and len(g_infos) > 1
+        and ((not convexify and watertighten is not None) or (not is_authored and must_decompose))
+    ):
         fusion_groups: list[list[int]] = []
         for i, g_info in enumerate(g_infos):
             # Join the first existing sub-group with a matching collision group and contact params, else open a new one.
@@ -1892,33 +1945,23 @@ def _postprocess_collision_geoms_impl(
                 if len(fusion_group) == 1 or not any(geoms_must_decompose[i] for i in fusion_group):
                     split_groups.append(fusion_group)
                     continue
-                aabbs = []
-                for i in fusion_group:
+                n_group = len(fusion_group)
+                aabb_mins = np.empty((n_group, 3))
+                aabb_maxs = np.empty((n_group, 3))
+                for k, i in enumerate(fusion_group):
                     g_info = g_infos[i]
                     verts_link = gu.transform_by_trans_quat(
                         g_info["mesh"].verts,
                         g_info.get("pos", gu.zero_pos()),
                         g_info.get("quat", gu.identity_quat()),
                     )
-                    aabbs.append((verts_link.min(axis=0), verts_link.max(axis=0)))
-                visited = [False] * len(fusion_group)
-                for start in range(len(fusion_group)):
-                    if visited[start]:
-                        continue
-                    visited[start] = True
-                    stack = [start]
-                    component = []
-                    while stack:
-                        u = stack.pop()
-                        component.append(fusion_group[u])
-                        u_min, u_max = aabbs[u]
-                        for v in range(len(fusion_group)):
-                            if not visited[v]:
-                                v_min, v_max = aabbs[v]
-                                if np.all(u_min <= v_max + gs.EPS) and np.all(v_min <= u_max + gs.EPS):
-                                    visited[v] = True
-                                    stack.append(v)
-                    split_groups.append(component)
+                    aabb_mins[k] = verts_link.min(axis=0)
+                    aabb_maxs[k] = verts_link.max(axis=0)
+                roots = _aabb_connected_components(aabb_mins, aabb_maxs, gs.EPS)
+                components: dict[int, list[int]] = {}
+                for k, root in enumerate(roots.tolist()):
+                    components.setdefault(root, []).append(fusion_group[k])
+                split_groups.extend(components.values())
             fusion_groups = split_groups
 
         fused_infos = []
@@ -1958,9 +2001,8 @@ def _postprocess_collision_geoms_impl(
             geoms_is_fused.append(True)
         g_infos = fused_infos
 
-        # A genuinely fused mesh (a sub-group of more than one geom) re-enters the pipeline so its convex hull /
-        # decomposition is recomputed on the union; requiring an actual merge stops infinite recursion once every
-        # sub-group is either a singleton or accurate enough to skip decomposition.
+        # A genuinely fused mesh re-enters the pipeline so its convex hull / decomposition is recomputed on the union,
+        # without re-running fusion across components whose union AABBs might now enclose a separate geom.
         if convexify and any(geoms_is_fused):
             return _postprocess_collision_geoms_impl(
                 g_infos,
@@ -1971,6 +2013,7 @@ def _postprocess_collision_geoms_impl(
                 decompose_error_threshold,
                 coacd_options,
                 watertighten,
+                _allow_fusion=False,
             )
 
     # Nonconvex: every mesh geom made of several parts, or not closed, becomes the surface of a solid, which the

@@ -771,12 +771,19 @@ def _func_write_contact_row_params(
             diag = invweight + friction_sq_reg * invweight
             diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
         else:
-            has_ang_friction = friction_torsional > 0.0 or friction_rolling > 0.0
+            n_normal_rows = 0
+            if qd.static(rigid_config.enable_torsional_friction):
+                if friction_torsional > 0.0:
+                    n_normal_rows = n_normal_rows + 2
+            if qd.static(rigid_config.enable_rolling_friction):
+                if friction_rolling > 0.0:
+                    n_normal_rows = n_normal_rows + 4
+            has_ang_friction = n_normal_rows > 0
             diag = invweight * (1 - imp) / imp
             if has_ang_friction:
-                # Active angular pyramid pairs split the normal load across two opposing edges, so doubling diag
-                # keeps the effective normal impedance equal to a single pure-normal row.
-                diag = 2.0 * diag
+                # Every active angular pyramid row carries lin_dir = -normal, so scaling diag by their count keeps the
+                # combined normal impedance equal to a single pure-normal row.
+                diag = n_normal_rows * diag
             if i_row_ < 4 and (i_row_ > 0 or has_ang_friction):
                 aref = gs.qd_float(0.0)
         if qd.static(rigid_config.enable_torsional_friction):

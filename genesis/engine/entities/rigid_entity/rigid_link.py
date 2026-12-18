@@ -715,7 +715,7 @@ class RigidLink(KinematicLink):
         Parameters
         ----------
         friction : float | torch.Tensor
-            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
+            The sliding friction coefficient to set, in [0.0, 5.0] for simulation stability.
         """
         self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 

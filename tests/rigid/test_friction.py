@@ -1103,18 +1103,40 @@ def test_kinetic_friction(n_envs, show_viewer):
         deceleration[is_sliding], (friction * GRAVITY).expand_as(height_0)[is_sliding], rtol=0.01, atol=1e-4
     )
 
+    # Runtime setter accepts 0.0 and both setter and material refuse negative values.
+    boxes[0].set_friction(0.0)
+    with pytest.raises(gs.GenesisException):
+        boxes[0].set_friction(-1e-3)
+    with pytest.raises(gs.GenesisException):
+        gs.materials.Rigid(friction=-1e-3)
+
 
 @pytest.mark.required
-@pytest.mark.parametrize("mode", ["elliptic_signorini", "elliptic_convex", "pyramidal", "pyramidal_noslip"])
-def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_viewer):
+@pytest.mark.parametrize(
+    "friction_cone, contact_resolution, noslip_iterations",
+    [
+        (gs.friction_cone.elliptic, gs.contact_resolution.signorini, 0),
+        (gs.friction_cone.elliptic, gs.contact_resolution.convex, 0),
+        (gs.friction_cone.pyramidal, gs.contact_resolution.convex, 0),
+        (gs.friction_cone.pyramidal, gs.contact_resolution.convex, 5),
+    ],
+)
+def test_frictionless_contact(friction_cone, contact_resolution, noslip_iterations, show_viewer, tol):
     GRAVITY = 9.81
     DT = 0.002
-    N_STEPS = 100
+    N_SETTLE = 20
+    N_SLIDE = 80
     WIDTH = 0.04
     MASS = 0.05
+    WEDGE_X0 = -0.03
+    WEDGE_SPEED = 0.1
+    SEAM_X0 = -0.009
+    SEAM_SPEED = 0.03
+    CLIFF_X0 = -0.012
+    CLIFF_SPEED = 0.01
     SPHERE_RADIUS = 0.1
-    W_SPIN = 3.0
     V_ROLL = 0.5
+    W_SPIN = 3.0
     FRICTION_TORSIONAL = 0.005
     FRICTION_ROLLING = 0.002
 
@@ -1124,11 +1146,8 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
         dtype=np.float64,
     )
     wedge_tmesh = trimesh.Trimesh(vertices=wedge_verts).convex_hull
-    wedge_path = asset_tmp_path / "frictionless_wedge.obj"
-    if not wedge_path.exists():
-        wedge_tmesh.export(wedge_path)
 
-    # Closed flat slab with tessellated top surface exercising internal triangle edges.
+    # Closed flat slab with a tessellated top surface; kept nonconvex so collision traverses its internal edges.
     coords = np.array((-0.12, -0.02, 0.0, 0.02, 0.12))
     nx, ny = len(coords), len(coords)
     slab_verts = np.array([[x, y, z] for z in (0.0, -0.02) for y in coords for x in coords], dtype=np.float64)
@@ -1148,15 +1167,7 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
     ]
     for a, b in zip(ring, ring[1:] + ring[:1]):
         slab_faces.extend(((a, a + count, b + count), (a, b + count, b)))
-    slab_path = asset_tmp_path / "frictionless_tessellated_slab.obj"
-    if not slab_path.exists():
-        trimesh.Trimesh(slab_verts, np.array(slab_faces, dtype=np.int32), process=False).export(slab_path)
-
-    friction_cone = gs.friction_cone.elliptic if mode.startswith("elliptic") else gs.friction_cone.pyramidal
-    contact_resolution = (
-        gs.contact_resolution.signorini if mode == "elliptic_signorini" else gs.contact_resolution.convex
-    )
-    noslip_iterations = 5 if mode == "pyramidal_noslip" else 0
+    slab_tmesh = trimesh.Trimesh(slab_verts, np.array(slab_faces, dtype=np.int32), process=False)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -1164,7 +1175,6 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
             gravity=(0.0, 0.0, -GRAVITY),
         ),
         rigid_options=gs.options.RigidOptions(
-            constraint_solver=gs.constraint_solver.Newton,
             noslip_iterations=noslip_iterations,
             friction_cone=friction_cone,
             contact_resolution=contact_resolution,
@@ -1174,8 +1184,8 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
             box_box_detection=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.5, -1.2, 0.6),
-            camera_lookat=(0.0, 0.2, 0.05),
+            camera_pos=(0.75, -0.25, 0.45),
+            camera_lookat=(0.0, 0.25, 0.05),
         ),
         show_viewer=show_viewer,
     )
@@ -1195,12 +1205,9 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
         material=frictionless,
     )
     wedge = scene.add_entity(
-        gs.morphs.Mesh(
-            pos=(-0.03, -0.4, 0.08),
-            file=str(wedge_path),
-            decimate=False,
-            convexify=True,
-            align=False,
+        gs.morphs.MeshSet(
+            files=(wedge_tmesh,),
+            pos=(WEDGE_X0, -0.4, 0.08),
         ),
         material=gs.materials.Rigid(
             rho=MASS / wedge_tmesh.volume,
@@ -1210,21 +1217,20 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
         ),
     )
 
-    # Lane 1: box sliding across internal triangle edges of a tessellated flat slab.
+    # Lane 1: box sliding across internal triangle edges of a nonconvex tessellated flat slab.
     scene.add_entity(
-        gs.morphs.Mesh(
-            pos=(0.0, 0.0, 0.0),
-            file=str(slab_path),
+        gs.morphs.MeshSet(
+            files=(slab_tmesh,),
             decimate=False,
-            convexify=True,
-            align=False,
+            watertighten=None,
+            convexify=False,
             fixed=True,
         ),
         material=frictionless,
     )
     seam_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(-0.009, 0.0, 0.5 * WIDTH),
+            pos=(SEAM_X0, 0.0, 0.5 * WIDTH),
             size=(WIDTH, WIDTH, WIDTH),
         ),
         material=gs.materials.Rigid(
@@ -1235,7 +1241,7 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
         ),
     )
 
-    # Lane 2: box cantilevered over a cliff edge sliding slowly toward it.
+    # Lane 2: box cantilevered near a cliff edge sliding slowly toward it.
     scene.add_entity(
         gs.morphs.Box(
             pos=(-0.15, 0.4, -0.01),
@@ -1246,7 +1252,7 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
     )
     cliff_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(-0.012, 0.4, 0.5 * WIDTH),
+            pos=(CLIFF_X0, 0.4, 0.5 * WIDTH),
             size=(WIDTH, WIDTH, WIDTH),
         ),
         material=gs.materials.Rigid(
@@ -1257,18 +1263,19 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
         ),
     )
 
-    # Lane 3: zero sliding friction paired with active torsional and rolling friction on a flat support.
+    # Lane 3: zero sliding friction paired with active torsional and rolling friction on a flat support, plus a
+    # frictionless reference sphere to verify that active angular pyramid rows preserve normal stiffness at rest.
     scene.add_entity(
         gs.morphs.Box(
             pos=(0.0, 1.0, -0.05),
             fixed=True,
-            size=(1.0, 0.4, 0.1),
+            size=(1.0, 0.8, 0.1),
         ),
         material=frictionless,
     )
     ang_sphere = scene.add_entity(
         gs.morphs.Sphere(
-            pos=(-0.2, 1.0, SPHERE_RADIUS),
+            pos=(-0.2, 0.85, SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
         ),
         material=gs.materials.Rigid(
@@ -1277,51 +1284,63 @@ def test_frictionless_sliding_and_angular_friction(mode, asset_tmp_path, show_vi
             friction_rolling=FRICTION_ROLLING,
         ),
     )
+    ref_sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(-0.2, 1.15, SPHERE_RADIUS),
+            radius=SPHERE_RADIUS,
+        ),
+        material=frictionless,
+    )
     scene.build(n_envs=2)
 
-    wedge_speed = 0.1
-    seam_speed = 0.03
-    cliff_speed = 0.01
-    wedge.set_dofs_velocity([wedge_speed, 0.0, 0.0, 0.0, 0.0, 0.0])
-    seam_box.set_dofs_velocity([seam_speed, 0.0, 0.0, 0.0, 0.0, 0.0])
-    cliff_box.set_dofs_velocity([cliff_speed, 0.0, 0.0, 0.0, 0.0, 0.0])
-    ang_sphere.set_dofs_velocity([V_ROLL, 0.0, 0.0, 0.0, V_ROLL / SPHERE_RADIUS, W_SPIN])
-
-    for _ in range(N_STEPS):
+    for _ in range(N_SETTLE):
         scene.step()
 
-    elapsed = N_STEPS * DT
-    # All three pure-frictionless loads preserve horizontal momentum without halting or toppling.
-    assert_allclose(wedge.get_dofs_velocity()[..., 0], wedge_speed, rtol=2e-3)
-    assert_allclose(wedge.get_pos()[..., 0], -0.03 + wedge_speed * elapsed, atol=5e-5)
+    # At rest, active torsional + rolling rows with zero sliding friction match the pure-normal contact height and load
+    # (residual normal-force settling transient measures ~3.4e-4 relative).
+    assert_allclose(ang_sphere.get_pos()[..., 2], ref_sphere.get_pos()[..., 2], tol=tol)
+    assert_allclose(
+        ang_sphere.get_links_net_contact_force().sum(dim=-2)[..., 2],
+        ang_sphere.get_mass() * GRAVITY,
+        rtol=1e-3,
+    )
+
+    wedge_x0 = wedge.get_pos()[..., 0]
+    seam_x0 = seam_box.get_pos()[..., 0]
+    cliff_x0 = cliff_box.get_pos()[..., 0]
+    wedge.set_dofs_velocity([WEDGE_SPEED, 0.0, 0.0, 0.0, 0.0, 0.0])
+    seam_box.set_dofs_velocity([SEAM_SPEED, 0.0, 0.0, 0.0, 0.0, 0.0])
+    cliff_box.set_dofs_velocity([CLIFF_SPEED, 0.0, 0.0, 0.0, 0.0, 0.0])
+    ang_sphere.set_dofs_velocity([V_ROLL, 0.0, 0.0, 0.0, V_ROLL / SPHERE_RADIUS, W_SPIN])
+
+    for _ in range(N_SLIDE):
+        scene.step()
+
+    elapsed = N_SLIDE * DT
+    # All three pure-frictionless loads preserve horizontal momentum without halting or toppling. Under noslip, the
+    # dual qacc refresh leaves a ~1.3e-8 velocity residual on the sharp-ridge wedge in fp64.
+    assert_allclose(wedge.get_vel()[..., 0], WEDGE_SPEED, atol=max(tol, 5e-8))
+    assert_allclose(wedge.get_pos()[..., 0], wedge_x0 + WEDGE_SPEED * elapsed, tol=tol)
     wedge_quat = wedge.get_quat()
     wedge_up_z = 1.0 - 2.0 * (wedge_quat[..., 1] ** 2 + wedge_quat[..., 2] ** 2)
-    assert (wedge_up_z > 0.9999).all()
+    assert_allclose(wedge_up_z, 1.0, tol=tol)
 
-    assert_allclose(seam_box.get_dofs_velocity()[..., 0], seam_speed, rtol=2e-3)
-    assert_allclose(seam_box.get_pos()[..., 0], -0.009 + seam_speed * elapsed, atol=5e-5)
+    assert_allclose(seam_box.get_vel()[..., 0], SEAM_SPEED, tol=tol)
+    assert_allclose(seam_box.get_pos()[..., 0], seam_x0 + SEAM_SPEED * elapsed, tol=tol)
 
-    assert_allclose(cliff_box.get_dofs_velocity()[..., 0], cliff_speed, rtol=5e-2)
-    assert_allclose(cliff_box.get_pos()[..., 0], -0.012 + cliff_speed * elapsed, atol=2e-4)
+    # Compliant normal tilt at the cliff edge slightly accelerates the cantilevered box (~1.2% vel, ~1e-5 m pos).
+    assert_allclose(cliff_box.get_vel()[..., 0], CLIFF_SPEED, rtol=5e-2)
+    assert_allclose(cliff_box.get_pos()[..., 0], cliff_x0 + CLIFF_SPEED * elapsed, atol=5e-5)
 
     # Zero sliding friction with active torsional and rolling friction keeps linear slide unresisted while braking
-    # both spin and roll without singular stiffness or NaN.
-    sphere_vel = ang_sphere.get_vel()
+    # both spin and roll. Under elliptic Signorini, angular deceleration matches the exact Coulomb rates.
     sphere_ang = ang_sphere.get_ang()
-    assert_allclose(sphere_vel[..., 0], V_ROLL, rtol=1e-3)
-    if mode == "elliptic_signorini":
-        roll_rate = FRICTION_ROLLING * GRAVITY / (0.4 * SPHERE_RADIUS**2)
-        spin_rate = FRICTION_TORSIONAL * GRAVITY / (0.4 * SPHERE_RADIUS**2)
-        assert_allclose(sphere_ang[..., 1], V_ROLL / SPHERE_RADIUS - roll_rate * elapsed, rtol=0.02)
-        assert_allclose(sphere_ang[..., 2], W_SPIN - spin_rate * elapsed, rtol=0.02)
+    assert_allclose(ang_sphere.get_vel()[..., 0], V_ROLL, tol=tol)
+    roll_rate = FRICTION_ROLLING * GRAVITY / (0.4 * SPHERE_RADIUS**2)
+    spin_rate = FRICTION_TORSIONAL * GRAVITY / (0.4 * SPHERE_RADIUS**2)
+    if friction_cone == gs.friction_cone.elliptic and contact_resolution == gs.contact_resolution.signorini:
+        assert_allclose(sphere_ang[..., 1], V_ROLL / SPHERE_RADIUS - roll_rate * elapsed, rtol=5e-3)
+        assert_allclose(sphere_ang[..., 2], W_SPIN - spin_rate * elapsed, rtol=5e-3)
     else:
-        assert (sphere_ang[..., 1] < V_ROLL / SPHERE_RADIUS - 0.2).all()
-        assert (sphere_ang[..., 2] < W_SPIN - 0.5).all()
-    assert_allclose(ang_sphere.get_pos()[..., 2], SPHERE_RADIUS, atol=1e-3)
-
-    # Runtime friction setter accepts 0.0 and still rejects negative values.
-    wedge.set_friction(0.0)
-    with pytest.raises(gs.GenesisException):
-        wedge.set_friction(-1e-3)
-    with pytest.raises(gs.GenesisException):
-        gs.materials.Rigid(friction=-1e-3)
+        assert (sphere_ang[..., 1] < V_ROLL / SPHERE_RADIUS - 0.2 * roll_rate * elapsed).all()
+        assert (sphere_ang[..., 2] < W_SPIN - 0.2 * spin_rate * elapsed).all()
