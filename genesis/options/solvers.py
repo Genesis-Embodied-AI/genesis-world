@@ -403,9 +403,11 @@ class NativeIPCCouplerOptions(BaseCouplerOptions):
     contact_tabular : ContactTabular | None, optional
         The friction, contact stiffness and adhesion of every pair of contact elements, the entities binding to elements
         through the ``contact_element`` of their materials. It is then the only source of these parameters, the friction
-        and contact resistance of the materials being ignored, and it alone enables adhesion. If None, each entity takes
-        an element of its own, whose pairs combine the friction and contact resistance of the two materials, without
-        adhesion. Defaults to None.
+        and contact resistance of the materials being ignored, and it alone enables adhesion. The options hold a copy of
+        the tabular taken when they are created, which later changes to the given tabular leave as it was, so that one
+        tabular can serve as the template of several scenes. Its elements remain valid on the copy. If None, each entity
+        takes an element of its own, whose pairs combine the friction and contact resistance of the two materials,
+        without adhesion. Defaults to None.
     """
 
     d_hat: PositiveFloat = 1e-3
@@ -417,6 +419,12 @@ class NativeIPCCouplerOptions(BaseCouplerOptions):
     enable_self_collision: StrictBool = True
     intersection_check: StrictBool = True
     contact_tabular: ContactTabular | None = None
+
+    @field_validator("contact_tabular", mode="after")
+    @classmethod
+    def _snapshot_contact_tabular(cls, value: ContactTabular | None) -> ContactTabular | None:
+        # The scene exports, digests and builds the tabular these options hold, never the one the caller keeps editing
+        return None if value is None else value.model_copy(deep=True)
 
 
 ############################ Solvers inside simulator ############################

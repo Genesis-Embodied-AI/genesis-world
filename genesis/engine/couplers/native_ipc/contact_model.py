@@ -419,8 +419,10 @@ def func_claim_adhesion_slot(key: qd.i64, adhesion_slots: AdhesionSlots, adhesio
                 if qd.atomic_cas(adhesion_slots.key[i_claim], key_free, key) == key_free:
                     i_found = i_claim
                     qd.atomic_add(adhesion_status.n_live[()], 1)
-                    if i_tombstone < 0 and qd.atomic_add(adhesion_status.n_used[()], 1) >= capacity // 2:
-                        adhesion_status.is_overflow[()] = True
+                    # Quadrants evaluates both operands of 'and', so the count of used slots sits in its own branch
+                    if i_tombstone < 0:
+                        if qd.atomic_add(adhesion_status.n_used[()], 1) >= capacity // 2:
+                            adhesion_status.is_overflow[()] = True
         if i_found >= 0 or is_full:
             break
     if i_found < 0:
@@ -506,7 +508,9 @@ class RCCAdhesiveContactModel(IPCContactModel):
 
     has_adhesion = True
 
-    def __init__(self, n_envs: int, n_vertices: int, n_triangles: int, element_pairs: list[list[ContactPair]]) -> None:
+    def __init__(
+        self, n_envs: int, n_vertices: int, n_triangles: int, element_pairs: tuple[tuple[ContactPair, ...], ...]
+    ) -> None:
         self.adhesion_info = AdhesionInfo(
             sizes={CONTACT_ELEMENTS: len(element_pairs)},
             values={

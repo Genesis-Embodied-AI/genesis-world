@@ -185,7 +185,43 @@ class ContactTabular(Options):
     rows: tuple[ContactRow, ...] = (ContactRow(a_id=0, b_id=0, friction_rate=0.05, resistance=1e4),)
 
     def model_post_init(self, context: Any) -> None:
-        self._validate_rows(self.rows)
+        keys = [(row.a_id, row.b_id) for row in self.rows]
+        if len(set(keys)) != len(keys) or (0, 0) not in keys:
+            gs.raise_exception(
+                f"'ContactTabular.rows' must hold the default row (0, 0) and one row per pair. Got {keys}."
+            )
+        for row in self.rows:
+            if not row.a_id <= row.b_id < len(self.elements_name):
+                gs.raise_exception(
+                    f"The rows of 'ContactTabular.rows' must order their pair of ids among the {len(self.elements_name)} "
+                    f"elements. Got ({row.a_id}, {row.b_id})."
+                )
+            if row.inherits_adhesion and (row.adhesion is not None or row.b_id == 0):
+                gs.raise_exception(
+                    f"The row ({row.a_id}, {row.b_id}) inherits the adhesion of the default row, so it must leave its "
+                    "own adhesion to None and cannot be the default row."
+                )
+            if row.adhesion is not None and row.b_id == 0 and row.adhesion.sticky_mask != 0xF:
+                gs.raise_exception(
+                    f"'Adhesion.sticky' of the default row must stick on every face, the default row having no element "
+                    f"to orient the faces by. Got {row.adhesion.sticky}."
+                )
+            if row.adhesion is not None and row.a_id == row.b_id and row.adhesion.sticky[1] != row.adhesion.sticky[2]:
+                # Both faces of a contact of an element with itself take either role, so both mixed cases must agree
+                gs.raise_exception(
+                    f"'Adhesion.sticky' of the pair of the element '{self.elements_name[row.a_id] or row.a_id}' with "
+                    f"itself must have equal second and third values, the two elements being interchangeable. Got "
+                    f"{row.adhesion.sticky}."
+                )
+
+    def __setattr__(self, name: str, value) -> None:
+        # The elements and the rows hold invariants across one another, so an assigned value is published only once a
+        # tabular built from it and the other field passes every check
+        if name == "elements_name":
+            value = ContactTabular(elements_name=value, rows=self.rows).elements_name
+        elif name == "rows":
+            value = ContactTabular(elements_name=self.elements_name, rows=value).rows
+        super().__setattr__(name, value)
 
     @property
     def elements(self) -> tuple[ContactElement, ...]:
@@ -217,8 +253,9 @@ class ContactTabular(Options):
         element : ContactElement
             The handle of the element, to set as ``contact_element`` of the materials of the entities it covers.
         """
-        self.elements_name = (*self.elements_name, name)
-        return ContactElement(id=len(self.elements_name) - 1, name=name)
+        element = ContactElement(id=len(self.elements_name), name=name)
+        self.elements_name = (*self.elements_name, element.name)
+        return element
 
     def insert(
         self,
@@ -304,51 +341,35 @@ class ContactTabular(Options):
         """
         for element in (a, b):
             self._validate_element(element)
+        return self._resolve({(row.a_id, row.b_id): row for row in self.rows}, a.id, b.id)
+
+    def resolve(self) -> tuple[tuple[ContactPair, ...], ...]:
+        """
+        Resolve the contact parameters of every ordered pair of contact elements at once.
+
+        Returns
+        -------
+        pairs : tuple[tuple[ContactPair, ...], ...]
+            The parameters of the pair of the elements of ids i and j at index [i][j], as ``at`` resolves them.
+        """
         rows = {(row.a_id, row.b_id): row for row in self.rows}
-        row = rows.get((min(a.id, b.id), max(a.id, b.id)), rows[(0, 0)])
+        n_elements = len(self.elements_name)
+        return tuple(tuple(self._resolve(rows, i, j) for j in range(n_elements)) for i in range(n_elements))
+
+    @staticmethod
+    def _resolve(rows: dict[tuple[int, int], ContactRow], i: int, j: int) -> ContactPair:
+        row = rows.get((min(i, j), max(i, j)), rows[(0, 0)])
         adhesion = rows[(0, 0)].adhesion if row.inherits_adhesion else row.adhesion
-        if adhesion is not None and a.id > b.id:
+        if adhesion is not None and i > j:
             sticky = adhesion.sticky
             adhesion = adhesion.model_copy(update={"sticky": (sticky[0], sticky[2], sticky[1], sticky[3])})
         return ContactPair(friction_rate=row.friction_rate, resistance=row.resistance, adhesion=adhesion)
 
     def _set_row(self, row: ContactRow) -> None:
-        rows = (
+        self.rows = (
             *(row_other for row_other in self.rows if (row_other.a_id, row_other.b_id) != (row.a_id, row.b_id)),
             row,
         )
-        self._validate_rows(rows)
-        self.rows = rows
-
-    def _validate_rows(self, rows: tuple[ContactRow, ...]) -> None:
-        keys = [(row.a_id, row.b_id) for row in rows]
-        if len(set(keys)) != len(keys) or (0, 0) not in keys:
-            gs.raise_exception(
-                f"'ContactTabular.rows' must hold the default row (0, 0) and one row per pair. Got {keys}."
-            )
-        for row in rows:
-            if not row.a_id <= row.b_id < len(self.elements_name):
-                gs.raise_exception(
-                    f"The rows of 'ContactTabular.rows' must order their pair of ids among the {len(self.elements_name)} "
-                    f"elements. Got ({row.a_id}, {row.b_id})."
-                )
-            if row.inherits_adhesion and (row.adhesion is not None or row.b_id == 0):
-                gs.raise_exception(
-                    f"The row ({row.a_id}, {row.b_id}) inherits the adhesion of the default row, so it must leave its "
-                    "own adhesion to None and cannot be the default row."
-                )
-            if row.adhesion is not None and row.b_id == 0 and row.adhesion.sticky_mask != 0xF:
-                gs.raise_exception(
-                    f"'Adhesion.sticky' of the default row must stick on every face, the default row having no element "
-                    f"to orient the faces by. Got {row.adhesion.sticky}."
-                )
-            if row.adhesion is not None and row.a_id == row.b_id and row.adhesion.sticky[1] != row.adhesion.sticky[2]:
-                # Both faces of a contact of an element with itself take either role, so both mixed cases must agree
-                gs.raise_exception(
-                    f"'Adhesion.sticky' of the pair of the element '{self.elements_name[row.a_id] or row.a_id}' with "
-                    f"itself must have equal second and third values, the two elements being interchangeable. Got "
-                    f"{row.adhesion.sticky}."
-                )
 
     def _validate_element(self, element: ContactElement) -> None:
         if not isinstance(element, ContactElement):
