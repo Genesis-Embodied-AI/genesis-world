@@ -9,7 +9,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.state_change import StateChange
-from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field, is_opted_in
+from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field, is_opted_in, opt_in
 from genesis.utils.simt import ExactSums
 
 
@@ -312,7 +312,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     root_COM: qd.Tensor = field((float, 3), grad=True)
     root_COM_bw: qd.Tensor = field((float, 3), grad=True)
     cacc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    cacc_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
+    # Classical linear acceleration of the link origin in world coordinates at the start of the last substep (see
+    # func_step_2). Replaces the intermediate spatial linear acceleration at root_COM, which nothing reads directly.
+    acc_lin: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_input_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True, change=StateChange.INPUT)
@@ -331,6 +333,11 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # opt it in when the accumulation order must be fixed, and the simulator adds it to the external wrench of the
     # links at the end of the substep (see kernel_flush_external_wrenches).
     cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.SCRATCH, labels=DYNAMICS)
+    # Orientation and angular velocity of each link at the start of the last substep (the instant acc_lin and cacc_ang
+    # describe). Opted in only when an IMU sensor is attached or a link carries a non-zero pose offset so transporting
+    # or rotating acc_lin after integration uses the matching frame (see func_step_2).
+    acc_quat: qd.Tensor = field((float, 4), opt_in=True, grad=True, labels=DYNAMICS)
+    acc_cd_ang: qd.Tensor = field((float, 3), opt_in=True, grad=True, labels=DYNAMICS)
 
 
 class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):
@@ -745,6 +752,9 @@ class RigidData(Data):
                 n_equalities=solver.n_equalities,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )
+        if is_dynamic and not solver._links_offset_pos_is_identity.all():
+            opt_in(RigidData.dyn_state.links.acc_quat)
+            opt_in(RigidData.dyn_state.links.acc_cd_ang)
         is_external_wrench_exact = is_dynamic and is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)
         if is_external_wrench_exact:
             sizes.update(exact_sum_slots=6 * solver.n_links_, exact_sum_bins=8)

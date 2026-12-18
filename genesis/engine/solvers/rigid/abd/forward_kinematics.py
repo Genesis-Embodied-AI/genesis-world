@@ -821,20 +821,23 @@ def func_update_acc_link(
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_pl = dyn_info.links.parent_idx[I_l]
 
+    cacc_vel = qd.Vector.zero(gs.qd_float, 3)
+    cacc_ang = qd.Vector.zero(gs.qd_float, 3)
     # A root accelerates as a link without parent, its parent never moving (see root_idx in rigid/data.py)
     if i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l:
         i_e = dyn_info.links.entity_idx[I_l]
         dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
         dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        if qd.static(update_cacc):
-            dyn_state.links.cacc_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            dyn_state.links.cacc_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     else:
         dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_pl, i_b]
         dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_pl, i_b]
         if qd.static(update_cacc):
-            dyn_state.links.cacc_vel[i_l, i_b] = dyn_state.links.cacc_vel[i_pl, i_b]
-            dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_pl, i_b]
+            # Recover the parent's spatial linear acceleration at root_COM from its stored classical acc_lin
+            cpos_p = dyn_state.links.pos[i_pl, i_b] - dyn_state.links.root_COM[i_pl, i_b]
+            cacc_ang = dyn_state.links.cacc_ang[i_pl, i_b]
+            ang_p = dyn_state.links.cd_ang[i_pl, i_b]
+            vel_p = dyn_state.links.cd_vel[i_pl, i_b] + ang_p.cross(cpos_p)
+            cacc_vel = dyn_state.links.acc_lin[i_pl, i_b] - cacc_ang.cross(cpos_p) - ang_p.cross(vel_p)
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         # cacc = cacc_parent + cdofdot * qvel + cdof * qacc
@@ -844,18 +847,18 @@ def func_update_acc_link(
         func_add_safe_backward([i_l, i_b], cdd_vel_dof, dyn_state.links.cdd_vel, BW)
         func_add_safe_backward([i_l, i_b], cdd_ang_dof, dyn_state.links.cdd_ang, BW)
         if qd.static(update_cacc):
-            func_add_safe_backward(
-                [i_l, i_b],
-                cdd_vel_dof + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
-                dyn_state.links.cacc_vel,
-                BW,
-            )
-            func_add_safe_backward(
-                [i_l, i_b],
-                cdd_ang_dof + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
-                dyn_state.links.cacc_ang,
-                BW,
-            )
+            cacc_vel = cacc_vel + cdd_vel_dof + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
+            cacc_ang = cacc_ang + cdd_ang_dof + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
+
+    if qd.static(update_cacc):
+        cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+        ang = dyn_state.links.cd_ang[i_l, i_b]
+        vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(cpos)
+        dyn_state.links.acc_lin[i_l, i_b] = cacc_vel + cacc_ang.cross(cpos) + ang.cross(vel)
+        dyn_state.links.cacc_ang[i_l, i_b] = cacc_ang
+        if qd.static(dyn_state.links.acc_quat is not None):
+            dyn_state.links.acc_quat[i_l, i_b] = dyn_state.links.quat[i_l, i_b]
+            dyn_state.links.acc_cd_ang[i_l, i_b] = ang
 
 
 @qd.func

@@ -144,26 +144,26 @@ def test_pendulum_links_acc(gs_sim, tol):
         acc_ang = pendulum.get_links_acc_ang()
         assert_allclose(acc_ang[0], 0, tol=tol)
         assert_allclose(acc_ang[2], np.array([-np.sin(theta) * g, 0.0, 0.0]), tol=tol)
-        # Linear spatial acceleration:
-        # * acc_spatial_lin_y = sin(theta) * g
-        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()
-        assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
-        R = np.array(
-            [
-                [1.0, 0.0, 0.0],
-                [0.0, np.cos(theta), np.sin(theta)],
-                [0.0, -np.sin(theta), np.cos(theta)],
-            ]
-        )
-        acc_spatial_lin_local = R @ acc_spatial_lin_world[2, 0]
-        assert_allclose(acc_spatial_lin_local, np.array([0.0, np.sin(theta) * g, 0.0]), tol=tol)
         # Linear true acceleration:
         # * acc_classical_lin_y = sin(theta) * g (tangential angular acceleration effect)
         # * acc_classical_lin_z = - theta_dot ** 2  (radial centripedal effect)
+        R = gu.rotvec_to_R(np.array([-theta, 0.0, 0.0]))
         acc_classical_lin_world = tensor_to_array(pendulum.get_links_acc())
         assert_allclose(acc_classical_lin_world[0], 0, tol=tol)
         acc_classical_lin_local = R @ acc_classical_lin_world[2]
         assert_allclose(acc_classical_lin_local, np.array([0.0, np.sin(theta) * g, -(theta_dot**2)]), tol=tol)
+
+    # Implicit damping updates dofs.acc during integration, so link accelerations must match the integrated value.
+    pendulum.set_dofs_damping(5.0)
+    theta = tensor_to_array(pendulum.get_qpos())[0]
+    theta_dot = tensor_to_array(pendulum.get_dofs_velocity())[0]
+    gs_sim.scene.step()
+    theta_ddot = tensor_to_array(pendulum.get_dofs_acc())[0]
+    assert_allclose(pendulum.get_links_acc_ang()[2], np.array([theta_ddot, 0.0, 0.0]), tol=tol)
+    R = gu.rotvec_to_R(np.array([-theta, 0.0, 0.0]))
+    acc_classical_lin_local = R @ tensor_to_array(pendulum.get_links_acc())[2]
+    assert_allclose(acc_classical_lin_local, np.array([0.0, -theta_ddot, -(theta_dot**2)]), tol=tol)
+    pendulum.set_dofs_damping(0.0)
 
     # Hold the pendulum straight using PD controller and check again
     pendulum.set_dofs_kp([4000.0])
@@ -205,13 +205,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[1], [theta_ddot[0], 0.0, 0.0], tol=tol)
         assert_allclose(acc_ang[-1], [theta_ddot[0] + theta_ddot[1], 0.0, 0.0], tol=tol)
 
-        # Linear spatial acceleration
-        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()[[0, 2, 4], 0]
-        com = tensor_to_array(robot.get_links_pos(ref=gs.link_ref_frame.root_COM))[-1]
-        pos = tensor_to_array(robot.get_links_pos())[[0, 2, 4]]
-        assert_allclose(cacc_spatial_lin_world[1], np.cross(acc_ang[2], com), tol=tol)
-        acc_spatial_lin_world = cacc_spatial_lin_world + np.cross(acc_ang[[0, 2, 4]], pos - com)
-        assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
+        # Linear true acceleration
         theta_world = theta.cumsum()
         R = np.array(
             [
@@ -220,16 +214,6 @@ def test_double_pendulum_links_acc(gs_sim, tol):
                 [np.zeros_like(theta), -np.sin(theta_world), np.cos(theta_world)],
             ]
         )
-        acc_spatial_lin_local = np.matmul(np.moveaxis(R, 2, 0), acc_spatial_lin_world[1:, :, None])[..., 0]
-        assert_allclose(acc_spatial_lin_local[0], np.array([0.0, -theta_ddot[0], 0.0]), tol=tol)
-        assert_allclose(
-            acc_spatial_lin_local[1],
-            R[..., 1] @ (R[..., 0].T @ np.array([0.0, -theta_ddot[0], theta_dot[0] * theta_dot[1]]))
-            + np.array([0.0, -theta_ddot.sum(), 0.0]),
-            tol=tol,
-        )
-
-        # Linear true acceleration
         acc_classical_lin_world = tensor_to_array(robot.get_links_acc()[[0, 2, 4]])
         assert_allclose(acc_classical_lin_world[0], 0, tol=tol)
         acc_classical_lin_local = np.matmul(np.moveaxis(R, 2, 0), acc_classical_lin_world[1:, :, None])[..., 0]

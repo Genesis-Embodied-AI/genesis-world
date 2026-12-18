@@ -40,8 +40,8 @@ from .base_sensor import (
     SimpleSensorArray,
     func_advance_step_counters,
     func_finalize_float_field,
-    func_sensor_link_motion,
     func_sensor_link_pose,
+    func_sensor_link_vel,
 )
 from .contact_force import ContactFilterArrayMixin, ContactFilterInfo, _func_is_link_filtered
 from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, func_noised_probe_radius
@@ -288,10 +288,7 @@ def _func_kinematic_spring_damper(
             contact_vel = dyn_state.links.cd_vel[i_l_contact, i_b] + dyn_state.links.cd_ang[i_l_contact, i_b].cross(
                 probe_pos - dyn_state.links.root_COM[i_l_contact, i_b]
             )
-            sensor_cd_vel, sensor_cd_ang, _, _, sensor_root_com = func_sensor_link_motion(
-                i_l_sensor, i_b, dyn_state.links
-            )
-            sensor_vel = sensor_cd_vel + sensor_cd_ang.cross(probe_pos - sensor_root_com)
+            sensor_vel, sensor_ang = func_sensor_link_vel(i_l_sensor, i_b, probe_pos, dyn_state.links)
             rel_vel_world = contact_vel - sensor_vel
             rel_vel_local = gu.qd_inv_transform_by_quat(rel_vel_world, link_quat)
 
@@ -301,7 +298,7 @@ def _func_kinematic_spring_damper(
                 contact_normal_local * (normal_damping * penetration_pow * rel_vel_n) - shear_scalar * v_t_local
             )
 
-            rel_ang_world = dyn_state.links.cd_ang[i_l_contact, i_b] - sensor_cd_ang
+            rel_ang_world = dyn_state.links.cd_ang[i_l_contact, i_b] - sensor_ang
             omega_n = rel_ang_world.dot(contact_normal)
             torque_local = probe_pos_local.cross(force_local) - contact_normal_local * (twist_scalar * omega_n)
         else:

@@ -38,8 +38,8 @@ from .base_sensor import (
     SimpleSensorArray,
     _resolve_link_selectors,
     _uniform_or_tensor,
-    func_sensor_link_motion,
     func_sensor_link_pose,
+    func_sensor_link_vel,
 )
 from .kinematic_tactile import TaxelSample
 from .probe import (
@@ -446,10 +446,9 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         twist_scalar_i = proximity_info.twist_scalar[i_s]
         dens = proximity_info.density_scale[i_s, i_b]
 
-        sensor_vel, sensor_ang, _, _, sensor_com = func_sensor_link_motion(i_l_sensor, i_b, dyn_state.links)
-
         probe_pos_local = probes_info.positions[i_p]
         probe_pos = sensor_pos + gu.qd_transform_by_quat(probe_pos_local, sensor_quat)
+        v_tax, sensor_ang = func_sensor_link_vel(i_l_sensor, i_b, probe_pos, dyn_state.links)
 
         normal_local = probes_info.normals[i_p]
         normal_world = gu.qd_transform_by_quat(normal_local, sensor_quat)
@@ -466,7 +465,6 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         pressure_sum = qd.Vector.zero(gs.qd_float, 2)
         omega_w = qd.Vector.zero(gs.qd_float, 2)
         pressure_vel_sum = qd.Matrix.zero(gs.qd_float, 2, 3)
-        v_tax = sensor_vel + sensor_ang.cross(probe_pos - sensor_com)
         for i_tree in range(bvh.sensors_tree_start[i_s], bvh.sensors_tree_start[i_s] + bvh.sensors_n_trees[i_s]):
             i_l_track = bvh.trees_link_idx[i_tree]
             track_pos = dyn_state.links.pos[i_l_track, i_b]
