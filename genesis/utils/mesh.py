@@ -49,9 +49,9 @@ if TYPE_CHECKING:
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
-WT_CACHE_VERSION = 9
+WT_CACHE_VERSION = 10
 # Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
-FUSE_CACHE_VERSION = 1
+FUSE_CACHE_VERSION = 2
 # Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
@@ -2008,12 +2008,28 @@ def _postprocess_collision_geoms_impl(
         # Decimation is an independent step applied after watertightening (which runs its own internal QEM): when
         # 'decimate' is requested it simplifies the collision mesh - including a watertighten wrap - down to
         # 'decimate_face_num'. It is gated on the mesh being either above that target or watertight, since decimating
-        # a low-poly non-watertight mesh would be unreliable.
+        # a low-poly non-watertight mesh would be unreliable. A closed non-convex mesh uses manifold-preserving QEM so
+        # decimation never introduces non-manifold pinches or self-crossings that break the solid surface.
         must_decimate = num_faces > decimate_face_num or tmesh.is_watertight
         if not must_decimate:
             gs.logger.debug(
                 "Collision mesh is not watertight. Decimate would be unreliable. Skipping as mesh is already low-poly."
             )
+
+        metadata = mesh.metadata.copy()
+        if not convexify and decimate and tmesh.is_watertight and num_faces > decimate_face_num:
+            from .watertighten import decimate_mesh
+
+            verts_dec, faces_dec = decimate_mesh(
+                tmesh.vertices.view(np.ndarray),
+                tmesh.faces.view(np.ndarray),
+                target_face_num=decimate_face_num,
+                aggressiveness=decimate_aggressiveness,
+            )
+            if len(faces_dec) < num_faces:
+                tmesh = trimesh.Trimesh(verts_dec, faces_dec, process=False)
+                metadata["decimated"] = True
+            must_decimate = False
 
         mesh = gs.Mesh.from_trimesh(
             mesh=tmesh,
@@ -2022,7 +2038,7 @@ def _postprocess_collision_geoms_impl(
             decimate_face_num=decimate_face_num,
             decimate_aggressiveness=decimate_aggressiveness,
             surface=gs.surfaces.Collision(),
-            metadata=mesh.metadata.copy(),
+            metadata=metadata,
         )
         _g_infos.append({**g_info, **dict(mesh=mesh)})
 

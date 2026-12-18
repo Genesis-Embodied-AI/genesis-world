@@ -138,15 +138,7 @@ class SignedDistanceFieldDescription:
                 np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces)
             )
             cell_size_target = min(cell_size_target, convex_width / 2.0)
-        elif geom_type == GEOM_TYPE.MESH:
-            # The collision detection of non-convex geoms tells the inside from the outside of the solids a mesh bounds
-            defect = mu.get_solid_surface_defect(verts, mesh.faces.view(np.ndarray))
-            if defect is not None:
-                mesh_descr = f" ({mesh.metadata['mesh_path']})" if "mesh_path" in mesh.metadata else ""
-                gs.raise_exception(
-                    f"The non-convex collision mesh{mesh_descr} is not the surface of solids: {defect}. Enable "
-                    "'watertighten' on the morph to repair it, or fix the asset."
-                )
+        elif geom_type == GEOM_TYPE.MESH and mesh.is_watertight:
             wall_thickness = mu.get_wall_thickness(
                 np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces), quantile=0.25
             )

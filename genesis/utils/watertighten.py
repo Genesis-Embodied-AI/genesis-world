@@ -246,7 +246,7 @@ def _find_active_cells(field: np.ndarray, level: float) -> tuple[np.ndarray, np.
 
 def _extract_dual_contour_mesh(
     field: np.ndarray, level: float, pitch: float, origin: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Manifold dual contouring: one QEF-solved vertex per connected surface component in each active cell + quads per
     sign-changing axis-aligned grid edge.
 
@@ -256,13 +256,15 @@ def _extract_dual_contour_mesh(
     `np.bincount`) into the component vertex that owns it in each cell; the per-vertex 3x3 QEF solve is one batched
     `np.linalg.solve` (with cell-centre regularisation so coplanar-crossing cells stay well-defined); face emission is
     three slicing passes (one per axis). Flat features land flat regardless of grid orientation (in contrast to naive
-    surface nets, which jitters on diagonal walls).
+    surface nets, which jitters on diagonal walls). Also returns each vertex's owning cell center, whose dual surface
+    forms an embedded axis-aligned lattice used as a fallback where QEF or reprojection folds a face.
     """
     shape = field.shape
     cell, cell_config = _find_active_cells(field, level)
     n_active = cell.shape[0]
     if n_active == 0:
-        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+        empty_v = np.zeros((0, 3), dtype=np.float64)
+        return empty_v, np.zeros((0, 3), dtype=np.int32), empty_v.copy()
     # Each active cell owns one vertex per surface component. `cell_vertex_base` is a cell's first global vertex index;
     # `_EDGE_COMPONENT` maps an active cube edge to its cell-local component, so base + component is the global vertex.
     component_count = _N_COMPONENTS[cell_config]
@@ -382,10 +384,11 @@ def _extract_dual_contour_mesh(
         v2 = cell_edge_vertex[cell_id[ii + 1, jj + 1, kk], 8]
         v3 = cell_edge_vertex[cell_id[ii, jj + 1, kk], 9]
         faces_axes.append(_emit_quads(v0, v1, v2, v3, below, verts))
+    cell_center = np.ascontiguousarray(cell_center, dtype=np.float64)
     if not faces_axes:
-        return verts, np.zeros((0, 3), dtype=np.int32)
+        return verts, np.zeros((0, 3), dtype=np.int32), cell_center
     faces = np.concatenate(faces_axes, axis=0)
-    return verts, faces
+    return verts, faces, cell_center
 
 
 def _emit_quads(
@@ -756,7 +759,7 @@ def _point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.nda
     if d3 >= 0.0 and d4 <= d3:
         return bp @ bp
     vc = d1 * d4 - d3 * d2
-    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0:
+    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0 and d1 > d3:
         q = a + (d1 / (d1 - d3)) * ab
         return (p - q) @ (p - q)
     cp = p - c
@@ -764,14 +767,28 @@ def _point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.nda
     if d6 >= 0.0 and d5 <= d6:
         return cp @ cp
     vb = d5 * d2 - d1 * d6
-    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0:
+    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0 and d2 > d6:
         q = a + (d2 / (d2 - d6)) * ac
         return (p - q) @ (p - q)
     va = d3 * d6 - d5 * d4
-    if va <= 0.0 and d4 - d3 >= 0.0 and d5 - d6 >= 0.0:
-        q = b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b)
+    d43 = d4 - d3
+    d56 = d5 - d6
+    if va <= 0.0 and d43 >= 0.0 and d56 >= 0.0 and d43 + d56 > 0.0:
+        q = b + (d43 / (d43 + d56)) * (c - b)
         return (p - q) @ (p - q)
-    denom = 1.0 / (va + vb + vc)
+    area_sum = va + vb + vc
+    if area_sum <= 0.0:
+        # Degenerate collinear triangle where rounding bypassed the edge checks: closest point lies on the edges.
+        dist2_min = min(ap @ ap, min(bp @ bp, cp @ cp))
+        for e0, e1 in ((a, b), (b, c), (c, a)):
+            edge = e1 - e0
+            edge_len2 = edge @ edge
+            if edge_len2 > 0.0:
+                t = min(max(((p - e0) @ edge) / edge_len2, 0.0), 1.0)
+                q = e0 + t * edge
+                dist2_min = min(dist2_min, (p - q) @ (p - q))
+        return dist2_min
+    denom = 1.0 / area_sum
     q = a + ab * (vb * denom) + ac * (vc * denom)
     return (p - q) @ (p - q)
 
@@ -1144,6 +1161,10 @@ SDF_REFINE_FACTOR = 4
 # Largest move of a wrap vertex onto the offset surface of the source, relative to the pitch of the grid (see the
 # reprojection in 'watertighten_mesh').
 REPROJECTION_MAX_MOVE_PITCH = 0.25
+# Largest number of 1-ring relaxation rounds unfolding residual inner or crossing faces on a decimated mesh.
+MAX_RELAX_ROUNDS = 16
+# Largest number of decimation retries locking neighborhoods around invalid faces before falling back.
+MAX_DECIMATION_TRIES = 4
 # Largest number of rounds undoing the snap of the wrap onto the source around the faces it invalidates.
 MAX_SNAP_ROUNDS = 8
 
@@ -1262,7 +1283,9 @@ def _adaptive_params(verts: np.ndarray, faces: np.ndarray, aggressiveness: int):
     return alpha, pitch, max_cost
 
 
-def _keep_outer_shell(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _keep_outer_shell(
+    verts: np.ndarray, faces: np.ndarray, verts_safe: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Drop inverted-winding components produced by dual contouring around internal cavities of the source mesh.
 
     When the source has hollow regions, dual contouring on the unsigned distance field extracts one outer shell around
@@ -1273,15 +1296,15 @@ def _keep_outer_shell(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray,
     components so the wrap really is a single closed envelope of the source.
     """
     if faces.shape[0] == 0:
-        return verts, faces
+        return verts, faces, verts_safe
     comp_idx, comp_vols = get_shell_volumes(verts, faces)
     if len(comp_vols) <= 1:
-        return verts, faces
+        return verts, faces, verts_safe
     keep_comp = comp_vols > 0.0
     if not keep_comp.any() or keep_comp.all():
-        return verts, faces
+        return verts, faces, verts_safe
     used, inv = np.unique(faces[keep_comp[comp_idx]], return_inverse=True)
-    return verts[used], inv.reshape((-1, 3))
+    return verts[used], inv.reshape((-1, 3)), verts_safe[used]
 
 
 @nb.jit(nopython=True, cache=True)
@@ -1335,7 +1358,9 @@ def _glue_manifold_corners(
     return parent
 
 
-def _resolve_nonmanifold_edges(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _resolve_nonmanifold_edges(
+    verts: np.ndarray, faces: np.ndarray, verts_safe: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Un-weld self-touch pinches so every edge is shared by exactly two faces (edge-manifold).
 
     Manifold dual contouring can still route two iso-surface sheets that pinch inside a single cell through one shared
@@ -1346,7 +1371,7 @@ def _resolve_nonmanifold_edges(verts: np.ndarray, faces: np.ndarray) -> tuple[np
     """
     n_f = faces.shape[0]
     if n_f == 0:
-        return verts, faces
+        return verts, faces, verts_safe
     slot0 = np.array([0, 1, 2])
     slot1 = np.array([1, 2, 0])
     va = faces[:, slot0].reshape(-1)
@@ -1359,9 +1384,65 @@ def _resolve_nonmanifold_edges(verts: np.ndarray, faces: np.ndarray) -> tuple[np
     order = np.lexsort((key_hi, key_lo))
     parent = _glue_manifold_corners(order, key_lo, key_hi, va, vb, corner0, corner1, 3 * n_f)
     unique_roots, new_index = np.unique(parent, return_inverse=True)
-    new_verts = verts[faces.reshape(-1)[unique_roots]]
+    src_vid = faces.reshape(-1)[unique_roots]
+    new_verts = verts[src_vid]
+    new_verts_safe = verts_safe[src_vid]
     new_faces = new_index.reshape(n_f, 3).astype(np.int32)
-    return np.ascontiguousarray(new_verts), np.ascontiguousarray(new_faces)
+    return np.ascontiguousarray(new_verts), np.ascontiguousarray(new_faces), np.ascontiguousarray(new_verts_safe)
+
+
+def _relax_bad_vertices(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Unfold residual inner or crossing faces by pulling their vertices toward their 1-ring neighbour centroids."""
+    verts_out = verts.copy()
+    for _ in range(MAX_RELAX_ROUNDS):
+        res = 1e-5 * np.linalg.norm(np.ptp(verts_out, axis=0))
+        faces_is_bad = get_faces_inner(verts_out, faces, res) | get_faces_crossing(verts_out, faces, res)
+        if not faces_is_bad.any():
+            return verts_out, faces_is_bad
+        bad_verts = np.unique(faces[faces_is_bad])
+        new_pos = verts_out[bad_verts].copy()
+        for i, i_v in enumerate(bad_verts):
+            nbrs = np.unique(faces[(faces == i_v).any(axis=1)])
+            nbrs = nbrs[nbrs != i_v]
+            if len(nbrs):
+                new_pos[i] = 0.5 * (verts_out[i_v] + verts_out[nbrs].mean(axis=0))
+        verts_out[bad_verts] = new_pos
+    res = 1e-5 * np.linalg.norm(np.ptp(verts_out, axis=0))
+    return verts_out, get_faces_inner(verts_out, faces, res) | get_faces_crossing(verts_out, faces, res)
+
+
+def _decimate_solid(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    target_faces: int,
+    max_cost: float,
+    margin: float,
+    verts_safe: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Decimate a closed mesh while keeping every face on the boundary of a solid without self-crossings."""
+    if len(faces) == 0:
+        return verts.copy(), faces.astype(np.int64)
+    verts_work = verts.copy()
+    verts_is_locked = np.zeros(len(verts_work), dtype=bool)
+    for _ in range(MAX_DECIMATION_TRIES):
+        verts_dec, faces_dec = _decimate_quadric_error(
+            verts_work, faces, target_faces, max_cost, verts_is_locked=verts_is_locked
+        )
+        faces_dec = faces_dec.astype(np.int64)
+        verts_dec, faces_is_bad = _relax_bad_vertices(verts_dec, faces_dec)
+        if not faces_is_bad.any():
+            return verts_dec, faces_dec
+        tris = verts_dec[faces_dec[faces_is_bad]]
+        centers = tris.mean(axis=1)
+        radii = np.linalg.norm(tris - centers[:, None], axis=2).max(axis=1)
+        near = np.zeros(len(verts_work), dtype=bool)
+        for center, radius in zip(centers, radii):
+            near |= np.sum((verts_work - center) ** 2, axis=1) <= (radius + margin) ** 2
+        if verts_safe is not None:
+            verts_work[near] = verts_safe[near]
+        verts_is_locked |= near
+    fallback = verts if verts_safe is None else verts_safe
+    return fallback.copy(), faces.astype(np.int64)
 
 
 def decimate_mesh(
@@ -1378,8 +1459,11 @@ def decimate_mesh(
     of the mesh collapses, but even 8 stays bounded by it and preserves the closed shape. Returns the decimated
     `(verts, faces)`.
     """
-    _, _, max_cost = _adaptive_params(verts, faces, aggressiveness=aggressiveness)
-    return _decimate_quadric_error(verts, faces, target_faces=max(target_face_num, 1), max_cost=max_cost)
+    target_faces = max(target_face_num, 1)
+    if len(faces) <= target_faces:
+        return verts.copy(), faces.copy()
+    _, pitch, max_cost = _adaptive_params(verts, faces, aggressiveness=aggressiveness)
+    return _decimate_solid(verts, faces, target_faces, max_cost, margin=2.0 * pitch)
 
 
 def watertighten_mesh(
@@ -1423,10 +1507,10 @@ def watertighten_mesh(
     field, origin, near_fine = _sdf_field(verts, faces, tree, alpha, pitch, blur_radius=blur_radius)
     gaussian_blur_3d(field, sigma, near_fine)
     del near_fine
-    v, f = _extract_dual_contour_mesh(field, alpha, pitch, origin)
+    v, f, v_center = _extract_dual_contour_mesh(field, alpha, pitch, origin)
     del field
-    v, f = _keep_outer_shell(v, f)
-    v, f = _resolve_nonmanifold_edges(v, f)
+    v, f, v_center = _keep_outer_shell(v, f, v_center)
+    v, f, v_center = _resolve_nonmanifold_edges(v, f, v_center)
     # One Newton step on the unsigned distance: snap each wrap vertex to the analytical `alpha`-isosurface of the source
     # mesh. Erases SDF-grid discretisation noise without changing topology - flat source regions stay flat in the wrap.
     # A vertex farther than a fraction of the pitch from that isosurface lies across the medial axis of the source,
@@ -1436,19 +1520,21 @@ def watertighten_mesh(
     out_norm = np.linalg.norm(outward, axis=1, keepdims=True)
     is_moved = (out_norm[:, 0] > 1e-9) & (np.abs(out_norm[:, 0] - alpha) <= REPROJECTION_MAX_MOVE_PITCH * pitch)
     v[is_moved] = (closest + alpha * (outward / np.maximum(out_norm, 1e-12)))[is_moved]
-    v, f = _decimate_quadric_error(v, f, target_faces=max(2 * target_face_num, 1), max_cost=max_cost)
-    f = f.astype(np.int64)
+    v, f = _decimate_solid(
+        v, f, target_faces=max(2 * target_face_num, 1), max_cost=max_cost, margin=2.0 * pitch, verts_safe=v_center
+    )
     # Snap of each wrap vertex onto its closest source point. Where two source sheets are close, the snap leaves faces
     # with solid or empty space on both sides, or crossing each other: it is undone around them, round after round.
     _, _, closest = tree.squared_distance(verts, faces, v)
-    res = 1e-5 * np.linalg.norm(np.ptp(closest, axis=0))
     for _ in range(MAX_SNAP_ROUNDS):
+        res = 1e-5 * np.linalg.norm(np.ptp(closest, axis=0))
         faces_is_bad = get_faces_inner(closest, f, res) | get_faces_crossing(closest, f, res)
         if not faces_is_bad.any():
             return closest, f
         verts_idx = np.unique(f[np.isin(f, f[faces_is_bad]).any(axis=1)])
         closest[verts_idx] = v[verts_idx]
     # Snaps still leaving invalid faces after the last round are all dropped
+    res = 1e-5 * np.linalg.norm(np.ptp(closest, axis=0))
     if (get_faces_inner(closest, f, res) | get_faces_crossing(closest, f, res)).any():
         return v, f
     return closest, f
