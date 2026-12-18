@@ -200,9 +200,10 @@ class AssembleHandlers(HandlerGroup):
 class SortedAssembleHandlers(HandlerGroup):
     """Handlers adding gradient entries and Hessian triplets whose positions change between Newton iterations.
 
-    A handler bounds its triplets before the assembly (`func_count_blocks_bound`, which sizes the capacity), assembles
-    (`func_assemble`), then counts its triplets exactly (`func_count_blocks`) and writes them after those of the
-    handlers registered before it (`func_write_blocks`).
+    A handler bounds its triplets before the assembly (`func_count_blocks_bound`, which sizes the capacity) and tells
+    whether the staging it assembles into falls short (`func_is_staging_short`), assembles (`func_assemble`), then
+    counts its triplets exactly (`func_count_blocks`) and writes them after those of the handlers registered before it
+    (`func_write_blocks`).
     """
 
     @qd.func
@@ -211,6 +212,13 @@ class SortedAssembleHandlers(HandlerGroup):
         for handler in qd.static(self.items):
             n_triplets = n_triplets + handler.func_count_blocks_bound()
         return n_triplets
+
+    @qd.func
+    def func_is_staging_short(self) -> bool:
+        is_short = False
+        for handler in qd.static(self.items):
+            is_short = handler.func_is_staging_short() or is_short
+        return is_short
 
     @qd.func(requires_top_level=True)
     def func_assemble(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
@@ -396,7 +404,7 @@ def func_check_newton_rows(
     dof_handlers: qd.template(),
     sorted_assemble_handlers: qd.template(),
 ):
-    """Bound the scalar DOFs and sorted-bin triplets of the next assembly and flag ROWS_OVERFLOW past the capacity.
+    """Bound the scalar DOFs and sorted-bin triplets of the next assembly and flag ROWS_OVERFLOW past any capacity.
 
     The bound sizes the capacity alone, so that no assembly overflows: the assembly sorts its exact triplet count.
     """
@@ -407,9 +415,11 @@ def func_check_newton_rows(
         n_triplets_total = sorted_assemble_handlers.func_count_bound()
         newton_state.loops.n_rows_needed[()] = n_dofs_total
         newton_state.loops.n_triplets_needed[()] = n_triplets_total
+        is_staging_short = sorted_assemble_handlers.func_is_staging_short()
         if (
             n_dofs_total > newton_rows.dofs_env_idx.shape[0]
             or n_triplets_total > newton_rows.matrix.triplets_row_idx.shape[0]
+            or is_staging_short
         ):
             newton_state.loops.status[()] = newton_state.loops.status[()] | NEWTON_STATUS.ROWS_OVERFLOW
 

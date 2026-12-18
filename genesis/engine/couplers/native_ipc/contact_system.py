@@ -275,10 +275,12 @@ class ContactBlocks(Data, kind=DataKind.SCRATCH):
     A block between contact vertices `i_v <= j_v` of partitions `p <= q` in environment `i_b` takes the row
     `((p * n_partitions + q) * n_envs + i_b) * n_vertices + i_v` and the column `j_v` of `matrix`, so that its reduced
     entries are sorted by category `(p, q)`, environment, row vertex, then column vertex. The reduced entries of
-    category `(p, q)` span `categories_start[p, q]` to `categories_end[p, q]`.
+    category `(p, q)` span `categories_start[p, q]` to `categories_end[p, q]`. `n_needed` holds the blocks the
+    next assembly writes, counted from the current pairs before it, which the capacity of `matrix` grows to.
     """
 
     matrix: BCOOMatrixScratch
+    n_needed: qd.Tensor = field(int, shape=(), ndarray=True)
     categories_start: qd.Tensor = field(int, shape=(PARTITIONS, PARTITIONS), ndarray=True)
     categories_end: qd.Tensor = field(int, shape=(PARTITIONS, PARTITIONS), ndarray=True)
 
@@ -926,18 +928,6 @@ class ContactSystem:
     def _alloc_pairs(self, capacity: int) -> None:
         n_partitions = len(self._partitions_n_vertices)
         self.pairs = ContactPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity, PARTITIONS: n_partitions})
-        if self.blocks is not None:
-            self.retire(self.blocks)
-        # The lagged pairs grow up to the capacity of the live ones alone (see 'ensure_lagged_capacity')
-        n_pairs = sum(self.pairs.pt_idx.shape + self.pairs.ee_idx.shape)
-        n_halfplane_blocks = self._n_halfplane_vertices * self._n_envs
-        n_blocks = PAIR_TRIPLETS * 2 * n_pairs + n_halfplane_blocks
-        self.blocks = ContactBlocks(
-            sizes={
-                PARTITIONS: n_partitions,
-                ContactBlocks.matrix: bcoo_matrix_sizes(n_blocks, block_shape=(3, 3)),
-            }
-        )
 
     def build(self, stages: NewtonStages) -> None:
         """Register contact term adaptation, assembly, energy, and step filtering into the Newton stages."""
@@ -959,6 +949,8 @@ class ContactSystem:
         self.partitions_info.is_screw_path.from_numpy(np.array(self._partitions_is_screw_path, dtype=bool))
         self._alloc_pairs(self._init_pair_capacity)
         self.ensure_lagged_capacity()
+        # The pair blocks grow with the pairs found (see 'grow_blocks'), the halfplane blocks being known upfront
+        self._alloc_blocks(max(self._n_halfplane_vertices * self._n_envs, 1))
         stages.terms.add(self)
         stages.sorted_assembles.add(self)
         stages.energies.add(self)
@@ -1004,6 +996,23 @@ class ContactSystem:
                 self.retire(self.lagged_pairs)
             n_partitions = len(self._partitions_n_vertices)
             self.lagged_pairs = LaggedPairs(sizes={PT_PAIRS: capacity, EE_PAIRS: capacity, PARTITIONS: n_partitions})
+
+    def _alloc_blocks(self, capacity: int) -> None:
+        if self.blocks is not None:
+            self.retire(self.blocks)
+        self.blocks = ContactBlocks(
+            sizes={
+                PARTITIONS: len(self._partitions_n_vertices),
+                ContactBlocks.matrix: bcoo_matrix_sizes(capacity, block_shape=(3, 3)),
+            }
+        )
+
+    def grow_blocks(self) -> None:
+        """Grow the vertex-space blocks to the demand the last capacity check counted, if they fall short of it."""
+        n_needed = int(qd_to_numpy(self.blocks.n_needed))
+        capacity = self.blocks.matrix.triplets_row_idx.shape[0]
+        if n_needed > capacity:
+            self._alloc_blocks(self.grown_capacity(n_needed, capacity))
 
     def destroy(self) -> None:
         """Free dynamically grown buffers and clear retired struct references."""
@@ -1189,6 +1198,21 @@ class ContactSystem:
             j_p = qd.static(route.route_config.partition_b_idx)
             n_triplets = n_triplets + route.TRIPLETS_PER_BLOCK * self._func_count_category_blocks(i_p, j_p)
         return n_triplets
+
+    @qd.func
+    def func_is_staging_short(self) -> bool:
+        """Count the vertex-space blocks the next assembly writes and tell whether they outgrow their capacity."""
+        PAIR_SLOTS = qd.static(10)
+        n_pt = qd.min(self.pairs.n_pairs[0], self.pairs.pt_idx.shape[0])
+        n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
+        n_fpt = qd.min(self.lagged_pairs.n_pairs[0], self.lagged_pairs.pt_idx.shape[0])
+        n_fee = qd.min(self.lagged_pairs.n_pairs[1], self.lagged_pairs.ee_idx.shape[0])
+        n_needed = PAIR_SLOTS * (n_pt + n_ee + n_fpt + n_fee)
+        if qd.static(self.contact_config.has_halfplanes):
+            n_envs = self.contact_state.vertices.pos.shape[1]
+            n_needed = n_needed + n_envs * self.contact_state.halfplanes.friction_force.shape[0]
+        self.blocks.n_needed[()] = n_needed
+        return n_needed > self.blocks.matrix.triplets_row_idx.shape[0]
 
     @qd.func(requires_top_level=True)
     def func_init_solve(self, errno: qd.Tensor):
