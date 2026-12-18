@@ -6,6 +6,8 @@ PCG convergence, step bounds, and line-search energies independent across parall
 
 from enum import IntEnum, IntFlag, auto
 
+import numpy as np
+
 import quadrants as qd
 
 import genesis as gs
@@ -179,14 +181,19 @@ class DofHandlers(HandlerGroup):
 class AssembleHandlers(HandlerGroup):
     """Handlers adding gradient entries and writing the values of their fixed-sparsity Hessian blocks.
 
-    A handler declares its blocks once (`static_blocks`, its DOF segment index and the local 3x3 block pairs of its
+    A handler declares its blocks once as it registers (its DOF segment index and the local 3x3 block pairs of its
     positions) and writes the value of every position of every environment each Newton iteration, its positions
     following those of the handlers registered before it (`func_count_positions`).
     """
 
-    def static_patterns(self) -> list:
-        """Return the DOF segment index and the local block pairs of the positions of every handler, in order."""
-        return [handler.static_blocks() for handler in self.items]
+    def __init__(self) -> None:
+        super().__init__()
+        self.static_patterns: list[tuple[int, np.ndarray]] = []
+
+    def add(self, item, segment_idx: int, blocks_nodes_idx: np.ndarray) -> int:
+        """Register a handler with the DOF segment index and the local block pairs of its positions, in writing order."""
+        self.static_patterns.append((segment_idx, blocks_nodes_idx))
+        return super().add(item)
 
     @qd.func(requires_top_level=True)
     def func_assemble(self, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState):
@@ -200,18 +207,11 @@ class AssembleHandlers(HandlerGroup):
 class SortedAssembleHandlers(HandlerGroup):
     """Handlers adding gradient entries and Hessian triplets whose positions change between Newton iterations.
 
-    A handler bounds its triplets before the assembly (`func_count_blocks_bound`, which sizes the capacity) and tells
-    whether the staging it assembles into falls short (`func_is_staging_short`), assembles (`func_assemble`), then
-    counts its triplets exactly (`func_count_blocks`) and writes them after those of the handlers registered before it
-    (`func_write_blocks`).
+    A handler bounds its triplets before the assembly (`func_count_blocks` with `is_bound`, which sizes the capacity)
+    and tells whether the staging it assembles into falls short (`func_is_staging_short`), assembles
+    (`func_assemble`), then counts its triplets exactly (`func_count_blocks`) and writes them after those of the
+    handlers registered before it (`func_write_blocks`).
     """
-
-    @qd.func
-    def func_count_bound(self) -> int:
-        n_triplets = gs.qd_int(0)
-        for handler in qd.static(self.items):
-            n_triplets = n_triplets + handler.func_count_blocks_bound()
-        return n_triplets
 
     @qd.func
     def func_is_staging_short(self) -> bool:
@@ -226,18 +226,20 @@ class SortedAssembleHandlers(HandlerGroup):
             handler.func_assemble(newton_rows, envs)
 
     @qd.func
-    def func_count(self) -> int:
+    def func_count(self, is_bound: qd.template()) -> int:
         n_triplets = gs.qd_int(0)
         for handler in qd.static(self.items):
-            n_triplets = n_triplets + handler.func_count_blocks()
+            n_triplets = n_triplets + handler.func_count_blocks(is_bound)
         return n_triplets
 
     @qd.func(requires_top_level=True)
     def func_write(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
         i_triplet = gs.qd_int(0)
-        for handler in qd.static(self.items):
+        for i_handler, handler in qd.static(enumerate(self.items)):
             handler.func_write_blocks(i_triplet, newton_rows, envs)
-            i_triplet = i_triplet + handler.func_count_blocks()
+            # No handler follows the last one, so its count would advance a cursor never read
+            if qd.static(i_handler < len(self.items) - 1):
+                i_triplet = i_triplet + handler.func_count_blocks(is_bound=False)
 
 
 @qd.data_oriented
@@ -412,7 +414,7 @@ def func_check_newton_rows(
         for i_seg in range(newton_state.loops.segments_n_rows.shape[0]):
             newton_state.loops.segments_n_rows[i_seg] = 0
         n_dofs_total = dof_handlers.func_accumulate_rows(newton_state.loops)
-        n_triplets_total = sorted_assemble_handlers.func_count_bound()
+        n_triplets_total = sorted_assemble_handlers.func_count(is_bound=True)
         newton_state.loops.n_rows_needed[()] = n_dofs_total
         newton_state.loops.n_triplets_needed[()] = n_triplets_total
         is_staging_short = sorted_assemble_handlers.func_is_staging_short()
@@ -661,7 +663,7 @@ def kernel_compute_newton_direction(
     func_reduce_static_bin(newton_rows, newton_state.static_bin)
     sorted_assemble_handlers.func_assemble(newton_rows, newton_state.envs)
     for _ in range(1):
-        func_set_n_triplets(sorted_assemble_handlers.func_count(), newton_rows.matrix)
+        func_set_n_triplets(sorted_assemble_handlers.func_count(is_bound=False), newton_rows.matrix)
     sorted_assemble_handlers.func_write(newton_rows, newton_state.envs)
     func_sort_triplets(newton_rows.matrix)
     n_static_entries = newton_state.static_bin.values.shape[1] * newton_state.static_bin.blocks_idx.shape[0]
