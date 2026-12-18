@@ -1320,10 +1320,11 @@ def test_adhesion_single_sided_incline(show_viewer, cloth_strip_mesh):
         # A strip sticking by the face it presses holds still, another one slides down as on a frictionless incline
         for strip, pos, sticky in zip(strips, pos_0, (sticky_down, sticky_up)):
             slide = ((strip.get_verts_pos() - pos) @ downhill_t).mean(dim=-1)
+            slide_free = 0.5 * GRAVITY * math.sin(SLOPE) * duration**2
             if sticky[2] == 1:
-                assert (slide.abs() < 1e-3).all()
+                assert (slide.abs() < 5e-6).all()
             else:
-                assert (slide > 0.5 * (0.5 * GRAVITY * math.sin(SLOPE) * duration**2)).all()
+                assert ((slide - slide_free).abs() < 0.1 * slide_free).all()
 
 
 @pytest.mark.required
@@ -1436,7 +1437,7 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         target_poss=target_poss,
     )
     scene.step()
-    assert (resting_betas()[0] < 1e-3).all()
+    assert_equal(resting_betas()[0], 0.0)
     for _ in range(N_STEPS_TTL - 2):
         scene.step()
     assert len(resting_betas()[0]) > 0
