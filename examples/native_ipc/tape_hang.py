@@ -9,12 +9,11 @@ the share of the adhesive strip still bonded in each environment.
 
 import argparse
 import os
-import tempfile
 
 import numpy as np
-import trimesh
 
 import genesis as gs
+import genesis.utils.mesh as mu
 from genesis.utils.misc import tensor_to_array
 
 DT = 0.01
@@ -39,16 +38,9 @@ def main():
     gs.init(backend=gs.gpu if args.gpu else gs.cpu, precision="64")
 
     # A 10 x 2 cm strip of 11 x 3 vertices, its triangles facing up
-    xs = np.linspace(-0.05, 0.05, 11)
-    ys = np.linspace(-0.01, 0.01, 3)
-    verts = np.array([(x, y, 0.0) for y in ys for x in xs])
-    faces = []
-    for j in range(len(ys) - 1):
-        for i in range(len(xs) - 1):
-            v00 = j * len(xs) + i
-            faces += [(v00, v00 + 1, v00 + len(xs) + 1), (v00, v00 + len(xs) + 1, v00 + len(xs))]
-    strip_file = os.path.join(tempfile.mkdtemp(), "strip.obj")
-    trimesh.Trimesh(verts, np.array(faces), process=False).export(strip_file)
+    os.makedirs("out", exist_ok=True)
+    strip_file = "out/tape_hang_strip.obj"
+    mu.create_grid(size=(0.1, 0.02), n_cells=(10, 2)).export(strip_file)
 
     tabular = gs.options.ContactTabular()
     sticky_tape, plain_tape, ceiling = (tabular.create(name) for name in ("sticky_tape", "plain_tape", "ceiling"))

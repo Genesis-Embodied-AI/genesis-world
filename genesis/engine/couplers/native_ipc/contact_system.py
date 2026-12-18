@@ -2,7 +2,7 @@
 
 import math
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -61,6 +61,9 @@ from genesis.utils.data import (
     iter_state_arrays,
 )
 from genesis.utils.misc import qd_destroy_data, qd_isfinite, qd_to_numpy
+
+if TYPE_CHECKING:
+    from .contact_model import IPCContactModel
 
 # Sizes of the shared contact surface, fixed halfplanes, and candidate pairs
 CONTACT_VERTICES = Size("contact_vertices")
@@ -827,14 +830,13 @@ class ContactSystem:
         halfplanes_element_idx: list[int],
         dyn_state: DynState | None,
         dyn_info: DynInfo | None,
+        model: "IPCContactModel",
         options: NativeIPCCouplerOptions,
-        *,
-        has_sticky_normals: bool,
     ) -> None:
         self._n_envs = n_envs
         self._dyn_state = dyn_state
         self._dyn_info = dyn_info
-        self._model = None
+        self._model = model
         self._partitions_n_vertices: list[int] = []
         self._partitions_is_screw_path: list[bool] = []
         self.gradient_routes = GradientRoutes()
@@ -849,7 +851,6 @@ class ContactSystem:
         has_halfplanes = len(halfplanes_geom_idx) > 0
         self._has_halfplanes = has_halfplanes
         self._n_halfplane_vertices = n_halfplane_vertices if has_halfplanes else 0
-        self._has_sticky_normals = has_sticky_normals
         self.contact_config: ContactConfig | None = None
         self.screw_paths: ScrewPaths | None = None
         n_vertices = len(surface.vertices_body_idx)
@@ -896,7 +897,7 @@ class ContactSystem:
                 HALFPLANE_VERTICES: n_halfplane_vertices,
                 CONTACT_VERTICES: n_vertices,
             },
-            unused={HALFPLANES_LABEL: not has_halfplanes, STICKY_NORMALS_LABEL: not has_sticky_normals},
+            unused={HALFPLANES_LABEL: not has_halfplanes, STICKY_NORMALS_LABEL: not model.has_sticky_normals},
         )
 
         # Upload shared constant surface parameters
@@ -945,11 +946,6 @@ class ContactSystem:
             self.retire,
         )
 
-    def set_model(self, model) -> None:
-        """Register the contact model computing the energy, gradient, and Hessian of every contact stencil."""
-        assert self._model is None, "ContactSystem accepts a single contact model."
-        self._model = model
-
     def add_vertex_partition(self, n_vertices: int, *, is_screw_path: bool) -> int:
         """Register the next contiguous range of contact vertices, owned by one body system, and return its index.
 
@@ -986,7 +982,6 @@ class ContactSystem:
 
     def build(self, stages: NewtonStages) -> None:
         """Register contact term adaptation, assembly, energy, and step filtering into the Newton stages."""
-        assert self._model is not None
         n_vertices = self.contact_info.vertices.partition_idx.shape[0]
         assert sum(self._partitions_n_vertices) == n_vertices
         # Halfplanes act on the vertices of the first partition alone
@@ -1000,7 +995,7 @@ class ContactSystem:
             has_halfplanes=self._has_halfplanes,
             has_screw_paths=has_screw_paths,
             has_adhesion=self._model.has_adhesion,
-            has_sticky_normals=self._has_sticky_normals,
+            has_sticky_normals=self._model.has_sticky_normals,
         )
         self.partitions_info = PartitionsInfo(sizes={PARTITIONS: len(self._partitions_n_vertices)})
         partitions_end = np.cumsum(self._partitions_n_vertices)
@@ -1087,8 +1082,7 @@ class ContactSystem:
             if struct is not None:
                 self.retire(struct)
         self._retired.clear()
-        if self._model is not None:
-            self._model.destroy()
+        self._model.destroy()
 
     # ---------------------- Coupler search & intersection stages (@qd.func) --------------
 

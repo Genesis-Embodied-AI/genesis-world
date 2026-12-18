@@ -31,10 +31,10 @@ from genesis.engine.ipc.friction import (
     func_point_point_friction_frame,
     func_point_triangle_friction_frame,
 )
-
-from genesis.options.contact import ContactTabular
+from genesis.engine.numerics.newton import NEWTON_ERROR_CODE
+from genesis.options.contact import ContactPair
 from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data, iter_state_arrays
-from genesis.utils.misc import qd_destroy_data, qd_to_numpy
+from genesis.utils.misc import qd_destroy_data, qd_isfinite, qd_to_numpy
 
 from .contact_system import (
     CONTACT_ELEMENTS,
@@ -340,9 +340,13 @@ class AdhesionSlots(Data, kind=DataKind.SCRATCH, shape=(ADHESION_SLOTS,)):
 
 
 class AdhesionStatus(Data, kind=DataKind.SCRATCH, shape=()):
-    """Occupied slots of the adhesion table and whether the last claim of slots overflowed it."""
+    """Counts of the slots of the adhesion table and whether the last claim of slots overflowed it.
 
-    n_occupied: qd.Tensor = field(int)
+    `n_used` counts the slots holding a pair or an expired one, `n_live` those holding a pair.
+    """
+
+    n_used: qd.Tensor = field(int)
+    n_live: qd.Tensor = field(int)
     is_overflow: qd.Tensor = field(bool)
 
 
@@ -350,6 +354,14 @@ class AdhesionStatus(Data, kind=DataKind.SCRATCH, shape=()):
 def func_adhesion_key(i_b: int, i_v: int, i_t: int, adhesion_info: AdhesionInfo):
     """Return the key of the PT pair of a point and a triangle in an environment."""
     return (qd.cast(i_b, qd.i64) * adhesion_info.n_vertices[None] + i_v) * adhesion_info.n_triangles[None] + i_t
+
+
+@qd.func
+def func_adhesion_key_env(key: qd.i64, adhesion_info: AdhesionInfo) -> int:
+    """Return the environment of the PT pair of a key (see func_adhesion_key)."""
+    # The stride of an environment is widened before the product, which overflows 32 bits on large surfaces
+    stride = qd.cast(adhesion_info.n_vertices[None], qd.i64) * adhesion_info.n_triangles[None]
+    return qd.cast(key // stride, gs.qd_int)
 
 
 @qd.func
@@ -373,27 +385,44 @@ def func_find_adhesion_slot(key: qd.i64, adhesion_slots: AdhesionSlots) -> int:
 
 @qd.func
 def func_claim_adhesion_slot(key: qd.i64, adhesion_slots: AdhesionSlots, adhesion_status: AdhesionStatus) -> int:
-    """Return the slot of a key in the adhesion table, claiming a free one when absent, or -1 when the table is full.
+    """Return the slot of a key in the adhesion table, claiming one when absent, or -1 when the table is full.
 
-    A claim filling more than half of the table flags it as overflowing, so that the host grows it before the probes
-    lengthen. The caller fills a claimed slot.
+    A key absent from the table takes the first expired slot of its probe, or else the free slot ending it. A claim
+    of a free slot filling more than half of the table flags it as overflowing, so that the host grows or compacts it
+    before the probes lengthen. The caller fills a claimed slot.
     """
     EMPTY_KEY = qd.static(-1)
+    TOMBSTONE_KEY = qd.static(-2)
     capacity = adhesion_slots.key.shape[0]
-    i_slot = qd.cast((key * 1540483477) >> 7, gs.qd_int) & (capacity - 1)
     i_found = -1
-    for _ in range(capacity):
-        slot_key = adhesion_slots.key[i_slot]
-        if slot_key == EMPTY_KEY:
-            slot_key = qd.atomic_cas(adhesion_slots.key[i_slot], qd.cast(EMPTY_KEY, qd.i64), key)
-            if slot_key == EMPTY_KEY:
-                slot_key = key
-                if qd.atomic_add(adhesion_status.n_occupied[()], 1) >= capacity // 2:
-                    adhesion_status.is_overflow[()] = True
-        if slot_key == key:
-            i_found = i_slot
+    is_full = False
+    # The probe runs to the key or to the free slot ending it before claiming an expired slot, so that a key never
+    # holds two slots. A claim losing its slot to another key probes again.
+    for _attempt in range(capacity):
+        i_slot = qd.cast((key * 1540483477) >> 7, gs.qd_int) & (capacity - 1)
+        i_tombstone = -1
+        i_empty = -1
+        for _probe in range(capacity):
+            slot_key = adhesion_slots.key[i_slot]
+            if slot_key == key or slot_key == EMPTY_KEY:
+                i_found = qd.select(slot_key == key, i_slot, -1)
+                i_empty = qd.select(slot_key == key, -1, i_slot)
+                break
+            if slot_key == TOMBSTONE_KEY and i_tombstone < 0:
+                i_tombstone = i_slot
+            i_slot = (i_slot + 1) & (capacity - 1)
+        if i_found < 0:
+            i_claim = qd.select(i_tombstone >= 0, i_tombstone, i_empty)
+            is_full = i_claim < 0
+            if not is_full:
+                key_free = qd.cast(qd.select(i_tombstone >= 0, TOMBSTONE_KEY, EMPTY_KEY), qd.i64)
+                if qd.atomic_cas(adhesion_slots.key[i_claim], key_free, key) == key_free:
+                    i_found = i_claim
+                    qd.atomic_add(adhesion_status.n_live[()], 1)
+                    if i_tombstone < 0 and qd.atomic_add(adhesion_status.n_used[()], 1) >= capacity // 2:
+                        adhesion_status.is_overflow[()] = True
+        if i_found >= 0 or is_full:
             break
-        i_slot = (i_slot + 1) & (capacity - 1)
     if i_found < 0:
         adhesion_status.is_overflow[()] = True
     return i_found
@@ -408,41 +437,61 @@ def kernel_init_adhesion_slots(adhesion_slots: AdhesionSlots, adhesion_status: A
     for i_slot in range(adhesion_slots.key.shape[0]):
         adhesion_slots.key[i_slot] = EMPTY_KEY
     for _ in range(1):
-        adhesion_status.n_occupied[()] = 0
+        adhesion_status.n_used[()] = 0
+        adhesion_status.n_live[()] = 0
         adhesion_status.is_overflow[()] = False
 
 
 @qd.kernel
 def kernel_rehash_adhesion_slots(
-    adhesion_slots_from: AdhesionSlots, adhesion_slots: AdhesionSlots, adhesion_status: AdhesionStatus
+    keys_from: qd.types.ndarray(),
+    betas_from: qd.types.ndarray(),
+    ttls_from: qd.types.ndarray(),
+    adhesion_slots: AdhesionSlots,
+    adhesion_status: AdhesionStatus,
 ):
-    """Insert the live entries of an adhesion table into an empty one, which then holds them alone."""
+    """Insert the pairs held by the slots of an adhesion table into an empty one, which then holds them alone."""
     EMPTY_KEY = qd.static(-1)
     for i_slot in range(adhesion_slots.key.shape[0]):
         adhesion_slots.key[i_slot] = EMPTY_KEY
     for _ in range(1):
-        adhesion_status.n_occupied[()] = 0
+        adhesion_status.n_used[()] = 0
+        adhesion_status.n_live[()] = 0
         adhesion_status.is_overflow[()] = False
-    for i_slot_from in range(adhesion_slots_from.key.shape[0]):
-        key = adhesion_slots_from.key[i_slot_from]
+    for i_slot_from in range(keys_from.shape[0]):
+        key = keys_from[i_slot_from]
         if key >= 0:
             i_slot = func_claim_adhesion_slot(key, adhesion_slots, adhesion_status)
-            adhesion_slots.beta[i_slot] = adhesion_slots_from.beta[i_slot_from]
-            adhesion_slots.ttl[i_slot] = adhesion_slots_from.ttl[i_slot_from]
+            adhesion_slots.beta[i_slot] = betas_from[i_slot_from]
+            adhesion_slots.ttl[i_slot] = ttls_from[i_slot_from]
 
 
 @qd.kernel
 def kernel_clear_adhesion_envs(
-    envs_mask: qd.types.ndarray(), adhesion_slots: AdhesionSlots, adhesion_info: AdhesionInfo
+    envs_mask: qd.types.ndarray(),
+    adhesion_slots: AdhesionSlots,
+    adhesion_status: AdhesionStatus,
+    adhesion_info: AdhesionInfo,
 ):
-    """Expire the adhesion intensities of the pairs of the selected environments."""
+    """Expire the adhesion intensities of the pairs of the selected environments.
+
+    A table left without any pair, as after the reset of every environment, frees its expired slots too.
+    """
+    EMPTY_KEY = qd.static(-1)
     TOMBSTONE_KEY = qd.static(-2)
     for i_slot in range(adhesion_slots.key.shape[0]):
         key = adhesion_slots.key[i_slot]
         if key >= 0:
-            i_b = qd.cast(key // (adhesion_info.n_vertices[None] * adhesion_info.n_triangles[None]), gs.qd_int)
+            i_b = func_adhesion_key_env(key, adhesion_info)
             if envs_mask[i_b]:
                 adhesion_slots.key[i_slot] = TOMBSTONE_KEY
+                qd.atomic_sub(adhesion_status.n_live[()], 1)
+    for i_slot in range(adhesion_slots.key.shape[0]):
+        if adhesion_status.n_live[()] == 0:
+            adhesion_slots.key[i_slot] = EMPTY_KEY
+    for _ in range(1):
+        if adhesion_status.n_live[()] == 0:
+            adhesion_status.n_used[()] = 0
 
 
 @qd.data_oriented
@@ -457,10 +506,9 @@ class RCCAdhesiveContactModel(IPCContactModel):
 
     has_adhesion = True
 
-    def __init__(self, n_envs: int, n_vertices: int, n_triangles: int, tabular: ContactTabular) -> None:
-        elements = tabular.elements
+    def __init__(self, n_envs: int, n_vertices: int, n_triangles: int, element_pairs: list[list[ContactPair]]) -> None:
         self.adhesion_info = AdhesionInfo(
-            sizes={CONTACT_ELEMENTS: len(elements)},
+            sizes={CONTACT_ELEMENTS: len(element_pairs)},
             values={
                 "ttl": ADHESION_TTL,
                 "sticky_alignment_min": 0.1,
@@ -468,29 +516,43 @@ class RCCAdhesiveContactModel(IPCContactModel):
                 "n_triangles": n_triangles,
             },
         )
-        element_pairs = self.adhesion_info.element_pairs
-        adhesions = [
-            [tabular.at(element, element_other).adhesion for element_other in elements] for element in elements
-        ]
-        for array, name in (
-            (element_pairs.c_n, "Cn"),
-            (element_pairs.c_t, "Ct"),
-            (element_pairs.retention, "W"),
-            (element_pairs.relaxation, "eta"),
-            (element_pairs.growth, "bonding_rate"),
-            (element_pairs.compression_saturation, "p0"),
-            (element_pairs.beta0, "beta0"),
-            (element_pairs.rest_gap_ratio, "rest_gap_ratio"),
+        adhesions = [[pair.adhesion for pair in row] for row in element_pairs]
+        # A pair without adhesion is never read, its parameters filled with zeros and its faces all sticky
+        params = np.zeros((len(element_pairs), len(element_pairs), 8), dtype=gs.np_float)
+        sticky_masks = np.full((len(element_pairs), len(element_pairs)), 0xF, dtype=gs.np_int)
+        for i, row in enumerate(adhesions):
+            for j, adhesion in enumerate(row):
+                if adhesion is not None:
+                    params[i, j] = (
+                        adhesion.Cn,
+                        adhesion.Ct,
+                        adhesion.W,
+                        adhesion.eta,
+                        adhesion.bonding_rate,
+                        adhesion.p0,
+                        adhesion.beta0,
+                        adhesion.rest_gap_ratio,
+                    )
+                    sticky_masks[i, j] = adhesion.sticky_mask
+        element_pairs_info = self.adhesion_info.element_pairs
+        for k, array in enumerate(
+            (
+                element_pairs_info.c_n,
+                element_pairs_info.c_t,
+                element_pairs_info.retention,
+                element_pairs_info.relaxation,
+                element_pairs_info.growth,
+                element_pairs_info.compression_saturation,
+                element_pairs_info.beta0,
+                element_pairs_info.rest_gap_ratio,
+            )
         ):
-            # A pair without adhesion is never read, its parameters filled with zeros
-            values = [[0.0 if adhesion is None else getattr(adhesion, name) for adhesion in row] for row in adhesions]
-            array.from_numpy(np.array(values, dtype=gs.np_float))
-        element_pairs.is_enabled.from_numpy(np.array([[adhesion is not None for adhesion in row] for row in adhesions]))
-        sticky_masks = [[0xF if adhesion is None else adhesion.sticky_mask for adhesion in row] for row in adhesions]
-        element_pairs.sticky_mask.from_numpy(np.array(sticky_masks, dtype=gs.np_int))
-        self.has_sticky_normals = any(
-            adhesion is not None and adhesion.sticky_mask != 0xF for row in adhesions for adhesion in row
+            array.from_numpy(params[..., k])
+        element_pairs_info.is_enabled.from_numpy(
+            np.array([[adhesion is not None for adhesion in row] for row in adhesions])
         )
+        element_pairs_info.sticky_mask.from_numpy(sticky_masks)
+        self.has_sticky_normals = bool((sticky_masks != 0xF).any())
         self.adhesion_status = AdhesionStatus()
         self.adhesion_slots: AdhesionSlots | None = None
         # FIXME: quadrants#1074 - keep retired Data structs alive with freed arrays until destroy()
@@ -502,22 +564,28 @@ class RCCAdhesiveContactModel(IPCContactModel):
         if self.adhesion_slots is None:
             kernel_init_adhesion_slots(adhesion_slots, self.adhesion_status)
         else:
-            kernel_rehash_adhesion_slots(self.adhesion_slots, adhesion_slots, self.adhesion_status)
-            for _, array in iter_state_arrays(self.adhesion_slots):
+            slots = self.adhesion_slots
+            kernel_rehash_adhesion_slots(slots.key, slots.beta, slots.ttl, adhesion_slots, self.adhesion_status)
+            for _, array in iter_state_arrays(slots):
                 qd_destroy_data(array)
-            self._retired.append(self.adhesion_slots)
+            self._retired.append(slots)
         self.adhesion_slots = adhesion_slots
 
     def grow(self) -> bool:
-        """Double the capacity of the adhesion table if the last claim of slots overflowed it, and tell whether it did."""
+        """Resize the adhesion table if the last claim of slots overflowed it, and tell whether it did.
+
+        The capacity follows the pairs the table holds, four slots per pair at least, so that a table filled by expired
+        pairs drops them at equal capacity.
+        """
         is_overflow = bool(qd_to_numpy(self.adhesion_status.is_overflow))
         if is_overflow:
-            self._alloc_slots(2 * self.adhesion_slots.key.shape[0])
+            n_live = int(qd_to_numpy(self.adhesion_status.n_live))
+            self._alloc_slots(max(self.adhesion_slots.key.shape[0], 4 * n_live))
         return is_overflow
 
     def clear_envs(self, envs_mask) -> None:
         """Forget the adhesion intensities of the pairs of the selected environments."""
-        kernel_clear_adhesion_envs(envs_mask, self.adhesion_slots, self.adhesion_info)
+        kernel_clear_adhesion_envs(envs_mask, self.adhesion_slots, self.adhesion_status, self.adhesion_info)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the model (freed by Simulator.destroy)."""
@@ -638,8 +706,12 @@ class RCCAdhesiveContactModel(IPCContactModel):
                 key = func_adhesion_key(i_b, i_v, i_t, self.adhesion_info)
                 func_claim_adhesion_slot(key, self.adhesion_slots, self.adhesion_status)
         for i_slot in range(self.adhesion_slots.key.shape[0]):
-            if not self.adhesion_status.is_overflow[()] and self.adhesion_slots.key[i_slot] >= 0:
-                self.adhesion_slots.ttl[i_slot] = self.adhesion_slots.ttl[i_slot] - 1
+            key = self.adhesion_slots.key[i_slot]
+            if not self.adhesion_status.is_overflow[()] and key >= 0:
+                # The pairs of an environment whose solve failed keep their state until the environment resets
+                i_b = func_adhesion_key_env(key, self.adhesion_info)
+                if errno[i_b] == 0:
+                    self.adhesion_slots.ttl[i_slot] = self.adhesion_slots.ttl[i_slot] - 1
         for i_pair in range(qd.min(lagged_pairs.n_pairs[0], lagged_pairs.pt_idx.shape[0])):
             pair = lagged_pairs.pt_idx[i_pair]
             i_b, i_v, i_t = pair[0], pair[1], pair[2]
@@ -669,6 +741,7 @@ class RCCAdhesiveContactModel(IPCContactModel):
                     self.adhesion_info.sticky_alignment_min[None],
                 )
                 beta_next = gs.qd_float(0.0)
+                is_finite = True
                 if is_sticky:
                     beta = lagged_pairs.pt_beta[i_pair]
                     x_lagged = func_stencil_positions(i_b, verts_idx, contact_state.vertices.pos_lagged)
@@ -708,12 +781,19 @@ class RCCAdhesiveContactModel(IPCContactModel):
                         self.adhesion_info.element_pairs.growth[i_e_p, i_e_t],
                         self.adhesion_info.element_pairs.compression_saturation[i_e_p, i_e_t],
                     )
-                    beta_next = qd.math.clamp(beta + contact_info.substep_dt[None] * rate, 0.0, 1.0)
-                i_slot = func_find_adhesion_slot(
-                    func_adhesion_key(i_b, i_v, i_t, self.adhesion_info), self.adhesion_slots
-                )
-                self.adhesion_slots.beta[i_slot] = beta_next
-                self.adhesion_slots.ttl[i_slot] = self.adhesion_info.ttl[None]
+                    # A non-finite rate makes the trial intensity non-finite, which the clamp would hide
+                    beta_trial = beta + contact_info.substep_dt[None] * rate
+                    is_finite = qd_isfinite(beta_trial)
+                    if is_finite:
+                        beta_next = qd.math.clamp(beta_trial, 0.0, 1.0)
+                    else:
+                        qd.atomic_or(errno[i_b], int(NEWTON_ERROR_CODE.NON_FINITE_ADHESION_INTENSITY))
+                if is_finite:
+                    i_slot = func_find_adhesion_slot(
+                        func_adhesion_key(i_b, i_v, i_t, self.adhesion_info), self.adhesion_slots
+                    )
+                    self.adhesion_slots.beta[i_slot] = beta_next
+                    self.adhesion_slots.ttl[i_slot] = self.adhesion_info.ttl[None]
         for i_slot in range(self.adhesion_slots.key.shape[0]):
             if (
                 not self.adhesion_status.is_overflow[()]
@@ -721,3 +801,4 @@ class RCCAdhesiveContactModel(IPCContactModel):
                 and self.adhesion_slots.ttl[i_slot] <= 0
             ):
                 self.adhesion_slots.key[i_slot] = TOMBSTONE_KEY
+                qd.atomic_sub(self.adhesion_status.n_live[()], 1)

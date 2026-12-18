@@ -1,4 +1,4 @@
-from .contact import Adhesion, ContactElement, ContactPair, ContactTabular
+from .contact import Adhesion, ContactElement, ContactPair, ContactRow, ContactTabular
 from .misc import CoacdOptions, FoamOptions
 from .patches import Geom, Vertex, VGeom
 from .profiling import ProfilingOptions
@@ -31,6 +31,7 @@ __all__ = [
     "CoacdOptions",
     "ContactElement",
     "ContactPair",
+    "ContactRow",
     "ContactTabular",
     "EntityVisOptions",
     "FEMOptions",

@@ -9,12 +9,11 @@ its peel front traveled.
 
 import argparse
 import os
-import tempfile
 
 import numpy as np
-import trimesh
 
 import genesis as gs
+import genesis.utils.mesh as mu
 from genesis.utils.misc import tensor_to_array
 
 DT = 0.01
@@ -22,6 +21,8 @@ D_HAT = 1.8e-4
 THICKNESS = 9e-5
 LENGTH = 0.3
 WIDTH = 0.019
+N_CELLS_X = 300
+N_CELLS_Y = 19
 TABLE_HEIGHT = 0.05
 # The pull speed of the free end in each environment
 SPEEDS = (6e-3, 12e-3)
@@ -44,16 +45,9 @@ def main():
     gs.init(backend=gs.gpu if args.gpu else gs.cpu, precision="64")
 
     # The strip: 301 x 20 vertices, 1 mm apart along it and across it, its triangles facing up
-    xs = np.linspace(-0.5 * LENGTH, 0.5 * LENGTH, 301)
-    ys = np.linspace(-0.5 * WIDTH, 0.5 * WIDTH, 20)
-    verts = np.array([(x, y, 0.0) for x in xs for y in ys])
-    faces = []
-    for i in range(len(xs) - 1):
-        for j in range(len(ys) - 1):
-            v00, v10, v01, v11 = i * len(ys) + j, (i + 1) * len(ys) + j, i * len(ys) + j + 1, (i + 1) * len(ys) + j + 1
-            faces += [(v00, v10, v01), (v10, v11, v01)]
-    tape_file = os.path.join(tempfile.mkdtemp(), "tape.obj")
-    trimesh.Trimesh(verts, np.array(faces), process=False).export(tape_file)
+    os.makedirs("out", exist_ok=True)
+    tape_file = "out/tape_peel_strip.obj"
+    mu.create_grid(size=(LENGTH, WIDTH), n_cells=(N_CELLS_X, N_CELLS_Y)).export(tape_file)
 
     # The tape sticks to the table with intensity 1 from the start, a pre-applied tape
     tabular = gs.options.ContactTabular()
@@ -125,8 +119,8 @@ def main():
     # The environments side by side across the strip in the viewer
     scene.build(n_envs=n_envs, env_spacing=(0.0, 0.1), n_envs_per_row=n_envs)
 
-    # The free end of the strip, pulled by springs whose stretch measures the pull
-    grip = np.arange((len(xs) - 1) * len(ys), len(xs) * len(ys))
+    # The free end of the strip, its last column of vertices along x, pulled by springs whose stretch measures the pull
+    grip = np.arange(N_CELLS_X * (N_CELLS_Y + 1), (N_CELLS_X + 1) * (N_CELLS_Y + 1))
     grip_rest = tensor_to_array(strip.get_verts_pos()[:, grip])
     strip.set_vertex_constraints(
         verts_idx_local=grip,
@@ -155,7 +149,7 @@ def main():
     steady_pulls = np.array(pulls[n_steps // 2 :])
     for speed, front, pulls_env in zip(SPEEDS, fronts, steady_pulls.T):
         gs.logger.info(
-            f"Pull at {1e3 * speed:g} mm/s: peel front traveled {1e3 * (xs[-1] - front):.1f} mm in "
+            f"Pull at {1e3 * speed:g} mm/s: peel front traveled {1e3 * (0.5 * LENGTH - front):.1f} mm in "
             f"{n_steps * DT:.1f} s, pull {pulls_env.mean():.3f} N mean, {np.median(pulls_env):.3f} N median over the "
             "second half."
         )
