@@ -25,7 +25,7 @@ import pyglet
 
 import quadrants as qd
 from quadrants.lang import kernel_impl
-from quadrants.lang._fast_caching import args_hasher, src_hasher
+from quadrants.lang._fast_caching import src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 from quadrants.lang._quadrants_callable import QuadrantsCallable
 from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
@@ -1133,20 +1133,6 @@ def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
         value._reset()
 
 
-# FIXME: quadrants#882 - the fastcache key of a torch tensor omits whether it tracks gradients, on which the argument
-# layout depends, so a launch with one after a plain one segfaults. The key takes the grad tag an ndarray carries.
-_stringify_obj_type = args_hasher.stringify_obj_type
-
-
-def _stringify_obj_type_with_grad(raise_on_templated_floats, path, obj, arg_meta, *args, **kwargs):
-    obj_repr = _stringify_obj_type(raise_on_templated_floats, path, obj, arg_meta, *args, **kwargs)
-    if isinstance(obj, torch.Tensor) and obj.requires_grad:
-        return f"{obj_repr[:-1]}-g]"
-    return obj_repr
-
-
-args_hasher.stringify_obj_type = _stringify_obj_type_with_grad
-
 # FIXME: quadrants#1003 - a reverse-mode kernel misses the fastcache, since it lacks the callable marking it pure. Both
 # are patched, the autodiff mode joining the key, without which a reverse kernel loads its forward one.
 _kernel_impl = kernel_impl._kernel_impl
@@ -1255,18 +1241,17 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
         and not kernel.return_type
         and not kernel.has_print
         and not kernel.graph_do_while_levels
-        and not kernel._mutable_nd_cached_val
         and "qd_stream" not in kwargs
         and "_qd_from_checkpoint" not in kwargs
     ):
         rt = kernel.runtime
         prog = rt.prog
         if rt.target_tape is None and not rt.fwd_mode_manager and prog is not None and not prog.config().debug:
-            compiled_key = kernel.current_launch.compiled_kernel_key
+            compiled_key = kernel._current_launch.compiled_kernel_key
             if compiled_key is not None:
-                t_kernel = kernel.materialized_kernels.get(compiled_key)
-                compiled_kernel_data = kernel.compiled_kernel_data_by_key.get(compiled_key)
-                lcache = kernel.launch_context_buffer_cache._launch_ctx_cache
+                t_kernel = kernel._materialized_kernels.get(compiled_key)
+                compiled_kernel_data = kernel._compiled_kernel_data_by_key.get(compiled_key)
+                lcache = kernel._launch_context_buffer_cache._launch_ctx_cache
                 if t_kernel is not None and compiled_kernel_data is not None and lcache:
                     py_args = kernel.fuse_args(
                         is_func=False, is_pyfunc=False, py_args=args, kwargs=kwargs, kernel_compile_context=None

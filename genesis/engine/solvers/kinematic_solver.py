@@ -492,7 +492,8 @@ class KinematicSolver(Solver):
                 self.rigid_config,
             )
 
-        self.dyn_state.dofs.force.fill(0)
+        if self.dyn_state.dofs.force is not None:
+            self.dyn_state.dofs.force.fill(0)
 
     def _init_tree_fields(self):
         """Initialize the fields describing the kinematic roots and trees (see roots_link_idx and trees_root_idx in

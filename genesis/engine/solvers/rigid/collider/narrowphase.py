@@ -5273,12 +5273,8 @@ def func_narrowphase_multicontact(
             # which every block of the launch would otherwise hit at once.
             i_work_start = (i_wk // BLOCK_DIM) * n_works_per_claim
             if i_claim > 0:
-                # FIXME: quadrants#925 - every lane of the block issues the claim atomic, the other lanes adding 0,
-                # instead of one atomic per block.
-                n_claimed = qd.atomic_add(
-                    collider_state.work_queue.n_pairs_claimed_batch[0], n_works_per_claim if tid == 0 else 0
-                )
                 if tid == 0:
+                    n_claimed = qd.atomic_add(collider_state.work_queue.n_pairs_claimed_batch[0], n_works_per_claim)
                     n_blocks = (n_workers + BLOCK_DIM - 1) // BLOCK_DIM
                     sh_work_start[0] = n_blocks * n_works_per_claim + n_claimed
                 qd.simt.block.sync()

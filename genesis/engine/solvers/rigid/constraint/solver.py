@@ -3240,8 +3240,6 @@ def func_hessian_patch_block_per_island(
                         delta = delta + sh_weights[i_row_] * sh_jac[i_row_, i_d_] * sh_jac[i_row_, j_d_]
                     if qd.static(rigid_config.enable_jacobi_equilibration):
                         delta = delta * constraint_state.nt_jacobi[i_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
-                    # One lane owns the entry, so the atomic add that += compiles to returns the bits of a plain update,
-                    # the lane issuing it without waiting on the read of the entry.
                     constraint_state.nt_H[i_b, i_d, j_d] += delta
 
 
