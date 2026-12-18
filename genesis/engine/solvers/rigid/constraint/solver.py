@@ -3120,7 +3120,7 @@ def func_hessian_assemble_block_per_island(
                     if qd.static(not rigid_config.is_single_island):
                         i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                         j_d = func_list_item(island_state.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
-                    constraint_state.nt_H[i_b, i_d, j_d] += contrib
+                    constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + contrib
     if qd.static(rigid_config.enable_jacobi_equilibration):
         qd.simt.block.sync()
         for i_chunk_ in range((n_dofs + block_dim - 1) // block_dim):
@@ -3240,7 +3240,7 @@ def func_hessian_patch_block_per_island(
                         delta = delta + sh_weights[i_row_] * sh_jac[i_row_, i_d_] * sh_jac[i_row_, j_d_]
                     if qd.static(rigid_config.enable_jacobi_equilibration):
                         delta = delta * constraint_state.nt_jacobi[i_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
-                    constraint_state.nt_H[i_b, i_d, j_d] += delta
+                    constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + delta
 
 
 @qd.func
