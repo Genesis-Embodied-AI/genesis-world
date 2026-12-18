@@ -79,16 +79,18 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, after a header texel holding their number and the offset of the first environment in the
-// grid. Their positions lie in the frame of each environment. Five texels per light hold its position and kind
-// (0 directional, 1 point, 2 spot, 3 area), its direction (the -z axis of the light) and the scale of the falloff of a
-// spot light, its x axis and the offset of that falloff, then its range (0 for none), the slot of its shadow maps (-1
-// for none), the shape and the area of an area light (see 'AreaShape' in constants.py), then the dimensions of that
-// shape. Then one texel per environment and light holds the radiance of the light there (see 'JITRenderer.set_light').
+// The lights of the scene, after a header texel holding their number. Their positions lie in the frame of each
+// environment. Five texels per light hold its position and kind (0 directional, 1 point, 2 spot, 3 area), its direction
+// (the -z axis of the light) and the scale of the falloff of a spot light, its x axis and the offset of that falloff,
+// then its range (0 for none), the slot of its shadow maps (-1 for none), the shape and the area of an area light (see
+// 'AreaShape' in constants.py), then the dimensions of that shape. Then each environment holds one texel with its
+// offset in the grid, then one texel per light with its radiance there (see 'JITRenderer.set_light').
 uniform samplerBuffer lights;
-// The environment whose lights the pass reads, the first one in a pass drawing the environments side by side
+// The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
+// the lights of the environment of each instance, and draws the shadow maps of the positioned lights where they stand
+// in this one, the first environment.
 uniform int lights_row;
-// 1 in a pass drawing the environments side by side, which places the lights where the first one is drawn
+// 1 in a pass drawing the environments side by side, which places the lights where each environment is drawn
 uniform float env_offset_scale;
 uniform vec3 cam_pos;
 uniform vec3 ambient_light;
@@ -115,6 +117,7 @@ in vec2 uv_0;
 #ifdef COLOR_0_LOC
 in vec4 color_multiplier;
 #endif
+flat in int env_row;
 #ifdef INST_TINT_LOC
 flat in vec4 tint;
 // Whether the pass draws a debug view, the only views showing the tint (see 'Primitive.inst_tints')
@@ -389,9 +392,10 @@ void main()
     // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
     // under the directional lights, and the ambient light below it
     vec3 sky = ambient_light;
-    vec4 header = texelFetch(lights, 0);
-    int n_lights = int(header.x);
-    vec3 grid_offset = env_offset_scale * header.yzw;
+    int n_lights = int(texelFetch(lights, 0).x);
+    int row = env_offset_scale > 0.5 ? env_row : lights_row;
+    int env_texel = 1 + 5 * n_lights + row * (n_lights + 1);
+    vec3 grid_offset = env_offset_scale * texelFetch(lights, env_texel).xyz;
     for (int i = 0; i < n_lights; i++) {
         int texel = 1 + 5 * i;
         vec4 position_kind = texelFetch(lights, texel);
@@ -401,10 +405,14 @@ void main()
         float range = range_slot_shape_area.x;
         int shadow_slot = int(floor(range_slot_shape_area.y + 0.5));
         int kind = int(position_kind.w + 0.5);
+        // The shadow maps of a positioned light are drawn from where it stands in the environment of 'lights_row'
+        if (kind != 0 && row != lights_row) {
+            shadow_slot = -1;
+        }
         vec3 position = kind == 0 ? position_kind.xyz : position_kind.xyz + grid_offset;
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
-        vec3 radiance = texelFetch(lights, 1 + 5 * n_lights + lights_row * n_lights + i).xyz;
+        vec3 radiance = texelFetch(lights, env_texel + 1 + i).xyz;
         vec3 l = normalize(-1.0 * direction_scale.xyz); // Vector towards light
         float dist = 0.0;
         if (kind == 0) {

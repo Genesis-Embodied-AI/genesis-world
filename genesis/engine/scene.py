@@ -640,10 +640,10 @@ class Scene(BuildableMixin, RBC):
         The light stands at the same pose in every environment, and its handle sets its intensity and its color per
         environment before the scene builds. The rasterizer draws the lights in the interactive viewer, the cameras of
         the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments side
-        by side light all of them as the first rendered environment (see ``VisOptions.split_envs``). A scene declaring
-        no light is lit by one white directional light. The batch renderer takes lights of its own, which
-        ``scene.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)`` adds without
-        returning a handle.
+        by side draw the shadows of point, spot and area lights in the first rendered environment alone (see
+        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch renderer
+        takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional, castshadow, cutoff,
+        attenuation)`` adds without returning a handle.
 
         Parameters
         ----------

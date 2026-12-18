@@ -2382,17 +2382,18 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_light_per_env_intensity_and_color(renderer, show_viewer):
+@pytest.mark.parametrize("split_envs", [True, False])
+def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
     N_ENVS = 4
     RES = 64
-    CAM_HEIGHT = 2.0
-    # The patches of the ground in the shadow of the box and away from it, seen from above
-    SHADOW = (slice(30, 34), slice(39, 43))
-    LIT = (slice(30, 34), slice(17, 21))
+    # Above one environment, or above the centre of the grid of all of them. A camera of the grid stands in the frame of
+    # the first environment, which sits at (-0.6, -0.6) of the grid centred on the origin.
+    CAM_HEIGHT = 2.0 if split_envs else 4.0
+    CAM_XY = 0.0 if split_envs else 0.6
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            split_envs=True,
+            split_envs=split_envs,
             # Black leaves an environment that no light reaches black
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
@@ -2446,6 +2447,15 @@ def test_light_per_env_intensity_and_color(renderer, show_viewer):
         ),
     )
     sun_unshadowed.set_intensity(gs.options.vis.Lux(2.0), envs_idx=[3])
+    # A bulb over the box, on in environment 2 alone, whose range falls short of the edges of the ground
+    bulb = scene.add_light(
+        gs.options.vis.PointLight(
+            pos=(0.0, 0.0, 0.3),
+            range=0.4,
+            intensity=0.0,
+        ),
+    )
+    bulb.set_intensity(gs.options.vis.Candela(0.02), envs_idx=[2])
     for envs_idx in ([], [1, 1], [-1]):
         with pytest.raises(gs.GenesisException):
             sun.set_intensity(1.0, envs_idx=envs_idx)
@@ -2455,25 +2465,44 @@ def test_light_per_env_intensity_and_color(renderer, show_viewer):
         sun.set_color((2.0, 0.0, 0.0))
     cam = scene.add_camera(
         res=(RES, RES),
-        pos=(0.0, 0.0, CAM_HEIGHT),
-        lookat=(0.0, 0.0, 0.0),
+        pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
+        lookat=(CAM_XY, CAM_XY, 0.0),
         up=(0.0, 1.0, 0.0),
         fov=40.0,
     )
-    scene.build(n_envs=N_ENVS)
+    scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb = cam.render()[0]
     with pytest.raises(gs.GenesisException):
         sun.set_intensity(0.0)
     with pytest.raises(gs.GenesisException):
         sun.set_color((1.0, 1.0, 1.0))
 
+    # The point of the ground of each environment that each pixel sees, the camera looking down -z with x to the right
+    # of the image and y up it. The grid image shows every environment, each where its offset places it.
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    envs_offset = np.zeros((N_ENVS, 3)) if split_envs else scene.envs_offset - scene.envs_offset[0]
+    pixel_size = 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
+    coords = (np.arange(RES) - 0.5 * (RES - 1)) * pixel_size
+    x = CAM_XY + coords[None, None, :] - envs_offset[:, 0, None, None]
+    y = CAM_XY - coords[None, :, None] - envs_offset[:, 1, None, None]
+    is_ground = (np.abs(x) < 0.45) & (np.abs(y) < 0.45)
+    # The patches of the ground in the shadow of the box and away from it, the top of the box, and the ground beyond
+    # the range of the bulb
+    is_shadow = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
+    is_lit = (x > -0.33) & (x < -0.24) & (np.abs(y) < 0.05)
+    is_box_top = np.hypot(x, y) < 0.05
+    is_far = is_ground & (np.hypot(x, y) > 0.3)
+
     # No default light shows in a scene declaring lights, even where all of them are off
-    assert_equal(rgb[2], 0)
-    assert_equal(rgb[0][SHADOW], 0)
-    assert_equal(rgb[1][..., 0], rgb[0][..., 0])
-    assert_equal(rgb[1][..., 1:], 0)
-    assert_equal(rgb[3][LIT], rgb[0][LIT])
-    assert_equal(rgb[3][SHADOW], rgb[0][LIT])
+    assert_equal(images[2][is_far[2]], 0)
+    assert (images[2][is_box_top[2]] > 0).all()
+    assert_equal(images[0][is_shadow[0]], 0)
+    assert_equal(images[1][is_ground[1]][..., 1:], 0)
+    assert (images[3][is_shadow[3]] > 0).all()
+    if split_envs:
+        assert_equal(rgb[1][..., 0], rgb[0][..., 0])
+        assert_equal(rgb[3][is_lit[3]], rgb[0][is_lit[0]])
+        assert_equal(rgb[3][is_shadow[3]], rgb[0][is_lit[0]])
 
     for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS)):
         scene_invalid = gs.Scene(show_viewer=False)

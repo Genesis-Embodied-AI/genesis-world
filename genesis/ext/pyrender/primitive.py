@@ -313,14 +313,14 @@ class Primitive:
             glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
             glEnableVertexAttribArray(location + 4)
             if self.is_env_instanced:
-                glVertexAttribPointer(location + 4, 3, GL_FLOAT, GL_FALSE, FLOAT_SZ * 3, ctypes.c_void_p(0))
+                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, ctypes.c_void_p(0))
                 glVertexAttribDivisor(location + 4, 1)
             else:
                 # Every instance is in one environment: the attribute starts at its row and advances past the last
                 # instance only, so every instance reads that row
                 n_instances = 1 if self.poses is None else len(self.poses)
-                env_offset = ctypes.c_void_p(FLOAT_SZ * 3 * self.env_idx)
-                glVertexAttribPointer(location + 4, 3, GL_FLOAT, GL_FALSE, FLOAT_SZ * 3, env_offset)
+                env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * self.env_idx)
+                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, env_offset)
                 glVertexAttribDivisor(location + 4, max(n_instances, 1))
 
         if self.inst_tints is not None:

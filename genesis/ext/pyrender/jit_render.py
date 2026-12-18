@@ -205,7 +205,8 @@ def bind_lighting(
     env_idx,
     gl,
 ):
-    """Bind the lights shining on a draw, those of one rendered environment, or of the first one for -1."""
+    """Bind the lights shining on a draw, those of one rendered environment, or those of the environment of each
+    instance for -1, the shadow maps standing in the first one."""
     set_uniform_3fv(uniforms_loc[U_AMBIENT_LIGHT], ambient_light, gl)
     # Whether each slot of the array of shadow maps of each kind is bound to the maps of a light
     is_slot_bound = np.zeros((len(LIGHTS_SHADOW_FLAG), MAX_N_LIGHTS), np.bool_)
@@ -451,6 +452,7 @@ class JITRenderer:
         self._lights_texels_revision = None
         # Whether the rasterizer warned that some lights cast no shadow (see 'set_light')
         self._is_shadows_cap_logged = False
+        self._is_grid_shadows_logged = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
         # The context is shared by every renderer of the scene, so the bookkeeping lives here rather than per renderer.
         self._meshes = set()
@@ -538,9 +540,13 @@ class JITRenderer:
             primitive._add_to_context()
             return
         if self.env_offset_buffer is None:
+            # The offset of each environment, then its row plus one, so that a primitive drawn outside the environments,
+            # whose attribute keeps its default w of 1, reads the lights of the first one (see 'mesh.vert')
+            n_envs = len(self.envs_offset)
+            envs_offset_row = np.column_stack((self.envs_offset, np.arange(1, n_envs + 1, dtype=np.float32)))
             self.env_offset_buffer = GL.glGenBuffers(1)
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.env_offset_buffer)
-            GL.glBufferData(GL.GL_ARRAY_BUFFER, self.envs_offset.nbytes, self.envs_offset, GL.GL_STATIC_DRAW)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, envs_offset_row.nbytes, envs_offset_row, GL.GL_STATIC_DRAW)
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
         primitive._add_to_context(self.env_offset_buffer)
 
@@ -654,8 +660,9 @@ class JITRenderer:
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
 
         Every rendered environment holds every light, with a radiance of its own (see 'Light.color'). The grid pass
-        shades every environment as the first one (see 'lights' in mesh.frag), each light standing where that
-        environment is drawn in the grid.
+        shades each environment with its own lights, standing where that environment is drawn in the grid, and draws
+        the shadow maps of the positioned lights from where they stand in the first environment (see 'lights' in
+        mesh.frag).
         """
         scene = self._scene
         light_nodes = scene.light_nodes
@@ -671,8 +678,8 @@ class JITRenderer:
         self.lights_idx_by_node = {}
         # The texels of the buffer texture read by 'lights' in mesh.frag follow the lights alone, so that the light
         # setup following the bounds of the scene at every step uploads nothing. They hold the positions in the frame
-        # of each environment, and the grid pass adds the offset of the first one in the shader, so that grid passes
-        # and environment passes share them.
+        # of each environment, and the grid pass adds the offset of the environment of each instance in the shader, so
+        # that grid passes and environment passes share them.
         is_texels_stale = self._lights_texels_revision != scene.lights_revision
         # Five texels per light: the position and the kind, the direction (-z axis of the light) and the scale of the
         # falloff of a spot light, the x axis and the offset of that falloff, then the range (0 for a light reaching
@@ -757,17 +764,27 @@ class JITRenderer:
             self.lights_shadow_slot[i] = self.lights_shadow_max[self.lights_type[i]]
             self.lights_shadow_max[self.lights_type[i]] += 1
         lights_texels[:, 3, 1] = self.lights_shadow_slot
-
-        # A header holding the number of lights and the offset of the first environment in the grid, the texels of each
-        # light, then the radiance of each light in each environment
-        if is_texels_stale:
-            header = np.array(((n, *self.envs_offset[0]),), np.float32)
-            lights_radiance = np.zeros((n_envs, n, 4), np.float32)
-            for i, node in enumerate(light_nodes):
-                lights_radiance[:, i, :3] = node.light.intensity[:, None] * node.light.color
-            self.lights_texels = np.concatenate(
-                (header, lights_texels.reshape((-1, 4)), lights_radiance.reshape((-1, 4)))
+        is_positioned_shadowed = any(
+            node.light.shadow_texture is not None and not isinstance(node.light, DirectionalLight)
+            for node in tuple(light_nodes)[:n_shadowed]
+        )
+        if is_grid and n_envs > 1 and is_positioned_shadowed and not self._is_grid_shadows_logged:
+            gs.logger.warning(
+                "An image of several environments side by side, such as the viewer draws, shows the shadows of point, "
+                "spot and area lights in the first environment alone. A camera of a scene with "
+                "'VisOptions(split_envs=True)' renders them in every environment."
             )
+            self._is_grid_shadows_logged = True
+
+        # A header holding the number of lights, the texels of each light, then for each environment its offset in the
+        # grid followed by the radiance of each light there
+        if is_texels_stale:
+            header = np.array(((n, 0.0, 0.0, 0.0),), np.float32)
+            envs_texels = np.zeros((n_envs, 1 + n, 4), np.float32)
+            envs_texels[:, 0, :3] = self.envs_offset
+            for i, node in enumerate(light_nodes):
+                envs_texels[:, 1 + i, :3] = node.light.intensity[:, None] * node.light.color
+            self.lights_texels = np.concatenate((header, lights_texels.reshape((-1, 4)), envs_texels.reshape((-1, 4))))
             self._lights_texels_revision = scene.lights_revision
             self._is_lights_uploaded = False
 
