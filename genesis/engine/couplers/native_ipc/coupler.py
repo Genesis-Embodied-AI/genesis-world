@@ -535,7 +535,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 self._ensure_rows_capacity()
 
         # 4. Commit solved substep state
-        kernel_commit_newton_solve(self._newton_state, stages.dofs, errno)
+        kernel_commit_newton_solve(self._newton_state, stages.dofs, stages.state_evolutions, errno)
         if status & NEWTON_STATUS.FAILED_ITERATIONS:
             gs.logger.debug("NativeIPCCoupler Newton solve reached max_iterations without full convergence.")
 
