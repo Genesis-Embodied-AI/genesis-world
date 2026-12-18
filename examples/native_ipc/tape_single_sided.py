@@ -3,7 +3,8 @@
 Two identical strips lie on a frictionless incline, their triangles facing up, away from it, so that the face they press
 against it is their negative one. The adhesion of the first strip sticks on that face alone, sticky table (0, 0, 1, 1),
 and the adhesion of the second on its other face alone, (1, 1, 0, 0): the first strip holds while the second slides
-down. With --record, the scene is saved to video in slow motion with the step rate of the physics charted in a corner.
+down. Each environment tilts the incline at its own slope. The script prints how far each strip traveled down the
+incline in each environment.
 """
 
 import argparse
@@ -15,10 +16,12 @@ import numpy as np
 import trimesh
 
 import genesis as gs
-from recording import StepRateRecording
+import genesis.utils.geom as gu
+from genesis.utils.misc import tensor_to_array
 
 DT = 0.01
-SLOPE = math.radians(30.0)
+# The slope of the incline in each environment, in degrees
+SLOPES = (30.0, 60.0)
 BOX_HALF_HEIGHT = 0.025
 D_HAT = 1e-3
 THICKNESS = 1e-3
@@ -28,11 +31,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-v", "--vis", action="store_true", help="Show the interactive viewer")
     parser.add_argument("-g", "--gpu", action="store_true", help="Run on GPU instead of CPU")
-    parser.add_argument("-n", "--n_envs", type=int, default=2, help="Number of parallel environments")
     parser.add_argument("-s", "--steps", type=int, default=150, help="Number of simulation steps")
-    parser.add_argument("-r", "--record", type=str, default=None, help="Record the scene to this video file (.mp4)")
     args = parser.parse_args()
     n_steps = args.steps if "PYTEST_VERSION" not in os.environ else 5
+    n_envs = len(SLOPES)
 
     gs.init(backend=gs.gpu if args.gpu else gs.cpu, precision="64")
 
@@ -77,9 +79,6 @@ def main():
             d_hat=D_HAT,
             contact_tabular=tabular,
         ),
-        vis_options=gs.options.VisOptions(
-            rendered_envs_idx=[0],
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.3, -0.75, 0.4),
             camera_lookat=(0.12, 0.0, 0.12),
@@ -89,14 +88,16 @@ def main():
     scene.add_entity(
         morph=gs.morphs.Plane(),
     )
-    # The incline descends toward +x, its top face of normal (sin, 0, cos)
+    # The incline descends toward +x, its top face of normal (sin, 0, cos), at the slope of the first environment, the
+    # other ones being tilted once the scene is built
+    slope = math.radians(SLOPES[0])
     center = np.array([0.0, 0.0, 0.2])
-    normal = np.array([math.sin(SLOPE), 0.0, math.cos(SLOPE)])
-    downhill = np.array([math.cos(SLOPE), 0.0, -math.sin(SLOPE)])
-    scene.add_entity(
+    normal = np.array([math.sin(slope), 0.0, math.cos(slope)])
+    downhill = np.array([math.cos(slope), 0.0, -math.sin(slope)])
+    incline_box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=center,
-            euler=(0.0, math.degrees(SLOPE), 0.0),
+            euler=(0.0, SLOPES[0], 0.0),
             size=(0.4, 0.2, 2.0 * BOX_HALF_HEIGHT),
             fixed=True,
         ),
@@ -107,13 +108,14 @@ def main():
             color=(0.55, 0.55, 0.6),
         ),
     )
+    strips = []
     for y, element, color in ((-0.05, strip_down, (0.95, 0.75, 0.25)), (0.05, strip_up, (0.35, 0.6, 0.9))):
-        scene.add_entity(
+        strip = scene.add_entity(
             morph=gs.morphs.Mesh(
                 file=strip_file,
                 # At the rest gap of the bond above the incline: its contact thickness plus half the activation distance
                 pos=center + (BOX_HALF_HEIGHT + THICKNESS + 0.5 * D_HAT) * normal - 0.1 * downhill + (0.0, y, 0.0),
-                euler=(0.0, math.degrees(SLOPE), 0.0),
+                euler=(0.0, SLOPES[0], 0.0),
             ),
             material=gs.materials.FEM.Cloth(
                 thickness=THICKNESS,
@@ -123,25 +125,31 @@ def main():
                 color=color,
             ),
         )
-    camera = scene.add_camera(
-        res=(1280, 720),
-        # The incline and the ground at its lower end, where the sliding strip lands
-        pos=(0.3, -0.75, 0.4),
-        lookat=(0.12, 0.0, 0.12),
-        fov=45,
-        GUI=False,
-    )
-    # Every step is a frame: the slide lasts about a second, shown in slow motion
-    recording = StepRateRecording(scene, camera, args.n_envs, DT, filename=args.record, hz=1.0 / DT)
-    scene.build(n_envs=args.n_envs)
+        strips.append(strip)
+    # The environments side by side in the viewer
+    scene.build(n_envs=n_envs, env_spacing=(0.0, 0.5), n_envs_per_row=n_envs)
+    # Each environment tilts the incline and the strips on it about the center of the incline, from the slope of the
+    # first one to its own
+    tilts = np.radians(np.array(SLOPES) - SLOPES[0])
+    rotations = np.zeros((n_envs, 3, 3))
+    rotations[:, 0, 0] = rotations[:, 2, 2] = np.cos(tilts)
+    rotations[:, 0, 2] = np.sin(tilts)
+    rotations[:, 2, 0] = -np.sin(tilts)
+    rotations[:, 1, 1] = 1.0
+    incline_box.set_quat(gu.xyz_to_quat(np.array([(0.0, slope, 0.0) for slope in SLOPES]), degrees=True))
+    for strip in strips:
+        strip.set_verts_pos(center + (tensor_to_array(strip.get_verts_pos()) - center) @ rotations.transpose(0, 2, 1))
 
+    strips_start = [tensor_to_array(strip.get_verts_pos()) for strip in strips]
     for _ in range(n_steps):
-        recording.step()
+        scene.step()
 
-    rate_mean, rate_median = recording.summary()
-    gs.logger.info(
-        f"Physics {rate_mean:.1f} steps/s mean, {rate_median:.1f} median, {rate_mean * args.n_envs:.1f} env-steps/s."
-    )
+    # How far each strip traveled down the incline, its mean displacement along the slope of its environment
+    downhills = np.stack([np.cos(np.radians(SLOPES)), np.zeros(n_envs), -np.sin(np.radians(SLOPES))], axis=-1)
+    for strip, strip_start, name in zip(strips, strips_start, ("sticky down", "sticky up")):
+        travels = ((tensor_to_array(strip.get_verts_pos()) - strip_start) @ downhills[..., None])[..., 0]
+        for slope, travel in zip(SLOPES, travels.mean(axis=-1)):
+            gs.logger.info(f"Strip {name}, {slope:g} deg incline: traveled {travel:.3f} m down the incline.")
 
 
 if __name__ == "__main__":
