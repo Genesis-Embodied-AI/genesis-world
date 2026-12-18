@@ -58,6 +58,7 @@ def _func_update_raycaster_rigid_poses(
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
     raycaster_info: RaycasterInfo,
+    eps: float,
 ):
     """Compose rigid link poses, ray alignments and sensor offsets directly into raycaster_scratch."""
     for i_s, i_b in qd.ndrange(
@@ -76,9 +77,8 @@ def _func_update_raycaster_rigid_poses(
         if raycaster_info.sensors_is_ray_aligned[i_s]:
             yaw = gs.qd_float(0.0)
             if raycaster_info.sensors_is_yaw_aligned[i_s]:
-                q_w, q_x, q_y, q_z = link_quat
-                yaw = qd.atan2(2.0 * (q_w * q_z + q_x * q_y), 1.0 - 2.0 * (q_y * q_y + q_z * q_z))
-            rays_quat = qd.Vector([qd.cos(0.5 * yaw), 0.0, 0.0, qd.sin(0.5 * yaw)], dt=gs.qd_float)
+                yaw = gu.qd_quat_to_xyz(link_quat, eps, rpy=True)[2]
+            rays_quat = gu.qd_rotvec_to_quat(qd.Vector([0.0, 0.0, yaw], dt=gs.qd_float))
         raycaster_scratch.sensors_quat[i_s, i_b] = gu.qd_transform_quat_by_quat(
             attachment_info.offsets_quat[i_s, i_b], rays_quat
         )
@@ -118,7 +118,7 @@ def _kernel_raycaster_step_graph(
     """Run raycaster pose composition, final ray query, imperfections, rings, and delay as one compute graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     if qd.static(update_rigid_poses):
-        _func_update_raycaster_rigid_poses(raycaster_scratch, dyn_state, attachment_info, raycaster_info)
+        _func_update_raycaster_rigid_poses(raycaster_scratch, dyn_state, attachment_info, raycaster_info, eps)
     func_cast_rays(
         raycaster_state,
         raycaster_scratch,
@@ -368,14 +368,12 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 quat = quat[None]
             cols = group.sensor_cols
             sensors_pos[:, cols, :] = transform_by_trans_quat(offsets_pos[:, cols, :], pos, quat)
-            # The ray alignment follows the same formula as _func_update_raycaster_rigid_poses
+            # An aligned sensor drops the roll and the pitch of the link, and its yaw too for 'world'
             if self._has_any_ray_alignment:
-                q_w, q_x, q_y, q_z = quat.unbind(-1)
-                yaw = torch.atan2(2.0 * (q_w * q_z + q_x * q_y), 1.0 - 2.0 * (q_y * q_y + q_z * q_z))
-                yaw = torch.where(self._sensors_is_yaw_aligned[cols], yaw, 0.0)
-                zeros = torch.zeros_like(yaw)
-                yaw_quat = torch.stack((torch.cos(0.5 * yaw), zeros, zeros, torch.sin(0.5 * yaw)), dim=-1)
-                quat = torch.where(self._sensors_is_ray_aligned[cols, None], yaw_quat, quat)
+                rpy = gu.quat_to_xyz(quat, rpy=True)
+                rpy[..., :2] = 0.0
+                rpy[..., 2] = torch.where(self._sensors_is_yaw_aligned[cols], rpy[..., 2], 0.0)
+                quat = torch.where(self._sensors_is_ray_aligned[cols, None], gu.xyz_to_quat(rpy, rpy=True), quat)
             sensors_quat[:, cols, :] = transform_quat_by_quat(offsets_quat[:, cols, :], quat)
         if gs.use_zerocopy:
             if gs.backend == gs.metal:
