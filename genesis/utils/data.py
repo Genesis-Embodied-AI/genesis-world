@@ -991,8 +991,7 @@ def check_data(items: Iterable[DataItem], values: Mapping[str, np.ndarray | torc
 
     A value read from a record has the shape of its item, and is floating exactly when its item is. Its dtype may differ
     otherwise, as it is cast when written: a one-byte boolean fills an int32 flag. Any other mismatch raises, and so
-    does a name on one side only, since the record comes from another build or version. An unused array, of shape () on
-    either side, stays as built.
+    does a name on one side only, since the record comes from another build or version.
     """
     items = tuple(items)
     unshared = sorted({item.name for item in items} ^ set(values))
@@ -1012,8 +1011,6 @@ def check_data(items: Iterable[DataItem], values: Mapping[str, np.ndarray | torc
                 element_shape = (array.n, array.m)[: array.ndim]
             else:
                 element_shape = ()
-            if tuple(array.shape) == () or tuple(value.shape) == element_shape:
-                continue
             shape, dtype = (*array.shape, *element_shape), array.dtype
             is_item_real = dtype in qd.types.primitive_types.real_types
         else:

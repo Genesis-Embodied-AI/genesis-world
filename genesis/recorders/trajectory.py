@@ -269,9 +269,6 @@ def _frame_arrays(frame: np.ndarray, fields: list[FrameField], kinds: frozenset[
     arrays = {}
     for field in fields:
         if field.kind in kinds:
-            # Older trajectory files listed unused placeholder arrays as 0-d and empty; current scenes omit them
-            if not field.shape and not field.nbytes:
-                continue
             array = frame[field.offset : field.offset + field.nbytes].view(field.dtype)
             arrays[field.name] = array.reshape([field.shape[i] for i in field.axes]).transpose(np.argsort(field.axes))
     return arrays
@@ -1339,14 +1336,7 @@ class Trajectory:
             self._fields = _fields_from_json(self._manifest["fields"])
             self._info_fields = _fields_from_json(self._manifest["info_fields"])
             self._info_size = sum(field.nbytes for field in self._info_fields)
-            # Older GSTRAJ5 files recorded unused placeholder arrays as 0-d empty entries in frames and info, and as
-            # 0-d placeholders in the last frame; skip them so those trajectories still replay on scenes omitting them.
-            unused_names = {
-                field.name for field in (*self._fields, *self._info_fields) if not field.shape and not field.nbytes
-            }
-            self._last_fields = [
-                field for field in _fields_from_json(self._manifest["last_fields"]) if field.name not in unused_names
-            ]
+            self._last_fields = _fields_from_json(self._manifest["last_fields"])
             self._frame_size = self._manifest["frame_size"]
             self._last_frame_size = self._manifest["last_frame_size"]
             # Each record is trusted by its checksum, so the offsets stop at the first one a crash left incomplete.
