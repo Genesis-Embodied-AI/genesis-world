@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from enum import IntEnum
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import torch
 
@@ -291,6 +291,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
     """Array of all IMU sensors in the scene."""
 
     is_checkpointable: bool = True
+    _has_pose_offsets: ClassVar[bool] = True
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
