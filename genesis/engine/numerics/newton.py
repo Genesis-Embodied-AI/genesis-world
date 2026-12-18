@@ -16,6 +16,8 @@ from genesis.utils.misc import qd_isfinite
 from .bcoo import func_add_by_key, func_reduce_triplets, func_set_n_triplets, func_sort_triplets
 from .newton_rows import (
     NewtonRowsState,
+    NewtonStaticBin,
+    func_reduce_static_bin,
     func_read_vec3,
     func_rows_matvec,
     func_rows_precond_invert,
@@ -121,6 +123,7 @@ class NewtonState(Data, kind=DataKind.STATE):
     envs: NewtonEnvsState
     loops: NewtonLoopsState
     info: NewtonInfo
+    static_bin: NewtonStaticBin
 
 
 # ------------------------------------------------------------------------------------
@@ -169,21 +172,59 @@ class DofHandlers(HandlerGroup):
 
 @qd.data_oriented
 class AssembleHandlers(HandlerGroup):
-    """Handlers contributing gradient entries and 3x3 Hessian triplets into `newton_rows`."""
+    """Handlers adding gradient entries and writing the values of their fixed-sparsity Hessian blocks.
+
+    A handler declares its blocks once (`static_blocks`, its DOF segment index and the local 3x3 block pairs of its
+    positions) and writes the value of every position of every environment each Newton iteration, its positions
+    following those of the handlers registered before it (`func_count_positions`).
+    """
+
+    def static_patterns(self) -> list:
+        """Return the DOF segment index and the local block pairs of the positions of every handler, in order."""
+        return [handler.static_blocks() for handler in self.items]
+
+    @qd.func(requires_top_level=True)
+    def func_assemble(self, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState):
+        i_position = gs.qd_int(0)
+        for handler in qd.static(self.items):
+            handler.func_assemble(i_position, newton_rows, static_bin, envs)
+            i_position = i_position + handler.func_count_positions()
+
+
+@qd.data_oriented
+class SortedAssembleHandlers(HandlerGroup):
+    """Handlers adding gradient entries and Hessian triplets whose positions change between Newton iterations.
+
+    A handler bounds its triplets before the assembly (`func_count_blocks_bound`, which sizes the capacity), assembles
+    (`func_assemble`), then counts its triplets exactly (`func_count_blocks`) and writes them after those of the
+    handlers registered before it (`func_write_blocks`).
+    """
 
     @qd.func
-    def func_count_triplets(self) -> int:
+    def func_count_bound(self) -> int:
         n_triplets = gs.qd_int(0)
         for handler in qd.static(self.items):
-            n_triplets = n_triplets + handler.func_count_triplets()
+            n_triplets = n_triplets + handler.func_count_blocks_bound()
         return n_triplets
 
     @qd.func(requires_top_level=True)
     def func_assemble(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        for handler in qd.static(self.items):
+            handler.func_assemble(newton_rows, envs)
+
+    @qd.func
+    def func_count(self) -> int:
+        n_triplets = gs.qd_int(0)
+        for handler in qd.static(self.items):
+            n_triplets = n_triplets + handler.func_count_blocks()
+        return n_triplets
+
+    @qd.func(requires_top_level=True)
+    def func_write(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
         i_triplet = gs.qd_int(0)
         for handler in qd.static(self.items):
-            handler.func_assemble(i_triplet, newton_rows, envs)
-            i_triplet = i_triplet + handler.func_count_triplets()
+            handler.func_write_blocks(i_triplet, newton_rows, envs)
+            i_triplet = i_triplet + handler.func_count_blocks()
 
 
 @qd.data_oriented
@@ -328,6 +369,7 @@ class NewtonStages:
     def __init__(self) -> None:
         self.dofs = DofHandlers()
         self.assembles = AssembleHandlers()
+        self.sorted_assembles = SortedAssembleHandlers()
         self.energies = EnergyHandlers()
         self.terms = TermHandlers()
         self.step_filters = StepFilterHandlers()
@@ -347,14 +389,17 @@ def func_check_newton_rows(
     newton_rows: NewtonRowsState,
     newton_state: NewtonState,
     dof_handlers: qd.template(),
-    assemble_handlers: qd.template(),
+    sorted_assemble_handlers: qd.template(),
 ):
-    """Compute required scalar DOF and triplet counts for the next assembly and flag ROWS_OVERFLOW if exceeded."""
+    """Bound the scalar DOFs and sorted-bin triplets of the next assembly and flag ROWS_OVERFLOW past the capacity.
+
+    The bound sizes the capacity alone, so that no assembly overflows: the assembly sorts its exact triplet count.
+    """
     for _ in range(1):
         for i_seg in range(newton_state.loops.segments_n_rows.shape[0]):
             newton_state.loops.segments_n_rows[i_seg] = 0
         n_dofs_total = dof_handlers.func_accumulate_rows(newton_state.loops)
-        n_triplets_total = assemble_handlers.func_count_triplets()
+        n_triplets_total = sorted_assemble_handlers.func_count_bound()
         newton_state.loops.n_rows_needed[()] = n_dofs_total
         newton_state.loops.n_triplets_needed[()] = n_triplets_total
         if (
@@ -529,7 +574,7 @@ def kernel_init_newton_solve(
     newton_rows: NewtonRowsState,
     newton_state: NewtonState,
     dof_handlers: qd.template(),
-    assemble_handlers: qd.template(),
+    sorted_assemble_handlers: qd.template(),
     energy_handlers: qd.template(),
     term_handlers: qd.template(),
     errno: qd.Tensor,
@@ -556,7 +601,7 @@ def kernel_init_newton_solve(
         newton_state.loops.status[()] = qd.select(
             newton_state.loops.is_newton_running[()] != 0, NEWTON_STATUS.RUNNING, 0
         )
-    func_check_newton_rows(newton_rows, newton_state, dof_handlers, assemble_handlers)
+    func_check_newton_rows(newton_rows, newton_state, dof_handlers, sorted_assemble_handlers)
 
 
 @qd.kernel(graph=True)
@@ -565,6 +610,7 @@ def kernel_compute_newton_direction(
     newton_state: NewtonState,
     dof_handlers: qd.template(),
     assemble_handlers: qd.template(),
+    sorted_assemble_handlers: qd.template(),
     energy_handlers: qd.template(),
     term_handlers: qd.template(),
     kkt_handlers: qd.template(),
@@ -572,7 +618,11 @@ def kernel_compute_newton_direction(
     line_search_handlers: qd.template(),
     errno: qd.Tensor,
 ):
-    """Assemble the Hessian and gradient, solve the linear system with PCG, and prepare the line-search direction."""
+    """Assemble the Hessian and gradient, solve the linear system with PCG, and prepare the line-search direction.
+
+    The static bin is summed along its plan without sorting, and the sorted bin sorts the exact triplet count its
+    handlers report once assembled.
+    """
     for i_b in range(newton_state.envs.is_active.shape[0]):
         newton_state.envs.is_energy_dirty[i_b] = False
     term_handlers.func_adapt_parameters(newton_state.envs)
@@ -584,12 +634,17 @@ def kernel_compute_newton_direction(
 
     for _ in range(1):
         func_set_row_segments(newton_state.loops.segments_n_rows, newton_rows)
-        func_set_n_triplets(newton_state.loops.n_triplets_needed[()], newton_rows.matrix)
 
     kkt_handlers.func_kkt_linearize(newton_rows, newton_state.envs)
-    assemble_handlers.func_assemble(newton_rows, newton_state.envs)
+    assemble_handlers.func_assemble(newton_rows, newton_state.static_bin, newton_state.envs)
+    func_reduce_static_bin(newton_rows, newton_state.static_bin)
+    sorted_assemble_handlers.func_assemble(newton_rows, newton_state.envs)
+    for _ in range(1):
+        func_set_n_triplets(sorted_assemble_handlers.func_count(), newton_rows.matrix)
+    sorted_assemble_handlers.func_write(newton_rows, newton_state.envs)
     func_sort_triplets(newton_rows.matrix)
-    func_reduce_triplets(newton_rows.matrix, block_scalars=9)
+    n_static_entries = newton_state.static_bin.values.shape[1] * newton_state.static_bin.blocks_idx.shape[0]
+    func_reduce_triplets(n_static_entries, newton_rows.matrix, block_scalars=9)
 
     kkt_handlers.func_kkt_reduce(newton_rows, newton_state.envs)
     krylov_handlers.func_krylov_factorize(newton_state.envs)
@@ -623,7 +678,7 @@ def kernel_line_search(
     newton_rows: NewtonRowsState,
     newton_state: NewtonState,
     dof_handlers: qd.template(),
-    assemble_handlers: qd.template(),
+    sorted_assemble_handlers: qd.template(),
     energy_handlers: qd.template(),
     step_filter_handlers: qd.template(),
     line_search_handlers: qd.template(),
@@ -631,7 +686,7 @@ def kernel_line_search(
 ):
     """Bound the step, run per-environment backtracking line search, and finish the Newton iteration."""
     has_custom_ls = qd.static(line_search_handlers.is_active)
-    func_check_newton_rows(newton_rows, newton_state, dof_handlers, assemble_handlers)
+    func_check_newton_rows(newton_rows, newton_state, dof_handlers, sorted_assemble_handlers)
     step_filter_handlers.func_filter_step(newton_state.envs.is_active, newton_state.envs.alpha_max)
     for i_b in range(newton_state.envs.is_active.shape[0]):
         if newton_state.envs.is_line_search_active[i_b]:

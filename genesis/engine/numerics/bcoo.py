@@ -13,9 +13,10 @@ from .dynamic_exclusive_sum import (
 )
 from .dynamic_radix_sort import DynamicRadixSortScratch, dynamic_radix_sort_sizes, func_dynamic_radix_sort
 
-# Maximum triplet count, padded count for whole warps/tiles, and scalar count per block
+# Maximum triplet count, padded count for whole warps/tiles, maximum entry count, and scalar count per block
 TRIPLETS = Size("triplets")
 PADDED_TRIPLETS = Size("padded_triplets")
+ENTRIES = Size("entries")
 BLOCK_SCALARS = Size("block_scalars")
 
 
@@ -23,7 +24,9 @@ class BCOOMatrixScratch(Data, kind=DataKind.SCRATCH):
     """Sparse block matrix storing unsorted input triplets and sorted, summed entries.
 
     A writer owns the slots of its triplets and writes each one whole, dropping slots past the capacity. A symmetric
-    matrix keeps the blocks of its upper triangle alone. The entries are sorted by row then column.
+    matrix keeps the blocks of its upper triangle alone. The entries summed from the triplets are sorted by row then
+    column and follow the leading entries a caller wrote itself (see 'func_reduce_triplets'), so that a position may
+    hold several entries, which every reader adds.
     """
 
     n_triplets: qd.Tensor = field(int, shape=(), ndarray=True)
@@ -40,12 +43,12 @@ class BCOOMatrixScratch(Data, kind=DataKind.SCRATCH):
     triplets_entry_idx: qd.Tensor = field(int, shape=(PADDED_TRIPLETS,), ndarray=True)
     scanner: DynamicExclusiveSumScratch
     n_entries: qd.Tensor = field(int, shape=(), ndarray=True)
-    entries_row_idx: qd.Tensor = field(int, shape=(TRIPLETS,), ndarray=True)
-    entries_col_idx: qd.Tensor = field(int, shape=(TRIPLETS,), ndarray=True)
-    entries_value: qd.Tensor = field(float, shape=(TRIPLETS * BLOCK_SCALARS,), ndarray=True)
+    entries_row_idx: qd.Tensor = field(int, shape=(ENTRIES,), ndarray=True)
+    entries_col_idx: qd.Tensor = field(int, shape=(ENTRIES,), ndarray=True)
+    entries_value: qd.Tensor = field(float, shape=(ENTRIES * BLOCK_SCALARS,), ndarray=True)
 
 
-def bcoo_matrix_sizes(capacity: int, block_shape: tuple[int, int]) -> dict:
+def bcoo_matrix_sizes(capacity: int, block_shape: tuple[int, int], n_leading_entries: int = 0) -> dict:
     """Return the sizes of a matrix holding a bounded number of blocks of one shape.
 
     Parameters
@@ -54,11 +57,14 @@ def bcoo_matrix_sizes(capacity: int, block_shape: tuple[int, int]) -> dict:
         Maximum number of triplet blocks.
     block_shape : tuple[int, int]
         Row and column count of each dense block.
+    n_leading_entries : int
+        Number of entries the caller writes itself before those summed from the triplets. Defaults to 0.
     """
     n_padded_triplets = max(((max(capacity, 1) + 63) // 64) * 64, 64)
     return {
         TRIPLETS: capacity,
         PADDED_TRIPLETS: n_padded_triplets,
+        ENTRIES: n_leading_entries + capacity,
         BLOCK_SCALARS: block_shape[0] * block_shape[1],
         BCOOMatrixScratch.sorter: dynamic_radix_sort_sizes(key_bits=64, capacity=n_padded_triplets),
         BCOOMatrixScratch.scanner: dynamic_exclusive_sum_sizes(n_padded_triplets),
@@ -199,14 +205,17 @@ def func_sort_triplets(matrix: BCOOMatrixScratch):
 
 
 @qd.func(requires_top_level=True)
-def func_reduce_triplets(matrix: BCOOMatrixScratch, block_scalars: qd.template()):
-    """Sum the blocks of the sorted triplets into the entry of their position (see 'func_sort_triplets')."""
+def func_reduce_triplets(entry_start: int, matrix: BCOOMatrixScratch, block_scalars: qd.template()):
+    """Sum the blocks of the sorted triplets into the entry of their position (see 'func_sort_triplets').
+
+    The summed entries follow the `entry_start` entries the caller wrote before them.
+    """
     BLOCK_DIM = qd.static(256)
     for _ in range(1):
-        matrix.n_entries[()] = 0
+        matrix.n_entries[()] = entry_start
     qd.loop_config(name="bcoo_clear_entries")
     for i_value in range(matrix.n_triplets[()] * block_scalars):
-        matrix.entries_value[i_value] = 0.0
+        matrix.entries_value[entry_start * block_scalars + i_value] = 0.0
     # Whole blocks run so every warp lane participates in segmented reduction (see 'func_add_by_key')
     qd.loop_config(name="bcoo_sum_triplets", block_dim=BLOCK_DIM)
     for i_blk, tid in qd.ndrange((matrix.n_triplets[()] + BLOCK_DIM - 1) // BLOCK_DIM, BLOCK_DIM):
@@ -214,7 +223,7 @@ def func_reduce_triplets(matrix: BCOOMatrixScratch, block_scalars: qd.template()
         i_entry = gs.qd_int(-1)
         i_source = gs.qd_int(0)
         if i_t < matrix.n_triplets[()]:
-            i_entry = matrix.triplets_entry_idx[i_t]
+            i_entry = entry_start + matrix.triplets_entry_idx[i_t]
             i_source = matrix.triplets_source_idx[i_t]
         for k in qd.static(range(block_scalars)):
             value = gs.qd_float(0.0)
@@ -226,7 +235,7 @@ def func_reduce_triplets(matrix: BCOOMatrixScratch, block_scalars: qd.template()
     qd.loop_config(name="bcoo_publish_entries")
     for i_t in range(matrix.n_triplets[()]):
         if matrix.triplets_is_entry_end[i_t] != 0:
-            i_entry = matrix.triplets_entry_idx[i_t]
+            i_entry = entry_start + matrix.triplets_entry_idx[i_t]
             key = matrix.triplets_key[i_t]
             matrix.entries_row_idx[i_entry] = gs.qd_int(key >> qd.u64(32))
             matrix.entries_col_idx[i_entry] = gs.qd_int(key & qd.u64(0xFFFFFFFF))

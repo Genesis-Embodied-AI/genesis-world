@@ -2,6 +2,8 @@
 
 from collections.abc import Iterator
 
+import numpy as np
+
 import quadrants as qd
 
 import genesis as gs
@@ -16,11 +18,18 @@ from genesis.engine.materials.FEM.cloth import (
     func_triangle_deformation_gradient,
     func_triangle_gradient_hessian,
 )
-from genesis.engine.numerics.bcoo import func_add_by_key, func_write_triplet
+from genesis.engine.numerics.bcoo import func_add_by_key
 from genesis.engine.numerics.newton import DofSegmentConfig, NewtonEnvsState, NewtonStages
-from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, func_write_vec3
+from genesis.engine.numerics.newton_rows import (
+    NewtonRowsState,
+    NewtonStaticBin,
+    func_add_vec3,
+    func_write_static_block,
+    func_write_vec3,
+)
 from genesis.engine.solvers.fem_solver import FEMState
 from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
+from genesis.utils.misc import qd_to_numpy
 
 from .contact_system import ContactState
 from .fem_system import FEMNodesInfo, FEMNodesState, FEMShellRest
@@ -63,18 +72,26 @@ def _upload(uploads) -> None:
         array.from_numpy(values.astype(gs.np_float if array.dtype == gs.qd_float else gs.np_int, copy=False))
 
 
+def _stencil_static_blocks(verts_idx: np.ndarray) -> np.ndarray:
+    """Return the node pairs of the upper-triangular blocks of every stencil, stencil by stencil, in writing order."""
+    n_stencil = verts_idx.shape[-1]
+    i, j = np.triu_indices(n_stencil)
+    return np.stack((verts_idx[:, i], verts_idx[:, j]), axis=-1).reshape((-1, 2))
+
+
 @qd.func
 def func_add_fem_stencil_terms(
     i_b: int,
-    triplet_start: int,
+    position_start: int,
     dof_start: int,
     verts_idx,
     gradient,
     hessian,
     newton_rows: NewtonRowsState,
+    static_bin: NewtonStaticBin,
     nodes_state: FEMNodesState,
 ):
-    """Scatter gradient and upper-triangular 3x3 Hessian blocks of a shell triangle or hinge."""
+    """Add the gradient and write the upper-triangular 3x3 Hessian blocks of a shell triangle or hinge."""
     n_vertices = nodes_state.is_fixed.shape[0]
     n_stencil = qd.static(verts_idx.n)
     is_fixed = qd.Vector.zero(gs.qd_int, n_stencil)
@@ -93,7 +110,9 @@ def func_add_fem_stencil_terms(
             block = hessian[3 * i : 3 * i + 3, 3 * j : 3 * j + 3]
             if is_fixed[i] != 0 or is_fixed[j] != 0:
                 block = qd.Matrix.zero(gs.qd_float, 3, 3)
-            func_write_triplet(triplet_start + i_pair, dofs[i], dofs[j], block, newton_rows.matrix, is_symmetric=True)
+            i_v = verts_idx[i]
+            j_v = verts_idx[j]
+            func_write_static_block(position_start + i_pair, i_b, i_v, j_v, block, static_bin)
             i_pair += 1
 
 
@@ -124,13 +143,20 @@ class FEMInertia:
         stages.assembles.add(self)
         stages.energies.add(self)
 
+    def static_blocks(self) -> tuple[int, np.ndarray]:
+        """Return the DOF segment index and the node pairs of the diagonal blocks of the inertia, one per node."""
+        nodes_idx = np.arange(self._fem_state.vertices.pos.shape[0])
+        return self._segment_config.segment_idx, np.stack((nodes_idx, nodes_idx), axis=-1)
+
     @qd.func
-    def func_count_triplets(self) -> int:
-        """Return the number of 3x3 Hessian triplets of the inertia diagonal."""
-        return self._fem_state.vertices.pos.shape[1] * self._fem_state.vertices.pos.shape[0]
+    def func_count_positions(self) -> int:
+        """Return the number of static positions of the inertia diagonal per environment."""
+        return self._fem_state.vertices.pos.shape[0]
 
     @qd.func(requires_top_level=True)
-    def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+    def func_assemble(
+        self, position_start: int, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState
+    ):
         """Pin converged kinematic nodes, publish their DOF indices, and assemble inertia/constraint diagonals."""
         n_vertices = self._fem_state.vertices.pos.shape[0]
         n_envs = self._fem_state.vertices.pos.shape[1]
@@ -159,9 +185,7 @@ class FEMInertia:
             for k in qd.static(range(3)):
                 newton_rows.dofs_env_idx[i_dof + k] = i_b
             func_write_vec3(newton_rows.gradient, i_dof, gradient)
-            func_write_triplet(
-                triplet_start + i_b * n_vertices + i_v, i_dof, i_dof, hessian, newton_rows.matrix, is_symmetric=True
-            )
+            func_write_static_block(position_start + i_v, i_b, i_v, i_v, hessian, static_bin)
 
     @qd.func(requires_top_level=True)
     def func_eval_energy(self, energies: qd.Tensor, envs_mask: qd.Tensor):
@@ -228,14 +252,20 @@ class BaraffWitkinMembrane:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "triangles_info")
 
+    def static_blocks(self) -> tuple[int, np.ndarray]:
+        """Return the DOF segment index and the node pairs of the blocks of the triangles, 6 per triangle."""
+        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.triangles_info.verts_idx))
+
     @qd.func
-    def func_count_triplets(self) -> int:
-        """Return the number of 3x3 Hessian triplets of the membrane triangles (6 per triangle and environment)."""
+    def func_count_positions(self) -> int:
+        """Return the number of static positions of the membrane triangles per environment (6 per triangle)."""
         TRIANGLE_PAIRS = qd.static(6)
-        return TRIANGLE_PAIRS * self._fem_state.vertices.pos.shape[1] * self.triangles_info.verts_idx.shape[0]
+        return TRIANGLE_PAIRS * self.triangles_info.verts_idx.shape[0]
 
     @qd.func(requires_top_level=True)
-    def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+    def func_assemble(
+        self, position_start: int, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState
+    ):
         """Assemble Baraff-Witkin membrane stretch and shear gradients and PSD Hessians."""
         TRIANGLE_PAIRS = qd.static(6)
         n_triangles = self.triangles_info.verts_idx.shape[0]
@@ -262,12 +292,13 @@ class BaraffWitkinMembrane:
             scale = dt * dt * self.triangles_info.volume[i_t]
             func_add_fem_stencil_terms(
                 i_b,
-                triplet_start + TRIANGLE_PAIRS * (i_b * n_triangles + i_t),
+                position_start + TRIANGLE_PAIRS * i_t,
                 dof_start,
                 verts_idx,
                 scale * gradient,
                 scale * hessian,
                 newton_rows,
+                static_bin,
                 self._nodes_state,
             )
 
@@ -340,14 +371,20 @@ class QuadraticBending:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "hinges_info")
 
+    def static_blocks(self) -> tuple[int, np.ndarray]:
+        """Return the DOF segment index and the node pairs of the blocks of the hinges, 10 per hinge."""
+        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.hinges_info.verts_idx))
+
     @qd.func
-    def func_count_triplets(self) -> int:
-        """Return the number of 3x3 Hessian triplets of the hinges (10 per hinge and environment)."""
+    def func_count_positions(self) -> int:
+        """Return the number of static positions of the hinges per environment (10 per hinge)."""
         HINGE_PAIRS = qd.static(10)
-        return HINGE_PAIRS * self._fem_state.vertices.pos.shape[1] * self.hinges_info.verts_idx.shape[0]
+        return HINGE_PAIRS * self.hinges_info.verts_idx.shape[0]
 
     @qd.func(requires_top_level=True)
-    def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+    def func_assemble(
+        self, position_start: int, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState
+    ):
         """Assemble quadratic hinge bending gradients and PSD Hessians."""
         HINGE_PAIRS = qd.static(10)
         n_envs = self._fem_state.vertices.pos.shape[1]
@@ -365,12 +402,13 @@ class QuadraticBending:
             )
             func_add_fem_stencil_terms(
                 i_b,
-                triplet_start + HINGE_PAIRS * (i_b * n_hinges + i_h),
+                position_start + HINGE_PAIRS * i_h,
                 dof_start,
                 verts_idx,
                 dt * dt * gradient,
                 dt * dt * hessian,
                 newton_rows,
+                static_bin,
                 self._nodes_state,
             )
 
@@ -438,14 +476,20 @@ class DihedralBending:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "hinges_info")
 
+    def static_blocks(self) -> tuple[int, np.ndarray]:
+        """Return the DOF segment index and the node pairs of the blocks of the hinges, 10 per hinge."""
+        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.hinges_info.verts_idx))
+
     @qd.func
-    def func_count_triplets(self) -> int:
-        """Return the number of 3x3 Hessian triplets of the hinges (10 per hinge and environment)."""
+    def func_count_positions(self) -> int:
+        """Return the number of static positions of the hinges per environment (10 per hinge)."""
         HINGE_PAIRS = qd.static(10)
-        return HINGE_PAIRS * self._fem_state.vertices.pos.shape[1] * self.hinges_info.verts_idx.shape[0]
+        return HINGE_PAIRS * self.hinges_info.verts_idx.shape[0]
 
     @qd.func(requires_top_level=True)
-    def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+    def func_assemble(
+        self, position_start: int, newton_rows: NewtonRowsState, static_bin: NewtonStaticBin, envs: NewtonEnvsState
+    ):
         """Assemble dihedral hinge bending gradients and PSD Hessians."""
         HINGE_PAIRS = qd.static(10)
         n_envs = self._fem_state.vertices.pos.shape[1]
@@ -466,12 +510,13 @@ class DihedralBending:
             )
             func_add_fem_stencil_terms(
                 i_b,
-                triplet_start + HINGE_PAIRS * (i_b * n_hinges + i_h),
+                position_start + HINGE_PAIRS * i_h,
                 dof_start,
                 verts_idx,
                 dt * dt * gradient,
                 dt * dt * hessian,
                 newton_rows,
+                static_bin,
                 self._nodes_state,
             )
 

@@ -23,7 +23,11 @@ from genesis.engine.numerics.newton import (
     kernel_line_search,
 )
 from genesis.engine.numerics.newton_rows import (
+    STATIC_BLOCKS,
+    STATIC_BLOCKS_PLUS_ONE,
+    STATIC_POSITIONS,
     NewtonRowsState,
+    build_static_bin_plan,
     destroy_newton_rows,
     grow_newton_rows,
 )
@@ -371,8 +375,16 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)
+        static_plan = build_static_bin_plan(self._newton_stages.assembles.static_patterns())
+        n_static_blocks = len(static_plan.blocks_idx)
         self._newton_state = NewtonState(
-            sizes={ENVS: self.n_envs_, NEWTON_SEGMENTS: max(n_segments, 1)},
+            sizes={
+                ENVS: self.n_envs_,
+                NEWTON_SEGMENTS: max(n_segments, 1),
+                STATIC_POSITIONS: len(static_plan.plan_positions),
+                STATIC_BLOCKS: n_static_blocks,
+                STATIC_BLOCKS_PLUS_ONE: n_static_blocks + 1,
+            },
             values={
                 "info": {
                     "max_iterations": self.options.max_iterations,
@@ -384,21 +396,27 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 }
             },
         )
+        static_bin = self._newton_state.static_bin
+        for array, values in zip(
+            (static_bin.blocks_segment_idx, static_bin.blocks_idx, static_bin.plan_offsets, static_bin.plan_positions),
+            static_plan,
+        ):
+            array.from_numpy(values)
 
         n_fem_blocks = self.n_envs_ * self._fem_solver.n_vertices
         n_proxy_blocks = 2 * self.n_envs_ * len(contact_proxies.links_idx) if has_moving_proxies else 0
         init_dofs = max(3 * (n_fem_blocks + n_proxy_blocks), 3)
         # Initial guess of the contact triplets of a pair, proxy rows taking several triplets per vertex-space block
         pair_triplets = (2 if has_moving_proxies else 1) * PAIR_TRIPLETS
-        init_triplets = max(
-            n_fem_blocks
-            + n_proxy_blocks
-            + 6 * self.n_envs_ * self._fem_solver.n_elements
-            + 20 * self.n_envs_ * self._fem_solver.n_elements
-            + 2 * pair_triplets * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_,
-            64,
+        init_triplets = max(n_proxy_blocks + 2 * pair_triplets * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_, 64)
+        self._newton_rows = grow_newton_rows(
+            init_dofs,
+            init_triplets,
+            n_segments,
+            self.n_envs_ * n_static_blocks,
+            None,
+            self._newton_rows_retired,
         )
-        self._newton_rows = grow_newton_rows(init_dofs, init_triplets, n_segments, None, self._newton_rows_retired)
 
         # Sync initial contact surface and run build-time ET intersection check if enabled
         all_envs_mask = torch.ones((self.n_envs_,), dtype=torch.bool, device=gs.device)
@@ -482,6 +500,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             n_rows_needed,
             n_triplets_needed,
             len(self._newton_stages.dofs.items),
+            self.n_envs_ * self._newton_state.static_bin.blocks_idx.shape[0],
             self._newton_rows,
             self._newton_rows_retired,
         )
@@ -551,7 +570,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             self._newton_rows,
             self._newton_state,
             stages.dofs,
-            stages.assembles,
+            stages.sorted_assembles,
             stages.energies,
             stages.terms,
             errno,
@@ -567,6 +586,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 self._newton_state,
                 stages.dofs,
                 stages.assembles,
+                stages.sorted_assembles,
                 stages.energies,
                 stages.terms,
                 stages.kkt,
@@ -579,7 +599,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 self._newton_rows,
                 self._newton_state,
                 stages.dofs,
-                stages.assembles,
+                stages.sorted_assembles,
                 stages.energies,
                 stages.step_filters,
                 stages.line_search,

@@ -959,7 +959,7 @@ class ContactSystem:
         self._alloc_pairs(self._init_pair_capacity)
         self.ensure_lagged_capacity()
         stages.terms.add(self)
-        stages.assembles.add(self)
+        stages.sorted_assembles.add(self)
         stages.energies.add(self)
         stages.step_filters.add(self)
 
@@ -1172,8 +1172,8 @@ class ContactSystem:
         return n_blocks
 
     @qd.func
-    def func_count_triplets(self):
-        """Return the number of BCOO triplets the routes write for all active contact and friction pairs."""
+    def func_count_blocks_bound(self) -> int:
+        """Bound the triplets the routes write for the current pairs by the blocks before their summation."""
         n_envs = self.contact_state.vertices.pos.shape[1]
         n_triplets = gs.qd_int(0)
         for route in qd.static(self.gradient_routes.items):
@@ -1255,12 +1255,8 @@ class ContactSystem:
             self.contact_state.vertices_kappa.iter_min_gap[i_v, i_b] = self.contact_info.min_gap_unrecorded[None]
 
     @qd.func(requires_top_level=True)
-    def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
-        """Assemble halfplane, barrier, and friction terms in vertex space, then route them to the DOF rows.
-
-        The vertex-space blocks are summed per vertex pair, and every route then writes its category into a triplet
-        range sized for the blocks before summation, the slots left over taking zero blocks.
-        """
+    def func_assemble(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        """Assemble halfplane, barrier, and friction terms in vertex space and sum their blocks per vertex pair."""
         PAIR_SLOTS = qd.static(10)
         n_vertices = self.contact_state.vertices.pos.shape[0]
         n_envs = self.contact_state.vertices.pos.shape[1]
@@ -1287,7 +1283,7 @@ class ContactSystem:
             self._model,
         )
         func_sort_triplets(self.blocks.matrix)
-        func_reduce_triplets(self.blocks.matrix, block_scalars=9)
+        func_reduce_triplets(0, self.blocks.matrix, block_scalars=9)
 
         for i_p, j_p in qd.ndrange(*self.blocks.categories_start.shape):
             self.blocks.categories_start[i_p, j_p] = 0
@@ -1307,6 +1303,26 @@ class ContactSystem:
             elif self.blocks.matrix.entries_row_idx[i_entry + 1] // (n_envs * n_vertices) != category:
                 self.blocks.categories_end[i_p, j_p] = i_entry + 1
 
+    @qd.func
+    def func_count_blocks(self) -> int:
+        """Return the number of triplets the routes write for the blocks summed by the last assembly."""
+        n_envs = self.contact_state.vertices.pos.shape[1]
+        n_triplets = gs.qd_int(0)
+        for route in qd.static(self.gradient_routes.items):
+            i_p = qd.static(route.route_config.partition_idx)
+            n_vertices = self.partitions_info.vertex_end[i_p] - self.partitions_info.vertex_start[i_p]
+            n_triplets = n_triplets + route.TRIPLETS_PER_VERTEX * n_envs * n_vertices
+        for route in qd.static(self.block_routes.items):
+            i_p = qd.static(route.route_config.partition_a_idx)
+            j_p = qd.static(route.route_config.partition_b_idx)
+            n_entries = self.blocks.categories_end[i_p, j_p] - self.blocks.categories_start[i_p, j_p]
+            n_triplets = n_triplets + route.TRIPLETS_PER_BLOCK * n_entries
+        return n_triplets
+
+    @qd.func(requires_top_level=True)
+    def func_write_blocks(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        """Route the contact gradient and the summed vertex-space blocks of the last assembly to the DOF rows."""
+        n_envs = self.contact_state.vertices.pos.shape[1]
         i_triplet = triplet_start
         for route in qd.static(self.gradient_routes.items):
             i_part = qd.static(route.route_config.partition_idx)
@@ -1324,13 +1340,7 @@ class ContactSystem:
             route.func_distribute(
                 entry_start, entry_end, i_triplet, newton_rows, self.blocks, self.contact_state, self.contact_info
             )
-            n_route_triplets = route.TRIPLETS_PER_BLOCK * self._func_count_category_blocks(i_p, j_p)
-            # Reserved slots past the summed blocks of the route take zero blocks on the first DOF diagonal
-            for i_t in range(
-                i_triplet + route.TRIPLETS_PER_BLOCK * (entry_end - entry_start), i_triplet + n_route_triplets
-            ):
-                func_write_triplet(i_t, 0, 0, qd.Matrix.zero(gs.qd_float, 3, 3), newton_rows.matrix, is_symmetric=True)
-            i_triplet = i_triplet + n_route_triplets
+            i_triplet = i_triplet + route.TRIPLETS_PER_BLOCK * (entry_end - entry_start)
 
     @qd.func(requires_top_level=True)
     def func_eval_energy(self, energies: qd.Tensor, envs_mask: qd.Tensor):
