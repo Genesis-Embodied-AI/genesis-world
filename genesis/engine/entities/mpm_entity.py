@@ -118,7 +118,8 @@ class MPMEntity(ParticleEntity):
         parent_entity : RigidEntity
             The rigid entity whose links the particles are attached to.
         parent_links_name : str | Sequence[str], optional
-            The names of the links the particles are attached to. Defaults to every link of the parent entity.
+            The names of the links the particles are attached to, each holding a collision geom. Defaults to every link of
+            the parent entity holding one.
         particles_idx_local : int | array_like, optional
             The indices of the particles to attach, relative to this entity. Defaults to every particle.
         stiffness : float, optional
@@ -136,7 +137,7 @@ class MPMEntity(ParticleEntity):
         if not 0.0 < stiffness < float("inf"):
             gs.raise_exception(f"The stiffness of the springs must be positive and finite, got {stiffness}.")
         if parent_links_name is None:
-            links = parent_entity.links
+            links = [link for link in parent_entity.links if link.geoms]
         else:
             links_name = (parent_links_name,) if isinstance(parent_links_name, str) else parent_links_name
             links = [parent_entity.get_link(name) for name in links_name]

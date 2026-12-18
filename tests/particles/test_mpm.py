@@ -315,8 +315,10 @@ def test_link_attachment(show_viewer):
             skin.attach(robot, stiffness=stiffness)
     links_name = [link.name for link in arm_links]
     # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        skin.attach(robot, parent_links_name=[link.name for link in robot.links])
     skin.attach(robot, parent_links_name=links_name[1])
-    skin.attach(robot, parent_links_name=links_name)
+    skin.attach(robot)
     skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
     scene.build(n_envs=3)
     # The springs of the first block take the stiffness of the second one in the second environment alone
