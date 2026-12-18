@@ -284,7 +284,7 @@ def _release_collected_owner(cache_ref: weakref.ReferenceType[OwnedCache], owner
 def get_gsd_path(verts, faces, sdf_res, sdf_cell_size):
     # The mesh, the resolution and the cell size determine the grid. The schema tag is bumped whenever the values of a
     # file change, which forces a cache miss on stale entries.
-    schema = "v5-fast-winding"
+    schema = "v6-bspline-sparse"
     hashkey = get_hashkey(verts, faces, sdf_res, sdf_cell_size, schema, CACHE_FORMAT_VERSION)
     return os.path.join(get_gsd_cache_dir(), f"{hashkey}.gsd")
 

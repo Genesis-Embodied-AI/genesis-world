@@ -100,8 +100,6 @@ class SignedDistanceFieldDescription:
     """Number of nodes along each axis of the grid."""
     cell_size: PositiveVec3FType
     """Spacing between two nodes along each axis of the grid."""
-    has_grad: bool
-    """Whether the grid carries the gradient of the field."""
 
     @classmethod
     def from_geometry(cls, mesh: "gs.Mesh", geom_type: GEOM_TYPE, material: Material, max_res: int) -> Self:
@@ -109,8 +107,7 @@ class SignedDistanceFieldDescription:
 
         The grid extends past the bounding box of the geometry by a margin along each axis. Its cells have the size the
         material asks, refined further to fit 2 across the width of a convex geometry or the thinnest walls of a closed
-        non-convex one, and clipped along each axis to the minimum resolution of the material and to 'max_res'. A
-        terrain carries no gradient, since it derives its gradient from its height field instead.
+        non-convex one, and clipped along each axis to the minimum resolution of the material and to 'max_res'.
         """
         # The vertices are a trimesh array subclass, which the grid parameters derived from them would carry into an
         # exported description
@@ -147,7 +144,6 @@ class SignedDistanceFieldDescription:
         return cls(
             n_nodes=tuple((np.ceil(grid_size / cell_size).astype(gs.np_int) + 1).tolist()),
             cell_size=tuple(cell_size.tolist()),
-            has_grad=geom_type != GEOM_TYPE.TERRAIN,
         )
 
 

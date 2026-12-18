@@ -737,7 +737,6 @@ def kernel_init_geom_fields(
     geoms_coup_friction: qd.types.ndarray(),
     geoms_coup_restitution: qd.types.ndarray(),
     geoms_is_fixed: qd.types.ndarray(),
-    geoms_is_hollow: qd.types.ndarray(),
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -777,7 +776,6 @@ def kernel_init_geom_fields(
         dyn_info.geoms.friction_rolling[i_g] = geoms_friction_rolling[i_g]
 
         dyn_info.geoms.is_convex[i_g] = geoms_is_convex[i_g]
-        dyn_info.geoms.is_hollow[i_g] = geoms_is_hollow[i_g]
         dyn_info.geoms.needs_coup[i_g] = geoms_needs_coup[i_g]
         dyn_info.geoms.contype[i_g] = geoms_contype[i_g]
         dyn_info.geoms.conaffinity[i_g] = geoms_conaffinity[i_g]

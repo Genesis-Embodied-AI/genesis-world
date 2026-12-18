@@ -374,7 +374,6 @@ class GeomsInfo(Data, kind=DataKind.INFO, shape=(GEOMS,)):
     contype: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     conaffinity: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     is_fixed: qd.Tensor = field(bool, kind=DataKind.CONSTANT)
-    is_hollow: qd.Tensor = field(bool, kind=DataKind.CONSTANT)
     needs_coup: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     coup_friction: qd.Tensor = field(float)
     coup_softness: qd.Tensor = field(float)

@@ -209,7 +209,6 @@ def _func_query_contact_depth(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
     eps: float,
 ):
     """Dual-radius probe query yielding both ground-truth and noised-radius depth and contact normals.
@@ -240,7 +239,7 @@ def _func_query_contact_depth(
             )
             if is_normal_needed:
                 normal = sdf.func_normal_world_local(
-                    i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
+                    i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info
                 )
                 i_l_contact = dyn_info.geoms.link_idx[i_g]
                 if penetration_gt > penetration_gt_max and penetration_gt > eps:
@@ -384,7 +383,6 @@ def _kernel_kinematic_taxel(
     contact_filter_info: ContactFilterInfo,
     probes_info: ProbesInfo,
     taxel_info: KinematicTaxelInfo,
-    collider_config: qd.template(),
     eps: float,
     is_measured_equal_gt: bool,
 ):
@@ -443,7 +441,6 @@ def _kernel_kinematic_taxel(
                 dyn_info,
                 rigid_info,
                 sdf_info,
-                collider_config,
                 eps,
             )
 
@@ -1245,7 +1242,6 @@ class KinematicTaxelSensorArray(
                 self.filter_info,
                 self.probes_info,
                 self.taxel_info,
-                solver.collider.collider_config,
                 eps=gs.EPS,
                 is_measured_equal_gt=is_measured_equal_gt,
             )

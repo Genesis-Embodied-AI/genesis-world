@@ -559,7 +559,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
             rigid_solver.rigid_info,
             rigid_solver.collider.sdf.sdf_info,
             self.mpm_config,
-            rigid_solver.collider.collider_config,
             self._mpm_materials,
             is_backward=False,
         )
@@ -947,7 +946,6 @@ def kernel_transfer_particles_to_grid(
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     mpm_config: qd.template(),
-    collider_config: qd.template(),
     mpm_materials: qd.template(),
     is_backward: qd.template(),
 ):
@@ -1020,7 +1018,7 @@ def kernel_transfer_particles_to_grid(
                         for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
                             if i_g_sep == -1 and geoms_info.needs_coup[i_g]:
                                 sdf_normal_cell = sdf.func_normal_world(
-                                    i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
+                                    i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info
                                 )
                                 if mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b].dot(sdf_normal_cell) < 0:
                                     i_g_sep = i_g

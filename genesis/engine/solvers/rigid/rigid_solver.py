@@ -1468,30 +1468,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     # Still fallback to mean vertex position if no better option...
                     geoms_center.append(np.mean(geom.mesh.verts, axis=0))
 
-            # A geom is hollow when its own center lies in a cavity rather than inside its material (bowl, mug,
-            # nut), i.e. its own SDF is positive at its center. This is a static property of the collision
-            # geometry, precomputed here so the narrowphase never has to probe it at runtime. SPHERE/PLANE/TERRAIN
-            # SDFs are analytic and convex geoms enclose their own center, so neither is ever hollow and probing
-            # them would only force their SDF grid to be built.
-            geoms_is_hollow = []
-            for geom, center in zip(geoms, geoms_center):
-                is_hollow = False
-                if (
-                    geom.type not in (gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN)
-                    and not geom.is_convex
-                ):
-                    sdf_grid = geom.desc.mesh.get_sdf_grid(geom.desc.sdf)
-                    grid_pos = sdf_grid.T_mesh_to_sdf[:3, :3] @ center + sdf_grid.T_mesh_to_sdf[:3, 3]
-                    cell = np.minimum(
-                        np.maximum(np.floor(grid_pos).astype(gs.np_int), 0), np.subtract(geom.desc.sdf.n_nodes, 2)
-                    )
-                    frac = grid_pos - cell
-                    corners = sdf_grid.value[cell[0] : cell[0] + 2, cell[1] : cell[1] + 2, cell[2] : cell[2] + 2]
-                    weights_x, weights_y, weights_z = ([1.0 - frac[i], frac[i]] for i in range(3))
-                    sd_center = np.einsum("i,j,k,ijk->", weights_x, weights_y, weights_z, corners)
-                    is_hollow = sd_center > gs.EPS
-                geoms_is_hollow.append(is_hollow)
-
             kernel_init_geom_fields(
                 np.array([geom.link.idx for geom in geoms], dtype=gs.np_int),
                 np.array([geom.vert_start for geom in geoms], dtype=gs.np_int),
@@ -1518,7 +1494,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 np.array([geom.coup_friction for geom in geoms], dtype=gs.np_float),
                 np.array([geom.coup_restitution for geom in geoms], dtype=gs.np_float),
                 np.array([geom.is_fixed for geom in geoms], dtype=gs.np_bool),
-                np.array(geoms_is_hollow, dtype=gs.np_bool),
                 self.dyn_state,
                 self.dyn_info,
                 self.rigid_info,
