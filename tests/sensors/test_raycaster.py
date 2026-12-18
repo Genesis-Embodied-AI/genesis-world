@@ -327,6 +327,7 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
                 pos=(0.0, 0.0, 1.5),
                 fixed=True,
             ),
+            name="vis_diff",
             use_visual_raycasting=True,
         ),
     )
@@ -354,6 +355,29 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
             return_world_frame=True,
         ),
     )
+    # Two downward rays on the vertical axis of both spheres. Excluding the rigid entity hides both its collision
+    # capsule and its visual sphere. Excluding the plane, the mount of the second ray, hides the plane alone, although
+    # the kinematic sphere has the same link index in the kinematic solver.
+    pattern = gs.sensors.raycaster.GridPattern(
+        size=(0.0, 0.0),
+        direction=(0.0, 0.0, -1.0),
+    )
+    static_excl_ray = scene.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=pattern,
+            pos_offset=(0.0, 0.0, 2.5),
+            max_range=5.0,
+            exclude_link_idx=gs.indices.Entity.named("vis_diff"),
+        ),
+    )
+    mount_excl_ray = plane.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=pattern,
+            pos_offset=(0.0, 0.0, 1.0),
+            max_range=5.0,
+            exclude_link_idx=gs.indices.Link.all(),
+        ),
+    )
     if n_envs > 0:
         scene.build(n_envs=n_envs)
     else:
@@ -368,6 +392,8 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     kin_scaled = 0.6 if kin_raycastable else NO_HIT
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_at_origin, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=1e-2)
+    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=1e-2)
 
     # Scale the kinematic sphere by 2x around its center via per-vertex set_vverts, in the frame of its visual geom. The
     # new radius is 0.4, so the closest point becomes x=-0.4 and the depth at the center pixel drops to 0.6. Scaling
@@ -378,6 +404,8 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_scaled, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.6 if kin_raycastable else 2.5, tol=1e-2)
+    assert_allclose(mount_excl_ray.read().distances, 0.1 if kin_raycastable else NO_HIT, tol=1e-2)
 
     # Push the kinematic sphere far away. cam_kin should report no_hit_value at the center pixel; cam_rigid still sees
     # the rigid visual sphere.
@@ -385,12 +413,16 @@ def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], NO_HIT, tol=gs.EPS)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 2.5, tol=1e-2)
+    assert_allclose(mount_excl_ray.read().distances, NO_HIT, tol=gs.EPS)
 
     # Showing the mesh of the asset again returns the original hit distance on cam_kin; cam_rigid stays put.
     kin_sphere.set_vverts(None)
     scene.step()
     assert_allclose(cam_kin.read_image()[..., 15, 20], kin_at_origin, tol=1e-2)
     assert_allclose(cam_rigid.read_image()[..., 15, 20], 0.8, tol=1e-2)
+    assert_allclose(static_excl_ray.read().distances, 1.8 if kin_raycastable else 2.5, tol=1e-2)
+    assert_allclose(mount_excl_ray.read().distances, 0.3 if kin_raycastable else NO_HIT, tol=1e-2)
 
 
 @pytest.mark.required
@@ -882,8 +914,13 @@ def test_cast_fixed_and_moving_geoms(show_viewer, n_envs, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("use_visual_raycasting", [False, True])
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_pose_offsets(show_viewer, n_envs, tol):
+def test_pose_offsets(show_viewer, use_visual_raycasting, n_envs, tol):
+    BOX_EULERS = ((30.0, 20.0, 45.0), (-25.0, 15.0, -60.0))
+    ALIGNED_POS_OFFSET = (0.0, 0.0, -0.6)
+    ALIGNED_EULER_OFFSET = (20.0, -10.0, 30.0)
+
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(3.0, -3.0, 3.0),
@@ -894,12 +931,16 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     scene.add_entity(
         gs.morphs.Plane(),
     )
+    # Raycasting against the visual meshes too composes the sensor poses on another code path
     box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
-            pos=(0.0, 0.0, 1.0),
-            fixed=True,
-        )
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                size=(0.2, 0.2, 0.2),
+                pos=(0.0, 0.0, 1.0),
+                fixed=True,
+            ),
+            use_visual_raycasting=use_visual_raycasting,
+        ),
     )
     pattern = gs.sensors.raycaster.GridPattern(
         size=(0.0, 0.0),
@@ -918,6 +959,24 @@ def test_pose_offsets(show_viewer, n_envs, tol):
             return_world_frame=True,
         )
     )
+    aligned_pattern = gs.sensors.raycaster.GridPattern(
+        resolution=0.5,
+        size=(0.5, 0.5),
+        direction=(0.0, 0.0, -1.0),
+    )
+    aligned_rays = {
+        ray_alignment: box.add_sensor(
+            gs.sensors.Raycaster(
+                pattern=aligned_pattern,
+                pos_offset=ALIGNED_POS_OFFSET,
+                euler_offset=ALIGNED_EULER_OFFSET,
+                return_world_frame=True,
+                ray_alignment=ray_alignment,
+                draw_debug=True,
+            )
+        )
+        for ray_alignment in ("base", "yaw", "world")
+    }
 
     scene.build(n_envs=n_envs)
     scene.step()
@@ -961,118 +1020,36 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     assert_allclose(attached_data.distances, 4.5, tol=tol)
     assert_allclose(attached_data.points, (0.25 - 4.5 * np.sqrt(3.0) / 2.0, 0.75, 0.0), tol=tol)
 
-
-@pytest.mark.required
-@pytest.mark.parametrize("use_visual_raycasting", [False, True])
-@pytest.mark.parametrize("n_envs", [0, 2])
-def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_envs, tol):
-    MOUNT_POS = (0.0, 0.0, 3.0)
-    MOUNT_EULERS = ((30.0, 20.0, 45.0), (-25.0, 15.0, -60.0))
-    MOUNT_HALF_HEIGHT = 0.1
-    SENSOR_POS_OFFSET = (0.0, 0.3, 0.0)
-    SENSOR_EULER_OFFSET = (20.0, -10.0, 30.0)
-    STATIC_SENSOR_POS = (1.0, 1.0, 2.0)
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.0, -5.0, 3.0),
-            camera_lookat=(0.0, 0.0, 1.5),
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
-    scene.add_entity(
-        spec=gs.entities.Rigid(
-            morph=gs.morphs.Box(
-                size=(4.0, 4.0, 1.0),
-                pos=(0.0, 0.0, 0.5),
-                fixed=True,
-            ),
-            name="obstacle",
-            dynamic_vertices=gs.surfaces.DynamicVertices(),
-            use_visual_raycasting=use_visual_raycasting,
-        ),
-    )
-    sensor_mount = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(1.0, 1.0, 2.0 * MOUNT_HALF_HEIGHT),
-            pos=MOUNT_POS,
-            euler=MOUNT_EULERS[0],
-        ),
-        name="mount",
-    )
-    # The rays start inside the mount and cross the collision mesh of the obstacle, and its dynamic visual mesh with
-    # visual raycasting. Excluding both entities lets the rays through to the ground plane. Raycasting against one or
-    # two sets of meshes takes distinct code paths to compose the sensor poses.
-    pattern = gs.sensors.raycaster.GridPattern(
-        resolution=0.5,
-        size=(0.5, 0.5),
-        direction=(0.0, 0.0, -1.0),
-    )
-    raycaster_unexcluded = sensor_mount.add_sensor(
-        gs.sensors.Raycaster(
-            pattern=pattern,
-            return_points=False,
-        )
-    )
-    raycasters = {
-        ray_alignment: sensor_mount.add_sensor(
-            gs.sensors.Raycaster(
-                pattern=pattern,
-                pos_offset=SENSOR_POS_OFFSET,
-                euler_offset=SENSOR_EULER_OFFSET,
-                return_world_frame=True,
-                ray_alignment=ray_alignment,
-                exclude_link_idx=gs.indices.Entity.named("obstacle", "mount"),
-                draw_debug=True,
-            )
-        )
-        for ray_alignment in ("base", "yaw", "world")
-    }
-    static_raycaster = scene.add_sensor(
-        gs.sensors.Raycaster(
-            pattern=pattern,
-            pos_offset=STATIC_SENSOR_POS,
-            return_points=False,
-            exclude_link_idx=gs.indices.Entity.named("obstacle"),
-        )
-    )
-    scene.build(n_envs=n_envs)
-    mount_euler = torch.tensor(MOUNT_EULERS if n_envs > 0 else MOUNT_EULERS[0], dtype=gs.tc_float, device=gs.device)
-    sensor_mount.set_quat(gu.xyz_to_quat(mount_euler, rpy=True, degrees=True))
+    # An aligned sensor mounts at the full pose of the link, then orients its rays by the heading of the link for 'yaw'
+    # or by the world axes for 'world', before its orientation offset. The rays start below the tilted box.
+    box_euler = torch.tensor(BOX_EULERS if n_envs > 0 else BOX_EULERS[0], dtype=gs.tc_float, device=gs.device)
+    box.set_quat(gu.xyz_to_quat(box_euler, rpy=True, degrees=True))
     scene.step()
-
-    assert_allclose(raycaster_unexcluded.read().distances, MOUNT_HALF_HEIGHT, tol=tol)
-    assert_allclose(static_raycaster.read().distances, STATIC_SENSOR_POS[2], tol=tol)
-    sensor_pos = sensor_mount.get_pos() + gu.transform_by_quat(
-        torch.tensor(SENSOR_POS_OFFSET, dtype=gs.tc_float, device=gs.device), sensor_mount.get_quat()
+    box_quat = box.get_quat()
+    sensor_pos = box.get_pos() + gu.transform_by_quat(
+        torch.tensor(ALIGNED_POS_OFFSET, dtype=gs.tc_float, device=gs.device), box_quat
     )
-    yaw_quat = gu.xyz_to_quat(mount_euler * mount_euler.new_tensor((0.0, 0.0, 1.0)), rpy=True, degrees=True)
+    yaw_quat = gu.xyz_to_quat(box_euler * box_euler.new_tensor((0.0, 0.0, 1.0)), rpy=True, degrees=True)
     world_quat = torch.tensor((1.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device)
     offset_quat = gu.xyz_to_quat(
-        torch.tensor(SENSOR_EULER_OFFSET, dtype=gs.tc_float, device=gs.device), rpy=True, degrees=True
+        torch.tensor(ALIGNED_EULER_OFFSET, dtype=gs.tc_float, device=gs.device), rpy=True, degrees=True
     )
     expected_starts = []
     for ray_alignment, aligned_quat in (
-        (gs.ray_alignment.base, sensor_mount.get_quat()),
+        (gs.ray_alignment.base, box_quat),
         (gs.ray_alignment.yaw, yaw_quat),
         (gs.ray_alignment.world, world_quat),
     ):
         quat = gu.transform_quat_by_quat(offset_quat, aligned_quat)[..., None, None, :]
-        ray_starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(pattern.ray_starts, quat)
-        ray_dirs = gu.transform_by_quat(pattern.ray_dirs, quat)
+        ray_starts = sensor_pos[..., None, None, :] + gu.transform_by_quat(aligned_pattern.ray_starts, quat)
+        ray_dirs = gu.transform_by_quat(aligned_pattern.ray_dirs, quat)
         distances = -ray_starts[..., 2] / ray_dirs[..., 2]
-        reading = raycasters[ray_alignment].read()
-        assert_allclose(reading.distances, distances, tol=tol)
-        assert_allclose(reading.points, ray_starts + distances[..., None] * ray_dirs, tol=tol)
+        aligned_data = aligned_rays[ray_alignment].read()
+        assert_allclose(aligned_data.distances, distances, tol=tol)
+        assert_allclose(aligned_data.points, ray_starts + distances[..., None] * ray_dirs, tol=tol)
         expected_starts.append(ray_starts.reshape((*ray_starts.shape[:-3], -1, 3)))
 
-    # The debug spheres of the ray starts of the three sensors share one marker, in the order the sensors were added
+    # The debug spheres of the ray starts of the aligned sensors share one marker, in the order the sensors were added
     (starts_marker,) = (
         marker
         for marker in scene.sim.render_context.get_markers()
