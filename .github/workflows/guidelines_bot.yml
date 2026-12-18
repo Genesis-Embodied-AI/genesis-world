@@ -73,7 +73,8 @@ env:
       pr_too_large:
         severity: severe
         message: >-
-          Pull requests whose diff exceeds 100,000 characters or 300 files are not accepted, per the {contributing}
+          Pull requests whose diff exceeds {max_diff_chars:,} characters or is too large for GitHub to render are not
+          accepted, per the {contributing}
       pr_issue_not_planned:
         severity: severe
         message: >-
@@ -166,8 +167,12 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      # The organization permission Members: read lets the bot exempt the organization members who are no collaborators.
+      # GitHub refuses a token with a permission the App was not granted, so a token without it is the fallback, with
+      # which the bot exempts the collaborators alone.
       - name: Create a token of the GitHub App
-        id: app-token
+        id: app-token-members
+        continue-on-error: true
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.GENESIS_CI_APP_CLIENT_ID }}
@@ -175,6 +180,16 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
           permission-members: read
+
+      - name: Create a token of the GitHub App without the permission Members
+        id: app-token-fallback
+        if: steps.app-token-members.outcome != 'success'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GENESIS_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GENESIS_CI_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
 
       - name: Checkout the guidelines
         uses: actions/checkout@v7
@@ -208,13 +223,14 @@ jobs:
 
       - name: Check the item against the guidelines
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.app-token-members.outputs.token || steps.app-token-fallback.outputs.token }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
-          GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          GUIDELINES_BOT_LOGIN: >-
+            ${{ steps.app-token-members.outputs.app-slug || steps.app-token-fallback.outputs.app-slug }}[bot]
           GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
         run: python .github/workflows/scripts/guidelines_bot.py "$NUMBER"

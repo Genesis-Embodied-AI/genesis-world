@@ -58,7 +58,7 @@ The following kinds of pull requests from external contributors will be **automa
 - Formatting and documentation changes, like fixing one typo.
 - Handling invalid input.
 - Adding warnings.
-- Large changes, whose diff exceeds 100,000 characters or 300 files.
+- Large changes, whose diff exceeds 100,000 characters or is too large for GitHub to render.
 
 We expect all code contributors to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
 The reference docs in [`.github/contributing/`](.github/contributing) cover the architecture, testing, examples and the USD parser in more detail.
