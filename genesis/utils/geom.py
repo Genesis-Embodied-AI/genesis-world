@@ -282,9 +282,9 @@ def qd_quat_to_R(quat, eps):
 
 
 @qd.func
-def qd_quat_to_xyz(quat, eps):
+def qd_quat_to_xyz(quat, eps, rpy: qd.template() = False):
     """
-    Convert a quaternion into intrinsic x-y-z Euler angles.
+    Convert a quaternion into intrinsic x-y-z Euler angles, or into roll-pitch-yaw angles if `rpy` is set.
     """
     roll = gs.qd_float(0.0)
     pitch = gs.qd_float(0.0)
@@ -299,16 +299,18 @@ def qd_quat_to_xyz(quat, eps):
         q_xx, q_xy, q_xz = q_x * q_xs, q_x * q_ys, q_x * q_zs
         q_yy, q_yz, q_zz = q_y * q_ys, q_y * q_zs, q_z * q_zs
 
-        sinycosp = q_wz - q_xy
+        # The roll-pitch-yaw angles are the opposite angles of the conjugate quaternion (see '_tc_geom_constants')
+        sign = qd.static(1.0 if rpy else -1.0)
+        sinycosp = q_wz + sign * q_xy
         cosycosp = 1.0 - (q_yy + q_zz)
         cosp = qd.sqrt(cosycosp**2 + sinycosp**2)
 
-        pitch = qd.atan2(q_xz + q_wy, cosp)
+        pitch = qd.atan2(q_wy - sign * q_xz, cosp)
         if cosp > eps:
-            roll = qd.atan2(q_wx - q_yz, 1.0 - (q_xx + q_yy))
+            roll = qd.atan2(q_wx + sign * q_yz, 1.0 - (q_xx + q_yy))
             yaw = qd.atan2(sinycosp, cosycosp)
         else:
-            yaw = qd.atan2(q_wz + q_xy, 1.0 - (q_xx + q_zz))
+            yaw = qd.atan2(q_wz - sign * q_xy, 1.0 - (q_xx + q_zz))
 
     return qd.Vector([roll, pitch, yaw], dt=gs.qd_float)
 
