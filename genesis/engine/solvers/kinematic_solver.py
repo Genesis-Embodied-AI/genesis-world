@@ -1138,7 +1138,7 @@ class KinematicSolver(Solver):
         links_pos = torch.empty((len(envs_idx), entity.n_links, 3), dtype=gs.tc_float, device=gs.device)
         links_quat = torch.empty((len(envs_idx), entity.n_links, 4), dtype=gs.tc_float, device=gs.device)
         kernel_forward_kinematics_query(
-            entity._idx_in_solver,
+            entity.idx_local,
             qs_idx,
             links_idx,
             envs_idx,

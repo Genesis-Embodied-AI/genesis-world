@@ -2,7 +2,6 @@
 Camera sensors for rendering: Rasterizer, Raytracer, and Batch Renderer.
 """
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 import numpy as np
@@ -12,40 +11,40 @@ import trimesh
 
 import genesis as gs
 from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticMeshBatch
-from genesis.engine.state_change import StateChange
+from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
-from genesis.options.sensors import (
-    BatchRendererCameraOptions,
-    RasterizerCameraOptions,
-    RaytracerCameraOptions,
-    SensorOptions,
-)
-from genesis.options.vis import FisheyeLens, ThinLens, VisOptions
+from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
+from genesis.options.vis import DirectionalLight, FisheyeLens, PointLight, ThinLens, VisOptions
+from genesis.typing import IndexType, LaxFArrayType
 from genesis.utils.geom import (
+    T_to_pos_lookat_up,
     T_to_quat,
     T_to_trans,
     fisheye_pixels_to_rays,
     pos_lookat_up_to_T,
     trans_quat_to_T,
-    transform_by_quat,
     transform_by_trans_quat,
     transform_quat_by_quat,
 )
-from genesis.utils.misc import tensor_to_array
-from genesis.utils.warnings import warn_once
+from genesis.utils.misc import indices_to_mask, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer
 from genesis.vis.rasterizer_context import RasterizerContext
 
-from .base_sensor import KinematicSensorMetadataMixin, KinematicSensorMixin, OptionsT, Sensor, SharedSensorMetadata
+from .base_sensor import (
+    ArrayT,
+    KinematicSensorArrayMixin,
+    LinkPoseSensorMixin,
+    OptionsT,
+    Sensor,
+    SensorArray,
+)
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.utils.ring_buffer import TensorRingBuffer
-    from genesis.vis.batch_renderer import BatchRenderer
-    from genesis.vis.rasterizer import Rasterizer
-    from genesis.vis.rasterizer_context import RasterizerContext
-    from genesis.vis.raytracer import Raytracer
+    from genesis.engine.scene import Scene
+    from genesis.engine.simulator import Simulator
+
+    from .sensor_manager import SensorManager
 
 
 # ========================== Data Class ==========================
@@ -71,18 +70,11 @@ class CameraView(NamedTuple):
 
 
 class MinimalVisualizerWrapper:
-    """
-    Minimal visualizer wrapper for BatchRenderer camera sensors.
+    """A stand-in for the visualizer that BatchRenderer reads its cameras and rasterizer context from."""
 
-    BatchRenderer requires a visualizer-like object to provide camera information and context, but camera sensors don't
-    need the full visualizer functionality (viewer, UI, etc.). This wrapper provides just the minimal interface expected
-    by BatchRenderer while avoiding the overhead of creating a full visualizer instance.
-    """
-
-    def __init__(self, scene, sensors, vis_options):
+    def __init__(self, scene: "Scene", cameras: list["BatchRendererCameraWrapper"], vis_options: VisOptions):
         self.scene = scene
-        self._cameras = []  # Will be populated with camera wrappers
-        self._sensors = sensors  # Keep reference to sensors
+        self._cameras = cameras
 
         # Create a minimal rasterizer context for camera frustum visualization (required by BatchRenderer even though
         # cameras don't render frustums)
@@ -90,17 +82,22 @@ class MinimalVisualizerWrapper:
         self._context.build(scene)
         self._context.reset()
 
+    def destroy(self) -> None:
+        self._context.destroy()
+
 
 class BaseCameraWrapper:
-    """Base class for camera wrappers to reduce code duplication."""
+    """
+    The record of one camera a renderer backend reads: its intrinsics and its index among the sensors of the scene,
+    both fixed at build.
+    """
 
-    def __init__(self, sensor):
-        self.sensor = sensor
-        self.uid = sensor._idx
-        self.res = sensor._options.res
-        self.fov = sensor._options.fov
-        self.near = sensor._options.near
-        self.far = sensor._options.far
+    def __init__(self, sensor: "CameraSensor"):
+        self.uid = sensor.idx
+        self.res = sensor.options.res
+        self.fov = sensor.options.fov
+        self.near = sensor.options.near
+        self.far = sensor.options.far
 
 
 class RasterizerCameraWrapper(BaseCameraWrapper):
@@ -109,272 +106,304 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
     def __init__(self, sensor: "RasterizerCameraSensor"):
         super().__init__(sensor)
         self.aspect_ratio = self.res[0] / self.res[1]
-        self.model = sensor._options.model
+        self.model = sensor.options.model
         self.lens = sensor._lens
 
 
 class BatchRendererCameraWrapper(BaseCameraWrapper):
     """Wrapper object used by the batch renderer backend."""
 
-    def __init__(self, sensor: "BatchRendererCameraSensor"):
+    def __init__(self, sensor: "BatchRendererCameraSensor", n_envs: int):
         super().__init__(sensor)
-        self.idx = len(sensor._shared_metadata.sensors)  # Camera index in batch
-        self.model = sensor._options.model
+        self.n_envs = n_envs
+        self.model = sensor.options.model
 
-        # Initial pose
-        pos = torch.tensor(sensor._options.pos, dtype=gs.tc_float, device=gs.device)
-        lookat = torch.tensor(sensor._options.lookat, dtype=gs.tc_float, device=gs.device)
-        up = torch.tensor(sensor._options.up, dtype=gs.tc_float, device=gs.device)
-
-        # Store pos/lookat/up for later updates
+        pos = torch.tensor(sensor.options.pos, dtype=gs.tc_float, device=gs.device)
+        lookat = torch.tensor(sensor.options.lookat, dtype=gs.tc_float, device=gs.device)
+        up = torch.tensor(sensor.options.up, dtype=gs.tc_float, device=gs.device)
         self._pos = pos
-        self._lookat = lookat
-        self._up = up
         self.transform = pos_lookat_up_to_T(pos, lookat, up)
 
-    def get_pos(self):
-        """Get camera position (for batch renderer)."""
-        n_envs = self.sensor._manager.n_envs
-        if self._pos.ndim > 1 or n_envs == 0:
+    def set_transform(self, camera_T: torch.Tensor) -> None:
+        """Set the world pose of the camera, which the batch renderer reads at its next render."""
+        self.transform = camera_T
+        self._pos = T_to_trans(camera_T)
+
+    def get_pos(self) -> torch.Tensor:
+        """Return the camera position the batch renderer reads, per environment."""
+        if self._pos.ndim > 1 or self.n_envs == 0:
             return self._pos
-        return self._pos[None].expand((n_envs, -1))
+        return self._pos[None].expand((self.n_envs, -1))
 
-    def get_quat(self):
-        """Get camera quaternion (for batch renderer)."""
+    def get_quat(self) -> torch.Tensor:
+        """Return the camera quaternion the batch renderer reads, per environment."""
         quat = T_to_quat(self.transform)
-        n_envs = self.sensor._manager.n_envs
-        if quat.ndim > 1 or n_envs == 0:
+        if quat.ndim > 1 or self.n_envs == 0:
             return quat
-        return quat[None].expand((n_envs, -1))
+        return quat[None].expand((self.n_envs, -1))
 
 
-# ========================== Shared Metadata ==========================
+# ========================== Base Camera Array and Handle ==========================
 
 
-@dataclass
-class RasterizerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMetadata):
-    """Shared metadata for all Rasterizer cameras."""
-
-    # Rasterizer instance
-    renderer: "Rasterizer | None" = None
-    # RasterizerContext instance
-    context: "RasterizerContext | None" = None
-    # List of light dictionaries
-    lights: list[dict[str, Any]] | None = None
-    # List of RasterizerCameraSensor instances
-    sensors: list["RasterizerCameraSensor"] | None = None
-    # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
-    image_cache: dict[int, np.ndarray] | None = None
-    # Track when rasterizer cameras were last updated
-    last_render_timestep: int = -1
-
-    def destroy(self):
-        super().destroy()
-
-        if self.renderer is not None:
-            self.renderer.destroy()
-            self.renderer = None
-        if self.context is not None:
-            self.context.destroy()
-            self.context = None
-        self.lights = None
-        self.image_cache = None
-        self.sensors = None
-
-
-@dataclass
-class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMetadata):
-    """Shared metadata for all Raytracer cameras."""
-
-    # Raytracer instance
-    renderer: "Raytracer | None" = None
-    # Deduplicated light configurations added to the scene
-    lights: set[tuple] | None = None
-    # List of RaytracerCameraSensor instances
-    sensors: list["RaytracerCameraSensor"] | None = None
-    # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
-    image_cache: dict[int, np.ndarray] | None = None
-    # Track when raytracer cameras were last updated
-    last_render_timestep: int = -1
-
-    def destroy(self):
-        super().destroy()
-
-        self.renderer = None
-        self.lights = None
-        self.sensors = None
-        self.image_cache = None
-
-
-@dataclass
-class BatchRendererCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMetadata):
-    """Shared metadata for all Batch Renderer cameras."""
-
-    # BatchRenderer instance
-    renderer: "BatchRenderer | None" = None
-    # gs.List of lights
-    lights: Any | None = None
-    # List of BatchRendererCameraSensor instances
-    sensors: list["BatchRendererCameraSensor"] | None = None
-    # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
-    image_cache: dict[int, np.ndarray] | None = None
-    # Track when batch was last rendered
-    last_render_timestep: int = -1
-    # MinimalVisualizerWrapper instance
-    visualizer_wrapper: "MinimalVisualizerWrapper | None" = None
-
-    def destroy(self):
-        super().destroy()
-
-        self.renderer = None
-        self.lights = None
-        self.sensors = None
-        self.image_cache = None
-        self.visualizer_wrapper = None
-
-
-# ========================== Base Camera Sensor ==========================
-
-
-class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensorMetadata, CameraReturnType]):
+class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraReturnType]):
     """
-    Base class for camera sensors that render RGB images into an internal image_cache.
+    Array of the cameras of one backend, rendering an RGB frame per environment on read and keeping the frames between
+    reads.
 
-    This class centralizes:
-    - Attachment handling via KinematicSensorMixin
-    - The _stale flag used for auto-render-on-read
-    - Common Sensor cache integration (shape/dtype)
-    - Shared read() method returning torch tensors
+    A read renders a camera again once the scene stepped, a solver moved geometry or visual appearance changed since
+    its last render, and a reset drops every frame. A backend implements `_apply_camera_transform` and
+    `_render_current_state`.
     """
 
-    uses_ring_pipeline: ClassVar[bool] = False
+    # Cameras render on read (see read), so the per-step ring pipeline and the options it implements are refused
+    has_ring_pipeline: ClassVar[bool] = False
+    # Whether the backend renders every camera of the type in one pass (see _render_current_state)
+    has_batch_render: ClassVar[bool] = False
 
-    def __init__(self, options: "SensorOptions", *args):
-        # 'args' takes the arguments that the camera sensor of Nyx, written for the previous constructor, passes (see
-        # 'SensorManager.create_sensor'). `uses_ring_pipeline = False` triggers the generic delay / jitter / history
-        # rejection in `Sensor.__init__`.
-        super().__init__(options)
-        self._stale: bool = True
+    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+        super().__init__(sim, manager)
+        # The frame of each camera, (B, h, w, 3) uint8, released by destroy
+        self.images: list[torch.Tensor] = []
+        self._geometry_trackers: list[Tracker] = []
+        self._visual_subscriber: Subscriber | None = None
 
-    @property
-    def _link(self) -> "KinematicLink | None":
-        warn_once(self._manager, "'BaseCameraSensor._link' is deprecated. Use 'BaseCameraSensor.link' instead.")
-        return self.link
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
 
-    @_link.setter
-    def _link(self, link: "KinematicLink | None") -> None:
-        # Setting None detaches the camera, as the previous interface did
-        warn_once(self._manager, "Setting 'BaseCameraSensor._link' is deprecated. Track a detached camera yourself.")
-        self._entity_idx = -1 if link is None else link.entity.idx
-        self._link_idx = -1 if link is None else link.idx
+        n_envs_ = self.n_envs_
+        # Populate the inherited pose-offset tables from each camera's offset_T or (pos, lookat, up) so get_pos,
+        # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share one source of truth.
+        for i_s, sensor in enumerate(self._sensors):
+            options = sensor.options
+            if sensor.link is not None and options.offset_T is not None:
+                offset_T = torch.as_tensor(options.offset_T, dtype=gs.tc_float, device=gs.device)
+                offset_pos = offset_T[:3, 3]
+                offset_quat = T_to_quat(offset_T)
+            else:
+                offset_pos = torch.as_tensor(options.pos, dtype=gs.tc_float, device=gs.device)
+                lookat = torch.as_tensor(options.lookat, dtype=gs.tc_float, device=gs.device)
+                up = torch.as_tensor(options.up, dtype=gs.tc_float, device=gs.device)
+                offset_quat = T_to_quat(pos_lookat_up_to_T(offset_pos, lookat, up))
+            self.offsets_pos[:, i_s] = offset_pos
+            self.offsets_quat[:, i_s] = offset_quat
 
-    # ========================== Cache Integration (shared) ==========================
+        # The frames of each camera, written by the renders and served by the reads
+        for sensor in self._sensors:
+            w, h = sensor.options.res
+            self.images.append(torch.zeros((n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device))
 
-    def _get_return_format(self) -> tuple[tuple[int, ...], ...]:
-        w, h = self._options.res
-        return ((h, w, 3),)
+        # Track whether each camera's cached frame matches the current scene state
+        self._is_rendered = [False] * self.n_sensors
+        # Track solver geometry changes lazily (zero per-setter overhead, no back-reference on solvers) and subscribe
+        # to visual changes on render_context so setters outside a step invalidate cached frames automatically.
+        self._geometry_trackers = [solver.changelog.track(StateChange.GEOMETRY) for solver in self._sim.active_solvers]
+        self._visual_subscriber = Subscriber(
+            to=frozenset((StateChange.VISUAL,)), callback=lambda *args, **kwargs: self.forget_frames()
+        )
+        self._sim.render_context.subscribe(self._visual_subscriber)
 
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        return torch.uint8
+    def destroy(self) -> None:
+        if self._visual_subscriber is not None:
+            self._sim.render_context.unsubscribe(self._visual_subscriber)
+            self._visual_subscriber = None
+        self._geometry_trackers.clear()
+        self.images.clear()
+        super().destroy()
 
-    @classmethod
-    def _update_shared_cache(
-        cls,
-        shared_context: None,
-        shared_metadata: SharedSensorMetadata,
-        current_ground_truth_data_T: torch.Tensor,
-        ground_truth_data_timeline: "TensorRingBuffer | None",
-        measured_data_timeline: "TensorRingBuffer | None",
-        intermediate_cache: torch.Tensor,
-    ):
-        # No per-step cache update for cameras (handled lazily on read()). `BaseCameraSensor` declares
-        # `uses_ring_pipeline = False`, so the manager passes both timeline rings as ``None`` here.
-        pass
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        """Drop the frames of every camera."""
+        # FIXME: the frame cache keys on one flag per camera across the whole batch, so a partial-env reset invalidates
+        # every environment. Extend frame freshness tracking to be per-env so envs_idx only refreshes reset envs.
+        super().reset(envs_idx)
+        self.forget_frames()
 
-    @classmethod
-    def reset(cls, shared_metadata: SharedSensorMetadata, shared_ground_truth_cache: torch.Tensor, envs_idx):
-        super().reset(shared_metadata, shared_ground_truth_cache, envs_idx)
-        # Reset can restore a different state at the last rendered timestep, so force the next read to rerender.
-        # FIXME: the frame cache keys on a single timestep for the whole batch, so a partial-env reset invalidates
-        # every environment. Extend the caching mechanism to be env-aware so envs_idx only refreshes the reset envs.
-        shared_metadata.last_render_timestep = -1
+    # ========================== Pose & Markers ==========================
+
+    def _get_world_pose(
+        self, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        self._check_envs_idx(envs_idx)
+        is_scalar = isinstance(sensors_idx, (int, np.integer))
+        resolved = self._resolve_sensors_idx(sensors_idx)
+        sensor_sel: Any = resolved[0] if is_scalar else slice(None) if sensors_idx is None else list(resolved)
+        env_mask = indices_to_mask(envs_idx, boolean_mask=False)
+        offset_pos = self.offsets_pos[env_mask]
+        offset_quat = self.offsets_quat[env_mask]
+        n_envs_sel = offset_pos.shape[0]
+
+        links_pos = torch.zeros((n_envs_sel, self.n_sensors, 3), dtype=gs.tc_float, device=gs.device)
+        links_quat = torch.zeros((n_envs_sel, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
+        links_quat[..., 0] = 1.0
+        for group in self.solver_groups:
+            pos = group.solver.get_links_pos(links_idx=group.links_idx, envs_idx=envs_idx, relative=False, copy=None)
+            quat = group.solver.get_links_quat(links_idx=group.links_idx, envs_idx=envs_idx, relative=False, copy=None)
+            if self.n_envs == 0:
+                pos = pos[None]
+                quat = quat[None]
+            links_pos[:, group.sensor_cols] = pos
+            links_quat[:, group.sensor_cols] = quat
+
+        world_pos = transform_by_trans_quat(
+            offset_pos[:, sensor_sel], links_pos[:, sensor_sel], links_quat[:, sensor_sel]
+        )
+        world_quat = transform_quat_by_quat(offset_quat[:, sensor_sel], links_quat[:, sensor_sel])
+        if self.n_envs == 0:
+            world_pos = world_pos[0]
+            world_quat = world_quat[0]
+        return world_pos, world_quat
+
+    def get_pos(self, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """
+        Return the world position of the selected cameras.
+
+        Parameters
+        ----------
+        sensors_idx : IndexType | None, optional
+            Camera selection in ``[0, n_sensors)`` (all cameras when ``None``). Defaults to ``None``.
+        envs_idx : IndexType | None, optional
+            Environment selection for parallelized scenes (all environments when ``None``). Defaults to ``None``.
+        """
+        return self._get_world_pose(sensors_idx, envs_idx)[0]
+
+    def get_quat(self, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """
+        Return the world orientation of the selected cameras, looking down their -z axis.
+
+        Parameters
+        ----------
+        sensors_idx : IndexType | None, optional
+            Camera selection in ``[0, n_sensors)`` (all cameras when ``None``). Defaults to ``None``.
+        envs_idx : IndexType | None, optional
+            Environment selection for parallelized scenes (all environments when ``None``). Defaults to ``None``.
+        """
+        return self._get_world_pose(sensors_idx, envs_idx)[1]
+
+    def _apply_world_poses(self, indices: list[int]) -> None:
+        if not indices:
+            return
+        world_pos, world_quat = self._get_world_pose(indices)
+        for i_local, i_s in enumerate(indices):
+            self._apply_camera_transform(i_s, trans_quat_to_T(world_pos[..., i_local, :], world_quat[..., i_local, :]))
+
+    def _sync_static_camera_poses(self, sensors_idx: IndexType | None) -> None:
+        self._apply_world_poses(
+            [i_s for i_s in self._resolve_sensors_idx(sensors_idx) if self._sensors[i_s].link is None]
+        )
+
+    def set_pos_offset(
+        self,
+        pos_offset: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        super().set_pos_offset(pos_offset, sensors_idx, envs_idx)
+        self._sync_static_camera_poses(sensors_idx)
+        self.forget_frames()
+
+    def set_quat_offset(
+        self,
+        quat_offset: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        super().set_quat_offset(quat_offset, sensors_idx, envs_idx)
+        self._sync_static_camera_poses(sensors_idx)
+        self.forget_frames()
+
+    def _get_view(self, i_s: int) -> CameraView | None:
+        """Return the volume camera ``i_s`` sees, None for a camera whose view its options do not state."""
+        return None
 
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[StaticMeshBatch]:
         if not markers:
-            # A solid sphere at the center of projection
-            center_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
-            center_mesh.visual.vertex_colors = (190, 190, 190, 255)
-            meshes = [center_mesh]
-            # The view, translucent, apart so that it blends over the scene: the rays of the camera between two depths,
-            # through a grid of rings of the image, its outer ring sampling the boundary of the image.
-            view = self._get_view()
-            if view is not None:
-                N_SIDE, N_RINGS = 16, 8
-                width, height = self._options.res
-                # The image boundary in pixels from the top-left corner of the image, rows going down, around the
-                # principal point
-                if view.lens is None:
-                    center = np.array((0.5 * width, 0.5 * height))
-                else:
-                    (fx, _, cx), (_, fy, cy), _ = view.lens.intrinsics
-                    center = np.array((cx, cy))
-                if view.is_disk:
-                    angles = np.linspace(0.0, 2.0 * np.pi, 4 * N_SIDE, endpoint=False)
-                    image_boundary = center + 0.5 * min(width, height) * np.stack(
-                        (np.cos(angles), -np.sin(angles)), axis=-1
-                    )
-                else:
-                    sides_pos = np.linspace(0.0, 1.0, N_SIDE, endpoint=False)
-                    sides_end = np.ones_like(sides_pos)
-                    image_boundary = np.concatenate(
+            all_meshes: list[trimesh.Trimesh] = []
+            self._debug_geom_slices: list[tuple[int, slice]] = []
+            link_solvers: list[TrackableMixin] = []
+            for i_s in self._debug_sensors_idx:
+                sensor = self._sensors[i_s]
+                options = sensor.options
+                if sensor.link is not None and sensor.link.entity.solver not in link_solvers:
+                    link_solvers.append(sensor.link.entity.solver)
+                start = len(all_meshes)
+                # A solid sphere at the center of projection
+                center_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
+                center_mesh.visual.vertex_colors = (190, 190, 190, 255)
+                all_meshes.append(center_mesh)
+                # The view, translucent, apart so that it blends over the scene: the rays of the camera between two
+                # depths, through a grid of rings of the image, its outer ring sampling the boundary of the image.
+                view = self._get_view(i_s)
+                if view is not None:
+                    N_SIDE, N_RINGS = 16, 8
+                    width, height = options.res
+                    # The image boundary in pixels from the top-left corner of the image, rows going down, around the
+                    # principal point
+                    if view.lens is None:
+                        center = np.array((0.5 * width, 0.5 * height))
+                    else:
+                        (fx, _, cx), (_, fy, cy), _ = view.lens.intrinsics
+                        center = np.array((cx, cy))
+                    if view.is_disk:
+                        angles = np.linspace(0.0, 2.0 * np.pi, 4 * N_SIDE, endpoint=False)
+                        image_boundary = center + 0.5 * min(width, height) * np.stack(
+                            (np.cos(angles), -np.sin(angles)), axis=-1
+                        )
+                    else:
+                        sides_pos = np.linspace(0.0, 1.0, N_SIDE, endpoint=False)
+                        sides_end = np.ones_like(sides_pos)
+                        image_boundary = np.concatenate(
+                            (
+                                np.stack((width * sides_pos, height * sides_end), axis=-1),
+                                np.stack((width * sides_end, height * (1.0 - sides_pos)), axis=-1),
+                                np.stack((width * (1.0 - sides_pos), 0.0 * sides_end), axis=-1),
+                                np.stack((0.0 * sides_end, height * sides_pos), axis=-1),
+                            )
+                        )
+                    n_boundary = len(image_boundary)
+                    rings_pos = center + np.arange(1, N_RINGS + 1)[:, None, None] / N_RINGS * (image_boundary - center)
+                    image_pos = np.concatenate((center[None], rings_pos.reshape((-1, 2))))
+                    # The rays in the frame of the camera of OpenCV, then in that of the camera, looking along -z with
+                    # y up
+                    if view.lens is None:
+                        f = 0.5 * height / np.tan(np.deg2rad(options.fov / 2.0))
+                        rays_dir = np.concatenate(((image_pos - center) / f, np.ones((len(image_pos), 1))), axis=-1)
+                    else:
+                        rays_dir, _ = fisheye_pixels_to_rays(image_pos, (fx, fy, cx, cy), view.lens.distortion)
+                    rays_dir[:, 1:] *= -1.0
+                    rays_dir /= np.linalg.norm(rays_dir, axis=-1, keepdims=True) if view.is_radial else -rays_dir[:, 2:]
+                    # A cap at each depth, a fan around the line of sight then a strip between consecutive rings, and
+                    # the strip between the outer rings of the caps.
+                    i_v = np.arange(n_boundary)
+                    i_v_next = (i_v + 1) % n_boundary
+                    cap_faces = [np.stack((np.zeros_like(i_v), 1 + i_v, 1 + i_v_next), axis=-1)]
+                    for ring_start in range(1, 1 + (N_RINGS - 1) * n_boundary, n_boundary):
+                        ring_v, ring_v_next = ring_start + i_v, ring_start + i_v_next
+                        cap_faces.append(np.stack((ring_v, ring_v + n_boundary, ring_v_next), axis=-1))
+                        cap_faces.append(
+                            np.stack((ring_v_next, ring_v + n_boundary, ring_v_next + n_boundary), axis=-1)
+                        )
+                    cap_faces = np.concatenate(cap_faces)
+                    n_cap = len(image_pos)
+                    outer_v, outer_v_next = n_cap - n_boundary + i_v, n_cap - n_boundary + i_v_next
+                    side_faces = np.concatenate(
                         (
-                            np.stack((width * sides_pos, height * sides_end), axis=-1),
-                            np.stack((width * sides_end, height * (1.0 - sides_pos)), axis=-1),
-                            np.stack((width * (1.0 - sides_pos), 0.0 * sides_end), axis=-1),
-                            np.stack((0.0 * sides_end, height * sides_pos), axis=-1),
+                            np.stack((outer_v, outer_v + n_cap, outer_v_next), axis=-1),
+                            np.stack((outer_v_next, outer_v + n_cap, outer_v_next + n_cap), axis=-1),
                         )
                     )
-                n_boundary = len(image_boundary)
-                rings_pos = center + np.arange(1, N_RINGS + 1)[:, None, None] / N_RINGS * (image_boundary - center)
-                image_pos = np.concatenate((center[None], rings_pos.reshape((-1, 2))))
-                # The rays in the frame of the camera of OpenCV, then in that of the camera, looking along -z with y up
-                if view.lens is None:
-                    f = 0.5 * height / np.tan(np.deg2rad(self._options.fov / 2.0))
-                    rays_dir = np.concatenate(((image_pos - center) / f, np.ones((len(image_pos), 1))), axis=-1)
-                else:
-                    rays_dir, _ = fisheye_pixels_to_rays(image_pos, (fx, fy, cx, cy), view.lens.distortion)
-                rays_dir[:, 1:] *= -1.0
-                rays_dir /= np.linalg.norm(rays_dir, axis=-1, keepdims=True) if view.is_radial else -rays_dir[:, 2:]
-                # A cap at each depth, a fan around the line of sight then a strip between consecutive rings, and the
-                # strip between the outer rings of the caps.
-                i_v = np.arange(n_boundary)
-                i_v_next = (i_v + 1) % n_boundary
-                cap_faces = [np.stack((np.zeros_like(i_v), 1 + i_v, 1 + i_v_next), axis=-1)]
-                for ring_start in range(1, 1 + (N_RINGS - 1) * n_boundary, n_boundary):
-                    ring_v, ring_v_next = ring_start + i_v, ring_start + i_v_next
-                    cap_faces.append(np.stack((ring_v, ring_v + n_boundary, ring_v_next), axis=-1))
-                    cap_faces.append(np.stack((ring_v_next, ring_v + n_boundary, ring_v_next + n_boundary), axis=-1))
-                cap_faces = np.concatenate(cap_faces)
-                n_cap = len(image_pos)
-                outer_v, outer_v_next = n_cap - n_boundary + i_v, n_cap - n_boundary + i_v_next
-                side_faces = np.concatenate(
-                    (
-                        np.stack((outer_v, outer_v + n_cap, outer_v_next), axis=-1),
-                        np.stack((outer_v_next, outer_v + n_cap, outer_v_next + n_cap), axis=-1),
+                    # The winding is made outward for the renderers culling back faces once validation has merged the
+                    # near cap into the center of projection, for a depth of zero.
+                    view_mesh = trimesh.Trimesh(
+                        np.concatenate([depth * rays_dir for depth in view.depths]),
+                        np.concatenate((cap_faces[:, ::-1], cap_faces + n_cap, side_faces)),
+                        validate=True,
                     )
-                )
-                # The winding is made outward for the renderers culling back faces once validation has merged the near
-                # cap into the center of projection, for a depth of zero.
-                view_mesh = trimesh.Trimesh(
-                    np.concatenate([depth * rays_dir for depth in view.depths]),
-                    np.concatenate((cap_faces[:, ::-1], cap_faces + n_cap, side_faces)),
-                    validate=True,
-                )
-                view_mesh.fix_normals()
-                view_mesh.visual.vertex_colors = (255, 255, 255, 38)
-                meshes.append(view_mesh)
-            n_envs_ = self._manager.n_envs_
+                    view_mesh.fix_normals()
+                    view_mesh.visual.vertex_colors = (255, 255, 255, 38)
+                    all_meshes.append(view_mesh)
+                self._debug_geom_slices.append((i_s, slice(start, len(all_meshes))))
+            n_envs_ = self.n_envs_
+            invalidated_by = {**dict.fromkeys(link_solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
             markers = (
                 StaticMeshBatch(
                     geometries=tuple(
@@ -385,165 +414,264 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
                             normals_ref=ArrayRef(mesh.vertex_normals),
                             faces_ref=ArrayRef(mesh.faces),
                         )
-                        for mesh in meshes
+                        for mesh in all_meshes
                     ),
-                    pos=torch.zeros((n_envs_, len(meshes), 3), dtype=gs.tc_float, device=gs.device),
-                    quat=torch.zeros((n_envs_, len(meshes), 4), dtype=gs.tc_float, device=gs.device),
-                    is_active=torch.ones((n_envs_, len(meshes)), dtype=gs.tc_bool, device=gs.device),
-                    # The camera follows its link, if any
-                    invalidated_by={self: (StateChange.MODEL,)}
-                    if self.link is None
-                    else {self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    pos=torch.zeros((n_envs_, len(all_meshes), 3), dtype=gs.tc_float, device=gs.device),
+                    quat=torch.zeros((n_envs_, len(all_meshes), 4), dtype=gs.tc_float, device=gs.device),
+                    is_active=torch.ones((n_envs_, len(all_meshes)), dtype=gs.tc_bool, device=gs.device),
+                    # Each camera follows its link, if any
+                    invalidated_by=invalidated_by,
                 ),
             )
+        world_pos, world_quat = self._get_world_pose(self._debug_sensors_idx, envs_idx)
         pos, quat = markers[0].pos, markers[0].quat
-        pos[envs_idx] = self.get_pos(envs_idx)[..., None, :]
-        quat[envs_idx] = self.get_quat(envs_idx)[..., None, :]
+        env_sel = slice(None) if envs_idx is None else envs_idx
+        for i_local, (_, geom_slice) in enumerate(self._debug_geom_slices):
+            pos[env_sel, geom_slice] = world_pos[..., i_local : i_local + 1, :]
+            quat[env_sel, geom_slice] = world_quat[..., i_local : i_local + 1, :]
         return markers
-
-    def _get_view(self) -> CameraView | None:
-        """Return the volume the camera sees, None for a camera whose view its options do not state, such as one whose
-        lens a profile defines, which then draws itself alone."""
-        return None
-
-    @gs.assert_built
-    def get_pos(self, envs_idx=None) -> torch.Tensor:
-        """Return the position of the camera in the world.
-
-        `envs_idx` selects the environments, all of them if None. A camera attached to a link follows it at the offset
-        its options state, and a fixed one stands at `pos`.
-        """
-        if self.link is None:
-            return torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-        if self._options.offset_T is None:
-            offset_pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-        else:
-            offset_pos = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)[:3, 3]
-        link_pos = self.link.get_pos(envs_idx, relative=False)
-        link_quat = self.link.get_quat(envs_idx, relative=False)
-        return transform_by_trans_quat(offset_pos.expand(link_pos.shape), link_pos, link_quat)
-
-    @gs.assert_built
-    def get_quat(self, envs_idx=None) -> torch.Tensor:
-        """Return the orientation of the camera in the world, the camera looking down its -z axis (see 'get_pos')."""
-        if self.link is None or self._options.offset_T is None:
-            pos, lookat, up = (
-                torch.tensor(value, dtype=gs.tc_float, device=gs.device)
-                for value in (self._options.pos, self._options.lookat, self._options.up)
-            )
-            offset_quat = T_to_quat(pos_lookat_up_to_T(pos, lookat, up))
-        else:
-            offset_quat = T_to_quat(torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device))
-        if self.link is None:
-            return offset_quat
-        link_quat = self.link.get_quat(envs_idx, relative=False)
-        return transform_quat_by_quat(offset_quat.expand(link_quat.shape), link_quat)
 
     # ========================== Attachment handling ==========================
 
-    @gs.assert_built
-    def move_to_attach(self):
-        """
-        Move the camera to follow the currently attached rigid link.
-
-        Uses a shared transform computation and delegates to _apply_camera_transform().
-        """
-        if self.link is None:
+    def move_to_attach(self, sensors_idx: IndexType | None = None) -> None:
+        """Move the selected attached cameras to their link pose composed with their offset."""
+        attached = [i_s for i_s in self._resolve_sensors_idx(sensors_idx) if self._sensors[i_s].link is not None]
+        if isinstance(sensors_idx, (int, np.integer)) and not attached:
             gs.raise_exception("Camera not attached to any rigid link.")
-        self._apply_camera_transform(trans_quat_to_T(self.get_pos(), self.get_quat()))
+        self._apply_world_poses(attached)
 
     # ========================== Hooks for subclasses ==========================
 
-    def _apply_camera_transform(self, camera_T: torch.Tensor):
-        """Apply the computed camera transform to the backend-specific camera representation."""
-        raise NotImplementedError
+    def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
+        """Set the world pose of camera ``i_s`` in the backend."""
+        raise NotImplementedError(f"{type(self).__name__} has not implemented `_apply_camera_transform()`.")
 
-    def _render_current_state(self):
-        """Perform the actual render for the current state; subclasses must implement."""
-        raise NotImplementedError
-
-    # ========================== Shared read() ==========================
-
-    def _get_image_cache_entry(self):
-        """Return this sensor's entry in the shared image cache."""
-        return self._shared_metadata.image_cache[self._idx]
-
-    def _ensure_rendered_for_current_state(self):
-        """Ensure this camera has an up-to-date render before reading.
-        Base handles staleness and timestamps; subclasses implement _render_current_state().
+    def _render_current_state(self, i_s: int) -> None:
         """
-        scene = self._manager.sim.scene
+        Render the current state of the scene for camera ``i_s`` into ``self.images[i_s]``, in every environment.
 
-        # If the scene time advanced, mark all cameras as stale
-        if self._shared_metadata.last_render_timestep != scene.sim.cur_step_global:
-            if self._shared_metadata.sensors is not None:
-                for sensor in self._shared_metadata.sensors:
-                    sensor._stale = True
-            self._shared_metadata.last_render_timestep = scene.sim.cur_step_global
+        A backend with `has_batch_render` also writes the frames of the other cameras of the type into their images.
+        """
+        raise NotImplementedError(f"{type(self).__name__} has not implemented `_render_current_state()`.")
 
-        # If this camera is not stale, cache is considered fresh
-        if not self._stale:
-            return
+    # ========================== Reads ==========================
 
-        # Update camera pose only when attached; detached cameras keep their last world pose
-        if self.link is not None:
-            self.move_to_attach()
+    def forget_frames(self) -> None:
+        """
+        Drop the cached frames of every camera.
 
-        # Call subclass-specific render
-        self._render_current_state()
+        The next read renders them again. A reset, a geometry/visual change, or a backend whose camera moved calls it.
+        """
+        self._is_rendered[:] = [False] * self.n_sensors
 
-        # Mark as fresh
-        self._stale = False
+    def _render(self, i_s: int, envs_idx: IndexType | None, *, copy: bool | None = True) -> torch.Tensor:
+        """
+        Return the frames of camera ``i_s`` in the selected environments (all of them when None), after rendering
+        them again if the scene stepped or changed after the last render.
+        """
+        self._check_envs_idx(envs_idx)
+        if any(tracker.is_modified() for tracker in self._geometry_trackers):
+            for tracker in self._geometry_trackers:
+                tracker.pull()
+            self.forget_frames()
 
-    def _sanitize_envs_idx(self, envs_idx):
-        """Sanitize envs_idx to valid indices."""
-        if envs_idx is None:
-            return None
-        if isinstance(envs_idx, (int, np.integer)):
-            return envs_idx
-        return np.asarray(envs_idx)
+        if not self._is_rendered[i_s]:
+            cameras_idx = list(range(self.n_sensors)) if self.has_batch_render else [i_s]
+            # Only an attached camera moves here. A detached one keeps its last world pose
+            self.move_to_attach(cameras_idx)
+            self._render_current_state(i_s)
+            for j_s in cameras_idx:
+                self._is_rendered[j_s] = True
+        images = self.images[i_s]
+        mask = indices_to_mask(envs_idx, boolean_mask=False, allow_fancy=copy is not False)
+        frames = images[mask]
+        if copy is True and not any(isinstance(entry, torch.Tensor) for entry in mask):
+            frames = frames.clone()
+        return frames
+
+    def read(
+        self,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+        *,
+        is_ground_truth: bool = False,
+        copy: bool | None = True,
+    ) -> CameraReturnType:
+        """
+        Return the RGB frames of the selected cameras in ``envs_idx`` from the current state of the scene.
+
+        When ``sensors_idx`` is an integer, ``rgb`` has shape ``([B,] h, w, 3)``. Otherwise ``rgb`` has shape
+        ``([B,] n_cameras, h, w, 3)`` when the selected cameras share one resolution, or ``([B,] total_pixels, 3)``
+        when resolutions differ. The ground truth of a camera is its frame.
+        """
+        self._check_envs_idx(envs_idx)
+        is_scalar = isinstance(sensors_idx, (int, np.integer))
+        resolved = self._resolve_sensors_idx(sensors_idx)
+        if is_scalar:
+            frames = self._render(resolved[0], envs_idx, copy=copy)
+            if self.n_envs == 0:
+                frames = frames[0]
+            return CameraReturnType(rgb=frames)
+
+        if copy is False:
+            gs.raise_exception("Allocating memory is necessary but 'copy=False'.")
+        frames = [self._render(i_s, envs_idx, copy=None) for i_s in resolved]
+        if not frames:
+            return CameraReturnType(rgb=None)
+        if all(f.shape == frames[0].shape for f in frames[1:]):
+            rgb = torch.stack(frames, dim=1)
+        else:
+            rgb = torch.cat([f.reshape((f.shape[0], -1, 3)) for f in frames], dim=1)
+        if self.n_envs == 0:
+            rgb = rgb[0]
+        return CameraReturnType(rgb=rgb)
+
+
+class CameraSensor(LinkPoseSensorMixin, Sensor[OptionsT, ArrayT]):
+    """Handle of one camera: `read` renders its RGB frame from the current state of the scene."""
 
     @gs.assert_built
-    def read(self, envs_idx=None) -> CameraReturnType:
-        """Render if needed, then read the cached image from the backend-specific cache."""
-        self._ensure_rendered_for_current_state()
-        cached_image = self._get_image_cache_entry()
-        return _camera_read_from_image_cache(self, cached_image, envs_idx, to_numpy=False)
+    def get_pos(self, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """Return the position of the camera in the world."""
+        return self._array.get_pos(self._idx_local, envs_idx)
 
+    @gs.assert_built
+    def get_quat(self, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """Return the orientation of the camera in the world, looking down its -z axis."""
+        return self._array.get_quat(self._idx_local, envs_idx)
 
-# ========================== Camera Sensor Helpers ==========================
-def _camera_read_from_image_cache(sensor, cached_image, envs_idx, *, to_numpy: bool) -> CameraReturnType:
-    """
-    Shared helper to convert a cached RGB image array into CameraReturnType with correct env handling.
-
-    Parameters
-    ----------
-    sensor : any camera sensor with _manager and _return_data_cls
-    cached_image : np.ndarray | torch.Tensor
-        Image cache for this camera, shaped (B, H, W, 3) or (H, W, 3) depending on n_envs.
-    envs_idx : None | int | sequence
-        Environment index/indices to select.
-    to_numpy : bool
-        If True and cached_image is a torch Tensor, convert to numpy first.
-    """
-    if to_numpy and isinstance(cached_image, torch.Tensor):
-        cached_image = tensor_to_array(cached_image)
-
-    if envs_idx is None:
-        if sensor._manager.n_envs == 0:
-            return sensor._return_data_cls(rgb=cached_image[0])
-        return sensor._return_data_cls(rgb=cached_image)
-    if isinstance(envs_idx, (int, np.integer)):
-        return sensor._return_data_cls(rgb=cached_image[envs_idx])
-    return sensor._return_data_cls(rgb=cached_image[envs_idx])
+    @gs.assert_built
+    def move_to_attach(self) -> None:
+        """Move the camera to the pose of the link it is attached to, composed with its offset."""
+        self._array.move_to_attach(self._idx_local)
 
 
 # ========================== Rasterizer Camera Sensor ==========================
 
 
-class RasterizerCameraSensor(
-    BaseCameraSensor, Sensor[RasterizerCameraOptions, None, RasterizerCameraSharedMetadata, CameraReturnType]
-):
+class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
+    """
+    Array of the rasterizer cameras, rendering with OpenGL.
+
+    With a viewer they render through its rasterizer and context. Without one they render through an offscreen
+    rasterizer and context of their own.
+    """
+
+    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+        super().__init__(sim, manager)
+        self.renderer: Rasterizer | None = None
+        self.context: RasterizerContext | None = None
+        # Whether the renderer and the context are the array's own, those of the viewer staying with the viewer
+        self._is_renderer_owned = False
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        scene = self._sim.scene
+        if scene.viewer is not None:
+            self.context = scene.visualizer.context
+            self.renderer = scene.visualizer.rasterizer
+        else:
+            if not scene.sim.rigid_only and scene.n_envs > 1:
+                gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
+            if scene.n_envs > 1:
+                gs.logger.warning(
+                    "Rasterizer with n_envs > 1 is slow as it doesn't do batched rendering consider using "
+                    "BatchRenderer instead."
+                )
+            vis_options = VisOptions(
+                show_world_frame=False,
+                show_cameras=False,
+                rendered_envs_idx=range(max(self.n_envs_, 1)),
+            )
+            self.context = RasterizerContext(vis_options)
+            self.context.build(scene)
+            self.context.reset()
+            self.renderer = Rasterizer(viewer=None, context=self.context)
+            self.renderer.build()
+            self._is_renderer_owned = True
+
+        self._camera_wrappers = [RasterizerCameraWrapper(sensor) for sensor in self._sensors]
+        self._is_camera_registered = [False] * self.n_sensors
+        # The viewer's rasterizer takes the cameras at the first render, its visualizer being built after the sensors
+        if self.renderer.offscreen:
+            for i_s in range(self.n_sensors):
+                self._ensure_camera_registered(i_s)
+
+    def forget_frames(self) -> None:
+        super().forget_frames()
+        # The context syncs with the simulation once per step, so a reset or setter change must clear that
+        if self.context is not None:
+            self.context.reset()
+
+    def destroy(self) -> None:
+        if self._is_renderer_owned:
+            self.renderer.destroy()
+            self.context.destroy()
+            self._is_renderer_owned = False
+        self.renderer = None
+        self.context = None
+        super().destroy()
+
+    def _get_view(self, i_s: int) -> CameraView:
+        sensor = self._sensors[i_s]
+        options = sensor.options
+        return CameraView(
+            depths=(options.near, options.far),
+            lens=sensor._lens,
+            is_disk=False,
+            is_radial=sensor._lens is not None,
+        )
+
+    def _ensure_camera_registered(self, i_s: int) -> None:
+        """Register camera ``i_s`` and its lights with the renderer, once."""
+        if self._is_camera_registered[i_s]:
+            return
+
+        sensor = self._sensors[i_s]
+        options = sensor.options
+        for light_config in options.lights:
+            color = light_config.get("color", (1.0, 1.0, 1.0))
+            intensity = light_config.get("intensity", 1.0)
+            if light_config.get("type", "directional") == "point":
+                pos = light_config.get("pos", (0.0, 0.0, 5.0))
+                self.context.add_light(PointLight(pos=pos, color=color, intensity=intensity))
+            else:
+                direction = light_config.get("dir", (0.0, 0.0, -1.0))
+                self.context.add_light(DirectionalLight(dir=direction, color=color, intensity=intensity))
+
+        camera_wrapper = self._camera_wrappers[i_s]
+        self.renderer.add_camera(camera_wrapper)
+
+        pos, quat = self._get_world_pose(i_s)
+        camera_wrapper.transform = tensor_to_array(trans_quat_to_T(pos, quat))
+        self.renderer.update_camera(camera_wrapper)
+        self._is_camera_registered[i_s] = True
+
+    def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
+        self._ensure_camera_registered(i_s)
+        camera_wrapper = self._camera_wrappers[i_s]
+        camera_wrapper.transform = tensor_to_array(camera_T)
+        self.renderer.update_camera(camera_wrapper)
+
+    def _render_current_state(self, i_s: int) -> None:
+        self._ensure_camera_registered(i_s)
+
+        self.renderer.update_scene()
+        rgb_arr, _, _, _ = self.renderer.render_camera(
+            self._camera_wrappers[i_s], rgb=True, depth=False, segmentation=False, normal=False, split_envs=True
+        )
+
+        # Ensure contiguous layout because the rendered array may have negative strides.
+        rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
+
+        if rgb_tensor.ndim == 3:
+            # Single environment rendered - add batch dimension.
+            rgb_tensor = rgb_tensor.unsqueeze(0)
+        self.images[i_s].copy_(rgb_tensor)
+
+
+class RasterizerCameraSensor(CameraSensor[RasterizerCameraOptions, RasterizerCameraSensorArray]):
     """
     Rasterizer camera sensor using OpenGL-based rendering.
 
@@ -553,306 +681,104 @@ class RasterizerCameraSensor(
 
     def __init__(self, options: RasterizerCameraOptions):
         super().__init__(options)
-        self._options: RasterizerCameraOptions
         # The lens of a fisheye camera, equidistant without calibration, None for a pinhole camera
         self._lens = options.lens
         if options.model == "fisheye" and options.lens is None:
             self._lens = FisheyeLens.equidistant(options.res, options.fov)
-        self._camera_node = None
-        self._camera_target = None
-        self._camera_wrapper = None
-        self._is_camera_registered = False
-
-    # ========================== Sensor Lifecycle ==========================
-
-    @gs.assert_unbuilt
-    def build(self):
-        """Initialize the rasterizer and register this camera."""
-        super().build()
-
-        scene = self._manager.sim.scene
-
-        if self._shared_metadata.sensors is None:
-            self._shared_metadata.sensors = []
-            self._shared_metadata.lights = gs.List()
-            self._shared_metadata.image_cache = {}
-
-            # If a viewer is active, reuse its windowed OpenGL context for both offscreen and onscreen rendering, rather
-            # than creating a separate headless context which is fragile.
-            if scene.viewer is not None:
-                self._shared_metadata.context = scene.visualizer.context
-                self._shared_metadata.renderer = scene.visualizer.rasterizer
-            else:
-                # No viewer - create standalone rasterizer with offscreen context
-                self._shared_metadata.context = self._create_standalone_context(scene)
-                self._shared_metadata.renderer = Rasterizer(viewer=None, context=self._shared_metadata.context)
-                self._shared_metadata.renderer.build()
-
-        self._shared_metadata.sensors.append(self)
-
-        # Register camera now if standalone (offscreen), or defer to first render if using visualizer's rasterizer
-        # (visualizer isn't built yet at sensor.build() time)
-        if self._shared_metadata.renderer.offscreen:
-            self._ensure_camera_registered()
-
-        w, h = self._options.res
-        self._shared_metadata.image_cache[self._idx] = torch.zeros(
-            (self._manager.n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device
-        )
-
-    @classmethod
-    def reset(cls, shared_metadata: SharedSensorMetadata, shared_ground_truth_cache: torch.Tensor, envs_idx):
-        super().reset(shared_metadata, shared_ground_truth_cache, envs_idx)
-        # The context syncs with the simulation once per step, so a reset at the last synced step must clear that
-        shared_metadata.context.reset()
-
-    def _ensure_camera_registered(self):
-        """Register this camera with the renderer (no-op if already registered)."""
-        if self._is_camera_registered:
-            return
-
-        # Add lights from options to the context
-        for light_config in self._options.lights:
-            if self._shared_metadata.lights is not None:
-                light_dict = self._convert_light_config_to_rasterizer(light_config)
-                self._shared_metadata.context.add_light(light_dict)
-
-        if self._camera_wrapper is None:
-            self._camera_wrapper = RasterizerCameraWrapper(self)
-        self._shared_metadata.renderer.add_camera(self._camera_wrapper)
-        self._update_camera_pose()
-        self._is_camera_registered = True
-
-    def _create_standalone_context(self, scene):
-        """Create a simplified RasterizerContext for camera sensors."""
-        if not scene.sim.rigid_only and scene.n_envs > 1:
-            gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
-        if scene.n_envs > 1:
-            gs.logger.warning(
-                "Rasterizer with n_envs > 1 is slow as it doesn't do batched rendering consider using BatchRenderer "
-                "instead."
-            )
-        vis_options = VisOptions(
-            show_world_frame=False,
-            show_cameras=False,
-            rendered_envs_idx=range(max(self._manager.n_envs_, 1)),
-        )
-
-        context = RasterizerContext(vis_options)
-        context.build(scene)
-        context.reset()
-        return context
-
-    @staticmethod
-    def _convert_light_config_to_rasterizer(light_config):
-        """Convert a light config dict to a typed light options object for the rasterizer."""
-        from genesis.options.vis import DirectionalLight, PointLight
-
-        light_type = light_config.get("type", "directional")
-        color = light_config.get("color", (1.0, 1.0, 1.0))
-        intensity = light_config.get("intensity", 1.0)
-
-        if light_type == "point":
-            pos = light_config.get("pos", (0.0, 0.0, 5.0))
-            return PointLight(pos=pos, color=color, intensity=intensity)
-        else:
-            dir = light_config.get("dir", (0.0, 0.0, -1.0))
-            return DirectionalLight(dir=dir, color=color, intensity=intensity)
-
-    def _update_camera_pose(self) -> None:
-        """Update camera pose based on options."""
-        pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-        lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
-        up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
-
-        # If attached to a link, pos is an offset from the link origin in the link frame
-        pos_world = (
-            pos
-            if self.link is None
-            else transform_by_quat(pos, self.link.get_quat(relative=False)) + self.link.get_pos(relative=False)
-        )
-
-        transform = pos_lookat_up_to_T(pos_world, lookat, up)
-        self._camera_wrapper.transform = tensor_to_array(transform)
-        self._shared_metadata.renderer.update_camera(self._camera_wrapper)
-
-    def _get_view(self) -> CameraView:
-        """Return the view of the camera between its clipping planes (see 'BaseCameraSensor._get_view')."""
-        return CameraView(
-            depths=(self._options.near, self._options.far),
-            lens=self._lens,
-            is_disk=False,
-            is_radial=self._lens is not None,
-        )
-
-    def _apply_camera_transform(self, camera_T: torch.Tensor):
-        """Update rasterizer camera wrapper from a world transform."""
-        self._ensure_camera_registered()
-        self._camera_wrapper.transform = tensor_to_array(camera_T)
-        self._shared_metadata.renderer.update_camera(self._camera_wrapper)
-
-    def _render_current_state(self):
-        """Perform the actual render for the current state."""
-        self._ensure_camera_registered()
-
-        self._shared_metadata.renderer.update_scene()
-        rgb_arr, _, _, _ = self._shared_metadata.renderer.render_camera(
-            self._camera_wrapper, rgb=True, depth=False, segmentation=False, normal=False, split_envs=True
-        )
-
-        # Ensure contiguous layout because the rendered array may have negative strides.
-        rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
-
-        if len(rgb_tensor.shape) == 3:
-            # Single environment rendered - add batch dimension.
-            rgb_tensor = rgb_tensor.unsqueeze(0)
-        self._shared_metadata.image_cache[self._idx][:] = rgb_tensor
 
 
 # ========================== Raytracer Camera Sensor ==========================
-class RaytracerCameraSensor(
-    BaseCameraSensor, Sensor[RaytracerCameraOptions, None, RaytracerCameraSharedMetadata, CameraReturnType]
-):
-    """
-    Raytracer camera sensor using LuisaRender path tracing.
-    """
 
-    def __init__(self, options: RaytracerCameraOptions):
-        super().__init__(options)
-        self._options: RaytracerCameraOptions
-        self._camera_obj = None
 
-    def _get_view(self) -> CameraView:
-        """Return the view of the camera up to its plane in focus (see 'BaseCameraSensor._get_view')."""
-        return CameraView(depths=(0.0, self._options.focus_dist), lens=None, is_disk=False, is_radial=False)
+class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
+    """Array of the raytracer cameras, each a camera of the visualizer's LuisaRender path tracer."""
 
-    @gs.assert_unbuilt
-    def build(self) -> None:
-        """Register a raytracer camera that reuses the visualizer pipeline."""
-        super().build()
+    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+        super().__init__(sim, manager)
+        self._camera_objs: list = []
 
-        scene = self._manager.sim.scene
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        scene = self._sim.scene
         visualizer = scene.visualizer
-
-        renderer = getattr(visualizer, "raytracer", None)
-        if renderer is None:
+        if visualizer.raytracer is None:
             gs.raise_exception(
                 "RaytracerCameraSensor requires the scene to be created with `renderer=gs.renderers.RayTracer(...)`."
             )
-
-        # Multi-environment rendering is not yet supported for Raytracer cameras
-        n_envs = self._manager.n_envs
-        if n_envs > 1:
+        if self.n_envs > 1:
             gs.raise_exception(
-                f"Raytracer camera sensors do not support multi-environment rendering (n_envs={n_envs}). "
+                f"Raytracer camera sensors do not support multi-environment rendering (n_envs={self.n_envs}). "
                 "Use BatchRenderer camera sensors for batched rendering."
             )
 
-        if self._shared_metadata.sensors is None:
-            self._shared_metadata.sensors = []
-            self._shared_metadata.lights = set()
-            self._shared_metadata.image_cache = {}
-            self._shared_metadata.renderer = renderer
+        lights_seen: set[tuple] = set()
+        self._camera_objs = []
+        for i_s, sensor in enumerate(self._sensors):
+            options = sensor.options
+            # Add deduplicated lights from options as mesh lights to the scene
+            for light_config in options.lights:
+                color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
+                intensity = light_config.get("intensity", 1.0)
+                radius = light_config.get("radius", 0.5)
+                light_pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
+                revert_dir = light_config.get("revert_dir", False)
+                double_sided = light_config.get("double_sided", False)
+                cutoff = light_config.get("cutoff", 180.0)
+                light_key = (color, intensity, radius, light_pos, revert_dir, double_sided, cutoff)
+                if light_key not in lights_seen:
+                    lights_seen.add(light_key)
+                    scene.add_mesh_light(
+                        morph=gs.morphs.Sphere(pos=light_pos, radius=radius),
+                        color=(*color, 1.0),
+                        intensity=intensity,
+                        revert_dir=revert_dir,
+                        double_sided=double_sided,
+                        cutoff=cutoff,
+                    )
 
-        self._shared_metadata.sensors.append(self)
-
-        # Add lights from options as mesh lights to the scene
-        scene = self._manager.sim.scene
-        for light_config in self._options.lights:
-            self._add_light_as_mesh_light(scene, light_config)
-
-        # Compute world pose for the camera
-        pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-        lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
-        up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
-
-        # If attached to a link, transform pos to world coordinates
-        pos_world, lookat_world, up_world = pos, lookat, up
-        if self.link is not None:
-            link_pos = self.link.get_pos(relative=False).squeeze(0)
-            link_quat = self.link.get_quat(relative=False).squeeze(0)
-
-            # Apply pos directly as offset from link
-            pos_world = transform_by_trans_quat(pos, link_pos, link_quat)
-
-            # Transform lookat and up (no rotation offset since rotation is defined by lookat/up)
-            lookat_world = transform_by_trans_quat(lookat, link_pos, link_quat)
-            up_world = transform_by_quat(up, link_quat)
-
-        lens = None
-        if self._options.model == "thinlens":
-            lens = ThinLens(
-                aperture=self._options.aperture,
-                focal_len=self._options.focal_len,
-                focus_dist=self._options.focus_dist,
+            pos_world, quat_world = self._get_world_pose(i_s)
+            camera_T = trans_quat_to_T(pos_world, quat_world)
+            pos, lookat, up = T_to_pos_lookat_up(tensor_to_array(camera_T[0] if self.n_envs > 0 else camera_T))
+            lens = None
+            if options.model == "thinlens":
+                lens = ThinLens(
+                    aperture=options.aperture,
+                    focal_len=options.focal_len,
+                    focus_dist=options.focus_dist,
+                )
+            camera_obj = visualizer.add_camera(
+                res=options.res,
+                pos=pos,
+                lookat=lookat,
+                up=up,
+                model="pinhole",
+                fov=options.fov,
+                lens=lens,
+                GUI=False,
+                spp=options.spp,
+                denoise=options.denoise,
+                near=0.05,
+                far=100.0,
+                env_idx=None if self.n_envs == 0 else 0,
+                debug=False,
             )
-        self._camera_obj = visualizer.add_camera(
-            res=self._options.res,
-            pos=pos_world,
-            lookat=lookat_world,
-            up=up_world,
-            model="pinhole",
-            fov=self._options.fov,
-            lens=lens,
-            GUI=False,
-            spp=self._options.spp,
-            denoise=self._options.denoise,
-            near=0.05,
-            far=100.0,
-            env_idx=None if n_envs == 0 else 0,
-            debug=False,
+            self._camera_objs.append(camera_obj)
+
+    def destroy(self) -> None:
+        self._camera_objs.clear()
+        super().destroy()
+
+    def _get_view(self, i_s: int) -> CameraView:
+        return CameraView(
+            depths=(0.0, self._sensors[i_s].options.focus_dist), lens=None, is_disk=False, is_radial=False
         )
 
-        # Attach the visualizer camera to the link if this sensor is attached
-        if self.link is not None:
-            if self._options.offset_T is not None:
-                offset_T = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)
-            else:
-                offset_T = pos_lookat_up_to_T(pos, lookat, up)
-            self._camera_obj.attach(self.link, offset_T)
+    def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
+        self._camera_objs[i_s].set_pose(transform=camera_T[0] if self.n_envs > 0 else camera_T)
 
-        w, h = self._options.res
-        self._shared_metadata.image_cache[self._idx] = torch.zeros(
-            (self._manager.n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device
-        )
-
-    @gs.assert_built
-    def move_to_attach(self):
-        # Bypass original implementation since it will be handled by visualizer
-        pass
-
-    def _add_light_as_mesh_light(self, scene, light_config):
-        """Add a light as a mesh light to the scene."""
-        # Default values for raytracer mesh lights
-        color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
-        intensity = light_config.get("intensity", 1.0)
-        radius = light_config.get("radius", 0.5)
-        pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
-        revert_dir = light_config.get("revert_dir", False)
-        double_sided = light_config.get("double_sided", False)
-        cutoff = light_config.get("cutoff", 180.0)
-
-        light_key = (color, intensity, radius, pos, revert_dir, double_sided, cutoff)
-        if light_key in self._shared_metadata.lights:
-            return
-        self._shared_metadata.lights.add(light_key)
-
-        morph = gs.morphs.Sphere(pos=pos, radius=radius)
-        scene.add_mesh_light(
-            morph=morph,
-            color=(*color, 1.0),
-            intensity=intensity,
-            revert_dir=revert_dir,
-            double_sided=double_sided,
-            cutoff=cutoff,
-        )
-
-    def _render_current_state(self):
-        """Perform the actual render for the current state."""
-        if self.link is not None:
-            self._camera_obj.move_to_attach()
-
-        rgb_arr, _, _, _ = self._camera_obj.render(
+    def _render_current_state(self, i_s: int) -> None:
+        rgb_arr, _, _, _ = self._camera_objs[i_s].render(
             rgb=True,
             depth=False,
             segmentation=False,
@@ -861,150 +787,112 @@ class RaytracerCameraSensor(
             antialiasing=False,
         )
         # Ensure contiguous layout because the rendered array may have negative strides.
-        rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
+        self.images[i_s][0] = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
 
-        self._shared_metadata.image_cache[self._idx][0] = rgb_tensor
+
+class RaytracerCameraSensor(CameraSensor[RaytracerCameraOptions, RaytracerCameraSensorArray]):
+    """Raytracer camera sensor using LuisaRender path tracing."""
 
 
 # ========================== Batch Renderer Camera Sensor ==========================
 
 
-class BatchRendererCameraSensor(
-    BaseCameraSensor, Sensor[BatchRendererCameraOptions, None, BatchRendererCameraSharedMetadata, CameraReturnType]
-):
-    """
-    Batch renderer camera sensor using Madrona GPU batch rendering.
+class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOptions]):
+    """Array of the batch renderer cameras, all rendered in one pass by one Madrona GPU batch renderer.
 
-    Note: All batch renderer cameras must have the same resolution.
+    The renderer takes every camera at build with the lights of all of them. The cameras share one resolution.
     """
 
-    def __init__(self, options: BatchRendererCameraOptions):
-        super().__init__(options)
-        self._options: BatchRendererCameraOptions
-        self._camera_obj = None
+    has_batch_render: ClassVar[bool] = True
 
-    @gs.assert_unbuilt
-    def build(self):
-        """Initialize the batch renderer and register this camera."""
-        super().build()
+    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+        super().__init__(sim, manager)
+        self.renderer: BatchRenderer | None = None
+        self.visualizer_wrapper: MinimalVisualizerWrapper | None = None
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
 
         if gs.backend != gs.cuda:
             gs.raise_exception("BatchRendererCameraSensor requires CUDA backend.")
+        resolutions = {sensor.options.res for sensor in self._sensors}
+        if len(resolutions) > 1:
+            gs.raise_exception(
+                f"All BatchRendererCameraSensor instances must have the same resolution. Found: {resolutions}"
+            )
+        if len({sensor.options.use_rasterizer for sensor in self._sensors}) > 1:
+            gs.raise_exception("All BatchRendererCameraSensor instances must have the same 'use_rasterizer'.")
 
-        scene = self._manager.sim.scene
+        self._camera_wrappers = [BatchRendererCameraWrapper(sensor, self.n_envs) for sensor in self._sensors]
+        br_options = BatchRendererOptions(use_rasterizer=self._sensors[0].options.use_rasterizer)
+        vis_options = VisOptions(
+            show_world_frame=False,
+            show_cameras=False,
+            rendered_envs_idx=range(max(self.n_envs_, 1)),
+        )
+        self.visualizer_wrapper = MinimalVisualizerWrapper(self._sim.scene, self._camera_wrappers, vis_options)
+        self.renderer = BatchRenderer(self.visualizer_wrapper, br_options, vis_options)
 
-        if self._shared_metadata.sensors is None:
-            self._shared_metadata.sensors = []
-            self._shared_metadata.lights = gs.List()
-            self._shared_metadata.image_cache = {}
-            self._shared_metadata.last_render_timestep = -1
-
-            all_sensors = self._manager._sensors_by_type[type(self)]
-            resolutions = [s._options.res for s in all_sensors]
-            if len(set(resolutions)) > 1:
-                gs.raise_exception(
-                    f"All BatchRendererCameraSensor instances must have the same resolution. Found: {set(resolutions)}"
+        for sensor in self._sensors:
+            for light_config in sensor.options.lights:
+                self.renderer.add_light(
+                    pos=light_config.get("pos", (0.0, 0.0, 5.0)),
+                    dir=light_config.get("dir", (0.0, 0.0, -1.0)),
+                    color=light_config.get("color", (1.0, 1.0, 1.0)),
+                    intensity=light_config.get("intensity", 1.0),
+                    directional=light_config.get("directional", True),
+                    castshadow=light_config.get("castshadow", True),
+                    cutoff=light_config.get("cutoff", 45.0),
+                    attenuation=light_config.get("attenuation", (1.0, 0.0, 0.0)),
                 )
 
-            br_options = BatchRendererOptions(use_rasterizer=self._options.use_rasterizer)
+        self.renderer.build()
 
-            vis_options = VisOptions(
-                show_world_frame=False,
-                show_cameras=False,
-                rendered_envs_idx=range(max(self._manager.n_envs_, 1)),
-            )
+    def destroy(self) -> None:
+        if self.renderer is not None:
+            self.renderer.destroy()
+            self.renderer = None
+        if self.visualizer_wrapper is not None:
+            self.visualizer_wrapper.destroy()
+            self.visualizer_wrapper = None
+        super().destroy()
 
-            self._shared_metadata.visualizer_wrapper = MinimalVisualizerWrapper(scene, all_sensors, vis_options)
-            self._shared_metadata.renderer = BatchRenderer(
-                self._shared_metadata.visualizer_wrapper, br_options, vis_options
-            )
-
-        self._shared_metadata.sensors.append(self)
-
-        # Add lights from options to the renderer
-        for light_config in self._options.lights:
-            if self._shared_metadata.renderer is not None:
-                self._add_light_to_batch_renderer(light_config)
-
-        self._camera_obj = BatchRendererCameraWrapper(self)
-
-        if len(self._shared_metadata.sensors) == len(self._manager._sensors_by_type[type(self)]):
-            self._shared_metadata.visualizer_wrapper._cameras = [s._camera_obj for s in self._shared_metadata.sensors]
-            self._shared_metadata.renderer.build()
-
-        w, h = self._options.res
-        self._shared_metadata.image_cache[self._idx] = torch.zeros(
-            (self._manager.n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device
+    def _get_view(self, i_s: int) -> CameraView:
+        options = self._sensors[i_s].options
+        is_fisheye = options.model == "fisheye"
+        return CameraView(
+            depths=(options.near, options.far),
+            lens=FisheyeLens.equidistant(options.res, options.fov) if is_fisheye else None,
+            is_disk=is_fisheye and options.use_rasterizer,
+            is_radial=not options.use_rasterizer,
         )
 
-    def _render_current_state(self):
-        """Perform the actual render for the current state."""
-        sensors = self._shared_metadata.sensors or [self]
+    def _render_current_state(self, i_s: int) -> None:
+        # The array renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
+        # the setters nor a reset of the scene, so the images that renderer keeps are dropped first.
+        self.renderer.reset()
+        self.renderer.update_scene()
 
-        for sensor in sensors:
-            if sensor.link is not None:
-                sensor.move_to_attach()
+        rgb_arr, *_ = self.renderer.render(rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False)
 
-        # The sensor renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
-        # the setters nor a reset of the scene, so the images that renderer keeps are dropped first
-        self._shared_metadata.renderer.reset()
-        self._shared_metadata.renderer.update_scene()
-
-        rgb_arr, *_ = self._shared_metadata.renderer.render(
-            rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False
-        )
-
-        # rgb_arr might be a tuple of arrays (one per camera) or a single array
+        # rgb_arr may be a tuple of arrays (one per camera) or a single array
         if isinstance(rgb_arr, (tuple, list)):
             rgb_arrs = [torch.as_tensor(arr).to(dtype=torch.uint8, device=gs.device) for arr in rgb_arr]
         else:
             rgb_arrs = torch.as_tensor(rgb_arr).to(dtype=torch.uint8, device=gs.device)
 
-        for sensor, rgb_arr in zip(sensors, rgb_arrs):
-            sensor._shared_metadata.image_cache[sensor._idx][:] = rgb_arr
-            sensor._stale = False
+        for images, arr in zip(self.images, rgb_arrs):
+            if arr.ndim == 3:
+                arr = arr[None]
+            images.copy_(arr)
 
-        self._shared_metadata.last_render_timestep = self._manager.sim.cur_step_global
+    def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
+        self._camera_wrappers[i_s].set_transform(camera_T)
 
-    def _get_view(self) -> CameraView:
-        """Return the view of the camera between its near and far depths (see 'BaseCameraSensor._get_view').
 
-        The rasterizer clips the rays at planes and draws a fisheye by resampling a pinhole image, which holds its
-        inscribed disk alone. The ray tracer clips each ray at distances from the center of projection.
-        """
-        is_fisheye = self._options.model == "fisheye"
-        return CameraView(
-            depths=(self._options.near, self._options.far),
-            lens=FisheyeLens.equidistant(self._options.res, self._options.fov) if is_fisheye else None,
-            is_disk=is_fisheye and self._options.use_rasterizer,
-            is_radial=not self._options.use_rasterizer,
-        )
+class BatchRendererCameraSensor(CameraSensor[BatchRendererCameraOptions, BatchRendererCameraSensorArray]):
+    """
+    Batch renderer camera sensor using Madrona GPU batch rendering.
 
-    def _apply_camera_transform(self, camera_T: torch.Tensor):
-        """Update batch renderer camera from a world transform."""
-        # Note: BatchRenderer will pick up the updated transform on next render
-        self._camera_obj.transform = camera_T
-        self._camera_obj._pos = T_to_trans(camera_T)
-
-    def _add_light_to_batch_renderer(self, light_config):
-        """Add a light to the batch renderer."""
-        # Default values for batch renderer
-        pos = light_config.get("pos", (0.0, 0.0, 5.0))
-        dir = light_config.get("dir", (0.0, 0.0, -1.0))
-        color = light_config.get("color", (1.0, 1.0, 1.0))
-        intensity = light_config.get("intensity", 1.0)
-        directional = light_config.get("directional", True)
-        castshadow = light_config.get("castshadow", True)
-        cutoff = light_config.get("cutoff", 45.0)
-        attenuation = light_config.get("attenuation", (1.0, 0.0, 0.0))
-
-        self._shared_metadata.renderer.add_light(
-            pos=pos,
-            dir=dir,
-            color=color,
-            intensity=intensity,
-            directional=directional,
-            castshadow=castshadow,
-            cutoff=cutoff,
-            attenuation=attenuation,
-        )
+    Note: All batch renderer cameras must have the same resolution.
+    """

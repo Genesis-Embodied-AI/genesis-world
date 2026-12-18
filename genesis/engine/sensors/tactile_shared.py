@@ -13,13 +13,15 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.bvh import BVHPackedTrees, build_packed_bvh
 from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin, SensorOptions
+from genesis.typing import IndexType
 from genesis.utils.data import opt_in
-from genesis.utils.misc import BuildableMixin, concat_with_tensor, gaussian_crosstalk_kernel, make_tensor_field
+from genesis.utils.misc import gaussian_crosstalk_kernel, indices_to_mask
 from genesis.utils.sdf import SDFInfo
+
+from .raycaster import RaycastContext
 
 if TYPE_CHECKING:
     from genesis.utils.raycast_qd import CandidateGeoms, ClosestQuery
-    from genesis.utils.ring_buffer import TensorRingBuffer
 
 
 _GRID_TOL = 1.0e-5  # Tolerance for grid-regularity / orthogonality / normal-uniformity checks.
@@ -97,13 +99,16 @@ class BVHMetadata:
     Per-sensor slice into the trees: ``trees[sensors_tree_start[s] : sensors_tree_start[s] + sensors_n_trees[s]]``
     """
 
-    sensors_tree_start: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensors_n_trees: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    trees_link_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
+    _sensors_tree_start_list: list[int] = field(default_factory=list)
+    _sensors_n_trees_list: list[int] = field(default_factory=list)
+    _trees_link_idx_list: list[int] = field(default_factory=list)
     # The boxes of the elements of every tree in the order of the rows of the payload tables, until the trees are built
     trees_aabb_min: list[np.ndarray] = field(default_factory=list)
     trees_aabb_max: list[np.ndarray] = field(default_factory=list)
-    # The trees as one traversal-kernel argument, built once the last sensor of the class is built
+    # Materialized tensors and traversal-kernel argument, built once all sensors have been appended
+    sensors_tree_start: torch.Tensor | None = None
+    sensors_n_trees: torch.Tensor | None = None
+    trees_link_idx: torch.Tensor | None = None
     sensor_trees: SensorTrees | None = None
 
     def append_trees(
@@ -114,23 +119,28 @@ class BVHMetadata:
         The elements of tree i span the boxes [trees_aabb_min[i], trees_aabb_max[i]] in the local frame of the link
         links_idx[i]. A sensor without trees still takes its empty slice.
         """
-        self.sensors_tree_start = concat_with_tensor(self.sensors_tree_start, self.trees_link_idx.shape[0], expand=(1,))
-        self.sensors_n_trees = concat_with_tensor(self.sensors_n_trees, len(links_idx), expand=(1,))
+        self._sensors_tree_start_list.append(len(self._trees_link_idx_list))
+        self._sensors_n_trees_list.append(len(links_idx))
         if not links_idx:
             return
-        links_idx_t = torch.tensor(links_idx, dtype=gs.tc_int, device=gs.device)
-        self.trees_link_idx = concat_with_tensor(self.trees_link_idx, links_idx_t, expand=(len(links_idx),))
+        self._trees_link_idx_list.extend(links_idx)
         self.trees_aabb_min.extend(trees_aabb_min)
         self.trees_aabb_max.extend(trees_aabb_max)
 
     def build(self) -> None:
         """Build the trees of every sensor of the class at once."""
+        self.sensors_tree_start = torch.tensor(self._sensors_tree_start_list, dtype=gs.tc_int, device=gs.device)
+        self.sensors_n_trees = torch.tensor(self._sensors_n_trees_list, dtype=gs.tc_int, device=gs.device)
+        self.trees_link_idx = torch.tensor(self._trees_link_idx_list, dtype=gs.tc_int, device=gs.device)
         self.sensor_trees = SensorTrees(
             sensors_tree_start=self.sensors_tree_start,
             sensors_n_trees=self.sensors_n_trees,
             trees_link_idx=self.trees_link_idx,
             trees=build_packed_bvh(self.trees_aabb_min, self.trees_aabb_max),
         )
+        self._sensors_tree_start_list.clear()
+        self._sensors_n_trees_list.clear()
+        self._trees_link_idx_list.clear()
         self.trees_aabb_min.clear()
         self.trees_aabb_max.clear()
 
@@ -138,78 +148,25 @@ class BVHMetadata:
 # ============================ FFT helpers ============================
 
 
-@dataclass
-class GridFFTConvMetadataMixin:
-    """
-    Shared per-sensor-class state for the per-grid 2D-FFT convolution passes.
-
-    Attributes
-    ----------
-    grid_fft_meta : list of NamedTuple
-        Per-grid-FFT-sensor metadata records. The leading 5 fields are always
-        ``(sensor_idx, g_ny, g_nx, probe_start, cache_start)``; sensors append their kernel params after that
-        (e.g. ``GridFFTMeta`` for HydroShear dilation).
-    grid_fft_max_n : (int, int)
-        Global FFT size ``(fft_ny, fft_nx)``, the elementwise max over all registered grid sensors. Build-time only.
-    grid_fft_kernels_stacked : torch.Tensor
-        Stacked complex ``rfft2`` kernels (half spectrum), shape ``(n_grid, n_planes, fft_ny, fft_nx // 2 + 1)``.
-        Recomputed when the FFT size grows.
-    grid_fft_buffer : torch.Tensor
-        Reused per-step real buffer: ``(B, n_grid, n_channels, fft_ny, fft_nx)`` when registered with
-        ``n_buffer_channels > 0``, else ``(B, n_grid, fft_ny, fft_nx)``. Reallocated on each registration.
-    any_grid_fft : bool
-        Python fast-path flag; True iff at least one grid-FFT sensor is registered.
-    """
-
-    grid_fft_meta: list[NamedTuple] = field(default_factory=list)
-    grid_fft_max_n: tuple[int, int] = (0, 0)
-    grid_fft_kernels_stacked: torch.Tensor = make_tensor_field((0, 0, 0, 0), dtype_factory=lambda: torch.complex64)
-    grid_fft_buffer: torch.Tensor = make_tensor_field((0, 0, 0, 0))
-    any_grid_fft: bool = False
-
-
-def register_grid_fft_sensor(
-    metadata: GridFFTConvMetadataMixin,
-    meta_entry: NamedTuple,
-    this_fft_n: tuple[int, int],
+def build_grid_fft_state(
+    meta_entries: list[NamedTuple],
+    fft_sizes: list[tuple[int, int]],
     conv_kernel_builder: Callable[[NamedTuple, tuple[int, int]], torch.Tensor],
-    n_buffer_channels: int,
     batch_size: int,
-) -> None:
-    """
-    Register one grid-shaped sensor for FFT convolution; (re)build the stacked kernels and the per-step buffer.
-
-    Parameters
-    ----------
-    meta_entry : NamedTuple
-        Metadata record appended to ``grid_fft_meta``; its leading 5 fields must be
-        ``(sensor_idx, g_ny, g_nx, probe_start, cache_start)``, followed by any sensor-specific kernel params.
-    this_fft_n : (int, int)
-        The ``(ny, nx)`` FFT size this sensor needs. The shared ``grid_fft_max_n`` grows to the elementwise max;
-        when it grows, every prior sensor's kernel is recomputed at the new size (frequency-domain padding is not
-        equivalent to spatial zero-padding).
-    conv_kernel_builder : callable
-        ``conv_kernel_builder(meta_entry, fft_n) -> (n_planes, fft_ny, fft_nx // 2 + 1)`` complex tensor (an ``rfft2``
-        half spectrum). Must be deterministic from the meta record, since it is re-invoked whenever the FFT size grows.
-    n_buffer_channels : int
-        When ``> 0``, allocate a 5D ``(B, n_grid, n_buffer_channels, ny, nx)`` per-step buffer; else a 4D
-        ``(B, n_grid, ny, nx)`` one.
-    """
-    metadata.grid_fft_meta.append(meta_entry)
-    cur = metadata.grid_fft_max_n
-    new_n = (max(cur[0], this_fft_n[0]), max(cur[1], this_fft_n[1]))
-    metadata.grid_fft_max_n = new_n
-    n_grid = len(metadata.grid_fft_meta)
-    metadata.grid_fft_kernels_stacked = torch.stack(
-        [conv_kernel_builder(m, new_n) for m in metadata.grid_fft_meta], dim=0
-    )
-    buffer_shape = (
-        (batch_size, n_grid, n_buffer_channels, new_n[0], new_n[1])
-        if n_buffer_channels > 0
-        else (batch_size, n_grid, new_n[0], new_n[1])
-    )
-    metadata.grid_fft_buffer = torch.zeros(buffer_shape, dtype=gs.tc_float, device=gs.device)
-    metadata.any_grid_fft = True
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build stacked complex ``rfft2`` kernels and per-step real buffer for all grid-FFT sensors at once."""
+    if not meta_entries:
+        return (
+            torch.empty((0, 0, 0, 0), dtype=torch.complex64, device=gs.device),
+            torch.empty((0, 0, 0, 0), dtype=gs.tc_float, device=gs.device),
+        )
+    # Use at least 2*n - 1 (rounded up to next power of 2 by caller) so linear convolution has zero circular
+    # wraparound even for slow-decaying first-moment kernels.
+    max_n = (max(s[0] for s in fft_sizes), max(s[1] for s in fft_sizes))
+    kernels_stacked = torch.stack([conv_kernel_builder(m, max_n) for m in meta_entries], dim=0)
+    n_grid = len(meta_entries)
+    fft_buffer = torch.zeros((batch_size, n_grid, max_n[0], max_n[1]), dtype=gs.tc_float, device=gs.device)
+    return kernels_stacked, fft_buffer
 
 
 def expand_probe_normals(normals: np.ndarray, n_probes: int, probe_shape: tuple[int, ...]) -> np.ndarray:
@@ -232,30 +189,16 @@ def expand_probe_normals(normals: np.ndarray, n_probes: int, probe_shape: tuple[
 
 
 def normalize_grid_probe_layout(
-    probe_pos: np.ndarray, probe_normals: np.ndarray, is_grid: bool
+    probe_pos: np.ndarray, probe_normals: np.ndarray | None, is_grid: bool
 ) -> tuple[np.ndarray, np.ndarray, bool, bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Validate a probe layout and extract grid-FFT metadata when the layout qualifies.
 
     Returns ``(flat_positions, flat_normals, use_grid_fft, is_grid_regular, grid_normal, tangent_u, tangent_v,
     grid_spacing)``.
-
-    ``use_grid_fft`` is True when the layout has shape ``(ny, nx, 3)`` with ``ny, nx >= 2`` and non-degenerate
-    spacing along both axes -- the FFT path is usable and the grid metadata is populated as a best-fit
-    approximation (average step vectors over all adjacent pairs, average unit normal over all probes).
-
-    ``is_grid_regular`` is True when, in addition, the layout is strictly regular: normals uniform within
-    tolerance, tangents orthogonal, both tangents in the plane perpendicular to the normal, and all probes lie
-    on the regular ``(spacing_u, spacing_v)`` rectangle implied by the averaged steps. Callers that proceed
-    with FFT on an irregular layout (``use_grid_fft`` and not ``is_grid_regular``) should warn the user.
-
-    When ``use_grid_fft`` is False, the tangent / spacing / normal entries are zero.
     """
     probe_shape = probe_pos.shape[:-1]
     flat = probe_pos.reshape(-1, 3)
-    # ``probe_normals is None`` means the sensor carries no per-probe normal (e.g. KinematicTaxel): derive the grid's
-    # plane normal from its tangents below. The only such caller is spatial crosstalk, which always runs on a regular
-    # planar grid, so the geometric plane normal is exact.
     derive_normal = probe_normals is None
     if derive_normal:
         normals = np.zeros((flat.shape[0], 3), dtype=gs.np_float)
@@ -288,16 +231,12 @@ def normalize_grid_probe_layout(
                 tangent_u_candidate = (avg_step_u / spacing_u).astype(gs.np_float)
                 tangent_v_candidate = (avg_step_v / spacing_v).astype(gs.np_float)
                 if derive_normal:
-                    # No per-probe normal supplied: the plane normal is the (unit) cross of the grid tangents.
-                    # Its sign is irrelevant -- crosstalk only uses it to project force into normal vs shear.
                     cross = np.cross(tangent_u_candidate, tangent_v_candidate)
                     cross_norm = float(np.linalg.norm(cross))
                     normal_candidate = (cross / cross_norm).astype(gs.np_float) if cross_norm >= gs.EPS else cross
                     normals[:] = normal_candidate
                     normals_are_uniform = True
                 else:
-                    # Average unit normal across all probes. If they cancel out (e.g. opposing normals), fall back
-                    # to the first probe's normal so downstream FFT still has a defined orientation.
                     avg_normal = normals.mean(axis=0)
                     normal_norm = float(np.linalg.norm(avg_normal))
                     if normal_norm < gs.EPS:
@@ -336,87 +275,43 @@ def normalize_grid_probe_layout(
     )
 
 
-# ============================ Contact prefilter ============================
-
-
-@dataclass
-class ContactPrefilterMetadataMixin:
-    """
-    Per-(env, sensor) prefilter buffers shared by tactile sensors whose kernels query the collider's contacts per
-    probe (KinematicTaxel, ContactDepthProbe), populated each step in ``kinematic_tactile.py``:
-
-    - ``sensor_contacts_idx`` / ``sensor_n_contacts``: compact list of contact indices whose ``link_a_idx`` or
-      ``link_b_idx`` matches the sensor's tracked link (``_kernel_build_sensor_contact_idx``). Feeds the raycast
-      path's BVH-mask builder. Shape ``(B, n_sensors, max_contacts)`` / ``(B, n_sensors)``; the per-sensor cap
-      (``_MAX_CONTACTS_PER_SENSOR``) is read off ``sensor_contacts_idx.shape[2]``.
-    - ``sensor_geoms_idx`` / ``sensor_n_geoms``: compact *deduplicated* list of the opposing contacting geoms
-      for the same link (``_kernel_build_sensor_geom_idx``). Feeds the SDF path so each probe queries one SDF
-      per distinct geom instead of one per contact point. Shape ``(B, n_sensors, max_geoms)`` /
-      ``(B, n_sensors)``; the cap (``_MAX_GEOMS_PER_SENSOR``) is read off ``sensor_geoms_idx.shape[2]``.
-    """
-
-    sensor_contacts_idx: torch.Tensor = make_tensor_field((0, 0, 0), dtype_factory=lambda: gs.tc_int)
-    sensor_n_contacts: torch.Tensor = make_tensor_field((0, 0), dtype_factory=lambda: gs.tc_int)
-    sensor_geoms_idx: torch.Tensor = make_tensor_field((0, 0, 0), dtype_factory=lambda: gs.tc_int)
-    sensor_n_geoms: torch.Tensor = make_tensor_field((0, 0), dtype_factory=lambda: gs.tc_int)
-
-
 # ============================ Contact depth query mode (SDF vs raycast) ============================
 
 
-@dataclass
-class ContactDepthQueryMetadataMixin:
+class ContactDepthQueryArrayMixin:
     """
-    Shared per-sensor-class state for the contact-depth query backend.
+    Array mixin for tactile sensors choosing between the ``"sdf"`` and ``"raycast"`` contact-depth backends.
 
-    ``contact_depth_query`` is the resolved mode for every sensor of this class - ``"sdf"`` or ``"raycast"``. The
-    backend is dispatched once per sensor class (a single kernel covers all of the class's sensors), so every sensor
-    must agree: each sensor's ``build()`` calls ``resolve_contact_depth_query``, which records the first non-``None``
-    mode and raises if a later sensor requests a different one. ``None`` defers to whatever another sensor set;
-    ``None`` at update time falls back to ``"sdf"``.
-
-    When mode is ``"raycast"``, the collision/visual BVHs come from the shared ``RaycastContext`` (the sensor's
-    ``shared_context``), built lazily on raycast opt-in and refreshed once per step by ``SensorManager``.
-    ``closest_query`` is the closest-triangle query of the probes in raycast mode, built once the last sensor of the
-    class is built, and ``candidate_geoms`` the geoms it may reach per sensor, scattered per step from the contact
-    prefilter (KinematicTactile family) or set once from ``sensor_track_geom_idx`` (ElastomerTaxel).
+    Every sensor of the array shares one backend: ``build()`` resolves ``contact_depth_query`` across all sensors,
+    raising on conflict, and fetches and activates the shared ``RaycastContext`` in raycast mode.
     """
 
-    contact_depth_query: str | None = None
-    candidate_geoms: "CandidateGeoms | None" = None
-    closest_query: "ClosestQuery | None" = None
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        mode: str | None = None
+        for sensor in self._sensors:
+            req = sensor.options.contact_depth_query
+            if req is None:
+                continue
+            if mode is not None and mode != req:
+                gs.raise_exception(
+                    f"{type(sensor).__name__} sensors disagree on contact_depth_query ({mode!r} vs {req!r}). All "
+                    "sensors of a tactile class share one contact-depth backend; use the same mode for every sensor of "
+                    "this class (build separate scenes to compare backends)."
+                )
+            mode = req
+        self.contact_depth_query: str = mode or "sdf"
+        self.candidate_geoms: "CandidateGeoms | None" = None
+        self.closest_query: "ClosestQuery | None" = None
+        if self.contact_depth_query == "raycast":
+            self._raycast_context = self._manager.get_context(RaycastContext)
+            self._raycast_context.activate()
+        else:
+            self._raycast_context = None
 
 
-def resolve_contact_depth_query(metadata: ContactDepthQueryMetadataMixin, mode: str | None, sensor_name: str) -> None:
-    """
-    Record the class-wide contact-depth backend for one sensor, rejecting a conflict with an earlier sensor.
-
-    The backend is dispatched per sensor class, so every sensor of a class must agree on ``"sdf"`` vs ``"raycast"``.
-    ``mode is None`` defers to whatever another sensor set (default ``"sdf"``); a different non-``None`` ``mode``
-    raises rather than silently switching the whole class by build order.
-    """
-    if mode is None:
-        return
-    existing = metadata.contact_depth_query
-    if existing is not None and existing != mode:
-        gs.raise_exception(
-            f"{sensor_name} sensors disagree on contact_depth_query ({existing!r} vs {mode!r}). All sensors of a "
-            "tactile class share one contact-depth backend; use the same mode for every sensor of this class (build "
-            "separate scenes to compare backends)."
-        )
-    metadata.contact_depth_query = mode
-
-
-class ContactDepthQuerySensorMixin(BuildableMixin):
-    """
-    Sensor-side counterpart to ``ContactDepthQueryMetadataMixin``.
-
-    Its ``build()`` resolves the class-wide contact-depth backend (raising if this class's sensors disagree) and
-    activates the shared ``RaycastContext`` BVH in raycast mode. The collider holds the SDF of every geom.
-    Mixing this in (alongside the metadata mixin) means subclasses get the resolution from the super-``build()`` chain
-    and need not call ``resolve_contact_depth_query`` themselves. Requires ``_shared_metadata``,
-    ``_options.contact_depth_query``, and a ``_shared_context`` ``RaycastContext``.
-    """
+class ContactDepthQuerySensorMixin:
+    """Handle mixin opting the scene into SDFs when a sensor uses the default SDF contact-depth backend."""
 
     def __init__(self, options: SensorOptions):
         super().__init__(options)
@@ -424,107 +319,98 @@ class ContactDepthQuerySensorMixin(BuildableMixin):
         if self._options.contact_depth_query != "raycast":
             opt_in(SDFInfo)
 
-    @gs.assert_unbuilt
-    def build(self):
-        super().build()
-        resolve_contact_depth_query(self._shared_metadata, self._options.contact_depth_query, type(self).__name__)
-        if self._shared_metadata.contact_depth_query == "raycast":
-            self._shared_context.activate()  # builds the BVH lazily, only on raycast opt-in
-
 
 # ============================ ViscoelasticHysteresis ============================
 
 
-@dataclass
-class ViscoelasticHysteresisMetadataMixin:
-    hysteresis_strength: torch.Tensor = make_tensor_field((0,))
-    hysteresis_alpha: torch.Tensor = make_tensor_field((0,))
-    viscoelastic_xi: torch.Tensor = make_tensor_field((0, 0))
-    viscoelastic_prev_input: torch.Tensor = make_tensor_field((0, 0))
-    viscoelastic_strength_row: torch.Tensor = make_tensor_field((0,))
-    viscoelastic_alpha_row: torch.Tensor = make_tensor_field((0,))
-    has_any_hysteresis: bool = False
-
-
-class ViscoelasticHysteresisMixin[ViscoelasticHysteresisSharedMetadataT: ViscoelasticHysteresisMetadataMixin](
-    BuildableMixin
-):
+class ViscoelasticHysteresisArrayMixin:
     """
-    Viscoelastic hysteresis (single Maxwell element, equilibrium gain normalized to 1).
+    Array mixin implementing viscoelastic hysteresis (single Maxwell element, equilibrium gain normalized to 1).
 
     Per simulation step::
         alpha = exp(-dt / tau)
         xi    <- alpha * xi + (x - x_prev)
         output = x + strength * xi
         x_prev <- x
-
-    After a step input from 0 to X the output jumps to ``X * (1 + strength)`` and decays back to ``X`` with time
-    constant ``tau``. On cyclic input the output overshoots on rising edges and undershoots on falling edges.
     """
 
-    _shared_metadata: ViscoelasticHysteresisSharedMetadataT
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        strengths: list[float] = []
+        alphas: list[float] = []
+        self.has_any_hysteresis = False
+        for sensor in self._sensors:
+            strength = float(sensor.options.hysteresis_strength)
+            tau = float(sensor.options.hysteresis_tau)
+            alpha = math.exp(-self._dt / tau) if tau > 0.0 else 0.0
+            strengths.append(strength)
+            alphas.append(alpha)
+            if strength > 0.0 and tau > 0.0:
+                self.has_any_hysteresis = True
 
-    @gs.assert_unbuilt
-    def build(self):
-        super().build()
-        # Every sensor mixing in ViscoelasticHysteresisMixin uses an options class that inherits
-        # ViscoelasticHysteresisOptionsMixin, so the hysteresis fields are always declared.
-        strength = float(self._options.hysteresis_strength)
-        tau = float(self._options.hysteresis_tau)
-        alpha = math.exp(-self._dt / tau) if tau > 0.0 else 0.0
-        self._shared_metadata.hysteresis_strength = concat_with_tensor(
-            self._shared_metadata.hysteresis_strength, strength, expand=(1,)
-        )
-        self._shared_metadata.hysteresis_alpha = concat_with_tensor(
-            self._shared_metadata.hysteresis_alpha, alpha, expand=(1,)
-        )
-        if strength > 0.0 and tau > 0.0:
-            self._shared_metadata.has_any_hysteresis = True
-        # Invalidate lazy rows so they rebuild on first apply against the final cache width. Per-column state tensors
-        # are allocated lazily at the same time, so sensor classes that never enable hysteresis pay no memory cost.
-        self._shared_metadata.viscoelastic_strength_row = torch.empty((0,), dtype=gs.tc_float, device=gs.device)
-        self._shared_metadata.viscoelastic_alpha_row = torch.empty((0,), dtype=gs.tc_float, device=gs.device)
+        if self.has_any_hysteresis:
+            sensors_strength = torch.tensor(strengths, dtype=gs.tc_float, device=gs.device)
+            sensors_alpha = torch.tensor(alphas, dtype=gs.tc_float, device=gs.device)
+            strength_leaves: list[torch.Tensor | None] = []
+            alpha_leaves: list[torch.Tensor | None] = []
+            xi_leaves: list[torch.Tensor | None] = []
+            prev_leaves: list[torch.Tensor | None] = []
+            for lay in self._intermediate_layouts:
+                if lay.total_count == 0 or not lay.dtype.is_floating_point:
+                    strength_leaves.append(None)
+                    alpha_leaves.append(None)
+                    xi_leaves.append(None)
+                    prev_leaves.append(None)
+                    continue
+                trailing = (1,) * len(lay.elem_shape)
+                strength_leaves.append(
+                    sensors_strength[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
+                )
+                alpha_leaves.append(
+                    sensors_alpha[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
+                )
+                xi_leaves.append(
+                    torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
+                )
+                prev_leaves.append(
+                    torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
+                )
+            self.viscoelastic_strength_row: tuple[torch.Tensor | None, ...] = tuple(strength_leaves)
+            self.viscoelastic_alpha_row: tuple[torch.Tensor | None, ...] = tuple(alpha_leaves)
+            self.viscoelastic_xi: tuple[torch.Tensor | None, ...] = tuple(xi_leaves)
+            self.viscoelastic_prev_input: tuple[torch.Tensor | None, ...] = tuple(prev_leaves)
+        else:
+            self.viscoelastic_strength_row = ()
+            self.viscoelastic_alpha_row = ()
+            self.viscoelastic_xi = ()
+            self.viscoelastic_prev_input = ()
 
-    @classmethod
-    def reset(
-        cls, shared_metadata: ViscoelasticHysteresisSharedMetadataT, shared_ground_truth_cache: torch.Tensor, envs_idx
-    ):
-        super().reset(shared_metadata, shared_ground_truth_cache, envs_idx)
-        if shared_metadata.viscoelastic_xi.numel() > 0:
-            shared_metadata.viscoelastic_xi[envs_idx] = 0.0
-            shared_metadata.viscoelastic_prev_input[envs_idx] = 0.0
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        super().reset(envs_idx)
+        if self.has_any_hysteresis:
+            envs_mask = indices_to_mask(envs_idx)
+            for xi, prev in zip(self.viscoelastic_xi, self.viscoelastic_prev_input):
+                if xi is not None:
+                    xi[envs_mask] = 0.0
+                    prev[envs_mask] = 0.0
 
-    @classmethod
-    def _apply_transform(
-        cls,
-        shared_metadata: ViscoelasticHysteresisSharedMetadataT,
-        data: torch.Tensor,
-        timeline: "TensorRingBuffer",
-        *,
-        is_measured: bool,
-    ):
-        super()._apply_transform(shared_metadata, data, timeline, is_measured=is_measured)
-        if not is_measured or not shared_metadata.has_any_hysteresis:
+    def _apply_transform(self, data, timeline, *, is_measured: bool) -> None:
+        super()._apply_transform(data, timeline, is_measured=is_measured)
+        if not is_measured or not self.has_any_hysteresis:
             return
-
-        B, n_cols, *_ = data.shape
-        # Lazily build the per-cache-column strength/alpha rows and state buffers
-        if shared_metadata.viscoelastic_strength_row.shape != (n_cols,):
-            sensor_col_idx = []
-            for i_s, size in enumerate(shared_metadata.cache_sizes):
-                sensor_col_idx.extend([i_s] * size)
-            idx_t = torch.tensor(sensor_col_idx, dtype=torch.long, device=gs.device)
-            shared_metadata.viscoelastic_strength_row = shared_metadata.hysteresis_strength[idx_t].to(dtype=data.dtype)
-            shared_metadata.viscoelastic_alpha_row = shared_metadata.hysteresis_alpha[idx_t].to(dtype=data.dtype)
-            shared_metadata.viscoelastic_xi = torch.zeros((B, n_cols), dtype=data.dtype, device=gs.device)
-            shared_metadata.viscoelastic_prev_input = torch.zeros((B, n_cols), dtype=data.dtype, device=gs.device)
-
-        xi = shared_metadata.viscoelastic_xi
-        prev = shared_metadata.viscoelastic_prev_input
-        xi.mul_(shared_metadata.viscoelastic_alpha_row.unsqueeze(0))
-        xi.add_(data).sub_(prev)
-        prev.copy_(data)
-        data.addcmul_(xi, shared_metadata.viscoelastic_strength_row.unsqueeze(0))
+        for leaf, xi, prev, alpha, strength in zip(
+            self._unwrap(data),
+            self.viscoelastic_xi,
+            self.viscoelastic_prev_input,
+            self.viscoelastic_alpha_row,
+            self.viscoelastic_strength_row,
+        ):
+            if leaf is None or xi is None:
+                continue
+            xi.mul_(alpha)
+            xi.add_(leaf).sub_(prev)
+            prev.copy_(leaf)
+            leaf.addcmul_(xi, strength)
 
 
 # ============================ Spatial crosstalk ============================
@@ -534,32 +420,15 @@ class CrosstalkMeta(NamedTuple):
     """
     Per-sensor spatial-crosstalk layout record for one grid-shaped taxel sensor.
 
-    ``g_ny``/``g_nx`` are the grid dims; ``probe_start``/``cache_start`` locate the sensor in the shared probe and
-    cache arrays; ``n_groups`` selects how the per-group kernels map onto the 6 force/torque channels (see
+    ``g_ny``/``g_nx`` are the grid dims; ``probe_start`` locates the sensor in the shared probe arrays;
+    ``n_groups`` selects how the per-group kernels map onto the 6 force/torque channels (see
     ``apply_spatial_crosstalk``).
     """
 
     g_ny: int
     g_nx: int
     probe_start: int
-    cache_start: int
     n_groups: int
-
-
-@dataclass
-class SpatialCrosstalkMetadataMixin:
-    """
-    Shared per-sensor-class state for grid spatial crosstalk (measured branch).
-
-    ``crosstalk_meta[i]`` is the layout record for the i-th registered crosstalk sensor; ``crosstalk_kernels[i]``
-    holds its per-group depthwise ``(C, 1, kh, kw)`` conv weights and ``crosstalk_normals[i]`` its link-local grid
-    normal (for the normal/shear force decomposition). ``any_crosstalk`` is a Python fast-path flag.
-    """
-
-    crosstalk_meta: list["CrosstalkMeta"] = field(default_factory=list)
-    crosstalk_kernels: list[list[torch.Tensor]] = field(default_factory=list)
-    crosstalk_normals: list[torch.Tensor] = field(default_factory=list)
-    any_crosstalk: bool = False
 
 
 def _depthwise_kernel(kernel_2d: torch.Tensor, n_channels: int) -> torch.Tensor:
@@ -620,32 +489,21 @@ def apply_spatial_crosstalk(
     crosstalk_meta: list["CrosstalkMeta"],
     crosstalk_kernels: list[list[torch.Tensor]],
     crosstalk_normals: list[torch.Tensor],
-    cache_data: torch.Tensor,
+    data: NamedTuple,
     probe_radii: torch.Tensor,
 ) -> None:
     """
-    Apply per-sensor grid spatial crosstalk to the force/torque cache (measured branch), mutating ``cache_data``
-    (``(B, total_cols)``) in place.
-
-    Each sensor's slice spans ``2 * n_probes * 3`` columns: probe-major force xyz then probe-major torque xyz, with
-    probes in ``iy * nx + ix`` order. A 1-group kernel blurs the raw 6 channels. A 2/3-group kernel first splits the
-    force into a normal component (along the sensor's grid normal) and a shear component, blurs each group with its
-    kernel, then recombines; torque rides the shear kernel (2-group) or its own twist kernel (3-group).
+    Apply per-sensor grid spatial crosstalk to the structured ``(force, torque)`` fields (measured branch), mutating
+    ``data.force`` and ``data.torque`` (each ``(B, total_n_probes, 3)``) in place.
     """
-    if not crosstalk_meta:
-        return
-    B = cache_data.shape[0]
+    B = data.force.shape[0]
     for meta, kernels, normal in zip(crosstalk_meta, crosstalk_kernels, crosstalk_normals):
         n_probes = meta.g_ny * meta.g_nx
-        force_start = meta.cache_start
-        torque_start = force_start + n_probes * 3
-        # Cache is probe-major (iy * nx + ix) with 3 inner cols; reshape to (B, ny, nx, 3) -> (B, 3, ny, nx).
-        force = cache_data[:, force_start:torque_start].view(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
-        torque = (
-            cache_data[:, torque_start : torque_start + n_probes * 3]
-            .view(B, meta.g_ny, meta.g_nx, 3)
-            .permute(0, 3, 1, 2)
-        )
+        p0 = meta.probe_start
+        p1 = p0 + n_probes
+        # Fields are probe-major (iy * nx + ix) with 3 inner components; reshape to (B, ny, nx, 3) -> (B, 3, ny, nx).
+        force = data.force[:, p0:p1].reshape(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
+        torque = data.torque[:, p0:p1].reshape(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
 
         if meta.n_groups == 1:
             field_in = torch.cat((force, torque), dim=1).contiguous()  # (B, 6, ny, nx)
@@ -666,34 +524,62 @@ def apply_spatial_crosstalk(
             force_out = f_normal_out * n + f_shear_out
 
         # Zero inactive filler probes (probe_radius == 0): the blur leaks neighbor signal into their cells.
-        active = (probe_radii[meta.probe_start : meta.probe_start + n_probes] > 0.0).to(force_out.dtype)
+        active = (probe_radii[p0:p1] > 0.0).to(force_out.dtype)
         active = active.view(1, 1, meta.g_ny, meta.g_nx)
         force_out = force_out * active
         torque_out = torque_out * active
 
-        # Inverse of the build permute: (B, 3, ny, nx) -> (B, ny, nx, 3) -> flat (B, ny*nx*3).
-        cache_data[:, force_start:torque_start] = force_out.permute(0, 2, 3, 1).reshape(B, n_probes * 3)
-        cache_data[:, torque_start : torque_start + n_probes * 3] = torque_out.permute(0, 2, 3, 1).reshape(
-            B, n_probes * 3
+        # Inverse of the build permute: (B, 3, ny, nx) -> (B, ny, nx, 3) -> (B, ny*nx, 3).
+        data.force[:, p0:p1] = force_out.permute(0, 2, 3, 1).reshape(B, n_probes, 3)
+        data.torque[:, p0:p1] = torque_out.permute(0, 2, 3, 1).reshape(B, n_probes, 3)
+
+
+class SpatialCrosstalkArrayMixin:
+    """Array mixin adding grid spatial crosstalk to a taxel sensor on the measured branch."""
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+        self.crosstalk_meta: list[CrosstalkMeta] = []
+        self.crosstalk_kernels: list[list[torch.Tensor]] = []
+        self.crosstalk_normals: list[torch.Tensor] = []
+        self.has_any_crosstalk = False
+        for i_s, sensor in enumerate(self._sensors):
+            if sensor.options.is_crosstalk_enabled and sensor._use_grid_crosstalk:
+                kernels, n_groups = build_crosstalk_kernels(
+                    sensor.options, sensor._grid_spacing, gs.device, gs.tc_float
+                )
+                self.crosstalk_meta.append(
+                    CrosstalkMeta(
+                        g_ny=int(sensor._probe_layout_shape[0]),
+                        g_nx=int(sensor._probe_layout_shape[1]),
+                        probe_start=self._sensor_probe_start_list[i_s],
+                        n_groups=n_groups,
+                    )
+                )
+                self.crosstalk_kernels.append(kernels)
+                self.crosstalk_normals.append(sensor._grid_normal.to(dtype=gs.tc_float))
+                self.has_any_crosstalk = True
+
+    def _apply_transform(self, data, timeline, *, is_measured: bool) -> None:
+        super()._apply_transform(data, timeline, is_measured=is_measured)
+        if not is_measured or not self.has_any_crosstalk:
+            return
+        apply_spatial_crosstalk(
+            self.crosstalk_meta,
+            self.crosstalk_kernels,
+            self.crosstalk_normals,
+            data,
+            self.probe_radii,
         )
 
 
-class SpatialCrosstalkMixin[SpatialCrosstalkSharedMetadataT: SpatialCrosstalkMetadataMixin]:
-    """
-    Adds grid spatial crosstalk to a taxel sensor on the measured branch.
+class SpatialCrosstalkSensorMixin:
+    """Handle mixin validating the grid layout for spatial crosstalk at construction."""
 
-    The sensor populates ``_grid_normal`` / ``_grid_spacing`` / ``_use_grid_crosstalk`` in ``__init__`` (via
-    ``_setup_crosstalk_grid``) and calls ``_register_crosstalk`` in ``build()`` when crosstalk is enabled.
-    """
-
-    _shared_metadata: SpatialCrosstalkSharedMetadataT
-
-    def _setup_crosstalk_grid(self, options) -> None:
-        """Resolve the grid frame for crosstalk and validate the grid requirement; sets the ``_grid_*`` attributes."""
+    def __init__(self, options: SensorOptions):
+        super().__init__(options)
         sensor_name = type(self).__name__
         is_grid = len(self._probe_layout_shape) == 2
-        # Sensors without a per-probe normal (KinematicTaxel) pass None so the grid plane normal is derived from the
-        # layout geometry; ProximityTaxel and the elastomer FFT path pass their explicit probe_local_normal.
         has_normal = isinstance(options, ProbesWithNormalSensorOptionsMixin)
         probe_normals = options.probe_local_normal if has_normal else None
         _, _, use_grid, is_regular, grid_normal, _, _, grid_spacing = normalize_grid_probe_layout(
@@ -715,41 +601,3 @@ class SpatialCrosstalkMixin[SpatialCrosstalkSharedMetadataT: SpatialCrosstalkMet
                     f"{sensor_name} crosstalk grid is not strictly regular (uniform spacing, uniform normals, "
                     "orthogonal tangents); crosstalk will use averaged spacing and normal as a best-fit approximation."
                 )
-
-    def _register_crosstalk(self) -> None:
-        """Build this sensor's per-group crosstalk kernels and append them to the shared metadata lists."""
-        sm = self._shared_metadata
-        sensor_idx = sm.n_probes_per_sensor.shape[0] - 1  # this sensor was just registered by ProbeSensorMixin.build
-        kernels, n_groups = build_crosstalk_kernels(self._options, self._grid_spacing, gs.device, gs.tc_float)
-        sm.crosstalk_meta.append(
-            CrosstalkMeta(
-                g_ny=int(self._probe_layout_shape[0]),
-                g_nx=int(self._probe_layout_shape[1]),
-                probe_start=int(sm.sensor_probe_start[sensor_idx].item()),
-                cache_start=int(sm.sensor_cache_start[sensor_idx].item()),
-                n_groups=n_groups,
-            )
-        )
-        sm.crosstalk_kernels.append(kernels)
-        sm.crosstalk_normals.append(self._grid_normal.to(dtype=gs.tc_float))
-        sm.any_crosstalk = True
-
-    @classmethod
-    def _apply_transform(
-        cls,
-        shared_metadata: SpatialCrosstalkSharedMetadataT,
-        data: torch.Tensor,
-        timeline: "TensorRingBuffer",
-        *,
-        is_measured: bool,
-    ):
-        super()._apply_transform(shared_metadata, data, timeline, is_measured=is_measured)
-        if not is_measured or not shared_metadata.any_crosstalk:
-            return
-        apply_spatial_crosstalk(
-            shared_metadata.crosstalk_meta,
-            shared_metadata.crosstalk_kernels,
-            shared_metadata.crosstalk_normals,
-            data,
-            shared_metadata.probe_radii,
-        )

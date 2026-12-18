@@ -13,7 +13,7 @@ from genesis.utils.geom import pos_lookat_up_to_T, trans_quat_to_T, trans_to_T
 from genesis.utils.misc import tensor_to_array
 
 from ..conftest import SKIP_NO_LUISA, SKIP_NO_MADRONA
-from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
+from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
 
 # LuisaRenderPy is found through the path that genesis appends as it is imported
 ENABLE_RAYTRACER = find_spec("LuisaRenderPy") is not None
@@ -159,35 +159,39 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         assert 1.0 < mean < 254.0
         variance = np.var(rgb_np)
         assert variance > 1.0
-    data_env0 = raster_cam0.read(envs_idx=0)
-    assert data_env0.rgb.shape == (512, 512, 3)
+    # A read is a snapshot: writing into it leaves the frames the next read serves intact
+    rgb_cam0 = data_cam0.rgb.clone()
+    data_cam0.rgb.zero_()
+    assert_equal(raster_cam0.read().rgb, rgb_cam0)
+    # Note that an integer envs_idx should still keep the env axis.
+    if n_envs > 0:
+        assert_equal(raster_cam0.read(envs_idx=0).rgb, rgb_cam0[:1])
 
     def _get_camera_world_T(sensor):
-        renderer = sensor._shared_metadata.renderer
-        context = sensor._shared_metadata.context
-        node = renderer._camera_nodes[sensor._idx]
-        pose = context._scene.get_pose(node)
+        node = sensor._array.renderer._camera_nodes[sensor.idx]
+        pose = sensor._array.context._scene.get_pose(node)
         if pose.ndim == 3:
             pose = pose[0]
         return pose.copy()
 
-    # A camera drawing its debug shows its view posed where it renders from: its rays between its clipping planes, as
-    # far from its line of sight as its field of view and aspect ratio make them. The view is translucent, unlike the
-    # sphere at the center of projection.
-    cameras_markers = [
-        marker
-        for marker in scene.sim.render_context.get_markers()
-        if isinstance(marker, StaticMeshBatch) and len(marker) == 2
+    # Debug cameras of one array share one StaticMeshBatch, with a translucent view frustum per camera posed where
+    # each renders from and rays between its clipping planes matching fov and aspect ratio.
+    (cameras_marker,) = (
+        marker for marker in scene.sim.render_context.get_markers() if isinstance(marker, StaticMeshBatch)
+    )
+    view_indices = [
+        idx for idx, geom in enumerate(cameras_marker.geometries) if (geom.visual.vertex_colors[:, 3] < 255).all()
     ]
-    assert len(cameras_markers) == 2
+    assert len(view_indices) == 2
     for sensor, fov, aspect_ratio in ((raster_cam1, 45.0, 1.0), (raster_cam_offset_T, 70.0, 320 / 240)):
         camera_T = _get_camera_world_T(sensor)
-        markers = min(
-            cameras_markers, key=lambda markers: np.linalg.norm(tensor_to_array(markers.pos[0, 1]) - camera_T[:3, 3])
+        view_idx = min(
+            view_indices, key=lambda idx: np.linalg.norm(tensor_to_array(cameras_marker.pos[0, idx]) - camera_T[:3, 3])
         )
-        assert_allclose(trans_quat_to_T(markers.pos[0, 1], markers.quat[0, 1]), camera_T, tol=1e-5)
-        view = markers.geometries[1]
-        assert (view.visual.vertex_colors[:, 3] < 255).all()
+        assert_allclose(
+            trans_quat_to_T(cameras_marker.pos[0, view_idx], cameras_marker.quat[0, view_idx]), camera_T, tol=1e-5
+        )
+        view = cameras_marker.geometries[view_idx]
         verts = tensor_to_array(view.verts)
         assert (np.isclose(-verts[:, 2], 0.01, rtol=1e-5) | np.isclose(-verts[:, 2], 100.0, rtol=1e-5)).all()
         verts_slope = np.abs(verts[:, :2] / verts[:, 2:]).max(axis=0)
@@ -209,23 +213,36 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     assert cam_move_dist_offset_T > 1e-2
     assert_allclose(cam_move_dist_offset_T, cam_move_dist, atol=1e-2)
 
-    # A reset restores state but rewinds the timestep, which the frame cache keys on; the cached frame must follow the
-    # restored state, not the timestep. Render two visibly-distinct states, each fresh after a reset, then confirm that
-    # resetting back to either one reproduces its frame exactly rather than returning the other cached frame. Both
-    # resets pass an explicit state because reset with a state argument also overwrites the registered initial state.
+    # A reset restores state, so the cached frame must follow the restored state. Render two visibly-distinct states,
+    # each fresh after a reset, then confirm that resetting back to either one reproduces its frame exactly rather than
+    # returning the other cached frame. Both resets pass an explicit state because reset with a state argument also
+    # overwrites the registered initial state.
     scene.reset()
     default_state = scene.get_state()
     default_frame = raster_cam0.read().rgb.clone()
+    # read_sensors() renders every camera of the type; with mixed resolutions, rgb is packed as ([B,] total_pixels, 3)
+    bulk_frames = scene.read_sensors()[gs.sensors.types.RasterizerCameraOptions]
+    flat_pixels = default_frame.reshape((*default_frame.shape[:-3], -1, 3))
+    assert_equal(bulk_frames.rgb[..., : flat_pixels.shape[-2], :], flat_pixels)
+    # Moving an entity without stepping invalidates the cached frame through the solver's geometry tracker
     sphere.set_pos(pos=(0.0, 1.0, 2.0))
-    shifted_state = scene.get_state()
-    scene.reset(state=shifted_state)
     shifted_frame = raster_cam0.read().rgb.clone()
     assert (shifted_frame != default_frame).any()
+    shifted_state = scene.get_state()
 
     scene.reset(state=default_state)
     assert_equal(raster_cam0.read().rgb, default_frame)
     scene.reset(state=shifted_state)
     assert_equal(raster_cam0.read().rgb, shifted_frame)
+
+    # set_pos_offset updates both static and attached camera world poses and invalidates cached frames
+    raster_cam0.set_pos_offset((2.5, 0.0, 1.0))
+    raster_cam_attached.set_pos_offset((0.0, 2.0, 0.0))
+    assert_allclose(raster_cam0.get_pos(), (2.5, 0.0, 1.0), tol=1e-5)
+    assert_allclose(
+        raster_cam_attached.get_pos(), sphere.get_pos() + torch.tensor((0.0, 2.0, 0.0), device=gs.device), tol=1e-5
+    )
+    assert (raster_cam0.read().rgb != shifted_frame).any()
 
 
 @pytest.mark.required
@@ -341,8 +358,8 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     link_T = trans_quat_to_T(sphere_pos, sphere_quat)
     expected_T = link_T @ offset_T
 
-    camera_node = camera._shared_metadata.renderer._camera_nodes[camera._idx]
-    actual_pose = camera._shared_metadata.context._scene.get_pose(camera_node)
+    camera_node = camera._array.renderer._camera_nodes[camera.idx]
+    actual_pose = camera._array.context._scene.get_pose(camera_node)
     assert_allclose(actual_pose, expected_T, tol=tol)
 
     for i in range(scene.n_envs):
@@ -357,6 +374,9 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
 @pytest.mark.required
 def test_rasterizer_destroy():
     scene = gs.Scene(show_viewer=False)
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
     cam1 = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(64, 64),
@@ -367,16 +387,21 @@ def test_rasterizer_destroy():
             res=(32, 32),
         )
     )
+    # Keep solvers alive across destroy to verify their changelogs hold no back-reference to the camera array.
+    solvers = list(scene.sim.solvers)
 
     scene.build()
     cam1.read()
     cam2.read()
 
-    offscreen_renderer_ref = weakref.ref(cam1._shared_metadata.renderer._renderer)
+    offscreen_renderer_ref = weakref.ref(cam1._array.renderer._renderer)
+    array_ref = weakref.ref(cam1._array)
     scene.destroy()
+    cam1 = cam2 = None
     gc.collect()
 
     assert offscreen_renderer_ref() is None
+    assert array_ref() is None
 
 
 @pytest.mark.required
@@ -483,21 +508,20 @@ def test_batch_renderer_destroy():
     cam1.read()
     cam2.read()
 
-    shared_metadata = cam1._shared_metadata
-    assert cam1._shared_metadata is cam2._shared_metadata
-    assert len(shared_metadata.sensors) == 2
-    assert shared_metadata.renderer is not None
-
+    # The renderer and the frames die with the scene, whatever handle survives it
+    renderer_ref = weakref.ref(cam1._array.renderer)
+    image_ref = weakref.ref(cam1._array.images[0])
     scene.destroy()
+    gc.collect()
 
-    assert shared_metadata.sensors is None
-    assert shared_metadata.renderer is None
+    assert renderer_ref() is None
+    assert image_ref() is None
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 1])
 @pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer(n_envs, png_snapshot):
+def test_raytracer(n_envs, png_snapshot, tol):
     # Relax pixel matching because RayTracer is not deterministic between different hardware (eg RTX6000 vs H100), even
     # without denoiser.
     png_snapshot.extension._blurred_kernel_size = 3
@@ -598,7 +622,16 @@ def test_raytracer(n_envs, png_snapshot):
     scene_camera.move_to_attach()
     scene_rgb, *_ = scene_camera.render(rgb=True)
     camera_rgb = camera_3.read().rgb
-    assert_equal(camera_rgb if n_envs == 0 else camera_rgb[0], scene_rgb)
+    # CameraSensorArray composes link and offset poses in gs.tc_float while Camera.move_to_attach multiplies 4x4
+    # matrices in float64. The two transforms agree to fp32 precision, while Monte Carlo path tracing turns a 1-ULP
+    # ray perturbation into a handful of pixel differences.
+    camera_pos = camera_3.get_pos()
+    camera_quat = camera_3.get_quat()
+    camera_T = trans_quat_to_T(
+        camera_pos if n_envs == 0 else camera_pos[0], camera_quat if n_envs == 0 else camera_quat[0]
+    )
+    assert_allclose(camera_T, scene_camera.transform, tol=tol)
+    assert_pixel_match(tensor_to_array(camera_rgb if n_envs == 0 else camera_rgb[0]), scene_rgb)
 
 
 @pytest.mark.required
@@ -716,15 +749,12 @@ def test_raytracer_destroy():
     cam1.read()
     cam2.read()
 
-    shared_metadata = cam1._shared_metadata
-    assert cam1._shared_metadata is cam2._shared_metadata
-    assert len(shared_metadata.sensors) == 2
-    assert shared_metadata.renderer is not None
-
+    # The frames die with the scene, whatever handle survives it
+    image_ref = weakref.ref(cam1._array.images[0])
     scene.destroy()
+    gc.collect()
 
-    assert shared_metadata.sensors is None
-    assert shared_metadata.renderer is None
+    assert image_ref() is None
 
 
 @pytest.mark.required

@@ -443,7 +443,7 @@ class RRT(PathPlanner):
                     # set the steer result and collision check for i_b
                     for i_q in range(self._entity.n_qs):
                         self._solver.qpos[i_q + self._entity._q_start, i_b] = steer_result[i_q]
-                    i_l_base = dyn_info.entities.link_start[self._entity._idx_in_solver]
+                    i_l_base = dyn_info.entities.link_start[self._entity.idx_local]
                     I_l_base = [i_l_base, i_b] if qd.static(self._solver.rigid_config.batch_links_info) else i_l_base
                     i_rl = dyn_info.links.root_idx[I_l_base]
                     gs.engine.solvers.rigid.abd.forward_kinematics.func_forward_kinematics_root(
@@ -813,7 +813,7 @@ class RRTConnect(PathPlanner):
                     # set the steer result and collision check for i_b
                     for i_q in range(self._entity.n_qs):
                         qpos[i_q + self._entity._q_start, i_b] = steer_result[i_q]
-                    i_l_base = dyn_info.entities.link_start[self._entity._idx_in_solver]
+                    i_l_base = dyn_info.entities.link_start[self._entity.idx_local]
                     I_l_base = [i_l_base, i_b] if qd.static(self._solver.rigid_config.batch_links_info) else i_l_base
                     i_rl = dyn_info.links.root_idx[I_l_base]
                     gs.engine.solvers.rigid.abd.forward_kinematics.func_forward_kinematics_root(

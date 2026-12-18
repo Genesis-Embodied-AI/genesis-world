@@ -1,15 +1,14 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
-from functools import partial
-from typing import TYPE_CHECKING, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
 
 import numpy as np
 import torch
 
-from typing_extensions import TypeVar as TypeVarWithDefault
+import typing_extensions
 
 import quadrants as qd
 
@@ -20,45 +19,273 @@ from genesis.engine.render_context import RenderContext, ScopedRenderContext, Sh
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.repr_base import RBC
-from genesis.typing import NumArrayType, NumericType
+from genesis.typing import IndexType, LaxFArrayType, NumericType
 from genesis.utils.geom import euler_to_quat
-from genesis.utils.misc import (
-    BuildableMixin,
-    broadcast_tensor,
-    concat_with_tensor,
-    make_tensor_field,
-)
+from genesis.utils.misc import BatchedMixin, BuildableMixin, assign_indexed_tensor, indices_to_mask, tensor_to_array
+from genesis.utils.ring_buffer import TensorRingBuffer
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
-    from genesis.utils.ring_buffer import TensorRingBuffer
 
     from .sensor_manager import SensorManager
 
 
-def _to_tuple(*values: NumArrayType, length_per_value: int = 3) -> tuple[NumericType, ...]:
+class FieldSpec(NamedTuple):
     """
-    Convert all input values to one flattened tuple, where each value is ensured to be a tuple of length_per_value.
+    Shape, dtype, and packing layout of one sensor field.
+
+    Parameters
+    ----------
+    shape : tuple[int, ...]
+        Per-sensor shape returned by ``read()`` (excluding environment and history axes).
+    dtype : torch.dtype | None
+        Element dtype of the field; defaults to ``gs.tc_float`` at build time.
+    elem_ndim : int | None
+        Trailing dimensions preserved on the aggregate buffer. When ``None`` (the default), every sensor contributes
+        one element of shape ``shape`` so the aggregate buffer has shape ``(B, n_sensors, *shape)`` when uniform. When
+        an integer ``k``, the leading ``len(shape) - k`` dimensions pack along axis 1 so the aggregate buffer has shape
+        ``(B, sum(counts), *shape[len(shape) - k :])`` (for instance ``elem_ndim=1`` for ``(*layout, 3)`` probes gives
+        ``(B, total_probes, 3)``, and ``elem_ndim=0`` for ``(n_dofs,)`` or ``(nx, ny, nz)`` gives ``(B, total)``).
     """
-    full_tuple = ()
-    for value in values:
-        if isinstance(value, NumericType):
-            value = (value,) * length_per_value
-        elif isinstance(value, torch.Tensor):
-            value = value.reshape((-1,))
-        full_tuple += tuple(value)
-    return full_tuple
+
+    shape: tuple[int, ...]
+    dtype: torch.dtype | None = None
+    elem_ndim: int | None = None
+
+
+class _FieldLayout(NamedTuple):
+    """Resolved aggregate layout of one leaf field across every sensor of an array."""
+
+    dtype: torch.dtype
+    elem_shape: tuple[int, ...]
+    total_count: int
+    sensor_slices: tuple[slice | None, ...]
+    sensor_shapes: tuple[tuple[int, ...] | None, ...]
+    sensor_counts: tuple[int, ...]
+    is_uniform: bool
+    elem_sensor_idx: torch.Tensor
+
+
+def _resolve_field_layouts(
+    sensors: list["Sensor"],
+    per_sensor_specs: list[tuple[FieldSpec | None, ...]],
+) -> tuple[_FieldLayout, ...]:
+    """Resolve per-field aggregate layouts from the per-sensor ``FieldSpec`` tuples."""
+    n_sensors = len(sensors)
+    n_fields = len(per_sensor_specs[0])
+    layouts: list[_FieldLayout] = []
+    for k in range(n_fields):
+        specs_k = [specs[k] for specs in per_sensor_specs]
+        present = [spec for spec in specs_k if spec is not None]
+        if not present:
+            layouts.append(
+                _FieldLayout(
+                    dtype=gs.tc_float,
+                    elem_shape=(),
+                    total_count=0,
+                    sensor_slices=(None,) * n_sensors,
+                    sensor_shapes=(None,) * n_sensors,
+                    sensor_counts=(0,) * n_sensors,
+                    is_uniform=False,
+                    elem_sensor_idx=torch.empty((0,), dtype=torch.int64, device=gs.device),
+                )
+            )
+            continue
+
+        dtype = gs.tc_float if present[0].dtype is None else present[0].dtype
+        for spec in present[1:]:
+            spec_dtype = gs.tc_float if spec.dtype is None else spec.dtype
+            if spec_dtype != dtype:
+                gs.raise_exception(
+                    f"All sensors of a type must share one dtype per field; got {dtype} and {spec_dtype}."
+                )
+
+        explicit_ndims = {spec.elem_ndim for spec in present if spec.elem_ndim is not None}
+        if len(explicit_ndims) > 1:
+            gs.raise_exception(f"Inconsistent elem_ndim values for field {k}: {sorted(explicit_ndims)}.")
+
+        if explicit_ndims:
+            elem_ndim = next(iter(explicit_ndims))
+            elem_shape = present[0].shape[len(present[0].shape) - elem_ndim :] if elem_ndim > 0 else ()
+            for spec in present[1:]:
+                s_elem = spec.shape[len(spec.shape) - elem_ndim :] if elem_ndim > 0 else ()
+                if s_elem != elem_shape:
+                    gs.raise_exception(
+                        f"Field {k} trailing element shapes disagree across sensors: {elem_shape} vs {s_elem}."
+                    )
+            is_fixed_one = False
+        elif all(spec.shape == present[0].shape for spec in present[1:]):
+            elem_shape = present[0].shape
+            is_fixed_one = True
+        else:
+            # Heterogeneous per-sensor shapes without explicit elem_ndim pack all elements along axis 1.
+            elem_shape = ()
+            is_fixed_one = False
+
+        sensor_slices: list[slice | None] = []
+        sensor_shapes: list[tuple[int, ...] | None] = []
+        sensor_counts: list[int] = []
+        elem_sensor_idx_list: list[int] = []
+        total_count = 0
+        elem_ndim_len = len(elem_shape)
+        for i_s, spec in enumerate(specs_k):
+            if spec is None:
+                sensor_slices.append(None)
+                sensor_shapes.append(None)
+                sensor_counts.append(0)
+                continue
+            count = 1 if is_fixed_one else math.prod(spec.shape[: len(spec.shape) - elem_ndim_len])
+            sensor_slices.append(slice(total_count, total_count + count))
+            sensor_shapes.append(spec.shape)
+            sensor_counts.append(count)
+            elem_sensor_idx_list.extend([i_s] * count)
+            total_count += count
+
+        is_uniform = is_fixed_one and len(present) == n_sensors
+        layouts.append(
+            _FieldLayout(
+                dtype=dtype,
+                elem_shape=elem_shape,
+                total_count=total_count,
+                sensor_slices=tuple(sensor_slices),
+                sensor_shapes=tuple(sensor_shapes),
+                sensor_counts=tuple(sensor_counts),
+                is_uniform=is_uniform,
+                elem_sensor_idx=torch.tensor(elem_sensor_idx_list, dtype=torch.int64, device=gs.device),
+            )
+        )
+    return tuple(layouts)
+
+
+def _select_layout_elems(layout: _FieldLayout, resolved: tuple[int, ...]) -> tuple[slice | list[int] | None, int]:
+    """Collapse a validated sensor selection into a contiguous slice when possible, or a flat element index list."""
+    if not resolved:
+        return slice(0, 0), 0
+    present = [layout.sensor_slices[i] for i in resolved if layout.sensor_slices[i] is not None]
+    if not present:
+        return None, 0
+    total = sum(sl.stop - sl.start for sl in present)
+    if all(a.stop == b.start for a, b in zip(present, present[1:])):
+        return slice(present[0].start, present[-1].stop), total
+    if layout.is_uniform:
+        return list(resolved), total
+    return [i_e for sl in present for i_e in range(sl.start, sl.stop)], total
+
+
+def _uniform_or_tensor(values: list[Any]) -> Any:
+    """Return the single value when all entries are equal, otherwise a device float tensor."""
+    return values[0] if len(set(values)) == 1 else torch.tensor(values, dtype=gs.tc_float, device=gs.device)
+
+
+def _resolve_link_selectors(solver: "RigidSolver", entity: Entity, selectors: tuple[Any, ...]) -> tuple[int, ...]:
+    """Resolve entity-scoped link selectors to deduplicated global link indices."""
+    with gs.indices.scope(solver), gs.indices.scope(entity):
+        return tuple(dict.fromkeys(link.idx for selector in selectors for link in selector.resolve()))
+
+
+class _StructuredTimeline:
+    """Multi-field timeline mirroring ``TensorRingBuffer`` for plugin hooks."""
+
+    def __init__(self, rings: tuple[TensorRingBuffer | None, ...], data_cls: type):
+        self.rings = rings
+        self._data_cls = data_cls
+        first = next((r for r in rings if r is not None), None)
+        self.N = 0 if first is None else first.N
+
+    def at(
+        self,
+        idx: int | torch.Tensor,
+        *others_idx: int | slice | torch.Tensor,
+        copy: bool | None = None,
+        per_row: bool = False,
+    ):
+        return self._data_cls(
+            *(None if ring is None else ring.at(idx, *others_idx, copy=copy, per_row=per_row) for ring in self.rings)
+        )
+
+    def set(self, data: Any) -> None:
+        """Write each field of ``data`` into the current slot of its ring."""
+        for ring, leaf in zip(self.rings, data):
+            if ring is not None and leaf is not None:
+                ring.set(leaf)
+
+
+def _write_imperfection_leaf(
+    leaf: torch.Tensor,
+    layout: _FieldLayout,
+    i_s: int,
+    val: Any,
+    envs_idx: IndexType | None,
+) -> None:
+    sl = layout.sensor_slices[i_s]
+    assert sl is not None
+    if isinstance(val, NumericType):
+        v = val
+    else:
+        v = torch.as_tensor(val, dtype=layout.dtype, device=gs.device)
+        expected_shape = (layout.sensor_counts[i_s], *layout.elem_shape)
+        expected_numel = math.prod(expected_shape)
+        accepted = {expected_shape, layout.sensor_shapes[i_s], (expected_numel,)}
+        if v.ndim == 0 or v.shape in accepted:
+            v = v if v.ndim == 0 else v.reshape(expected_shape)
+        elif v.ndim >= 2 and v.shape[1:] in accepted:
+            v = v.reshape((v.shape[0], *expected_shape))
+        elif v.ndim == 1 and expected_numel == 1:
+            # One value per selected environment for a sensor holding a single element
+            v = v.reshape((v.shape[0], *expected_shape))
+        else:
+            gs.raise_exception(
+                f"Imperfection value shape {tuple(v.shape)} does not match sensor shape "
+                f"{layout.sensor_shapes[i_s]} (or flat {expected_numel})."
+            )
+    assign_indexed_tensor(
+        leaf,
+        indices_to_mask(envs_idx, sl, keepdim=False),
+        v,
+        ("envs_idx", *("" for _ in range(leaf.ndim - 1))),
+    )
+
+
+def _may_be_nonzero(value: Any, *, use_abs: bool = False) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, NumericType):
+        return (abs(float(value)) if use_abs else float(value)) > gs.EPS
+    if isinstance(value, torch.Tensor):
+        # Conservative zero-sync latch for device tensors so setters never stall on a GPU->CPU readback.
+        return True
+    if isinstance(value, tuple) and any(v is None or isinstance(v, torch.Tensor) for v in value):
+        return any(_may_be_nonzero(v, use_abs=use_abs) for v in value)
+    arr = np.asarray(value, dtype=gs.np_float)
+    return bool(np.any((np.abs(arr) if use_abs else arr) > gs.EPS))
+
+
+def _alloc_field_tensor(layout: _FieldLayout, n_envs: int, depth: int | None = None) -> torch.Tensor | None:
+    """
+    Allocate a C-contiguous env-last tensor for ``layout`` and return its batch-first view.
+
+    The backing storage has shape ``([depth,] total_count, n_envs, *elem_shape)`` so kernels transposing the first
+    two per-step axes get coalesced per-environment writes, while Python consumers see
+    ``([depth,] n_envs, total_count, *elem_shape)`` sharing the same storage.
+    """
+    if layout.total_count == 0:
+        return None
+    if depth is None:
+        raw = torch.zeros((layout.total_count, n_envs, *layout.elem_shape), dtype=layout.dtype, device=gs.device)
+        return raw.transpose(0, 1)
+    raw = torch.zeros((depth, layout.total_count, n_envs, *layout.elem_shape), dtype=layout.dtype, device=gs.device)
+    return raw.transpose(1, 2)
 
 
 class _SensorInitArgs(NamedTuple):
     manager: "SensorManager"
     anchor: "Entity | KinematicLink | None"
-    shared_metadata: "SharedSensorMetadata"
-    shared_context: "SharedSensorContext | None"
+    array: "SensorArray"
 
 
 _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_args", default=None)
@@ -68,8 +295,7 @@ _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_
 def sensor_init_args(
     manager: "SensorManager",
     anchor: "Entity | KinematicLink | None",
-    shared_metadata: "SharedSensorMetadata",
-    shared_context: "SharedSensorContext | None",
+    array: "SensorArray",
 ) -> Iterator[None]:
     """Provide the constructor of the sensor created within the block with the arguments its manager owns.
 
@@ -81,102 +307,26 @@ def sensor_init_args(
         The manager the sensor belongs to.
     anchor : Entity | KinematicLink | None
         The entity the sensor is attached to, or the link of an entity, None for a static sensor.
-    shared_metadata : SharedSensorMetadata
-        The metadata the sensors of the class of the sensor share.
-    shared_context : SharedSensorContext | None
-        The context the sensors of the class of the sensor share with other classes, None for a class declaring none.
+    array : SensorArray
+        The array owning the tensors of every sensor of the class.
     """
-    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, anchor, shared_metadata, shared_context))
+    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, anchor, array))
     try:
         yield
     finally:
         _SENSOR_INIT_ARGS.reset(token)
 
 
-# Note: dataclass is used as opposed to pydantic.BaseModel since torch.Tensors are not supported by default
-@dataclass
-class SharedSensorMetadata:
-    """
-    Shared metadata between all sensors of the same class. Time-related state only - visible to SensorManager.
-    """
-
-    cache_sizes: list[int] = field(default_factory=list)
-    delays_ts: torch.Tensor = make_tensor_field((0, 0), dtype_factory=lambda: gs.tc_int)
-    history_lengths: list[int] = field(default_factory=list)
-    jitter_ts: torch.Tensor = make_tensor_field((0, 0))
-    # True iff at least one sensor in the class has a nonzero read delay. Precomputed at build so the per-step fast path
-    # can avoid a GPU-syncing reduction.
-    has_any_delay: bool = False
-    # True iff at least one sensor in the class has a nonzero jitter. Latched True by `set_jitter`; same
-    # precompute-and-latch contract as `has_any_delay`.
-    has_any_jitter: bool = False
-
-    def __del__(self):
-        try:
-            self.destroy()
-        except Exception:
-            pass
-
-    def destroy(self):
-        """
-        Destroy shared metadata.
-
-        This method is called by SensorManager when the scene is destroyed. This should remove any references to the
-        sensors from the shared metadata, and clean up any resources associated with the sensors.
-        """
-
-
-@dataclass
-class SimpleSensorMetadata(SharedSensorMetadata):
-    """
-    SimpleSensor's per-class state for the imperfection parameters (noise/bias/random_walk/resolution).
-
-    Opaque to SensorManager (which only uses ``SharedSensorMetadata`` fields). Per-sensor-class metadata subclasses
-    inherit this when the sensor derives from ``SimpleSensor``; sensors deriving from ``Sensor`` directly (Camera)
-    inherit ``SharedSensorMetadata`` instead.
-    """
-
-    resolution: torch.Tensor = make_tensor_field((0, 0))
-    bias: torch.Tensor = make_tensor_field((0, 0))
-    _cur_random_walk: torch.Tensor = make_tensor_field((0, 0))
-    random_walk: torch.Tensor = make_tensor_field((0, 0))
-    noise: torch.Tensor = make_tensor_field((0, 0))
-    # Precomputed Python bool flags gate the per-step noise/bias/quantize work without GPU sync. Set at build from
-    # options and refreshed by the corresponding setters. Conservatively True once any sensor has nonzero value; never
-    # flipped back to False (avoids tracking per-sensor state).
-    has_any_noise: bool = False
-    has_any_random_walk: bool = False
-    has_any_bias: bool = False
-    has_any_resolution: bool = False
-
-
 class SharedSensorContext(ABC):
     """
-    Abstract base for a resource shared across *different* sensor types, owned by ``SensorManager``. A sensor type
-    declares the context it consumes as the second ``Sensor[Options, Context, Metadata, Data]`` parameter (``None``
-    when it has none); every type declaring the same context class resolves to the one instance the manager owns.
+    A resource shared by several sensor arrays, such as the raycast bounding volume hierarchies (BVHs) that a raycaster
+    and a tactile array both cast against.
 
-    Distinct from ``SharedSensorMetadata``: metadata aggregates the per-sensor state of all sensors of a *single* type
-    so one kernel can run over them (a batching optimization that grows with the number of sensors); a context is a
-    *single* resource read by *several* sensor types, O(1) in the number of sensors (a sharing optimization). A context
-    is purely an optimization: a sensor must produce identical results whether or not it is shared, so consistency stays
-    ``SensorManager``'s responsibility, never the context's.
-
-    The manager constructs the context with the sim at sensor-creation time, since the context must already exist to be
-    handed to consuming sensors, but it stays an empty shell until a consumer activates it.
-
-    - ``activate`` - a consuming sensor calls this from its own ``build`` (must be idempotent). The first call
-      constructs the resource on the spot; the scene geometry is available by then. Inactive contexts stay empty shells
-      and pay nothing. There is no separate manager-driven build: activation does the construction.
-    - ``update`` - the manager calls this once per step before the per-type update loop; a no-op when inactive.
-    - ``reset`` / ``destroy`` - manager-driven on ``scene.reset()`` and teardown.
-
-    Querying an inactive context (e.g. reading its resource) must raise: only consumers that activated it may read it.
-    Subclasses must implement every lifecycle method; ``update`` / ``reset`` / ``destroy`` guard themselves on
-    ``is_active``.
+    An array fetches the context it reads with ``SensorManager.get_context`` in its ``build``, and every array asking
+    for the same class gets the one instance SensorManager owns. Reading the resource of an inactive context raises.
     """
 
-    def __init__(self, sim):
+    def __init__(self, sim: "Simulator"):
         self._sim = sim
         self._active = False
 
@@ -186,74 +336,46 @@ class SharedSensorContext(ABC):
 
     @abstractmethod
     def activate(self) -> None:
-        """Declare the context active (a consumer needs it) and construct the resource; must be idempotent. Called from
-        a consuming sensor's ``build``, when the scene geometry is available."""
+        """Mark the context active and construct the resource on the first call."""
 
     @abstractmethod
     def update(self) -> None:
-        """Refresh the resource for the current step; manager-driven once per step. Must no-op when inactive."""
+        """Refresh the resource for the current step when active."""
 
     @abstractmethod
-    def reset(self, envs_idx) -> None:
-        """Reset the resource; manager-driven on ``scene.reset()``. Must no-op when inactive."""
+    def reset(self, envs_idx: IndexType | None) -> None:
+        """Reset the resource on ``scene.reset()`` when active."""
 
     @abstractmethod
     def destroy(self) -> None:
-        """Release any resources held by the context; manager-driven on teardown."""
+        """Release the resources the context holds when the scene is torn down."""
 
 
-SharedSensorMetadataT = TypeVar("SharedSensorMetadataT", bound=SharedSensorMetadata)
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
-DataT = TypeVarWithDefault("DataT", default=tuple, covariant=True)
-# Second ``Sensor[...]`` parameter: the cross-type shared context. No default - declare ``None`` explicitly when the
-# sensor type has no shared context (``SensorManager`` then passes ``None`` to the per-step hooks for that type).
-SharedSensorContextT = TypeVar("SharedSensorContextT")
+ArrayT = TypeVar("ArrayT", bound="SensorArray")
+DataT = typing_extensions.TypeVar("DataT", default=torch.Tensor, covariant=True)
 
 
-class Sensor(
-    TrackableMixin, BuildableMixin, RBC, Generic[OptionsT, SharedSensorContextT, SharedSensorMetadataT, DataT]
-):
+class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
     """
-    Base class for all types of sensors.
+    Handle of one sensor: its options, its index among the sensors of its type, and the array of that type.
 
-    To create a sensor, prefer using `scene.add_sensor(options)` instead of instantiating this class directly.
+    Every sensor of a type belongs to one ``SensorArray``, which owns every tensor and runs every kernel over all of
+    them at once. The handle only names one of them: ``read`` and every setter delegate to the array with the index.
+    Users obtain handles from ``scene.add_sensor(options)``, ``entity.add_sensor(options)`` or
+    ``link.add_sensor(options)``.
 
-    Each concrete sensor class declares its associated options, metadata, and data types via Generic type parameters::
+    A concrete sensor class declares its options and its array as the generic parameters::
 
-        class MySensor(Sensor[MyOptions, MyContext, MyMetadata, MyData]):
-            ...  # 2nd param is the shared context (use ``None`` if none); DataT defaults to tuple
-
-    The constructor of a sensor takes its options alone. From the base constructor on, the sensor reaches its manager
-    (`_manager`), the metadata its class shares (`_shared_metadata`), the context it shares with other classes
-    (`_shared_context`, None for a class declaring none) and the entity it is attached to (`entity`, None for a static
-    sensor), which the manager provides (see 'sensor_init_args').
-
-    Note
-    -----
-    The Sensor system is designed to be performant. All sensors of the same type are updated at once and stored
-    in a cache in SensorManager. Cache size is inferred from the return format and cache length of each sensor.
-    `read()` and `read_ground_truth()`, the public-facing methods of every Sensor, automatically handles indexing into
-    the shared cache to return the correct data.
-
-    A sensor class overriding `build` calls `super().build()` before reading its own guarded accessors, since the build
-    of the base class marks the sensor built.
+        class MySensor(Sensor[MyOptions, MySensorArray]): ...
     """
 
     _options_cls: ClassVar[type]
-    _metadata_cls: ClassVar[type]
-    _return_data_cls: ClassVar[type] = tuple
-    # Cross-type shared context class declared as the second ``Sensor[...]`` parameter; ``NoneType`` (declared as
-    # ``None``) means this sensor type consumes no shared context.
-    _shared_context_cls: ClassVar[type] = type(None)
-    # Whether instances of this class participate in the ring-based per-step pipeline (delay sampling, transform
-    # recurrence, history snapshots). Drives allocation of the GT + measured timeline rings in `SensorManager.build`.
-    # Subclasses whose `_update_shared_cache` bypasses the rings (e.g. cameras handling rendering lazily) explicitly set
-    # this to ``False``.
-    uses_ring_pipeline: ClassVar[bool] = True
+    _array_cls: ClassVar[type]
     # The kinds of entity the sensor attaches to, None standing for no entity, which makes the sensor static
     _anchor_entity_cls: ClassVar[frozenset[type[Entity] | None]] = frozenset({None, Entity})
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         for base in cls.__orig_bases__:
             origin = get_origin(base)
@@ -262,43 +384,23 @@ class Sensor(
                 if len(args) >= 1 and not isinstance(args[0], TypeVar):
                     cls._options_cls = args[0]
                 if len(args) >= 2 and not isinstance(args[1], TypeVar):
-                    cls._shared_context_cls = args[1]
-                if len(args) >= 3 and not isinstance(args[2], TypeVar):
-                    cls._metadata_cls = args[2]
-                if len(args) >= 4 and not isinstance(args[3], TypeVar):
-                    cls._return_data_cls = args[3]
+                    cls._array_cls = args[1]
                 break
-        # Strict contract: overriding `_post_process` requires overriding `_get_intermediate_format` and/or
-        # `_get_intermediate_dtype`. The intermediate buffer must be a distinct buffer regardless of whether its
-        # shape/dtype happen to coincide with the return space (the timeline ring is in intermediate space; mixing data
-        # spaces breaks `_apply_transform` filter overrides that read previous slots). When the intermediate shape and
-        # dtype both coincide with return, override one method as a no-op to make the structural distinction explicit.
-        if "_post_process" in cls.__dict__ and not (
-            "_get_intermediate_format" in cls.__dict__ or "_get_intermediate_dtype" in cls.__dict__
-        ):
-            raise TypeError(
-                f"{cls.__name__} overrides `_post_process` but neither `_get_intermediate_format` nor "
-                f"`_get_intermediate_dtype`; declare the intermediate buffer explicitly (no-op override returning "
-                f"the return-space value is acceptable when they coincide)."
-            )
-        # Auto-register if this class defines its own options (not inherited). Enforce that concrete sensor classes also
-        # specify the metadata type parameter.
+        # A class naming its own options is a concrete sensor type: it registers itself and needs its array
         if "_options_cls" in cls.__dict__:
-            if "_metadata_cls" not in cls.__dict__:
-                raise TypeError(f"{cls.__name__} must specify Sensor[OptionsT, ContextT, MetadataT, DataT=tuple].")
+            if "_array_cls" not in cls.__dict__:
+                raise TypeError(f"{cls.__name__} must specify Sensor[OptionsT, ArrayT].")
             from .sensor_manager import SensorManager
 
-            SensorManager.SENSOR_TYPES_MAP[cls._options_cls] = cls
+            SensorManager.register_sensor_type(cls._options_cls, cls)
 
-    def __init__(self, options: "SensorOptions"):
+    def __init__(self, options: OptionsT):
         init_args = _SENSOR_INIT_ARGS.get()
         if init_args is None:
             gs.raise_exception(f"'{type(self).__name__}' is created by 'add_sensor' of a scene, an entity or a link.")
-        self._options: "SensorOptions" = options
+        self._options: OptionsT = options
         self._manager: "SensorManager" = init_args.manager
-        self._shared_metadata: SharedSensorMetadataT = init_args.shared_metadata
-        # None when the class of the sensor declares no shared context
-        self._shared_context: SharedSensorContextT = init_args.shared_context
+        self._array: ArrayT = init_args.array
         anchor = init_args.anchor
         entity = anchor if anchor is None or isinstance(anchor, Entity) else anchor.entity
         if not any(entity is None if cls is None else isinstance(entity, cls) for cls in self._anchor_entity_cls):
@@ -314,260 +416,31 @@ class Sensor(
         # The index of the entity the sensor is attached to, -1 for a static sensor. The entity itself is looked up as
         # it is used, so that the sensor does not keep it alive (see 'entity').
         self._entity_idx: int = -1 if entity is None else entity.idx
-        # The rank of the sensor among the sensors of its class, which the manager sets as it builds
-        self._idx: int = -1
-        # The part of the render context the sensor draws, its markers when 'draw_debug' asks for them, set as it builds
-        self.render_context: ScopedRenderContext | None = None
+        # Scene-wide ordinal insertion index (matches `scene.sensors[sensor.idx] is sensor`, like `Entity.idx`).
+        self._idx: int = self._manager.n_sensors
+        # Per-array ordinal insertion index (matches `array.sensors[sensor.idx_local] is sensor`, like
+        # `Entity.idx_local`).
+        self._idx_local: int = self._array.n_sensors
 
-        # Classes that opt out of the ring pipeline (e.g. cameras handling rendering lazily on read) cannot honor delay
-        # / jitter / history because those features depend on the per-class return-space ring. Reject the inputs at
-        # construction so the user picks a different sensor or drops the option rather than silently getting no-ops.
-        if not self.uses_ring_pipeline:
-            if options.delay > 0.0:
-                gs.raise_exception(f"{type(self).__name__} does not support `delay`; got delay={options.delay}.")
-            if options.jitter > 0.0:
-                gs.raise_exception(f"{type(self).__name__} does not support `jitter`; got jitter={options.jitter}.")
-            if options.history_length > 0:
-                gs.raise_exception(
-                    f"{type(self).__name__} does not support `history_length`; got "
-                    f"history_length={options.history_length}."
-                )
+    @property
+    def render_context(self) -> ScopedRenderContext | None:
+        """The render context of the array this sensor belongs to, set once built."""
+        return self._array.render_context
 
-        self._dt = self._manager.sim.dt
-        self._delay_ts = round(self._options.delay / self._dt)
-        if not np.isclose(self._options.delay / self._dt, self._delay_ts, atol=gs.EPS):
-            gs.logger.warning(
-                f"{type(self).__name__}: Read delay should be a multiple of the simulation time step. Got "
-                f"{self._options.delay} and {self._dt}. Actual read delay will be {self._delay_ts * self._dt}."
-            )
+    @property
+    def options(self) -> OptionsT:
+        """The options this sensor was added with."""
+        return self._options
 
-        self._cache_slices: list[slice] = []
-        return_format = self._get_return_format()
-        assert len(return_format) > 0
-        intrinsic_shapes: tuple[tuple[int, ...], ...] = (
-            (return_format,) if isinstance(return_format[0], int) else return_format
-        )
+    @property
+    def idx(self) -> int:
+        """Ordinal index of the sensor in ``scene.sensors``."""
+        return self._idx
 
-        history_length = self._options.history_length
-        self._cache_size = 0
-        self._read_flat_slices: list[slice] = []
-        read_off = 0
-        for shape in intrinsic_shapes:
-            data_size = np.prod(shape)
-            self._cache_slices.append(slice(self._cache_size, self._cache_size + data_size))
-            self._cache_size += data_size
-
-            span = data_size * history_length if history_length > 0 else data_size
-            self._read_flat_slices.append(slice(read_off, read_off + span))
-            read_off += span
-
-        if history_length > 0:
-            self._return_shapes = tuple((history_length, *s) for s in intrinsic_shapes)
-        else:
-            self._return_shapes = intrinsic_shapes
-
-        # Element offset within the per-class cache; initialized by SensorManager during build
-        self._cache_offset: int = -1
-
-    # =============================== methods to implement ===============================
-
-    @gs.assert_unbuilt
-    def build(self):
-        """
-        Build the sensor.
-
-        This method is called by SensorManager during the scene build phase. This is where any shared metadata should be
-        initialized.
-        """
-        # Set first, since the builds of the derived sensors call their own guarded accessors
-        self._is_built = True
-        # The setters of the sensor change its model, which the readings of the latest step no longer follow
-        self.changelog = ChangeLog(self._manager.n_envs_)
-        self._shared_metadata.delays_ts = concat_with_tensor(
-            self._shared_metadata.delays_ts, self._delay_ts, expand=(self._manager.n_envs_, 1), dim=1
-        )
-        self._shared_metadata.cache_sizes.append(self._cache_size)
-        self._shared_metadata.history_lengths.append(self._options.history_length)
-        if self._delay_ts > 0:
-            self._shared_metadata.has_any_delay = True
-        self.render_context = self._manager.sim.render_context.register(self, is_empty=not self._options.draw_debug)
-
-    def destroy(self) -> None:
-        self._is_built = False
-
-    @classmethod
-    def reset(cls, shared_metadata: SharedSensorMetadataT, shared_ground_truth_cache: torch.Tensor, envs_idx):
-        """
-        Reset the sensor.
-
-        This method is called by SensorManager when the scene is reset by `scene.reset()`.
-
-        Parameters
-        ----------
-        shared_metadata : SharedSensorMetadata
-            The shared metadata for the sensor class.
-        shared_ground_truth_cache : torch.Tensor
-            The shared ground truth cache for the sensor class.
-        envs_idx: array_like
-            The indices of the environments to reset. The envs_idx should already be sanitized by SensorManager.
-        """
-        pass
-
-    def _get_return_format(self) -> tuple[int | tuple[int, ...], ...]:
-        """
-        Shape(s) of what ``read()`` returns; instance method because the shape may depend on options.
-
-        Sensor options are free to affect the returned shape (Raycaster's pattern, Camera's resolution, Proximity's
-        probe positions, etc.) - this is supported by design. Returns a single tuple ``(N,)`` for a single-tensor
-        return, or a tuple-of-tuples ``((3,), (3,), (3,))`` for a multi-tensor return (e.g. IMU's ``NamedTuple(lin_acc,
-        ang_vel, mag)``).
-        """
-        raise NotImplementedError(f"{type(self).__name__} has not implemented `_get_return_format()`.")
-
-    @classmethod
-    def _get_cache_dtype(cls) -> torch.dtype:
-        """
-        Dtype of what ``read()`` returns; classmethod because the dtype is class-uniform across all instances.
-
-        The manager allocates one per-dtype intermediate cache buffer and uses a per-class slice within it; if instances
-        of the same class returned different dtypes, the per-class slice would no longer be a single contiguous range,
-        breaking the per-class batched ``_update_shared_cache`` and ``_apply_transform`` contract. Dtype is therefore
-        class-uniform by design.
-        """
-        raise NotImplementedError(f"{cls.__name__} has not implemented `_get_cache_dtype()`.")
-
-    def _get_intermediate_format(self) -> tuple[int | tuple[int, ...], ...]:
-        """
-        Shape(s) of the pipeline-internal cache; defaults to ``_get_return_format()``.
-
-        Override together with ``_post_process`` when the projection changes shape. Same instance-method semantics as
-        ``_get_return_format``: the shape may depend on options.
-        """
-        return self._get_return_format()
-
-    @classmethod
-    def _get_intermediate_dtype(cls) -> torch.dtype:
-        """
-        Dtype of the pipeline-internal cache; defaults to ``_get_cache_dtype()``.
-
-        Override together with ``_post_process`` when the projection changes dtype (e.g. ContactSensor's float
-        intermediate vs. bool return). Same class-uniform semantics as ``_get_cache_dtype``.
-        """
-        return cls._get_cache_dtype()
-
-    @classmethod
-    def _update_shared_cache(
-        cls,
-        shared_context: SharedSensorContextT,
-        shared_metadata: SharedSensorMetadataT,
-        current_ground_truth_data_T: torch.Tensor,
-        ground_truth_data_timeline: "TensorRingBuffer | None",
-        measured_data_timeline: "TensorRingBuffer | None",
-        intermediate_cache: torch.Tensor,
-    ):
-        """
-        Compute one step of sensor data into the shared caches up to the per-step working buffer.
-
-        Updates the shared ground-truth cache slice (shape ``(cols, B)``, C-contiguous rows), the GT timeline ring
-        (``ground_truth_data_timeline.at(0)`` is the current GT write slot, post-transform), the measured timeline ring
-        (``measured_data_timeline.at(0)`` is the current measured write slot, post-physics-imperfections /
-        post-transform / PRE-hardware-imperfections), and the per-dtype ``intermediate_cache`` (shape ``(B, cols)``, the
-        per-step measured working buffer in intermediate space: post-HW-imperfections, pre-``_post_process``,
-        pre-delay-sample). When the sensor opts out of the ring pipeline (e.g. Camera), both timeline rings are ``None``
-        and the implementation writes directly to ``intermediate_cache``. The manager handles ``_post_process``
-        projection, return-space ring writes, and delay sampling after this hook returns.
-        """
-        raise NotImplementedError(f"{cls.__name__} has not implemented `update_shared_cache()`.")
-
-    @classmethod
-    def _apply_delay(
-        cls, shared_metadata: SharedSensorMetadataT, return_ring: "TensorRingBuffer", return_cache: torch.Tensor
-    ):
-        """
-        Sample stale slots of the measured return-space ring into the user-visible measured return cache.
-
-        Default implementation: per-sensor zero-order-hold (ZOH) lookup at ``delay + jitter`` steps back. ZOH is the
-        only sampling strategy that is dtype-safe for arbitrary return types (bool, int, uint8, quantized float), which
-        is why it is the default. Override on the sensor class if you have a return space where a smoother sampling rule
-        is appropriate (e.g. linear interpolation between adjacent slots for a continuous-valued sensor whose return
-        dtype is float).
-
-        ``return_ring`` is the per-class measured return-space ring (slot 0 = current step's post-everything value;
-        slots 1.. are previous steps in increasing age). ``return_cache`` is the per-class measured return cache to
-        populate; it is in return space (same shape and dtype as the ring).
-        """
-        if not shared_metadata.has_any_delay and not shared_metadata.has_any_jitter:
-            # Fast path: no per-sensor delay loop, just copy the most recent slot class-wide.
-            return_cache.copy_(return_ring.at(0, copy=False))
-            return
-
-        if shared_metadata.has_any_jitter:
-            # Uniform jitter in [0, jitter_ts) per env per sensor. Combined with the `jitter <= delay` and `jitter < dt`
-            # option constraints, the effective per-step shift cannot wrap the ring.
-            cur_jitter_ts = torch.rand_like(shared_metadata.jitter_ts).mul_(shared_metadata.jitter_ts)
-        else:
-            cur_jitter_ts = None
-
-        tensor_start = 0
-        for sensor_idx, tensor_size in enumerate(shared_metadata.cache_sizes):
-            cur_delay_ts = shared_metadata.delays_ts[:, sensor_idx]
-            if cur_jitter_ts is not None:
-                # Probabilistic rounding of the continuous-time delay onto integer ring slots: with `jitter < dt` (one
-                # slot), the realized jitter sample `j` is in `[0, 1)`; adding `uniform[0, 1)` then flooring picks the
-                # next slot (`D + 1`) with probability `j`, preserving the expected jitter shift while staying
-                # dtype-safe (no interpolation between adjacent slots).
-                cur_delay_ts = (
-                    cur_delay_ts + cur_jitter_ts[:, sensor_idx] + torch.rand_like(cur_jitter_ts[:, sensor_idx])
-                )
-            cur_delay_ts_int = cur_delay_ts.to(dtype=torch.int64)
-            tensor_slice = slice(tensor_start, tensor_start + tensor_size)
-            return_cache[:, tensor_slice].copy_(return_ring.at(cur_delay_ts_int, tensor_slice, per_row=True))
-            tensor_start += tensor_size
-
-    @classmethod
-    def _post_process(
-        cls,
-        shared_metadata: SharedSensorMetadataT,
-        tensor: torch.Tensor,
-        timeline: "TensorRingBuffer",
-        *,
-        is_measured: bool,
-    ) -> torch.Tensor:
-        """
-        Project from intermediate space to return space. Applied once per branch per step.
-
-        ``tensor`` is the full per-class intermediate cache ``[B, total_cache_size]`` (post-physics / post-transform /
-        post-hardware for measured; post-transform for GT). Return the post-cast value (any return-space dtype); the
-        orchestrator writes the return into slot 0 of the per-class return-space ring, and the user-visible read is then
-        produced by delay-sampling the ring. ``timeline`` is that ring (post-``_post_process`` snapshots); the return
-        ring is rotated AFTER this call returns, so during the override ``timeline.at(0)`` is the previous step's
-        post-output (the most recent valid value), ``timeline.at(1)`` is the step before that, and so on.
-        ``is_measured`` is ``True`` on the measured branch call and ``False`` on the GT branch call, so an override can
-        apply readout-stage contributions on only one side.
-
-        Designed for cast / clamp / threshold / mask / deadband / simple reductions and (optionally) stateful HW
-        responses that should not contaminate ``_apply_transform`` recurrence. Default: identity (return ``tensor``
-        unchanged - valid because the strict-override contract enforces matching intermediate / return dtypes when
-        ``_post_process`` is not overridden).
-        """
-        return tensor
-
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
-        """Return the markers showing the readings of the sensor, written in the environments `envs_idx`.
-
-        `markers` are those the latest call returned, none at the first call. The sensor makes markers as it needs them,
-        with arrays over every environment and their style set, writes the readings of the environments `envs_idx` into
-        their arrays in place, adds or removes markers as needed, and returns them all (see
-        'ScopedRenderContext.update_markers'). `envs_idx` is None for a scene without parallel environments, which
-        indexes the single row of the arrays.
-
-        Each marker states the changes its content follows (see 'Shape.invalidated_by'), and is hidden while one of
-        them occurred since the latest measurement (see 'SensorScopedRenderContext.update_markers'). Each marker is made
-        with the flags of its items drawn.
-        """
-        raise NotImplementedError(f"{type(self).__name__} draws no marker.")
-
-    # =============================== public shared methods ===============================
+    @property
+    def idx_local(self) -> int:
+        """Ordinal index of the sensor in its sensor array (and in ``scene.read_sensors()[sensor_type]``)."""
+        return self._idx_local
 
     @property
     def entity_idx(self) -> int:
@@ -579,144 +452,580 @@ class Sensor(
         """The entity the sensor is attached to, None for a static sensor."""
         return None if self._entity_idx < 0 else self._manager.sim.entities[self._entity_idx]
 
-    @gs.assert_built
-    def read(self, envs_idx=None) -> DataT:
-        """
-        Read the sensor data (with noise applied if applicable).
-
-        Pure view into the per-class return cache (post-``_post_process``); ``_post_process`` was applied eagerly once
-        per step by the orchestrator.
-        """
-        return self._get_formatted_data(self._manager.get_cloned_from_cache(self), envs_idx)
+    def destroy(self) -> None:
+        self._is_built = False
 
     @gs.assert_built
-    def read_ground_truth(self, envs_idx=None) -> DataT:
-        """
-        Read the ground truth sensor data (without noise). Pure view into the per-class ground-truth return cache.
-        """
-        return self._get_formatted_data(self._manager.get_cloned_from_cache(self, is_ground_truth=True), envs_idx)
+    def read(self, envs_idx: IndexType | None = None) -> "NamedTuple | torch.Tensor":
+        """Read the latest measured data of this sensor, as of the last ``scene.step()``."""
+        return self._array.read(self._idx_local, envs_idx, copy=True)
+
+    @gs.assert_built
+    def read_ground_truth(self, envs_idx: IndexType | None = None) -> "NamedTuple | torch.Tensor":
+        """Read the latest ground-truth data of this sensor, as of the last ``scene.step()``."""
+        return self._array.read(self._idx_local, envs_idx, is_ground_truth=True, copy=True)
 
     @gs.assert_unbuilt
     def start_recording(self, rec_options: "RecorderOptions") -> "Recorder":
         """
-        Automatically read and process sensor data. See RecorderOptions for more details.
+        Record the measured data of this sensor at every step, as the recorder options describe.
 
-        Data from `sensor.read()` is used. If the sensor data needs to be preprocessed before passing to the recorder,
-        consider using `scene.add_recorder()` instead with a custom data function.
-
-        Parameters
-        ----------
-        rec_options : RecorderOptions
-            The options for the recording.
+        To preprocess data before recording, call ``scene.add_recorder`` directly with a custom data function.
         """
         return self._manager.sim.scene.add_recorder(self.read, rec_options)
 
-    # =============================== private shared methods ===============================
 
-    def _get_formatted_data(self, tensor: torch.Tensor, envs_idx=None) -> torch.Tensor:
-        """
-        Returns tensor(s) matching the return format.
-
-        Note that this method does not clone the data tensor, it should have been cloned by the caller.
-        """
-        envs_idx = self._sanitize_envs_idx(envs_idx)
-
-        return_values = []
-        tensor_chunk = tensor[envs_idx].reshape((len(envs_idx), -1))
-
-        for i, shape in enumerate(self._return_shapes):
-            sl = self._read_flat_slices[i]
-            field_data = tensor_chunk[..., sl].reshape((len(envs_idx), *shape))
-            if self._manager.n_envs == 0:
-                field_data = field_data[0]
-            return_values.append(field_data)
-
-        if len(return_values) == 1:
-            return return_values[0]
-        return self._return_data_cls(*return_values)
-
-    def _sanitize_envs_idx(self, envs_idx) -> torch.Tensor:
-        return self._manager.sim.sanitize_envs_idx(envs_idx)
-
-    def _set_metadata_field(self, value, field, field_start, field_size, envs_idx=None):
-        envs_idx = self._sanitize_envs_idx(envs_idx)
-        if field.ndim == 2:
-            # Flat field structure: per-sensor spans may differ in size (e.g. cache-sized imperfection fields), so the
-            # caller provides this sensor's start rather than a uniform stride.
-            index_slice = slice(field_start, field_start + field_size)
-        else:
-            # per sensor field structure
-            index_slice = field_start
-
-        field[:, index_slice] = broadcast_tensor(value, field.dtype, (len(envs_idx), field_size), ("envs_idx", ""))
-        # The metadata of a sensor are its model, whose changes its markers follow (see 'Shape.invalidated_by')
-        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
-
-
-class SensorScopedRenderContext(ScopedRenderContext[Sensor]):
-    """The markers of the readings of a sensor drawing them (see 'Sensor._update_markers')."""
-
-    def __init__(self, sensor: Sensor, context: RenderContext) -> None:
-        super().__init__(sensor, context)
-        # The markers the sensor returned last (see 'Sensor._update_markers')
-        self._markers: tuple[Shape, ...] = ()
-
-    def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
-        envs_idx = envs_idx if self.owner._manager.n_envs > 0 else None
-        self._markers = self.owner._update_markers(self._markers, envs_idx)
-        # A marker draws what the sensor measured, so a fork without any item is returned while a change it follows
-        # occurred since the latest measurement, which the solvers commit at each substep and the sensor once measured.
-        return tuple(
-            marker.fork(is_active=torch.zeros_like(marker.is_active))
-            if any(trackable.changelog.is_modified(*changes) for trackable, changes in marker.invalidated_by.items())
-            else marker
-            for marker in self._markers
-        )
-
-
-class _SolverLinkGroup(NamedTuple):
-    """Per-solver bucket: (solver, in-solver link indices, sensor columns)."""
-
-    solver: "KinematicSolver"
-    links_idx: torch.Tensor  # solver-local link indices, one per sensor in this group
-    sensor_cols: torch.Tensor  # which per-class sensor column each link pose lands in
-
-
-@dataclass
-class KinematicSensorMetadataMixin:
+class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
     """
-    Shared metadata for sensors attached to a KinematicEntity (or any subclass, including RigidEntity).
+    Array of every sensor of one type in the scene: it owns their per-field aggregate tensors and steps all of them.
 
-    Sensors are bucketed at build time into per-solver ``_SolverLinkGroup`` entries so the per-step gather is one bulk
-    read per solver. Static sensors, attached to no entity, are not bucketed and keep an identity link pose, leaving the
-    kernel to apply ``pos_offset`` / ``euler_offset`` in world frame.
+    It relates to its sensors as a solver to its entities. SensorManager constructs it with the sim when the first
+    sensor of the type is added, hands it every sensor handle through ``add_sensor``, then drives it like a solver:
+    ``build`` resolves each field's aggregate layout and allocates its buffers and rings from all sensors at once,
+    ``step`` computes one step of data for all of them, and ``reset`` and ``destroy`` follow the scene.
     """
 
-    offsets_pos: torch.Tensor = make_tensor_field((0, 0, 3))
-    offsets_quat: torch.Tensor = make_tensor_field((0, 0, 4))
-    solver_groups: list[_SolverLinkGroup] = field(default_factory=list)
+    # Whether the sensors of this type go through the per-step ring pipeline (caches, delay sampling, transform
+    # recurrence, history snapshots). On-read types (cameras) opt out, own their storage, and override `read`.
+    has_ring_pipeline: ClassVar[bool] = True
+
+    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+        self._sim = sim
+        self._manager = manager
+        self._sensors: list[Sensor] = []
+        self.render_context: ScopedRenderContext | None = None
+
+    # =============================== registration ===============================
+
+    def add_sensor(self, sensor: Sensor) -> None:
+        """Register a sensor handle before the build."""
+        options = sensor.options
+        if not self.has_ring_pipeline:
+            for name, value in (
+                ("delay", options.delay),
+                ("jitter", options.jitter),
+                ("history_length", options.history_length),
+            ):
+                if value > 0:
+                    gs.raise_exception(f"{type(sensor).__name__} does not support `{name}`; got {name}={value}.")
+        self._sensors.append(sensor)
+
+    @property
+    def sensors(self) -> list[Sensor]:
+        return self._sensors
 
     @property
     def n_sensors(self) -> int:
-        return self.offsets_pos.shape[1]
+        return len(self._sensors)
 
+    # =============================== structure helpers ===============================
 
-@dataclass
-class RigidSensorMetadataMixin:
-    """
-    Base shared metadata class for sensors that are attached to a RigidEntity.
-    """
+    @staticmethod
+    def _wrap(leaves: tuple[Any, ...], data_cls: type | None) -> Any:
+        return leaves[0] if data_cls is None else data_cls(*leaves)
 
-    solver: "RigidSolver | None" = None
-    links_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    offsets_pos: torch.Tensor = make_tensor_field((0, 0, 3))
-    offsets_quat: torch.Tensor = make_tensor_field((0, 0, 4))
+    @staticmethod
+    def _unwrap(data: Any) -> tuple[Any, ...]:
+        return data if isinstance(data, tuple) else (data,)
+
+    @staticmethod
+    def _wrap_timeline(
+        rings: tuple[TensorRingBuffer | None, ...], data_cls: type | None
+    ) -> TensorRingBuffer | _StructuredTimeline:
+        return rings[0] if data_cls is None else _StructuredTimeline(rings, data_cls)
+
+    @staticmethod
+    def _copy_leaves(dst: tuple[torch.Tensor | None, ...], src: tuple[torch.Tensor | None, ...]) -> None:
+        for dst_leaf, src_leaf in zip(dst, src):
+            if dst_leaf is not None and src_leaf is not None:
+                dst_leaf.copy_(src_leaf)
+
+    # =============================== methods to implement ===============================
+
+    def _get_field_specs(self, sensor: Sensor) -> FieldSpec | tuple[FieldSpec | None, ...]:
+        """
+        Return the ``FieldSpec`` (or ``DataT`` NamedTuple of ``FieldSpec | None``) describing what ``sensor`` reads.
+
+        Each field carries its own shape, dtype (defaulting to ``gs.tc_float``), and optional packing ``elem_ndim``,
+        allowing heterogeneous-dtype structured outputs (such as RGB ``uint8`` alongside ``float`` depth).
+        """
+        raise NotImplementedError(f"{type(self).__name__} has not implemented `_get_field_specs()`.")
+
+    def _get_intermediate_specs(self, sensor: Sensor) -> FieldSpec | tuple[FieldSpec | None, ...]:
+        """
+        Return the ``FieldSpec`` (or NamedTuple of ``FieldSpec | None``) of the pipeline-internal intermediate space.
+
+        Defaults to ``_get_field_specs(sensor)``. Override when ``_post_process`` changes field dtype or shape
+        (for example ``ContactSensorArray``, which counts contacts in float and thresholds to bool).
+        """
+        return self._get_field_specs(sensor)
+
+    def _update_cache(self) -> None:
+        """
+        Compute one step of sensor data into the intermediate caches and timeline rings.
+
+        Must populate ``self._ground_truth_cache`` (for ground-truth reads) and ``self._intermediate_cache`` (for
+        measured reads), and write the current step into slot 0 of ``self._ground_truth_timeline`` /
+        ``self._measured_timeline`` (which are already rotated before this call).
+        """
+        raise NotImplementedError(f"{type(self).__name__} has not implemented `_update_cache()`.")
+
+    def _apply_delay(
+        self,
+        return_ring: TensorRingBuffer | _StructuredTimeline,
+        return_cache: DataT,
+    ) -> None:
+        """
+        Sample stale slots of the measured return-space ring into ``return_cache``.
+
+        The default is a zero-order hold (ZOH) at ``delay + jitter`` steps back, with one jitter draw per
+        ``(env, sensor)`` shared across every field of that sensor. ZOH is the only dtype-safe default because
+        interpolation across slots is undefined for discrete/boolean/uint8 outputs; continuous float sensors wanting
+        linear interpolation may override this hook.
+        """
+        ring_leaves = return_ring.rings if isinstance(return_ring, _StructuredTimeline) else (return_ring,)
+        cache_leaves = self._unwrap(return_cache)
+        if not self.has_any_delay and not self.has_any_jitter:
+            self._copy_leaves(
+                cache_leaves,
+                tuple(None if r is None else r.at(0, copy=False) for r in ring_leaves),
+            )
+            return
+
+        if self.has_any_jitter:
+            # Uniform jitter in [0, jitter_ts) per env per sensor; probabilistic rounding onto integer ring slots
+            # preserves the expected continuous-time shift while staying dtype-safe (no interpolation across slots).
+            cur_jitter_ts = torch.rand_like(self.jitter_ts).mul_(self.jitter_ts)
+            cur_delay_ts_int = (self.delays_ts + cur_jitter_ts + torch.rand_like(cur_jitter_ts)).to(dtype=torch.int64)
+        else:
+            cur_delay_ts_int = self.delays_ts
+
+        for layout, ring_leaf, cache_leaf in zip(self._return_layouts, ring_leaves, cache_leaves):
+            if ring_leaf is None or cache_leaf is None:
+                continue
+            elem_delays = cur_delay_ts_int if layout.is_uniform else cur_delay_ts_int[:, layout.elem_sensor_idx]
+            cache_leaf.copy_(ring_leaf.at(elem_delays, per_row=True))
+
+    def _post_process(
+        self,
+        data: Any,
+        timeline: TensorRingBuffer | _StructuredTimeline,
+        *,
+        is_measured: bool,
+    ) -> DataT:
+        """
+        Project from intermediate space to return space. Called once per branch per step.
+
+        ``timeline`` is the return-space ring, rotated AFTER this call returns, so ``timeline.at(0)`` holds the
+        previous step's output (useful for Schmitt-trigger hysteresis or latched discrete state). ``is_measured``
+        names the branch. Override ``_get_intermediate_specs`` whenever the intermediate dtype or shape differs
+        from ``_get_field_specs``.
+        """
+        return data
+
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
+        """
+        Create or update the debug markers of all ``draw_debug=True`` sensors in this array.
+
+        ``markers`` is empty on the first call (create and return the tuple of ``Shape`` markers) and holds the
+        previously returned tuple on subsequent calls (update buffers in place for ``envs_idx``). ``envs_idx`` is a
+        1-D device tensor when ``n_envs > 0``, or ``None`` when ``n_envs == 0`` (update the single row).
+        """
+        raise NotImplementedError(f"{type(self).__name__} draws no marker.")
+
+    # =============================== lifecycle ===============================
+
+    @gs.assert_unbuilt
+    def build(self, n_envs: int) -> None:
+        """Resolve field layouts in insertion order and allocate buffers, rings, and delay tables."""
+        super().build(n_envs)
+        self._dt = self._sim.dt
+        self.changelog = ChangeLog(self.n_envs_)
+
+        # Keep sensors in insertion order; record per-entity index groups as a contiguous slice whenever possible.
+        entity_sensor_lists: dict[int, list[int]] = {}
+        for i_s, sensor in enumerate(self._sensors):
+            sensor._is_built = True
+            entity_sensor_lists.setdefault(sensor.entity_idx, []).append(i_s)
+        self._entity_sensors_idx: dict[int, slice | list[int]] = {
+            e_idx: (slice(indices[0], indices[-1] + 1) if len(indices) == indices[-1] - indices[0] + 1 else indices)
+            for e_idx, indices in entity_sensor_lists.items()
+        }
+        self._debug_sensors_idx: list[int] = [
+            i_s for i_s, sensor in enumerate(self._sensors) if sensor.options.draw_debug
+        ]
+        self.render_context = self._sim.render_context.register(self, is_empty=not self._debug_sensors_idx)
+
+        if not self.has_ring_pipeline:
+            return
+
+        self.history_lengths: list[int] = [sensor.options.history_length for sensor in self._sensors]
+        raw_ret_specs = [self._get_field_specs(sensor) for sensor in self._sensors]
+        raw_int_specs = [self._get_intermediate_specs(sensor) for sensor in self._sensors]
+        self._ret_data_cls: type | None = None if isinstance(raw_ret_specs[0], FieldSpec) else type(raw_ret_specs[0])
+        self._int_data_cls: type | None = None if isinstance(raw_int_specs[0], FieldSpec) else type(raw_int_specs[0])
+        self._return_layouts: tuple[_FieldLayout, ...] = _resolve_field_layouts(
+            self._sensors,
+            [(specs,) if self._ret_data_cls is None else specs for specs in raw_ret_specs],
+        )
+        self._intermediate_layouts: tuple[_FieldLayout, ...] = _resolve_field_layouts(
+            self._sensors,
+            [(specs,) if self._int_data_cls is None else specs for specs in raw_int_specs],
+        )
+
+        # Delay and jitter tables, one column per sensor, replicated over every environment
+        delays_ts: list[int] = []
+        jitter_ts: list[float] = []
+        delay_depth = 1
+        for sensor in self._sensors:
+            options = sensor.options
+            if options.jitter >= self._dt + gs.EPS:
+                gs.raise_exception(
+                    f"Sensor jitter must not exceed the simulation step dt={self._dt}; got jitter={options.jitter}."
+                )
+            delay_ts = round(options.delay / self._dt)
+            if not np.isclose(options.delay / self._dt, delay_ts, atol=gs.EPS):
+                gs.logger.warning(
+                    f"{type(sensor).__name__}: Read delay should be a multiple of the simulation time step. Got "
+                    f"{options.delay} and {self._dt}. Actual read delay will be {delay_ts * self._dt}."
+                )
+            delays_ts.append(delay_ts)
+            jitter_ts.append(options.jitter / self._dt)
+            # A delay reserves one slot past `delay_ts` for the jitter shift, which `set_jitter` can raise at any time;
+            # without that slot, `at()` wraps modulo the depth and returns the newest frame as the oldest.
+            delay_depth = max(delay_depth, delay_ts + (2 if options.delay > 0.0 else 1))
+
+        n_envs_ = self.n_envs_
+        self.delays_ts = torch.stack([torch.as_tensor(delays_ts, dtype=torch.int64, device=gs.device)] * n_envs_)
+        self.jitter_ts = torch.stack([torch.as_tensor(jitter_ts, dtype=gs.tc_float, device=gs.device)] * n_envs_)
+        # Python flags gate per-step delay/jitter work on the host without a GPU-syncing reduction.
+        self.has_any_delay = any(delay > 0 for delay in delays_ts)
+        self.has_any_jitter = any(jitter > gs.EPS for jitter in jitter_ts)
+
+        # Intermediate working caches and paired timeline rings, backed by env-last tensors for coalesced kernels.
+        # Depth is at least 2 so stateful `_apply_transform` filters can read slot 1 (previous step).
+        max_history = max(self.history_lengths, default=0)
+        self._tl_depth = max(2, max_history)
+        self._tl_idx = torch.tensor(-1, dtype=gs.tc_int, device="cpu")
+        self._gt_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._intermediate_layouts)
+        self._int_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._intermediate_layouts)
+        self._gt_tl_rings = tuple(
+            None if v is None else TensorRingBuffer(v, idx=self._tl_idx)
+            for v in (_alloc_field_tensor(lay, n_envs_, self._tl_depth) for lay in self._intermediate_layouts)
+        )
+        self._m_tl_rings = tuple(
+            None if v is None else TensorRingBuffer(v, idx=self._tl_idx)
+            for v in (_alloc_field_tensor(lay, n_envs_, self._tl_depth) for lay in self._intermediate_layouts)
+        )
+        self._ground_truth_cache = self._wrap(self._gt_leaves, self._int_data_cls)
+        self._intermediate_cache = self._wrap(self._int_leaves, self._int_data_cls)
+        self._measured_timeline = self._wrap_timeline(self._m_tl_rings, self._int_data_cls)
+        self._ground_truth_timeline = self._wrap_timeline(self._gt_tl_rings, self._int_data_cls)
+
+        # Return-space rings and cache: allocated only when delay, history, or an overridden `_post_process` needs
+        # them; otherwise `_ret_leaves` aliases `_int_leaves` directly with zero extra memory or copies.
+        is_post_process_overridden = type(self)._post_process is not SensorArray._post_process
+        if delay_depth > 1 or max_history > 0 or is_post_process_overridden:
+            self._ret_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1)
+            self._ret_idx: torch.Tensor | None = torch.tensor(-1, dtype=gs.tc_int, device="cpu")
+            self._gt_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
+                None if v is None else TensorRingBuffer(v, idx=self._ret_idx)
+                for v in (_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
+            )
+            self._m_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
+                None if v is None else TensorRingBuffer(v, idx=self._ret_idx)
+                for v in (_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
+            )
+            self._ret_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._return_layouts)
+            self._ground_truth_return_timeline: TensorRingBuffer | _StructuredTimeline | None = self._wrap_timeline(
+                self._gt_ret_rings, self._ret_data_cls
+            )
+            self._measured_return_timeline: TensorRingBuffer | _StructuredTimeline | None = self._wrap_timeline(
+                self._m_ret_rings, self._ret_data_cls
+            )
+            self._return_cache: DataT = self._wrap(self._ret_leaves, self._ret_data_cls)
+        else:
+            self._ret_depth = 0
+            self._ret_idx = None
+            self._gt_ret_rings = None
+            self._m_ret_rings = None
+            self._ground_truth_return_timeline = None
+            self._measured_return_timeline = None
+            self._ret_leaves = self._int_leaves
+            self._return_cache = self._intermediate_cache
+        self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
+
+    def step(self) -> None:
+        """Advance the sensors of this type by one simulation step."""
+        if self.has_ring_pipeline:
+            # Timeline rings rotate before `_update_cache` so slot 0 is a fresh write slot and slot 1 holds the previous
+            # step for `_apply_transform` recurrence. Both rings share their index, so one rotation advances both.
+            self._tl_idx.add_(1).remainder_(self._tl_depth)
+            self._update_cache()
+            if self._m_ret_rings is not None:
+                # Return-space rings rotate AFTER `_post_process` so `timeline.at(0)` holds the previous step's
+                # finished output (useful for Schmitt-trigger latches or discrete state).
+                measured_projected = self._post_process(
+                    self._intermediate_cache, self._measured_return_timeline, is_measured=True
+                )
+                ground_truth_projected = self._post_process(
+                    self._ground_truth_cache, self._ground_truth_return_timeline, is_measured=False
+                )
+                self._ret_idx.add_(1).remainder_(self._ret_depth)
+                for ring, leaf in zip(self._m_ret_rings, self._unwrap(measured_projected)):
+                    if ring is not None:
+                        ring.set(leaf)
+                for ring, leaf in zip(self._gt_ret_rings, self._unwrap(ground_truth_projected)):
+                    if ring is not None:
+                        ring.set(leaf)
+                self._apply_delay(self._measured_return_timeline, self._return_cache)
+        # The readings sample the sensors as they stand (see 'Shape.invalidated_by')
+        self.changelog.commit()
+
+    def _check_envs_idx(self, envs_idx: IndexType | None) -> None:
+        if self.n_envs == 0 and envs_idx is not None:
+            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+
+    def _resolve_sensors_idx(self, sensors_idx: IndexType | None) -> tuple[int, ...]:
+        """Resolve ``sensors_idx`` to a tuple of validated sensor indices in ``[0, n_sensors)``."""
+        n_sensors = self.n_sensors
+        if sensors_idx is None:
+            return tuple(range(n_sensors))
+        if isinstance(sensors_idx, (int, np.integer)):
+            idx = int(sensors_idx)
+            if not -n_sensors <= idx < n_sensors:
+                gs.raise_exception(f"`sensors_idx` out of range: {idx} not in [{-n_sensors}, {n_sensors}).")
+            return (idx % n_sensors,)
+        if isinstance(sensors_idx, slice):
+            return tuple(range(*sensors_idx.indices(n_sensors)))
+        idx_np = tensor_to_array(sensors_idx) if isinstance(sensors_idx, torch.Tensor) else np.asarray(sensors_idx)
+        if idx_np.size == 0:
+            return ()
+        try:
+            return tuple(np.atleast_1d(np.arange(n_sensors)[idx_np]).tolist())
+        except IndexError as e:
+            gs.raise_exception_from(f"`sensors_idx` out of range for {n_sensors} sensors.", e)
+
+    def entity_sensors_idx(self, entity_idx: int) -> slice | list[int] | None:
+        """Return the sensor indices attached to ``entity_idx`` (``-1`` for static), or ``None``."""
+        return self._entity_sensors_idx.get(-1 if entity_idx < 0 else entity_idx)
+
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        """Reset the sensors of the type in the given environments, clearing every cache and ring."""
+        self._check_envs_idx(envs_idx)
+        self._fill_caches(envs_idx, 0.0)
+
+    def _fill_caches(self, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
+        """Fill every cache and ring of the given environments with a value, broadcast against the elements."""
+        if not self.has_ring_pipeline:
+            return
+        envs_mask = indices_to_mask(envs_idx)
+        ring_mask = indices_to_mask(None, envs_idx)
+        for leaves in (
+            self._gt_leaves,
+            self._int_leaves,
+            *((self._ret_leaves,) if self._m_ret_rings is not None else ()),
+        ):
+            for leaf in leaves:
+                if leaf is not None:
+                    leaf[envs_mask] = value
+        for rings in (self._gt_tl_rings, self._m_tl_rings, self._gt_ret_rings, self._m_ret_rings):
+            if rings is not None:
+                for leaf_ring in rings:
+                    if leaf_ring is not None:
+                        leaf_ring.buffer[ring_mask] = value
+
+    def destroy(self) -> None:
+        """Release the resources of the type when the scene is destroyed."""
+        self._is_built = False
+        for sensor in self._sensors:
+            sensor.destroy()
+
+    # =============================== reads and writes ===============================
+
+    def read(
+        self,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+        *,
+        is_ground_truth: bool = False,
+        copy: bool | None = True,
+    ) -> DataT:
+        """
+        Read the latest data of the selected sensors, structured as ``DataT``.
+
+        Parameters
+        ----------
+        sensors_idx : IndexType | None, optional
+            Sensor selection in ``[0, n_sensors)`` (all sensors when ``None``). An integer returns that sensor's
+            reading with shape ``([B,] [history,] *sensor_shape)`` per field; any other selection returns the
+            aggregate with shape ``([B,] [history,] count, *elem_shape)`` per field. Defaults to ``None``.
+        envs_idx : IndexType | None, optional
+            Environment selection for parallelized scenes (all environments when ``None``). Defaults to ``None``.
+        is_ground_truth : bool, optional
+            Whether to read the noiseless, delay-free ground-truth branch. Defaults to ``False``.
+        copy : bool | None, optional
+            ``True`` always returns fresh tensors, ``None`` returns a view when zero-copy allows it, and ``False``
+            raises if allocation is required. Defaults to ``True``.
+        """
+        self._check_envs_idx(envs_idx)
+        is_scalar = isinstance(sensors_idx, (int, np.integer))
+        # Uniform arrays without history pass a 1-D device tensor straight to `indices_to_mask` (zero GPU syncs,
+        # matching solver getters; out-of-range GPU tensor indices are unchecked by design, see `indices_to_mask`).
+        if (
+            isinstance(sensors_idx, torch.Tensor)
+            and sensors_idx.ndim == 1
+            and all(layout.is_uniform for layout in self._return_layouts if layout.total_count > 0)
+            and not any(self.history_lengths)
+        ):
+            resolved: tuple[int, ...] | None = None
+            history_length = 0
+        else:
+            resolved = self._resolve_sensors_idx(sensors_idx)
+            history_length = (
+                self.history_lengths[resolved[0]]
+                if is_scalar
+                else max((self.history_lengths[i] for i in resolved), default=0)
+            )
+        ret_leaves = (
+            self._ret_leaves
+            if not is_ground_truth
+            else (
+                tuple(None if r is None else r.at(0, copy=False) for r in self._gt_ret_rings)
+                if self._gt_ret_rings is not None
+                else self._gt_leaves
+            )
+        )
+        # History reads source from the return-space ring (post-hardware-imperfections), never the intermediate ring.
+        ring_leaves = (
+            (self._gt_ret_rings if is_ground_truth else self._m_ret_rings)
+            if history_length > 0
+            else (None,) * len(self._return_layouts)
+        )
+        out_leaves: list[torch.Tensor | None] = []
+        for layout, ret_leaf, ring_leaf in zip(self._return_layouts, ret_leaves, ring_leaves):
+            if layout.total_count == 0:
+                out_leaves.append(None)
+                continue
+            if resolved is None:
+                elem_sel: Any = sensors_idx
+                shape = None
+            elif is_scalar:
+                i_s = resolved[0]
+                elem_sel = layout.sensor_slices[i_s]
+                shape = layout.sensor_shapes[i_s]
+                if elem_sel is None or shape is None:
+                    out_leaves.append(None)
+                    continue
+            elif sensors_idx is None:
+                elem_sel = slice(None)
+                shape = None
+            else:
+                elem_sel, _ = _select_layout_elems(layout, resolved)
+                if elem_sel is None:
+                    out_leaves.append(None)
+                    continue
+                shape = None
+
+            if history_length > 0:
+                if copy is False:
+                    gs.raise_exception("Allocating memory is necessary but 'copy=False'.")
+                hist = ring_leaf.at(self._history_idx[:history_length]).transpose(0, 1)
+                # Two index tensors around the history slice would move their broadcast dimension to the front, ahead of
+                # the history axis, so the environments and the elements are selected one after the other.
+                leaf = hist[indices_to_mask(envs_idx, boolean_mask=False)]
+                leaf = leaf[indices_to_mask(None, None, elem_sel, boolean_mask=False)]
+                if is_scalar:
+                    leaf = leaf.reshape((leaf.shape[0], history_length, *shape))
+            else:
+                mask = indices_to_mask(envs_idx, elem_sel, boolean_mask=False, allow_fancy=copy is not False)
+                leaf = ret_leaf[mask]
+                if is_scalar:
+                    leaf = leaf.reshape((leaf.shape[0], *shape))
+                if copy is True and not any(isinstance(entry, torch.Tensor) for entry in mask):
+                    leaf = leaf.clone()
+            if self.n_envs == 0:
+                leaf = leaf[0]
+            out_leaves.append(leaf)
+        return self._wrap(tuple(out_leaves), self._ret_data_cls)
+
+    def _set_field(
+        self,
+        value: LaxFArrayType,
+        field: torch.Tensor,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+        *,
+        col_idx: IndexType | None = None,
+    ) -> None:
+        """Write ``value`` into ``col_idx`` (defaulting to ``sensors_idx``) of a per-environment table."""
+        self._check_envs_idx(envs_idx)
+        target_idx = (slice(None) if sensors_idx is None else sensors_idx) if col_idx is None else col_idx
+        n_trailing = field.ndim - 2
+        if isinstance(target_idx, (int, np.integer)):
+            if not -field.shape[1] <= int(target_idx) < field.shape[1]:
+                gs.raise_exception(
+                    f"`sensors_idx` out of range: {target_idx} not in [{-field.shape[1]}, {field.shape[1]})."
+                )
+            dim_names = ("envs_idx", *("" for _ in range(n_trailing)))
+        else:
+            dim_names = ("envs_idx", "sensors_idx", *("" for _ in range(n_trailing)))
+        assign_indexed_tensor(
+            field,
+            indices_to_mask(envs_idx, target_idx, keepdim=False),
+            value,
+            dim_names,
+        )
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+
+    def set_jitter(
+        self,
+        jitter: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        """
+        Set the read jitter, in seconds, for the selected sensors and environments.
+
+        Parameters
+        ----------
+        jitter : LaxFArrayType
+            Non-negative jitter bound in seconds, not exceeding ``dt`` or each selected sensor's ``delay``.
+        sensors_idx : IndexType | None, optional
+            Sensor selection in ``[0, n_sensors)`` (all sensors when ``None``). Defaults to ``None``.
+        envs_idx : IndexType | None, optional
+            Environment selection for parallelized scenes (all environments when ``None``). Defaults to ``None``.
+        """
+        if not self.has_ring_pipeline:
+            gs.raise_exception(f"{type(self).__name__} does not support read jitter.")
+        resolved = self._resolve_sensors_idx(sensors_idx)
+        jitter_np = tensor_to_array(jitter, dtype=gs.np_float)
+        if np.any(jitter_np < 0):
+            gs.raise_exception(f"Sensor jitter must be non-negative; got jitter={jitter_np.tolist()}.")
+        if np.any(jitter_np >= self._dt + gs.EPS):
+            gs.raise_exception(
+                f"Sensor jitter must not exceed the simulation step dt={self._dt}; got jitter={jitter_np.tolist()}."
+            )
+        delays = np.array([self._sensors[i_s].options.delay for i_s in resolved], dtype=gs.np_float)
+        if np.any(jitter_np > delays + gs.EPS):
+            gs.raise_exception(
+                f"Sensor jitter must not exceed each sensor's read delay={delays.tolist()}; "
+                f"got jitter={jitter_np.tolist()}."
+            )
+        col_idx = slice(resolved[0], resolved[0] + 1) if isinstance(sensors_idx, (int, np.integer)) else sensors_idx
+        jitter_ts = jitter_np / self._dt
+        self._set_field(jitter_ts, self.jitter_ts, sensors_idx, envs_idx, col_idx=col_idx)
+        if np.any(jitter_ts > gs.EPS):
+            self.has_any_jitter = True
+        else:
+            self.has_any_jitter = bool((self.jitter_ts > gs.EPS).any().item())
 
 
 @qd.func
 def func_sensor_link_pose(i_l: int, i_b: int, links_state: LinksState):
-    """Return the world position and orientation of the link a sensor is attached to, the identity for a sensor
-    attached to no entity (link -1), which sits in the world frame."""
+    """Return the world position and orientation of the link a sensor is attached to, or identity when static."""
     pos = qd.Vector.zero(gs.qd_float, 3)
     quat = qd.Vector([1.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
     if i_l >= 0:
@@ -727,11 +1036,7 @@ def func_sensor_link_pose(i_l: int, i_b: int, links_state: LinksState):
 
 @qd.func
 def func_sensor_link_motion(i_l: int, i_b: int, links_state: LinksState):
-    """Return the spatial velocity and acceleration of the link a sensor is attached to, as the kinematic tree states
-    them at the center of mass of its root: (cd_vel, cd_ang, cacc_vel, cacc_ang, root_COM).
-
-    A sensor attached to no entity (link -1) is at rest in the world frame, every term being zero.
-    """
+    """Return spatial velocity, acceleration, and root COM of a sensor's link, or zeros when static."""
     cd_vel = qd.Vector.zero(gs.qd_float, 3)
     cd_ang = qd.Vector.zero(gs.qd_float, 3)
     cacc_vel = qd.Vector.zero(gs.qd_float, 3)
@@ -746,15 +1051,103 @@ def func_sensor_link_motion(i_l: int, i_b: int, links_state: LinksState):
     return cd_vel, cd_ang, cacc_vel, cacc_ang, root_com
 
 
+class _SolverLinkGroup(NamedTuple):
+    """Sensors attached to one kinematic solver: solver-local link indices and sensor indices in the array."""
+
+    solver: "KinematicSolver"
+    links_idx: torch.Tensor
+    sensor_cols: torch.Tensor
+
+
+class LinkAttachedSensorArrayMixin:
+    """Array of sensors attached to a link, holding their pose offsets per environment."""
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        n_envs_ = self.n_envs_
+        offsets_pos = [sensor.options.pos_offset for sensor in self._sensors]
+        offsets_quat = euler_to_quat([sensor.options.euler_offset for sensor in self._sensors])
+        self.offsets_pos = torch.stack([torch.as_tensor(offsets_pos, dtype=gs.tc_float, device=gs.device)] * n_envs_)
+        self.offsets_quat = torch.stack([torch.as_tensor(offsets_quat, dtype=gs.tc_float, device=gs.device)] * n_envs_)
+
+    def set_pos_offset(
+        self,
+        pos_offset: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_field(pos_offset, self.offsets_pos, sensors_idx, envs_idx)
+
+    def set_quat_offset(
+        self,
+        quat_offset: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_field(quat_offset, self.offsets_quat, sensors_idx, envs_idx)
+
+
+class SensorArrayScopedRenderContext(ScopedRenderContext[SensorArray]):
+    """The markers of the readings of a sensor array drawing them (see 'SensorArray._update_markers')."""
+
+    def __init__(self, array: SensorArray, context: RenderContext) -> None:
+        super().__init__(array, context)
+        self._markers: tuple[Shape, ...] = ()
+
+    def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
+        envs_idx = envs_idx if self.owner.n_envs > 0 else None
+        self._markers = self.owner._update_markers(self._markers, envs_idx)
+        # A marker draws what the sensors measured, so a fork without any item is returned while a change it follows
+        # occurred since the latest measurement, which the solvers commit at each substep and the array once measured.
+        return tuple(
+            marker.fork(is_active=torch.zeros_like(marker.is_active))
+            if any(trackable.changelog.is_modified(*changes) for trackable, changes in marker.invalidated_by.items())
+            else marker
+            for marker in self._markers
+        )
+
+
+class KinematicSensorArrayMixin(LinkAttachedSensorArrayMixin):
+    """Array of sensors attached to a KinematicEntity (or any subclass), bucketed per solver."""
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        groups: dict["KinematicSolver", tuple[list[int], list[int]]] = {}
+        for i_s, sensor in enumerate(self._sensors):
+            link = sensor.link
+            if link is not None:
+                links_idx, sensor_cols = groups.setdefault(link.entity.solver, ([], []))
+                links_idx.append(sensor.link_idx)
+                sensor_cols.append(i_s)
+        self.solver_groups = [
+            _SolverLinkGroup(
+                solver=solver,
+                links_idx=torch.tensor(links_idx, dtype=gs.tc_int, device=gs.device),
+                sensor_cols=torch.tensor(sensor_cols, dtype=gs.tc_int, device=gs.device),
+            )
+            for solver, (links_idx, sensor_cols) in groups.items()
+        ]
+
+
+class RigidSensorArrayMixin(LinkAttachedSensorArrayMixin):
+    """Array of sensors attached to a RigidEntity (or static): the rigid solver and global link index of each."""
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        self.solver: "RigidSolver" = self._sim.rigid_solver
+        self.links_idx = torch.tensor([sensor.link_idx for sensor in self._sensors], dtype=gs.tc_int, device=gs.device)
+
+
 class LinkAttachedSensorMixin:
-    """A sensor attached to a link of a kinematic entity, or static."""
+    """Handle of a sensor attached to a link of a kinematic entity, or static."""
 
     _anchor_entity_cls = frozenset({None, KinematicEntity})
 
     def __init__(self, options: "SensorOptions"):
         super().__init__(options)
-        # An entity stands for its base link. The link itself is looked up as it is used, so that the sensor does not
-        # keep it alive (see 'link').
         link = _SENSOR_INIT_ARGS.get().anchor
         if isinstance(link, Entity):
             link = link.base_link
@@ -774,383 +1167,272 @@ class LinkAttachedSensorMixin:
         return entity.links[self._link_idx - entity.link_start]
 
 
-class _LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
-    """
-    Common boilerplate for sensors posed relative to the link they are attached to.
-
-    Registers the link the sensor is attached to, concatenates per-sensor pos/euler offsets into shared metadata at
-    build time, and exposes ``set_{pos,quat}_offset``. Subclasses implement ``_register_link``, which records the link
-    in one tensor (``RigidSensorMixin``) or in per-solver buckets (``KinematicSensorMixin``).
-    """
-
-    @gs.assert_unbuilt
-    def build(self):
-        super().build()
-
-        batch_size = self._manager.n_envs_
-        self._register_link()
-
-        self._shared_metadata.offsets_pos = concat_with_tensor(
-            self._shared_metadata.offsets_pos, self._options.pos_offset, expand=(batch_size, 1, 3), dim=1
-        )
-        self._shared_metadata.offsets_quat = concat_with_tensor(
-            self._shared_metadata.offsets_quat,
-            euler_to_quat([self._options.euler_offset]),
-            expand=(batch_size, 1, 4),
-            dim=1,
-        )
-
-    def _register_link(self):
-        raise NotImplementedError
+class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
+    """Handle of a link-attached sensor exposing pose-offset setters."""
 
     @gs.assert_built
-    def set_pos_offset(self, pos_offset, envs_idx=None):
-        self._set_metadata_field(pos_offset, self._shared_metadata.offsets_pos, self._idx, 3, envs_idx)
+    def set_pos_offset(self, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_pos_offset(pos_offset, self._idx_local, envs_idx)
 
     @gs.assert_built
-    def set_quat_offset(self, quat_offset, envs_idx=None):
-        self._set_metadata_field(quat_offset, self._shared_metadata.offsets_quat, self._idx, 4, envs_idx)
+    def set_quat_offset(self, quat_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_quat_offset(quat_offset, self._idx_local, envs_idx)
 
 
-class RigidSensorMixin[RigidSensorMetadataMixinT: RigidSensorMetadataMixin](_LinkPoseSensorMixin):
-    """Base sensor class for sensors that are attached to a RigidEntity."""
+class RigidSensorMixin(LinkPoseSensorMixin):
+    """Handle of a sensor attached to a RigidEntity (or static)."""
 
     _anchor_entity_cls = frozenset({None, RigidEntity})
 
-    @gs.assert_unbuilt
-    def build(self):
-        if self._shared_metadata.solver is None:
-            self._shared_metadata.solver = self._manager.sim.rigid_solver
-        super().build()
 
-    def _register_link(self):
-        # A static sensor takes link -1, which the kernels read as the world frame at rest (see 'func_sensor_link_pose')
-        self._shared_metadata.links_idx = concat_with_tensor(self._shared_metadata.links_idx, self._link_idx)
-
-
-class KinematicSensorMixin[KinematicSensorMetadataMixinT: KinematicSensorMetadataMixin](_LinkPoseSensorMixin):
+class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     """
-    Base sensor class for sensors that may attach to entities across solvers (rigid or kinematic).
-
-    Bucketing into ``shared_metadata.solver_groups`` happens at build time so the per-step gather is one bulk read per
-    solver.
-    """
-
-    def _register_link(self):
-        # A static sensor is left out of the groups, keeping an identity link pose
-        if self._entity_idx < 0:
-            return
-        solver = self.link.entity.solver
-        sensor_col = self._shared_metadata.n_sensors
-        groups = self._shared_metadata.solver_groups
-        existing = next((i for i, g in enumerate(groups) if g.solver is solver), None)
-        if existing is None:
-            groups.append(
-                _SolverLinkGroup(
-                    solver=solver,
-                    links_idx=concat_with_tensor(torch.empty(0, device=gs.device, dtype=gs.tc_int), self._link_idx),
-                    sensor_cols=concat_with_tensor(torch.empty(0, device=gs.device, dtype=gs.tc_int), sensor_col),
-                )
-            )
-        else:
-            group = groups[existing]
-            groups[existing] = _SolverLinkGroup(
-                solver=group.solver,
-                links_idx=concat_with_tensor(group.links_idx, self._link_idx),
-                sensor_cols=concat_with_tensor(group.sensor_cols, sensor_col),
-            )
-
-
-class SimpleSensor(Sensor[OptionsT, SharedSensorContextT, SharedSensorMetadataT, DataT]):
-    """
-    Base class for sensors that use the standard per-step pipeline.
+    Array of the sensor types that go through the standard per-step pipeline.
 
     Pipeline (per branch, in execution order):
 
-    - GT branch: ``raw -> _apply_transform(is_measured=False) -> _post_process(is_measured=False) -> ground truth``.
+    - Ground truth (GT) branch: ``raw -> _apply_transform(is_measured=False) -> _post_process(is_measured=False) ->
+      ground truth``.
     - Measured branch: ``raw -> _apply_physics_imperfections -> _apply_transform(is_measured=True) ->
       _apply_hardware_imperfections -> _post_process(is_measured=True) -> delay sampling -> measured``.
 
-    ``_update_raw_data`` and ``_apply_physics_imperfections`` are packaged inside ``_update_current_timestep_data``;
-    override the latter to fuse them in a single kernel pass.
-
-    Both branches keep their own intermediate-space timeline ring (``ground_truth_data_timeline`` /
-    ``measured_data_timeline``). The timeline rings store post-transform, PRE-hardware-imperfections data, so
-    ``_apply_transform`` recurrence reads clean previous slots and stateful filters (e.g. thermal dissipation) are not
-    contaminated by hardware noise. Hardware imperfections mutate a per-step working buffer (the intermediate cache),
-    never a timeline ring. The post-``_post_process`` snapshot of that working buffer is then frozen into slot 0 of the
-    per-class return-space ring, and delay sampling reads stale slots of the return-space ring to produce the
-    user-visible value - so each delayed read returns the post-everything signal observed at the step of capture.
-
-    Concrete sensors override hooks (``_update_raw_data``, ``_update_current_timestep_data``,
-    ``_apply_physics_imperfections``, ``_apply_transform``, ``_apply_hardware_imperfections``, ``_post_process``) rather
-    than ``_update_shared_cache`` itself.
-
-    History reads gather post-everything snapshots from the per-class return-space ring, so ``read(history_length=N)``
-    returns the final measured values that were observed at each past step. ``_post_process`` is eager (applied once per
-    branch per step by the orchestrator).
+    Every hook receives the structured per-field ``DataT`` views (a single ``torch.Tensor`` for single-field sensors,
+    or a ``NamedTuple`` of per-field aggregate tensors for multi-field sensors). Hardware imperfections apply
+    elementwise to every floating-point intermediate field, leaving integer/boolean fields untouched.
     """
 
-    uses_ring_pipeline: ClassVar[bool] = True
-
-    @gs.assert_built
-    def set_resolution(self, resolution, envs_idx=None):
-        self._set_metadata_field(
-            resolution, self._shared_metadata.resolution, self._cache_offset, self._cache_size, envs_idx
-        )
-        self._shared_metadata.has_any_resolution = bool((self._shared_metadata.resolution > gs.EPS).any().item())
-
-    @gs.assert_built
-    def set_bias(self, bias, envs_idx=None):
-        self._set_metadata_field(bias, self._shared_metadata.bias, self._cache_offset, self._cache_size, envs_idx)
-        self._shared_metadata.has_any_bias = bool((self._shared_metadata.bias != 0).any().item())
-
-    @gs.assert_built
-    def set_random_walk(self, random_walk, envs_idx=None):
-        self._set_metadata_field(
-            random_walk, self._shared_metadata.random_walk, self._cache_offset, self._cache_size, envs_idx
-        )
-        self._shared_metadata.has_any_random_walk = bool((self._shared_metadata.random_walk > gs.EPS).any().item())
-
-    @gs.assert_built
-    def set_noise(self, noise, envs_idx=None):
-        self._set_metadata_field(noise, self._shared_metadata.noise, self._cache_offset, self._cache_size, envs_idx)
-        self._shared_metadata.has_any_noise = bool((self._shared_metadata.noise > gs.EPS).any().item())
-
-    @gs.assert_built
-    def set_jitter(self, jitter, envs_idx=None):
-        jitter_np = np.asarray(jitter, dtype=gs.np_float)
-        if np.any(jitter_np < 0):
-            gs.raise_exception(f"Sensor jitter must be non-negative; got jitter={tuple(jitter_np.ravel())}.")
-        if np.any(jitter_np >= self._dt + gs.EPS):
-            gs.raise_exception(
-                f"Sensor jitter must not exceed the simulation step dt={self._dt}; got "
-                f"jitter={tuple(jitter_np.ravel())}."
-            )
-        # Same bound as `SensorOptions.model_post_init`, enforced here because only a sensor declaring a delay at build
-        # time gets the ring slot a jittered read reaches (see `cls_delay_depth` in sensor_manager.py).
-        if np.any(jitter_np > self._options.delay):
-            gs.raise_exception(
-                f"Sensor jitter must not exceed the read delay={self._options.delay}; got "
-                f"jitter={tuple(jitter_np.ravel())}."
-            )
-        self._set_metadata_field(jitter_np / self._dt, self._shared_metadata.jitter_ts, self._idx, 1, envs_idx)
-        # Recompute the slow-path flag from the freshly-written class metadata. One GPU->CPU sync at setter call time;
-        # setters are not hot path. The check covers partial envs_idx writes and other sensors.
-        self._shared_metadata.has_any_jitter = bool((self._shared_metadata.jitter_ts > gs.EPS).any().item())
-
-    @gs.assert_unbuilt
-    def build(self):
-        """
-        Initialize all shared metadata needed to update all noisy sensors.
-
-        Time-related state (``delays_ts``, ``jitter_ts``) is pushed by ``Sensor.build()``; this method adds the
-        imperfection-parameter state.
-        """
-        super().build()
-        to_tuple = partial(_to_tuple, length_per_value=self._cache_size)
-
-        batch_size = self._manager.n_envs_
-
-        # Jitter must not exceed the step, so a read shifts by at most one extra ring slot - the margin the return-space
-        # ring is sized for (see `cls_delay_depth` in sensor_manager.py). An EPS slack lets `jitter == dt` pass cleanly
-        # despite float quantization.
-        jitter_np = np.asarray(self._options.jitter, dtype=gs.np_float)
-        if np.any(jitter_np >= self._dt + gs.EPS):
-            gs.raise_exception(
-                f"Sensor jitter must not exceed the simulation step dt={self._dt}; got "
-                f"jitter={tuple(jitter_np.ravel())}."
-            )
-
-        self._shared_metadata.resolution = concat_with_tensor(
-            self._shared_metadata.resolution, to_tuple(self._options.resolution), expand=(batch_size, -1), dim=-1
-        )
-        self._shared_metadata.bias = concat_with_tensor(
-            self._shared_metadata.bias, to_tuple(self._options.bias), expand=(batch_size, -1), dim=-1
-        )
-        self._shared_metadata.random_walk = concat_with_tensor(
-            self._shared_metadata.random_walk, to_tuple(self._options.random_walk), expand=(batch_size, -1), dim=-1
-        )
-        self._shared_metadata._cur_random_walk = torch.zeros_like(self._shared_metadata.random_walk)
-        self._shared_metadata.noise = concat_with_tensor(
-            self._shared_metadata.noise, to_tuple(self._options.noise), expand=(batch_size, -1), dim=-1
-        )
-        self._shared_metadata.jitter_ts = concat_with_tensor(
-            self._shared_metadata.jitter_ts, to_tuple(self._options.jitter / self._dt), expand=(batch_size, -1), dim=-1
-        )
-        if np.any(jitter_np > gs.EPS):
-            self._shared_metadata.has_any_jitter = True
-        if np.any(np.asarray(self._options.noise, dtype=gs.np_float) > gs.EPS):
-            self._shared_metadata.has_any_noise = True
-        if np.any(np.asarray(self._options.random_walk, dtype=gs.np_float) > gs.EPS):
-            self._shared_metadata.has_any_random_walk = True
-        if np.any(np.asarray(self._options.bias, dtype=gs.np_float) != 0):
-            self._shared_metadata.has_any_bias = True
-        if np.any(np.asarray(self._options.resolution, dtype=gs.np_float) > gs.EPS):
-            self._shared_metadata.has_any_resolution = True
-
-    @classmethod
-    def reset(cls, shared_metadata: SharedSensorMetadata, shared_ground_truth_cache: torch.Tensor, envs_idx):
-        super().reset(shared_metadata, shared_ground_truth_cache, envs_idx)
-        shared_metadata._cur_random_walk[envs_idx, ...].fill_(0.0)
-
-    @classmethod
-    def _update_shared_cache(
-        cls,
-        shared_context: SharedSensorContextT,
-        shared_metadata: SharedSensorMetadata,
-        current_ground_truth_data_T: torch.Tensor,
-        ground_truth_data_timeline: "TensorRingBuffer | None",
-        measured_data_timeline: "TensorRingBuffer | None",
-        intermediate_cache: torch.Tensor,
-    ):
-        # Both branches share the same raw signal. The GT and measured timeline rings (paired, same size, shared
-        # rotation idx) store post-transform, PRE-hardware-imperfections data; `_apply_transform` reads previous ring
-        # slots cleanly and hardware imperfections never write back to the ring, so transform recurrence stays clean.
-
-        if measured_data_timeline is None:
-            # No measured pipeline for this dtype (only non-SimpleSensor classes); shouldn't happen for SimpleSensor
-            # instances but keep the path correct: raw GT -> intermediate cache.
-            cls._update_raw_data(shared_context, shared_metadata, current_ground_truth_data_T)
-            intermediate_cache.copy_(current_ground_truth_data_T.T)
-        else:
-            gt_slot_0 = ground_truth_data_timeline.at(0, copy=False)
-            measured_slot_0 = measured_data_timeline.at(0, copy=False)
-
-            # Raw signal and measured-only physics imperfections in one hook so an override can fuse them in a single
-            # kernel pass. Default writes raw GT to slot 0 of both rings and then applies `_apply_physics_imperfections`
-            # in place on the measured ring slot only - GT keeps the raw simulated phenomenon, measured carries the
-            # noised value.
-            cls._update_current_timestep_data(
-                shared_context,
-                shared_metadata,
-                current_ground_truth_data_T,
-                ground_truth_data_timeline,
-                measured_data_timeline,
-            )
-
-            # GT branch transform. `is_measured=False` lets sensor-element-specific effects (RC filter, mechanical
-            # bandwidth) skip on the GT path while branch-symmetric coordinate transforms still run.
-            cls._apply_transform(shared_metadata, gt_slot_0, ground_truth_data_timeline, is_measured=False)
-            current_ground_truth_data_T.copy_(gt_slot_0.T)
-
-            # Measured branch transform - same hook, on the measured ring with `is_measured=True`. Recurrence is
-            # independent of the GT branch because each branch has its own timeline ring.
-            cls._apply_transform(shared_metadata, measured_slot_0, measured_data_timeline, is_measured=True)
-
-            # Copy post-transform value from the measured ring slot 0 into the per-step intermediate cache (the working
-            # buffer), then apply hardware imperfections in place. The ring stays clean of HW noise so
-            # `_apply_transform` recurrence next step sees uncontaminated previous slots; the working buffer holds the
-            # per-step post-HW value that the orchestrator will project via `_post_process` and write into the
-            # return-space ring slot 0. Delay sampling reads from the return-space ring, so each delayed slot carries
-            # its own frozen noise sample (embedded-sampler semantics).
-            intermediate_cache.copy_(measured_slot_0)
-            cls._apply_hardware_imperfections(shared_metadata, intermediate_cache)
-
-        # `_post_process`, write to return ring slot 0, and delay sampling are handled by the manager after this hook
-        # returns.
-
-    @classmethod
-    def _update_current_timestep_data(
-        cls,
-        shared_context: SharedSensorContextT,
-        shared_metadata: SharedSensorMetadata,
-        current_ground_truth_data_T: torch.Tensor,
-        ground_truth_data_timeline: "TensorRingBuffer | None",
-        measured_data_timeline: "TensorRingBuffer",
-    ):
-        """
-        Pack the raw signal and measured-only physics imperfections into one hook.
-
-        Default behavior: compute raw GT into ``current_ground_truth_data_T`` (shape ``(cols, B)``, C-contiguous, the
-        kernel-friendly target) via ``_update_raw_data``, mirror it into slot 0 of the GT and measured timeline rings,
-        then call ``_apply_physics_imperfections`` in place on the measured ring slot. Override this method to fuse
-        ``_update_raw_data`` and ``_apply_physics_imperfections`` in a single kernel pass: write the raw GT to
-        ``current_ground_truth_data_T`` and to the GT ring slot, and write the noised value directly to the measured
-        ring slot.
-        """
-        cls._update_raw_data(shared_context, shared_metadata, current_ground_truth_data_T)
-        if ground_truth_data_timeline is not None:
-            ground_truth_data_timeline.at(0, copy=False).copy_(current_ground_truth_data_T.T)
-        measured_slot_0 = measured_data_timeline.at(0, copy=False)
-        measured_slot_0.copy_(current_ground_truth_data_T.T)
-        cls._apply_physics_imperfections(shared_metadata, measured_slot_0, measured_data_timeline)
-
-    @classmethod
-    def _apply_physics_imperfections(
-        cls, shared_metadata: SharedSensorMetadata, data: torch.Tensor, timeline: "TensorRingBuffer"
-    ):
-        """
-        Apply physics-level perturbations in place on the current measured-timeline slot, BEFORE ``_apply_transform``.
-
-        Physics-level means random fluctuations of the underlying physical phenomenon the simulator does not model
-        (genuine drift, random walk of the quantity, fine-scale turbulence on top of the deterministic field, etc.).
-        These shape what the sensor *sees* beyond the simulated GT, but they are NOT the sensor element's response
-        (thermal mass / RC time constant, mechanical bandwidth -> ``_apply_transform`` with ``is_measured=True``) and
-        they are NOT the sensor's electronics (ADC, ethercat, embedded buffering -> ``_apply_hardware_imperfections``).
-        Measured-only by construction (GT keeps the raw simulated phenomenon).
-
-        ``data IS timeline.at(0)`` (the measured ring's slot 0). Stateful overrides read previous slots with
-        ``timeline.at(1)``, etc. Default: no-op. Sensors that fuse this with ``_update_raw_data`` in a single kernel
-        should override ``_update_current_timestep_data`` instead of this hook.
-        """
-
-    @classmethod
-    def _update_raw_data(
-        cls, shared_context: SharedSensorContextT, shared_metadata: SharedSensorMetadata, raw_data_T: torch.Tensor
-    ):
-        """Sensor-specific kernel computing raw data into ``raw_data_T`` (shape ``(cols, B)``)."""
-        raise NotImplementedError(f"{cls.__name__} has not implemented `_update_raw_data()`.")
-
-    @classmethod
-    def _apply_transform(
-        cls,
-        shared_metadata: SharedSensorMetadata,
-        data: torch.Tensor,
-        timeline: "TensorRingBuffer",
+    def _set_imperfection(
+        self,
+        value: Any,
+        leaves: tuple[torch.Tensor | None, ...],
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
         *,
-        is_measured: bool,
-    ):
+        record_change: bool = True,
+    ) -> None:
+        self._check_envs_idx(envs_idx)
+        resolved = self._resolve_sensors_idx(sensors_idx)
+        for i_s in resolved:
+            active = [
+                (k, leaf, self._intermediate_layouts[k])
+                for k, leaf in enumerate(leaves)
+                if leaf is not None and self._intermediate_layouts[k].sensor_slices[i_s] is not None
+            ]
+            if not active:
+                continue
+            if isinstance(value, NumericType) or (
+                isinstance(value, (np.ndarray, np.generic, torch.Tensor)) and value.ndim == 0
+            ):
+                for _, leaf, layout in active:
+                    _write_imperfection_leaf(leaf, layout, i_s, value, envs_idx)
+            elif self._int_data_cls is not None and isinstance(value, self._int_data_cls):
+                for k, leaf, layout in active:
+                    field_val = value[k]
+                    if field_val is not None:
+                        _write_imperfection_leaf(leaf, layout, i_s, field_val, envs_idx)
+            elif len(active) == 1:
+                _, leaf, layout = active[0]
+                _write_imperfection_leaf(leaf, layout, i_s, value, envs_idx)
+            else:
+                # Flat sequence spanning every active float leaf of sensor i_s (e.g. a 9-tuple on IMU).
+                t = torch.as_tensor(value, dtype=active[0][2].dtype, device=gs.device)
+                n_elems = [layout.sensor_counts[i_s] * math.prod(layout.elem_shape) for _, _, layout in active]
+                if sum(n_elems) != t.shape[-1]:
+                    gs.raise_exception(
+                        f"Expected {sum(n_elems)} imperfection values for sensor {i_s}, got {t.shape[-1]}."
+                    )
+                start = 0
+                for (_, leaf, layout), n_elem in zip(active, n_elems):
+                    _write_imperfection_leaf(leaf, layout, i_s, t[..., start : start + n_elem], envs_idx)
+                    start += n_elem
+        if record_change:
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+
+    def build(self, n_envs: int) -> None:
+        """Allocate per-field imperfection tables and populate them from every sensor's options."""
+        super().build(n_envs)
+
+        self._resolution, self._bias, self._random_walk, self._cur_random_walk, self._noise = (
+            tuple(
+                torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
+                if lay.total_count > 0 and lay.dtype.is_floating_point
+                else None
+                for lay in self._intermediate_layouts
+            )
+            for _ in range(5)
+        )
+        self.resolution = self._wrap(self._resolution, self._int_data_cls)
+        self.bias = self._wrap(self._bias, self._int_data_cls)
+        self.random_walk = self._wrap(self._random_walk, self._int_data_cls)
+        self.noise = self._wrap(self._noise, self._int_data_cls)
+
+        # Python flags gate hardware-imperfection kernels on the host without a per-step GPU-syncing reduction.
+        # Setters latch them to True without ever clearing them back to False so runtime setters never sync the device.
+        self.has_any_noise = False
+        self.has_any_random_walk = False
+        self.has_any_bias = False
+        self.has_any_resolution = False
+        has_float_leaf = any(leaf is not None for leaf in self._noise)
+        for i_s, sensor in enumerate(self._sensors):
+            opts = sensor.options
+            self._set_imperfection(opts.resolution, self._resolution, i_s, record_change=False)
+            self._set_imperfection(opts.bias, self._bias, i_s, record_change=False)
+            self._set_imperfection(opts.random_walk, self._random_walk, i_s, record_change=False)
+            self._set_imperfection(opts.noise, self._noise, i_s, record_change=False)
+            if has_float_leaf:
+                self.has_any_resolution |= _may_be_nonzero(opts.resolution)
+                self.has_any_bias |= _may_be_nonzero(opts.bias, use_abs=True)
+                self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
+                self.has_any_noise |= _may_be_nonzero(opts.noise)
+
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        super().reset(envs_idx)
+        envs_mask = indices_to_mask(envs_idx)
+        for leaf in self._cur_random_walk:
+            if leaf is not None:
+                leaf[envs_mask] = 0.0
+
+    def set_resolution(
+        self,
+        resolution: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_imperfection(resolution, self._resolution, sensors_idx, envs_idx)
+        if _may_be_nonzero(resolution):
+            self.has_any_resolution = True
+
+    def set_bias(
+        self,
+        bias: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_imperfection(bias, self._bias, sensors_idx, envs_idx)
+        if _may_be_nonzero(bias, use_abs=True):
+            self.has_any_bias = True
+
+    def set_random_walk(
+        self,
+        random_walk: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_imperfection(random_walk, self._random_walk, sensors_idx, envs_idx)
+        if _may_be_nonzero(random_walk):
+            self.has_any_random_walk = True
+
+    def set_noise(
+        self,
+        noise: LaxFArrayType,
+        sensors_idx: IndexType | None = None,
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._set_imperfection(noise, self._noise, sensors_idx, envs_idx)
+        if _may_be_nonzero(noise):
+            self.has_any_noise = True
+
+    def _update_cache(self) -> None:
+        gt_slot_0_leaves = tuple(None if r is None else r.at(0, copy=False) for r in self._gt_tl_rings)
+        m_slot_0_leaves = tuple(None if r is None else r.at(0, copy=False) for r in self._m_tl_rings)
+        ground_truth_slot_0 = self._wrap(gt_slot_0_leaves, self._int_data_cls)
+        measured_slot_0 = self._wrap(m_slot_0_leaves, self._int_data_cls)
+        self._update_current_timestep_data(ground_truth_slot_0, measured_slot_0)
+        # Ground-truth branch
+        self._apply_transform(ground_truth_slot_0, self._ground_truth_timeline, is_measured=False)
+        self._copy_leaves(self._gt_leaves, gt_slot_0_leaves)
+        # Measured branch, then hardware imperfections on the working buffer so the timeline ring stays clean
+        self._apply_transform(measured_slot_0, self._measured_timeline, is_measured=True)
+        self._copy_leaves(self._int_leaves, m_slot_0_leaves)
+        self._apply_hardware_imperfections(self._intermediate_cache)
+
+    def _update_current_timestep_data(self, ground_truth_slot_0: Any, measured_slot_0: Any) -> None:
         """
-        Pre-acquisition transform + optional stateful filter; mutates ``data`` in place.
+        Populate both ``ground_truth_slot_0`` (clean) and ``measured_slot_0`` (with physics imperfections).
 
-        Receives ``data`` as a batch-first view ``[B, cache_size, ...]`` (the current slot 0 of ``timeline``) and must
-        mutate it in place. ``timeline`` is the branch's ring - the GT ring on the GT branch call, the measured ring on
-        the measured branch call - and is always non-``None``. Read previous slots with ``timeline.at(1)``,
-        ``timeline.at(2)``, etc. for stateful filters. Ring contents are clean of hardware imperfections, so recurrence
-        state never accumulates hardware noise.
+        Default implementation computes raw data once via ``_update_raw_data``, copies it to both slots, and runs
+        ``_apply_physics_imperfections`` on ``measured_slot_0``. Override to fuse both branches into a single kernel
+        pass (for example when probe sensing radius noise affects the geometry query itself).
+        """
+        self._update_raw_data(self._ground_truth_cache)
+        self._copy_leaves(self._unwrap(ground_truth_slot_0), self._gt_leaves)
+        self._copy_leaves(self._unwrap(measured_slot_0), self._gt_leaves)
+        self._apply_physics_imperfections(measured_slot_0, self._measured_timeline)
 
-        ``is_measured`` indicates which branch is currently active. The hook runs on both branches by default so
-        branch-symmetric effects (coordinate transforms, frame change) happen uniformly. Gate on ``is_measured`` for
-        sensor-element-specific pre-acquisition effects that must NOT appear in GT (RC time constant, mechanical
-        bandwidth, etc.).
+    def _update_raw_data(self, raw_data: Any) -> None:
+        """Compute the raw signal of every sensor of the type into ``raw_data`` in place."""
+        raise NotImplementedError(f"{type(self).__name__} has not implemented `_update_raw_data()`.")
+
+    def _apply_physics_imperfections(
+        self, measured_slot_0: Any, timeline: TensorRingBuffer | _StructuredTimeline
+    ) -> None:
+        """
+        Perturb ``measured_slot_0`` in place with physical-phenomenon imperfections before ``_apply_transform``.
+
+        Changes written here persist in ``timeline`` and propagate through stateful transforms such as hysteresis or
+        RC filters, whereas hardware readout imperfections belong in ``_apply_hardware_imperfections``.
         """
 
-    @classmethod
-    def _apply_hardware_imperfections(cls, shared_metadata: SimpleSensorMetadata, measured_slot_0: torch.Tensor):
+    def _apply_transform(
+        self, data: Any, timeline: TensorRingBuffer | _StructuredTimeline, *, is_measured: bool
+    ) -> None:
         """
-        Apply SimpleSensor's imperfection model in-place on the per-step measured working buffer.
+        Transform ``data`` in place by a coordinate change, spatial coupling, or stateful sensor-element filter.
 
-        Opinionated interpretation of the imperfection parameters (noise, bias, random_walk, resolution) as the
-        perturbations introduced by the embedded sampling layer at the sensor output. Each contribution is gated by a
-        precomputed Python bool flag (``has_any_*``) so sensor classes with all-zero values pay no GPU work.
-
-        ``measured_slot_0`` is the per-dtype intermediate cache (the working buffer about to be projected by
-        ``_post_process``), not a ring slot - mutations here are local to the current step and never bleed into
-        ``_apply_transform`` recurrence. The post-projection result is written by the orchestrator into the return-space
-        ring slot 0, so each delayed read picks up a frozen noise sample captured at that step.
-
-        Designed for stateless per-step perturbations. Stateful HW responses (sensor-element bandwidth, signal-dependent
-        gain with memory) belong in ``_post_process``, which sees the return-space ring and can read its previous slots.
+        Called once for ground truth (``is_measured=False``) and once for measured (``is_measured=True``).
+        ``timeline`` is already rotated, so ``timeline.at(0)`` is ``data`` and ``timeline.at(1)`` is the previous step.
         """
-        if shared_metadata.has_any_random_walk:
-            shared_metadata._cur_random_walk += torch.normal(0.0, shared_metadata.random_walk)
-            measured_slot_0 += shared_metadata._cur_random_walk
-        if shared_metadata.has_any_noise:
-            measured_slot_0 += torch.normal(0.0, shared_metadata.noise)
-        if shared_metadata.has_any_bias:
-            measured_slot_0 += shared_metadata.bias
-        if shared_metadata.has_any_resolution:
-            resolution = shared_metadata.resolution
-            mask = resolution > gs.EPS
-            measured_slot_0[mask] = torch.round(measured_slot_0[mask] / resolution[mask]) * resolution[mask]
+
+    def _apply_hardware_imperfections(self, measured_slot_0: Any) -> None:
+        """
+        Apply readout-stage imperfections (random walk, noise, bias, quantization) in place on ``measured_slot_0``.
+
+        Runs on ``_intermediate_cache`` (a copy of slot 0), keeping ``_measured_timeline`` clean so readout noise
+        does not compound through ``_apply_transform`` recurrence on subsequent steps.
+        """
+        for leaf, rw, cur_rw, noise, bias, resolution in zip(
+            self._unwrap(measured_slot_0),
+            self._random_walk,
+            self._cur_random_walk,
+            self._noise,
+            self._bias,
+            self._resolution,
+        ):
+            if leaf is None or rw is None:
+                continue
+            if self.has_any_random_walk:
+                cur_rw += torch.normal(0.0, rw)
+                leaf += cur_rw
+            if self.has_any_noise:
+                leaf += torch.normal(0.0, noise)
+            if self.has_any_bias:
+                leaf += bias
+            if self.has_any_resolution:
+                mask = resolution > gs.EPS
+                safe_res = torch.where(mask, resolution, 1.0)
+                quantized = torch.round(leaf / safe_res) * safe_res
+                leaf.copy_(torch.where(mask, quantized, leaf))
+
+
+class SimpleSensor(Sensor[OptionsT, ArrayT]):
+    """Handle of a sensor going through the standard per-step pipeline: the setters of its imperfections."""
+
+    @gs.assert_built
+    def set_resolution(self, resolution: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_resolution(resolution, self._idx_local, envs_idx)
+
+    @gs.assert_built
+    def set_bias(self, bias: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_bias(bias, self._idx_local, envs_idx)
+
+    @gs.assert_built
+    def set_random_walk(self, random_walk: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_random_walk(random_walk, self._idx_local, envs_idx)
+
+    @gs.assert_built
+    def set_noise(self, noise: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_noise(noise, self._idx_local, envs_idx)
+
+    @gs.assert_built
+    def set_jitter(self, jitter: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        self._array.set_jitter(jitter, self._idx_local, envs_idx)

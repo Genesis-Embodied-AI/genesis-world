@@ -2,7 +2,7 @@ import contextlib
 import os
 import weakref
 from collections.abc import Iterable, Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
@@ -205,8 +205,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
         return self._sensor_manager.create_sensor(sensor_options, anchor)
 
-    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
-        """Read the sensors of an entity, or of the whole scene, as a tensor per sensor type (see gs.sensors.types).
+    def read_sensors(
+        self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False
+    ) -> "dict[int, NamedTuple | torch.Tensor]":
+        """Read the sensors of an entity, or of the whole scene, as one structured value per sensor type.
 
         Parameters
         ----------
@@ -215,8 +217,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         entity_idx : int | None
             The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
             sensor of the scene.
+        is_ground_truth : bool
+            When True, return ground-truth readings instead of measured readings.
         """
-        return self._sensor_manager.read_sensors(entity_idx=entity_idx, envs_idx=envs_idx)
+        return self._sensor_manager.read_sensors(
+            entity_idx=entity_idx, envs_idx=envs_idx, is_ground_truth=is_ground_truth
+        )
 
     def add_force_field(self, force_field):
         for solver in self._solvers:

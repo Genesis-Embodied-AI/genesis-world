@@ -524,7 +524,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             for target_link, source_links in target_groups.items():
                 entity = target_link.entity
                 entity_coup_type = self._coup_type_by_entity[entity]
-                i_e = entity._idx_in_solver
+                i_e = entity.idx_local
 
                 # ---- Collect geom meshes ----
                 meshes = []
