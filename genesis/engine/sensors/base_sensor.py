@@ -810,13 +810,22 @@ class SharedSensorContext(ABC):
 class SensorAnchor(ABC):
     """Describe what a sensor is attached to, so a scene recreated from its description can re-attach it.
 
-    Subclass this to describe a new attachment target (such as a deformable vertex, a surface point, or a custom
-    plugin frame); ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
+    Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
+    ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
     """
 
     @abstractmethod
     def resolve(self, scene: "Scene") -> Any:
         """Return the runtime anchor object in ``scene`` that this description names."""
+
+    @staticmethod
+    def from_target(anchor: "Entity | KinematicLink | None") -> "SensorAnchor | None":
+        """Build the serializable ``SensorAnchor`` for a runtime anchor target."""
+        if anchor is None:
+            return None
+        if isinstance(anchor, Entity):
+            return EntityAnchor(entity_name=anchor.name)
+        return LinkAnchor(entity_name=anchor.entity.name, link_idx_local=anchor.idx_local)
 
 
 @dataclass
@@ -924,21 +933,8 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         self._idx_local: int = self._array.n_sensors
         self._desc: SensorDescription = SensorDescription(
             options=self._options,
-            anchor=self._describe_anchor(anchor),
+            anchor=SensorAnchor.from_target(anchor),
         )
-
-    @classmethod
-    def _describe_anchor(cls, anchor: "Entity | KinematicLink | None") -> SensorAnchor | None:
-        """Build the serializable ``SensorAnchor`` for a runtime anchor object.
-
-        Override in a sensor subclass that accepts a custom anchor type alongside a matching ``SensorAnchor``
-        subclass.
-        """
-        if anchor is None:
-            return None
-        if isinstance(anchor, Entity):
-            return EntityAnchor(entity_name=anchor.name)
-        return LinkAnchor(entity_name=anchor.entity.name, link_idx_local=anchor.idx_local)
 
     @property
     def desc(self) -> SensorDescription:
