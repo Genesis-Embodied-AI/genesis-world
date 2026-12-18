@@ -197,10 +197,29 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
 
     # Free-falling spinning and translating symmetric box: proper acceleration at the COM is zero.
     box.set_dofs_velocity((1.0, -2.0, 3.0, 4.0, 5.0, 6.0))
+    if n_envs > 0:
+        imu_delayed.set_jitter(DT, envs_idx=1)
+    mags_gt, mags_read = [], []
     for _ in range(5):
         scene.step()
+        mags_gt.append(imu_delayed.read_ground_truth().mag)
+        mags_read.append(imu_delayed.read().mag)
     assert_allclose(imu.read_ground_truth().lin_acc, 0.0, tol=tol)
     assert_allclose(box.get_links_acc(), (0.0, 0.0, GRAVITY), tol=tol)
+    # The magnetic field rotates in the frame of the spinning box, so that a read one step late differs from one on
+    # time. A jittered read is late with probability 1/2, so that no late read among these has a probability below 1e-8.
+    if n_envs > 0:
+        for _ in range(25):
+            scene.step()
+            mags_gt.append(imu_delayed.read_ground_truth().mag)
+            mags_read.append(imu_delayed.read().mag)
+        mag_gt, mag_read = torch.stack(mags_gt), torch.stack(mags_read)
+        assert_equal(mag_read[DELAY_STEPS:, 0], mag_gt[:-DELAY_STEPS, 0])
+        mag_read_jittered = mag_read[DELAY_STEPS + 1 :, 1]
+        is_on_time = (mag_read_jittered - mag_gt[1:-DELAY_STEPS, 1]).abs().amax(dim=-1) < gs.EPS
+        is_late = (mag_read_jittered - mag_gt[: -DELAY_STEPS - 1, 1]).abs().amax(dim=-1) < gs.EPS
+        assert (is_on_time | is_late).all()
+        assert (is_late & ~is_on_time).any()
     scene.reset()
 
     # Symmetric box spinning about its y axis under a thrust and a torque fixed in its frame: an IMU at a mounting
