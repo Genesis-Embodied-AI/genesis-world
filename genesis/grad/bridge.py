@@ -436,12 +436,7 @@ class LaunchRecorder:
                         path = (arg_meta.name, *path)
                         array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
-                        is_compiled_used = (
-                            used_argument_paths is None
-                            or path in used_argument_paths
-                            # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
-                            or "__qd_" + "__qd_".join(path) in used_argument_paths
-                        )
+                        is_compiled_used = used_argument_paths is None or path in used_argument_paths
                         if is_compiled_used:
                             arrays_used.add(array_id)
                             if path in paths_written:

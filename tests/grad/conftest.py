@@ -81,12 +81,7 @@ def step_overwrites(backend, monkeypatch):
                         value = getattr(struct, field.name)
                         if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
                             array_path = (*path, field.name)
-                            if (
-                                used_argument_paths is None
-                                or array_path in used_argument_paths
-                                # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
-                                or "__qd_" + "__qd_".join(array_path) in used_argument_paths
-                            ):
+                            if used_argument_paths is None or array_path in used_argument_paths:
                                 yield array_path, value
                         elif dataclasses.is_dataclass(value):
                             stack.append(((*path, field.name), value))
@@ -373,12 +368,7 @@ def adjoint_check(request, precision, monkeypatch):
                 if dataclasses.is_dataclass(arg):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
-                        if (
-                            used_argument_paths is None
-                            or path in used_argument_paths
-                            # FIXME: Remove with the legacy-path fallback in state_change._resolve_paths.
-                            or "__qd_" + "__qd_".join(path) in used_argument_paths
-                        ):
+                        if used_argument_paths is None or path in used_argument_paths:
                             if array.has_grad():
                                 arrays_with_grad[id(array)] = _CheckedArray(array, ".".join(path))
                             if path in paths_written:
