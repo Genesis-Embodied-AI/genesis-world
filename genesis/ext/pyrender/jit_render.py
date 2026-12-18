@@ -1090,7 +1090,7 @@ class JITRenderer:
                         gl.glVertexAttribPointer(inst_attr_start + j, 4, GL_FLOAT, 0, 64, address_to_ptr(offset))
                     if is_env_instanced:
                         gl.glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
-                        gl.glVertexAttribPointer(inst_attr_start + 4, 3, GL_FLOAT, 0, 12, address_to_ptr(k_attr * 12))
+                        gl.glVertexAttribPointer(inst_attr_start + 4, 4, GL_FLOAT, 0, 16, address_to_ptr(k_attr * 16))
                     if inst_tint_buffer_id:
                         gl.glBindBuffer(GL_ARRAY_BUFFER, inst_tint_buffer_id)
                         gl.glVertexAttribPointer(inst_attr_start + 5, 4, GL_FLOAT, 0, 16, address_to_ptr(k_attr * 16))
