@@ -105,14 +105,9 @@ def get_accessed_paths(fn: Callable, owner: object | None = None) -> KernelAcces
                             is_growing = True
 
     # Local names bound to funcs, directly, through 'qd.static', through either branch of a conditional expression or
-    # as the elements of a tuple, and local tuples unpacked into a call with '*args'.
+    # as the elements of a tuple.
     funcs: dict[str, list[Callee]] = {}
-    tuple_args: dict[str, list[ast.expr]] = {}
     for node in assigns:
-        if isinstance(node.value, ast.Tuple):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    tuple_args[target.id] = node.value.elts
         for target in node.targets:
             if isinstance(target, ast.Tuple) and isinstance(node.value, ast.Tuple):
                 bindings = zip(target.elts, node.value.elts)
@@ -160,24 +155,12 @@ def get_accessed_paths(fn: Callable, owner: object | None = None) -> KernelAcces
                     bindings = []
                     if callee.owner is not None:
                         bindings.append((callee_params.pop(0), {callee.owner_path}))
-                    call_args = [
-                        elt
-                        for arg in node.args
-                        for elt in (
-                            tuple_args[arg.value.id]
-                            if isinstance(arg, ast.Starred)
-                            and isinstance(arg.value, ast.Name)
-                            and arg.value.id in tuple_args
-                            else (arg,)
-                        )
-                    ]
-                    bindings += [(param, _resolve(arg, aliases)) for param, arg in zip(callee_params, call_args)]
+                    bindings += [(param, _resolve(arg, aliases)) for param, arg in zip(callee_params, node.args)]
                     bindings += [
                         (keyword.arg, _resolve(keyword.value, aliases))
                         for keyword in node.keywords
                         if keyword.arg is not None
                     ]
-                    nodes_binding.update(call_args)
                     nodes_binding.update(node.args)
                     nodes_binding.update([keyword.value for keyword in node.keywords])
                     callee_access = get_accessed_paths(callee.fn, callee.owner)

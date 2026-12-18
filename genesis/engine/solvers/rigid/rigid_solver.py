@@ -1719,9 +1719,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         attrgetter("collider.collider_state.contact_data.torque"),
     )
     def _detect_collision(self, envs_idx=None):
-        if self.collider._n_valid_geom_pairs == 0:
+        if self.collider._n_valid_geom_pairs == 0 or self.changelog.is_fresh(self.collider.collider_state.n_contacts):
             return
-        self.changelog.refresh(self.collider.collider_state.n_contacts, envs_idx=envs_idx)
+        if is_recording_launches() or self.n_envs_ == 1:
+            self.collider.detection()
+            return
+        envs_mask = self.changelog.envs_stale(self.collider.collider_state.n_contacts)
+        if envs_idx is not None:
+            envs_sel = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+            envs_sel[indices_to_mask(envs_idx)] = True
+            envs_mask = envs_sel if envs_mask is None else envs_mask & envs_sel
+        if envs_mask is not None and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        self.collider.detection(envs_mask)
 
     def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
         """Detect collisions in the selected environments and return the colliding geom pairs.

@@ -299,9 +299,7 @@ class TrackedCache:
             self._log, entry = _tracked_entry(array)
             meta = self._log._entries_meta[entry]
             # A refreshable array follows every array its refresh reads, whatever its category (see 'is_fresh')
-            invalidated_by = (
-                None if meta.derived_refresh is not None and meta.derived_refresh.on_read else meta.invalidated_by
-            )
+            invalidated_by = None if meta.derived_refresh is not None else meta.invalidated_by
             changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
         self._tracker = self._log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
         # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
@@ -511,7 +509,7 @@ class _Production:
     while it left some of them pending (see 'pending').
     """
 
-    __slots__ = ("sources", "logs_mark", "pending", "checks")
+    __slots__ = ("sources", "logs_mark", "pending", "checks", "_last_stale")
 
     def __init__(
         self,
@@ -526,10 +524,13 @@ class _Production:
         self.pending: torch.Tensor | None = None
         # The check of each selection of the sources, by excluded entries and categories (see 'check')
         self.checks: dict[tuple, Callable[[], bool]] = {}
+        # The last stale mask computed by 'envs_to_refresh', reused by '_produce' to detect full coverage on the host
+        self._last_stale: tuple[tuple[int, ...], torch.Tensor | None, tuple[Any, ...], torch.Tensor] | None = None
 
     def bind(self, sources: dict["ChangeLog", tuple[int, ...]], logs_mark: dict["ChangeLog", _LogMark]) -> None:
         # A writer reads the same arrays from one production to the next and updates its marks in place, so the checks
         # resolved for them are kept until they differ (see 'check').
+        self._last_stale = None
         if sources != self.sources or logs_mark is not self.logs_mark:
             self.sources, self.logs_mark = sources, logs_mark
             self.checks.clear()
@@ -595,7 +596,9 @@ class _Production:
         self.checks[key] = is_changed
         return is_changed
 
-    def envs_to_refresh(self, changes: tuple[int, ...] = (_ANY_STATE,)) -> torch.Tensor | None:
+    def envs_to_refresh(
+        self, changes: tuple[int, ...] = (_ANY_STATE,), *, excluded_selection: Any = None
+    ) -> torch.Tensor | None:
         """Return the mask of the environments to refresh, on the device, None for all of them.
 
         They are those where a change of the given categories occurred since the production was made, and those the
@@ -606,11 +609,29 @@ class _Production:
             log_selections = log_mark.changed_selections(log, changes)
             if log_selections is None:
                 return None
+            if excluded_selection is not None:
+                log_selections = [
+                    sel
+                    for sel in log_selections
+                    if sel is not excluded_selection
+                    and not (isinstance(sel, Selection) and sel.envs is excluded_selection)
+                ]
             selections += log_selections
         if not selections:
-            return self.pending
+            return excluded_selection if self.pending is None and excluded_selection is not None else self.pending
+        if self._last_stale is not None:
+            cached_changes, cached_pending, cached_selections, cached_mask = self._last_stale
+            if (
+                changes == cached_changes
+                and self.pending is cached_pending
+                and len(selections) == len(cached_selections)
+                and all(sel is cached_sel for sel, cached_sel in zip(selections, cached_selections))
+            ):
+                return cached_mask
         log = next(iter(self.logs_mark))
-        return _selections_mask(log.n_envs, selections, log._true, self.pending)
+        mask = _selections_mask(log.n_envs, selections, log._true, self.pending)
+        self._last_stale = (changes, self.pending, tuple(selections), mask)
+        return mask
 
 
 class _ArrayMeta:
@@ -661,7 +682,6 @@ class _DerivedRefresh(NamedTuple):
     entries: tuple[int, ...]
     sources: frozenset[int]
     reads: frozenset[int]
-    on_read: bool = True
 
 
 class _StateRefresh:
@@ -867,23 +887,21 @@ class ChangeLog:
         self._warm_starts_fresh_clock = -1
         self._set_readers()
 
-    def register_refresh(
-        self, refresh: Callable[..., None], *, tracker: Tracker | None = None, on_read: bool = True
-    ) -> None:
+    def register_refresh(self, refresh: Callable[..., None], *, tracker: Tracker | None = None) -> None:
         """Make a function bring some stale arrays to their valid value, from the current data alone, as they are read.
 
         A function writing derived arrays refreshes them, its writes of the state, if any, normalizing it, such as the
         quaternions of the configuration. A derived array is stale where what it was computed from changed (see
-        'is_fresh'), and a read refreshes it first, a launch or a copy to the host, when 'on_read' holds; otherwise
-        only an explicit 'refresh' invokes it. A function writing arrays of the state alone refreshes those, recording
-        no change of the state, so that nothing derived from it goes stale. An array of the state is stale in three
-        ways: a warm start, declaring the categories it is invalidated by (see 'field'), where a change of these
-        categories reached since it was last written, whatever else changed; any array of the state, such as an input,
-        once marked so (see 'mark_stale'); the state of the items of the trackable, such as the sleep of its links,
-        where the writes a tracker follows reached some of them. A launch reading or writing such an array refreshes it
-        first where it is stale, and so does a reader whose launches go untracked (see 'refresh_states'). A copy of a
-        warm start or of the state of the items to the host does too, while a copy of an array only a mark leaves stale
-        takes it as it stands. The value the function gives is its own choice: the change log writes none.
+        'is_fresh'), and a read refreshes it first, a launch or a copy to the host. A function writing arrays of the
+        state alone refreshes those, recording no change of the state, so that nothing derived from it goes stale. An
+        array of the state is stale in three ways: a warm start, declaring the categories it is invalidated by (see
+        'field'), where a change of these categories reached since it was last written, whatever else changed; any array
+        of the state, such as an input, once marked so (see 'mark_stale'); the state of the items of the trackable, such
+        as the sleep of its links, where the writes a tracker follows reached some of them. A launch reading or writing
+        such an array refreshes it first where it is stale, and so does a reader whose launches go untracked (see
+        'refresh_states'). A copy of a warm start or of the state of the items to the host does too, while a copy of an
+        array only a mark leaves stale takes it as it stands. The value the function gives is its own choice: the change
+        log writes none.
 
         A refresh of the state reads the other arrays as they stand, such as the contacts from before a link moved. A
         refresh of derived arrays first brings the stale arrays it reads to their valid value, in untracked blocks too.
@@ -902,10 +920,6 @@ class ChangeLog:
             The tracker of the writes reaching the items, which makes the function a refresh of the state of the items.
             It follows no commit, a step bringing the state of the items to its value itself, and reports the items
             (see 'Tracker'), what was written from its registration on. Defaults to None.
-        on_read : bool, optional
-            Whether a read of a stale derived array invokes the refresh automatically. When False, reads see the array
-            as non-refreshable (returning None while stale), and only an explicit 'refresh' invokes it as normal
-            tracked launches following each array's declared 'invalidated_by' categories. Defaults to True.
         """
         refresh = _weakly_bound(refresh)
         fn, objects = _bound_objects(refresh)
@@ -913,7 +927,6 @@ class ChangeLog:
         written = [entry for log, entry in _resolve_paths(access.paths_written, objects) if log is self]
         entries = tuple(entry for entry in written if self._entries_meta[entry].kind in _COMPUTED_KINDS)
         if not entries:
-            assert on_read, "A refresh of the state always runs on read."
             entries = tuple(entry for entry in written if self._entries_meta[entry].kind == DataKind.STATE)
             assert entries, "A refresh writes no tracked array."
             is_marked_only = tracker is None and all(
@@ -960,36 +973,31 @@ class ChangeLog:
                 owners_writes.clear()
             return
         assert tracker is None, "A refresh of derived arrays follows the arrays they are computed from."
-        # An automatic refresh of derived arrays takes its writes of the state for a normalization, so a warm start
-        # among them would never be tracked, nor put back where it goes stale (see '_WarmStart'). An explicit refresh
-        # ('on_read=False') runs as normal tracked launches and updates warm starts per environment.
-        if on_read:
-            warm_starts = tuple(
-                entry
-                for entry in written
-                if self._entries_meta[entry].kind == DataKind.STATE
-                and self._entries_meta[entry].invalidated_by is not None
-            )
-            assert not warm_starts, (
-                f"The refresh '{fn.__qualname__}' writes the derived arrays "
-                f"{[self._entries_meta[entry].name for entry in entries]} and the warm starts "
-                f"{[self._entries_meta[entry].name for entry in warm_starts]}: a warm start takes a refresh of its own."
-            )
+        # A refresh of derived arrays takes its writes of the state for a normalization, so a warm start among them would
+        # never be tracked, nor put back where it goes stale (see '_WarmStart')
+        warm_starts = tuple(
+            entry
+            for entry in written
+            if self._entries_meta[entry].kind == DataKind.STATE and self._entries_meta[entry].invalidated_by is not None
+        )
+        assert not warm_starts, (
+            f"The refresh '{fn.__qualname__}' writes the derived arrays "
+            f"{[self._entries_meta[entry].name for entry in entries]} and the warm starts "
+            f"{[self._entries_meta[entry].name for entry in warm_starts]}: a warm start takes a refresh of its own."
+        )
         used = [entry for log, entry in _resolve_paths(access.paths_used, objects) if log is self]
         sources_direct = frozenset(entry for entry in used if self._entries_meta[entry].kind not in _COMPUTED_KINDS)
         reads_computed = frozenset(entry for entry in used if self._entries_meta[entry].kind in _COMPUTED_KINDS)
-        derived_refresh = _DerivedRefresh(refresh, entries, sources_direct, reads_computed, on_read)
+        derived_refresh = _DerivedRefresh(refresh, entries, sources_direct, reads_computed)
         self._derived_refreshes.append(derived_refresh)
         for entry in entries:
             meta = self._entries_meta[entry]
             assert meta.derived_refresh is None, "Two refreshes compute the same array."
             meta.derived_refresh = derived_refresh
-        # A derived array an automatic refresh computes depends on the sources of the refresh, through the derived
-        # arrays it reads as well, computed by the refreshes registered so far, which a commit leaves fresh until one
-        # of them is written (see 'commit').
+        # A derived array a refresh computes depends on the sources of the refresh, through the derived arrays it reads
+        # as well, computed by the refreshes registered so far, which a commit leaves fresh until one of them is written
+        # (see 'commit').
         for registered_refresh in self._derived_refreshes:
-            if not registered_refresh.on_read:
-                continue
             sources, pending, refreshes_visited = set(), [registered_refresh], set()
             while pending:
                 refresh_read = pending.pop()
@@ -999,7 +1007,7 @@ class ChangeLog:
                 sources |= refresh_read.sources
                 for entry in refresh_read.reads:
                     entry_refresh = self._entries_meta[entry].derived_refresh
-                    if entry_refresh is not None and entry_refresh.on_read:
+                    if entry_refresh is not None:
                         pending.append(entry_refresh)
             sources = tuple(sorted(sources))
             production = self._commit_productions.get(sources)
@@ -1187,7 +1195,7 @@ class ChangeLog:
         meta = self._entries_meta[entry]
         log_ref, launch_tracker, array = weakref.ref(self), _LAUNCH_TRACKER, meta.arrays[0]
         is_scratch = meta.kind == DataKind.SCRATCH
-        has_refresh = meta.derived_refresh is not None and meta.derived_refresh.on_read
+        has_refresh = meta.derived_refresh is not None
 
         def read(envs_idx: IndexType | None = None) -> bool:
             if launch_tracker.is_suspended and not launch_tracker.is_refreshing:
@@ -1258,19 +1266,7 @@ class ChangeLog:
         if envs_idx is not None:
             if self.is_fresh(array, excluded=excluded):
                 return True
-            tracked = _tracked_entry(array)
-            if tracked is None or tracked[0] is not self:
-                return False
-            entry = tracked[1]
-            meta = self._entries_meta[entry]
-            if meta.kind in _COMPUTED_KINDS:
-                production = self._production_of(entry)
-            else:
-                production = self._commit_production
-            if production is None:
-                return False
-            changes = None if meta.derived_refresh is not None and meta.derived_refresh.on_read else meta.invalidated_by
-            envs_is_changed = production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
+            envs_is_changed = self.envs_stale(array)
             return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
@@ -1286,7 +1282,7 @@ class ChangeLog:
             for excluded_array in excluded
             if (tracked_excluded := _tracked_entry(excluded_array)) is not None
         )
-        changes = None if meta.derived_refresh is not None and meta.derived_refresh.on_read else meta.invalidated_by
+        changes = None if meta.derived_refresh is not None else meta.invalidated_by
         owners, owners_commit = self._entries_owner, self._entries_owner_commit
         commit_production = meta.commit_production
         is_scratch = meta.kind == DataKind.SCRATCH
@@ -1320,42 +1316,46 @@ class ChangeLog:
         self._arrays_is_fresh[key] = is_array_fresh
         return is_array_fresh()
 
-    def refresh(self, array: Any, envs_idx: IndexType | None = None) -> None:
+    def envs_stale(self, array: Any) -> torch.Tensor | None:
+        """Return the boolean mask of stale environments on the device for a tracked array, None for all of them.
+
+        Call after 'is_fresh(array)' returns False. Passing the returned mask to a kernel launch writing the array
+        clears its pending staleness on the host without a device synchronization.
+        """
+        tracked = _tracked_entry(array)
+        if tracked is None or tracked[0] is not self:
+            return None
+        entry = tracked[1]
+        meta = self._entries_meta[entry]
+        production = self._production_of(entry) if meta.kind in _COMPUTED_KINDS else self._commit_production
+        if production is None:
+            return None
+        changes = None if meta.derived_refresh is not None else meta.invalidated_by
+        return production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
+
+    def refresh(self, array: Any) -> None:
         """Refresh a derived array where it is not fresh, through the function computing it (see 'register_refresh').
 
         Parameters
         ----------
         array : qd.Tensor
             A derived array that a refresh computes, left as it is until the trackable tracks it.
-        envs_idx : IndexType | None, optional
-            The environments to bring up to date, all of them for None. Defaults to None.
         """
         tracked = _tracked_entry(array)
         if tracked is not None and tracked[0] is self:
-            derived_refresh = self._entries_meta[tracked[1]].derived_refresh
-            if derived_refresh is not None:
-                self._refresh(derived_refresh, envs_idx)
+            self._refresh(self._entries_meta[tracked[1]].derived_refresh)
 
-    def _refresh(self, derived_refresh: _DerivedRefresh, envs_idx: IndexType | None = None) -> None:
-        global _refresh_depth, _completing_pending_depth
+    def _refresh(self, derived_refresh: _DerivedRefresh) -> None:
+        global _refresh_depth
         envs_to_refresh, is_refreshing = None, False
         # The scratch arrays the refresh writes along the way count only where a block makes them derived
         entries = [entry for entry in derived_refresh.entries if _effective_kind(self, entry) == DataKind.DERIVED]
-        checks = {
-            (
-                self._production_of(entry),
-                None if derived_refresh.on_read else self._entries_meta[entry].invalidated_by,
-            )
-            for entry in entries
-        }
-        for production, changes in checks:
+        for production in {self._production_of(entry) for entry in entries}:
             if production is None:
                 is_refreshing, envs_to_refresh = True, None
                 break
-            if production.check(changes=changes)():
-                envs_is_changed = (
-                    production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
-                )
+            if production.check()():
+                envs_is_changed = production.envs_to_refresh()
                 if envs_is_changed is None:
                     is_refreshing, envs_to_refresh = True, None
                     break
@@ -1363,32 +1363,22 @@ class ChangeLog:
                 is_refreshing = True
         if not is_refreshing:
             return
-        is_completing_all = envs_idx is None
-        if not is_completing_all:
-            envs_sel = _selections_mask(self.n_envs, (envs_idx,), self._true)
-            envs_to_refresh = envs_sel if envs_to_refresh is None else envs_sel & envs_to_refresh
         # A launch another tape records, such as the recorder of a differentiable rollout, is reversed by the autodiff
         # of its kernel, which only the kernels running over every environment allow.
-        if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER) or (is_completing_all and self.n_envs == 1):
+        if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER):
             envs_to_refresh = None
         # The mask is computed on the torch stream, which Metal does not share with the kernels reading it
         if envs_to_refresh is not None and gs.backend == gs.metal:
             torch.mps.synchronize()
-        # The productions a full refresh makes leave no environment pending, since it refreshes every stale one
-        if is_completing_all:
-            _completing_pending_depth += 1
-        if derived_refresh.on_read:
-            _refresh_depth += 1
+        # The productions the refresh makes leave no environment pending, since it refreshes every one of them it must
+        _refresh_depth += 1
         try:
             if self._run_refresh is None:
                 derived_refresh.refresh(envs_to_refresh)
             else:
                 self._run_refresh(derived_refresh.refresh, envs_to_refresh)
         finally:
-            if derived_refresh.on_read:
-                _refresh_depth -= 1
-            if is_completing_all:
-                _completing_pending_depth -= 1
+            _refresh_depth -= 1
 
     def _produce(
         self,
@@ -1405,11 +1395,7 @@ class ChangeLog:
         production = self._productions.get(production_key)
         if production is None:
             production = self._productions[production_key] = _Production()
-        if (
-            envs_idx is None
-            or _completing_pending_depth > 0
-            or any([envs_idx is envs_all for envs_all in self._envs_idx_all])
-        ):
+        if envs_idx is None or _refresh_depth > 0 or any([envs_idx is envs_all for envs_all in self._envs_idx_all]):
             production.pending = None
         else:
             # The environments left out stay to refresh if they were, whichever production they came from. They are
@@ -1418,9 +1404,7 @@ class ChangeLog:
             previous_checks = {
                 (
                     log._production_of(entry),
-                    None
-                    if (meta := log._entries_meta[entry]).derived_refresh is not None and meta.derived_refresh.on_read
-                    else meta.invalidated_by,
+                    None if (meta := log._entries_meta[entry]).derived_refresh is not None else meta.invalidated_by,
                 )
                 for log, entries in logs_entries.items()
                 for entry in entries
@@ -1431,11 +1415,15 @@ class ChangeLog:
                     break
                 if previous.check(changes=changes)():
                     envs_is_changed = (
-                        previous.envs_to_refresh() if changes is None else previous.envs_to_refresh(changes)
+                        previous.envs_to_refresh(excluded_selection=envs_idx)
+                        if changes is None
+                        else previous.envs_to_refresh(changes, excluded_selection=envs_idx)
                     )
                     if envs_is_changed is None:
                         is_all = True
                         break
+                    if envs_is_changed is envs_idx:
+                        continue
                     envs_to_refresh = envs_is_changed if envs_to_refresh is None else envs_to_refresh | envs_is_changed
             if is_all or envs_to_refresh is not None:
                 envs_is_kept = ~_selections_mask(self.n_envs, (envs_idx,), self._true)
@@ -1938,10 +1926,6 @@ def recorded_state_refreshes(
 # The depth of the refreshes running, whose writes maintain the existing state (see 'ChangeLog._record_write').
 _refresh_depth = 0
 
-# The depth of 'ChangeLog.refresh_stale' calls updating every stale environment, whose derived productions leave no
-# environment pending while scratch invalidations stay scoped to the updated mask.
-_completing_pending_depth = 0
-
 
 @contextmanager
 def _refreshing_state() -> Iterator[None]:
@@ -2291,7 +2275,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
     reads_refreshed = tuple(
         (weakref.ref(log), entry)
         for log, entry in reads_computed
-        if (derived_refresh := log._entries_meta[entry].derived_refresh) is not None and derived_refresh.on_read
+        if log._entries_meta[entry].derived_refresh is not None
     )
     # A launch writing an array that a refresh of the state puts back in some environments alone reads the others as
     # they stand. A copy to or from the host takes it as it stands.
