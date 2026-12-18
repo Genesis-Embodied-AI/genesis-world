@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -222,6 +222,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
     """Array of all raycaster sensors of one type."""
 
     is_checkpointable: bool = True
+    _has_pose_offsets: ClassVar[bool] = True
 
     def _build_field_storage(self):
         points_layout, dist_layout = self._intermediate_layouts

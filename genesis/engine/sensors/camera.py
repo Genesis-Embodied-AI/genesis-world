@@ -159,6 +159,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
     `_render_current_state`.
     """
 
+    _has_pose_offsets: ClassVar[bool] = True
     # Cameras render on read (see read), so the per-step ring pipeline and the options it implements are refused
     has_ring_pipeline: ClassVar[bool] = False
     # Whether the backend renders every camera of the type in one pass (see _render_current_state)
