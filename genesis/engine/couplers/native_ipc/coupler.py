@@ -35,6 +35,7 @@ from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.fem_solver import FEMSolver
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.engine.state_change import StateChange, Tracker
+from genesis.options.contact import ContactTabular
 from genesis.options.solvers import NativeIPCCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, HandlerGroup, field, iter_data
@@ -75,6 +76,39 @@ def _concat_surface_primitives(a: SurfacePrimitives, b: SurfacePrimitives) -> Su
             for name, vals_a, vals_b in zip(SurfacePrimitives._fields, a, b)
         )
     )
+
+
+def _build_auto_contact_tabular(
+    cloths_friction_mu: list[float], cloths_resistance: list[float], rigids_friction_mu: list[float], n_planes: int
+):
+    """Build the contact tabular of a scene that gives none, from the friction and contact resistance of its materials.
+
+    Each cloth entity, rigid entity and plane geom takes an element of its own. The friction of a pair is the mean of
+    those of its two sides, and its resistance the mean of those of two cloths or that of its cloth against a rigid
+    body, which has none. A plane contributes neither, its pairs taking the friction and the resistance of the cloth.
+    Returns the tabular and the elements of the cloths, of the rigid entities and of the planes.
+    """
+    tabular = ContactTabular()
+    cloths_element = [tabular.create(f"cloth_{i}") for i in range(len(cloths_friction_mu))]
+    rigids_element = [tabular.create(f"rigid_{i}") for i in range(len(rigids_friction_mu))]
+    planes_element = [tabular.create(f"plane_{i}") for i in range(n_planes)]
+    for i, (element, friction_mu, resistance) in enumerate(zip(cloths_element, cloths_friction_mu, cloths_resistance)):
+        for element_other, friction_mu_other, resistance_other in zip(
+            cloths_element[i:], cloths_friction_mu[i:], cloths_resistance[i:]
+        ):
+            tabular.insert(
+                element,
+                element_other,
+                friction_rate=0.5 * (friction_mu + friction_mu_other),
+                resistance=0.5 * (resistance + resistance_other),
+            )
+        for element_other, friction_mu_other in zip(rigids_element, rigids_friction_mu):
+            tabular.insert(
+                element, element_other, friction_rate=0.5 * (friction_mu + friction_mu_other), resistance=resistance
+            )
+        for element_other in planes_element:
+            tabular.insert(element, element_other, friction_rate=friction_mu, resistance=resistance)
+    return tabular, cloths_element, rigids_element, planes_element
 
 
 @qd.data_oriented
@@ -224,23 +258,62 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         if self._fem_solver.has_volume_entities:
             gs.raise_exception("NativeIPCCoupler supports FEM.Cloth entities alone, not volumetric FEM entities.")
 
-        halfplanes_geom_idx: list[int] = []
-        for geom in self._rigid_solver.geoms:
-            if geom.type == gs.GEOM_TYPE.PLANE:
-                assert geom.is_fixed
-                halfplanes_geom_idx.append(geom.idx)
+        plane_geoms = [geom for geom in self._rigid_solver.geoms if geom.type == gs.GEOM_TYPE.PLANE]
+        assert all(geom.is_fixed for geom in plane_geoms)
+        halfplanes_geom_idx = [geom.idx for geom in plane_geoms]
+
+        # The contact elements of the entities, and the friction and resistance of every pair of elements
+        tabular = self.options.contact_tabular
+        fem_entities = self._fem_solver.entities
+        rigid_entities = self._rigid_solver.entities
+        if tabular is None:
+            cloths_resistance = []
+            for entity in fem_entities:
+                if entity.material.contact_resistance is not None:
+                    cloths_resistance.append(entity.material.contact_resistance)
+                elif self.options.kappa is not None:
+                    cloths_resistance.append(self.options.kappa)
+                else:
+                    cloths_resistance.append(max(1e4, entity.material.E))
+            tabular, cloths_element, rigids_element, halfplanes_element = _build_auto_contact_tabular(
+                [entity.material.friction_mu for entity in fem_entities],
+                cloths_resistance,
+                [entity.material.coup_friction for entity in rigid_entities],
+                len(plane_geoms),
+            )
+        else:
+            ignored_names = {"kappa"} & self.options.model_fields_set
+            for entity in (*fem_entities, *rigid_entities):
+                ignored_names |= {
+                    "friction_mu",
+                    "coup_friction",
+                    "contact_resistance",
+                } & entity.material.model_fields_set
+            if ignored_names:
+                gs.logger.warning(
+                    "NativeIPCCoupler takes the friction and contact resistance from 'contact_tabular', ignoring "
+                    f"{sorted(ignored_names)} set on the coupler options or the materials."
+                )
+            for entity in (*fem_entities, *rigid_entities):
+                element = entity.material.contact_element
+                if element is not None and element not in tabular.elements:
+                    gs.raise_exception(
+                        f"The contact element '{element.name or element.id}' of entity {entity.idx} belongs to another "
+                        "tabular than 'NativeIPCCouplerOptions.contact_tabular'."
+                    )
+            cloths_element = [entity.material.contact_element or tabular.default_element for entity in fem_entities]
+            rigids_element = [entity.material.contact_element or tabular.default_element for entity in rigid_entities]
+            halfplanes_element = [rigids_element[rigid_entities.index(geom.entity)] for geom in plane_geoms]
+        elements = tabular.elements
+        element_pairs = [[tabular.at(element, element_other) for element_other in elements] for element in elements]
+        element_pairs_friction_mu = np.array([[pair.friction_rate for pair in row] for row in element_pairs])
+        element_pairs_resistance = np.array([[pair.resistance for pair in row] for row in element_pairs])
 
         # The cloth material is translated into FEM shell parameters here, once for the whole native IPC backend
         shells = []
-        for entity in self._fem_solver.entities:
+        for entity, element in zip(fem_entities, cloths_element):
             material = entity.material
             assert isinstance(material, gs.materials.FEM.Cloth)
-            if material.contact_resistance is not None:
-                contact_resistance = material.contact_resistance
-            elif self.options.kappa is not None:
-                contact_resistance = self.options.kappa
-            else:
-                contact_resistance = max(1e4, material.E)
             shells.append(
                 FEMShell(
                     pos=tensor_to_array(entity.init_positions, dtype=gs.np_float),
@@ -256,14 +329,14 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                     contact_thickness=(
                         material.thickness if material.contact_thickness is None else material.contact_thickness
                     ),
-                    contact_resistance=contact_resistance,
-                    friction_mu=material.friction_mu,
+                    element_idx=element.id,
                 )
             )
         surface = build_fem_contact_surface(shells, self.options)
         n_fem_bodies = int(surface.vertices_body_idx.max(initial=-1)) + 1
+        rigids_element_idx = {entity.idx: element.id for entity, element in zip(rigid_entities, rigids_element)}
         contact_proxies = (
-            build_contact_proxies(self._rigid_solver, self.options, n_fem_bodies)
+            build_contact_proxies(self._rigid_solver, rigids_element_idx, self.options, n_fem_bodies)
             if self._rigid_solver.is_active
             else None
         )
@@ -301,7 +374,10 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             substep_dt=substep_dt,
             n_halfplane_vertices=self._fem_solver.n_vertices,
             surface=surface,
+            element_pairs_friction_mu=element_pairs_friction_mu,
+            element_pairs_resistance=element_pairs_resistance,
             halfplanes_geom_idx=halfplanes_geom_idx,
+            halfplanes_element_idx=[element.id for element in halfplanes_element],
             dyn_state=dyn_state,
             dyn_info=dyn_info,
             options=self.options,

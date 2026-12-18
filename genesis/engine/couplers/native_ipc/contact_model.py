@@ -205,13 +205,15 @@ class IPCContactModel:
         thickness = contact_info.vertices.thickness[i_v]
         d_hat = contact_info.vertices.d_hat[i_v]
         kappa_scale = contact_state.vertices_kappa.scale[i_v, i_b]
-        kappa = kappa_scale * contact_info.vertices.resistance[i_v]
-        friction_mu = contact_info.vertices.friction_mu[i_v]
+        i_e_v = contact_info.vertices.element_idx[i_v]
         eps_vh = contact_info.friction_eps_v[None] * contact_info.substep_dt[None]
         energy = gs.qd_float(0.0)
         gradient = qd.Vector.zero(gs.qd_float, 3)
         hessian = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i_h in range(contact_state.halfplanes.pos.shape[0]):
+            i_e_h = contact_info.halfplanes_element_idx[i_h]
+            kappa = kappa_scale * contact_info.element_pairs.resistance[i_e_v, i_e_h]
+            friction_mu = contact_info.element_pairs.friction_mu[i_e_v, i_e_h]
             normal = contact_state.halfplanes.normal[i_h, i_b]
             distance = normal.dot(x - contact_state.halfplanes.pos[i_h, i_b])
             if distance > thickness and distance < thickness + d_hat:

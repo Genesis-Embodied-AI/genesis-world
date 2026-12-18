@@ -187,13 +187,17 @@ class ProxyLineSearchInfo(Data, kind=DataKind.CONSTANT):
 
 
 def build_contact_proxies(
-    rigid_solver: "RigidSolver", options: NativeIPCCouplerOptions, n_bodies_start: int
+    rigid_solver: "RigidSolver",
+    entities_element_idx: dict[int, int],
+    options: NativeIPCCouplerOptions,
+    n_bodies_start: int,
 ) -> ContactProxies | None:
     """Build contact proxies for all coupled non-plane rigid collision mesh geoms.
 
     Static (`fixed=True`) rigid links become `is_fixed=True`, `body_idx=-1` proxies; moving rigid links carry
-    positive contact body indices for Karush-Kuhn-Tucker (KKT) coupling. Returns None when no non-plane coupled rigid
-    collision mesh geom exists.
+    positive contact body indices for Karush-Kuhn-Tucker (KKT) coupling. The vertices of a proxy take the contact
+    element of its entity in `entities_element_idx`, keyed by the index of the entity. Returns None when no non-plane
+    coupled rigid collision mesh geom exists.
     """
     links_geoms: list[tuple] = []
     entity_body_rank: dict[int, int] = {}
@@ -218,7 +222,7 @@ def build_contact_proxies(
     vertices_proxy_idx: list[np.ndarray] = []
     vertices_local_pos: list[np.ndarray] = []
     vertices_body_idx: list[np.ndarray] = []
-    vertices_friction_mu: list[np.ndarray] = []
+    vertices_element_idx: list[np.ndarray] = []
     tris_all: list[np.ndarray] = []
     n_verts = 0
 
@@ -228,7 +232,7 @@ def build_contact_proxies(
             verts = gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat)
             tris_all.append(geom.init_faces + n_verts)
             proxy_verts.append(verts)
-            vertices_friction_mu.append(np.full(len(verts), geom.coup_friction, dtype=gs.np_float))
+            vertices_element_idx.append(np.full(len(verts), entities_element_idx[link.entity.idx], dtype=gs.np_int))
             n_verts += len(verts)
         proxy_verts_cat = np.concatenate(proxy_verts)
         i_body_proxy = -1 if link.is_fixed else n_bodies_start + i_body
@@ -248,8 +252,7 @@ def build_contact_proxies(
         vertices_thickness=np.zeros(n_verts, dtype=gs.np_float),
         vertices_d_hat=np.full(n_verts, options.d_hat, dtype=gs.np_float),
         vertices_area_weight=vertices_area_weight,
-        vertices_resistance=np.zeros(n_verts, dtype=gs.np_float),
-        vertices_friction_mu=np.concatenate(vertices_friction_mu),
+        vertices_element_idx=np.concatenate(vertices_element_idx),
         vertices_body_idx=np.concatenate(vertices_body_idx),
         # Tag 1 marks rigid surfaces so rigid-rigid pairs are excluded from IPC (RigidSolver resolves them)
         vertices_tag=np.ones(n_verts, dtype=gs.np_int),

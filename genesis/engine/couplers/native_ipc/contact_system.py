@@ -65,6 +65,7 @@ from genesis.utils.misc import qd_destroy_data, qd_isfinite, qd_to_numpy
 CONTACT_VERTICES = Size("contact_vertices")
 CONTACT_EDGES = Size("contact_edges")
 CONTACT_TRIANGLES = Size("contact_triangles")
+CONTACT_ELEMENTS = Size("contact_elements")
 HALFPLANE_VERTICES = Size("halfplane_vertices")
 HALFPLANES = Size("halfplanes")
 PT_PAIRS = Size("pt_pairs")
@@ -84,8 +85,7 @@ class SurfacePrimitives(NamedTuple):
     vertices_thickness: np.ndarray
     vertices_d_hat: np.ndarray
     vertices_area_weight: np.ndarray
-    vertices_resistance: np.ndarray
-    vertices_friction_mu: np.ndarray
+    vertices_element_idx: np.ndarray
     vertices_body_idx: np.ndarray
     vertices_tag: np.ndarray
     edges_verts_idx: np.ndarray
@@ -122,8 +122,7 @@ class VerticesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_VERTICES,)):
     thickness: qd.Tensor = field(float)
     d_hat: qd.Tensor = field(float)
     area_weight: qd.Tensor = field(float)
-    resistance: qd.Tensor = field(float)
-    friction_mu: qd.Tensor = field(float)
+    element_idx: qd.Tensor = field(int)
     body_idx: qd.Tensor = field(int)
     tag: qd.Tensor = field(int)
     partition_idx: qd.Tensor = field(int)
@@ -142,6 +141,13 @@ class TrianglesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_TRIANGLES,)):
 
     verts_idx: qd.Tensor = field((int, 3))
     area_weight: qd.Tensor = field(float)
+
+
+class ElementPairsInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_ELEMENTS, CONTACT_ELEMENTS)):
+    """Friction and barrier stiffness of every ordered pair of contact elements, from the contact tabular."""
+
+    friction_mu: qd.Tensor = field(float)
+    resistance: qd.Tensor = field(float)
 
 
 class ContactVertices(Data, kind=DataKind.SCRATCH, shape=(CONTACT_VERTICES, ENVS)):
@@ -196,6 +202,7 @@ class ContactInfo(Data, kind=DataKind.CONSTANT):
     """Scalar model parameters and shared topology of IPC contact."""
 
     halfplanes_geom_idx: qd.Tensor = field(int, shape=(HALFPLANES,), labels=HALFPLANES_LABEL)
+    halfplanes_element_idx: qd.Tensor = field(int, shape=(HALFPLANES,), labels=HALFPLANES_LABEL)
     substep_dt: qd.Tensor = field(float, shape=())
     friction_eps_v: qd.Tensor = field(float, shape=())
     ccd_eta: qd.Tensor = field(float, shape=())
@@ -218,6 +225,7 @@ class ContactInfo(Data, kind=DataKind.CONSTANT):
     vertices: VerticesInfo
     edges: EdgesInfo
     triangles: TrianglesInfo
+    element_pairs: ElementPairsInfo
 
 
 class PartitionsInfo(Data, kind=DataKind.CONSTANT, shape=(PARTITIONS,)):
@@ -301,7 +309,10 @@ class BlockRoutes(HandlerGroup):
 
 @qd.func
 def func_pair_parameters(i_prim_a: int, i_prim_b: int, contact_info: ContactInfo, is_edge_edge: bool):
-    """Return the 4-vertex stencil and barrier/friction parameters of a PT or EE pair."""
+    """Return the 4-vertex stencil and barrier/friction parameters of a PT or EE pair.
+
+    The friction and the barrier stiffness are those of the element pair of the two sides in the contact tabular.
+    """
     verts_idx = qd.Vector.zero(gs.qd_int, 4)
     d_hat_a = gs.qd_float(0.0)
     d_hat_b = gs.qd_float(0.0)
@@ -337,14 +348,13 @@ def func_pair_parameters(i_prim_a: int, i_prim_b: int, contact_info: ContactInfo
     d_hat = 0.5 * (d_hat_a + d_hat_b)
     thickness = thickness_a + thickness_b
     area_weight = qd.min(area_a, area_b) * d_hat / 4.0
+    # The element pair of the stencil is that of the first vertex of each side
     i_v_a = verts_idx[0]
     i_v_b = qd.select(is_edge_edge, verts_idx[2], verts_idx[1])
-    resistance_a = contact_info.vertices.resistance[i_v_a]
-    resistance_b = contact_info.vertices.resistance[i_v_b]
-    resistance = qd.max(resistance_a, resistance_b)
-    if resistance_a > 0.0 and resistance_b > 0.0:
-        resistance = 0.5 * (resistance_a + resistance_b)
-    friction_mu = 0.5 * (contact_info.vertices.friction_mu[i_v_a] + contact_info.vertices.friction_mu[i_v_b])
+    i_e_a = contact_info.vertices.element_idx[i_v_a]
+    i_e_b = contact_info.vertices.element_idx[i_v_b]
+    resistance = contact_info.element_pairs.resistance[i_e_a, i_e_b]
+    friction_mu = contact_info.element_pairs.friction_mu[i_e_a, i_e_b]
     return verts_idx, d_hat, thickness, area_weight, resistance, friction_mu
 
 
@@ -778,7 +788,10 @@ class ContactSystem:
         substep_dt: float,
         n_halfplane_vertices: int,
         surface: SurfacePrimitives,
+        element_pairs_friction_mu: np.ndarray,
+        element_pairs_resistance: np.ndarray,
         halfplanes_geom_idx: list[int],
+        halfplanes_element_idx: list[int],
         dyn_state: DynState | None,
         dyn_info: DynInfo | None,
         options: NativeIPCCouplerOptions,
@@ -812,6 +825,7 @@ class ContactSystem:
                 CONTACT_VERTICES: n_vertices,
                 CONTACT_EDGES: n_edges,
                 CONTACT_TRIANGLES: n_triangles,
+                CONTACT_ELEMENTS: len(element_pairs_resistance),
             },
             values={
                 "substep_dt": substep_dt,
@@ -852,8 +866,11 @@ class ContactSystem:
         self.contact_info.vertices.thickness.from_numpy(surface.vertices_thickness.astype(gs.np_float, copy=False))
         self.contact_info.vertices.d_hat.from_numpy(surface.vertices_d_hat.astype(gs.np_float, copy=False))
         self.contact_info.vertices.area_weight.from_numpy(surface.vertices_area_weight.astype(gs.np_float, copy=False))
-        self.contact_info.vertices.resistance.from_numpy(surface.vertices_resistance.astype(gs.np_float, copy=False))
-        self.contact_info.vertices.friction_mu.from_numpy(surface.vertices_friction_mu.astype(gs.np_float, copy=False))
+        self.contact_info.vertices.element_idx.from_numpy(surface.vertices_element_idx.astype(gs.np_int, copy=False))
+        self.contact_info.element_pairs.friction_mu.from_numpy(
+            element_pairs_friction_mu.astype(gs.np_float, copy=False)
+        )
+        self.contact_info.element_pairs.resistance.from_numpy(element_pairs_resistance.astype(gs.np_float, copy=False))
         self.contact_info.vertices.body_idx.from_numpy(surface.vertices_body_idx.astype(gs.np_int, copy=False))
         self.contact_info.vertices.tag.from_numpy(surface.vertices_tag.astype(gs.np_int, copy=False))
         self.contact_info.edges.verts_idx.from_numpy(surface.edges_verts_idx.astype(gs.np_int, copy=False))
@@ -865,6 +882,7 @@ class ContactSystem:
         )
         if has_halfplanes:
             self.contact_info.halfplanes_geom_idx.from_numpy(np.array(halfplanes_geom_idx, dtype=gs.np_int))
+            self.contact_info.halfplanes_element_idx.from_numpy(np.array(halfplanes_element_idx, dtype=gs.np_int))
 
         unrecorded = float(np.finfo(gs.np_float).max)
         self.contact_state.vertices_kappa.scale.from_numpy(np.ones((n_vertices, n_envs), dtype=gs.np_float))
@@ -1218,9 +1236,10 @@ class ContactSystem:
                     qd.atomic_or(errno[i_b], int(NEWTON_ERROR_CODE.INVALID_INITIAL_STATE))
                 friction_force = gs.qd_float(0.0)
                 if distance < thickness + d_hat and distance > thickness:
-                    friction_force = func_barrier_normal_force(
-                        distance * distance, d_hat, thickness, self.contact_info.vertices.resistance[i_v]
-                    )
+                    i_e_v = self.contact_info.vertices.element_idx[i_v]
+                    i_e_h = self.contact_info.halfplanes_element_idx[i_h]
+                    resistance = self.contact_info.element_pairs.resistance[i_e_v, i_e_h]
+                    friction_force = func_barrier_normal_force(distance * distance, d_hat, thickness, resistance)
                 self.contact_state.halfplanes.friction_force[i_v, i_h, i_b] = friction_force
         for i_v, i_b in qd.ndrange(*self.contact_state.vertices_kappa.scale.shape):
             dt = self.contact_info.substep_dt[None]
