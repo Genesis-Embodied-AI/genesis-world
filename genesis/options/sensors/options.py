@@ -18,6 +18,7 @@ from genesis.typing import (
     PositiveFloat,
     PositiveVec3IType,
     RotationMatrixType,
+    StrEnumType,
     UnitInterval,
     UnitIntervalVec3Type,
     UnitIntervalVec4Type,
@@ -663,7 +664,7 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
     no_hit_value: float | None = None
     return_world_frame: StrictBool = False
     return_points: StrictBool = True
-    ray_alignment: gs.ray_alignment = gs.ray_alignment.base
+    ray_alignment: StrEnumType[gs.ray_alignment] = gs.ray_alignment.base
     exclude_link_idx: LinksIdxType = ()
 
     debug_sphere_radius: PositiveFloat = 0.02

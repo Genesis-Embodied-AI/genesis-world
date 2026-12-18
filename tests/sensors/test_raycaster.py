@@ -1031,7 +1031,7 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
                 draw_debug=show_viewer,
             )
         )
-        for ray_alignment in gs.ray_alignment
+        for ray_alignment in ("base", "yaw", "world")
     }
     static_raycaster = scene.add_sensor(
         gs.sensors.Raycaster(
