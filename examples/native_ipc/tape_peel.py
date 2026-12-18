@@ -1,9 +1,10 @@
-"""Peel an adhesive tape off a table with the native IPC coupler.
+"""Peel an adhesive tape off a table with the native IPC coupler, at two pull speeds.
 
 A 300 x 19 mm tape strip starts bonded to a fixed table through a contact tabular whose tape-table row carries a
-releasable adhesion. Springs pull its free end back over the strip at 6 mm/s, a 180-degree peel: the front travels along
-the strip one row of contact pairs at a time, the pull rising until a row releases. With --record, a side view of the
-fold is saved to video with the step rate of the physics and the pull force charted in a corner.
+releasable adhesion. Springs pull its free end back over the strip, a 180-degree peel: the front travels along the strip
+one row of contact pairs at a time, the pull rising until a row releases. Each environment pulls at its own speed. The
+script prints the pull force of each environment, its mean and median over the second half of the run, and how far
+its peel front traveled.
 """
 
 import argparse
@@ -14,7 +15,7 @@ import numpy as np
 import trimesh
 
 import genesis as gs
-from recording import StepRateRecording
+from genesis.utils.misc import tensor_to_array
 
 DT = 0.01
 D_HAT = 1.8e-4
@@ -22,27 +23,29 @@ THICKNESS = 9e-5
 LENGTH = 0.3
 WIDTH = 0.019
 TABLE_HEIGHT = 0.05
-SPEED = 6e-3
+# The pull speed of the free end in each environment
+SPEEDS = (6e-3, 12e-3)
 LIFT = 3e-3
 LIFT_TIME = 0.5
 STIFFNESS = 2e3
+# The adhesion coefficients apply per contact pair, so the 1 mm mesh takes lower ones for the same peel force
+ADHESION_C = 0.375
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-v", "--vis", action="store_true", help="Show the interactive viewer")
     parser.add_argument("-g", "--gpu", action="store_true", help="Run on GPU instead of CPU")
-    parser.add_argument("-n", "--n_envs", type=int, default=2, help="Number of parallel environments")
     parser.add_argument("-s", "--steps", type=int, default=1500, help="Number of simulation steps")
-    parser.add_argument("-r", "--record", type=str, default=None, help="Record the scene to this video file (.mp4)")
     args = parser.parse_args()
     n_steps = args.steps if "PYTEST_VERSION" not in os.environ else 5
+    n_envs = len(SPEEDS)
 
     gs.init(backend=gs.gpu if args.gpu else gs.cpu, precision="64")
 
-    # The strip: 151 x 7 vertices, 2 mm along it, its triangles facing up
-    xs = np.linspace(-0.5 * LENGTH, 0.5 * LENGTH, 151)
-    ys = np.linspace(-0.5 * WIDTH, 0.5 * WIDTH, 7)
+    # The strip: 301 x 20 vertices, 1 mm apart along it and across it, its triangles facing up
+    xs = np.linspace(-0.5 * LENGTH, 0.5 * LENGTH, 301)
+    ys = np.linspace(-0.5 * WIDTH, 0.5 * WIDTH, 20)
     verts = np.array([(x, y, 0.0) for x in xs for y in ys])
     faces = []
     for i in range(len(xs) - 1):
@@ -61,8 +64,8 @@ def main():
         friction_rate=0.5,
         resistance=1e7,
         adhesion=gs.options.Adhesion(
-            Cn=0.675,
-            Ct=0.675,
+            Cn=ADHESION_C,
+            Ct=ADHESION_C,
             W=1.0,
             eta=100.0,
             bonding_rate=1.0,
@@ -79,12 +82,9 @@ def main():
             d_hat=D_HAT,
             contact_tabular=tabular,
         ),
-        vis_options=gs.options.VisOptions(
-            rendered_envs_idx=[0],
-        ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.14, -0.2, TABLE_HEIGHT + 0.01),
-            camera_lookat=(0.14, 0.0, TABLE_HEIGHT + 0.003),
+            camera_pos=(0.2, -0.4, 0.25),
+            camera_lookat=(0.05, 0.0, TABLE_HEIGHT),
         ),
         show_viewer=args.vis,
     )
@@ -122,23 +122,12 @@ def main():
             color=(0.95, 0.75, 0.25),
         ),
     )
-    # A side view of the fold, from far enough to keep the table beyond the near clipping plane, zoomed in
-    camera = scene.add_camera(
-        res=(1280, 720),
-        pos=(0.14, -0.2, TABLE_HEIGHT + 0.01),
-        lookat=(0.14, 0.0, TABLE_HEIGHT + 0.003),
-        fov=12,
-        GUI=False,
-    )
-    pull = {"value": 0.0}
-    recording = StepRateRecording(
-        scene, camera, args.n_envs, DT, filename=args.record, charts={"pull (N)": lambda: pull["value"]}
-    )
-    scene.build(n_envs=args.n_envs)
+    # The environments side by side across the strip in the viewer
+    scene.build(n_envs=n_envs, env_spacing=(0.0, 0.1), n_envs_per_row=n_envs)
 
     # The free end of the strip, pulled by springs whose stretch measures the pull
     grip = np.arange((len(xs) - 1) * len(ys), len(xs) * len(ys))
-    grip_rest = strip.get_verts_pos()[..., grip, :].clone()
+    grip_rest = tensor_to_array(strip.get_verts_pos()[:, grip])
     strip.set_vertex_constraints(
         verts_idx_local=grip,
         target_poss=grip_rest,
@@ -146,30 +135,30 @@ def main():
         stiffness=STIFFNESS,
     )
 
+    # The pull of every environment at every step
+    pulls = []
     for i_step in range(n_steps):
         t = (i_step + 1) * DT
-        target = grip_rest.clone()
+        target = grip_rest.copy()
         target[..., 2] += min(t / LIFT_TIME, 1.0) * LIFT
-        target[..., 0] -= SPEED * t
+        target[..., 0] -= np.array(SPEEDS)[:, None] * t
         strip.update_constraint_targets(verts_idx_local=grip, target_poss=target)
-        # The camera follows the peel front, the last vertex still within the contact distance of the table
-        pos = strip.get_verts_pos()
-        pos_env = (pos[0] if pos.ndim == 3 else pos).cpu().numpy()
-        is_attached = pos_env[:, 2] < TABLE_HEIGHT + THICKNESS + D_HAT
-        front = pos_env[is_attached, 0].max() if is_attached.any() else 0.0
-        camera.set_pose(
-            pos=(front + 0.003, -0.2, TABLE_HEIGHT + 0.01), lookat=(front + 0.003, 0.0, TABLE_HEIGHT + 0.003)
-        )
-        recording.step()
-        pos = strip.get_verts_pos()
-        pull_envs = -(STIFFNESS * (target - pos[..., grip, :]))[..., 0].sum(dim=-1)
-        pull["value"] = float(pull_envs[0] if pull_envs.ndim else pull_envs)
+        scene.step()
+        pos = tensor_to_array(strip.get_verts_pos())
+        pulls.append(-(STIFFNESS * (target - pos[:, grip]))[..., 0].sum(axis=-1))
 
-    rate_mean, rate_median = recording.summary()
-    gs.logger.info(
-        f"Peel front at x = {front:.3f} m after {n_steps * DT:.1f} s; physics {rate_mean:.1f} steps/s mean, "
-        f"{rate_median:.1f} median, {rate_mean * args.n_envs:.1f} env-steps/s."
-    )
+    # The peel front of each environment, the last vertex still within the contact distance of the table, and its pull
+    # over the second half of the run, the steady peel
+    pos = tensor_to_array(strip.get_verts_pos())
+    is_attached = pos[..., 2] < TABLE_HEIGHT + THICKNESS + D_HAT
+    fronts = np.where(is_attached, pos[..., 0], -np.inf).max(axis=1)
+    steady_pulls = np.array(pulls[n_steps // 2 :])
+    for speed, front, pulls_env in zip(SPEEDS, fronts, steady_pulls.T):
+        gs.logger.info(
+            f"Pull at {1e3 * speed:g} mm/s: peel front traveled {1e3 * (xs[-1] - front):.1f} mm in "
+            f"{n_steps * DT:.1f} s, pull {pulls_env.mean():.3f} N mean, {np.median(pulls_env):.3f} N median over the "
+            "second half."
+        )
 
 
 if __name__ == "__main__":
