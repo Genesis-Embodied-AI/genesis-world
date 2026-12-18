@@ -1,9 +1,9 @@
+from enum import IntEnum
 from typing import TYPE_CHECKING, Annotated, ClassVar
 
-from pydantic import ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 
 import quadrants as qd
-from quadrants.lang._quadrants_callable import QuadrantsCallable
 
 import genesis as gs
 from genesis.constants import STRUCTURE
@@ -15,7 +15,19 @@ if TYPE_CHECKING:
     from genesis.engine.entities.mpm_entity import MPMEntity
 
 
-@qd.data_oriented
+class MPM_MODEL(IntEnum):
+    """The constitutive models of the material point method (MPM) materials, on which the kernels dispatch particles."""
+
+    COROTATED = 0
+    NEOHOOKEAN = 1
+    VON_MISES = 2
+    YIELD_CLAMP = 3
+    LIQUID = 4
+    VISCOUS_LIQUID = 5
+    SAND = 6
+    SNOW = 7
+
+
 class Base(Material["MPMEntity"]):
     """
     The base class of MPM materials.
@@ -41,9 +53,6 @@ class Base(Material["MPMEntity"]):
         cost of a slower first sampling of each shape, cached afterwards. 'regular' places them on a grid, which leaves
         the surface stair-stepped. 'random' draws them uniformly, which leaves local density fluctuations.
     """
-
-    # The kernel functions of a material are methods, which pydantic would otherwise take for fields
-    model_config = ConfigDict(ignored_types=(QuadrantsCallable,))
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.TEARABLE
 
@@ -75,26 +84,22 @@ class Base(Material["MPMEntity"]):
         return lam
 
     @property
-    def needs_svd(self) -> bool:
-        """Whether the material reads the singular value decomposition of the deformation gradient."""
-        return True
-
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        """Return the deformation gradient, its singular values and the plastic volume ratio once plasticity applies.
-
-        `F_tmp` is the deformation gradient of the substep, `U`, `S` and `V` its singular value decomposition, `J` its
-        determinant, `Jp` the plastic volume ratio of the particle and `eps` the tolerance of the norms.
-        """
+    def model_id(self) -> MPM_MODEL:
+        """The constitutive model of the material, on which the material point method (MPM) kernels dispatch."""
         raise NotImplementedError
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        """Return the Kirchhoff stress of a particle of deformation gradient `F_new` (see 'update_F_S_Jp').
 
-        `actu` is the actuation of the particle and `m_dir` the direction of its muscle fibers.
-        """
-        stress = 2 * self.mu * (F_new - U @ V.transpose()) @ F_new.transpose() + qd.Matrix.identity(
-            gs.qd_float, 3
-        ) * self.lam * J * (J - 1)
-        return stress
+@qd.func
+def func_volumetric_stress(lam: float, J: float):
+    """Return the Kirchhoff stress of the volume change alone, which the fixed corotated model and liquids share."""
+    return qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+
+
+@qd.func
+def func_corotated_stress(mu: float, lam: float, J: float, F: qd.types.matrix(3, 3), R: qd.types.matrix(3, 3)):
+    """
+    Return the Kirchhoff stress of the fixed corotated model.
+
+    `R` is the rotation of the polar decomposition of the deformation gradient `F`.
+    """
+    return 2 * mu * (F - R) @ F.transpose() + func_volumetric_stress(lam, J)

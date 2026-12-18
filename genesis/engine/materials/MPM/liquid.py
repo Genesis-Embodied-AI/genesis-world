@@ -7,10 +7,9 @@ import quadrants as qd
 import genesis as gs
 from genesis.constants import STRUCTURE
 
-from .base import Base
+from .base import MPM_MODEL, Base
 
 
-@qd.data_oriented
 class Liquid(Base):
     """
     The liquid material class for MPM.
@@ -39,18 +38,11 @@ class Liquid(Base):
         return data
 
     @property
-    def needs_svd(self) -> bool:
-        # The viscous term 2 * mu * (F_tmp - U @ V.T) @ F_tmp.T vanishes with mu, which a non-viscous liquid zeroes
-        return self.viscous
+    def model_id(self) -> MPM_MODEL:
+        return MPM_MODEL.VISCOUS_LIQUID if self.viscous else MPM_MODEL.LIQUID
 
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        F_proj = qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
-        return F_proj, S, Jp
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        stress = 2 * self.mu * (F_tmp - U @ V.transpose()) @ F_tmp.transpose() + qd.Matrix.identity(
-            gs.qd_float, 3
-        ) * self.lam * J * (J - 1)
-        return stress
+@qd.func
+def func_liquid_projection(J: float):
+    """Return the deformation gradient of a liquid, the isotropic dilation of the volume ratio, which keeps no shear."""
+    return qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
