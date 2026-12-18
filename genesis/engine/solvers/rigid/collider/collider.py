@@ -182,6 +182,7 @@ class Collider:
         # Environments whose contact points were computed by an explicit 'detect_collision' since their last geometry or
         # model write, clear, or step. Kept apart from ChangeLog freshness, which tracks step-committed state alone.
         self._is_all_detected = False
+        self._is_all_contacts_valid = False
         self._detected_envs_mask: torch.Tensor | None = None
         self._detected_contacts_cache: dict[tuple, dict[str, Any]] = {}
         self._detected_tracker = rigid_solver.changelog.track(StateChange.GEOMETRY, StateChange.MODEL, n_contacts)
@@ -1004,12 +1005,17 @@ class Collider:
             reset_warm_start,
         )
 
-    def detection(self, envs_mask: torch.Tensor | None = None, *, is_step: bool = True) -> None:
+    def detection(self, envs_idx=None, *, is_step: bool = True) -> None:
         # The step launches the same graph (see RigidSolver.substep).
-        was_all = envs_mask is None
+        envs_mask = None
+        was_all = True
+        is_all_covered = False
         if not is_step:
-            if (record := self._detected_tracker.pull()) is not None:
+            prev_all_valid = self._is_all_contacts_valid
+            record = self._detected_tracker.pull()
+            if record is not None:
                 self._detected_contacts_cache.clear()
+                self._is_all_contacts_valid = False
                 if record.envs is None:
                     self._is_all_detected = False
                     self._detected_envs_mask = None
@@ -1017,9 +1023,33 @@ class Collider:
                     self._is_all_detected = False
                     self._detected_envs_mask = ~record.envs
                 elif self._detected_envs_mask is not None:
-                    self._detected_envs_mask[record.envs] = False
-            if self._is_all_detected:
+                    self._detected_envs_mask = self._detected_envs_mask & ~record.envs
+            if self._is_all_detected and not is_recording_launches():
                 return
+            was_all = envs_idx is None or is_recording_launches() or self._solver.n_envs_ == 1
+            if was_all:
+                is_all_covered = True
+            else:
+                is_all_covered = (
+                    (
+                        prev_all_valid
+                        and (
+                            record is None
+                            or (
+                                record.selections is not None
+                                and all(sel.envs_idx is envs_idx for sel in record.selections)
+                            )
+                        )
+                    )
+                    or self._solver.changelog.is_fresh(self.collider_state.n_contacts)
+                    or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_selection=envs_idx)
+                    is envs_idx
+                )
+                if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+                    envs_mask = envs_idx.to(device=gs.device)
+                else:
+                    envs_mask = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
+                    assign_indexed_tensor(envs_mask, (self._solver.sim.sanitize_envs_idx(envs_idx),), True)
             if self._detected_envs_mask is not None and not is_recording_launches():
                 envs_mask = ~self._detected_envs_mask if was_all else envs_mask & ~self._detected_envs_mask
         common_args = (
@@ -1056,11 +1086,14 @@ class Collider:
         if not is_step:
             if was_all:
                 self._is_all_detected = True
+                self._is_all_contacts_valid = True
                 self._detected_envs_mask = None
-            elif self._detected_envs_mask is None:
-                self._detected_envs_mask = envs_mask
             else:
-                self._detected_envs_mask |= envs_mask
+                self._is_all_contacts_valid = self._is_all_contacts_valid or is_all_covered
+                if self._detected_envs_mask is None:
+                    self._detected_envs_mask = envs_mask
+                else:
+                    self._detected_envs_mask = self._detected_envs_mask | envs_mask
             self._detected_contacts_cache.clear()
             self._detected_tracker.pull()
 
@@ -1082,6 +1115,7 @@ class Collider:
         """
         if (record := self._detected_tracker.pull()) is not None:
             self._detected_contacts_cache.clear()
+            self._is_all_contacts_valid = False
             if record.envs is None:
                 self._is_all_detected = False
                 self._detected_envs_mask = None
@@ -1089,7 +1123,7 @@ class Collider:
                 self._is_all_detected = False
                 self._detected_envs_mask = ~record.envs
             elif self._detected_envs_mask is not None:
-                self._detected_envs_mask[record.envs] = False
+                self._detected_envs_mask = self._detected_envs_mask & ~record.envs
         envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
@@ -1100,21 +1134,26 @@ class Collider:
         needs_metal_sync = False
         contacts_results = []
         for keys, cache in self._contacts_caches:
-            results = cache.get(envs_idx_t if envs_idx is not None else None)
-            if results is None and keys is _CONTACT_POINT_KEYS:
-                if self._is_all_detected:
-                    results = self._detected_contacts_cache
-                elif self._detected_envs_mask is not None:
+            if keys is _CONTACT_POINT_KEYS and self._is_all_contacts_valid:
+                results = self._detected_contacts_cache if envs_idx is None else {}
+            else:
+                results = cache.get(envs_idx_t if envs_idx is not None else None)
+                if results is None and keys is _CONTACT_POINT_KEYS and self._detected_envs_mask is not None:
+                    envs_stale = self._solver.changelog.envs_stale(self.collider_state.n_contacts)
                     if envs_idx is None:
                         envs_remaining = ~self._detected_envs_mask
+                        if envs_stale is not None:
+                            envs_remaining = envs_remaining & envs_stale
+                        if not envs_remaining.any():
+                            results = self._detected_contacts_cache
                     else:
                         envs_remaining = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
-                        envs_remaining[envs_idx_t] = True
+                        assign_indexed_tensor(envs_remaining, (envs_idx_t,), True)
                         envs_remaining &= ~self._detected_envs_mask
-                    if not envs_remaining.any() or self._solver.changelog.is_fresh(
-                        self.collider_state.n_contacts, envs_idx=envs_remaining
-                    ):
-                        results = self._detected_contacts_cache if envs_idx is None else {}
+                        if envs_stale is not None:
+                            envs_remaining &= envs_stale
+                        if not envs_remaining.any():
+                            results = {}
             if results is None:
                 contacts_results.append(None)
             elif not use_cache or layout not in results:

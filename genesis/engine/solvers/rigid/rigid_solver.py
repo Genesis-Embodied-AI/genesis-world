@@ -1718,12 +1718,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def _detect_collision(self, envs_idx=None):
         if self.collider._n_valid_geom_pairs == 0:
             return
-        if envs_idx is None or is_recording_launches() or self.n_envs_ == 1:
-            self.collider.detection(is_step=False)
-        else:
-            envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
-            envs_mask[indices_to_mask(envs_idx)] = True
-            self.collider.detection(envs_mask, is_step=False)
+        self.collider.detection(envs_idx, is_step=False)
 
     def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
         """Detect collisions in the selected environments and return the colliding geom pairs.
@@ -1747,6 +1742,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
         """
         is_partial = envs_idx is not None
+        raw_envs_idx = envs_idx
         if is_partial:
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         if self.collider._n_valid_geom_pairs == 0 or (is_partial and len(envs_idx) == 0):
@@ -1755,7 +1751,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             n_envs_out = len(envs_idx) if is_partial else self.n_envs
             shape = (width, 2) if self.n_envs == 0 else (n_envs_out, width, 2)
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
-        self._detect_collision(envs_idx)
+        self._detect_collision(raw_envs_idx)
 
         with no_read_guard() if is_partial else nullcontext():
             contacts = self.collider.get_contacts(

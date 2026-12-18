@@ -636,12 +636,19 @@ def test_contact_api(n_envs, show_viewer):
     net_force_after_step = solver.get_links_net_contact_force(copy=True)
 
     if n_envs > 0:
-        # Lift the compound body in env 0 alone: partial detect_collision(envs_idx=[0]) must update env 0 without a
-        # device sync, preserve untouched envs [1, 2]'s solved forces, and let get_contacts aggregate detected + fresh.
-        compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[0])
+        # Lift the compound body in env 0 alone: partial detect_collision must update env 0 without a device sync,
+        # preserve untouched envs [1, 2]'s solved forces, and let get_contacts aggregate detected + fresh without sync.
+        env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
+        compound.set_pos((-5.0, 0.0, 5.0), envs_idx=env_0)
         with no_cuda_sync():
-            pairs_after_lift = solver.detect_collision(envs_idx=[0], is_padded=True)
+            pairs_after_lift = solver.detect_collision(envs_idx=env_0, is_padded=True)
+            contacts_after_lift = solver.collider.get_contacts(is_padded=True)
         assert not ((pairs_after_lift[0] >= compound.geom_start) & (pairs_after_lift[0] < compound.geom_end)).any()
+        assert contacts_after_lift["force"] is None
+        assert_equal(
+            pairs_after_lift[0],
+            torch.stack((contacts_after_lift["geom_a"][0], contacts_after_lift["geom_b"][0]), dim=-1),
+        )
         assert solver.collider.get_contacts(envs_idx=0)["force"] is None
         assert solver.collider.get_contacts(envs_idx=[0, 1])["force"] is None
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2])["force"], forces_after_step[1:])

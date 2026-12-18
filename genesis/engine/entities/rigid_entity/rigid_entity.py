@@ -3058,12 +3058,13 @@ class RigidEntity(KinematicEntity):
             gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
 
         is_partial = envs_idx is not None
+        raw_envs_idx = envs_idx
         if is_partial:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if self._solver.collider._n_valid_geom_pairs == 0 or (is_partial and len(envs_idx) == 0):
             return self._solver.detect_collision(envs_idx=envs_idx, is_padded=is_padded)
 
-        self._solver._detect_collision(envs_idx)
+        self._solver._detect_collision(raw_envs_idx)
         with no_read_guard() if is_partial else nullcontext():
             contacts = self.get_contacts(
                 with_entity=with_entity,

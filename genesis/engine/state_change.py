@@ -341,6 +341,20 @@ class TrackedCache:
         return self._values if is_fresh and not _LAUNCH_TRACKER.is_suspended else {}
 
 
+def _is_same_selection(selection: Any, other: Any) -> bool:
+    if isinstance(selection, Selection):
+        selection = selection.envs_idx
+    if selection is other:
+        return True
+    if type(selection) is not type(other):
+        return False
+    if isinstance(selection, (int, slice, range)):
+        return selection == other
+    if isinstance(selection, (list, tuple)):
+        return len(selection) == len(other) and all(type(a) is type(b) and a == b for a, b in zip(selection, other))
+    return False
+
+
 def _selections_mask(
     n_envs: int,
     selections: Iterable[Selection | IndexType],
@@ -358,6 +372,15 @@ def _selections_mask(
         return base_mask
     if any([envs_idx is None for envs_idx in selections_envs_idx]):
         return None
+    if (
+        base_mask is None
+        and len(selections_envs_idx) == 1
+        and isinstance(selections_envs_idx[0], torch.Tensor)
+        and selections_envs_idx[0].dtype == torch.bool
+        and selections_envs_idx[0].ndim == 1
+        and selections_envs_idx[0].device == gs.device
+    ):
+        return selections_envs_idx[0]
     envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
     for envs_idx in selections_envs_idx:
         (envs_mask,) = indices_to_mask(envs_idx)
@@ -610,15 +633,12 @@ class _Production:
             if log_selections is None:
                 return None
             if excluded_selection is not None:
-                log_selections = [
-                    sel
-                    for sel in log_selections
-                    if sel is not excluded_selection
-                    and not (isinstance(sel, Selection) and sel.envs is excluded_selection)
-                ]
+                log_selections = [sel for sel in log_selections if not _is_same_selection(sel, excluded_selection)]
             selections += log_selections
         if not selections:
-            return excluded_selection if self.pending is None and excluded_selection is not None else self.pending
+            if excluded_selection is not None and (self.pending is None or self.pending is excluded_selection):
+                return excluded_selection
+            return self.pending
         if self._last_stale is not None:
             cached_changes, cached_pending, cached_selections, cached_mask = self._last_stale
             if (
@@ -630,7 +650,8 @@ class _Production:
                 return cached_mask
         log = next(iter(self.logs_mark))
         mask = _selections_mask(log.n_envs, selections, log._true, self.pending)
-        self._last_stale = (changes, self.pending, tuple(selections), mask)
+        if excluded_selection is None:
+            self._last_stale = (changes, self.pending, tuple(selections), mask)
         return mask
 
 
@@ -1316,11 +1337,19 @@ class ChangeLog:
         self._arrays_is_fresh[key] = is_array_fresh
         return is_array_fresh()
 
-    def envs_stale(self, array: Any) -> torch.Tensor | None:
+    def envs_stale(self, array: Any, *, excluded_selection: Any = None) -> torch.Tensor | None:
         """Return the boolean mask of stale environments on the device for a tracked array, None for all of them.
 
         Call after 'is_fresh(array)' returns False. Passing the returned mask to a kernel launch writing the array
         clears its pending staleness on the host without a device synchronization.
+
+        Parameters
+        ----------
+        array : qd.Tensor
+            A tracked array of this change log.
+        excluded_selection : IndexType | None, optional
+            A selection to exclude on the host. When it accounts for every stale environment, 'excluded_selection'
+            itself is returned without allocating a mask. Defaults to None.
         """
         tracked = _tracked_entry(array)
         if tracked is None or tracked[0] is not self:
@@ -1331,7 +1360,9 @@ class ChangeLog:
         if production is None:
             return None
         changes = None if meta.derived_refresh is not None else meta.invalidated_by
-        return production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
+        if changes is None:
+            return production.envs_to_refresh(excluded_selection=excluded_selection)
+        return production.envs_to_refresh(changes, excluded_selection=excluded_selection)
 
     def refresh(self, array: Any) -> None:
         """Refresh a derived array where it is not fresh, through the function computing it (see 'register_refresh').
@@ -1515,7 +1546,7 @@ class ChangeLog:
                     )
                     production.pending = _selections_mask(self.n_envs, (envs_idx,), self._true)
                     if previous.pending is not None:
-                        production.pending |= previous.pending
+                        production.pending = production.pending | previous.pending
             self._entries_owner[entry] = production
             self._entries_owner_commit[entry] = self._n_commits
 
