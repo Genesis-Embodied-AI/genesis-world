@@ -191,7 +191,7 @@ class broadphase_traversal(StrEnum):
 
 class ray_alignment(StrEnum):
     """
-    Orientation of the ray pattern of a raycaster sensor, relative to the link the sensor is mounted on.
+    Frame that sets the orientation of the ray pattern of a raycaster sensor.
 
     The pattern is always centered on the mounting point, which follows the full pose of the link, pos_offset being
     expressed in the frame of the link. The alignment sets the orientation of the pattern alone, and euler_offset
