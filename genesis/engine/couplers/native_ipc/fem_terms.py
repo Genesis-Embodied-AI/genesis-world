@@ -132,8 +132,8 @@ class FEMInertia:
     def build(self, stages: NewtonStages) -> None:
         """Register the inertia assembly and energy into the Newton stages."""
         nodes_idx = np.arange(self._fem_state.vertices.pos.shape[0])
-        blocks_nodes_idx = np.stack((nodes_idx, nodes_idx), axis=-1)
-        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
+        block_pairs = np.stack((nodes_idx, nodes_idx), axis=-1)
+        stages.assembles.add(self, self._segment_config.segment_idx, block_pairs)
         stages.energies.add(self)
 
     @qd.func
@@ -223,8 +223,8 @@ class BaraffWitkinMembrane:
 
     def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the membrane assembly and energy into the Newton stages."""
-        blocks_nodes_idx = _stencil_static_blocks(rest.triangles_verts_idx)
-        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
+        block_pairs = _stencil_static_blocks(rest.triangles_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, block_pairs)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
@@ -339,8 +339,8 @@ class QuadraticBending:
 
     def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the quadratic bending assembly and energy into the Newton stages."""
-        blocks_nodes_idx = _stencil_static_blocks(rest.quadratic_hinges_verts_idx)
-        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
+        block_pairs = _stencil_static_blocks(rest.quadratic_hinges_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, block_pairs)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
@@ -441,8 +441,8 @@ class DihedralBending:
 
     def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the dihedral bending assembly and energy into the Newton stages."""
-        blocks_nodes_idx = _stencil_static_blocks(rest.dihedral_hinges_verts_idx)
-        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
+        block_pairs = _stencil_static_blocks(rest.dihedral_hinges_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, block_pairs)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
