@@ -138,11 +138,15 @@ def test_particle_constraints(show_viewer, tol):
     pos_diff = torch.tensor([0.2, 0, 0], device=gs.device)
     rigid_box.set_pos(initial_rigid_pos + pos_diff, zero_velocity=False)
 
-    # Particles attached to a link translating at the velocity they share move rigidly with it
-    for stiffness in (float("nan"), float("inf")):
+    # Particles attached to a link translating at the velocity they share move rigidly with it, in the environment
+    # attaching them alone
+    for stiffness in (0.0, float("inf")):
         with pytest.raises(gs.GenesisException, match="positive and finite"):
             mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=stiffness)
-    mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
+    with pytest.raises(gs.GenesisException, match="out of range"):
+        mpm_follower.set_particle_constraints(True, scene.rigid_solver.n_links, stiffness=1e3)
+    follower_mask = np.array([[True], [False]]).repeat(mpm_follower.n_particles, axis=1)
+    mpm_follower.set_particle_constraints(follower_mask, moving_box.links[0].idx, stiffness=1e3)
     moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     mpm_follower.set_velocity((1.0, 0.0, 0.0))
     follower_pos_0 = mpm_follower.get_particles_pos()
@@ -165,7 +169,8 @@ def test_particle_constraints(show_viewer, tol):
     moving_box_disp = moving_box.get_pos() - moving_box_pos_0
     assert_allclose(moving_box_disp, (30 * scene.dt, 0.0, 0.0), tol=tol)
     follower_offset = mpm_follower.get_particles_pos() - follower_pos_0 - moving_box_disp[:, None]
-    assert_allclose(follower_offset[..., :2], 0.0, tol=tol)
+    assert_allclose(follower_offset[0, :, :2], 0.0, tol=tol)
+    assert_allclose(mpm_follower.get_particles_vel()[1, :, 2], -GRAVITY * 30 * scene.dt, tol=tol)
 
     # The held particles zero the cells they touch once every particle scattered into them, whatever the order of the
     # particles, so the sides of the block sag alike
@@ -181,14 +186,14 @@ def test_particle_constraints(show_viewer, tol):
     follower_vel_z = mpm_follower.get_particles_vel()[..., 2]
     for _ in range(N_STEPS):
         scene.step()
-    assert_allclose(mpm_follower.get_particles_vel()[..., 2] - follower_vel_z, -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2] - follower_vel_z, -GRAVITY * N_STEPS * scene.dt, tol=tol)
 
     # Restoring the checkpoint brings back unconstrained particles, which fall freely
     mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
     scene.sim.__setstate__(checkpoint_unconstrained)
     for _ in range(N_STEPS):
         scene.step()
-    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=tol)
 
 
 @pytest.mark.required
@@ -269,7 +274,7 @@ def test_link_attachment(show_viewer):
     )
     with pytest.raises(gs.GenesisException, match="added to the scene before"):
         skin.attach(late_box)
-    for stiffness in (float("nan"), float("inf")):
+    for stiffness in (0.0, float("inf")):
         with pytest.raises(gs.GenesisException, match="positive and finite"):
             skin.attach(robot, stiffness=stiffness)
     links_name = [link.name for link in arm_links]
@@ -298,7 +303,8 @@ def test_link_attachment(show_viewer):
     # The weight of the skin turns the arm down about its base hinge, through the reaction of the springs on the links
     for _ in range(10):
         scene.step()
-    assert (robot.get_qpos()[:2, 0] > 5e-3).all()
+    assert robot.get_qpos()[0, 0] > 5e-3
+    assert_equal(robot.get_qpos()[1], robot.get_qpos()[0])
     assert_equal(robot.get_qpos()[2], 0.0)
 
     # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
@@ -308,14 +314,14 @@ def test_link_attachment(show_viewer):
     assert (robot.get_qpos().abs() > 0.1).all()
     assert_equal(skin.get_particles_vel()[2], 0.0)
 
-    # Each particle stands within the thickness of the skin of the geom of the link it is attached to, and outside of it
+    # Each particle keeps its distance to the geom of the link it is attached to, up to the stretch of its spring
     particles_pos = tensor_to_array(skin.get_particles_pos())
     for i_l, link in enumerate(arm_links):
         geom_verts = tensor_to_array(link.geoms[0].get_verts())
         for i_b in range(2):
             link_particles_pos = particles_pos[i_b, particles_link == i_l]
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
-            assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
+            assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
 
 
 @pytest.mark.required

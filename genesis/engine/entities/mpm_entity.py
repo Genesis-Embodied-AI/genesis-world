@@ -150,7 +150,10 @@ class MPMEntity(ParticleEntity):
         links_dist = np.full((len(links), len(particles_idx)), np.inf)
         for i_l, geoms_mesh in enumerate(links_geoms_mesh):
             for verts, faces in geoms_mesh:
-                links_dist[i_l] = np.minimum(links_dist[i_l], igl.signed_distance(particles_pos, verts, faces)[0])
+                geom_dist, *_ = igl.signed_distance(
+                    particles_pos, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+                )
+                links_dist[i_l] = np.minimum(links_dist[i_l], geom_dist)
         links_name = np.array([link.name for link in links])
 
         # The description names the links, since an index shifts as entities are added, so that a scene exported from

@@ -696,7 +696,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
         Each particle is pulled toward the position it holds now, expressed in the frame of the link. A spring applies the
         force -k (x - x_t) - 2 sqrt(k m) (v - v_t) to a particle of mass m, x_t and v_t being the position and velocity
-        of its target. The legacy coupler holds the springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
+        of its target. The link takes no reaction of the springs. The scene must use the legacy coupler, which holds the
+        springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
         ----------
@@ -705,7 +706,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         link_idx : int
             Global index of the rigid link.
         stiffness : float
-            Stiffness of the springs.
+            Stiffness (N/m) of the spring of each particle.
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
@@ -719,8 +720,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
         self._sim.coupler.attach_mpm_particles_to_link(
             particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
         )
-        # The springs are part of the model of the solver, so that a change invalidates the rollout whose steps they
-        # drive, the coupler holding them having no change log of its own.
+        # The springs are state of the coupler, which has no change log, so the solver records a MODEL change for it.
+        # The change invalidates the rollouts recorded before it, whose backward pass would read the new springs.
         # FIXME: SIM-767 - Record this change in a change log of the coupler, which owns the springs.
         self.changelog.add(StateChange.MODEL)
 
@@ -741,7 +742,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
     @mutates
     def remove_particle_constraints(self, particles_mask=None, *, particles_start: int = 0) -> None:
         """
-        Detach some particles from the rigid link they are attached to (see 'set_particle_constraints').
+        Detach some particles from the rigid link they are attached to, by 'set_particle_constraints' or
+        'MPMEntity.attach'.
 
         Parameters
         ----------

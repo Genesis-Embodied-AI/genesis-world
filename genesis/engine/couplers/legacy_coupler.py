@@ -60,7 +60,6 @@ from genesis.utils.geom import (
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
-    broadcast_tensor,
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
@@ -532,8 +531,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
 
         # FIXME: SIM-767 - These springs carry over the attachment of the removed hybrid entity.
-        # Their reaction on the links is explicit, so a skin much heavier than its links diverges.
-        # The particles that the MPM entities attach to rigid links weigh on them, one group per link and stiffness
+        # Their reaction on the links is explicit, so a skin much heavier than its links can diverge.
+        # Attach the particles of the MPM entities to their rigid links, one group per link and stiffness.
         rigid_entities = {entity.name: entity for entity in self.rigid_solver.entities}
         for entity in self.mpm_solver.entities:
             desc = entity.desc
@@ -1067,20 +1066,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             gs.raise_exception("Attaching MPM particles to a rigid link requires a scene holding both kinds of entity.")
         if not 0 <= link_idx < self.rigid_solver.n_links:
             gs.raise_exception(f"Link index {link_idx} is out of range [0, {self.rigid_solver.n_links}).")
-        # The attachment is a configuration of the springs, which carries no gradient
-        with torch.no_grad():
-            link_pos = self.rigid_solver.get_links_pos(links_idx=link_idx)[..., 0, :]
-            link_quat = self.rigid_solver.get_links_quat(links_idx=link_idx)[..., 0, :]
-        link_pos = broadcast_tensor(link_pos, gs.tc_float, (self.n_envs_, 3)).contiguous()
-        link_quat = broadcast_tensor(link_quat, gs.tc_float, (self.n_envs_, 4)).contiguous()
         kernel_attach_mpm_to_rigid_link(
             particles_start,
             link_idx,
             stiffness,
             particles_mask,
-            link_pos,
-            link_quat,
             self.mpm_solver.mpm_state,
+            self.rigid_solver.dyn_state.links,
             self.legacy_coupler_state,
             is_two_way,
         )
@@ -1794,9 +1786,8 @@ def kernel_attach_mpm_to_rigid_link(
     i_l: int,
     stiffness: float,
     particles_mask: qd.types.ndarray(),
-    link_pos: qd.types.ndarray(),
-    link_quat: qd.types.ndarray(),
     mpm_state: MPMState,
+    links_state: LinksState,
     legacy_coupler_state: LegacyCouplerState,
     is_two_way: bool,
 ):
@@ -1810,13 +1801,9 @@ def kernel_attach_mpm_to_rigid_link(
             i_p = i_p_ + particles_start
             if legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] < 0:
                 qd.atomic_add(legacy_coupler_state.n_mpm_particles_attached[i_b], 1)
-            l_pos = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
-            l_quat = qd.Vector(
-                [link_quat[i_b, 0], link_quat[i_b, 1], link_quat[i_b, 2], link_quat[i_b, 3]], dt=gs.qd_float
-            )
             legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] = i_l
             legacy_coupler_state.mpm_particles_attach_local_pos[i_p, i_b] = qd_inv_transform_by_trans_quat(
-                mpm_state.particles.pos[i_p, i_b], l_pos, l_quat
+                mpm_state.particles.pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
             )
             legacy_coupler_state.mpm_particles_attach_stiffness[i_p, i_b] = stiffness
             legacy_coupler_state.mpm_particles_is_two_way_attached[i_p, i_b] = is_two_way
@@ -1854,14 +1841,12 @@ def func_mpm_link_attachment_dvel(
         links_state.pos[i_l, i_b],
         links_state.quat[i_l, i_b],
     )
-    target_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(
-        target_pos - links_state.root_COM[i_l, i_b]
-    )
+    target_vel = func_vel_at_point(i_l, i_b, target_pos, links_state)
 
     # The spring is integrated by backward Euler on the offset to the target, the offset moving with the relative
-    # velocity it gives, which keeps it stable whatever its stiffness. The rigid solver has already stepped and the MPM
-    # solver has already advected the particle, so both offset and relative velocity are taken at the end of the
-    # substep: m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
+    # velocity it gives, which keeps the particle stable whatever its stiffness. The rigid solver has already stepped
+    # and the MPM solver has already advected the particle, so both offset and relative velocity are taken at the end
+    # of the substep: m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
     stiffness = legacy_coupler_state.mpm_particles_attach_stiffness[i_p, i_b]
     mass_real = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
     damping = 2.0 * qd.math.sqrt(stiffness * mass_real)
@@ -1887,11 +1872,11 @@ def kernel_apply_mpm_link_attachment_reactions(
     """
     Apply to the links the reaction of the springs pulling the MPM particles attached to them, before the springs pull.
 
-    The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
-    reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the value of
-    the force. A link gets the forces exactly with `is_deterministic` (see func_add_external_wrench), except in the
-    variant autodiff reverses (`is_backward`).
+    With `is_deterministic`, a link sums the forces in an order independent of the threads (see
+    func_add_external_wrench), except in the variant autodiff reverses (`is_backward`).
     """
+    # The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
+    # reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the force.
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):
