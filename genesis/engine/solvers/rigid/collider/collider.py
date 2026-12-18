@@ -118,7 +118,7 @@ class Collider:
         self._prune_max_contacts_per_link_pair = 32
         self._prune_max_contacts_floor = 512
 
-        if self._solver._enable_collision:
+        if self._solver.rigid_config.enable_collision:
             # Non-convex collision detection tells the inside from the outside of the solids a mesh bounds
             checked_hashes: set[str] = set()
             for geom in self._solver.geoms:
