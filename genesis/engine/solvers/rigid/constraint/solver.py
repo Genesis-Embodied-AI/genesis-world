@@ -3665,6 +3665,27 @@ def func_cholesky_factor_direct_per_island(
     return is_indefinite
 
 
+@qd.data_oriented
+class NoExtraHessian:
+    """Default empty extra-Hessian hook for direct per-island Cholesky factorization."""
+
+    has_extra_hessian = False
+
+    @qd.func
+    def func_add_island_hessian_per_island(
+        self,
+        i_b: int,
+        i_island: int,
+        island_state: IslandState,
+        constraint_state: ConstraintState,
+        rigid_config: qd.template(),
+    ):
+        pass
+
+
+NO_EXTRA_HESSIAN = NoExtraHessian()
+
+
 @qd.func
 def func_hessian_and_cholesky_factor_direct_per_island(
     i_b: int,
@@ -3676,6 +3697,7 @@ def func_hessian_and_cholesky_factor_direct_per_island(
     reuse_cone_free: qd.template() = False,
     is_hessian_assembled: qd.template() = False,
     start_shifted: qd.template() = False,
+    extra_hessian: qd.template() = NO_EXTRA_HESSIAN,
 ):
     """Assemble and factor one island's Hessian block, retrying with a growing relative diagonal shift on pivot
     cancellation (see func_assemble_factor_solve_tiled_per_island)."""
@@ -3705,6 +3727,10 @@ def func_hessian_and_cholesky_factor_direct_per_island(
                 )
             else:
                 func_hessian_direct_per_island(i_b, i_island, island_state, constraint_state, rigid_info, rigid_config)
+            if qd.static(extra_hessian.has_extra_hessian):
+                extra_hessian.func_add_island_hessian_per_island(
+                    i_b, i_island, island_state, constraint_state, rigid_config
+                )
         is_indefinite = func_cholesky_factor_direct_per_island(
             i_b, i_island, diag_shift, island_state, constraint_state, rigid_info, rigid_config
         )
@@ -3722,6 +3748,7 @@ def func_hessian_and_cholesky_factor_direct_per_env(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     compute_envelope: qd.template() = False,
+    extra_hessian: qd.template() = NO_EXTRA_HESSIAN,
 ):
     # Combined Hessian build + Cholesky factor of every island of one env. compute_envelope sets each island's
     # structural skyline envelope first (callers do this once per step, then leave it False). An island standing
@@ -3733,7 +3760,13 @@ def func_hessian_and_cholesky_factor_direct_per_env(
                     i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
                 )
             func_hessian_and_cholesky_factor_direct_per_island(
-                i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                i_b,
+                i_island,
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                extra_hessian=extra_hessian,
             )
 
 
@@ -3744,6 +3777,7 @@ def func_hessian_and_cholesky_factor_direct(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     compute_envelope: qd.template() = False,
+    extra_hessian: qd.template() = NO_EXTRA_HESSIAN,
 ):
     """Assemble and factor the Hessian block of every island still iterating, over the flat (env, island) grid.
 
@@ -3769,7 +3803,13 @@ def func_hessian_and_cholesky_factor_direct(
                         i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
                     )
                 func_hessian_and_cholesky_factor_direct_per_island(
-                    i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                    i_b,
+                    i_island,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    extra_hessian=extra_hessian,
                 )
 
 

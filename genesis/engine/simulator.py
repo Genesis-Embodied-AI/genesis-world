@@ -49,6 +49,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
+from .solvers.rigid.rigid_solver import RIGID_SUBSTEP_MODE
 from .state_change import StateChange, Subscriber, untracked_launches
 from .states.solvers import SimState, SimulatorCheckpoint, SolverCheckpoint
 
@@ -313,6 +314,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._active_systems.append(self._coupler)
         if isinstance(self._coupler, NativeIPCCoupler):
             self._coupler.build(n_envs, substep_dt=self._substep_dt, is_active=is_native_ipc_active)
+            if self._coupler.has_moving_rigid_coupling:
+                self.rigid_solver._substep_mode = RIGID_SUBSTEP_MODE.DEFER_CONSTRAINT_SOLVE
         else:
             self._coupler.build(n_envs)
         # The errors and the checkpoints of every system are handled at each step without further checks

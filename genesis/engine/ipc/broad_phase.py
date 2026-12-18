@@ -19,8 +19,9 @@ rigid primitives, tag 0 enables all pairs including self-collision, and higher p
 self-collision). A query with a positive tag skips subtrees whose triangles all share that tag, and the sub-pairs drop
 same-positive-tag pairs. A pair sharing a vertex is dropped too. The bounds of a vertex, an edge and a triangle are
 those of the positions of their vertices at the start and at the end of the sweep, an edge and a triangle grown by the
-largest thickness of their vertices and by the activation distance of their first vertex. The gap of a vertex is its
-activation distance plus its thickness, and that of an edge-edge pair the larger activation distance of its two edges.
+largest thickness of their vertices, by the bulge of their screw paths and by the activation distance of their first
+vertex. The gap of a vertex is its activation distance plus its thickness plus the bulge of its path, and that of an
+edge-edge pair the larger activation distance of its two edges.
 """
 
 import math
@@ -243,18 +244,34 @@ def func_vertex_sweep_end(i_v: int, i_b: int, positions: qd.Tensor, displacement
 
 
 @qd.func
+def func_vertex_bulge(
+    i_v: int, i_b: int, positions: qd.Tensor, pivots: qd.Tensor, rotations: qd.Tensor, is_screw: qd.template()
+) -> float:
+    """Return how far the screw path of a vertex bulges out of its chord over the sweep, r |w|^2 / 8 for a lever arm r
+    and a rotation w (the sagitta of the arc), zero for a vertex moving straight."""
+    bulge = gs.qd_float(0.0)
+    if qd.static(is_screw):
+        bulge = 0.125 * (positions[i_v, i_b] - pivots[i_v, i_b]).norm() * rotations[i_v, i_b].norm_sqr()
+    return bulge
+
+
+@qd.func
 def func_primitive_bounds(
     i_b: int,
     verts_idx,
     positions: qd.Tensor,
     displacements: qd.Tensor,
+    pivots: qd.Tensor,
+    rotations: qd.Tensor,
     vertices_thickness: qd.Tensor,
     vertices_d_hat: qd.Tensor,
+    is_screw: qd.template(),
     is_swept: qd.template(),
 ):
     """Return the bound of an edge or a triangle over the sweep (see the module docstring)."""
     lower, upper = func_dop_empty()
     thickness = gs.qd_float(0.0)
+    bulge = gs.qd_float(0.0)
     for k in qd.static(range(verts_idx.n)):
         i_v = verts_idx[k]
         lower, upper = func_dop_add_point(lower, upper, positions[i_v, i_b])
@@ -262,8 +279,11 @@ def func_primitive_bounds(
             lower, upper, func_vertex_sweep_end(i_v, i_b, positions, displacements, is_swept)
         )
         thickness = qd.max(thickness, vertices_thickness[i_v])
+        bulge = qd.max(bulge, func_vertex_bulge(i_v, i_b, positions, pivots, rotations, is_screw))
     if thickness > 0.0:
         lower, upper = func_dop_expand(lower, upper, thickness)
+    if bulge > 0.0:
+        lower, upper = func_dop_expand(lower, upper, bulge)
     i_v1 = verts_idx[0]
     return func_dop_expand(lower, upper, vertices_d_hat[i_v1])
 
@@ -272,6 +292,8 @@ def func_primitive_bounds(
 def func_ef_bounds_build(
     positions: qd.Tensor,
     displacements: qd.Tensor,
+    pivots: qd.Tensor,
+    rotations: qd.Tensor,
     vertices_thickness: qd.Tensor,
     vertices_d_hat: qd.Tensor,
     edges_verts_idx: qd.Tensor,
@@ -285,6 +307,7 @@ def func_ef_bounds_build(
     topology: EFTopology,
     tree_config: qd.template(),
     groups_tree_config: qd.template(),
+    is_screw: qd.template(),
     is_swept: qd.template(),
 ):
     """
@@ -321,6 +344,7 @@ def func_ef_bounds_build(
         lower, upper = func_dop_add_point(lower, upper, start)
         lower, upper = func_dop_add_point(lower, upper, end)
         gap = vertices_d_hat[i_v] + vertices_thickness[i_v]
+        gap = gap + func_vertex_bulge(i_v, i_b, positions, pivots, rotations, is_screw)
         if is_valid:
             bounds.vertices_lower[i_v, i_b] = lower
             bounds.vertices_upper[i_v, i_b] = upper
@@ -356,8 +380,11 @@ def func_ef_bounds_build(
             edge,
             positions,
             displacements,
+            pivots,
+            rotations,
             vertices_thickness,
             vertices_d_hat,
+            is_screw,
             is_swept,
         )
         bounds.edges_lower[i_edge, i_b] = lower
@@ -384,8 +411,11 @@ def func_ef_bounds_build(
             tri,
             positions,
             displacements,
+            pivots,
+            rotations,
             vertices_thickness,
             vertices_d_hat,
+            is_screw,
             is_swept,
         )
         bounds.triangles_lower[i_t, i_b] = lower

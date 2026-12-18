@@ -22,12 +22,14 @@ from genesis.engine.ipc.broad_phase import (
     EFBroadPhase,
     func_ef_bounds_build,
     func_ef_query,
+    func_vertex_bulge,
 )
 from genesis.engine.ipc.ccd import (
     func_candidate_reach,
     func_directional_ccd,
     func_is_point_halfplane_in_reach,
     func_point_halfplane_ccd,
+    func_screw_ccd,
 )
 from genesis.engine.ipc.distance import (
     func_edge_edge_distance_flag,
@@ -75,11 +77,13 @@ PT_PAIRS = Size("pt_pairs")
 EE_PAIRS = Size("ee_pairs")
 
 HALFPLANES_LABEL = "halfplanes"
+RIGID_VERTICES_LABEL = "rigid_vertices"
 
 # Internal defaults hidden from NativeIPCCouplerOptions
 INIT_PAIR_CAPACITY_PER_ENV = 1024
 PAIR_GROW_FACTOR = 1.5
 PAIR_TRIPLETS = 10
+RIGID_POINT_PAIR_TRIPLETS = 15
 
 
 class SurfacePrimitives(NamedTuple):
@@ -92,6 +96,7 @@ class SurfacePrimitives(NamedTuple):
     vertices_friction_mu: np.ndarray
     vertices_body_idx: np.ndarray
     vertices_tag: np.ndarray
+    vertices_is_rigid: np.ndarray
     edges_verts_idx: np.ndarray
     edges_area_weight: np.ndarray
     edges_rest_length_sq: np.ndarray
@@ -117,6 +122,7 @@ class ContactConfig(Config):
     """Compile-time flags for contact assembly, energy, and CCD."""
 
     has_halfplanes: bool
+    has_moving_rigid_vertices: bool
 
 
 class VerticesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_VERTICES,)):
@@ -129,6 +135,7 @@ class VerticesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_VERTICES,)):
     friction_mu: qd.Tensor = field(float)
     body_idx: qd.Tensor = field(int)
     tag: qd.Tensor = field(int)
+    is_rigid: qd.Tensor = field(bool)
 
 
 class EdgesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_EDGES,)):
@@ -154,6 +161,10 @@ class ContactVertices(Data, kind=DataKind.SCRATCH, shape=(CONTACT_VERTICES, ENVS
     displacement: qd.Tensor = field((float, 3))
     is_fixed: qd.Tensor = field(bool)
     dof_idx: qd.Tensor = field(int)
+    pivot: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
+    pivot_displacement: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
+    rotation: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
+    gradient: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
 
 
 class Halfplanes(Data, kind=DataKind.SCRATCH, shape=(HALFPLANES, ENVS)):
@@ -584,6 +595,217 @@ def func_add_point_terms(
             i_pair += 1
 
 
+@qd.func
+def func_add_rigid_side_terms(
+    i_b: int,
+    triplet_start: int,
+    rigid_start: int,
+    rigid_end: int,
+    verts_idx: qd.types.vector(4, qd.i32),
+    gradient: qd.types.vector(12),
+    hessian: qd.types.matrix(12, 12),
+    newton_rows: NewtonRowsState,
+    contact_state: ContactState,
+):
+    """Scatter stencil terms when vertices `[rigid_start, rigid_end)` belong to a moving rigid proxy."""
+    is_fixed = qd.Vector.zero(gs.qd_int, 4)
+    dofs = qd.Vector.zero(gs.qd_int, 4)
+    for k in qd.static(range(4)):
+        i_v = verts_idx[k]
+        is_fixed[k] = gs.qd_int(contact_state.vertices.is_fixed[i_v, i_b])
+        dofs[k] = contact_state.vertices.dof_idx[i_v, i_b]
+    i_v_owner = verts_idx[0]
+    is_owner_fixed = is_fixed[0] != 0
+    i_dof_owner = dofs[0]
+    for k in qd.static(range(4)):
+        if k == rigid_start:
+            i_v_owner = verts_idx[k]
+            is_owner_fixed = is_fixed[k] != 0
+            i_dof_owner = dofs[k]
+    pivot = contact_state.vertices.pivot[i_v_owner, i_b]
+    levers = qd.Matrix.zero(gs.qd_float, 4, 3)
+    for k in qd.static(range(4)):
+        i_v = verts_idx[k]
+        levers[k, :] = contact_state.vertices.pos[i_v, i_b] - pivot
+    for k in qd.static(range(4)):
+        if is_fixed[k] == 0:
+            gradient_k = gradient[3 * k : 3 * k + 3]
+            if k >= rigid_start and k < rigid_end:
+                i_v = verts_idx[k]
+                qd.atomic_add(contact_state.vertices.gradient[i_v, i_b], gradient_k)
+            else:
+                i_dof = dofs[k]
+                func_add_vec3(newton_rows.gradient, i_dof, gradient_k)
+    i_triplet = triplet_start
+    for i in qd.static(range(4)):
+        is_point_i = i < rigid_start or i >= rigid_end
+        for j in qd.static(range(i, 4)):
+            if is_point_i and (j < rigid_start or j >= rigid_end):
+                block = hessian[3 * i : 3 * i + 3, 3 * j : 3 * j + 3]
+                if is_fixed[i] != 0 or is_fixed[j] != 0:
+                    block = qd.Matrix.zero(gs.qd_float, 3, 3)
+                func_write_triplet(i_triplet, dofs[i], dofs[j], block, newton_rows.matrix, is_symmetric=True)
+                i_triplet += 1
+    for i in qd.static(range(4)):
+        if i < rigid_start or i >= rigid_end:
+            block_t = qd.Matrix.zero(gs.qd_float, 3, 3)
+            block_r = qd.Matrix.zero(gs.qd_float, 3, 3)
+            for j in qd.static(range(4)):
+                if j >= rigid_start and j < rigid_end:
+                    block = hessian[3 * i : 3 * i + 3, 3 * j : 3 * j + 3]
+                    block_t = block_t + block
+                    block_r = block_r - block @ gu.qd_vec_to_skew(levers[j, :])
+            if is_fixed[i] != 0 or is_owner_fixed:
+                block_t = qd.Matrix.zero(gs.qd_float, 3, 3)
+                block_r = qd.Matrix.zero(gs.qd_float, 3, 3)
+            func_write_triplet(i_triplet, dofs[i], i_dof_owner, block_t, newton_rows.matrix, is_symmetric=True)
+            func_write_triplet(i_triplet + 1, dofs[i], i_dof_owner + 3, block_r, newton_rows.matrix, is_symmetric=True)
+            i_triplet += 2
+    owner_tt = qd.Matrix.zero(gs.qd_float, 3, 3)
+    owner_tr = qd.Matrix.zero(gs.qd_float, 3, 3)
+    owner_rr = qd.Matrix.zero(gs.qd_float, 3, 3)
+    for i in qd.static(range(4)):
+        if i >= rigid_start and i < rigid_end:
+            skew_i = gu.qd_vec_to_skew(levers[i, :])
+            for j in qd.static(range(4)):
+                if j >= rigid_start and j < rigid_end:
+                    skew_j = gu.qd_vec_to_skew(levers[j, :])
+                    block = hessian[3 * i : 3 * i + 3, 3 * j : 3 * j + 3]
+                    owner_tt = owner_tt + block
+                    owner_tr = owner_tr - block @ skew_j
+                    owner_rr = owner_rr - skew_i @ block @ skew_j
+    if is_owner_fixed:
+        owner_tt = qd.Matrix.zero(gs.qd_float, 3, 3)
+        owner_tr = qd.Matrix.zero(gs.qd_float, 3, 3)
+        owner_rr = qd.Matrix.zero(gs.qd_float, 3, 3)
+    func_write_triplet(i_triplet, i_dof_owner, i_dof_owner, owner_tt, newton_rows.matrix, is_symmetric=True)
+    func_write_triplet(i_triplet + 1, i_dof_owner, i_dof_owner + 3, owner_tr, newton_rows.matrix, is_symmetric=True)
+    func_write_triplet(i_triplet + 2, i_dof_owner + 3, i_dof_owner + 3, owner_rr, newton_rows.matrix, is_symmetric=True)
+
+
+@qd.func
+def func_add_pair_terms(
+    i_b: int,
+    triplet_start: int,
+    verts_idx: qd.types.vector(4, qd.i32),
+    gradient: qd.types.vector(12),
+    hessian: qd.types.matrix(12, 12),
+    newton_rows: NewtonRowsState,
+    contact_state: ContactState,
+    contact_info: ContactInfo,
+    has_moving_rigid: qd.template(),
+    is_edge_edge: bool,
+):
+    """Scatter barrier or friction terms of a PT or EE pair into Newton DOFs."""
+    PAIR_SLOTS = qd.static(10)
+    RIGID_POINT_SLOTS = qd.static(15)
+    if qd.static(not has_moving_rigid):
+        func_add_point_terms(i_b, triplet_start, verts_idx, gradient, hessian, newton_rows, contact_state)
+    else:
+        n_slots = qd.select(is_edge_edge, PAIR_SLOTS, RIGID_POINT_SLOTS)
+        i_v_a = verts_idx[0]
+        i_v_b = qd.select(is_edge_edge, verts_idx[2], verts_idx[1])
+        is_rigid_a = contact_info.vertices.is_rigid[i_v_a]
+        is_rigid_b = contact_info.vertices.is_rigid[i_v_b]
+        rigid_start = gs.qd_int(0)
+        rigid_end = gs.qd_int(0)
+        n_written = gs.qd_int(PAIR_SLOTS)
+        if is_rigid_b:
+            if is_edge_edge:
+                rigid_start, rigid_end, n_written = 2, 4, 10
+            else:
+                rigid_start, rigid_end, n_written = 1, 4, 6
+        elif not is_edge_edge and is_rigid_a:
+            rigid_start, rigid_end, n_written = 0, 1, RIGID_POINT_SLOTS
+        if rigid_end > rigid_start:
+            func_add_rigid_side_terms(
+                i_b, triplet_start, rigid_start, rigid_end, verts_idx, gradient, hessian, newton_rows, contact_state
+            )
+        else:
+            func_add_point_terms(i_b, triplet_start, verts_idx, gradient, hessian, newton_rows, contact_state)
+        i_dof = contact_state.vertices.dof_idx[i_v_a, i_b]
+        for i_slot in range(n_written, n_slots):
+            func_write_triplet(
+                triplet_start + i_slot,
+                i_dof,
+                i_dof,
+                qd.Matrix.zero(gs.qd_float, 3, 3),
+                newton_rows.matrix,
+                is_symmetric=True,
+            )
+
+
+@qd.func(requires_top_level=True)
+def func_contact_rigid_vertices(
+    triplet_start: int, newton_rows: NewtonRowsState, contact_state: ContactState, contact_info: ContactInfo
+):
+    """Lift summed contact gradients of moving rigid vertices and add PSD rotational curvature blocks."""
+    n_vertices = contact_state.vertices.pos.shape[0]
+    for i_v, i_b in qd.ndrange(n_vertices, contact_state.vertices.pos.shape[1]):
+        i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+        block = qd.Matrix.zero(gs.qd_float, 3, 3)
+        i_dof_block = i_dof
+        if contact_info.vertices.is_rigid[i_v] and not contact_state.vertices.is_fixed[i_v, i_b]:
+            gradient = contact_state.vertices.gradient[i_v, i_b]
+            lever = contact_state.vertices.pos[i_v, i_b] - contact_state.vertices.pivot[i_v, i_b]
+            func_add_vec3(newton_rows.gradient, i_dof, gradient)
+            func_add_vec3(newton_rows.gradient, i_dof + 3, lever.cross(gradient))
+            curvature = 0.5 * (gradient.outer_product(lever) + lever.outer_product(gradient)) - gradient.dot(
+                lever
+            ) * qd.Matrix.identity(gs.qd_float, 3)
+            block = gu.qd_project_psd(
+                curvature,
+                3,
+                contact_info.projection_rank_tolerance[None],
+                contact_info.projection_eigen_tolerance[None],
+                contact_info.projection_max_sweeps[None],
+            )
+            i_dof_block = i_dof + 3
+        func_write_triplet(
+            triplet_start + i_b * n_vertices + i_v,
+            i_dof_block,
+            i_dof_block,
+            block,
+            newton_rows.matrix,
+            is_symmetric=True,
+        )
+
+
+@qd.func
+def func_stencil_inflations(
+    i_b: int,
+    verts_idx: qd.types.vector(4, qd.i32),
+    contact_state: ContactState,
+    has_moving_rigid: qd.template(),
+    is_edge_edge: qd.template(),
+):
+    """Compute screw-path sagitta inflations of the two sides of a stencil."""
+    N_A = qd.static(2 if is_edge_edge else 1)
+    inflations_a = qd.Vector.zero(gs.qd_float, N_A)
+    inflations_b = qd.Vector.zero(gs.qd_float, 4 - N_A)
+    for k in qd.static(range(N_A)):
+        i_v = verts_idx[k]
+        inflations_a[k] = func_vertex_bulge(
+            i_v,
+            i_b,
+            contact_state.vertices.pos,
+            contact_state.vertices.pivot,
+            contact_state.vertices.rotation,
+            is_screw=has_moving_rigid,
+        )
+    for k in qd.static(range(4 - N_A)):
+        i_v = verts_idx[N_A + k]
+        inflations_b[k] = func_vertex_bulge(
+            i_v,
+            i_b,
+            contact_state.vertices.pos,
+            contact_state.vertices.pivot,
+            contact_state.vertices.rotation,
+            is_screw=has_moving_rigid,
+        )
+    return inflations_a, inflations_b
+
+
 @qd.func(requires_top_level=True)
 def _func_assemble_halfplanes(
     triplet_start: int,
@@ -621,9 +843,12 @@ def _func_assemble_pairs(
     friction_pairs: FrictionPairs,
     contact_state: ContactState,
     contact_info: ContactInfo,
+    has_moving_rigid: qd.template(),
 ):
     """Assemble PT/EE barrier and friction gradients and PSD Hessians (single-inlined `func_pair_terms`)."""
     PAIR_SLOTS = qd.static(10)
+    RIGID_POINT_SLOTS = qd.static(15)
+    pt_slots = qd.static(RIGID_POINT_SLOTS if has_moving_rigid else PAIR_SLOTS)
     n_pt = qd.min(pairs.n_pairs[0], pairs.pt_idx.shape[0])
     n_ee = qd.min(pairs.n_pairs[1], pairs.ee_idx.shape[0])
     n_fpt = qd.min(friction_pairs.n_pairs[0], friction_pairs.pt_idx.shape[0])
@@ -635,19 +860,23 @@ def _func_assemble_pairs(
         is_edge_edge = False
         is_friction = False
         i_loc = gs.qd_int(0)
+        triplet_offset = gs.qd_int(0)
         if i_pair < n_pt:
             i_loc = i_pair
             pair = pairs.pt_idx[i_loc]
+            triplet_offset = pt_slots * i_loc
         elif i_pair < n_pt + n_ee:
             is_edge_edge = True
             i_loc = i_pair - n_pt
             pair = pairs.ee_idx[i_loc]
+            triplet_offset = pt_slots * n_pt + PAIR_SLOTS * i_loc
         elif i_pair < n_pt + n_ee + n_fpt:
             is_friction = True
             i_loc = i_pair - n_pt - n_ee
             pair = friction_pairs.pt_idx[i_loc]
             flag_lagged = friction_pairs.pt_flag[i_loc]
             normal_force = friction_pairs.pt_normal_force[i_loc]
+            triplet_offset = pt_slots * n_pt + PAIR_SLOTS * n_ee + pt_slots * i_loc
         else:
             is_edge_edge = True
             is_friction = True
@@ -655,6 +884,7 @@ def _func_assemble_pairs(
             pair = friction_pairs.ee_idx[i_loc]
             flag_lagged = friction_pairs.ee_flag[i_loc]
             normal_force = friction_pairs.ee_normal_force[i_loc]
+            triplet_offset = pt_slots * n_pt + PAIR_SLOTS * n_ee + pt_slots * n_fpt + PAIR_SLOTS * i_loc
         i_b = pair[0]
         verts_idx, flag, is_active, gap, _energy, gradient, hessian = func_pair_terms(
             i_b,
@@ -675,14 +905,17 @@ def _func_assemble_pairs(
                 pairs.pt_flag[i_loc] = qd.select(is_active, flag, 0)
             if is_active:
                 func_record_gap(i_b, verts_idx, gap, contact_state)
-        func_add_point_terms(
+        func_add_pair_terms(
             i_b,
-            triplet_start + PAIR_SLOTS * i_pair,
+            triplet_start + triplet_offset,
             verts_idx,
             gradient,
             hessian,
             newton_rows,
             contact_state,
+            contact_info,
+            has_moving_rigid=has_moving_rigid,
+            is_edge_edge=is_edge_edge,
         )
 
 
@@ -736,6 +969,7 @@ def func_filter_sub_pairs(
     contact_pairs: ContactPairs,
     contact_state: ContactState,
     contact_info: ContactInfo,
+    contact_config: qd.template(),
     is_edge_edge: qd.template(),
     is_swept: qd.template(),
 ):
@@ -753,13 +987,19 @@ def func_filter_sub_pairs(
             end = x + func_stencil_positions(i_b, verts_idx, contact_state.vertices.displacement)
         points_a, points_b = func_split_stencil(x, is_edge_edge)
         ends_a, ends_b = func_split_stencil(end, is_edge_edge)
+        inflations_a = qd.Vector.zero(gs.qd_float, N_A)
+        inflations_b = qd.Vector.zero(gs.qd_float, 4 - N_A)
+        if qd.static(is_swept and contact_config.has_moving_rigid_vertices):
+            inflations_a, inflations_b = func_stencil_inflations(
+                i_b, verts_idx, contact_state, contact_config.has_moving_rigid_vertices, is_edge_edge
+            )
         verdict = func_candidate_reach(
             points_a,
             points_b,
             ends_a,
             ends_b,
-            inflations_a=qd.Vector.zero(gs.qd_float, N_A),
-            inflations_b=qd.Vector.zero(gs.qd_float, 4 - N_A),
+            inflations_a,
+            inflations_b,
             speeds_a=qd.Vector.zero(gs.qd_float, N_A),
             speeds_b=qd.Vector.zero(gs.qd_float, 4 - N_A),
             band=d_hat + thickness,
@@ -845,6 +1085,7 @@ class ContactSystem:
         n_cloth_vertices: int,
         surface: SurfacePrimitives,
         halfplanes_geom_idx: list[int],
+        has_moving_rigid_vertices: bool,
         dyn_state: DynState | None,
         dyn_info: DynInfo | None,
         options: NativeIPCCouplerOptions,
@@ -857,7 +1098,10 @@ class ContactSystem:
         self._retired: list[Data] = []
 
         has_halfplanes = len(halfplanes_geom_idx) > 0
-        self.contact_config = ContactConfig(has_halfplanes=has_halfplanes)
+        self.contact_config = ContactConfig(
+            has_halfplanes=has_halfplanes,
+            has_moving_rigid_vertices=has_moving_rigid_vertices,
+        )
         n_vertices = len(surface.vertices_body_idx)
         n_edges = len(surface.edges_verts_idx)
         n_triangles = len(surface.triangles_verts_idx)
@@ -902,6 +1146,7 @@ class ContactSystem:
             },
             unused={
                 HALFPLANES_LABEL: not has_halfplanes,
+                RIGID_VERTICES_LABEL: not has_moving_rigid_vertices,
             },
         )
 
@@ -913,6 +1158,7 @@ class ContactSystem:
         self.contact_info.vertices.friction_mu.from_numpy(surface.vertices_friction_mu.astype(gs.np_float, copy=False))
         self.contact_info.vertices.body_idx.from_numpy(surface.vertices_body_idx.astype(gs.np_int, copy=False))
         self.contact_info.vertices.tag.from_numpy(surface.vertices_tag.astype(gs.np_int, copy=False))
+        self.contact_info.vertices.is_rigid.from_numpy(surface.vertices_is_rigid.astype(bool, copy=False))
         self.contact_info.edges.verts_idx.from_numpy(surface.edges_verts_idx.astype(gs.np_int, copy=False))
         self.contact_info.edges.area_weight.from_numpy(surface.edges_area_weight.astype(gs.np_float, copy=False))
         self.contact_info.edges.rest_length_sq.from_numpy(surface.edges_rest_length_sq.astype(gs.np_float, copy=False))
@@ -1011,6 +1257,8 @@ class ContactSystem:
         func_ef_bounds_build(
             self.contact_state.vertices.pos,
             self.contact_state.vertices.displacement,
+            self.contact_state.vertices.pivot,
+            self.contact_state.vertices.rotation,
             self.contact_info.vertices.thickness,
             self.contact_info.vertices.d_hat,
             self.contact_info.edges.verts_idx,
@@ -1024,6 +1272,7 @@ class ContactSystem:
             self.broad_phase.topology,
             self.broad_phase.tree_config,
             self.broad_phase.groups_tree_config,
+            is_screw=qd.static(self.contact_config.has_moving_rigid_vertices and is_swept),
             is_swept=is_swept,
         )
         func_ef_query(
@@ -1054,6 +1303,7 @@ class ContactSystem:
             self.pairs,
             self.contact_state,
             self.contact_info,
+            self.contact_config,
             is_edge_edge=False,
             is_swept=is_swept,
         )
@@ -1063,6 +1313,7 @@ class ContactSystem:
             self.pairs,
             self.contact_state,
             self.contact_info,
+            self.contact_config,
             is_edge_edge=True,
             is_swept=is_swept,
         )
@@ -1100,6 +1351,8 @@ class ContactSystem:
         func_ef_bounds_build(
             self.contact_state.vertices.pos,
             self.contact_state.vertices.displacement,
+            self.contact_state.vertices.pivot,
+            self.contact_state.vertices.rotation,
             self.contact_info.vertices.thickness,
             self.contact_info.vertices.d_hat,
             self.contact_info.edges.verts_idx,
@@ -1113,6 +1366,7 @@ class ContactSystem:
             self.broad_phase.topology,
             self.broad_phase.tree_config,
             self.broad_phase.groups_tree_config,
+            is_screw=False,
             is_swept=False,
         )
         func_ef_query(
@@ -1142,6 +1396,7 @@ class ContactSystem:
     def func_count_triplets(self):
         """Return the number of BCOO triplets required by all active contact and friction pairs."""
         PAIR_SLOTS = qd.static(10)
+        RIGID_POINT_SLOTS = qd.static(15)
         n_envs = self.contact_state.vertices.pos.shape[1]
         n_triplets = gs.qd_int(0)
         if qd.static(self.contact_config.has_halfplanes):
@@ -1150,7 +1405,10 @@ class ContactSystem:
         n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
         n_fpt = qd.min(self.friction_pairs.n_pairs[0], self.friction_pairs.pt_idx.shape[0])
         n_fee = qd.min(self.friction_pairs.n_pairs[1], self.friction_pairs.ee_idx.shape[0])
-        n_triplets = n_triplets + PAIR_SLOTS * (n_pt + n_ee + n_fpt + n_fee)
+        pt_slots = qd.static(RIGID_POINT_SLOTS if self.contact_config.has_moving_rigid_vertices else PAIR_SLOTS)
+        n_triplets = n_triplets + pt_slots * (n_pt + n_fpt) + PAIR_SLOTS * (n_ee + n_fee)
+        if qd.static(self.contact_config.has_moving_rigid_vertices):
+            n_triplets = n_triplets + n_envs * self.contact_state.vertices.pos.shape[0]
         return n_triplets
 
     @qd.func(requires_top_level=True)
@@ -1224,14 +1482,34 @@ class ContactSystem:
     @qd.func(requires_top_level=True)
     def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
         """Assemble halfplane, barrier, and friction gradients and PSD Hessians."""
+        PAIR_SLOTS = qd.static(10)
+        RIGID_POINT_SLOTS = qd.static(15)
+        pt_slots = qd.static(RIGID_POINT_SLOTS if self.contact_config.has_moving_rigid_vertices else PAIR_SLOTS)
+        n_vertices = self.contact_state.vertices.pos.shape[0]
         n_envs = self.contact_state.vertices.pos.shape[1]
         i_triplet = triplet_start
+        if qd.static(self.contact_config.has_moving_rigid_vertices):
+            for i_v, i_b in qd.ndrange(n_vertices, n_envs):
+                self.contact_state.vertices.gradient[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(self.contact_config.has_halfplanes):
             _func_assemble_halfplanes(i_triplet, newton_rows, self.contact_state, self.contact_info)
             i_triplet = i_triplet + n_envs * self.contact_state.halfplanes.friction_force.shape[0]
         _func_assemble_pairs(
-            i_triplet, newton_rows, self.pairs, self.friction_pairs, self.contact_state, self.contact_info
+            i_triplet,
+            newton_rows,
+            self.pairs,
+            self.friction_pairs,
+            self.contact_state,
+            self.contact_info,
+            has_moving_rigid=self.contact_config.has_moving_rigid_vertices,
         )
+        if qd.static(self.contact_config.has_moving_rigid_vertices):
+            n_pt = qd.min(self.pairs.n_pairs[0], self.pairs.pt_idx.shape[0])
+            n_ee = qd.min(self.pairs.n_pairs[1], self.pairs.ee_idx.shape[0])
+            n_fpt = qd.min(self.friction_pairs.n_pairs[0], self.friction_pairs.pt_idx.shape[0])
+            n_fee = qd.min(self.friction_pairs.n_pairs[1], self.friction_pairs.ee_idx.shape[0])
+            rigid_start = i_triplet + pt_slots * (n_pt + n_fpt) + PAIR_SLOTS * (n_ee + n_fee)
+            func_contact_rigid_vertices(rigid_start, newton_rows, self.contact_state, self.contact_info)
 
     @qd.func(requires_top_level=True)
     def func_eval_energy(self, energies: qd.Tensor, envs_mask: qd.Tensor):
@@ -1328,6 +1606,7 @@ class ContactSystem:
                             qd.atomic_min(alpha_max[i_b], toi)
         for i_kind in qd.static(range(2)):
             is_edge_edge = qd.static(i_kind == 1)
+            N_A = qd.static(2 if is_edge_edge else 1)
             n_pairs = qd.min(
                 self.pairs.n_pairs[i_kind],
                 self.pairs.ee_idx.shape[0] if qd.static(is_edge_edge) else self.pairs.pt_idx.shape[0],
@@ -1347,13 +1626,45 @@ class ContactSystem:
                     displacement = func_stencil_positions(i_b, verts_idx, self.contact_state.vertices.displacement)
                     points_a, points_b = func_split_stencil(x, is_edge_edge)
                     displacements_a, displacements_b = func_split_stencil(displacement, is_edge_edge)
-                    toc = func_directional_ccd(
-                        points_a,
-                        points_b,
-                        displacements_a,
-                        displacements_b,
-                        self.contact_info.ccd_eta[None],
-                        thickness,
-                        self.contact_info.ccd_max_iterations[None],
-                    )
+                    eta = self.contact_info.ccd_eta[None]
+                    toc = gs.qd_float(1.0)
+                    is_screw = False
+                    if qd.static(self.contact_config.has_moving_rigid_vertices):
+                        i_v_a = verts_idx[0]
+                        i_v_b = verts_idx[N_A]
+                        is_screw = (
+                            self.contact_info.vertices.is_rigid[i_v_a] or self.contact_info.vertices.is_rigid[i_v_b]
+                        )
+                        if is_screw:
+                            _flag, distance_sq, _ = func_flagged_distance_sq(x, self.contact_info, is_edge_edge)
+                            toc_screw, _n_iters, _status = func_screw_ccd(
+                                points_a,
+                                displacements_a,
+                                self.contact_state.vertices.rotation[i_v_a, i_b],
+                                self.contact_state.vertices.pivot[i_v_a, i_b],
+                                self.contact_state.vertices.pivot_displacement[i_v_a, i_b],
+                                points_b,
+                                displacements_b,
+                                self.contact_state.vertices.rotation[i_v_b, i_b],
+                                self.contact_state.vertices.pivot[i_v_b, i_b],
+                                self.contact_state.vertices.pivot_displacement[i_v_b, i_b],
+                                t_start=0.0,
+                                t_end=1.0,
+                                distance_start=qd.sqrt(distance_sq),
+                                eta=eta,
+                                thickness=thickness,
+                                max_iters=self.contact_info.ccd_max_iterations[None],
+                                is_same_rigid_motion=False,
+                            )
+                            toc = toc_screw
+                    if not is_screw:
+                        toc = func_directional_ccd(
+                            points_a,
+                            points_b,
+                            displacements_a,
+                            displacements_b,
+                            eta,
+                            thickness,
+                            self.contact_info.ccd_max_iterations[None],
+                        )
                     qd.atomic_min(alpha_max[i_b], toc)

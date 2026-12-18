@@ -46,8 +46,12 @@ from .cloth_system import ClothSystem, build_cloth_contact_surface
 from .contact_system import (
     INIT_PAIR_CAPACITY_PER_ENV,
     PAIR_TRIPLETS,
+    RIGID_POINT_PAIR_TRIPLETS,
     ContactSystem,
+    SurfacePrimitives,
 )
+from .rigid_contact_proxy_system import RigidContactProxySystem, build_contact_proxies
+from .rigid_solver_adapter import RigidSolverAdapter, validate_rigid_options
 
 # Internal line-search parameters hidden from NativeIPCCouplerOptions
 LINE_SEARCH_MAX_ITERATIONS = 12
@@ -58,6 +62,18 @@ class CouplerErrno(Data, kind=DataKind.STATE, shape=(ENVS,)):
     """Sticky per-environment error flags of the native IPC coupler."""
 
     errno: qd.Tensor = field(int)
+
+
+def _concat_surface_primitives(a: SurfacePrimitives, b: SurfacePrimitives) -> SurfacePrimitives:
+    """Concatenate two contact surface primitive bundles, offsetting vertex indices of `b`."""
+    n_verts_a = len(a.vertices_body_idx)
+    index_fields = {"edges_verts_idx", "triangles_verts_idx"}
+    return SurfacePrimitives(
+        *(
+            np.concatenate((vals_a, vals_b + n_verts_a if name in index_fields else vals_b))
+            for name, vals_a, vals_b in zip(SurfacePrimitives._fields, a, b)
+        )
+    )
 
 
 @qd.data_oriented
@@ -168,6 +184,8 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._is_dynamic_destroyed = False
 
         self._cloth_system: ClothSystem | None = None
+        self._rigid_solver_adapter: RigidSolverAdapter | None = None
+        self._rigid_contact_proxy_system: RigidContactProxySystem | None = None
         self._contact_system: ContactSystem | None = None
         self._newton_stages: NewtonStages | None = None
         self._predict_handlers: PredictHandlers | None = None
@@ -182,6 +200,11 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
     def is_active(self) -> bool:
         """Whether the coupler is active in this scene (requires at least one FEM.Cloth entity)."""
         return self._is_active
+
+    @property
+    def has_moving_rigid_coupling(self) -> bool:
+        """Whether moving rigid entities join the Karush-Kuhn-Tucker (KKT) solve via SE(3) contact proxies."""
+        return self._rigid_contact_proxy_system is not None and self._rigid_contact_proxy_system.has_moving_proxies
 
     @gs.assert_unbuilt
     def build(self, n_envs: int, *, substep_dt: float, is_active: bool) -> None:
@@ -201,14 +224,21 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             if geom.type == gs.GEOM_TYPE.PLANE:
                 assert geom.is_fixed
                 halfplanes_geom_idx.append(geom.idx)
-            elif geom.needs_coup:
-                # FIXME: support rigid-cloth KKT coupling via SE(3) contact proxies in follow-up PR
-                gs.raise_exception(
-                    "NativeIPCCoupler currently supports cloth and analytical Plane ground alone; "
-                    "rigid-cloth coupling is not yet implemented."
-                )
 
         surface = build_cloth_contact_surface(self._fem_solver, self.options)
+        n_cloth_bodies = int(surface.vertices_body_idx.max(initial=-1)) + 1
+        contact_proxies = (
+            build_contact_proxies(self._rigid_solver, self.options, n_cloth_bodies)
+            if self._rigid_solver.is_active
+            else None
+        )
+        has_proxies = contact_proxies is not None
+        has_moving_proxies = contact_proxies is not None and bool(not contact_proxies.is_fixed.all())
+        if has_moving_proxies:
+            validate_rigid_options(self._rigid_solver)
+
+        if has_proxies:
+            surface = _concat_surface_primitives(surface, contact_proxies.surface)
 
         self._errno_data = CouplerErrno(sizes={ENVS: self.n_envs_})
         self.register_errors(
@@ -219,6 +249,12 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 ),
                 NEWTON_ERROR_CODE.INVALID_INITIAL_STATE: lambda: (
                     "Cloth vertex started within the contact thickness of another surface."
+                ),
+                NEWTON_ERROR_CODE.INVALID_FEASIBILITY_PATH: lambda: (
+                    "Rigid contact proxy exceeded its kinematic consistency path bound."
+                ),
+                NEWTON_ERROR_CODE.SOLVE_EXHAUSTED: lambda: (
+                    "NativeIPCCoupler Newton solve reached max_iterations without satisfying proxy consistency."
                 ),
             },
         )
@@ -231,6 +267,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             n_cloth_vertices=self._fem_solver.n_vertices,
             surface=surface,
             halfplanes_geom_idx=halfplanes_geom_idx,
+            has_moving_rigid_vertices=has_moving_proxies,
             dyn_state=dyn_state,
             dyn_info=dyn_info,
             options=self.options,
@@ -241,8 +278,28 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             fem_solver=self._fem_solver,
             links_state=self._rigid_solver.dyn_state.links,
             contact_state=self._contact_system.contact_state,
+            has_moving_rigid_vertices=has_moving_proxies,
             options=self.options,
         )
+        if has_moving_proxies:
+            self._rigid_solver_adapter = RigidSolverAdapter(
+                n_envs=self.n_envs_,
+                rigid_solver=self._rigid_solver,
+                dofs_body_idx=contact_proxies.dofs_body_idx,
+                dofs_is_measured=contact_proxies.dofs_is_measured,
+            )
+        if has_proxies:
+            self._rigid_contact_proxy_system = RigidContactProxySystem(
+                n_envs=self.n_envs_,
+                vertex_start=self._fem_solver.n_vertices,
+                contact_proxies=contact_proxies,
+                links_state=self._rigid_solver.dyn_state.links,
+                links_info=self._rigid_solver.dyn_info.links,
+                rigid_config=self._rigid_solver.rigid_config,
+                contact_state=self._contact_system.contact_state,
+                rigid_adapter=self._rigid_solver_adapter,
+                options=self.options,
+            )
         self._newton_stages = NewtonStages()
         self._predict_handlers = PredictHandlers()
         self._kinematic_map_handlers = KinematicMapHandlers()
@@ -251,6 +308,12 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             predict_handlers=self._predict_handlers,
             kinematic_map_handlers=self._kinematic_map_handlers,
         )
+        if self._rigid_solver_adapter is not None:
+            self._rigid_solver_adapter.build(self._newton_stages)
+        if self._rigid_contact_proxy_system is not None:
+            self._rigid_contact_proxy_system.build(
+                self._newton_stages, kinematic_map_handlers=self._kinematic_map_handlers
+            )
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)
@@ -269,12 +332,15 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         )
 
         n_cloth_blocks = self.n_envs_ * self._fem_solver.n_vertices
-        init_dofs = max(3 * n_cloth_blocks, 3)
+        n_proxy_blocks = 2 * self.n_envs_ * len(contact_proxies.links_idx) if has_moving_proxies else 0
+        init_dofs = max(3 * (n_cloth_blocks + n_proxy_blocks), 3)
+        pt_slots = RIGID_POINT_PAIR_TRIPLETS if has_moving_proxies else PAIR_TRIPLETS
         init_triplets = max(
             n_cloth_blocks
+            + n_proxy_blocks
             + 6 * self.n_envs_ * self._fem_solver.n_elements
             + 20 * self.n_envs_ * self._fem_solver.n_elements
-            + 2 * PAIR_TRIPLETS * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_,
+            + (pt_slots + PAIR_TRIPLETS) * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_,
             64,
         )
         self._newton_rows = grow_newton_rows(init_dofs, init_triplets, n_segments, None, self._newton_rows_retired)
@@ -510,4 +576,8 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         yield from iter_data(self, "_errno_data")
         yield from iter_data(self, "_newton_state")
         yield from self._cloth_system.iter_fixed_data()
+        if self._rigid_solver_adapter is not None:
+            yield from self._rigid_solver_adapter.iter_fixed_data()
+        if self._rigid_contact_proxy_system is not None:
+            yield from self._rigid_contact_proxy_system.iter_fixed_data()
         yield from self._contact_system.iter_fixed_data()
