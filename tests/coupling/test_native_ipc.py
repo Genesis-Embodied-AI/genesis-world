@@ -1250,7 +1250,8 @@ def test_contact_tabular_vs_materials_consistency(show_viewer, cloth_grid_mesh):
         for _ in range(N_STEPS):
             scene.step()
         clouds.append(cloth.get_verts_pos())
-    assert_equal(clouds[0], clouds[1])
+    # FIXME: native IPC does not honor requires_deterministic_accumulation yet, so CPU threads reorder its float sums.
+    assert_allclose(clouds[0], clouds[1], atol=5e-14)
 
 
 @pytest.mark.required
