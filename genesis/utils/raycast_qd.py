@@ -657,8 +657,12 @@ class RayTriangles:
 
 @qd.data_oriented
 class RayQuery:
-    """The ray casts against the meshes of a target, walking the top-level tree of each environment with a visitor of
-    the triangles the ray crosses (see RayTriangles)."""
+    """The ray casts against the meshes of a target, walking the tree of each environment with a visitor.
+
+    For a RaycastTarget, the tree spans the meshes as instances, each with a tree over its triangles, and the visitor is
+    an InstancesQuery over a RayTriangles. For a RaycastWorldTarget, the tree spans the faces of every mesh in the
+    world, and the visitor is a RayTriangles alone.
+    """
 
     def __init__(self, visitor, bvh_state: BVHState, EPS: qd.Tensor) -> None:
         self.visitor = visitor
@@ -909,8 +913,10 @@ class RaycastTarget:
         return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.bvh_state)
 
     def build_ray_query(self, candidate_geoms: CandidateGeoms | None) -> RayQuery:
-        """Return the ray casts against the meshes, the query index being the sensor of the ray among the candidate
-        meshes of each sensor when given (see CandidateGeoms)."""
+        """Return the ray casts against the meshes.
+
+        When `candidate_geoms` is given, each sensor reaches only its candidate meshes (see CandidateGeoms).
+        """
         ray_triangles = RayTriangles(
             self.verts_init_pos,
             self.faces_verts_idx,

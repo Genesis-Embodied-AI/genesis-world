@@ -641,13 +641,14 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.
         Pick False for distance-only sensing (e.g. depth images); keep True when the point cloud is needed.
     ray_alignment : gs.ray_alignment, optional
-        The orientation of the ray pattern relative to the sensor link. Defaults to 'gs.ray_alignment.base', which
-        tracks the full orientation of the link. 'gs.ray_alignment.yaw' keeps the pattern level for terrain height maps,
+        The frame that sets the orientation of the ray pattern. Defaults to 'gs.ray_alignment.base', which tracks the
+        full orientation of the sensor link. 'gs.ray_alignment.yaw' keeps the pattern level for terrain height maps,
         and 'gs.ray_alignment.world' fixes it in the world frame. See 'gs.ray_alignment' for details.
     exclude_link_idx : gs.indices.Entity | gs.indices.Link | sequence of them, optional
         The rigid links whose collision and visual geometry the rays pass through, typically the links of the robot
         carrying the sensor for a terrain scan. An entity selector stands for all the links of its entities. Defaults to
-        none. Excluding any link slows down the ray casts of every sensor of the same type.
+        none. Excluding any link adds a check of each mesh a ray reaches to the ray casts of every sensor of the same
+        type, and compiles these ray casts separately, which lengthens the first step.
     debug_sphere_radius: float, optional
         The radius of each debug sphere drawn in the scene. Defaults to 0.02.
     debug_ray_start_color: array-like[float, float, float, float], optional

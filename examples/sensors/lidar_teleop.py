@@ -31,7 +31,7 @@ def main():
         type=gs.ray_alignment,
         default=gs.ray_alignment.base,
         choices=tuple(gs.ray_alignment),
-        help="The frame in which rays are projected.",
+        help="The frame that sets the orientation of the ray pattern.",
     )
     args = parser.parse_args()
 
