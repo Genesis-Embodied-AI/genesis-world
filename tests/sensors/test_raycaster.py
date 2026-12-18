@@ -241,6 +241,18 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     assert_allclose((depth_pattern.fx, depth_pattern.fy), 5.0, tol=gs.EPS)
     depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fov_vertical=90.0)
     assert_allclose((depth_pattern.fx, depth_pattern.fy), 3.0, tol=gs.EPS)
+    with pytest.raises(gs.GenesisException, match="fov_horizontal"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
+    with pytest.raises(gs.GenesisException, match="fov_vertical"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=float("inf"))
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_horizontal=180.0)
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_vertical=0.0)
 
     # Check that we can read image from depth camera
     assert_equal(depth_camera.read_image().shape, batch_shape + NUM_RAYS_XY)
