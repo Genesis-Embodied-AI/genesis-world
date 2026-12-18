@@ -1,0 +1,31 @@
+genesis/engine/solvers/mpm_solver.py
+  s_e98b9e99afec9d::t_c41d3f833ea0b7 146
+  s_e98b9e99afec9d::t_144a4861bebdd9 449-451
+  s_e98b9e99afec9d::t_4368878cc82d14 907
+  s_e98b9e99afec9d::t_bf4763a0b78f74 9,420,448,452-469
+  s_e98b9e99afec9d::t_5b56ab2051913a 417,435
+genesis/engine/materials/MPM/liquid.py
+  s_e98b9e99afec9d::t_c41d3f833ea0b7 1,3,23,30-35
+  s_e98b9e99afec9d::t_3601f8079dc997 36
+genesis/engine/materials/MPM/sand.py
+  s_e98b9e99afec9d::t_c41d3f833ea0b7 52
+  s_e98b9e99afec9d::t_bf4763a0b78f74 51,53-56
+genesis/engine/materials/MPM/elasto_plastic.py
+  s_e98b9e99afec9d::t_bf4763a0b78f74 53,68
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a50f02ef06c7f4a250c847c7e2e85fcc3ce21955",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
