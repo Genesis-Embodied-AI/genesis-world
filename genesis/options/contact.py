@@ -41,9 +41,10 @@ class Adhesion(Options):
 
     Parameters
     ----------
-    Cn : float, optional
-        Normal adhesion coefficient in newtons, the strength of the bond against opening, the contact area included.
-        Larger values hold heavier loads and peel at a higher force, at the cost of stiffer solves. Defaults to 0.
+    Cn : float
+        Normal adhesion coefficient in newtons, the strength of the bond against opening, the contact area included,
+        which also scales the opening and sliding the bond retains. Larger values hold heavier loads and peel at a
+        higher force, at the cost of stiffer solves.
     Ct : float, optional
         Tangential adhesion coefficient in newtons, the strength of the bond against sliding. Larger values keep the
         surfaces from sliding while bonded, at the cost of stiffer solves. Defaults to 0.
@@ -77,7 +78,7 @@ class Adhesion(Options):
 
     model_config = ConfigDict(frozen=True)
 
-    Cn: NonNegativeFloat = 0.0
+    Cn: PositiveFloat
     Ct: NonNegativeFloat = 0.0
     W: NonNegativeFloat = 0.0
     eta: PositiveFloat = 1.0
