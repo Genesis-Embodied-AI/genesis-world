@@ -218,6 +218,16 @@ class METAL_TYPE(StrEnum):
     LITHIUM = enum.auto()
 
 
+class light_unit(StrEnum):
+    """The unit of the intensity of a light (see 'gs.options.vis.LightIntensity')."""
+
+    lux = enum.auto()
+    lumen = enum.auto()
+    candela = enum.auto()
+    nit = enum.auto()
+    ev100 = enum.auto()
+
+
 class OPACITY_MODE(StrEnum):
     """Static opacity mode forcing a DiffuseSurface onto the opaque or transparent render path for its lifetime."""
 

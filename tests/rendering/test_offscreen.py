@@ -2601,16 +2601,6 @@ def test_light_exposure(renderer, show_viewer):
         scene = gs.Scene(
             vis_options=gs.options.VisOptions(
                 exposure=exposure,
-                lights=[
-                    gs.options.vis.DirectionalLight(
-                        dir=(-1.0, -1.0, -1.0),
-                        intensity=intensity,
-                    ),
-                    gs.options.vis.PointLight(
-                        pos=(0.5, -0.5, 1.0),
-                        intensity=4.0 * np.pi * intensity,
-                    ),
-                ],
             ),
             viewer_options=gs.options.ViewerOptions(
                 camera_pos=(0.0, -3.0, 3.0),
@@ -2618,6 +2608,18 @@ def test_light_exposure(renderer, show_viewer):
             ),
             renderer=renderer,
             show_viewer=show_viewer,
+        )
+        scene.add_light(
+            gs.options.vis.DirectionalLight(
+                dir=(-1.0, -1.0, -1.0),
+                intensity=intensity,
+            ),
+        )
+        scene.add_light(
+            gs.options.vis.PointLight(
+                pos=(0.5, -0.5, 1.0),
+                intensity=4.0 * np.pi * intensity,
+            ),
         )
         scene.add_entity(
             morph=gs.morphs.Box(
@@ -2646,7 +2648,8 @@ def test_light_exposure(renderer, show_viewer):
 
 @pytest.mark.required
 def test_light_options_validation():
-    gs.options.vis.AreaLight(shape="disc", size=(1.0, 0.5, 0.0))
+    gs.options.vis.AreaLight(shape={"type": "disc", "radius": (1.0, 0.5)})
+    gs.options.vis.PointLight(intensity={"unit": "candela", "value": 1.0})
     for options_cls, options_kwargs in (
         (gs.options.vis.SpotLight, {"inner_angle": 30.0, "outer_angle": 30.0}),
         (gs.options.vis.SpotLight, {"dir": (0.0, 0.0, -1.0), "quat": (1.0, 0.0, 0.0, 0.0)}),
@@ -2655,12 +2658,25 @@ def test_light_options_validation():
         (gs.options.vis.DirectionalLight, {"intensity": gs.options.vis.Lumen(1.0)}),
         (gs.options.vis.PointLight, {"intensity": gs.options.vis.Nit(1.0)}),
         (gs.options.vis.Candela, {"value": -1.0}),
-        (gs.options.vis.AreaLight, {"shape": "sphere", "size": (1.0, 1.0, 0.0)}),
-        (gs.options.vis.AreaLight, {"shape": "rectangle", "size": (1.0, 0.0, 0.0)}),
-        (gs.options.vis.AreaLight, {"shape": "disc", "beam": gs.options.vis.BarnDoors(angle=45.0, length=0.1)}),
+        (gs.options.vis.Kelvin, {"value": 1000.0}),
+        (gs.options.vis.AreaLight, {"shape": {"type": "sphere", "radius": (1.0, 1.0, 0.0)}}),
+        (
+            gs.options.vis.AreaLight,
+            {
+                "shape": gs.options.vis.Rectangle(barn_doors=gs.options.vis.BarnDoors(angle=45.0, length=0.1)),
+                "spread": gs.options.vis.Spread(angle=60.0),
+            },
+        ),
     ):
         with pytest.raises(gs.GenesisException):
             options_cls(**options_kwargs)
+
+
+@pytest.mark.required
+def test_light_color_temperature():
+    # The black-body colors in linear sRGB that the CIE color matching functions give, decoded from their sRGB values
+    for kelvin, color in ((2700.0, (1.0, 0.396, 0.095)), (6500.0, (1.0, 0.947, 0.984)), (10000.0, (0.604, 0.708, 1.0))):
+        assert_allclose(gs.options.vis.Kelvin(kelvin).rgb, color, atol=0.05)
 
 
 @pytest.mark.required
@@ -3000,13 +3016,6 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(-1.0, 0.0, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=5.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(-0.5, -2.0, 2.0),
@@ -3014,6 +3023,13 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(-1.0, 0.0, -1.0),
+            color=(1.0, 1.0, 1.0),
+            intensity=5.0,
+        ),
     )
     # A slab receiving the shadows, wholly in view of the cameras: software rendering backends misrasterize geometry
     # straddling the edge of the view
@@ -3370,13 +3386,6 @@ def test_normal_map(renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             # A light coming from aside shades a surface differently for every direction its normal tilts towards
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(-0.3, 0.5, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=3.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -3.0, 2.0),
@@ -3384,6 +3393,13 @@ def test_normal_map(renderer, show_viewer):
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(-0.3, 0.5, -1.0),
+            color=(1.0, 1.0, 1.0),
+            intensity=3.0,
+        ),
     )
     # A floor whose normal map holds a normal tilted by TILT towards its texture axes u and v, which run along x and y,
     # its components from -1 to 1 encoded from 0 to 255, and a floor tilted by as much
@@ -3437,13 +3453,6 @@ def test_occlusion_map(renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             ambient_light=(AMBIENT, AMBIENT, AMBIENT),
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(0.0, 0.0, -1.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=1.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -3.0, 2.0),
@@ -3451,6 +3460,13 @@ def test_occlusion_map(renderer, show_viewer):
         ),
         renderer=renderer,
         show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(0.0, 0.0, -1.0),
+            color=(1.0, 1.0, 1.0),
+            intensity=1.0,
+        ),
     )
     # A white floor whose occlusion map hides it from the ambient light, and the same floor without it
     for x, occlusion_texture in (

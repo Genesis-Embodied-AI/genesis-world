@@ -731,14 +731,16 @@ class JITRenderer:
         # shaders declare the arrays of every kind, sized by the most slots of that kind that one environment fills,
         # which all share the texture units of every driver with the material textures. So a light casting shadows
         # takes a slot of its kind in each environment holding it while the arrays hold at most 'MAX_N_LIGHTS' slots
-        # in all, in the order the scene declares the lights.
+        # in all. The lights requiring shadows take their slots first, which the rasterizer context guarantees they
+        # all get (see 'on_lights' in rasterizer_context.py), then the others in the order the scene declares them.
         self.lights_shadow_slot = np.full((n_envs, n), -1, np.int32)
         self.lights_shadow_max = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
         envs_n_shadowed = np.zeros((n_envs, len(LIGHTS_SHADOW_FLAG)), np.int32)
         is_shadow_dropped = False
-        for i, node in enumerate(light_nodes):
+        lights_shadow = [node.light.shadow for node in light_nodes]
+        for i in sorted(range(n), key=lambda i: lights_shadow[i] is not True):
             light_type = self.lights_type[i]
-            if not node.light.is_casting_shadow:
+            if lights_shadow[i] is False:
                 continue
             envs_mask = lights_envs_mask[:, i]
             n_shadowed_max = max(self.lights_shadow_max[light_type], envs_n_shadowed[envs_mask, light_type].max() + 1)

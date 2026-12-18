@@ -15,7 +15,10 @@ from genesis.typing import (
     NonNegativeFloat,
     PositiveFloat,
     PositiveInt,
+    PositiveVec2FType,
     PositiveVec2IType,
+    PositiveVec3FType,
+    StrEnumType,
     UnitIntervalVec3Type,
     UnitVec3FType,
     UnitVec4FType,
@@ -142,6 +145,7 @@ class LightIntensity(Options):
         The intensity, in the unit of the class.
     """
 
+    unit: StrEnumType[gs.light_unit]
     value: ValidFloat
 
     def __init__(self, value: float | None = None, /, **data: Any) -> None:
@@ -154,28 +158,28 @@ class LightIntensity(Options):
 class Lux(LightIntensity):
     """The illuminance that a light gives a surface facing it, in lumen per square meter."""
 
-    unit: Literal["lux"] = "lux"
+    unit: Literal[gs.light_unit.lux] = gs.light_unit.lux
     value: NonNegativeFloat
 
 
 class Lumen(LightIntensity):
     """The luminous flux of a light, the total light it emits."""
 
-    unit: Literal["lumen"] = "lumen"
+    unit: Literal[gs.light_unit.lumen] = gs.light_unit.lumen
     value: NonNegativeFloat
 
 
 class Candela(LightIntensity):
     """The luminous intensity of a light, in lumen per steradian, the light it emits along one direction."""
 
-    unit: Literal["candela"] = "candela"
+    unit: Literal[gs.light_unit.candela] = gs.light_unit.candela
     value: NonNegativeFloat
 
 
 class Nit(LightIntensity):
     """The luminance of the surface of a light, in candela per square meter."""
 
-    unit: Literal["nit"] = "nit"
+    unit: Literal[gs.light_unit.nit] = gs.light_unit.nit
     value: NonNegativeFloat
 
 
@@ -186,7 +190,7 @@ class EV100(LightIntensity):
     It reads as 2**(EV100 - 3) candela for a point or a spot light, and as 2**(EV100 - 3) nit for an area light.
     """
 
-    unit: Literal["ev100"] = "ev100"
+    unit: Literal[gs.light_unit.ev100] = gs.light_unit.ev100
 
 
 if TYPE_CHECKING:
@@ -197,11 +201,67 @@ else:
     AreaIntensityType = NonNegativeFloat | Annotated[Lumen | Nit | EV100, Field(discriminator="unit")]
 
 
+class Kelvin(Options):
+    """
+    The color of the light of a black body at a temperature, such as 2700 K for a warm bulb or 6500 K for daylight.
+
+    Parameters
+    ----------
+    value : float
+        The temperature in kelvin, in [1667, 25000].
+    """
+
+    value: Annotated[ValidFloat, Field(ge=1667.0, le=25000.0)]
+
+    def __init__(self, value: float | None = None, /, **data: Any) -> None:
+        if value is not None:
+            data["value"] = value
+        super().__init__(**data)
+
+    @property
+    def rgb(self) -> tuple[float, float, float]:
+        """
+        The color in linear sRGB, scaled so that its largest channel is 1, the intensity of the light setting the
+        brightness.
+
+        It follows the cubic fit of the Planckian locus by Kang et al. (2002). A channel outside the sRGB gamut, the blue
+        at the lowest temperatures, is clipped to 0.
+        """
+        t_inv = 1e3 / self.value
+        if self.value <= 4000.0:
+            x = ((-0.2661239 * t_inv - 0.2343589) * t_inv + 0.8776956) * t_inv + 0.179910
+        else:
+            x = ((-3.0258469 * t_inv + 2.1070379) * t_inv + 0.2226347) * t_inv + 0.240390
+        if self.value <= 2222.0:
+            y = ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683
+        elif self.value <= 4000.0:
+            y = ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867
+        else:
+            y = ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483
+        # The tristimulus values of unit luminance, then the linear sRGB primaries under the D65 white point
+        xyz = np.array((x / y, 1.0, (1.0 - x - y) / y))
+        xyz_to_rgb = np.array(
+            (
+                (3.2406, -1.5372, -0.4986),
+                (-0.9689, 1.8758, 0.0415),
+                (0.0557, -0.2040, 1.0570),
+            )
+        )
+        rgb = np.clip(xyz_to_rgb @ xyz, 0.0, None)
+        return tuple((rgb / rgb.max()).tolist())
+
+
 class LightOptions(Options):
     """The options every kind of light shares (see DirectionalLight, PointLight, SpotLight and AreaLight)."""
 
-    color: UnitIntervalVec3Type = (1.0, 1.0, 1.0)
-    shadow: StrictBool = True
+    color: UnitIntervalVec3Type | Kelvin = (1.0, 1.0, 1.0)
+    shadow: StrictBool | None = None
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        # Every reader of the intensity sees a unit class, a float being lux on a directional light and lumen elsewhere
+        if isinstance(self.intensity, float):
+            self.intensity = Lux(self.intensity) if isinstance(self, DirectionalLight) else Lumen(self.intensity)
 
 
 class DirectionalLight(LightOptions):
@@ -210,34 +270,46 @@ class DirectionalLight(LightOptions):
 
     Parameters
     ----------
+    intensity : float | Lux, optional
+        The illuminance of the light on a surface facing it, a float being in lux. Defaults to 1.
     dir : tuple of float, shape (3,), optional
         The direction the light travels in. Defaults to (0, 0, -1).
     angular_diameter : float, optional
-        The angle in degrees that the source spans in the sky, which softens the edges of shadows. The rasterizer draws
-        sharp shadows whatever its value. Defaults to 0.
-    color : tuple of float, shape (3,), optional
-        The color of the light, each channel in [0, 1]. Defaults to white.
-    intensity : float | Lux, optional
-        The illuminance of the light on a surface facing it, a float being in lux. Defaults to 1.
-    shadow : bool, optional
+        The angle in degrees that the source spans in the sky, in [0, 180], which softens the edges of shadows. The
+        rasterizer draws sharp shadows whatever its value. Defaults to 0.
+    color : tuple of float, shape (3,) | Kelvin, optional
+        The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
+    shadow : bool | None, optional
         Whether the light casts shadows. Each shadow costs a render of the scene from the light, and the rasterizer draws
-        shadows for the first 4 lights casting them in each environment. Defaults to True.
+        the shadows of 4 lights at most in each environment. None casts them while that budget allows, and True past it
+        raises when the scene builds. Defaults to None.
     """
 
     type: Literal["directional"] = "directional"
     intensity: NonNegativeFloat | Annotated[Lux, Field(strict=False)] = 1.0
     dir: UnitVec3FType = (0.0, 0.0, -1.0)
-    angular_diameter: NonNegativeFloat = 0.0
+    angular_diameter: Annotated[NonNegativeFloat, Field(le=180.0)] = 0.0
 
 
-class PointLight(LightOptions):
+class PositionedLight(LightOptions):
+    """The options every light standing at a position shares (see PointLight, SpotLight and AreaLight)."""
+
+    pos: Vec3FType = (0.0, 0.0, 0.0)
+    quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
+    range: PositiveFloat | None = None
+    texture: str | None = None
+
+
+class PointLight(PositionedLight):
     """
     Light shining in every direction from one point, like a bulb.
 
     Parameters
     ----------
+    intensity : float | Lumen | Candela | EV100, optional
+        The intensity of the light, a float being its luminous flux in lumen. Defaults to Candela(1.0).
     pos : tuple of float, shape (3,), optional
-        The position of the light. Defaults to (0, 0, 5).
+        The position of the light, in the frame of each environment. Defaults to (0, 0, 0).
     quat : tuple of float, shape (4,), optional
         The orientation of the light, as a quaternion (w, x, y, z), which orients its texture. Defaults to identity.
     range : float | None, optional
@@ -245,66 +317,52 @@ class PointLight(LightOptions):
         faster than the physical inverse square at every distance, by 12% at half the range. None for a light that
         reaches every distance. Defaults to None.
     texture : str | None, optional
-        The path of an image modulating the light by direction, as a lamp shade does. The rasterizer refuses it.
+        The path of a cubemap image modulating the light by direction, as a lamp shade does. The rasterizer refuses it.
         Defaults to None.
-    color : tuple of float, shape (3,), optional
-        The color of the light, each channel in [0, 1]. Defaults to white.
-    intensity : float | Lumen | Candela | EV100, optional
-        The intensity of the light, a float being its luminous flux in lumen. Defaults to Candela(1.0).
-    shadow : bool, optional
-        Whether the light casts shadows. Each shadow costs a render of the scene from the light, and the rasterizer draws
-        shadows for the first 4 lights casting them in each environment. Defaults to True.
+    color : tuple of float, shape (3,) | Kelvin, optional
+        The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
+    shadow : bool | None, optional
+        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["point"] = "point"
     intensity: PunctualIntensityType = Candela(1.0)
-    pos: Vec3FType = (0.0, 0.0, 5.0)
-    quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
-    range: PositiveFloat | None = None
-    texture: str | None = None
 
 
-class SpotLight(LightOptions):
+class SpotLight(PositionedLight):
     """
     Light shining within a cone from one point, like a torch or a stage spot.
 
     Parameters
     ----------
-    pos : tuple of float, shape (3,), optional
-        The position of the light. Defaults to (0, 0, 5).
-    quat : tuple of float, shape (4,), optional
-        The orientation of the light, as a quaternion (w, x, y, z). The cone points along the -z axis of the light
-        frame. Defaults to identity, a cone pointing down.
+    intensity : float | Lumen | Candela | EV100, optional
+        The intensity of the light on its axis, a float being in lumen. A flux in lumen is the one the light would emit
+        in every direction without its cone, so that the brightness on the axis stays the same whatever the angles of
+        the cone. Defaults to Candela(1.0).
     inner_angle : float, optional
         The angle in degrees between the axis and the edge of the cone of full brightness. Defaults to 15.
     outer_angle : float, optional
         The angle in degrees between the axis and the edge of the cone, at which the light fades out to zero, in
         (inner_angle, 90). Defaults to 30.
+    pos : tuple of float, shape (3,), optional
+        The position of the light, in the frame of each environment. Defaults to (0, 0, 0).
+    quat : tuple of float, shape (4,), optional
+        The orientation of the light, as a quaternion (w, x, y, z). The cone points along the -z axis of the light
+        frame. Defaults to identity, a cone pointing down.
     range : float | None, optional
-        The distance at which the light fades out to zero, which bounds the surfaces it lights. The light falls off
-        faster than the physical inverse square at every distance, by 12% at half the range. None for a light that
-        reaches every distance. Defaults to None.
+        The distance at which the light fades out to zero (see PointLight). Defaults to None.
     texture : str | None, optional
         The path of an image projected by the light, as a gobo does. The rasterizer refuses it. Defaults to None.
-    color : tuple of float, shape (3,), optional
-        The color of the light, each channel in [0, 1]. Defaults to white.
-    intensity : float | Lumen | Candela | EV100, optional
-        The intensity of the light on its axis, a float being in lumen. A flux in lumen is the one the light would emit
-        in every direction without its cone, so that the brightness on the axis stays the same whatever the angles of
-        the cone. Defaults to Candela(1.0).
-    shadow : bool, optional
-        Whether the light casts shadows. Each shadow costs a render of the scene from the light, and the rasterizer draws
-        shadows for the first 4 lights casting them in each environment. Defaults to True.
+    color : tuple of float, shape (3,) | Kelvin, optional
+        The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
+    shadow : bool | None, optional
+        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["spot"] = "spot"
     intensity: PunctualIntensityType = Candela(1.0)
-    pos: Vec3FType = (0.0, 0.0, 5.0)
-    quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
     inner_angle: Annotated[ValidFloat, Field(ge=0.0, lt=90.0)] = 15.0
     outer_angle: Annotated[ValidFloat, Field(gt=0.0, lt=90.0)] = 30.0
-    range: PositiveFloat | None = None
-    texture: str | None = None
     dir: UnitVec3FType | None = None
     cutoff: Annotated[ValidFloat, Field(gt=0.0, lt=90.0)] | None = None
 
@@ -363,7 +421,78 @@ class Spread(Options):
     angle: Annotated[ValidFloat, Field(gt=0.0, le=180.0)]
 
 
-class AreaLight(LightOptions):
+class Rectangle(Options):
+    """
+    A flat rectangular emitting surface in the xy plane of the light frame, like a panel or a window.
+
+    Parameters
+    ----------
+    width : float, optional
+        The size along x, in meters. Defaults to 1.
+    height : float, optional
+        The size along y, in meters. Defaults to 1.
+    barn_doors : BarnDoors | None, optional
+        Flaps around the rectangle that cut its beam off. Defaults to None.
+    """
+
+    type: Literal["rectangle"] = "rectangle"
+    width: PositiveFloat = 1.0
+    height: PositiveFloat = 1.0
+    barn_doors: BarnDoors | None = None
+
+
+class Disc(Options):
+    """
+    A flat elliptic emitting surface in the xy plane of the light frame, like a round ceiling lamp.
+
+    Parameters
+    ----------
+    radius : float | tuple of float, shape (2,), optional
+        The radius in meters, or its value along x and along y for an ellipse. Defaults to 0.5.
+    """
+
+    type: Literal["disc"] = "disc"
+    radius: PositiveFloat | PositiveVec2FType = 0.5
+
+
+class Sphere(Options):
+    """
+    An ellipsoidal emitting surface, like a bare bulb.
+
+    Parameters
+    ----------
+    radius : float | tuple of float, shape (3,), optional
+        The radius in meters, or its value along x, y and z for an ellipsoid. Defaults to 0.5.
+    """
+
+    type: Literal["sphere"] = "sphere"
+    radius: PositiveFloat | PositiveVec3FType = 0.5
+
+
+class Tube(Options):
+    """
+    A cylindrical emitting surface along the x axis of the light frame, like a fluorescent tube.
+
+    Parameters
+    ----------
+    length : float, optional
+        The length along x, in meters. Defaults to 1.
+    radius : float | tuple of float, shape (2,), optional
+        The radius in meters, or its value along y and along z for an elliptic section. Defaults to 0.05.
+    """
+
+    type: Literal["tube"] = "tube"
+    length: PositiveFloat = 1.0
+    radius: PositiveFloat | PositiveVec2FType = 0.05
+
+
+if TYPE_CHECKING:
+    AreaShapeType = Mapping[str, Any] | Rectangle | Disc | Sphere | Tube
+else:
+    AreaShapeType = Annotated[Rectangle | Disc | Sphere | Tube, Field(discriminator="type")]
+
+
+class AreaLight(PositionedLight):
     """
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
@@ -371,50 +500,37 @@ class AreaLight(LightOptions):
 
     Parameters
     ----------
+    intensity : float | Lumen | Nit | EV100, optional
+        The intensity of the light, a float being its luminous flux in lumen. Defaults to Lumen(1.0).
+    shape : Rectangle | Disc | Sphere | Tube, optional
+        The emitting surface, with its dimensions. Defaults to a 1 m square.
+    spread : Spread | None, optional
+        A cone the light emits within. None for the full hemisphere of a flat shape. Barn doors and a spread exclude
+        each other. Defaults to None.
     pos : tuple of float, shape (3,), optional
-        The position of the center of the light. Defaults to (0, 0, 5).
+        The position of the center of the light, in the frame of each environment. Defaults to (0, 0, 0).
     quat : tuple of float, shape (4,), optional
         The orientation of the light, as a quaternion (w, x, y, z). A flat light emits along the -z axis of the light
         frame. Defaults to identity, a light emitting down.
-    shape : str, optional
-        The shape of the emitting surface: 'rectangle', 'disc', 'sphere' or 'tube'. Defaults to 'rectangle'.
-    size : tuple of float, shape (3,), optional
-        The dimensions of the shape in meters, read per shape: the width and the height of a rectangle, the two radii of
-        a disc, the three radii of a sphere, the length and the two radii of a tube along x. A shape takes no dimension
-        of zero among those it reads, and ignores the others. Defaults to (1, 1, 0).
     range : float | None, optional
-        The distance at which the light fades out to zero. None for a light that reaches every distance. Defaults to
-        None.
+        The distance at which the light fades out to zero (see PointLight). Defaults to None.
     texture : str | None, optional
         The path of an image modulating the light across its surface. Defaults to None.
-    beam : BarnDoors | Spread | None, optional
-        How the beam of the light is shaped: barn doors, on a rectangle alone, or a spread. None for the full
-        hemisphere. Defaults to None.
-    color : tuple of float, shape (3,), optional
-        The color of the light, each channel in [0, 1]. Defaults to white.
-    intensity : float | Lumen | Nit | EV100, optional
-        The intensity of the light, a float being its luminous flux in lumen. Defaults to 1.
-    shadow : bool, optional
-        Whether the light casts shadows. Defaults to True.
+    color : tuple of float, shape (3,) | Kelvin, optional
+        The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
+    shadow : bool | None, optional
+        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["area"] = "area"
-    intensity: AreaIntensityType = 1.0
-    pos: Vec3FType = (0.0, 0.0, 5.0)
-    quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
-    shape: Literal["rectangle", "disc", "sphere", "tube"] = "rectangle"
-    size: Annotated[tuple[NonNegativeFloat, NonNegativeFloat, NonNegativeFloat], Field(strict=False)] = (1.0, 1.0, 0.0)
-    range: PositiveFloat | None = None
-    texture: str | None = None
-    beam: BarnDoors | Spread | None = None
+    intensity: AreaIntensityType = Lumen(1.0)
+    shape: AreaShapeType = Rectangle()
+    spread: Spread | None = None
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
-        n_dims = 2 if self.shape in ("rectangle", "disc") else 3
-        if min(self.size[:n_dims]) < gs.EPS:
-            gs.raise_exception(f"An area light of shape '{self.shape}' takes {n_dims} nonzero dimensions in 'size'.")
-        if isinstance(self.beam, BarnDoors) and self.shape != "rectangle":
-            gs.raise_exception("Barn doors only fit an area light of shape 'rectangle'.")
+        if self.spread is not None and isinstance(self.shape, Rectangle) and self.shape.barn_doors is not None:
+            gs.raise_exception("An area light takes barn doors or a spread, not both.")
 
 
 DEFAULT_LIGHT = DirectionalLight(dir=(-1.0, -1.0, -1.0), intensity=5.0)
@@ -591,10 +707,6 @@ class VisOptions(Options):
         Defaults to None.
     n_rendered_envs : int, optional
         This option is deprecated. Please use `rendered_envs_idx` instead.
-    lights : list of gs.options.vis.LightOptions, optional
-        The lights of the scene, in every environment, which ``scene.add_light`` adds to. An empty list leaves the
-        scene lit by its ambient light alone. None lights a scene declaring no light with one white directional light.
-        Defaults to None.
     """
 
     debug: StrictBool = False
@@ -632,6 +744,10 @@ class VisOptions(Options):
             if data.get("rendered_envs_idx") is not None:
                 raise ValueError("Cannot specify both 'n_rendered_envs' and 'rendered_envs_idx'.")
             data["rendered_envs_idx"] = tuple(range(n_rendered_envs))
+        if data.get("lights") is not None:
+            gs.logger.warning(
+                "Visualization option 'lights' is deprecated. Add each light with 'scene.add_light(light)'."
+            )
         env_separate_rigid = data.pop("env_separate_rigid", None)
         if env_separate_rigid is not None:
             gs.logger.warning(

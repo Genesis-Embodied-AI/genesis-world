@@ -642,9 +642,9 @@ class Scene(BuildableMixin, RBC):
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
         sensors. A view rendering each environment alone lights it with the lights it holds. The interactive viewer and
         the cameras showing the environments side by side light all of them with the lights of the first rendered
-        environment (see ``VisOptions.split_envs``). A scene declaring no light, neither here nor in
-        ``VisOptions.lights``, is lit by one white directional light. The batch renderer takes lights of its own instead, which ``scene.add_light(pos, dir, color, intensity,
-        directional, castshadow, cutoff, attenuation)`` adds without returning a handle.
+        environment (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
+        The batch renderer takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional,
+        castshadow, cutoff, attenuation)`` adds without returning a handle.
 
         Parameters
         ----------

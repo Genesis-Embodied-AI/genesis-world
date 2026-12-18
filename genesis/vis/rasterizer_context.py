@@ -25,6 +25,7 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.ext import pyrender
+from genesis.ext.pyrender.constants import MAX_N_LIGHTS
 from genesis.ext.pyrender.jit_render import JITRenderer
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin, tensor_to_array
@@ -1013,7 +1014,23 @@ class RasterizerContext(BuildableMixin):
     def on_lights(self):
         for lights in self.sim.render_context.get_lights():
             self._exposure = lights.exposure
-            for options, envs_mask in zip(lights.options, lights.envs_mask[self.rendered_envs_idx].T):
+            envs_mask_rendered = lights.envs_mask[self.rendered_envs_idx]
+            # Each light requiring shadows gets a shadow map in every environment holding it, the arrays of maps of each
+            # kind being sized by the most lights of that kind one environment holds (see 'set_light' in jit_render.py)
+            is_shadow_required = np.array([options.shadow is True for options in lights.options], dtype=np.bool_)
+            if is_shadow_required.any():
+                if not self.shadow:
+                    gs.raise_exception("A light sets 'shadow=True' while 'VisOptions.shadow' is False.")
+                kinds = (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)
+                kinds_mask = np.array([[isinstance(options, kind) for options in lights.options] for kind in kinds])
+                envs_n_required = envs_mask_rendered @ (kinds_mask & is_shadow_required).T
+                if envs_n_required.max(axis=0).sum() > MAX_N_LIGHTS:
+                    gs.raise_exception(
+                        f"The rasterizer draws the shadows of {MAX_N_LIGHTS} lights per environment at most, and more "
+                        "lights set 'shadow=True'. Set 'shadow=None' on some of them, which casts shadows while shadow "
+                        "maps remain."
+                    )
+            for options, envs_mask in zip(lights.options, envs_mask_rendered.T):
                 # A light held by no rendered environment lights nothing this context draws
                 if envs_mask.any():
                     self.add_light(options, None if envs_mask.all() else envs_mask)
@@ -1054,29 +1071,27 @@ class RasterizerContext(BuildableMixin):
         # The shader computes with the illuminance of a directional light and the luminous intensity of a point or a
         # spot light. A flux in lumen spreads over the full sphere, so that a spot keeps its brightness on its axis
         # whatever its cone.
-        if isinstance(light.intensity, (gs.options.vis.Lux, gs.options.vis.Candela)):
-            intensity = light.intensity.value
-        elif isinstance(light.intensity, gs.options.vis.EV100):
+        if isinstance(light.intensity, gs.options.vis.EV100):
             intensity = 2.0 ** (light.intensity.value - 3.0)
-        elif isinstance(light, gs.options.vis.DirectionalLight):
-            intensity = light.intensity
+        elif isinstance(light.intensity, gs.options.vis.Lumen):
+            intensity = light.intensity.value / (4.0 * np.pi)
         else:
-            lumen = light.intensity.value if isinstance(light.intensity, gs.options.vis.Lumen) else light.intensity
-            intensity = lumen / (4.0 * np.pi)
+            intensity = light.intensity.value
         intensity *= 2.0**self._exposure
+        color = light.color.rgb if isinstance(light.color, gs.options.vis.Kelvin) else light.color
         if isinstance(light, gs.options.vis.DirectionalLight):
             # The light shines along the -z axis of its node
             pose = np.eye(4, dtype=np.float32)
             gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            pyrender_light = pyrender.DirectionalLight(light.color, intensity, light.shadow, envs_mask)
+            pyrender_light = pyrender.DirectionalLight(color, intensity, light.shadow, envs_mask)
         else:
             pose = gu.trans_quat_to_T(np.array(light.pos, dtype=np.float32), np.array(light.quat, dtype=np.float32))
             if isinstance(light, gs.options.vis.PointLight):
-                pyrender_light = pyrender.PointLight(light.color, intensity, light.range, light.shadow, envs_mask)
+                pyrender_light = pyrender.PointLight(color, intensity, light.range, light.shadow, envs_mask)
             else:
                 inner_cone_angle, outer_cone_angle = np.deg2rad(light.inner_angle), np.deg2rad(light.outer_angle)
                 pyrender_light = pyrender.SpotLight(
-                    light.color, intensity, inner_cone_angle, outer_cone_angle, light.range, light.shadow, envs_mask
+                    color, intensity, inner_cone_angle, outer_cone_angle, light.range, light.shadow, envs_mask
                 )
         self.add_node(pyrender_light, pose=pose)
 

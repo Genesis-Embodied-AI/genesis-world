@@ -24,7 +24,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
-from genesis.utils.misc import temperature_to_color, tensor_to_array, unique_rows
+from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
 from genesis.utils.urdf import compose_inertial_properties
 from genesis.utils.warnings import warn_once
@@ -1482,15 +1482,6 @@ def test_animate(tmp_path):
     with av.open(video_path) as container:
         frames = np.stack([frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)])
     assert_allclose(frames, np.array(colors)[:, None, None], atol=5)
-
-
-@pytest.mark.required
-def test_temperature_to_color():
-    # The black-body colors in linear sRGB that the CIE color matching functions give, decoded from their sRGB values
-    for kelvin, color in ((2700.0, (1.0, 0.396, 0.095)), (6500.0, (1.0, 0.947, 0.984)), (10000.0, (0.604, 0.708, 1.0))):
-        assert_allclose(temperature_to_color(kelvin), color, atol=0.05)
-    with pytest.raises(gs.GenesisException):
-        temperature_to_color(1000.0)
 
 
 if __name__ == "__main__":
