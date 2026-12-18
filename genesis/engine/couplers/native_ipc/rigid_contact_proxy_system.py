@@ -35,7 +35,18 @@ from genesis.engine.numerics.newton import (
 from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, func_read_vec3, func_write_vec3
 from genesis.engine.solvers.rigid.data import LinksInfo, LinksState
 from genesis.options.solvers import NativeIPCCouplerOptions
-from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, HandlerGroup, Size, field, iter_data
+from genesis.utils.data import (
+    ENVS,
+    Config,
+    ConfigItem,
+    Data,
+    DataItem,
+    DataKind,
+    HandlerGroup,
+    Size,
+    field,
+    iter_data,
+)
 
 from .contact_system import (
     BlockRouteConfig,
@@ -44,6 +55,7 @@ from .contact_system import (
     ContactState,
     ContactSystem,
     GradientRouteConfig,
+    ScrewPaths,
     SurfacePrimitives,
     func_read_block,
     surface_area_weights,
@@ -72,12 +84,19 @@ class ContactProxies(NamedTuple):
     surface: SurfacePrimitives
 
 
+class ProxiesConfig(Config):
+    """Compile-time flags of the rigid contact proxies."""
+
+    has_moving_proxies: bool
+
+
 class ProxiesInfo(Data, kind=DataKind.CONSTANT, shape=(PROXIES,)):
-    """Constant metadata of each rigid contact proxy."""
+    """Constant metadata of each rigid contact proxy, and the first contact vertex of the proxies."""
 
     link_idx: qd.Tensor = field(int)
     is_fixed: qd.Tensor = field(bool)
     body_idx: qd.Tensor = field(int)
+    vertex_start: qd.Tensor = field(int, shape=())
 
 
 class ProxyVerticesInfo(Data, kind=DataKind.CONSTANT, shape=(PROXY_VERTICES,)):
@@ -154,7 +173,6 @@ class ProxiesFilter(Data, kind=DataKind.SCRATCH, shape=(PROXY_FILTER, ENVS)):
 class ProxyLineSearchInfo(Data, kind=DataKind.CONSTANT):
     """Scalar proxy path, convergence, merit, filter, and restoration parameters read inside kernels."""
 
-    vertex_start: qd.Tensor = field(int, shape=())
     eps: qd.Tensor = field(float, shape=())
     path_tolerance: qd.Tensor = field(float, shape=())
     solve_tolerance: qd.Tensor = field(float, shape=())
@@ -465,7 +483,6 @@ def _func_proxies_init_pose(
 
 @qd.func(requires_top_level=True)
 def _func_proxies_publish_contact(
-    vertex_start: int,
     contact_state: ContactState,
     proxies_state: ProxiesState,
     links_state: LinksState,
@@ -473,7 +490,6 @@ def _func_proxies_publish_contact(
     proxy_vertices_info: ProxyVerticesInfo,
     links_info: LinksInfo,
     rigid_config: qd.template(),
-    has_moving_rigid: qd.template(),
 ):
     """Publish current proxy poses and vertex positions into `contact_state.vertices`."""
     for i_p, i_b in qd.ndrange(*proxies_state.pos.shape):
@@ -499,16 +515,12 @@ def _func_proxies_publish_contact(
             i_pv, i_b, pos, proxies_state.quat_start[i_p, i_b], proxies_state, proxy_vertices_info
         )
         qd.atomic_max(proxies_state.surface_radius[i_p, i_b], (x - pos).norm())
-        i_v = vertex_start + i_pv
+        i_v = proxies_info.vertex_start[None] + i_pv
         contact_state.vertices.pos[i_v, i_b] = x
         contact_state.vertices.pos_lagged[i_v, i_b] = x
         contact_state.vertices.displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
         contact_state.vertices.is_fixed[i_v, i_b] = proxies_info.is_fixed[i_p]
         contact_state.vertices.dof_idx[i_v, i_b] = 0
-        if qd.static(has_moving_rigid):
-            contact_state.vertices.pivot[i_v, i_b] = pos
-            contact_state.vertices.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            contact_state.vertices.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 # ------------------------------------------------------------------------------------
@@ -526,8 +538,9 @@ class RigidGradientRoute:
 
     TRIPLETS_PER_VERTEX = 1
 
-    def __init__(self, route_config: GradientRouteConfig) -> None:
+    def __init__(self, route_config: GradientRouteConfig, screw_paths: ScrewPaths) -> None:
         self.route_config = route_config
+        self._screw_paths = screw_paths
 
     @qd.func(requires_top_level=True)
     def func_distribute(
@@ -547,7 +560,7 @@ class RigidGradientRoute:
             i_dof_block = i_dof
             if not contact_state.vertices.is_fixed[i_v, i_b]:
                 gradient = contact_state.vertices.gradient[i_v, i_b]
-                lever = contact_state.vertices.pos[i_v, i_b] - contact_state.vertices.pivot[i_v, i_b]
+                lever = contact_state.vertices.pos[i_v, i_b] - self._screw_paths.pivot[i_v, i_b]
                 func_add_vec3(newton_rows.gradient, i_dof, gradient)
                 func_add_vec3(newton_rows.gradient, i_dof + 3, lever.cross(gradient))
                 curvature = 0.5 * (gradient.outer_product(lever) + lever.outer_product(gradient)) - gradient.dot(
@@ -575,8 +588,9 @@ class RigidBlockRoute:
 
     TRIPLETS_PER_BLOCK = 3
 
-    def __init__(self, route_config: BlockRouteConfig) -> None:
+    def __init__(self, route_config: BlockRouteConfig, screw_paths: ScrewPaths) -> None:
         self.route_config = route_config
+        self._screw_paths = screw_paths
 
     @qd.func(requires_top_level=True)
     def func_distribute(
@@ -592,8 +606,8 @@ class RigidBlockRoute:
         for i_entry in range(entry_start, entry_end):
             i_b, i_v, j_v, block = func_read_block(i_entry, contact_blocks, contact_state)
             i_dof = contact_state.vertices.dof_idx[i_v, i_b]
-            skew_i = gu.qd_vec_to_skew(contact_state.vertices.pos[i_v, i_b] - contact_state.vertices.pivot[i_v, i_b])
-            skew_j = gu.qd_vec_to_skew(contact_state.vertices.pos[j_v, i_b] - contact_state.vertices.pivot[j_v, i_b])
+            skew_i = gu.qd_vec_to_skew(contact_state.vertices.pos[i_v, i_b] - self._screw_paths.pivot[i_v, i_b])
+            skew_j = gu.qd_vec_to_skew(contact_state.vertices.pos[j_v, i_b] - self._screw_paths.pivot[j_v, i_b])
             block_tt = block
             block_tr = -block @ skew_j
             block_rr = -skew_i @ block @ skew_j
@@ -621,8 +635,9 @@ class FEMRigidBlockRoute:
 
     TRIPLETS_PER_BLOCK = 2
 
-    def __init__(self, route_config: BlockRouteConfig) -> None:
+    def __init__(self, route_config: BlockRouteConfig, screw_paths: ScrewPaths) -> None:
         self.route_config = route_config
+        self._screw_paths = screw_paths
 
     @qd.func(requires_top_level=True)
     def func_distribute(
@@ -639,7 +654,7 @@ class FEMRigidBlockRoute:
             i_b, i_v, j_v, block = func_read_block(i_entry, contact_blocks, contact_state)
             i_dof = contact_state.vertices.dof_idx[i_v, i_b]
             j_dof = contact_state.vertices.dof_idx[j_v, i_b]
-            lever = contact_state.vertices.pos[j_v, i_b] - contact_state.vertices.pivot[j_v, i_b]
+            lever = contact_state.vertices.pos[j_v, i_b] - self._screw_paths.pivot[j_v, i_b]
             block_t = block
             block_r = -block @ gu.qd_vec_to_skew(lever)
             if contact_state.vertices.is_fixed[i_v, i_b] or contact_state.vertices.is_fixed[j_v, i_b]:
@@ -672,7 +687,6 @@ class RigidContactProxySystem:
         options: NativeIPCCouplerOptions,
     ) -> None:
         self._n_envs = n_envs
-        self._vertex_start = vertex_start
         self._links_state = links_state
         self._links_info = links_info
         self._rigid_config = rigid_config
@@ -681,12 +695,13 @@ class RigidContactProxySystem:
         self._rigid_dofs = rigid_adapter.rigid_dofs if rigid_adapter is not None else None
         self._rigid_links = rigid_adapter.rigid_links if rigid_adapter is not None else None
         self._segment_config: DofSegmentConfig | None = None
-        self.has_moving_proxies = bool(not contact_proxies.is_fixed.all())
+        self.proxies_config = ProxiesConfig(has_moving_proxies=bool(not contact_proxies.is_fixed.all()))
+        self._screw_paths: ScrewPaths | None = None
 
         n_proxies = len(contact_proxies.links_idx)
         n_proxy_verts = len(contact_proxies.vertices_proxy_idx)
 
-        self.proxies_info = ProxiesInfo(sizes={PROXIES: n_proxies})
+        self.proxies_info = ProxiesInfo(sizes={PROXIES: n_proxies}, values={"vertex_start": vertex_start})
         self.proxy_vertices_info = ProxyVerticesInfo(sizes={PROXY_VERTICES: n_proxy_verts})
         self.proxies_state = ProxiesState(sizes={PROXIES: n_proxies, ENVS: n_envs})
         self.proxies_info.link_idx.from_numpy(contact_proxies.links_idx.astype(gs.np_int, copy=False))
@@ -709,7 +724,6 @@ class RigidContactProxySystem:
             self.proxies_filter = ProxiesFilter(sizes={PROXY_FILTER: max(options.max_iterations, 1), ENVS: n_envs})
             self.proxy_ls_info = ProxyLineSearchInfo(
                 values={
-                    "vertex_start": vertex_start,
                     "eps": gs.EPS,
                     "path_tolerance": 1e-2 * options.d_hat,
                     "solve_tolerance": 1e-4 * options.d_hat,
@@ -739,17 +753,25 @@ class RigidContactProxySystem:
         partition_idx = contact_system.add_vertex_partition(n_vertices, is_screw_path=self.has_moving_proxies)
         if not self.has_moving_proxies:
             return
-        contact_system.add_gradient_route(RigidGradientRoute(GradientRouteConfig(partition_idx=partition_idx)))
+        self._screw_paths = contact_system.screw_paths
+        gradient_route_config = GradientRouteConfig(partition_idx=partition_idx)
+        contact_system.add_gradient_route(RigidGradientRoute(gradient_route_config, self._screw_paths))
         self_route_config = BlockRouteConfig(partition_a_idx=partition_idx, partition_b_idx=partition_idx)
-        contact_system.add_block_route(RigidBlockRoute(self_route_config))
+        contact_system.add_block_route(RigidBlockRoute(self_route_config, self._screw_paths))
         fem_route_config = BlockRouteConfig(partition_a_idx=fem_partition_idx, partition_b_idx=partition_idx)
-        contact_system.add_block_route(FEMRigidBlockRoute(fem_route_config))
+        contact_system.add_block_route(FEMRigidBlockRoute(fem_route_config, self._screw_paths))
         self._segment_config = DofSegmentConfig(segment_idx=stages.dofs.add(self))
         stages.kkt.add(self)
         stages.line_search.add(self)
 
+    @property
+    def has_moving_proxies(self) -> bool:
+        """Whether a proxy follows a moving rigid link, which makes the proxies join the Newton solve."""
+        return self.proxies_config.has_moving_proxies
+
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the system (freed by Simulator.destroy)."""
+        yield from iter_data(self, "proxies_config")
         for attr in ("proxies_info", "proxy_vertices_info", "proxies_state"):
             yield from iter_data(self, attr)
         if self.has_moving_proxies:
@@ -767,7 +789,6 @@ class RigidContactProxySystem:
     def func_forward_vertices(self):
         """Publish proxy poses and vertices into `contact_state.vertices`."""
         _func_proxies_publish_contact(
-            self._vertex_start,
             self._contact_state,
             self.proxies_state,
             self._links_state,
@@ -775,8 +796,14 @@ class RigidContactProxySystem:
             self.proxy_vertices_info,
             self._links_info,
             self._rigid_config,
-            self.has_moving_proxies,
         )
+        if qd.static(self.proxies_config.has_moving_proxies):
+            for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], self.proxies_state.pos.shape[1]):
+                i_p = self.proxy_vertices_info.proxy_idx[i_pv]
+                i_v = self.proxies_info.vertex_start[None] + i_pv
+                self._screw_paths.pivot[i_v, i_b] = self.proxies_state.pos_start[i_p, i_b]
+                self._screw_paths.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                self._screw_paths.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     @qd.func(requires_top_level=True)
     def func_reset_and_forward_vertices(self, envs_mask: qd.Tensor):
@@ -915,7 +942,7 @@ class RigidContactProxySystem:
                     self.proxies.quat_iter[i_p, i_b], gu.qd_rotvec_to_quat(step * self.proxies.direction_rot[i_p, i_b])
                 )
         for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
-            vertex_start = self.proxy_ls_info.vertex_start[None]
+            vertex_start = self.proxies_info.vertex_start[None]
             i_p = self.proxy_vertices_info.proxy_idx[i_pv]
             if envs_mask[i_b] and not self.proxies_info.is_fixed[i_p]:
                 i_v = vertex_start + i_pv
@@ -923,7 +950,7 @@ class RigidContactProxySystem:
                 self._contact_state.vertices.pos[i_v, i_b] = func_proxy_vertex_pos(
                     i_pv, i_b, pos, self.proxies_state.quat[i_p, i_b], self.proxies_state, self.proxy_vertices_info
                 )
-                self._contact_state.vertices.pivot[i_v, i_b] = pos
+                self._screw_paths.pivot[i_v, i_b] = pos
 
         self._rigid_adapter.func_compute_kinematics(has_motions=False)
         for i_b in range(n_envs):
@@ -1011,7 +1038,7 @@ class RigidContactProxySystem:
                         qd.atomic_add(envs.energy_start[i_b], penalty)
         for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
             dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
-            vertex_start = self.proxy_ls_info.vertex_start[None]
+            vertex_start = self.proxies_info.vertex_start[None]
             i_p = self.proxy_vertices_info.proxy_idx[i_pv]
             self._contact_state.vertices.dof_idx[vertex_start + i_pv, i_b] = func_proxy_dof(
                 i_p, i_b, n_proxies, dof_start
@@ -1192,7 +1219,7 @@ class RigidContactProxySystem:
         dof_handlers.func_scale_direction(envs.is_active, self.proxies_envs.fk_alpha)
 
         for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
-            vertex_start = self.proxy_ls_info.vertex_start[None]
+            vertex_start = self.proxies_info.vertex_start[None]
             i_p = self.proxy_vertices_info.proxy_idx[i_pv]
             if envs.is_active[i_b] and not self.proxies_info.is_fixed[i_p]:
                 i_v = vertex_start + i_pv
@@ -1200,9 +1227,9 @@ class RigidContactProxySystem:
                 direction_pos = self.proxies.direction_pos[i_p, i_b]
                 direction_rot = self.proxies.direction_rot[i_p, i_b]
                 lever = self._contact_state.vertices.pos[i_v, i_b] - pivot
-                self._contact_state.vertices.pivot[i_v, i_b] = pivot
-                self._contact_state.vertices.pivot_displacement[i_v, i_b] = direction_pos
-                self._contact_state.vertices.rotation[i_v, i_b] = direction_rot
+                self._screw_paths.pivot[i_v, i_b] = pivot
+                self._screw_paths.pivot_displacement[i_v, i_b] = direction_pos
+                self._screw_paths.rotation[i_v, i_b] = direction_rot
                 self._contact_state.vertices.displacement[i_v, i_b] = (
                     direction_pos + gu.qd_transform_by_quat(lever, gu.qd_rotvec_to_quat(direction_rot)) - lever
                 )

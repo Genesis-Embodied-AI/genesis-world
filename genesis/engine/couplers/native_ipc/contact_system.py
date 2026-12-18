@@ -1,4 +1,4 @@
-"""Incremental potential contact (IPC) term system for cloth and rigid contact surfaces."""
+"""Incremental potential contact (IPC) system: contact surface, broad phase, pair lists, and vertex-space assembly."""
 
 import math
 from collections.abc import Iterator
@@ -72,7 +72,6 @@ EE_PAIRS = Size("ee_pairs")
 PARTITIONS = Size("partitions")
 
 HALFPLANES_LABEL = "halfplanes"
-RIGID_VERTICES_LABEL = "rigid_vertices"
 
 # Internal defaults hidden from NativeIPCCouplerOptions
 INIT_PAIR_CAPACITY_PER_ENV = 1024
@@ -115,7 +114,7 @@ class ContactConfig(Config):
     """Compile-time flags for contact assembly, energy, and CCD."""
 
     has_halfplanes: bool
-    has_moving_rigid_vertices: bool
+    has_screw_paths: bool
 
 
 class VerticesInfo(Data, kind=DataKind.CONSTANT, shape=(CONTACT_VERTICES,)):
@@ -154,14 +153,23 @@ class ContactVertices(Data, kind=DataKind.SCRATCH, shape=(CONTACT_VERTICES, ENVS
     displacement: qd.Tensor = field((float, 3))
     is_fixed: qd.Tensor = field(bool)
     dof_idx: qd.Tensor = field(int)
-    pivot: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
-    pivot_displacement: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
-    rotation: qd.Tensor = field((float, 3), labels=RIGID_VERTICES_LABEL)
     gradient: qd.Tensor = field((float, 3))
 
 
+class ScrewPaths(Data, kind=DataKind.SCRATCH, shape=(CONTACT_VERTICES, ENVS)):
+    """Screw motion of the contact vertices over a Newton step, written by the owners of screw-path partitions.
+
+    A vertex rotates by `rotation` about `pivot`, which moves by `pivot_displacement`. The rows of the other partitions
+    keep a zero rotation, which makes their paths straight.
+    """
+
+    pivot: qd.Tensor = field((float, 3))
+    pivot_displacement: qd.Tensor = field((float, 3))
+    rotation: qd.Tensor = field((float, 3))
+
+
 class Halfplanes(Data, kind=DataKind.SCRATCH, shape=(HALFPLANES, ENVS)):
-    """Fixed scene planes and their lagged normal forces for friction against cloth vertices."""
+    """Fixed scene planes and their lagged normal forces for friction against the halfplane vertices."""
 
     pos: qd.Tensor = field((float, 3))
     normal: qd.Tensor = field((float, 3))
@@ -480,7 +488,7 @@ def func_stencil_inflations(
     i_b: int,
     verts_idx: qd.types.vector(4, qd.i32),
     contact_state: ContactState,
-    has_moving_rigid: qd.template(),
+    screw_paths: ScrewPaths,
     is_edge_edge: qd.template(),
 ):
     """Compute screw-path sagitta inflations of the two sides of a stencil."""
@@ -493,9 +501,9 @@ def func_stencil_inflations(
             i_v,
             i_b,
             contact_state.vertices.pos,
-            contact_state.vertices.pivot,
-            contact_state.vertices.rotation,
-            is_screw=has_moving_rigid,
+            screw_paths.pivot,
+            screw_paths.rotation,
+            is_screw=True,
         )
     for k in qd.static(range(4 - N_A)):
         i_v = verts_idx[N_A + k]
@@ -503,9 +511,9 @@ def func_stencil_inflations(
             i_v,
             i_b,
             contact_state.vertices.pos,
-            contact_state.vertices.pivot,
-            contact_state.vertices.rotation,
-            is_screw=has_moving_rigid,
+            screw_paths.pivot,
+            screw_paths.rotation,
+            is_screw=True,
         )
     return inflations_a, inflations_b
 
@@ -648,6 +656,7 @@ def func_filter_sub_pairs(
     n_sub_pairs: int,
     contact_pairs: ContactPairs,
     contact_state: ContactState,
+    screw_paths: ScrewPaths,
     contact_info: ContactInfo,
     contact_config: qd.template(),
     is_edge_edge: qd.template(),
@@ -669,9 +678,9 @@ def func_filter_sub_pairs(
         ends_a, ends_b = func_split_stencil(end, is_edge_edge)
         inflations_a = qd.Vector.zero(gs.qd_float, N_A)
         inflations_b = qd.Vector.zero(gs.qd_float, 4 - N_A)
-        if qd.static(is_swept and contact_config.has_moving_rigid_vertices):
+        if qd.static(is_swept and contact_config.has_screw_paths):
             inflations_a, inflations_b = func_stencil_inflations(
-                i_b, verts_idx, contact_state, contact_config.has_moving_rigid_vertices, is_edge_edge
+                i_b, verts_idx, contact_state, screw_paths, is_edge_edge
             )
         verdict = func_candidate_reach(
             points_a,
@@ -769,7 +778,6 @@ class ContactSystem:
         n_halfplane_vertices: int,
         surface: SurfacePrimitives,
         halfplanes_geom_idx: list[int],
-        has_moving_rigid_vertices: bool,
         dyn_state: DynState | None,
         dyn_info: DynInfo | None,
         options: NativeIPCCouplerOptions,
@@ -790,10 +798,9 @@ class ContactSystem:
         self._retired: list[Data] = []
 
         has_halfplanes = len(halfplanes_geom_idx) > 0
-        self.contact_config = ContactConfig(
-            has_halfplanes=has_halfplanes,
-            has_moving_rigid_vertices=has_moving_rigid_vertices,
-        )
+        self._has_halfplanes = has_halfplanes
+        self.contact_config: ContactConfig | None = None
+        self.screw_paths: ScrewPaths | None = None
         n_vertices = len(surface.vertices_body_idx)
         n_edges = len(surface.edges_verts_idx)
         n_triangles = len(surface.triangles_verts_idx)
@@ -836,10 +843,7 @@ class ContactSystem:
                 HALFPLANE_VERTICES: n_halfplane_vertices,
                 CONTACT_VERTICES: n_vertices,
             },
-            unused={
-                HALFPLANES_LABEL: not has_halfplanes,
-                RIGID_VERTICES_LABEL: not has_moving_rigid_vertices,
-            },
+            unused={HALFPLANES_LABEL: not has_halfplanes},
         )
 
         # Upload shared constant surface parameters
@@ -891,8 +895,12 @@ class ContactSystem:
     def add_vertex_partition(self, n_vertices: int, *, is_screw_path: bool) -> int:
         """Register the next contiguous range of contact vertices, owned by one body system, and return its index.
 
-        The vertices of a partition move along screw paths over a Newton step if `is_screw_path`, straight otherwise.
+        The vertices of a partition move along screw paths over a Newton step if `is_screw_path`, straight otherwise,
+        the owner of a screw-path partition writing its rows of `screw_paths`.
         """
+        if is_screw_path and self.screw_paths is None:
+            n_contact_vertices = self.contact_info.vertices.partition_idx.shape[0]
+            self.screw_paths = ScrewPaths(sizes={CONTACT_VERTICES: n_contact_vertices, ENVS: self._n_envs})
         self._partitions_n_vertices.append(n_vertices)
         self._partitions_is_screw_path.append(is_screw_path)
         return len(self._partitions_n_vertices) - 1
@@ -939,6 +947,10 @@ class ContactSystem:
         assert self.contact_state.halfplanes.friction_force.shape[0] == self._partitions_n_vertices[0]
         partitions_idx = np.repeat(np.arange(len(self._partitions_n_vertices)), self._partitions_n_vertices)
         self.contact_info.vertices.partition_idx.from_numpy(partitions_idx.astype(gs.np_int, copy=False))
+        has_screw_paths = self.screw_paths is not None
+        if not has_screw_paths:
+            self.screw_paths = ScrewPaths(sizes={CONTACT_VERTICES: n_vertices, ENVS: self._n_envs}, unused=True)
+        self.contact_config = ContactConfig(has_halfplanes=self._has_halfplanes, has_screw_paths=has_screw_paths)
         self.partitions_info = PartitionsInfo(sizes={PARTITIONS: len(self._partitions_n_vertices)})
         partitions_end = np.cumsum(self._partitions_n_vertices)
         self.partitions_info.vertex_start.from_numpy((partitions_end - self._partitions_n_vertices).astype(gs.np_int))
@@ -956,6 +968,7 @@ class ContactSystem:
         yield from iter_data(self, "contact_info")
         yield from iter_data(self, "contact_state")
         yield from iter_data(self, "partitions_info")
+        yield from iter_data(self, "screw_paths")
         yield from self.broad_phase.iter_fixed_data()
 
     def retire(self, struct: Data) -> None:
@@ -1010,8 +1023,8 @@ class ContactSystem:
         func_ef_bounds_build(
             self.contact_state.vertices.pos,
             self.contact_state.vertices.displacement,
-            self.contact_state.vertices.pivot,
-            self.contact_state.vertices.rotation,
+            self.screw_paths.pivot,
+            self.screw_paths.rotation,
             self.contact_info.vertices.thickness,
             self.contact_info.vertices.d_hat,
             self.contact_info.edges.verts_idx,
@@ -1025,7 +1038,7 @@ class ContactSystem:
             self.broad_phase.topology,
             self.broad_phase.tree_config,
             self.broad_phase.groups_tree_config,
-            is_screw=qd.static(self.contact_config.has_moving_rigid_vertices and is_swept),
+            is_screw=qd.static(self.contact_config.has_screw_paths and is_swept),
             is_swept=is_swept,
         )
         func_ef_query(
@@ -1057,6 +1070,7 @@ class ContactSystem:
             self.broad_phase.sub_pairs.n_pairs[0],
             self.pairs,
             self.contact_state,
+            self.screw_paths,
             self.contact_info,
             self.contact_config,
             is_edge_edge=False,
@@ -1067,6 +1081,7 @@ class ContactSystem:
             self.broad_phase.sub_pairs.n_pairs[1],
             self.pairs,
             self.contact_state,
+            self.screw_paths,
             self.contact_info,
             self.contact_config,
             is_edge_edge=True,
@@ -1106,8 +1121,8 @@ class ContactSystem:
         func_ef_bounds_build(
             self.contact_state.vertices.pos,
             self.contact_state.vertices.displacement,
-            self.contact_state.vertices.pivot,
-            self.contact_state.vertices.rotation,
+            self.screw_paths.pivot,
+            self.screw_paths.rotation,
             self.contact_info.vertices.thickness,
             self.contact_info.vertices.d_hat,
             self.contact_info.edges.verts_idx,
@@ -1435,27 +1450,42 @@ class ContactSystem:
                     eta = self.contact_info.ccd_eta[None]
                     toc = gs.qd_float(1.0)
                     is_screw = False
-                    if qd.static(self.contact_config.has_moving_rigid_vertices):
+                    if qd.static(self.contact_config.has_screw_paths):
                         i_v_a = verts_idx[0]
                         i_v_b = verts_idx[N_A]
                         i_p_a = self.contact_info.vertices.partition_idx[i_v_a]
                         i_p_b = self.contact_info.vertices.partition_idx[i_v_b]
-                        is_screw = (
-                            self.partitions_info.is_screw_path[i_p_a] or self.partitions_info.is_screw_path[i_p_b]
-                        )
+                        is_screw_a = self.partitions_info.is_screw_path[i_p_a]
+                        is_screw_b = self.partitions_info.is_screw_path[i_p_b]
+                        is_screw = is_screw_a or is_screw_b
                         if is_screw:
+                            # A side moving straight turns about its own first vertex by a zero rotation
+                            rotation_a = qd.Vector.zero(gs.qd_float, 3)
+                            pivot_a = self.contact_state.vertices.pos[i_v_a, i_b]
+                            pivot_displacement_a = self.contact_state.vertices.displacement[i_v_a, i_b]
+                            if is_screw_a:
+                                rotation_a = self.screw_paths.rotation[i_v_a, i_b]
+                                pivot_a = self.screw_paths.pivot[i_v_a, i_b]
+                                pivot_displacement_a = self.screw_paths.pivot_displacement[i_v_a, i_b]
+                            rotation_b = qd.Vector.zero(gs.qd_float, 3)
+                            pivot_b = self.contact_state.vertices.pos[i_v_b, i_b]
+                            pivot_displacement_b = self.contact_state.vertices.displacement[i_v_b, i_b]
+                            if is_screw_b:
+                                rotation_b = self.screw_paths.rotation[i_v_b, i_b]
+                                pivot_b = self.screw_paths.pivot[i_v_b, i_b]
+                                pivot_displacement_b = self.screw_paths.pivot_displacement[i_v_b, i_b]
                             _flag, distance_sq, _ = func_flagged_distance_sq(x, self.contact_info, is_edge_edge)
                             toc_screw, _n_iters, _status = func_screw_ccd(
                                 points_a,
                                 displacements_a,
-                                self.contact_state.vertices.rotation[i_v_a, i_b],
-                                self.contact_state.vertices.pivot[i_v_a, i_b],
-                                self.contact_state.vertices.pivot_displacement[i_v_a, i_b],
+                                rotation_a,
+                                pivot_a,
+                                pivot_displacement_a,
                                 points_b,
                                 displacements_b,
-                                self.contact_state.vertices.rotation[i_v_b, i_b],
-                                self.contact_state.vertices.pivot[i_v_b, i_b],
-                                self.contact_state.vertices.pivot_displacement[i_v_b, i_b],
+                                rotation_b,
+                                pivot_b,
+                                pivot_displacement_b,
                                 t_start=0.0,
                                 t_end=1.0,
                                 distance_start=qd.sqrt(distance_sq),
