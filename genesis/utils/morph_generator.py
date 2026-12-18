@@ -1,5 +1,6 @@
 """Functions building morphs procedurally, around the entities of a scene."""
 
+import itertools
 import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -63,8 +64,8 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     neutral configuration of their entities, so add the rigid entities first. Attach each particle to the link nearest
     to it with ``MPMEntity.attach``.
 
-    The cost grows with the volume of the box spanning the links over the cube of 'thickness', and a box too large for
-    the thickness is refused: wrap the links in several shells, or thicken the shell.
+    The cost grows with the volume of the boxes spanning each group of nearby geoms over the cube of 'thickness', and a
+    box too large for the thickness is refused: wrap fewer links per shell, or thicken the shell.
 
     Parameters
     ----------
@@ -90,34 +91,51 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     # The shell is the level set of the distance to the geoms offset by the thickness, cut half a node off the geoms,
     # since the grid rounds their edges inward by up to that much. The grid resolves the thickness with three nodes and
-    # extends two nodes past the surface. The distance is computed on the nodes near each geom alone, since the others
-    # lie farther than the padding from every geom.
+    # extends two nodes past the surface. The geoms whose padded boxes overlap form a cluster, which gets a grid of its
+    # own: a node of one cluster lies farther than the padding from the geoms of every other cluster, so the shells of
+    # two clusters are disjoint, and the space between clusters costs no node. Within a cluster, the distance is
+    # computed on the nodes near each geom alone, since the others lie farther than the padding from that geom.
     N_NODES_MAX = 1 << 22
     spacing = thickness / 3.0
     padding = thickness + 2.0 * spacing
-    geoms_verts = np.concatenate([verts for verts, _ in geoms_mesh])
-    lower = geoms_verts.min(axis=0) - padding
-    n_nodes_axis = np.floor((geoms_verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
-    # The count is a Python integer, which a box spanning many nodes along each axis cannot overflow
-    if math.prod(n_nodes_axis.tolist()) > N_NODES_MAX:
-        gs.raise_exception(
-            f"The links span a box too large to wrap in a shell of thickness {thickness} m. Wrap fewer or closer links "
-            "per shell, or thicken the shell."
-        )
-    nodes_dist = np.full(n_nodes_axis, padding)
-    for verts, faces in geoms_mesh:
-        nodes_start = np.floor((verts.min(axis=0) - padding - lower) / spacing).astype(np.int64).clip(0)
-        nodes_end = np.ceil((verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
-        nodes_end = np.minimum(nodes_end, n_nodes_axis)
-        nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
-        region = tuple(map(slice, nodes_start, nodes_end))
-        nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
-        geom_dist, *_ = igl.signed_distance(
-            nodes_pos, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
-        )
-        nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
-    nodes_level = np.maximum(nodes_dist - thickness, 0.5 * spacing - nodes_dist)
-    verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)
-    mesh = trimesh.Trimesh(vertices=lower + verts, faces=faces, process=False)
+    clusters = [
+        (verts.min(axis=0) - padding, verts.max(axis=0) + padding, [(verts, faces)]) for verts, faces in geoms_mesh
+    ]
+    is_merged = True
+    while is_merged:
+        is_merged = False
+        for i, j in itertools.combinations(range(len(clusters)), 2):
+            (lower_i, upper_i, geoms_i), (lower_j, upper_j, geoms_j) = clusters[i], clusters[j]
+            if (lower_i <= upper_j).all() and (lower_j <= upper_i).all():
+                clusters[i] = (np.minimum(lower_i, lower_j), np.maximum(upper_i, upper_j), geoms_i + geoms_j)
+                del clusters[j]
+                is_merged = True
+                break
+
+    meshes = []
+    for lower, upper, cluster_geoms_mesh in clusters:
+        n_nodes_axis = np.floor((upper - lower) / spacing).astype(np.int64) + 1
+        # The count is a Python integer, which a box spanning many nodes along each axis cannot overflow
+        if math.prod(n_nodes_axis.tolist()) > N_NODES_MAX:
+            gs.raise_exception(
+                f"Nearby geoms of the links span a box too large to wrap in a shell of thickness {thickness} m. Wrap "
+                "fewer links per shell, or thicken the shell."
+            )
+        nodes_dist = np.full(n_nodes_axis, padding)
+        for verts, faces in cluster_geoms_mesh:
+            nodes_start = np.floor((verts.min(axis=0) - padding - lower) / spacing).astype(np.int64).clip(0)
+            nodes_end = np.ceil((verts.max(axis=0) + padding - lower) / spacing).astype(np.int64) + 1
+            nodes_end = np.minimum(nodes_end, n_nodes_axis)
+            nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
+            region = tuple(map(slice, nodes_start, nodes_end))
+            nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
+            geom_dist, *_ = igl.signed_distance(
+                nodes_pos, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+            )
+            nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
+        nodes_level = np.maximum(nodes_dist - thickness, 0.5 * spacing - nodes_dist)
+        verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)
+        meshes.append(trimesh.Trimesh(vertices=lower + verts, faces=faces, process=False))
+    mesh = trimesh.util.concatenate(meshes)
     # MeshSet is the morph taking a mesh held in memory
     return gs.morphs.MeshSet(files=[mesh], poss=[(0.0, 0.0, 0.0)], eulers=[(0.0, 0.0, 0.0)], scale=1.0)
