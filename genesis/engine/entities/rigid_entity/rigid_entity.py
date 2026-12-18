@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from contextlib import nullcontext
 from itertools import chain
 from typing import TYPE_CHECKING, overload
 
@@ -9,7 +8,6 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
-from genesis.engine.state_change import no_read_guard
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -3056,31 +3054,31 @@ class RigidEntity(KinematicEntity):
         """
         if with_entity is not None and self.idx == with_entity.idx and exclude_self_contact:
             gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
-
-        is_partial = envs_idx is not None
-        raw_envs_idx = envs_idx
-        if is_partial:
-            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        if self._solver.collider._n_valid_geom_pairs == 0 or (is_partial and len(envs_idx) == 0):
+        if self._solver.collider._n_valid_geom_pairs == 0:
             return self._solver.detect_collision(envs_idx=envs_idx, is_padded=is_padded)
-
-        self._solver._detect_collision(raw_envs_idx)
-        with no_read_guard() if is_partial else nullcontext():
-            contacts = self.get_contacts(
-                with_entity=with_entity,
-                exclude_self_contact=exclude_self_contact,
-                is_padded=is_padded,
-                envs_idx=envs_idx,
-            )
+        contacts = self.get_contacts(
+            with_entity=with_entity,
+            exclude_self_contact=exclude_self_contact,
+            is_padded=is_padded,
+            envs_idx=envs_idx,
+            force_update=True,
+        )
         pairs = torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
         if self._solver.n_envs > 0 or is_padded:
             return pairs.masked_fill_(~contacts["valid_mask"][..., None], -1)
         return pairs
 
     @gs.assert_built
-    def get_contacts(self, with_entity=None, exclude_self_contact=False, is_padded=False, envs_idx=None):
+    def get_contacts(
+        self,
+        with_entity=None,
+        exclude_self_contact: bool = False,
+        is_padded: bool = False,
+        envs_idx=None,
+        force_update: bool = False,
+    ):
         """
-        Returns contact information computed during the most recent `scene.step()`.
+        Returns contact information computed during the most recent `scene.step()` or collision detection.
         If `with_entity` is provided, only returns contact information involving the caller and the specified entity.
         Otherwise, returns all contact information involving the caller entity.
         When `with_entity` is `self`, it will return the self-collision only.
@@ -3117,6 +3115,9 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The environments to read, all of them if None. The contacts of the other environments may be stale.
             Defaults to None.
+        force_update : bool, optional
+            Run collision detection on the selected environments before reading their contacts, leaving unselected
+            environments and their solved forces intact. Defaults to False.
 
         Returns
         -------
@@ -3126,22 +3127,27 @@ class RigidEntity(KinematicEntity):
             finds the contacts anew. 'force_a' and 'force_b' are None after any other change or a detection, until the
             next step.
         """
+        logical_operation = torch.logical_xor if exclude_self_contact else torch.logical_or
+        if with_entity is not None and self.idx == with_entity.idx:
+            if exclude_self_contact:
+                gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
+            logical_operation = torch.logical_and
+
         # The masking of the trimmed contacts of a scene without parallel environments makes new tensors
         is_passed_through = self._solver.n_envs > 0 or is_padded
         contact_data = self._solver.collider.get_contacts(
-            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=is_passed_through
+            as_tensor=True,
+            to_torch=True,
+            is_padded=is_padded,
+            envs_idx=envs_idx,
+            force_update=force_update,
+            copy=is_passed_through,
         )
         if contact_data is None:
             return None
         n_contacts = contact_data["n_contacts"] if is_padded else None
         if is_padded:
             del contact_data["n_contacts"]
-
-        logical_operation = torch.logical_xor if exclude_self_contact else torch.logical_or
-        if with_entity is not None and self.idx == with_entity.idx:
-            if exclude_self_contact:
-                gs.raise_exception("`with_entity` is self but `exclude_self_contact` is True.")
-            logical_operation = torch.logical_and
 
         valid_mask = logical_operation(
             torch.logical_and(contact_data["geom_a"] >= self.geom_start, contact_data["geom_a"] < self.geom_end),

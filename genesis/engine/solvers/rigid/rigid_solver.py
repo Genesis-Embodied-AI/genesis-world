@@ -1,7 +1,6 @@
 import dataclasses
 import weakref
 from collections.abc import Iterator, Sequence
-from contextlib import nullcontext
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -55,7 +54,6 @@ from genesis.engine.state_change import (
     Tracker,
     guard_reads,
     mutates,
-    no_read_guard,
     scoped_kind,
     untracked_launches,
 )
@@ -1741,22 +1739,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             Integer tensor of colliding ``(geom_a, geom_b)`` pairs with shape ``(n_contacts, 2)`` for non-parallelized
             scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
         """
-        is_partial = envs_idx is not None
-        raw_envs_idx = envs_idx
-        if is_partial:
-            envs_idx = self._sim.sanitize_envs_idx(envs_idx)
-        if self.collider._n_valid_geom_pairs == 0 or (is_partial and len(envs_idx) == 0):
-            has_pairs = self.collider._n_valid_geom_pairs > 0
-            width = self.collider.collider_state.contact_sort_idx.shape[0] if is_padded and has_pairs else 0
-            n_envs_out = len(envs_idx) if is_partial else self.n_envs
-            shape = (width, 2) if self.n_envs == 0 else (n_envs_out, width, 2)
+        if self.collider._n_valid_geom_pairs == 0:
+            if envs_idx is not None:
+                envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+            shape = (0, 2) if self.n_envs == 0 else (self.n_envs if envs_idx is None else len(envs_idx), 0, 2)
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
-        self._detect_collision(raw_envs_idx)
-
-        with no_read_guard() if is_partial else nullcontext():
-            contacts = self.collider.get_contacts(
-                as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=None
-            )
+        contacts = self.collider.get_contacts(
+            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, force_update=True, copy=None
+        )
         return torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
 
     def _constraint_force_grad(self):

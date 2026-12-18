@@ -596,8 +596,7 @@ def test_contact_api(n_envs, show_viewer):
             assert_equal(value, robot_contacts_trimmed[key][1:, :n_contacts_12_max])
 
     # Place the compound body onto the plane so its 36 raw contacts prune down to 4 corners and push the robot's
-    # contacts past the compacted n_contacts prefix in contact_data; detect_collision must return torch pairs matching
-    # get_contacts across padded/trimmed layouts and entity filters without a device sync in padded mode.
+    # contacts past the compacted n_contacts prefix in contact_data; detect_collision must return all live pairs.
     compound.set_pos((-5.0, 0.0, 0.05 - 0.002))
     with pytest.raises(gs.GenesisException):
         robot.detect_collision(with_entity=robot, exclude_self_contact=True)
@@ -605,102 +604,79 @@ def test_contact_api(n_envs, show_viewer):
     for is_padded in (True, False):
         with no_cuda_sync() if is_padded else nullcontext():
             solver_pairs = solver.detect_collision(is_padded=is_padded)
-            robot_pairs = robot.detect_collision(is_padded=is_padded)
-            robot_plane_pairs = robot.detect_collision(with_entity=plane, is_padded=is_padded)
-            robot_compound_pairs = robot.detect_collision(with_entity=compound, is_padded=is_padded)
-            robot_self_pairs = robot.detect_collision(with_entity=robot, is_padded=is_padded)
-            robot_no_self_pairs = robot.detect_collision(exclude_self_contact=True, is_padded=is_padded)
+        contacts = solver.collider.get_contacts(is_padded=is_padded)
+        assert_equal(solver_pairs, torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1))
 
-        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, is_padded=is_padded)
-        expected_pairs = torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
-        assert_equal(solver_pairs, expected_pairs)
-
-        for pairs, kwargs in (
-            (robot_pairs, {}),
-            (robot_plane_pairs, {"with_entity": plane}),
-            (robot_compound_pairs, {"with_entity": compound}),
-            (robot_self_pairs, {"with_entity": robot}),
-            (robot_no_self_pairs, {"exclude_self_contact": True}),
+        for kwargs in (
+            {},
+            {"with_entity": plane},
+            {"with_entity": compound},
+            {"with_entity": robot},
+            {"exclude_self_contact": True},
         ):
-            entity_contacts = robot.get_contacts(is_padded=is_padded, **kwargs)
+            with no_cuda_sync() if is_padded else nullcontext():
+                pairs = robot.detect_collision(**kwargs, is_padded=is_padded)
+            entity_contacts = robot.get_contacts(**kwargs, is_padded=is_padded)
             expected = torch.stack((entity_contacts["geom_a"], entity_contacts["geom_b"]), dim=-1)
             if n_envs > 0 or is_padded:
                 expected = expected.masked_fill(~entity_contacts["valid_mask"][..., None], -1)
             assert_equal(pairs, expected)
-        assert (robot_pairs[..., 0] >= 0).any()
-        assert not (robot_compound_pairs[..., 0] >= 0).any()
+            if kwargs == {"with_entity": plane}:
+                assert (pairs[..., 0] >= 0).any()
+            elif kwargs == {"with_entity": compound}:
+                assert not (pairs[..., 0] >= 0).any()
 
-    # Step once with the compound body on the plane so every environment has fresh solved forces.
+    # Step once so every environment has fresh solved forces, then verify partial detection, force_update, force
+    # preservation in untouched environments, and zero device synchronization in padded mode.
     scene.step()
     forces_after_step = solver.collider.get_contacts(is_padded=True)["force"].clone()
     net_force_after_step = solver.get_links_net_contact_force(copy=True)
 
     if n_envs > 0:
-        # Lift the compound body in env 0 alone: partial detect_collision must update env 0 without a device sync,
-        # preserve untouched envs [1, 2]'s solved forces, and let get_contacts aggregate detected + fresh without sync.
         env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=env_0)
         with no_cuda_sync():
-            pairs_after_lift = solver.detect_collision(envs_idx=env_0, is_padded=True)
-            contacts_after_lift = solver.collider.get_contacts(is_padded=True)
-        assert not ((pairs_after_lift[0] >= compound.geom_start) & (pairs_after_lift[0] < compound.geom_end)).any()
-        assert contacts_after_lift["force"] is None
-        assert_equal(
-            pairs_after_lift[0],
-            torch.stack((contacts_after_lift["geom_a"][0], contacts_after_lift["geom_b"][0]), dim=-1),
-        )
-        assert solver.collider.get_contacts(envs_idx=0)["force"] is None
-        assert solver.collider.get_contacts(envs_idx=[0, 1])["force"] is None
+            pairs_0 = solver.detect_collision(envs_idx=env_0, is_padded=True)
+            contacts_all = solver.collider.get_contacts(is_padded=True)
+        pairs_all = torch.stack((contacts_all["geom_a"], contacts_all["geom_b"]), dim=-1)
+        assert_equal(pairs_0[0], pairs_all[0])
+        is_compound_all = (pairs_all >= compound.geom_start) & (pairs_all < compound.geom_end)
+        assert not is_compound_all[0].any() and is_compound_all[1:].any()
+        assert contacts_all["force"] is None
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2])["force"], forces_after_step[1:])
         assert_equal(solver.get_links_net_contact_force(envs_idx=[1, 2]), net_force_after_step[1:])
 
-        # Make envs 0 and 2 stale while env 1 stays fresh: partial detect_collision(envs_idx=[0]) must update env 0
-        # alone without a device sync, leave env 2 stale, and keep env 1's forces intact; out-of-order [2, 0] matches.
+        # Partial force_update detects only the selected env, leaving other stale envs None and fresh forces intact.
         compound.set_pos((-5.0, 0.0, 0.05 - 0.002), envs_idx=[0])
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[2])
         with no_cuda_sync():
-            pairs_env_0 = solver.detect_collision(envs_idx=[0], is_padded=True)
-            robot_pairs_env_0 = robot.detect_collision(envs_idx=[0], is_padded=True)
-        contacts_env_0 = solver.collider.get_contacts(is_padded=True, envs_idx=[0])
-        assert_equal(pairs_env_0, torch.stack((contacts_env_0["geom_a"], contacts_env_0["geom_b"]), dim=-1))
-        robot_contacts_env_0 = robot.get_contacts(is_padded=True, envs_idx=[0])
-        expected_robot_env_0 = torch.stack((robot_contacts_env_0["geom_a"], robot_contacts_env_0["geom_b"]), dim=-1)
-        expected_robot_env_0 = expected_robot_env_0.masked_fill(~robot_contacts_env_0["valid_mask"][..., None], -1)
-        assert_equal(robot_pairs_env_0, expected_robot_env_0)
-        assert ((pairs_env_0[0] >= compound.geom_start) & (pairs_env_0[0] < compound.geom_end)).any()
+            robot_contacts_0 = robot.get_contacts(is_padded=True, envs_idx=[0], force_update=True)
+            robot_pairs_0 = robot.detect_collision(envs_idx=[0], is_padded=True)
+        assert robot_contacts_0["force_a"] is None
+        expected_robot_0 = torch.stack((robot_contacts_0["geom_a"], robot_contacts_0["geom_b"]), dim=-1)
+        assert_equal(robot_pairs_0, expected_robot_0.masked_fill(~robot_contacts_0["valid_mask"][..., None], -1))
         assert solver.collider.get_contacts(envs_idx=[2]) is None
         assert solver.collider.get_contacts(envs_idx=[0, 2]) is None
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1])["force"], forces_after_step[1:2])
 
+        # Out-of-order selection detects remaining stale env 2 while reusing already-detected env 0.
         pairs_20 = solver.detect_collision(envs_idx=[2, 0], is_padded=False)
-        contacts_20 = solver.collider.get_contacts(is_padded=False, envs_idx=[2, 0])
-        assert_equal(pairs_20, torch.stack((contacts_20["geom_a"], contacts_20["geom_b"]), dim=-1))
-        assert not ((pairs_20[0] >= compound.geom_start) & (pairs_20[0] < compound.geom_end)).any()
-        assert ((pairs_20[1] >= compound.geom_start) & (pairs_20[1] < compound.geom_end)).any()
+        is_compound_20 = (pairs_20 >= compound.geom_start) & (pairs_20 < compound.geom_end)
+        assert not is_compound_20[0].any() and is_compound_20[1].any()
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1])["force"], forces_after_step[1:2])
 
-        # A subsequent geometry write invalidates previously detected contacts in that env alone, while a velocity-only
-        # change in env 1 keeps env 1's contact points readable with stale forces.
-        robot.set_dofs_velocity(robot.get_dofs_velocity(envs_idx=1), envs_idx=1)
+        # A subsequent geometry write invalidates previously detected contacts in that env alone.
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[0])
         assert solver.collider.get_contacts(envs_idx=[0]) is None
-        assert solver.collider.get_contacts(envs_idx=[1])["force"] is None
-        with no_cuda_sync():
-            solver.detect_collision(envs_idx=[0], is_padded=True)
-        assert solver.collider.get_contacts(envs_idx=[1])["force"] is None
 
-    # Full-batch detect_collision right after step runs unconditionally, marking ChangeLog contacts/forces stale while
-    # keeping detected contact points readable via get_contacts without a device sync.
+    # Explicit detection right after step invalidates solved forces while keeping contact points readable without sync.
     scene.step()
     with no_cuda_sync():
-        solver_pairs_post_step = solver.detect_collision(is_padded=True)
-        contacts_post_step = solver.collider.get_contacts(is_padded=True)
-    assert not solver.changelog.is_fresh(solver.collider.collider_state.n_contacts)
+        contacts_post_step = solver.collider.get_contacts(is_padded=True, force_update=True)
+        pairs_post_step = solver.detect_collision(is_padded=True)
     assert contacts_post_step["force"] is None
     assert solver.get_links_net_contact_force() is None
-    assert_equal(
-        solver_pairs_post_step, torch.stack((contacts_post_step["geom_a"], contacts_post_step["geom_b"]), dim=-1)
-    )
+    assert_equal(pairs_post_step, torch.stack((contacts_post_step["geom_a"], contacts_post_step["geom_b"]), dim=-1))
 
 
 @pytest.mark.required

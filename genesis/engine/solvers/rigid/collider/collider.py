@@ -1104,15 +1104,20 @@ class Collider:
         keep_batch_dim: bool = False,
         is_padded: bool = False,
         envs_idx=None,
+        force_update: bool = False,
         *,
         copy: bool | None = True,
     ):
         """Return the contacts the latest step or detection found, None while they are stale in an environment read.
 
         The environments 'envs_idx' alone are read, all of them for None, in the order given along the batch dimension.
-        The contacts of the other environments may be stale. The forces alone are None after a change of the velocities
-        or a detection, until the next step.
+        The contacts of the other environments may be stale. When 'force_update' is True, collision detection runs on
+        the selected environments first, leaving unselected environments and their solved forces intact. The forces
+        alone are None after a change of the velocities or a detection, until the next step.
         """
+        envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
+        if force_update and len(envs_idx_t) > 0:
+            self._solver._detect_collision(envs_idx)
         if (record := self._detected_tracker.pull()) is not None:
             self._detected_contacts_cache.clear()
             self._is_all_contacts_valid = False
@@ -1124,7 +1129,6 @@ class Collider:
                 self._detected_envs_mask = ~record.envs
             elif self._detected_envs_mask is not None:
                 self._detected_envs_mask = self._detected_envs_mask & ~record.envs
-        envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
         # buffers avoids caching and cloning full-capacity tensors). Partial reads gather only 'envs_idx' directly.
@@ -1134,8 +1138,10 @@ class Collider:
         needs_metal_sync = False
         contacts_results = []
         for keys, cache in self._contacts_caches:
-            if keys is _CONTACT_POINT_KEYS and self._is_all_contacts_valid:
-                results = self._detected_contacts_cache if envs_idx is None else {}
+            if keys is _CONTACT_POINT_KEYS and (force_update or self._is_all_contacts_valid):
+                results = self._detected_contacts_cache if envs_idx is None and self._is_all_contacts_valid else {}
+            elif force_update:
+                results = None
             else:
                 results = cache.get(envs_idx_t if envs_idx is not None else None)
                 if results is None and keys is _CONTACT_POINT_KEYS and self._detected_envs_mask is not None:
