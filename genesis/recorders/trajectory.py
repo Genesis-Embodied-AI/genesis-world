@@ -1535,16 +1535,6 @@ class Trajectory:
                 owner_name, array_name = name.split(".", 1)
                 arrays.setdefault(owner_name, {})[array_name] = value
         sim_values = arrays.pop("Simulator")
-        # A scene recreated from SceneDescription carries no sensor, so when replaying into a sensorless scene drop
-        # only recorded sensor owners (never recorded solver owners, so a solver mismatch still raises).
-        if not self._scene.sensors:
-            recorded_solvers = {k.split(".", 1)[0] for k in sim_values if k.endswith(".is_input_stale")}
-            systems = self._scene.sim.checkpoint_systems
-            arrays = {
-                name: owner_arrays
-                for name, owner_arrays in arrays.items()
-                if name in systems or name in recorded_solvers
-            }
         solvers = {
             solver_name: SolverCheckpoint(solver_arrays, {}, kinds) for solver_name, solver_arrays in arrays.items()
         }

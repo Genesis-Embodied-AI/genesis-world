@@ -1,18 +1,26 @@
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from typing import Any
 
+import numpy as np
 import torch
+from pydantic import GetCoreSchemaHandler
+from pydantic_core import core_schema
 
 import genesis as gs
 from genesis.utils.geom import spherical_to_cartesian
+from genesis.utils.misc import tensor_to_array
+from genesis.utils.serialization import Exporting, Loading, SerializationMixin
 
 
-@dataclass
-class RaycastPattern:
+class RaycastPattern(SerializationMixin):
     """
     Base class for raycast patterns.
     """
+
+    @classmethod
+    def __get_pydantic_core_schema__(cls, source_type: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
+        return core_schema.is_instance_schema(cls)
 
     def __init__(self):
         self._return_shape: tuple[int, ...] = self._get_return_shape()
@@ -51,6 +59,22 @@ class RaycastPattern:
     def ray_starts(self) -> torch.Tensor:
         return self._ray_starts
 
+    def export(self, exporting: Exporting) -> dict:
+        return {
+            "ray_starts": exporting.array(tensor_to_array(self._ray_starts, dtype=np.float64)),
+            "ray_dirs": exporting.array(tensor_to_array(self._ray_dirs, dtype=np.float64)),
+        }
+
+    @classmethod
+    def load(cls, raw: dict, loading: Loading) -> "RaycastPattern":
+        instance = cls.__new__(cls)
+        ray_starts = loading.array(raw["ray_starts"])
+        ray_dirs = loading.array(raw["ray_dirs"])
+        instance._return_shape = ray_starts.shape[:-1]
+        instance._ray_starts = torch.as_tensor(ray_starts, dtype=gs.tc_float, device=gs.device)
+        instance._ray_dirs = torch.as_tensor(ray_dirs, dtype=gs.tc_float, device=gs.device)
+        return instance
+
 
 # ============================== Generic Patterns ==============================
 
@@ -79,12 +103,30 @@ class GridPattern(RaycastPattern):
     ):
         if resolution < 1e-3:
             gs.raise_exception(f"Resolution should be at least 1e-3 (1mm). Got `{resolution}`.")
+        self._resolution = float(resolution)
+        self._size = (float(size[0]), float(size[1]))
+        self._direction = (float(direction[0]), float(direction[1]), float(direction[2]))
         self.coords = [
             torch.arange(-size / 2, size / 2 + gs.EPS, resolution, dtype=gs.tc_float, device=gs.device) for size in size
         ]
         self.direction = torch.tensor(direction, dtype=gs.tc_float, device=gs.device)
 
         super().__init__()
+
+    def export(self, exporting: Exporting) -> dict:
+        return {
+            "resolution": self._resolution,
+            "size": list(self._size),
+            "direction": list(self._direction),
+        }
+
+    @classmethod
+    def load(cls, raw: dict, loading: Loading) -> "GridPattern":
+        return cls(
+            resolution=raw["resolution"],
+            size=tuple(raw["size"]),
+            direction=tuple(raw["direction"]),
+        )
 
     def _get_return_shape(self) -> tuple[int, ...]:
         return (len(self.coords[0]), len(self.coords[1]))
@@ -180,9 +222,35 @@ class SphericalPattern(RaycastPattern):
             ):
                 gs.raise_exception(f"[{type(self).__name__}] FOV should be between 0 and 360. Got: {fov}.")
 
+        self._fov = tuple(
+            None if f is None else (tuple(float(v) for v in f) if isinstance(f, Sequence) else float(f)) for f in fov
+        )
+        self._n_points = tuple(None if n is None else int(n) for n in n_points)
+        self._angular_resolution = tuple(None if r is None else float(r) for r in angular_resolution)
+        self._angles = tuple(
+            None if a is None else tuple(float(v) for v in (tensor_to_array(a) if isinstance(a, torch.Tensor) else a))
+            for a in angles
+        )
         self.angles = _generate_uniform_angles(n_points, fov, angular_resolution, angles)
 
         super().__init__()
+
+    def export(self, exporting: Exporting) -> dict:
+        return {
+            "fov": [list(f) if isinstance(f, tuple) else f for f in self._fov],
+            "n_points": list(self._n_points),
+            "angular_resolution": list(self._angular_resolution),
+            "angles": [None if a is None else list(a) for a in self._angles],
+        }
+
+    @classmethod
+    def load(cls, raw: dict, loading: Loading) -> "SphericalPattern":
+        return cls(
+            fov=tuple(tuple(f) if isinstance(f, list) else f for f in raw["fov"]),
+            n_points=tuple(raw["n_points"]),
+            angular_resolution=tuple(raw["angular_resolution"]),
+            angles=tuple(None if a is None else tuple(a) for a in raw["angles"]),
+        )
 
     def _get_return_shape(self) -> tuple[int, ...]:
         return tuple(len(a) for a in self.angles)
@@ -235,7 +303,7 @@ class DepthCameraPattern(RaycastPattern):
         fov_horizontal: float = 90.0,
         fov_vertical: float | None = None,
     ):
-        self.width, self.height = res
+        self.width, self.height = int(res[0]), int(res[1])
 
         if self.width <= 0 or self.height <= 0:
             gs.raise_exception(f"[{type(self).__name__}] Image dimensions must be positive. Got: {res}")
@@ -258,12 +326,31 @@ class DepthCameraPattern(RaycastPattern):
         if cy is None:
             cy = self.height * 0.5
 
-        self.fx: float = fx
-        self.fy: float = fy
-        self.cx: float = cx
-        self.cy: float = cy
+        self.fx: float = float(fx)
+        self.fy: float = float(fy)
+        self.cx: float = float(cx)
+        self.cy: float = float(cy)
 
         super().__init__()
+
+    def export(self, exporting: Exporting) -> dict:
+        return {
+            "res": [self.width, self.height],
+            "fx": self.fx,
+            "fy": self.fy,
+            "cx": self.cx,
+            "cy": self.cy,
+        }
+
+    @classmethod
+    def load(cls, raw: dict, loading: Loading) -> "DepthCameraPattern":
+        return cls(
+            res=tuple(raw["res"]),
+            fx=raw["fx"],
+            fy=raw["fy"],
+            cx=raw["cx"],
+            cy=raw["cy"],
+        )
 
     def _get_return_shape(self) -> tuple[int, ...]:
         return (self.height, self.width)

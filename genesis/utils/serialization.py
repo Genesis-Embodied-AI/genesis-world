@@ -218,16 +218,67 @@ def _classes_by_name(expect) -> dict[str, type]:
     return by_name
 
 
+def _is_namedtuple(cls) -> bool:
+    """Tells whether 'cls' is a typing.NamedTuple subclass."""
+    return isinstance(cls, type) and issubclass(cls, tuple) and "_fields" in cls.__dict__
+
+
+def _value_seq_depth(value) -> int:
+    """Return how many sequence layers wrap 'value', 0 for a scalar, mapping, or NamedTuple."""
+    if not _is_sequence(type(value)) or _is_namedtuple(type(value)):
+        return 0
+    return 1 + (_value_seq_depth(value[0]) if value else 0)
+
+
+def _type_seq_depth(annotation) -> int:
+    """Return how many sequence layers 'annotation' declares, 0 for a non-sequence."""
+    annotation = _unwrap_annotation(annotation)
+    origin = typing.get_origin(annotation)
+    if not _is_sequence(origin):
+        return 0
+    args = typing.get_args(annotation)
+    return 1 + (_type_seq_depth(args[0]) if args else 0)
+
+
 def _deduce_union(expect, value):
     """Returns the argument of a union declaration that holds this value, or the declaration itself.
 
-    A scale states one factor or one per axis, so only the argument the value stands in states what its items are.
+    A scale states one factor or one per axis, a probe layout states one point per row or a grid, and a temperature
+    table keys on either a selector or the deprecated '-1' sentinel. Only the matching argument states what its items
+    are.
     """
     if typing.get_origin(expect) not in (types.UnionType, typing.Union):
         return expect
     args = [_unwrap_annotation(arg) for arg in _accepted_classes(expect)]
+    if _is_mapping(type(value)):
+        for arg in args:
+            if _is_mapping(typing.get_origin(arg) or arg):
+                return arg
+    # A dict on load (mappings travel as lists of pairs) or a declared-field instance on export belongs to the
+    # declared-field arms of the union, kept together so '@' tagging still disambiguates among them.
+    if isinstance(value, dict) or _has_declared_fields(type(value)):
+        field_args = [arg for arg in args if _has_declared_fields(arg)]
+        if field_args:
+            return field_args[0] if len(field_args) == 1 else typing.Union[tuple(field_args)]
+    depth = _value_seq_depth(value)
+    if depth > 0:
+        for arg in args:
+            if _type_seq_depth(arg) == depth:
+                return arg
     for arg in args:
-        if _is_sequence(typing.get_origin(arg) or arg) == _is_sequence(type(value)):
+        if typing.get_origin(arg) is typing.Literal and any(
+            type(value) is type(lit) and value == lit for lit in typing.get_args(arg)
+        ):
+            return arg
+    for arg in args:
+        if isinstance(arg, type) and type(value) is arg:
+            return arg
+    if isinstance(value, int) and not isinstance(value, bool):
+        for arg in args:
+            if arg is float:
+                return arg
+    for arg in args:
+        if _type_seq_depth(arg) == 0 and not _has_declared_fields(arg) and typing.get_origin(arg) is not typing.Literal:
             return arg
     return args[0]
 
@@ -243,11 +294,26 @@ def _is_mapping(cls) -> bool:
 
 
 def _has_declared_fields(expect) -> bool:
-    """Tells whether every class a declaration accepts travels field by field, as dataclasses and options do."""
+    """Tells whether every class a declaration accepts travels field by field, as dataclasses, NamedTuples and options do."""
     args = [_unwrap_annotation(arg) for arg in _accepted_classes(expect)]
     return bool(args) and all(
-        isinstance(arg, type) and (dataclasses.is_dataclass(arg) or issubclass(arg, Options)) for arg in args
+        isinstance(arg, type) and (dataclasses.is_dataclass(arg) or issubclass(arg, Options) or _is_namedtuple(arg))
+        for arg in args
     )
+
+
+def _holds_loaded_object(value) -> bool:
+    """Tells whether 'value' is or directly holds an already-loaded Options or SerializationMixin instance."""
+    if isinstance(value, (Options, SerializationMixin)):
+        return True
+    if isinstance(value, (list, tuple)):
+        return any(isinstance(item, (Options, SerializationMixin)) for item in value)
+    if isinstance(value, Mapping):
+        return any(
+            isinstance(k, (Options, SerializationMixin)) or isinstance(v, (Options, SerializationMixin))
+            for k, v in value.items()
+        )
+    return False
 
 
 def _layout(cls: type) -> list[str] | dict[str, int | str]:
@@ -398,7 +464,7 @@ def _export_value(value, expect, exported: "Exported"):
         return {"@class": type(value).__name__, "raw": held}
     if _has_declared_fields(expect):
         exported.classes.add(type(value))
-        given = vars(value)
+        given = value._asdict() if _is_namedtuple(type(value)) else vars(value)
         declared = _declared_fields(type(value))
         if issubclass(type(value), Options):
             # A field excluded from serialization is either derived when the option object is built (a shortcut
@@ -517,9 +583,7 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
             # its own load makes. The fields marked as given are the ones the user gave then, since one option
             # inherits from another only what the receiver left unset.
             for name, value in values.items():
-                if isinstance(value, Options) or (
-                    isinstance(value, (list, tuple)) and any(isinstance(item, Options) for item in value)
-                ):
+                if _holds_loaded_object(value):
                     continue
                 try:
                     values[name] = _field_check(cls, name).validate_python(value, context=_FROM_FILE)
@@ -532,6 +596,10 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
     if deduced is not expect:
         return _load_value(raw, deduced, loaded)
     origin = typing.get_origin(expect)
+    if origin is typing.Literal:
+        if not any(type(raw) is type(lit) and raw == lit for lit in typing.get_args(expect)):
+            gs.raise_exception(f"A Genesis file holds {raw!r} where {expect} was declared.")
+        return raw
     if _is_sequence(origin):
         args = typing.get_args(expect)
         if issubclass(origin, tuple) and len(args) > 1 and args[1] is not Ellipsis:

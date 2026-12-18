@@ -203,7 +203,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         return entity
 
     def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
-        return self._sensor_manager.create_sensor(sensor_options, anchor)
+        sensor = self._sensor_manager.create_sensor(sensor_options, anchor)
+        self.scene._desc.sensors.append(sensor.desc)
+        return sensor
 
     def read_sensors(
         self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False

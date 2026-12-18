@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
 
 import numpy as np
@@ -19,6 +20,7 @@ from genesis.engine.render_context import RenderContext, ScopedRenderContext, Sh
 from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
+from genesis.options.sensors import SensorOptions
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumericType
 from genesis.utils.data import (
@@ -51,11 +53,11 @@ from genesis.utils.ring_buffer import RingCursor, TensorRingBuffer
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SolverCheckpoint
-    from genesis.options.sensors.options import SensorOptions
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
     from .sensor_manager import SensorManager
@@ -804,6 +806,61 @@ class SharedSensorContext(ABC):
         """Release the resources the context holds when the scene is torn down."""
 
 
+@dataclass
+class SensorAnchor(ABC):
+    """Describe what a sensor is attached to, so a scene recreated from its description can re-attach it.
+
+    Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
+    ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
+    """
+
+    @abstractmethod
+    def resolve(self, scene: "Scene") -> Any:
+        """Return the runtime anchor object in ``scene`` that this description names."""
+
+    @staticmethod
+    def from_target(anchor: "Entity | KinematicLink | None") -> "SensorAnchor | None":
+        """Build the serializable ``SensorAnchor`` for a runtime anchor target."""
+        if anchor is None:
+            return None
+        if isinstance(anchor, Entity):
+            return EntityAnchor(entity_name=anchor.name)
+        return LinkAnchor(entity_name=anchor.entity.name, link_idx_local=anchor.idx_local)
+
+
+@dataclass
+class EntityAnchor(SensorAnchor):
+    """Attach a sensor to an entity as a whole, identified by its scene name."""
+
+    entity_name: str
+
+    def resolve(self, scene: "Scene") -> Entity:
+        return scene.get_entity(name=self.entity_name)
+
+
+@dataclass
+class LinkAnchor(SensorAnchor):
+    """Attach a sensor to one link of a kinematic entity, identified by entity name and local link index."""
+
+    entity_name: str
+    link_idx_local: int
+
+    def resolve(self, scene: "Scene") -> "KinematicLink":
+        return scene.get_entity(name=self.entity_name).links[self.link_idx_local]
+
+
+@dataclass
+class SensorDescription:
+    """Describe one sensor as it was added to a scene: its options and what it is attached to.
+
+    ``anchor`` is None for a static sensor, or a ``SensorAnchor`` describing the entity, link, or other scene target
+    the sensor is attached to.
+    """
+
+    options: SensorOptions
+    anchor: SensorAnchor | None = None
+
+
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
 ArrayT = TypeVar("ArrayT", bound="SensorArray")
 DataT = typing_extensions.TypeVar("DataT", default=torch.Tensor, covariant=True)
@@ -874,6 +931,15 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         # Per-array ordinal insertion index (matches `array.sensors[sensor.idx_local] is sensor`, like
         # `Entity.idx_local`).
         self._idx_local: int = self._array.n_sensors
+        self._desc: SensorDescription = SensorDescription(
+            options=self._options,
+            anchor=SensorAnchor.from_target(anchor),
+        )
+
+    @property
+    def desc(self) -> SensorDescription:
+        """The description this sensor was created from."""
+        return self._desc
 
     @property
     def render_context(self) -> ScopedRenderContext | None:
