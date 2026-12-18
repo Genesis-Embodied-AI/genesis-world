@@ -353,6 +353,13 @@ def triangle_face_normal(v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.
     return gu.qd_normalize((v1 - v0).cross(v2 - v0), eps)
 
 
+@qd.func
+def func_is_candidate_geom(i_s: int, i_g: int, i_b: int, candidate_geoms: CandidateGeoms) -> bool:
+    """Return whether the queries of a sensor may reach a geom in an environment (see CandidateGeoms)."""
+    i_b_ = i_b if candidate_geoms.is_candidate.shape[2] > 1 else 0
+    return candidate_geoms.is_candidate[i_s, i_g, i_b_]
+
+
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def kernel_cast_ray(
@@ -625,8 +632,7 @@ class RayTriangles:
     def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
         is_kept = True
         if qd.static(self.has_candidate_geoms):
-            i_b_ = i_b if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
-            is_kept = self.candidate_geoms.is_candidate[i_query, i_inst, i_b_]
+            is_kept = func_is_candidate_geom(i_query, i_inst, i_b, self.candidate_geoms)
         return is_kept
 
     @qd.func
@@ -752,8 +758,7 @@ class ClosestTriangles:
     @qd.func
     def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
         i_s = self.queries.sensor_idx[i_query]
-        i_b_ = i_b if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
-        return self.candidate_geoms.is_candidate[i_s, i_inst, i_b_]
+        return func_is_candidate_geom(i_s, i_inst, i_b, self.candidate_geoms)
 
     @qd.func
     def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
