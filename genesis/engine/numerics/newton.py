@@ -306,6 +306,16 @@ class LineSearchHandlers(HandlerGroup):
         return is_converged, is_failed
 
 
+@qd.data_oriented
+class StateEvolutionHandlers(HandlerGroup):
+    """Handlers updating their own history after a Newton solve is accepted."""
+
+    @qd.func(requires_top_level=True)
+    def func_evolve(self, envs: NewtonEnvsState, errno: qd.Tensor):
+        for handler in qd.static(self.items):
+            handler.func_evolve(envs, errno)
+
+
 class NewtonStages:
     """Build-time registry of per-stage `HandlerGroup`s wired into the Newton solver kernels."""
 
@@ -318,6 +328,7 @@ class NewtonStages:
         self.kkt = KKTHandlers()
         self.krylov_blocks = KrylovBlockHandlers()
         self.line_search = LineSearchHandlers()
+        self.state_evolutions = StateEvolutionHandlers()
 
 
 # ------------------------------------------------------------------------------------
@@ -687,12 +698,15 @@ def kernel_line_search(
 
 
 @qd.kernel(graph=True)
-def kernel_commit_newton_solve(newton_state: NewtonState, dof_handlers: qd.template(), errno: qd.Tensor):
-    """Flag non-finite failures in errno and commit the solved state of every DOF handler."""
+def kernel_commit_newton_solve(
+    newton_state: NewtonState, dof_handlers: qd.template(), state_evolution_handlers: qd.template(), errno: qd.Tensor
+):
+    """Flag non-finite failures in errno, commit the solved state of every DOF handler, then evolve histories."""
     for i_b in range(newton_state.envs.is_active.shape[0]):
         if newton_state.envs.failure[i_b] == NEWTON_FAILURE.NON_FINITE:
             qd.atomic_or(errno[i_b], int(NEWTON_ERROR_CODE.INVALID_SOLVE_NAN))
     dof_handlers.func_commit_solve(newton_state.envs, errno)
+    state_evolution_handlers.func_evolve(newton_state.envs, errno)
 
 
 @qd.kernel(graph=True, fastcache=True)
