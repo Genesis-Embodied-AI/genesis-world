@@ -303,6 +303,10 @@ class DepthCameraPattern(RaycastPattern):
         fov_horizontal: float = 90.0,
         fov_vertical: float | None = None,
     ):
+        if len(res) != 2 or not all(
+            isinstance(d, (int, np.integer)) and not isinstance(d, (bool, np.bool_)) for d in res
+        ):
+            gs.raise_exception(f"[{type(self).__name__}] Image dimensions must be two integers. Got: {res}")
         self.width, self.height = int(res[0]), int(res[1])
 
         if self.width <= 0 or self.height <= 0:
