@@ -329,8 +329,9 @@ def test_geometry_change_tracking_and_intersection_check(show_viewer, cloth_grid
 
 @pytest.mark.required
 @pytest.mark.precision("64")
+@pytest.mark.parametrize("has_ground", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_static_rigid_proxy_cloth_drape(show_viewer, cloth_grid_mesh):
+def test_static_rigid_proxy_cloth_drape(has_ground, show_viewer, cloth_grid_mesh):
     N_STEPS = 30
     BOX_Z = 0.10
     BOX_HALF = 0.08
@@ -351,9 +352,10 @@ def test_static_rigid_proxy_cloth_drape(show_viewer, cloth_grid_mesh):
         ),
         show_viewer=show_viewer,
     )
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
+    if has_ground:
+        scene.add_entity(
+            morph=gs.morphs.Plane(),
+        )
     scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0, 0.0, BOX_Z),

@@ -642,19 +642,18 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
     def data(self) -> Iterator[DataItem | ConfigItem]:
         if not self._is_active:
             return
-        assert (
-            self._errno_data is not None
-            and self._newton_state is not None
-            and self._fem_system is not None
-            and self._contact_system is not None
-        )
-        yield from iter_data(self, "_errno_data")
-        yield from iter_data(self, "_newton_state")
-        yield from self._fem_system.iter_fixed_data()
+        # A build interrupted by an error leaves the later systems unbuilt, and their data unallocated
+        if self._errno_data is not None:
+            yield from iter_data(self, "_errno_data")
+        if self._newton_state is not None:
+            yield from iter_data(self, "_newton_state")
+        if self._fem_system is not None:
+            yield from self._fem_system.iter_fixed_data()
         for term in self._fem_terms:
             yield from term.iter_fixed_data()
         if self._rigid_solver_adapter is not None:
             yield from self._rigid_solver_adapter.iter_fixed_data()
         if self._rigid_contact_proxy_system is not None:
             yield from self._rigid_contact_proxy_system.iter_fixed_data()
-        yield from self._contact_system.iter_fixed_data()
+        if self._contact_system is not None:
+            yield from self._contact_system.iter_fixed_data()
