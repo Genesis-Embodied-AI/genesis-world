@@ -1,9 +1,13 @@
 import numpy as np
 import pytest
 import torch
+
+import igl
 import trimesh
 
 import genesis as gs
+from genesis.utils.misc import tensor_to_array
+from genesis.utils.morph_generator import link_shell
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -134,8 +138,15 @@ def test_particle_constraints(show_viewer, tol):
     pos_diff = torch.tensor([0.2, 0, 0], device=gs.device)
     rigid_box.set_pos(initial_rigid_pos + pos_diff, zero_velocity=False)
 
-    # Particles attached to a link translating at the velocity they share move rigidly with it
-    mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
+    # Particles attached to a link translating at the velocity they share move rigidly with it, in the environment
+    # attaching them alone
+    for stiffness in (0.0, float("inf")):
+        with pytest.raises(gs.GenesisException, match="positive and finite"):
+            mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=stiffness)
+    with pytest.raises(gs.GenesisException, match="out of range"):
+        mpm_follower.set_particle_constraints(True, scene.rigid_solver.n_links, stiffness=1e3)
+    follower_mask = np.array([[True], [False]]).repeat(mpm_follower.n_particles, axis=1)
+    mpm_follower.set_particle_constraints(follower_mask, moving_box.links[0].idx, stiffness=1e3)
     moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
     mpm_follower.set_velocity((1.0, 0.0, 0.0))
     follower_pos_0 = mpm_follower.get_particles_pos()
@@ -158,7 +169,8 @@ def test_particle_constraints(show_viewer, tol):
     moving_box_disp = moving_box.get_pos() - moving_box_pos_0
     assert_allclose(moving_box_disp, (30 * scene.dt, 0.0, 0.0), tol=tol)
     follower_offset = mpm_follower.get_particles_pos() - follower_pos_0 - moving_box_disp[:, None]
-    assert_allclose(follower_offset[..., :2], 0.0, tol=tol)
+    assert_allclose(follower_offset[0, :, :2], 0.0, tol=tol)
+    assert_allclose(mpm_follower.get_particles_vel()[1, :, 2], -GRAVITY * 30 * scene.dt, tol=tol)
 
     # The held particles zero the cells they touch once every particle scattered into them, whatever the order of the
     # particles, so the sides of the block sag alike
@@ -169,11 +181,210 @@ def test_particle_constraints(show_viewer, tol):
         tol=tol,
     )
 
+    # Detached particles fall freely, the link no longer holding them
+    mpm_follower.remove_particle_constraints()
+    follower_vel_z = mpm_follower.get_particles_vel()[..., 2]
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2] - follower_vel_z, -GRAVITY * N_STEPS * scene.dt, tol=tol)
+
     # Restoring the checkpoint brings back unconstrained particles, which fall freely
+    mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=1e3)
     scene.sim.__setstate__(checkpoint_unconstrained)
     for _ in range(N_STEPS):
         scene.step()
-    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=tol)
+
+
+@pytest.mark.required
+def test_link_attachment(show_viewer):
+    THICKNESS = 0.05
+    GRAVITY = 9.81
+    SPINNER_BLOCK_VEL = 0.5
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=3e-3,
+            substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(0.0, 0.0, -0.2),
+            upper_bound=(1.0, 1.0, 1.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, 1.3, 0.5),
+            camera_lookat=(0.5, 0.5, 0.2),
+            camera_fov=40,
+        ),
+        show_viewer=show_viewer,
+    )
+    robot = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(0.45, 0.45, 0.2),
+            scale=0.2,
+            fixed=True,
+        ),
+        material=gs.materials.Rigid(
+            gravity_compensation=1.0,
+        ),
+        name="arm",
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.15, 0.15, 0.1),
+            size=(0.05, 0.05, 0.05),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    far_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(3.0, 0.45, 0.2),
+            size=(0.05, 0.05, 0.05),
+            fixed=True,
+        ),
+    )
+    arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
+    with pytest.raises(gs.GenesisException, match="thickness"):
+        link_shell(arm_links, thickness=0.0)
+    with pytest.raises(gs.GenesisException, match="non-empty"):
+        link_shell([], thickness=THICKNESS)
+    # A thin shell spans too many nodes, the thinnest one more than a 64-bit integer counts
+    for thickness in (1e-3, 1e-9):
+        with pytest.raises(gs.GenesisException, match="too large"):
+            link_shell(arm_links, thickness=thickness)
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        link_shell(robot.links, thickness=THICKNESS)
+    # Links far apart wrap in a shell around each of them, the space between them costing nothing whatever its size
+    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=3e-3).files[0].vertices
+    far_shell_verts_x = shell_verts[shell_verts[:, 0] > 2.0, 0]
+    assert (shell_verts[:, 0] < 1.0).any()
+    assert_allclose((far_shell_verts_x.min(), far_shell_verts_x.max()), (3.0 - 0.028, 3.0 + 0.028), atol=1e-3)
+    skin = scene.add_entity(
+        morph=link_shell(arm_links, thickness=THICKNESS),
+        material=gs.materials.MPM.Elastic(),
+    )
+    with pytest.raises(gs.GenesisException, match="rigid entity"):
+        skin.attach(cube)
+    other_robot = gs.Scene().add_entity(morph=gs.morphs.URDF(file="urdf/simple/two_link_arm.urdf"))
+    with pytest.raises(gs.GenesisException, match="own scene"):
+        skin.attach(other_robot)
+    late_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(3.0, 1.0, 0.2),
+            size=(0.05, 0.05, 0.05),
+            fixed=True,
+        ),
+    )
+    with pytest.raises(gs.GenesisException, match="added to the scene before"):
+        skin.attach(late_box)
+    # Blocks held by all their particles from a fixed link, each spring stretched by the weight of its particle alone,
+    # since the block translates as a whole
+    blocks_stiffness = (1e2, 4e2)
+    blocks = []
+    for i, stiffness in enumerate(blocks_stiffness):
+        block = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.8 + 0.1 * i, 0.15, 0.6),
+                size=(0.04, 0.04, 0.04),
+            ),
+            material=gs.materials.MPM.Elastic(),
+        )
+        block.attach(late_box, stiffness=stiffness)
+        blocks.append(block)
+    spinner = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, 0.8, 0.7),
+            size=(0.05, 0.05, 0.05),
+        ),
+        material=gs.materials.Rigid(
+            rho=1e4,
+        ),
+    )
+    spinner_block = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, 0.845, 0.7),
+            size=(0.03, 0.03, 0.03),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    spinner_block.attach(spinner)
+    for stiffness in (0.0, float("inf")):
+        with pytest.raises(gs.GenesisException, match="positive and finite"):
+            skin.attach(robot, stiffness=stiffness)
+    links_name = [link.name for link in arm_links]
+    # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        skin.attach(robot, parent_links_name=[link.name for link in robot.links])
+    skin.attach(robot, parent_links_name=links_name[1])
+    skin.attach(robot)
+    skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
+    scene.build(n_envs=3)
+    # The springs of the first block take the stiffness of the second one in the second environment alone
+    block_mask = np.array([[False], [True], [False]]).repeat(blocks[0].n_particles, axis=1)
+    blocks[0].set_particle_constraints(block_mask, late_box.links[0].idx, stiffness=blocks_stiffness[1])
+    spinner_block.set_velocity((SPINNER_BLOCK_VEL, 0.0, 0.0))
+    # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
+    # inactive skin neither weighs on the links nor moves
+    cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
+    skin.set_particles_active(gs.INACTIVE, envs_idx=[2])
+
+    # The link each particle is attached to is the one nearest to it as the scene builds
+    links_dist = np.stack(
+        [
+            igl.signed_distance(
+                skin.init_particles, tensor_to_array(link.geoms[0].get_verts())[0], link.geoms[0].init_faces
+            )[0]
+            for link in arm_links
+        ]
+    )
+    particles_link = links_dist.argmin(axis=0)
+    assert (np.bincount(particles_link, minlength=len(arm_links)) > 0).all()
+
+    # The weight of the skin turns the arm down about its base hinge, through the reaction of the springs on the links
+    for _ in range(10):
+        scene.step()
+    assert robot.get_qpos()[0, 0] > 5e-3
+    assert_equal(robot.get_qpos()[1], robot.get_qpos()[0])
+    assert_equal(robot.get_qpos()[2], 0.0)
+
+    # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
+    for _ in range(50):
+        robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0], [4.0, -4.0]])
+        scene.step()
+    assert (robot.get_qpos().abs() > 0.1).all()
+    assert_equal(skin.get_particles_vel()[2], 0.0)
+    # The springs pull the free box at the points the particles are attached to, off its center of mass, and the
+    # momentum they give it along the push is the momentum the block loses
+    assert (spinner.get_ang()[..., 2] < -0.2).all()
+    spinner_block_momentum_x = spinner_block.get_mass() * spinner_block.get_particles_vel()[..., 0].mean(dim=-1)
+    spinner_momentum_x = spinner.get_mass() * spinner.get_vel()[..., 0]
+    assert_allclose(
+        spinner_momentum_x + spinner_block_momentum_x, SPINNER_BLOCK_VEL * spinner_block.get_mass(), atol=1e-7
+    )
+
+    # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
+    # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)
+    substep_dt = scene.sim.substep_dt
+    sag_atol = 1e-15 if gs.np_float == np.float64 else 5e-7
+    blocks_envs_stiffness = np.array(blocks_stiffness)[:, None, None].repeat(scene.n_envs, axis=1)
+    blocks_envs_stiffness[0, 1] = blocks_stiffness[1]
+    for block, stiffness in zip(blocks, blocks_envs_stiffness):
+        particle_mass = tensor_to_array(block.get_mass())[:, None] / block.n_particles
+        damping = 2.0 * np.sqrt(stiffness * particle_mass)
+        block_sag = block.init_particles[:, 2] - tensor_to_array(block.get_particles_pos())[..., 2]
+        block_sag_0 = GRAVITY * (particle_mass + substep_dt * damping + substep_dt**2 * stiffness) / stiffness
+        assert_allclose(block_sag, block_sag_0.repeat(block.n_particles, axis=-1), atol=sag_atol)
+
+    # Each particle keeps its distance to the geom of the link it is attached to, up to the stretch of its spring
+    particles_pos = tensor_to_array(skin.get_particles_pos())
+    for i_l, link in enumerate(arm_links):
+        geom_verts = tensor_to_array(link.geoms[0].get_verts())
+        for i_b in range(2):
+            link_particles_pos = particles_pos[i_b, particles_link == i_l]
+            particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
+            assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
 
 
 @pytest.mark.required

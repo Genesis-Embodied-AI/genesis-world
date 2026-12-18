@@ -273,10 +273,7 @@ class InteractiveScene:
         coupled_pairs = [
             (parent_name, name) for name, desc in entities_desc_prev.items() for parent_name in desc.coupled_entities
         ]
-        owned_pairs = [
-            (part_name, name) for name, desc in entities_desc_prev.items() for part_name in desc.owned_entities
-        ]
-        for parent_name, child_name in (*coupled_pairs, *owned_pairs):
+        for parent_name, child_name in coupled_pairs:
             if (
                 parent_name in entities_desc_reusable
                 and child_name in entities_desc_reusable
@@ -286,8 +283,7 @@ class InteractiveScene:
 
         # Drop descriptions whose cross-entity links broke. A coupled child is invalidated when its parent is not
         # reusable, and a root coupled parent is invalidated once none of its coupled children remain reusable (so its
-        # alignment is recomputed cleanly while preserving surviving sibling attachments). A composite entity is
-        # invalidated when any of its owned parts is not reusable.
+        # alignment is recomputed cleanly while preserving surviving sibling attachments).
         while True:
             active_coupled_parents = {
                 parent_name for parent_name, child_name in coupled_pairs if child_name in entities_desc_reusable
@@ -304,24 +300,10 @@ class InteractiveScene:
                 and not entities_desc_prev[parent_name].coupled_entities
                 and parent_name not in active_coupled_parents
             )
-            broken_entity_names.update(
-                owner_name
-                for part_name, owner_name in owned_pairs
-                if owner_name in entities_desc_reusable and part_name not in entities_desc_reusable
-            )
             if not broken_entity_names:
                 break
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
-
-        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries
-        # FIXME: Editing an owned part spec directly while keeping its composite entity's spec unchanged drops the part
-        # edit because the composite entity recreates its owned parts from its own spec.
-        skipped_entity_names = {
-            part_name
-            for part_name, owner_name in owned_pairs
-            if owner_name in entities_spec and owner_name not in entities_desc_reusable
-        }
 
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
         # blocks on_draw so it never draws the scene while it is being torn down, rebuilt and re-pointed. No-op when
@@ -342,8 +324,6 @@ class InteractiveScene:
                 # Re-register the pre-step callback: the in-place re-init cleared Scene's callback list.
                 scene.register_pre_step_callback(self._pre_step)
                 for name, spec in entities_spec.items():
-                    if name in skipped_entity_names:
-                        continue
                     desc = entities_desc_reusable.get(name)
                     # A stage-level USD morph (prim_path is None) describes a whole stage of entities, so add_stage
                     # parses and adds them without a name. Every other morph is a single entity added by name.
