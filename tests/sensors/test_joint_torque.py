@@ -6,7 +6,7 @@ import torch
 
 import genesis as gs
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.fixture(scope="session")
@@ -88,6 +88,11 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
             dofs_idx_local=gs.indices.Joint.named("j3", "j4"),
         )
     )
+    legacy_sensor = scene.add_sensor(
+        gs.sensors.JointTorque(
+            entity_idx=pendulums.idx,
+        )
+    )
     with pytest.raises(gs.GenesisException, match="link_idx_local"):
         gs.sensors.JointTorque(link_idx_local=0)
     scene.build(n_envs=n_envs)
@@ -117,6 +122,7 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
         tau_s = sensor.read()
         tau_ctrl = pendulums.get_dofs_control_force()
         assert_allclose(damped_sensor.read(), tau_s[..., 3:], tol=gs.EPS)
+        assert_equal(legacy_sensor.read(), tau_s)
 
         # Newton ground truth: the sensor reads the physical effort reaching each link.
         tau_phys = effective_inertia * qacc_num + MASS * GRAVITY * LENGTH * torch.sin(theta_before)
