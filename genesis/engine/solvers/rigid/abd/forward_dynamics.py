@@ -289,10 +289,12 @@ def func_mass_mat_assemble_tree_cooperative(
     env-innermost in global memory, so every lane would read its own memory sector, once per pair the vector enters.
     """
     MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
-    sh_f_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
-    sh_f_vel = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
-    sh_cdof_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
-    sh_cdof_vel = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
+    sh_dofs = qd.Struct(
+        f_ang=qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float),
+        f_vel=qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float),
+        cdof_ang=qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float),
+        cdof_vel=qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float),
+    )
 
     # Assemble each mass block of the tree over its full lower triangle (see dofs_mass_block_start in rigid/data.py).
     # mass_parent_mask zeroes the within-block ancestor gaps.
@@ -311,10 +313,10 @@ def func_mass_mat_assemble_tree_cooperative(
                         cdof_ang = dyn_state.dofs.cdof_ang[i_d_start + i_d_, i_b]
                         cdof_vel = dyn_state.dofs.cdof_vel[i_d_start + i_d_, i_b]
                         for i in qd.static(range(3)):
-                            sh_f_ang[i_d_, i] = f_ang[i]
-                            sh_f_vel[i_d_, i] = f_vel[i]
-                            sh_cdof_ang[i_d_, i] = cdof_ang[i]
-                            sh_cdof_vel[i_d_, i] = cdof_vel[i]
+                            sh_dofs.f_ang[i_d_, i] = f_ang[i]
+                            sh_dofs.f_vel[i_d_, i] = f_vel[i]
+                            sh_dofs.cdof_ang[i_d_, i] = cdof_ang[i]
+                            sh_dofs.cdof_vel[i_d_, i] = cdof_vel[i]
                 qd.simt.block.sync()
 
             n_lower_tri = n_dofs_block * (n_dofs_block + 1) // 2
@@ -330,8 +332,8 @@ def func_mass_mat_assemble_tree_cooperative(
                     M_ij = gs.qd_float(0.0)
                     if qd.static(rigid_config.is_mass_matrix_in_shared):
                         for i in qd.static(range(3)):
-                            M_ij = M_ij + sh_f_ang[i_d_, i] * sh_cdof_ang[j_d_, i]
-                            M_ij = M_ij + sh_f_vel[i_d_, i] * sh_cdof_vel[j_d_, i]
+                            M_ij = M_ij + sh_dofs.f_ang[i_d_, i] * sh_dofs.cdof_ang[j_d_, i]
+                            M_ij = M_ij + sh_dofs.f_vel[i_d_, i] * sh_dofs.cdof_vel[j_d_, i]
                     else:
                         M_ij = dyn_state.dofs.f_ang[i_d, i_b].dot(dyn_state.dofs.cdof_ang[j_d, i_b])
                         M_ij = M_ij + dyn_state.dofs.f_vel[i_d, i_b].dot(dyn_state.dofs.cdof_vel[j_d, i_b])

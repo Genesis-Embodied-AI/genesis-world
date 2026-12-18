@@ -255,28 +255,6 @@ class VERTEX_DOF_SUM(IntEnum):
     D2_ELLA_D_ALPHA2 = 2
     D_ELL_D_ALPHA = 3
 
-    @staticmethod
-    def of_op(op: VERTEX_DOF_OP) -> tuple[int, ...]:
-        """Return the sums an operation writes (see VERTEX_DOF_OP)."""
-        coarse_rhs = tuple(range(VERTEX_DOF_SUM.COARSE_RHS, VERTEX_DOF_SUM.COARSE_RHS + 6))
-        match op:
-            case VERTEX_DOF_OP.GRADIENT:
-                return (VERTEX_DOF_SUM.GRAD_NORM_SQ, VERTEX_DOF_SUM.MOMENTUM_NORM_SQ, VERTEX_DOF_SUM.IMPULSE_NORM_SQ)
-            case VERTEX_DOF_OP.PCG_INIT | VERTEX_DOF_OP.PCG_UPDATE:
-                return (VERTEX_DOF_SUM.RTZ, *coarse_rhs)
-            case VERTEX_DOF_OP.PCG_SEARCH_DIRECTION:
-                return ()
-            case VERTEX_DOF_OP.PCG_PTAP:
-                return (VERTEX_DOF_SUM.PTAP,)
-            case VERTEX_DOF_OP.LINESEARCH_INIT:
-                return (VERTEX_DOF_SUM.SLOPE,)
-            case VERTEX_DOF_OP.ENERGY:
-                return (VERTEX_DOF_SUM.ENERGY, VERTEX_DOF_SUM.ENERGY_SCALE)
-            case VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2:
-                return (VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2,)
-            case VERTEX_DOF_OP.LINESEARCH_VELOCITY:
-                return (VERTEX_DOF_SUM.D_ELL_D_ALPHA,)
-
 
 class CONSTRAINT_SUM(IntEnum):
     """
@@ -287,17 +265,6 @@ class CONSTRAINT_SUM(IntEnum):
     D_ELL_D_ALPHA = 0
     D2_ELL_D_ALPHA2 = 1
     ENERGY = 2
-
-    @staticmethod
-    def of_op(op: CONSTRAINT_OP) -> tuple[int, ...]:
-        """Return the sums an operation writes (see CONSTRAINT_OP)."""
-        match op:
-            case CONSTRAINT_OP.LINE_DERIVATIVES:
-                return (CONSTRAINT_SUM.D_ELL_D_ALPHA, CONSTRAINT_SUM.D2_ELL_D_ALPHA2)
-            case CONSTRAINT_OP.ENERGY:
-                return (CONSTRAINT_SUM.ENERGY,)
-            case CONSTRAINT_OP.GRADIENT_HESSIAN | CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT | CONSTRAINT_OP.SEARCH_DIRECTION:
-                return ()
 
 
 # The vertices and elements of the tetrahedral volume meshes of the rigid geoms
@@ -3190,11 +3157,11 @@ def func_update_envs_active(
             # so that a large entity spreads over the lanes. The norms of the environment add up those of its bodies,
             # each in a fixed order.
             n_tree_rounds = (n_trees + N_LANES - 1) // N_LANES
-            norms_sq = qd.Vector.zero(gs.qd_float, 3)
+            norms_sq = qd.Struct(grad=gs.qd_float(0.0), momentum=gs.qd_float(0.0))
             residual_max = gs.qd_float(0.0)
             is_body_active = False
             for i_round in range(n_tree_rounds + n_entities):
-                body_norms_sq = qd.Vector.zero(gs.qd_float, 3)
+                body_norms_sq = qd.Struct(grad=gs.qd_float(0.0), momentum=gs.qd_float(0.0), impulse=gs.qd_float(0.0))
                 if i_round < n_tree_rounds:
                     if qd.static(sap_config.has_rigid):
                         i_t = i_round * N_LANES + i_lane
@@ -3205,47 +3172,49 @@ def func_update_envs_active(
                                 grad = sap_state.rigid_dofs.grad[i_d, i_b]
                                 v = sap_state.rigid_dofs.v[i_d, i_b]
                                 impulse = sap_state.rigid_dofs.impulse[i_d, i_b]
-                                body_norms_sq = body_norms_sq + qd.Vector(
-                                    [grad**2 / mass, v**2 * mass, impulse**2 / mass]
-                                )
-                        norms_sq = norms_sq + body_norms_sq
+                                body_norms_sq.grad = body_norms_sq.grad + grad**2 / mass
+                                body_norms_sq.momentum = body_norms_sq.momentum + v**2 * mass
+                                body_norms_sq.impulse = body_norms_sq.impulse + impulse**2 / mass
+                        norms_sq.grad = norms_sq.grad + body_norms_sq.grad
+                        norms_sq.momentum = norms_sq.momentum + body_norms_sq.momentum
                 else:
                     if qd.static(sap_config.has_fem):
                         i_e = i_round - n_tree_rounds
-                        body_norms_sq = func_units_total_per_env(
+                        entity_norms_sq = func_units_total_per_env(
                             i_b,
                             sap_info.entities_unit_start[i_e],
                             sap_info.entities_unit_start[i_e + 1],
-                            VERTEX_DOF_SUM.GRAD_NORM_SQ,
+                            qd.static(VERTEX_DOF_SUM.GRAD_NORM_SQ),
                             i_lane,
                             sap_state,
                             n_lanes=N_LANES,
                             n_sums=3,
                         )
+                        body_norms_sq.grad = entity_norms_sq[0]
+                        body_norms_sq.momentum = entity_norms_sq[1]
+                        body_norms_sq.impulse = entity_norms_sq[2]
                         # Every lane holds the sums of the entity, which the first one alone adds to those of the lanes
                         if i_lane == 0:
-                            norms_sq = norms_sq + body_norms_sq
+                            norms_sq.grad = norms_sq.grad + body_norms_sq.grad
+                            norms_sq.momentum = norms_sq.momentum + body_norms_sq.momentum
                 # The momentum and the impulses of a body scale its own tolerance, so that a light body next to a large
                 # correction converges as well. The sums are squared norms, compared as norms like the tolerances.
-                grad_norm_sq = body_norms_sq[VERTEX_DOF_SUM.GRAD_NORM_SQ]
-                scale_norm_sq = qd.max(
-                    body_norms_sq[VERTEX_DOF_SUM.MOMENTUM_NORM_SQ], body_norms_sq[VERTEX_DOF_SUM.IMPULSE_NORM_SQ]
-                )
-                if qd.sqrt(grad_norm_sq) > atol + rtol * qd.sqrt(scale_norm_sq):
+                scale_norm_sq = qd.max(body_norms_sq.momentum, body_norms_sq.impulse)
+                if qd.sqrt(body_norms_sq.grad) > atol + rtol * qd.sqrt(scale_norm_sq):
                     is_body_active = True
                 residual_max = qd.max(
-                    residual_max, qd.sqrt(grad_norm_sq / qd.max(scale_norm_sq, sap_info.PRECISION[None]))
+                    residual_max, qd.sqrt(body_norms_sq.grad / qd.max(scale_norm_sq, sap_info.PRECISION[None]))
                 )
             if qd.static(N_LANES > 1):
-                for i in qd.static(range(3)):
-                    norms_sq[i] = su.qd_block_sum(norms_sq[i])
+                norms_sq.grad = su.qd_block_sum(norms_sq.grad)
+                norms_sq.momentum = su.qd_block_sum(norms_sq.momentum)
                 is_body_active = su.qd_block_any(is_body_active)
                 residual_max = su.qd_block_max(residual_max)
             # The tolerance of the environment scales with its momentum alone: the impulses holding a resting body
             # against gravity would otherwise dominate it, leaving the slow motions of that body under the threshold so
             # that they never damp out.
-            norm_threshold = atol + rtol * qd.sqrt(norms_sq[VERTEX_DOF_SUM.MOMENTUM_NORM_SQ])
-            is_active = is_body_active or qd.sqrt(norms_sq[VERTEX_DOF_SUM.GRAD_NORM_SQ]) >= norm_threshold
+            norm_threshold = atol + rtol * qd.sqrt(norms_sq.momentum)
+            is_active = is_body_active or qd.sqrt(norms_sq.grad) >= norm_threshold
             if i_lane == 0:
                 sap_state.envs.is_active[i_b] = is_active
                 sap_state.envs.relative_residual[i_b] = residual_max
@@ -3423,15 +3392,15 @@ def func_link_point_jacobian_product(
 
 
 @qd.func
-def func_link_point_delassus(
+def _func_link_point_delassus(
     i_l1: int,
     i_l2: int,
     i_b: int,
     i_lane: int,
     i_d_start: int,
     pos: qd.types.vector(3),
-    chains_dof_idx: qd.Tensor,
-    chains_LinvTJT: qd.Tensor,
+    chains_dof_idx: qd.template(),
+    chains_LinvTJT: qd.template(),
     dofs_state: DofsState,
     links_state: LinksState,
     links_info: LinksInfo,
@@ -3440,24 +3409,6 @@ def func_link_point_delassus(
     max_dofs: int,
     mode: int,
 ):
-    """
-    Return the Delassus operator J M^-1 J^T in the world frame of a point attached to two links.
-
-    J is the Jacobian of the velocity of the point `pos` attached to the link i_l1 minus the one of the same point
-    attached to the link i_l2 (-1 for none) for `mode` 0, of their angular velocities for `mode` 1, and for `mode` 2 + s
-    of the sum of the velocity and of the angular velocity shifted by s rows, row k summing the linear row k and the
-    angular row (k + s) % 3. The diagonal of the last three gives the operator coupling the two velocities (see
-    LinkEqualityHandler.func_compute_delassus). With the factorization M = L^T D L of the mass matrix, J M^-1 J^T =
-    (L^-T J^T)^T D^-1 L^-T J^T. The rows of L only couple a dof to its ancestors, so that L^-T J^T is nonzero at the
-    dofs of the two kinematic chains alone. The func walks each chain from its link to the root, the dofs in decreasing
-    order, computing the rows of each chain apart and their cross terms at the dofs both chains share.
-
-    The dofs of the chains and their rows of L^-T J^T take the `max_dofs` slots of each chain from i_d_start in
-    `chains_dof_idx` and `chains_LinvTJT`: registers of the thread, shared memory of its block, or the scratch of its
-    CPU thread (see CHAIN_STORAGE). The rows are flat, three entries each, as a local matrix of the registers takes no
-    row access. In shared memory, the i_lane-th lane of the block sums its share of each row and of the cross terms,
-    which the block then adds up.
-    """
     N_LANES = qd.static(32 if sap_config.chain_storage == CHAIN_STORAGE.SHARED else 1)
     W = qd.Matrix.zero(gs.qd_float, 3, 3)
     n_dofs_1 = 0
@@ -3537,6 +3488,80 @@ def func_link_point_delassus(
     if qd.static(N_LANES > 1):
         for i, j in qd.static(qd.ndrange(3, 3)):
             W[i, j] = su.qd_block_sum(W_lane[i, j])
+    return W
+
+
+@qd.func
+def func_link_point_delassus(
+    i_l1: int,
+    i_l2: int,
+    i_b: int,
+    i_lane: int,
+    pos: qd.types.vector(3),
+    chains: qd.template(),
+    dofs_state: DofsState,
+    links_state: LinksState,
+    sap_state: SAPState,
+    links_info: LinksInfo,
+    rigid_info: RigidInfo,
+    sap_config: qd.template(),
+    mode: int,
+):
+    """
+    Return the Delassus operator J M^-1 J^T in the world frame of a point attached to two links.
+
+    J is the Jacobian of the velocity of the point `pos` attached to the link i_l1 minus the one of the same point
+    attached to the link i_l2 (-1 for none) for `mode` 0, of their angular velocities for `mode` 1, and for `mode` 2 + s
+    of the sum of the velocity and of the angular velocity shifted by s rows, row k summing the linear row k and the
+    angular row (k + s) % 3. The diagonal of the last three gives the operator coupling the two velocities (see
+    LinkEqualityHandler.func_compute_delassus). With the factorization M = L^T D L of the mass matrix, J M^-1 J^T =
+    (L^-T J^T)^T D^-1 L^-T J^T. The rows of L only couple a dof to its ancestors, so that L^-T J^T is nonzero at the
+    dofs of the two kinematic chains alone. The func walks each chain from its link to the root, the dofs in decreasing
+    order, computing the rows of each chain apart and their cross terms at the dofs both chains share.
+
+    `chains` packs the slot offset `i_d_start` and per-chain capacity `n_dofs_max`, plus the `dofs_idx` and `LinvTJT`
+    buffers in registers or shared memory (see CHAIN_STORAGE); CPU scratch storage reads `sap_state.chains_dof_idx` and
+    `sap_state.chains_LinvTJT` since Quadrants structs cannot hold solver tensors. The rows are flat, three entries
+    each, as a local matrix of the registers takes no row access. In shared memory, the i_lane-th lane of the block
+    sums its share of each row and of the cross terms, which the block then adds up.
+    """
+    W = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if qd.static(sap_config.chain_storage == CHAIN_STORAGE.SCRATCH):
+        W = _func_link_point_delassus(
+            i_l1,
+            i_l2,
+            i_b,
+            i_lane,
+            chains.i_d_start,
+            pos,
+            sap_state.chains_dof_idx,
+            sap_state.chains_LinvTJT,
+            dofs_state,
+            links_state,
+            links_info,
+            rigid_info,
+            sap_config,
+            chains.n_dofs_max,
+            mode,
+        )
+    else:
+        W = _func_link_point_delassus(
+            i_l1,
+            i_l2,
+            i_b,
+            i_lane,
+            chains.i_d_start,
+            pos,
+            chains.dofs_idx,
+            chains.LinvTJT,
+            dofs_state,
+            links_state,
+            links_info,
+            rigid_info,
+            sap_config,
+            chains.n_dofs_max,
+            mode,
+        )
     return W
 
 
@@ -3849,12 +3874,9 @@ def func_compute_vertices_dofs(
     in a fixed order. The step size of the conjugate gradient update reads p^T A p from the partials of the previous
     operation, which every lane of a unit adds up alike (see func_units_total_per_env).
     """
-    # The sums of a unit of vertices or dofs (see N_VERTEX_DOF_SUMS)
-    N_SUMS = qd.static(8)
     # The items of a unit (see UNIT_SIZE)
     UNIT_DIM = qd.static(32)
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
-    SUMS_IDX = qd.static(VERTEX_DOF_SUM.of_op(op))
     for i_b, i_u, i_lane in qd.ndrange(
         sap_state.vertices_dofs_partials.shape[2], sap_state.vertices_dofs_partials.shape[0], N_LANES
     ):
@@ -3904,8 +3926,21 @@ def func_compute_vertices_dofs(
             # A direction along which the cost has no curvature, p^T A p underflowing, takes no step
             if envs_is_active[i_b] and is_part_active and pTAp > 0.0:
                 alpha = rTz / pTAp
-        sums = qd.Vector.zero(gs.qd_float, N_SUMS)
-        if envs_is_active[i_b]:
+        sums = qd.Struct(
+            grad_norm_sq=gs.qd_float(0.0),
+            momentum_norm_sq=gs.qd_float(0.0),
+            impulse_norm_sq=gs.qd_float(0.0),
+            rTz=gs.qd_float(0.0),
+            coarse_rhs=qd.Vector.zero(gs.qd_float, 6),
+            pTAp=gs.qd_float(0.0),
+            slope=gs.qd_float(0.0),
+            energy=gs.qd_float(0.0),
+            energy_scale=gs.qd_float(0.0),
+            d2_ellA_d_alpha2=gs.qd_float(0.0),
+            d_ell_d_alpha=gs.qd_float(0.0),
+        )
+        is_env_active = envs_is_active[i_b]
+        if is_env_active:
             # A scene without FEM entity holds a placeholder for their constraints
             has_constraints = False
             if qd.static(sap_config.has_fem):
@@ -3916,27 +3951,29 @@ def func_compute_vertices_dofs(
                         i_v_ = i_chunk_ * N_LANES + i_lane
                         i_v = sap_info.units_vertex_start[i_u] + i_v_
                         if i_v < sap_info.units_vertex_end[i_u]:
-                            sums = sums + func_compute_fem_vertex(
+                            func_compute_fem_vertex(
                                 i_v,
                                 i_b,
-                                has_constraints,
                                 alpha,
+                                sums,
                                 fem_state,
                                 sap_state,
                                 fem_info,
                                 vertex_constraints,
                                 sap_info,
                                 op=op,
+                                has_constraints=has_constraints,
                             )
                 if qd.static(sap_config.has_rigid):
                     if i_u >= n_vertex_units:
                         i_d_ = i_chunk_ * N_LANES + i_lane
                         i_d = (i_u - n_vertex_units) * UNIT_DIM + i_d_
                         if i_d < sap_state.rigid_dofs.v.shape[0]:
-                            sums = sums + func_compute_rigid_dof(
+                            func_compute_rigid_dof(
                                 i_d,
                                 i_b,
                                 alpha,
+                                sums,
                                 dofs_state,
                                 sap_state,
                                 rigid_info,
@@ -3945,11 +3982,39 @@ def func_compute_vertices_dofs(
                                 joint_equality_handler,
                                 op=op,
                             )
-        for i_sum in qd.static(SUMS_IDX):
+        SCALAR_PARTIALS = qd.static(
+            {
+                VERTEX_DOF_OP.GRADIENT: (
+                    ("grad_norm_sq", VERTEX_DOF_SUM.GRAD_NORM_SQ),
+                    ("momentum_norm_sq", VERTEX_DOF_SUM.MOMENTUM_NORM_SQ),
+                    ("impulse_norm_sq", VERTEX_DOF_SUM.IMPULSE_NORM_SQ),
+                ),
+                VERTEX_DOF_OP.PCG_INIT: (("rTz", VERTEX_DOF_SUM.RTZ),),
+                VERTEX_DOF_OP.PCG_UPDATE: (("rTz", VERTEX_DOF_SUM.RTZ),),
+                VERTEX_DOF_OP.PCG_PTAP: (("pTAp", VERTEX_DOF_SUM.PTAP),),
+                VERTEX_DOF_OP.LINESEARCH_INIT: (("slope", VERTEX_DOF_SUM.SLOPE),),
+                VERTEX_DOF_OP.ENERGY: (
+                    ("energy", VERTEX_DOF_SUM.ENERGY),
+                    ("energy_scale", VERTEX_DOF_SUM.ENERGY_SCALE),
+                ),
+                VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2: (("d2_ellA_d_alpha2", VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2),),
+                VERTEX_DOF_OP.LINESEARCH_VELOCITY: (("d_ell_d_alpha", VERTEX_DOF_SUM.D_ELL_D_ALPHA),),
+            }.get(op, ())
+        )
+        for key, i_sum in qd.static(SCALAR_PARTIALS):
+            val = sums[key]
             if qd.static(N_LANES > 1):
-                sums[i_sum] = su.qd_block_sum(sums[i_sum])
-            if i_lane == 0 and envs_is_active[i_b]:
-                sap_state.vertices_dofs_partials[i_u, i_sum, i_b] = sums[i_sum]
+                val = su.qd_block_sum(val)
+            if i_lane == 0 and is_env_active:
+                sap_state.vertices_dofs_partials[i_u, i_sum, i_b] = val
+        if qd.static(op == VERTEX_DOF_OP.PCG_INIT or op == VERTEX_DOF_OP.PCG_UPDATE):
+            for i in qd.static(range(6)):
+                i_sum = qd.static(VERTEX_DOF_SUM.COARSE_RHS + i)
+                val = sums.coarse_rhs[i]
+                if qd.static(N_LANES > 1):
+                    val = su.qd_block_sum(val)
+                if i_lane == 0 and is_env_active:
+                    sap_state.vertices_dofs_partials[i_u, i_sum, i_b] = val
 
 
 @qd.func
@@ -3972,8 +4037,6 @@ def func_compute_constraint_unit(
     The thread i_flat takes a lane of a unit (see UNIT_SIZE), the lanes of each summing theirs along a fixed tree. See
     func_compute_constraints.
     """
-    # The sums of a unit of constraints (see N_CONSTRAINT_SUMS)
-    N_SUMS = qd.static(3)
     # The items of a unit (see UNIT_SIZE)
     UNIT_DIM = qd.static(32)
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
@@ -3981,7 +4044,7 @@ def func_compute_constraint_unit(
     i_u = i_flat // N_LANES
     i_b = sap_state.constraint_order.units_env_idx[i_u]
     is_active = i_u < sap_state.constraint_order.n_units_batch[None] and envs_is_active[i_b]
-    sums = qd.Vector.zero(gs.qd_float, N_SUMS)
+    sums = qd.Struct(d_ell_d_alpha=gs.qd_float(0.0), d2_ell_d_alpha2=gs.qd_float(0.0), energy=gs.qd_float(0.0))
     if is_active:
         i_key_end = sap_state.constraint_order.envs_constraint_start[i_b + 1]
         for i_chunk_ in range(UNIT_DIM // N_LANES):
@@ -4003,17 +4066,22 @@ def func_compute_constraint_unit(
                             op=op,
                         )
                         if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
-                            sums[CONSTRAINT_SUM.D_ELL_D_ALPHA] = sums[CONSTRAINT_SUM.D_ELL_D_ALPHA] + d_ell_d_alpha
-                            sums[CONSTRAINT_SUM.D2_ELL_D_ALPHA2] = (
-                                sums[CONSTRAINT_SUM.D2_ELL_D_ALPHA2] + d2_ell_d_alpha2
-                            )
+                            sums.d_ell_d_alpha = sums.d_ell_d_alpha + d_ell_d_alpha
+                            sums.d2_ell_d_alpha2 = sums.d2_ell_d_alpha2 + d2_ell_d_alpha2
                         if qd.static(op == CONSTRAINT_OP.ENERGY):
-                            sums[CONSTRAINT_SUM.ENERGY] = sums[CONSTRAINT_SUM.ENERGY] + energy
-    for i_sum in qd.static(CONSTRAINT_SUM.of_op(op)):
+                            sums.energy = sums.energy + energy
+    if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
         if qd.static(N_LANES > 1):
-            sums[i_sum] = su.qd_block_sum(sums[i_sum])
+            sums.d_ell_d_alpha = su.qd_block_sum(sums.d_ell_d_alpha)
+            sums.d2_ell_d_alpha2 = su.qd_block_sum(sums.d2_ell_d_alpha2)
         if i_lane == 0 and is_active:
-            sap_state.constraints_partials[i_u, i_sum] = sums[i_sum]
+            sap_state.constraints_partials[i_u, CONSTRAINT_SUM.D_ELL_D_ALPHA] = sums.d_ell_d_alpha
+            sap_state.constraints_partials[i_u, CONSTRAINT_SUM.D2_ELL_D_ALPHA2] = sums.d2_ell_d_alpha2
+    if qd.static(op == CONSTRAINT_OP.ENERGY):
+        if qd.static(N_LANES > 1):
+            sums.energy = su.qd_block_sum(sums.energy)
+        if i_lane == 0 and is_active:
+            sap_state.constraints_partials[i_u, CONSTRAINT_SUM.ENERGY] = sums.energy
 
 
 @qd.func
@@ -4178,26 +4246,24 @@ def func_gather_constraints(
 def func_compute_fem_vertex(
     i_v: int,
     i_b: int,
-    has_constraints: bool,
     alpha: float,
+    sums: qd.template(),
     fem_state: FEMState,
     sap_state: SAPState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
     sap_info: SAPInfo,
     op: qd.template(),
+    has_constraints: bool,
 ):
     """
-    Run an operation of the solve on a FEM vertex, and return its share of the sums of the operation.
+    Run an operation of the solve on a FEM vertex, and accumulate its share into `sums`.
 
-    The vertex is i_v of the environment i_b, and the sums those of func_compute_vertices_dofs (see VERTEX_DOF_SUM). The
+    The vertex is i_v of the environment i_b, and `sums` holds the named accumulators of func_compute_vertices_dofs. The
     preconditioned residual z adds the rigid motion of the entity of each free vertex solving the residual restricted to
     the rigid motions (see SAPFEMCoarse), which the per-environment loops solve between the loops computing r and those
     using z. `alpha` is the step size of the conjugate gradient update.
     """
-    # The sums of a unit of vertices or dofs (see N_VERTEX_DOF_SUMS)
-    N_SUMS = qd.static(8)
-    sums = qd.Vector.zero(gs.qd_float, N_SUMS)
     i_e = sap_info.fem_vertices_entity_idx[i_v]
     is_free = func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
     offset = fem_state.vertices.pos[i_v, i_b] - sap_state.fem_coarse.x_ref[i_e, i_b]
@@ -4211,9 +4277,9 @@ def func_compute_fem_vertex(
         grad = sap_state.fem_vertices.grad[i_v, i_b]
         impulse = sap_state.fem_vertices.impulse[i_v, i_b]
         v = sap_state.fem_vertices.v[i_v, i_b]
-        sums[VERTEX_DOF_SUM.GRAD_NORM_SQ] = grad.dot(prec_free @ grad)
-        sums[VERTEX_DOF_SUM.MOMENTUM_NORM_SQ] = v.dot(diag3x3_free @ v)
-        sums[VERTEX_DOF_SUM.IMPULSE_NORM_SQ] = impulse.dot(prec_free @ impulse)
+        sums.grad_norm_sq = sums.grad_norm_sq + grad.dot(prec_free @ grad)
+        sums.momentum_norm_sq = sums.momentum_norm_sq + v.dot(diag3x3_free @ v)
+        sums.impulse_norm_sq = sums.impulse_norm_sq + impulse.dot(prec_free @ impulse)
     if qd.static(op == VERTEX_DOF_OP.PCG_INIT):
         r = -sap_state.fem_vertices.grad[i_v, i_b]
         z = sap_state.fem_vertices.prec[i_v, i_b] @ r
@@ -4221,7 +4287,7 @@ def func_compute_fem_vertex(
         sap_state.fem_vertices.r[i_v, i_b] = r
         sap_state.fem_vertices.z[i_v, i_b] = z
         sap_state.fem_vertices.p[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        sums[VERTEX_DOF_SUM.RTZ] = r.dot(z)
+        sums.rTz = sums.rTz + r.dot(z)
     if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
         z = sap_state.fem_vertices.z[i_v, i_b]
         if is_free:
@@ -4233,7 +4299,7 @@ def func_compute_fem_vertex(
         sap_state.fem_vertices.p[i_v, i_b] = p
         sap_state.fem_vertices.Ap[i_v, i_b] = inertia * p
     if qd.static(op == VERTEX_DOF_OP.PCG_PTAP):
-        sums[VERTEX_DOF_SUM.PTAP] = sap_state.fem_vertices.p[i_v, i_b].dot(sap_state.fem_vertices.Ap[i_v, i_b])
+        sums.pTAp = sums.pTAp + sap_state.fem_vertices.p[i_v, i_b].dot(sap_state.fem_vertices.Ap[i_v, i_b])
     if qd.static(op == VERTEX_DOF_OP.PCG_UPDATE):
         r = sap_state.fem_vertices.r[i_v, i_b] - alpha * sap_state.fem_vertices.Ap[i_v, i_b]
         z = sap_state.fem_vertices.prec[i_v, i_b] @ r
@@ -4242,36 +4308,36 @@ def func_compute_fem_vertex(
         )
         sap_state.fem_vertices.r[i_v, i_b] = r
         sap_state.fem_vertices.z[i_v, i_b] = z
-        sums[VERTEX_DOF_SUM.RTZ] = r.dot(z)
+        sums.rTz = sums.rTz + r.dot(z)
     if qd.static(op == VERTEX_DOF_OP.PCG_INIT or op == VERTEX_DOF_OP.PCG_UPDATE):
         # The residual restricted to the rigid motions, P^T r = (sum r, sum offset x r) over the free vertices
         if is_free:
             r = sap_state.fem_vertices.r[i_v, i_b]
             moment = offset.cross(r)
             for i in qd.static(range(3)):
-                sums[VERTEX_DOF_SUM.COARSE_RHS + i] = r[i]
-                sums[VERTEX_DOF_SUM.COARSE_RHS + 3 + i] = moment[i]
+                sums.coarse_rhs[i] = sums.coarse_rhs[i] + r[i]
+                sums.coarse_rhs[3 + i] = sums.coarse_rhs[3 + i] + moment[i]
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_INIT):
-        sums[VERTEX_DOF_SUM.SLOPE] = sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.grad[i_v, i_b])
+        sums.slope = sums.slope + sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.grad[i_v, i_b])
         sap_state.fem_vertices.v_prev[i_v, i_b] = sap_state.fem_vertices.v[i_v, i_b]
     if qd.static(op == VERTEX_DOF_OP.ENERGY):
         v_delta = sap_state.fem_vertices.v[i_v, i_b] - fem_state.vertices.vel_next[i_v, i_b]
         sap_state.fem_vertices.v_delta[i_v, i_b] = v_delta
         grad_ref = sap_state.fem_vertices.grad_ref[i_v, i_b]
-        sums[VERTEX_DOF_SUM.ENERGY] = 0.5 * inertia * v_delta.norm_sqr() + grad_ref.dot(v_delta)
-        sums[VERTEX_DOF_SUM.ENERGY_SCALE] = 0.5 * inertia * v_delta.norm_sqr() + qd.abs(grad_ref.dot(v_delta))
+        sums.energy = sums.energy + (0.5 * inertia * v_delta.norm_sqr() + grad_ref.dot(v_delta))
+        sums.energy_scale = sums.energy_scale + (0.5 * inertia * v_delta.norm_sqr() + qd.abs(grad_ref.dot(v_delta)))
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
-        sums[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2] = sap_state.fem_vertices.x[i_v, i_b].dot(
+        sums.d2_ellA_d_alpha2 = sums.d2_ellA_d_alpha2 + sap_state.fem_vertices.x[i_v, i_b].dot(
             sap_state.fem_vertices.Ax[i_v, i_b]
         )
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
         v = sap_state.fem_vertices.v_prev[i_v, i_b] + sap_state.envs.step_size[i_b] * sap_state.fem_vertices.x[i_v, i_b]
         sap_state.fem_vertices.v[i_v, i_b] = v
         v_ref = fem_state.vertices.vel_next[i_v, i_b]
-        sums[VERTEX_DOF_SUM.D_ELL_D_ALPHA] = sap_state.fem_vertices.Ax[i_v, i_b].dot(
-            v - v_ref
-        ) + sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.grad_ref[i_v, i_b])
-    return sums
+        sums.d_ell_d_alpha = sums.d_ell_d_alpha + (
+            sap_state.fem_vertices.Ax[i_v, i_b].dot(v - v_ref)
+            + sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.grad_ref[i_v, i_b])
+        )
 
 
 @qd.func
@@ -4385,6 +4451,7 @@ def func_compute_rigid_dof(
     i_d: int,
     i_b: int,
     alpha: float,
+    sums: qd.template(),
     dofs_state: DofsState,
     sap_state: SAPState,
     rigid_info: RigidInfo,
@@ -4394,17 +4461,14 @@ def func_compute_rigid_dof(
     op: qd.template(),
 ):
     """
-    Run an operation of the solve on a rigid dof, and return its share of the sums of the operation.
+    Run an operation of the solve on a rigid dof, and accumulate its share into `sums`.
 
-    The dof is i_d of the environment i_b, and the sums those of func_compute_vertices_dofs (see VERTEX_DOF_SUM). The
+    The dof is i_d of the environment i_b, and `sums` holds the named accumulators of func_compute_vertices_dofs. The
     inverse of the Hessian of each mass block, the mass matrix plus the Hessians of its constraints, preconditions the
     dofs (see func_invert_rigid_hessian). The Hessian applies the mass matrix itself, as M p = M z + beta M p_prev: the
     product reads z, which no dof writes there, so that each dof updates its own share of M p without the search
     direction of the others.
     """
-    # The sums of a unit of vertices or dofs (see N_VERTEX_DOF_SUMS)
-    N_SUMS = qd.static(8)
-    sums = qd.Vector.zero(gs.qd_float, N_SUMS)
     if qd.static(op == VERTEX_DOF_OP.GRADIENT):
         Jt_gamma = func_gather_rigid_dof(
             i_d, i_b, dofs_state, sap_state, sap_info, sap_config, joint_equality_handler, op=op
@@ -4436,7 +4500,7 @@ def func_compute_rigid_dof(
             sap_state.rigid_dofs.x[i_d, i_b] = (
                 sap_state.rigid_dofs.x[i_d, i_b] + alpha * sap_state.rigid_dofs.p[i_d, i_b]
             )
-        sums[VERTEX_DOF_SUM.RTZ] = sap_state.rigid_dofs.r[i_d, i_b] * sap_state.rigid_dofs.z[i_d, i_b]
+        sums.rTz = sums.rTz + sap_state.rigid_dofs.r[i_d, i_b] * sap_state.rigid_dofs.z[i_d, i_b]
     if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
         beta = sap_state.envs.beta_rigid[i_b]
         Mz = gs.qd_float(0.0)
@@ -4449,22 +4513,22 @@ def func_compute_rigid_dof(
             i_d, i_b, dofs_state, sap_state, sap_info, sap_config, joint_equality_handler, op=op
         )
         sap_state.rigid_dofs.Ap[i_d, i_b] = Ap
-        sums[VERTEX_DOF_SUM.PTAP] = sap_state.rigid_dofs.p[i_d, i_b] * Ap
+        sums.pTAp = sums.pTAp + sap_state.rigid_dofs.p[i_d, i_b] * Ap
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_INIT):
-        sums[VERTEX_DOF_SUM.SLOPE] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.grad[i_d, i_b]
+        sums.slope = sums.slope + sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.grad[i_d, i_b]
         sap_state.rigid_dofs.v_prev[i_d, i_b] = sap_state.rigid_dofs.v[i_d, i_b]
     if qd.static(op == VERTEX_DOF_OP.ENERGY):
-        sums[VERTEX_DOF_SUM.ENERGY] = (
-            0.5 * sap_state.rigid_dofs.v_delta[i_d, i_b] * sap_state.rigid_dofs.Mv_delta[i_d, i_b]
-        )
-        sums[VERTEX_DOF_SUM.ENERGY_SCALE] = sums[VERTEX_DOF_SUM.ENERGY]
+        energy = 0.5 * sap_state.rigid_dofs.v_delta[i_d, i_b] * sap_state.rigid_dofs.Mv_delta[i_d, i_b]
+        sums.energy = sums.energy + energy
+        sums.energy_scale = sums.energy_scale + energy
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
-        sums[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.Mx[i_d, i_b]
+        sums.d2_ellA_d_alpha2 = (
+            sums.d2_ellA_d_alpha2 + sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.Mx[i_d, i_b]
+        )
     if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
         v = sap_state.rigid_dofs.v_prev[i_d, i_b] + sap_state.envs.step_size[i_b] * sap_state.rigid_dofs.x[i_d, i_b]
         sap_state.rigid_dofs.v[i_d, i_b] = v
-        sums[VERTEX_DOF_SUM.D_ELL_D_ALPHA] = sap_state.rigid_dofs.Mx[i_d, i_b] * (v - dofs_state.vel[i_d, i_b])
-    return sums
+        sums.d_ell_d_alpha = sums.d_ell_d_alpha + sap_state.rigid_dofs.Mx[i_d, i_b] * (v - dofs_state.vel[i_d, i_b])
 
 
 @qd.func
@@ -5017,17 +5081,23 @@ def func_one_exact_linesearch_iter(
         cost_tol = gs.qd_float(0.0)
         is_stagnating = False
         if is_first_pass:
-            totals = func_units_total_per_env(
-                i_b,
-                0,
-                sap_state.vertices_dofs_partials.shape[0],
-                qd.static(VERTEX_DOF_SUM.SLOPE),
-                0,
-                sap_state,
-                n_lanes=1,
-                n_sums=3,
+            totals = qd.Struct(
+                slope=gs.qd_float(0.0),
+                energy=gs.qd_float(0.0),
+                d2_ellA_d_alpha2=gs.qd_float(0.0),
+                energy_scale=gs.qd_float(0.0),
             )
-            sap_state.envs.slope[i_b] = totals[VERTEX_DOF_SUM.SLOPE]
+            for i_u in range(sap_state.vertices_dofs_partials.shape[0]):
+                totals.slope = totals.slope + sap_state.vertices_dofs_partials[i_u, VERTEX_DOF_SUM.SLOPE, i_b]
+                totals.energy = totals.energy + sap_state.vertices_dofs_partials[i_u, VERTEX_DOF_SUM.ENERGY, i_b]
+                totals.d2_ellA_d_alpha2 = (
+                    totals.d2_ellA_d_alpha2
+                    + sap_state.vertices_dofs_partials[i_u, VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2, i_b]
+                )
+                totals.energy_scale = (
+                    totals.energy_scale + sap_state.vertices_dofs_partials[i_u, VERTEX_DOF_SUM.ENERGY_SCALE, i_b]
+                )
+            sap_state.envs.slope[i_b] = totals.slope
             # The cost and the magnitude of its terms, whose round-off its changes are compared to, the cost of the
             # FEM vertices being known up to a constant (see kernel_init_sap_solve).
             energy_elastic = gs.qd_float(0.0)
@@ -5035,21 +5105,8 @@ def func_one_exact_linesearch_iter(
                 for i_u in range(sap_info.n_element_units[None]):
                     energy_elastic = energy_elastic + sap_state.elements_partials[i_u, i_b]
             energy_constraints = func_constraints_total_per_env(i_b, qd.static(CONSTRAINT_SUM.ENERGY), sap_state)
-            energy = totals[VERTEX_DOF_SUM.ENERGY] + energy_elastic + energy_constraints
-            energy_scale = (
-                func_units_total_per_env(
-                    i_b,
-                    0,
-                    sap_state.vertices_dofs_partials.shape[0],
-                    qd.static(VERTEX_DOF_SUM.ENERGY_SCALE),
-                    0,
-                    sap_state,
-                    n_lanes=1,
-                    n_sums=1,
-                )[0]
-                + energy_elastic
-                + energy_constraints
-            )
+            energy = totals.energy + energy_elastic + energy_constraints
+            energy_scale = totals.energy_scale + energy_elastic + energy_constraints
             sap_state.envs.energy_scale[i_b] = energy_scale
             # The solve stops once the last Newton iteration decreased its cost by no more than its round-off and the
             # slope of this one is round-off too (see below): a tolerance on its gradient below what the precision of
@@ -5059,7 +5116,7 @@ def func_one_exact_linesearch_iter(
             sap_state.envs.energy_newton_prev[i_b] = energy
             cost_tol = sap_info.LINESEARCH_COST_ATOL[None] + sap_info.LINESEARCH_COST_RTOL[None] * energy_scale
             is_stagnating = energy_decrease < cost_tol
-            sap_state.envs.d2_ellA_d_alpha2[i_b] = totals[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2]
+            sap_state.envs.d2_ellA_d_alpha2[i_b] = totals.d2_ellA_d_alpha2
         d_ell_d_alpha = func_units_total_per_env(
             i_b,
             0,
@@ -5193,64 +5250,66 @@ class DelassusRegularizationMixin:
         for i_con, i_lane in qd.ndrange(self.func_count_constraints_batch(), N_LANES):
             W = qd.Matrix.zero(gs.qd_float, N_ROWS, N_ROWS)
             if qd.static(N_LANES > 1):
-                sh_chains_dof_idx = qd.simt.block.SharedArray((2 * MAX_CHAIN_DOFS,), gs.qd_int)
-                sh_chains_LinvTJT = qd.simt.block.SharedArray((6 * MAX_CHAIN_DOFS,), gs.qd_float)
+                sh_chains = qd.Struct(
+                    i_d_start=0,
+                    dofs_idx=qd.simt.block.SharedArray((2 * MAX_CHAIN_DOFS,), gs.qd_int),
+                    LinvTJT=qd.simt.block.SharedArray((6 * MAX_CHAIN_DOFS,), gs.qd_float),
+                    n_dofs_max=MAX_CHAIN_DOFS,
+                )
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_d_start=0,
-                    chains_dof_idx=sh_chains_dof_idx,
-                    chains_LinvTJT=sh_chains_LinvTJT,
-                    fem_state=fem_state,
-                    dofs_state=dofs_state,
-                    links_state=links_state,
-                    fem_info=fem_info,
-                    vertex_constraints=vertex_constraints,
-                    links_info=links_info,
-                    rigid_info=rigid_info,
-                    sap_config=sap_config,
-                    max_chain_dofs=MAX_CHAIN_DOFS,
+                    sh_chains,
+                    fem_state,
+                    dofs_state,
+                    links_state,
+                    sap_state,
+                    fem_info,
+                    vertex_constraints,
+                    links_info,
+                    rigid_info,
+                    sap_config,
                 )
             elif qd.static(sap_config.chain_storage == CHAIN_STORAGE.SCRATCH):
                 n_chain_dofs_max = sap_info.n_chain_dofs_max[None]
                 # FIXME: quadrants#1097 - the thread index is a raw expression until bound to a local, which costs
                 # nothing but this extra line.
                 i_thread = qd.global_thread_idx()
-                i_d_start = i_thread * 2 * n_chain_dofs_max
+                chains = qd.Struct(i_d_start=i_thread * 2 * n_chain_dofs_max, n_dofs_max=n_chain_dofs_max)
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_d_start,
-                    sap_state.chains_dof_idx,
-                    sap_state.chains_LinvTJT,
+                    chains,
                     fem_state,
                     dofs_state,
                     links_state,
+                    sap_state,
                     fem_info,
                     vertex_constraints,
                     links_info,
                     rigid_info,
                     sap_config,
-                    n_chain_dofs_max,
                 )
             else:
-                chains_dof_idx = qd.Vector([0] * (2 * MAX_CHAIN_DOFS), dt=gs.qd_int)
-                chains_LinvTJT = qd.Vector.zero(gs.qd_float, 6 * MAX_CHAIN_DOFS)
+                chains = qd.Struct(
+                    i_d_start=0,
+                    dofs_idx=qd.Vector([0] * (2 * MAX_CHAIN_DOFS), dt=gs.qd_int),
+                    LinvTJT=qd.Vector.zero(gs.qd_float, 6 * MAX_CHAIN_DOFS),
+                    n_dofs_max=MAX_CHAIN_DOFS,
+                )
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_d_start=0,
-                    chains_dof_idx=chains_dof_idx,
-                    chains_LinvTJT=chains_LinvTJT,
-                    fem_state=fem_state,
-                    dofs_state=dofs_state,
-                    links_state=links_state,
-                    fem_info=fem_info,
-                    vertex_constraints=vertex_constraints,
-                    links_info=links_info,
-                    rigid_info=rigid_info,
-                    sap_config=sap_config,
-                    max_chain_dofs=MAX_CHAIN_DOFS,
+                    chains,
+                    fem_state,
+                    dofs_state,
+                    links_state,
+                    sap_state,
+                    fem_info,
+                    vertex_constraints,
+                    links_info,
+                    rigid_info,
+                    sap_config,
                 )
             # The lanes of a block hold the same operator, which the first applies
             if i_lane == 0:
@@ -5545,37 +5604,33 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             if i_eq < n_equalities and dyn_info.equalities.eq_type[i_eq, i_b] != gs.EQUALITY_TYPE.JOINT:
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
                 i_con = qd.atomic_add(self.link_equalities.n_constraints_batch[None], 1)
-                _n_rows, point1, point2, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
-                    i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config
-                )
+                eq_rows = func_equality_link_rows(i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config)
                 self.link_equalities.constraints.env_idx[i_con] = i_b
                 self.link_equalities.constraints.equality_idx[i_con] = i_eq
                 self.link_equalities.constraints.link1_idx[i_con] = dyn_info.equalities.eq_obj1id[i_eq, i_b]
                 self.link_equalities.constraints.link2_idx[i_con] = dyn_info.equalities.eq_obj2id[i_eq, i_b]
-                self.link_equalities.constraints.point1[i_con] = point1
-                self.link_equalities.constraints.point2[i_con] = point2
-                self.link_equalities.constraints.lin_dirs[i_con] = lin_dirs
-                self.link_equalities.constraints.ang_dirs[i_con] = ang_dirs
+                self.link_equalities.constraints.point1[i_con] = eq_rows.point1
+                self.link_equalities.constraints.point2[i_con] = eq_rows.point2
+                self.link_equalities.constraints.lin_dirs[i_con] = eq_rows.lin_dirs
+                self.link_equalities.constraints.ang_dirs[i_con] = eq_rows.ang_dirs
                 # The stabilization velocity brings the error of each row to zero over a substep
-                self.link_equalities.constraints.v_hat[i_con] = -errors * dt_inv
+                self.link_equalities.constraints.v_hat[i_con] = -eq_rows.errors * dt_inv
 
     @qd.func
     def func_compute_delassus(
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         """Return the Delassus operator of the links of a constraint, its linear velocity then its angular velocity.
 
@@ -5595,16 +5650,14 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                 self.link_equalities.constraints.link2_idx[i_con],
                 self.link_equalities.constraints.env_idx[i_con],
                 i_lane,
-                i_d_start,
                 pos,
-                chains_dof_idx,
-                chains_LinvTJT,
+                chains,
                 dofs_state,
                 links_state,
+                sap_state,
                 links_info,
                 rigid_info,
                 sap_config,
-                max_chain_dofs,
                 mode,
             )
             if mode == 0:
@@ -6220,34 +6273,30 @@ class RigidContactHandler(BaseContactHandler):
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         return func_link_point_delassus(
             self.contact_pairs.link_idx[i_con],
             -1,
             self.contact_pairs.env_idx[i_con],
             i_lane,
-            i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof_idx,
-            chains_LinvTJT,
+            chains,
             dofs_state,
             links_state,
+            sap_state,
             links_info,
             rigid_info,
             sap_config,
-            max_chain_dofs,
             mode=0,
         )
 
@@ -6277,16 +6326,23 @@ class RigidContactHandler(BaseContactHandler):
 
 
 @qd.func
-def func_accumulate_area_centroid(
-    polygon_vertices, i_v: int, total_area: qd.template(), total_area_weighted_centroid: qd.template()
-):
-    edge_1 = polygon_vertices[:, i_v - 1] - polygon_vertices[:, 0]
-    edge_2 = polygon_vertices[:, i_v] - polygon_vertices[:, 0]
-    area = 0.5 * edge_1.cross(edge_2).norm()
-    total_area += area
-    total_area_weighted_centroid += (
-        area * (polygon_vertices[:, 0] + polygon_vertices[:, i_v - 1] + polygon_vertices[:, i_v]) / 3.0
-    )
+def func_polygon_area_centroid(polygon: qd.template()):
+    """Return the area and centroid of a convex polygon, zero when degenerate."""
+    total_area = gs.qd_float(0.0)
+    area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
+    for i_v in range(2, polygon.n_verts):
+        edge_1 = polygon.verts[:, i_v - 1] - polygon.verts[:, 0]
+        edge_2 = polygon.verts[:, i_v] - polygon.verts[:, 0]
+        area = 0.5 * edge_1.cross(edge_2).norm()
+        total_area = total_area + area
+        area_weighted_centroid = (
+            area_weighted_centroid
+            + area * (polygon.verts[:, 0] + polygon.verts[:, i_v - 1] + polygon.verts[:, i_v]) / 3.0
+        )
+    centroid = qd.Vector.zero(gs.qd_float, 3)
+    if total_area > 0.0:
+        centroid = area_weighted_centroid / total_area
+    return total_area, centroid
 
 
 @qd.func
@@ -6323,20 +6379,18 @@ def func_equal_pressure_plane(
 
 
 @qd.func
-def func_clip_polygon_by_tet(
-    polygon_vertices: qd.template(), n_polygon_vertices: qd.template(), tet_vertices: qd.types.matrix(3, 4)
-):
+def func_clip_polygon_by_tet(polygon: qd.template(), tet_vertices: qd.types.matrix(3, 4)):
     """
     Clip a convex polygon by the four halfspaces of the faces of a tet, in place, and return whether at least three
     vertices are left.
 
-    The faces take the outward normals of a tet of positive orientation. The polygon holds at most as many vertices as
-    the columns of `polygon_vertices`.
+    The faces take the outward normals of a tet of positive orientation. `polygon` holds its vertices in `verts` (at
+    most as many as its columns) and their count in `n_verts`.
     """
     normal_signs = qd.Vector([1.0, -1.0, 1.0, -1.0], dt=gs.qd_float)
-    clipped_vertices = polygon_vertices * 0.0
+    clipped_vertices = polygon.verts * 0.0
     n_clipped_vertices = gs.qd_int(0)
-    distances = qd.Vector.zero(gs.qd_float, polygon_vertices.m)
+    distances = qd.Vector.zero(gs.qd_float, polygon.verts.m)
     is_valid = True
     for i_f in range(4):
         if is_valid:
@@ -6346,22 +6400,22 @@ def func_clip_polygon_by_tet(
                 tet_vertices[:, (i_f + 3) % 4] - vert
             ) * normal_signs[i_f]
             normal = normal / normal.norm()
-            for i_v in range(n_polygon_vertices):
-                distances[i_v] = (polygon_vertices[:, i_v] - vert).dot(normal)
-            for i_v in range(n_polygon_vertices):
-                i_v_next = (i_v + 1) % n_polygon_vertices
+            for i_v in range(polygon.n_verts):
+                distances[i_v] = (polygon.verts[:, i_v] - vert).dot(normal)
+            for i_v in range(polygon.n_verts):
+                i_v_next = (i_v + 1) % polygon.n_verts
                 if distances[i_v] <= 0.0:
-                    clipped_vertices[:, n_clipped_vertices] = polygon_vertices[:, i_v]
+                    clipped_vertices[:, n_clipped_vertices] = polygon.verts[:, i_v]
                     n_clipped_vertices = n_clipped_vertices + 1
                 if distances[i_v] * distances[i_v_next] < 0.0:
                     w = distances[i_v_next] / (distances[i_v_next] - distances[i_v])
                     clipped_vertices[:, n_clipped_vertices] = (
-                        w * polygon_vertices[:, i_v] + (1.0 - w) * polygon_vertices[:, i_v_next]
+                        w * polygon.verts[:, i_v] + (1.0 - w) * polygon.verts[:, i_v_next]
                     )
                     n_clipped_vertices = n_clipped_vertices + 1
-            n_polygon_vertices = n_clipped_vertices
-            polygon_vertices = clipped_vertices
-            is_valid = n_polygon_vertices >= 3
+            polygon.n_verts = n_clipped_vertices
+            polygon.verts = clipped_vertices
+            is_valid = polygon.n_verts >= 3
     return is_valid
 
 
@@ -6537,31 +6591,25 @@ class FEMSelfContactHandler(BaseContactHandler):
                 i_v = fem_info.elements.el2v_idx[i_elb][i_v_]
                 tet_vertices_b[:, i_v_] = fem_state.vertices.pos[i_v, i_b]
 
-            polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 8)  # maximum 8 vertices
-            n_polygon_vertices = gs.qd_int(0)
+            polygon = qd.Struct(verts=qd.Matrix.zero(gs.qd_float, 3, 8), n_verts=gs.qd_int(0))
             for i_edge_ in range(4):
                 if intersected_edges_a[i_edge_] >= 0:
                     edge = sap_info.tet_edges_idx[intersected_edges_a[i_edge_]]
                     pos_v1 = tet_vertices_a[:, edge[0]]
                     pos_v2 = tet_vertices_a[:, edge[1]]
                     t = distance_a[edge[0]] / (distance_a[edge[0]] - distance_a[edge[1]])
-                    polygon_vertices[:, n_polygon_vertices] = pos_v1 + t * (pos_v2 - pos_v1)
-                    n_polygon_vertices = n_polygon_vertices + 1
-            if not func_clip_polygon_by_tet(polygon_vertices, n_polygon_vertices, tet_vertices_b):
+                    polygon.verts[:, polygon.n_verts] = pos_v1 + t * (pos_v2 - pos_v1)
+                    polygon.n_verts = polygon.n_verts + 1
+            if not func_clip_polygon_by_tet(polygon, tet_vertices_b):
                 continue
 
-            # compute centroid and area of the polygon
-            total_area = gs.qd_float(0.0)
-            total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i_v_ in range(2, n_polygon_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i_v_, total_area, total_area_weighted_centroid)
+            total_area, centroid = func_polygon_area_centroid(polygon)
             if total_area < sap_info.CONTACT_AREA_MIN[None]:
                 continue
-            centroid = total_area_weighted_centroid / total_area
             barycentric_a = func_tet_barycentric(centroid, tet_vertices_a)
             barycentric_b = func_tet_barycentric(centroid, tet_vertices_b)
             normal = self.contact_candidates.normal[i_cand]
-            offset_0 = polygon_vertices[:, 0] - centroid
+            offset_0 = polygon.verts[:, 0] - centroid
             tangent_1 = offset_0 / offset_0.norm()
             tangent_2 = normal.cross(tangent_1)
 
@@ -6683,18 +6731,16 @@ class FEMSelfContactHandler(BaseContactHandler):
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         i_b = self.contact_pairs.env_idx[i_con]
         i_ela = self.contact_pairs.tet_a_idx[i_con]
@@ -6831,18 +6877,16 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         # With floor, J is Identity
         i_v = self.contact_pairs.vertex_idx[i_con]
@@ -7079,32 +7123,27 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
 
             tet_vertices = qd.Matrix.zero(gs.qd_float, 3, 4)  # 4 vertices of the tet
             tet_pressures = qd.Vector.zero(gs.qd_float, 4)  # pressures at the vertices of the tet
-            polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 7)  # maximum 7 vertices
+            polygon = qd.Struct(verts=qd.Matrix.zero(gs.qd_float, 3, 7), n_verts=gs.qd_int(3))
             for i_v_ in qd.static(range(3)):
                 i_vb = self.contact_candidates.verts_b_idx[i_cand][i_v_]
                 i_vb_state = verts_info.verts_state_idx[i_vb]
                 if verts_info.is_fixed[i_vb]:
-                    polygon_vertices[:, i_v_] = fixed_verts_state.pos[i_vb_state]
+                    polygon.verts[:, i_v_] = fixed_verts_state.pos[i_vb_state]
                 else:
-                    polygon_vertices[:, i_v_] = free_verts_state.pos[i_vb_state, i_b]
+                    polygon.verts[:, i_v_] = free_verts_state.pos[i_vb_state, i_b]
             for i_v_ in qd.static(range(4)):
                 i_va = fem_info.elements.el2v_idx[i_el][i_v_]
                 tet_vertices[:, i_v_] = fem_state.vertices.pos[i_va, i_b]
                 tet_pressures[i_v_] = sap_info.fem_pressure[i_va]
-            n_polygon_vertices = gs.qd_int(3)
-            if not func_clip_polygon_by_tet(polygon_vertices, n_polygon_vertices, tet_vertices):
+            if not func_clip_polygon_by_tet(polygon, tet_vertices):
                 continue
 
-            total_area = gs.qd_float(0.0)
-            total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i_v_ in range(2, n_polygon_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i_v_, total_area, total_area_weighted_centroid)
+            total_area, centroid = func_polygon_area_centroid(polygon)
             if total_area < sap_info.CONTACT_AREA_MIN[None]:
                 continue
-            centroid = total_area_weighted_centroid / total_area
             barycentric_a = func_tet_barycentric(centroid, tet_vertices)
             normal = self.contact_candidates.normal[i_cand]
-            tangent_1 = (polygon_vertices[:, 0] - centroid).normalized()
+            tangent_1 = (polygon.verts[:, 0] - centroid).normalized()
             tangent_2 = normal.cross(tangent_1)
             grad_n_b = sap_info.hydroelastic_stiffness[None]
             grad_a = sap_state.fem_pressure_grad[i_el, i_b]
@@ -7159,18 +7198,16 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         i_b = self.contact_pairs.env_idx[i_con]
         W = func_link_point_delassus(
@@ -7178,16 +7215,14 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             -1,
             i_b,
             i_lane,
-            i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof_idx,
-            chains_LinvTJT,
+            chains,
             dofs_state,
             links_state,
+            sap_state,
             links_info,
             rigid_info,
             sap_config,
-            max_chain_dofs,
             mode=0,
         )
         i_el = self.contact_pairs.tet_a_idx[i_con]
@@ -7441,29 +7476,23 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 i_v = sap_info.rigid_volume_el2v_idx[i_elb][i_v_]
                 tet_vertices_b[:, i_v_] = sap_state.rigid_volume_verts[i_v, i_b]
 
-            polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 8)  # maximum 8 vertices
-            n_polygon_vertices = gs.qd_int(0)
+            polygon = qd.Struct(verts=qd.Matrix.zero(gs.qd_float, 3, 8), n_verts=gs.qd_int(0))
             for i_edge_ in range(4):
                 if intersected_edges_a[i_edge_] >= 0:
                     edge = sap_info.tet_edges_idx[intersected_edges_a[i_edge_]]
                     pos_v1 = tet_vertices_a[:, edge[0]]
                     pos_v2 = tet_vertices_a[:, edge[1]]
                     t = distance_a[edge[0]] / (distance_a[edge[0]] - distance_a[edge[1]])
-                    polygon_vertices[:, n_polygon_vertices] = pos_v1 + t * (pos_v2 - pos_v1)
-                    n_polygon_vertices = n_polygon_vertices + 1
-            if not func_clip_polygon_by_tet(polygon_vertices, n_polygon_vertices, tet_vertices_b):
+                    polygon.verts[:, polygon.n_verts] = pos_v1 + t * (pos_v2 - pos_v1)
+                    polygon.n_verts = polygon.n_verts + 1
+            if not func_clip_polygon_by_tet(polygon, tet_vertices_b):
                 continue
 
-            # compute centroid and area of the polygon
-            total_area = gs.qd_float(0.0)
-            total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i_v_ in range(2, n_polygon_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i_v_, total_area, total_area_weighted_centroid)
+            total_area, centroid = func_polygon_area_centroid(polygon)
             if total_area < sap_info.CONTACT_AREA_MIN[None]:
                 continue
-            centroid = total_area_weighted_centroid / total_area
             normal = self.contact_candidates.normal[i_cand]
-            offset_0 = polygon_vertices[:, 0] - centroid
+            offset_0 = polygon.verts[:, 0] - centroid
             tangent_1 = offset_0 / offset_0.norm()
             tangent_2 = normal.cross(tangent_1)
             grad_a = sap_state.rigid_pressure_grad[i_ela, i_b]
@@ -7514,18 +7543,16 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         self,
         i_con: int,
         i_lane: int,
-        i_d_start: int,
-        chains_dof_idx: qd.Tensor,
-        chains_LinvTJT: qd.Tensor,
+        chains: qd.template(),
         fem_state: FEMState,
         dofs_state: DofsState,
         links_state: LinksState,
+        sap_state: SAPState,
         fem_info: FEMInfo,
         vertex_constraints: FEMVertexConstraints,
         links_info: LinksInfo,
         rigid_info: RigidInfo,
         sap_config: qd.template(),
-        max_chain_dofs: int,
     ):
         frame = self.func_contact_frame(i_con)
         W = func_link_point_delassus(
@@ -7533,16 +7560,14 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             self.contact_pairs.link_b_idx[i_con],
             self.contact_pairs.env_idx[i_con],
             i_lane,
-            i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof_idx,
-            chains_LinvTJT,
+            chains,
             dofs_state,
             links_state,
+            sap_state,
             links_info,
             rigid_info,
             sap_config,
-            max_chain_dofs,
             mode=0,
         )
         return frame.transpose() @ W @ frame

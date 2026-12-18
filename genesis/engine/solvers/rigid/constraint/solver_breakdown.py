@@ -252,30 +252,8 @@ def _func_islands_linesearch_and_apply(
                 if is_moved:
                     _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((10 * BLOCK_DIM,), gs.qd_float)
-                # The regime changes of the 'signorini' cost alone, a single slot otherwise (see func_cone_head_kinks in
-                # linesearch.py)
-                sh_kinks = qd.simt.block.SharedArray(
-                    (qd.static(3 * BLOCK_DIM if rigid_config.enable_signorini_contact else 1),), gs.qd_float
-                )
-                sh_alphas = qd.simt.block.SharedArray((3 * BLOCK_DIM,), gs.qd_float)
-                sh_n_alphas = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_is_pending = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_alpha_accepted = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
-                    i_b,
-                    tid,
-                    sh_sums,
-                    sh_kinks,
-                    sh_alphas,
-                    sh_n_alphas,
-                    sh_is_pending,
-                    sh_alpha_accepted,
-                    dyn_state,
-                    island_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
+                    i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
@@ -323,20 +301,8 @@ def _func_islands_update_search_direction(
                     if is_improved:
                         n_iters_left[()] = constraint_state.n_iters_left_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((7 * BLOCK_DIM,), gs.qd_float)
-                sh_is_improved = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_cg_beta = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_improved = linesearch.func_exit_islands_coop_per_env(
-                    i_b,
-                    tid,
-                    sh_sums,
-                    sh_is_improved,
-                    sh_cg_beta,
-                    island_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
-                    certify=False,
+                    i_b, tid, island_state, constraint_state, rigid_info, rigid_config, certify=False
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_improved
@@ -663,9 +629,11 @@ def _func_above_cap_trsv(
     BLOCK_DIM = qd.static(N_WARPS * TILE_DIM)
     qd.loop_config(name="above_cap_trsv", block_dim=BLOCK_DIM)
     for i_wave, tid in qd.ndrange(constraint_state.above_cap_wave_work_idx.shape[0], BLOCK_DIM):
-        sh_L = qd.simt.block.SharedArray((TILE_DIM, TILE_DIM), gs.qd_float)
-        sh_v = qd.simt.block.SharedArray((TILE_DIM,), gs.qd_float)
-        sh_d = qd.simt.block.SharedArray((TILE_DIM,), gs.qd_int)
+        sh_tile = qd.Struct(
+            L=qd.simt.block.SharedArray((TILE_DIM, TILE_DIM), gs.qd_float),
+            v=qd.simt.block.SharedArray((TILE_DIM,), gs.qd_float),
+            dofs_idx=qd.simt.block.SharedArray((TILE_DIM,), gs.qd_int),
+        )
         i_warp = tid // TILE_DIM
         i_lane = tid % TILE_DIM
         if (
@@ -712,32 +680,32 @@ def _func_above_cap_trsv(
                     n_k = qd.min(TILE_DIM, n_dofs - k_blk_lo)
                     if i_warp == 0 and i_lane < n_k:
                         k_d = func_list_item(island_state.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b)
-                        sh_d[i_lane] = k_d
-                        sh_v[i_lane] = constraint_state.Mgrad[k_d, i_b]
+                        sh_tile.dofs_idx[i_lane] = k_d
+                        sh_tile.v[i_lane] = constraint_state.Mgrad[k_d, i_b]
                     qd.simt.block.sync()
                     for r_chunk in range(TILE_DIM // N_WARPS):
                         r = r_chunk * N_WARPS + i_warp
                         if r < n_k and i_lane <= r:
-                            r_d = sh_d[r]
-                            c_d = sh_d[i_lane]
-                            sh_L[r, i_lane] = constraint_state.nt_H[i_b, r_d, c_d]
+                            r_d = sh_tile.dofs_idx[r]
+                            c_d = sh_tile.dofs_idx[i_lane]
+                            sh_tile.L[r, i_lane] = constraint_state.nt_H[i_b, r_d, c_d]
                     qd.simt.block.sync()
                     if i_warp == 0:
-                        y_lane = sh_v[i_lane] if i_lane < n_k else gs.qd_float(0.0)
+                        y_lane = sh_tile.v[i_lane] if i_lane < n_k else gs.qd_float(0.0)
                         for r in range(n_k):
-                            val = sh_L[r, i_lane] * y_lane if i_lane < r else gs.qd_float(0.0)
+                            val = sh_tile.L[r, i_lane] * y_lane if i_lane < r else gs.qd_float(0.0)
                             dot = su.qd_block_sum(val, LOG2_TILE_DIM)
                             if i_lane == r:
-                                y_lane = (sh_v[r] - dot) / sh_L[r, r]
-                                sh_v[r] = y_lane
+                                y_lane = (sh_tile.v[r] - dot) / sh_tile.L[r, r]
+                                sh_tile.v[r] = y_lane
                         if i_lane < n_k:
-                            r_d = sh_d[i_lane]
+                            r_d = sh_tile.dofs_idx[i_lane]
                             constraint_state.Mgrad[r_d, i_b] = y_lane
                     qd.simt.block.sync()
                     rem_start = k_blk_lo + TILE_DIM
                     if rem_start < n_dofs:
-                        k_d = sh_d[i_lane]
-                        y_k = sh_v[i_lane]
+                        k_d = sh_tile.dofs_idx[i_lane]
+                        y_k = sh_tile.v[i_lane]
                         n_rem_rows = n_dofs - rem_start
                         for r_chunk in range((n_rem_rows + N_WARPS - 1) // N_WARPS):
                             i_d_ = rem_start + r_chunk * N_WARPS + i_warp
@@ -755,27 +723,27 @@ def _func_above_cap_trsv(
                     n_k = qd.min(TILE_DIM, n_dofs - k_blk_lo)
                     if i_warp == 0 and i_lane < n_k:
                         k_d = func_list_item(island_state.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b)
-                        sh_d[i_lane] = k_d
-                        sh_v[i_lane] = constraint_state.Mgrad[k_d, i_b]
+                        sh_tile.dofs_idx[i_lane] = k_d
+                        sh_tile.v[i_lane] = constraint_state.Mgrad[k_d, i_b]
                     qd.simt.block.sync()
                     for r_chunk in range(TILE_DIM // N_WARPS):
                         r = r_chunk * N_WARPS + i_warp
                         if r < n_k and i_lane <= r:
-                            r_d = sh_d[r]
-                            c_d = sh_d[i_lane]
-                            sh_L[r, i_lane] = constraint_state.nt_H[i_b, r_d, c_d]
+                            r_d = sh_tile.dofs_idx[r]
+                            c_d = sh_tile.dofs_idx[i_lane]
+                            sh_tile.L[r, i_lane] = constraint_state.nt_H[i_b, r_d, c_d]
                     qd.simt.block.sync()
                     if i_warp == 0:
-                        x_lane = sh_v[i_lane] if i_lane < n_k else gs.qd_float(0.0)
+                        x_lane = sh_tile.v[i_lane] if i_lane < n_k else gs.qd_float(0.0)
                         for r_rev in range(n_k):
                             r = n_k - 1 - r_rev
-                            val = sh_L[i_lane, r] * x_lane if i_lane > r and i_lane < n_k else gs.qd_float(0.0)
+                            val = sh_tile.L[i_lane, r] * x_lane if i_lane > r and i_lane < n_k else gs.qd_float(0.0)
                             dot = su.qd_block_sum(val, LOG2_TILE_DIM)
                             if i_lane == r:
-                                x_lane = (sh_v[r] - dot) / sh_L[r, r]
-                                sh_v[r] = x_lane
+                                x_lane = (sh_tile.v[r] - dot) / sh_tile.L[r, r]
+                                sh_tile.v[r] = x_lane
                         if i_lane < n_k:
-                            r_d = sh_d[i_lane]
+                            r_d = sh_tile.dofs_idx[i_lane]
                             constraint_state.Mgrad[r_d, i_b] = x_lane
                     qd.simt.block.sync()
                     if k_blk_lo > 0:
@@ -785,8 +753,8 @@ def _func_above_cap_trsv(
                                 j_d = func_list_item(island_state.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                                 acc = gs.qd_float(0.0)
                                 for r in range(n_k):
-                                    r_d = sh_d[r]
-                                    acc += constraint_state.nt_H[i_b, r_d, j_d] * sh_v[r]
+                                    r_d = sh_tile.dofs_idx[r]
+                                    acc += constraint_state.nt_H[i_b, r_d, j_d] * sh_tile.v[r]
                                 if acc != 0.0:
                                     constraint_state.Mgrad[j_d, i_b] = constraint_state.Mgrad[j_d, i_b] - acc
                         qd.simt.block.sync()

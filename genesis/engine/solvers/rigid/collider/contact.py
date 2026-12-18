@@ -825,12 +825,12 @@ def func_reduce_contacts_by_wrench(
 ):
     """Remove the contacts whose removal loses the least wrench, down to a cap.
 
-    The contacts are the rows of a buffer spread over the lanes of a block (see su.qd_lane_vector_get), each holding the
-    position, the unit normal and the depth of a contact. Past 'max_contacts_kept', the contact whose removal loses the
-    least goes next, its force carried by one or two of the contacts around it (see func_wrench_transfer): the least
-    change of the total wrench of the contacts removed so far, relative to the extent of the support of all the contacts
-    along each direction but never below 'length_tol', and the least depth that those miss, relative to the
-    deepest contact. The contacts left keep their order at the front of the buffer, and their number is returned.
+    The contacts are held in 'contacts' (fields pos, normal, depth), a struct of buffers spread over the lanes of a
+    block (see su.qd_lane_vector_get). Past 'max_contacts_kept', the contact whose removal loses the least goes next,
+    its force carried by one or two of the contacts around it (see func_wrench_transfer): the least change of the total
+    wrench of the contacts removed so far, relative to the extent of the support of all the contacts along each
+    direction but never below 'length_tol', and the least depth that those miss, relative to the deepest contact. The
+    contacts left keep their order at the front of the buffer, and their number is returned.
 
     The contacts left withstand the wrenches that all of them did as closely as their number allows. The total wrench
     pairs the removals whose changes cancel, the two ends of a line of contact say, so that the contacts left stay
@@ -840,7 +840,7 @@ def func_reduce_contacts_by_wrench(
     N_DONORS = qd.static(6)
     # Costs closer than this to the least one tie, broken by the order of the contacts
     TIE_BAND = qd.static(0.01)
-    N_ROWS = qd.static(contacts.n)
+    N_ROWS = qd.static(contacts.depth.n)
 
     # The second moment of the contacts about their centroid, floored by the tolerance along every direction, measures
     # the extent of the support along each direction, and its counterpart the extent across each axis, which a moment
@@ -848,13 +848,11 @@ def func_reduce_contacts_by_wrench(
     origin = qd.Vector.zero(gs.qd_float, 3)
     depth_max = length_tol
     for i_c in range(n_contacts):
-        contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
-        origin = origin + qd.Vector([contact[0], contact[1], contact[2]]) / n_contacts
-        depth_max = qd.max(depth_max, contact[6])
+        origin = origin + su.qd_lane_slot_read(contacts.pos, i_c, block_dim) / n_contacts
+        depth_max = qd.max(depth_max, su.qd_lane_slot_read(contacts.depth, i_c, block_dim))
     moment = length_tol**2 * qd.Matrix.identity(gs.qd_float, 3)
     for i_c in range(n_contacts):
-        contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
-        arm = qd.Vector([contact[0], contact[1], contact[2]]) - origin
+        arm = su.qd_lane_slot_read(contacts.pos, i_c, block_dim) - origin
         moment = moment + arm.outer_product(arm) / n_contacts
     metric = moment.inverse()
     metric_torque = (moment.trace() * qd.Matrix.identity(gs.qd_float, 3) - moment).inverse()
@@ -865,7 +863,10 @@ def func_reduce_contacts_by_wrench(
     # The costs of the contacts each lane holds, and the changes of the wrench their removals make. A cost of 1e30
     # stands for none, a finite sentinel under fast math.
     costs = qd.Vector([1e30] * N_ROWS, dt=gs.qd_float)
-    changes = qd.Matrix.zero(gs.qd_float, N_ROWS, 6)
+    changes = qd.Struct(
+        force=qd.Matrix.zero(gs.qd_float, N_ROWS, 3),
+        torque=qd.Matrix.zero(gs.qd_float, N_ROWS, 3),
+    )
     is_reducing = n_contacts > max_contacts_kept
     # The loop runs over the capacity of the buffer rather than over 'n_contacts', which it decrements: Metal reads a
     # bound set from a local that the loop then changes at its latest value, so a loop over 'n_contacts' stops halfway
@@ -877,15 +878,15 @@ def func_reduce_contacts_by_wrench(
             # total change of the wrench and of its depth shortfall
             for i_chunk_ in range(n_live_rows):
                 i_c = i_chunk_ * block_dim + tid
-                contact = su.qd_lane_local_get(contacts, i_chunk_, block_dim)
-                pos = qd.Vector([contact[0], contact[1], contact[2]])
-                normal = qd.Vector([contact[3], contact[4], contact[5]])
+                pos = su.qd_lane_local_get(contacts.pos, i_chunk_, block_dim)
+                normal = su.qd_lane_local_get(contacts.normal, i_chunk_, block_dim)
+                depth = su.qd_lane_local_get(contacts.depth, i_chunk_, block_dim)
                 donors = qd.Vector([0] * N_DONORS, dt=gs.qd_int)
                 distances = qd.Vector([1e30] * N_DONORS, dt=gs.qd_float)
                 for j_c in range(n_contacts):
-                    row_j = su.qd_lane_slot_read(contacts, j_c, block_dim)
-                    gap = qd.Vector([row_j[0], row_j[1], row_j[2]]) - pos
-                    distance = gap.dot(metric @ gap) + (qd.Vector([row_j[3], row_j[4], row_j[5]]) - normal).norm_sqr()
+                    gap = su.qd_lane_slot_read(contacts.pos, j_c, block_dim) - pos
+                    normal_j = su.qd_lane_slot_read(contacts.normal, j_c, block_dim)
+                    distance = gap.dot(metric @ gap) + (normal_j - normal).norm_sqr()
                     k_c = j_c
                     if j_c != i_c:
                         for i in qd.static(range(N_DONORS)):
@@ -895,35 +896,32 @@ def func_reduce_contacts_by_wrench(
                 # Every lane reads the donors of its own contact, which a shuffle hands out from the lanes holding them
                 # as they are needed, rather than copies of their rows that would spill to local memory
                 cost_row = gs.qd_float(1e30)
-                change_row = qd.Vector.zero(gs.qd_float, 6)
+                force_change_row = qd.Vector.zero(gs.qd_float, 3)
+                torque_change_row = qd.Vector.zero(gs.qd_float, 3)
                 for j_c_ in range(N_DONORS):
-                    row_1 = su.qd_lane_slot_gather(contacts, donors[j_c_], block_dim)
+                    pos_1 = su.qd_lane_slot_gather(contacts.pos, donors[j_c_], block_dim)
+                    normal_1 = su.qd_lane_slot_gather(contacts.normal, donors[j_c_], block_dim)
+                    depth_1 = su.qd_lane_slot_gather(contacts.depth, donors[j_c_], block_dim)
                     for k_c_ in range(j_c_, N_DONORS):
-                        row_2 = su.qd_lane_slot_gather(contacts, donors[k_c_], block_dim)
+                        pos_2 = su.qd_lane_slot_gather(contacts.pos, donors[k_c_], block_dim)
+                        normal_2 = su.qd_lane_slot_gather(contacts.normal, donors[k_c_], block_dim)
+                        depth_2 = su.qd_lane_slot_gather(contacts.depth, donors[k_c_], block_dim)
                         if i_c < n_contacts and distances[k_c_] < 1e30:
                             weight, force_error, torque_error = func_wrench_transfer(
-                                pos,
-                                normal,
-                                qd.Vector([row_1[0], row_1[1], row_1[2]]),
-                                qd.Vector([row_1[3], row_1[4], row_1[5]]),
-                                qd.Vector([row_2[0], row_2[1], row_2[2]]),
-                                qd.Vector([row_2[3], row_2[4], row_2[5]]),
-                                origin,
-                                metric,
+                                pos, normal, pos_1, normal_1, pos_2, normal_2, origin, metric
                             )
-                            shortfall = qd.max(0.0, contact[6] - (1.0 - weight) * row_1[6] - weight * row_2[6])
+                            shortfall = qd.max(0.0, depth - (1.0 - weight) * depth_1 - weight * depth_2)
                             force_total = force_removed + force_error
                             torque_total = torque_removed + torque_error
                             change = qd.sqrt(force_total.norm_sqr() + torque_total.dot(metric_torque @ torque_total))
                             cost = change + shortfall / depth_max
                             if cost < cost_row:
                                 cost_row = cost
-                                change_row = qd.Vector(
-                                    [force_error[i] for i in qd.static(range(3))]
-                                    + [torque_error[i] for i in qd.static(range(3))]
-                                )
+                                force_change_row = force_error
+                                torque_change_row = torque_error
                 su.qd_lane_local_set(costs, i_chunk_, cost_row, block_dim)
-                su.qd_lane_local_set(changes, i_chunk_, change_row, block_dim)
+                su.qd_lane_local_set(changes.force, i_chunk_, force_change_row, block_dim)
+                su.qd_lane_local_set(changes.torque, i_chunk_, torque_change_row, block_dim)
 
             # The first contact whose cost ties with the least one goes. The tie band keeps the choice between contacts
             # removed at nearly the same cost from switching with the rounding from one step to the next, which would
@@ -942,12 +940,18 @@ def func_reduce_contacts_by_wrench(
                 i_c_min = su.qd_block_min(i_c_min)
             is_reducing = i_c_min < n_contacts
             if is_reducing:
-                change = su.qd_lane_slot_read(changes, i_c_min, block_dim)
-                force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
-                torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
+                force_removed = force_removed + su.qd_lane_slot_read(changes.force, i_c_min, block_dim)
+                torque_removed = torque_removed + su.qd_lane_slot_read(changes.torque, i_c_min, block_dim)
                 for i_c in range(i_c_min, n_contacts - 1):
-                    row = su.qd_lane_slot_read(contacts, i_c + 1, block_dim)
-                    su.qd_lane_slot_write(contacts, i_c, row, tid, block_dim)
+                    su.qd_lane_slot_write(
+                        contacts.pos, i_c, su.qd_lane_slot_read(contacts.pos, i_c + 1, block_dim), tid, block_dim
+                    )
+                    su.qd_lane_slot_write(
+                        contacts.normal, i_c, su.qd_lane_slot_read(contacts.normal, i_c + 1, block_dim), tid, block_dim
+                    )
+                    su.qd_lane_slot_write(
+                        contacts.depth, i_c, su.qd_lane_slot_read(contacts.depth, i_c + 1, block_dim), tid, block_dim
+                    )
                 n_contacts = n_contacts - 1
                 is_reducing = n_contacts > max_contacts_kept
     return n_contacts
@@ -1320,12 +1324,18 @@ def func_contact_sort_key(i_la: int, i_lb: int, i_ga: int, i_gb: int, frame_key:
     Returns the link pair, the geom pair and the frame order key 'frame_key' of the contact between geoms 'i_ga' and
     'i_gb' of links 'i_la' and 'i_lb'.
     """
-    return qd.Vector([qd.min(i_la, i_lb), qd.max(i_la, i_lb), i_ga, i_gb, frame_key], dt=gs.qd_float)
+    return qd.Struct(
+        i_l_min=qd.min(i_la, i_lb),
+        i_l_max=qd.max(i_la, i_lb),
+        i_ga=i_ga,
+        i_gb=i_gb,
+        frame_key=frame_key,
+    )
 
 
 @qd.func
 def func_contact_is_before(
-    i_b: int, i_c: int, j_c: int, key_i: qd.types.vector(5), key_j: qd.types.vector(5), collider_state: ColliderState
+    i_b: int, i_c: int, j_c: int, key_i: qd.template(), key_j: qd.template(), collider_state: ColliderState
 ):
     """Whether one contact sorts before another in the order of phase 1 of the contact pruning.
 
@@ -1339,14 +1349,19 @@ def func_contact_is_before(
     Returns whether contact 'i_c' of environment 'i_b' sorts before contact 'j_c'.
     """
     is_before = False
-    is_tied = True
-    for i in qd.static(range(5)):
-        if is_tied:
-            if key_i[i] < key_j[i]:
-                is_before = True
-                is_tied = False
-            elif key_i[i] > key_j[i]:
-                is_tied = False
+    is_tied = False
+    if key_i.i_l_min != key_j.i_l_min:
+        is_before = key_i.i_l_min < key_j.i_l_min
+    elif key_i.i_l_max != key_j.i_l_max:
+        is_before = key_i.i_l_max < key_j.i_l_max
+    elif key_i.i_ga != key_j.i_ga:
+        is_before = key_i.i_ga < key_j.i_ga
+    elif key_i.i_gb != key_j.i_gb:
+        is_before = key_i.i_gb < key_j.i_gb
+    elif key_i.frame_key < key_j.frame_key:
+        is_before = True
+    elif not key_j.frame_key < key_i.frame_key:
+        is_tied = True
     if is_tied:
         # One loop runs both comparisons, so that the comparison is inlined once
         is_after_ji = False
@@ -2086,15 +2101,19 @@ def func_clamp_prune_contacts_coop(
     for i_group, tid in qd.ndrange(n_groups, N_LANES * N_WARPS):
         i_lane = tid % N_LANES
         i_warp_block = tid // N_LANES
-        sh_patch_start = qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int)
-        sh_patch_end = qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int)
-        sh_is_hull = qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int)
-        sh_radius_sq_max = qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_float)
-        sh_n_patches_round = qd.simt.block.SharedArray((N_WARPS,), gs.qd_int)
-        sh_round_end = qd.simt.block.SharedArray((N_WARPS,), gs.qd_int)
-        sh_sort_geoms = qd.simt.block.SharedArray((MAX_CONTACTS_STAGED, 2), gs.qd_int)
-        sh_sort_frame_key = qd.simt.block.SharedArray((MAX_CONTACTS_STAGED,), gs.qd_float)
-        sh_sort_idx = qd.simt.block.SharedArray((MAX_CONTACTS_STAGED,), gs.qd_int)
+        sh_patches = qd.Struct(
+            start=qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int),
+            end=qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int),
+            is_hull=qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_int),
+            radius_sq_max=qd.simt.block.SharedArray((N_LANES * N_WARPS,), gs.qd_float),
+            n_patches_round=qd.simt.block.SharedArray((N_WARPS,), gs.qd_int),
+            round_end=qd.simt.block.SharedArray((N_WARPS,), gs.qd_int),
+        )
+        sh_sort = qd.Struct(
+            geoms_idx=qd.simt.block.SharedArray((MAX_CONTACTS_STAGED, 2), gs.qd_int),
+            frame_key=qd.simt.block.SharedArray((MAX_CONTACTS_STAGED,), gs.qd_float),
+            contacts_idx=qd.simt.block.SharedArray((MAX_CONTACTS_STAGED,), gs.qd_int),
+        )
         i_region = i_warp_block // n_warps
         i_b = i_group * n_envs_group + i_region
         i_warp = i_warp_block % n_warps
@@ -2165,10 +2184,10 @@ def func_clamp_prune_contacts_coop(
                             if qd.static(has_pruning):
                                 collider_state.contact_proj_v[i_c, i_b] = frame_key
                             if i_pass == 0 and is_staged:
-                                sh_sort_geoms[i_sh_sort + i_c_, 0] = i_ga
-                                sh_sort_geoms[i_sh_sort + i_c_, 1] = i_gb
-                                sh_sort_frame_key[i_sh_sort + i_c_] = frame_key
-                                sh_sort_idx[i_sh_sort + i_c_] = i_c
+                                sh_sort.geoms_idx[i_sh_sort + i_c_, 0] = i_ga
+                                sh_sort.geoms_idx[i_sh_sort + i_c_, 1] = i_gb
+                                sh_sort.frame_key[i_sh_sort + i_c_] = frame_key
+                                sh_sort.contacts_idx[i_sh_sort + i_c_] = i_c
                     if i_pass == 1:
                         qd.simt.subgroup.sync()
                 # Always sync after pass 0 so warps finish reading n_contacts and initializing contact_sort_idx
@@ -2211,8 +2230,8 @@ def func_clamp_prune_contacts_coop(
                                     if j_c_ < n_contacts_live:
                                         i_c = 0
                                         j_c = 0
-                                        key_i = qd.Vector.zero(gs.qd_float, 5)
-                                        key_j = qd.Vector.zero(gs.qd_float, 5)
+                                        key_i = func_contact_sort_key(0, 0, 0, 0, gs.qd_float(0.0))
+                                        key_j = func_contact_sort_key(0, 0, 0, 0, gs.qd_float(0.0))
                                         for i_side in range(2):
                                             k_c_ = i_c_ if i_side == 0 else j_c_
                                             k_c = 0
@@ -2223,12 +2242,12 @@ def func_clamp_prune_contacts_coop(
                                             frame_key = gs.qd_float(0.0)
                                             if is_staged:
                                                 # A contact touches the links of its geoms, which every env shares
-                                                k_c = sh_sort_idx[i_sh_sort + k_c_]
-                                                i_ga = sh_sort_geoms[i_sh_sort + k_c_, 0]
-                                                i_gb = sh_sort_geoms[i_sh_sort + k_c_, 1]
+                                                k_c = sh_sort.contacts_idx[i_sh_sort + k_c_]
+                                                i_ga = sh_sort.geoms_idx[i_sh_sort + k_c_, 0]
+                                                i_gb = sh_sort.geoms_idx[i_sh_sort + k_c_, 1]
                                                 i_la = dyn_info.geoms.link_idx[i_ga]
                                                 i_lb = dyn_info.geoms.link_idx[i_gb]
-                                                frame_key = sh_sort_frame_key[i_sh_sort + k_c_]
+                                                frame_key = sh_sort.frame_key[i_sh_sort + k_c_]
                                             else:
                                                 k_c = collider_state.contact_sort_idx[i_c_start + k_c_, i_b]
                                                 i_la = collider_state.contact_data.link_a_idx[k_c, i_b]
@@ -2245,16 +2264,16 @@ def func_clamp_prune_contacts_coop(
                                                 key_j = key
                                         if func_contact_is_before(i_b, j_c, i_c, key_j, key_i, collider_state):
                                             if is_staged:
-                                                sh_sort_idx[i_sh_sort + i_c_] = j_c
-                                                sh_sort_idx[i_sh_sort + j_c_] = i_c
+                                                sh_sort.contacts_idx[i_sh_sort + i_c_] = j_c
+                                                sh_sort.contacts_idx[i_sh_sort + j_c_] = i_c
                                                 for i in qd.static(range(2)):
-                                                    i_g = sh_sort_geoms[i_sh_sort + i_c_, i]
-                                                    sh_sort_geoms[i_sh_sort + i_c_, i] = sh_sort_geoms[
+                                                    i_g = sh_sort.geoms_idx[i_sh_sort + i_c_, i]
+                                                    sh_sort.geoms_idx[i_sh_sort + i_c_, i] = sh_sort.geoms_idx[
                                                         i_sh_sort + j_c_, i
                                                     ]
-                                                    sh_sort_geoms[i_sh_sort + j_c_, i] = i_g
-                                                sh_sort_frame_key[i_sh_sort + i_c_] = key_j[4]
-                                                sh_sort_frame_key[i_sh_sort + j_c_] = key_i[4]
+                                                    sh_sort.geoms_idx[i_sh_sort + j_c_, i] = i_g
+                                                sh_sort.frame_key[i_sh_sort + i_c_] = key_j.frame_key
+                                                sh_sort.frame_key[i_sh_sort + j_c_] = key_i.frame_key
                                             else:
                                                 collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = j_c
                                                 collider_state.contact_sort_idx[i_c_start + j_c_, i_b] = i_c
@@ -2263,7 +2282,7 @@ def func_clamp_prune_contacts_coop(
                             for i_chunk_ in range((n_contacts_live + n_threads - 1) // n_threads):
                                 i_c_ = i_chunk_ * n_threads + i_thread
                                 if i_c_ < n_contacts_live:
-                                    collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = sh_sort_idx[
+                                    collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = sh_sort.contacts_idx[
                                         i_sh_sort + i_c_
                                     ]
                             su.qd_warps_sync(n_warps)
@@ -2309,9 +2328,9 @@ def func_clamp_prune_contacts_coop(
                                     has_prunable_patch = True
                                 j_c_start = j_c_end
                             if i_lane == 0:
-                                sh_n_patches_round[i_region] = 1 if has_prunable_patch else 0
+                                sh_patches.n_patches_round[i_region] = 1 if has_prunable_patch else 0
                         su.qd_warps_sync(n_warps)
-                        if sh_n_patches_round[i_region] == 0:
+                        if sh_patches.n_patches_round[i_region] == 0:
                             is_pruned = False
                         if is_pruned:
                             # Phase 2: the patches are taken in rounds of up to one per thread. The first warp finds the
@@ -2334,22 +2353,22 @@ def func_clamp_prune_contacts_coop(
                                             i_lane, i_b, j_c_start, n_contacts, collider_state, cos_tol, is_patch=True
                                         )
                                         if i_lane == 0:
-                                            sh_patch_start[i_sh_patch + n_patches_round] = j_c_start
-                                            sh_patch_end[i_sh_patch + n_patches_round] = j_c_end
+                                            sh_patches.start[i_sh_patch + n_patches_round] = j_c_start
+                                            sh_patches.end[i_sh_patch + n_patches_round] = j_c_end
                                         n_patches_round += 1
                                         j_c_start = j_c_end
                                     if i_lane == 0:
-                                        sh_n_patches_round[i_region] = n_patches_round
-                                        sh_round_end[i_region] = j_c_start
+                                        sh_patches.n_patches_round[i_region] = n_patches_round
+                                        sh_patches.round_end[i_region] = j_c_start
                                 su.qd_warps_sync(n_warps)
-                                n_patches_round = sh_n_patches_round[i_region]
-                                j_c_next = sh_round_end[i_region]
+                                n_patches_round = sh_patches.n_patches_round[i_region]
+                                j_c_next = sh_patches.round_end[i_region]
 
                                 for i_chunk_ in range((n_patches_round + n_warps - 1) // n_warps):
                                     i_patch = i_chunk_ * n_warps + i_warp
                                     if i_patch < n_patches_round:
-                                        j_c_start = sh_patch_start[i_sh_patch + i_patch]
-                                        j_c_end = sh_patch_end[i_sh_patch + i_patch]
+                                        j_c_start = sh_patches.start[i_sh_patch + i_patch]
+                                        j_c_end = sh_patches.end[i_sh_patch + i_patch]
                                         n_contacts_patch = j_c_end - j_c_start
                                         is_hull = False
                                         radius_sq_max = gs.qd_float(0.0)
@@ -2467,8 +2486,8 @@ def func_clamp_prune_contacts_coop(
                                             is_hull = is_coplanar
 
                                         if i_lane == 0:
-                                            sh_is_hull[i_sh_patch + i_patch] = 1 if is_hull else 0
-                                            sh_radius_sq_max[i_sh_patch + i_patch] = radius_sq_max
+                                            sh_patches.is_hull[i_sh_patch + i_patch] = 1 if is_hull else 0
+                                            sh_patches.radius_sq_max[i_sh_patch + i_patch] = radius_sq_max
                                 su.qd_warps_sync(n_warps)
 
                                 # Consecutive patches go to different warps, which step through their diverging hull
@@ -2479,10 +2498,10 @@ def func_clamp_prune_contacts_coop(
                                 is_hull_lane = False
                                 radius_sq_max_patch = gs.qd_float(0.0)
                                 if i_patch_hull < n_patches_round:
-                                    j_c_start_lane = sh_patch_start[i_sh_patch + i_patch_hull]
-                                    j_c_end_lane = sh_patch_end[i_sh_patch + i_patch_hull]
-                                    is_hull_lane = sh_is_hull[i_sh_patch + i_patch_hull] != 0
-                                    radius_sq_max_patch = sh_radius_sq_max[i_sh_patch + i_patch_hull]
+                                    j_c_start_lane = sh_patches.start[i_sh_patch + i_patch_hull]
+                                    j_c_end_lane = sh_patches.end[i_sh_patch + i_patch_hull]
+                                    is_hull_lane = sh_patches.is_hull[i_sh_patch + i_patch_hull] != 0
+                                    radius_sq_max_patch = sh_patches.radius_sq_max[i_sh_patch + i_patch_hull]
                                 if is_hull_lane:
                                     n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
                                         i_b,

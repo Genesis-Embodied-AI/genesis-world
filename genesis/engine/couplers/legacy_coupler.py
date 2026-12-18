@@ -1844,18 +1844,16 @@ def func_boundary_source_window(
     """
     Fill the window of the segments of an item of a source of boundary segments that a point may reach.
 
-    The caller gets the corners of the triangle of the item. An item of the hash grid of the world frame is a single
-    segment, a window of one part along and one across. An item of a fixed geom is a triangle registered in every cell
-    its box overlaps, which only the lowest of the cells reached by the point among them takes. `window` takes the
-    segment or the triangle (`i_item`), the first index and the number of parts of the window along the grid
-    (`i_along_lo`, `n_along_window`, zero where the point reaches none), then across it (`i_across_lo`,
-    `n_across_window`), the split of its grid (`split`) and its fixed geom (`i_fg`). The split is negated where
-    func_boundary_window_across narrows the parts across at each index along, which reads the coordinates of the point
-    along the edges from the first corner (`u`, `v`), the Gram entries of the edges (`g_11`, `g_12`, `g_22`) and the
-    squared reach (`reach_sq`). The parts of the grid of the triangle in the window are those that the reach of the
-    point overlaps.
+    An item of the hash grid of the world frame is a single segment, a window of one part along and one across. An item
+    of a fixed geom is a triangle registered in every cell its box overlaps, which only the lowest of the cells reached
+    by the point among them takes. `window` takes the segment or the triangle (`i_item`), the corners of the triangle
+    (`tri_corners`), the first index and the number of parts of the window along the grid (`i_along_lo`,
+    `n_along_window`, zero where the point reaches none), then across it (`i_across_lo`, `n_across_window`), the split
+    of its grid (`split`) and its fixed geom (`i_fg`). The split is negated where func_boundary_window_across narrows
+    the parts across at each index along, which reads the coordinates of the point along the edges from the first corner
+    (`u`, `v`), the Gram entries of the edges (`g_11`, `g_12`, `g_22`) and the squared reach (`reach_sq`). The parts of
+    the grid of the triangle in the window are those that the reach of the point overlaps.
     """
-    tri_corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     if i_src == 0:
         window.n_along_window = 1
         window.i_item = i_item
@@ -1869,6 +1867,7 @@ def func_boundary_source_window(
             cell_owner = qd.max(tri_cell_lo, cell_start)
             if (cell_owner == cell).all():
                 tri_corners = sph_boundaries.fixed_tris_corners[i_t]
+                window.tri_corners = tri_corners
                 corner_1 = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
                 corner_2 = qd.Vector([tri_corners[1, 0], tri_corners[1, 1], tri_corners[1, 2]])
                 corner_3 = qd.Vector([tri_corners[2, 0], tri_corners[2, 1], tri_corners[2, 2]])
@@ -1922,7 +1921,6 @@ def func_boundary_source_window(
                         window.g_22 = g_22
                         window.reach_sq = reach * reach
                         window.split = -split
-    return tri_corners
 
 
 @qd.func
@@ -1964,25 +1962,25 @@ def func_boundary_source_segment(
     i_b: int,
     i_along: int,
     i_across: int,
-    is_down: bool,
     pos: qd.types.vector(3),
-    tri_corners: qd.types.matrix(3, 3),
     window: qd.template(),
     sph_boundaries: SPHBoundaries,
     legacy_coupler_config: qd.template(),
     support_radius: float,
     eps: float,
+    is_down: bool,
 ):
     """
-    Return whether a segment of a window may lie within the support radius of a point, with its shape and velocity.
+    Return a struct of whether a segment of a window may lie within the support radius of a point, with its shape and
+    velocity.
 
-    Its corners, normal, area, extent and velocity are in the frame of its source, followed by its boundary and its
-    index among the segments of the world frame, -1 for a segment of a fixed geom. The fixed geoms stand still. The
-    regular grid of a triangle splits it into n x n parts along the lines parallel to its edges, two per cell of the
-    grid along its second and third corners. The fan splits it along the lines parallel to the edge opposite its first
-    corner and the rays from that corner, a single part between two rays next to the corner and two per cell beyond.
-    A segment of a fixed geom whose centroid lies beyond the reach of the point, or which falls outside of its triangle,
-    is rejected before its shape is computed (see func_boundary_source_window).
+    Its `corners`, `normal`, `area`, `extent` and `vel` are in the frame of its source, alongside `is_near`, its
+    boundary `i_bd`, and its index `i_sg` among the segments of the world frame (-1 for a segment of a fixed geom). The
+    fixed geoms stand still. The regular grid of a triangle splits it into n x n parts along the lines parallel to its
+    edges, two per cell of the grid along its second and third corners. The fan splits it along the lines parallel to
+    the edge opposite its first corner and the rays from that corner, a single part between two rays next to the corner
+    and two per cell beyond. A segment of a fixed geom whose centroid lies beyond the reach of the point, or which falls
+    outside of its triangle, is rejected before its shape is computed (see func_boundary_source_window).
     """
     is_near = True
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -2045,6 +2043,7 @@ def func_boundary_source_segment(
                     t_corner = corners_st[i_corner, 1] / n_across
                     corners_grid[i_corner, 0] = s_corner * (1.0 - t_corner)
                     corners_grid[i_corner, 1] = s_corner * t_corner
+            tri_corners = window.tri_corners
             tri_origin = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
             tri_edges = qd.Matrix.zero(gs.qd_float, 2, 3)
             for i in qd.static(range(3)):
@@ -2079,7 +2078,9 @@ def func_boundary_source_segment(
                         (corner_3 - centroid).norm_sqr(),
                     )
                 )
-    return is_near, corners, normal, area, extent, vel, i_bd, i_sg
+    return qd.Struct(
+        is_near=is_near, corners=corners, normal=normal, area=area, extent=extent, vel=vel, i_bd=i_bd, i_sg=i_sg
+    )
 
 
 @qd.kernel(fastcache=True)
@@ -2349,11 +2350,11 @@ def func_boundary_walk(
     point.
 
     The segments come from the hash grid of the segments placed in the world frame, then from the grid of each fixed
-    geom near the domain, in the frame of the geom. `func_task` takes the environment, the source of the segment (0 for
-    the world frame), the index of the segment in the world frame (-1 for a fixed geom), its boundary, its kernel volume
-    around the point, the gradient and the first moment applied to the gravity of the volume in the world frame, the
-    velocity of the segment dotted with the gradient, the distance from the point to the segment, `ret` and the
-    boundaries, in this order, and accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup
+    geom near the domain, in the frame of the geom. `func_task` takes the environment, a `sample` struct of the source
+    of the segment (0 for the world frame), its index in the world frame (-1 for a fixed geom), its boundary, its kernel
+    volume around the point, the gradient and the first moment applied to the gravity of the volume in the world frame,
+    the velocity of the segment dotted with the gradient, and the distance from the point to the segment, followed by
+    `ret` and the boundaries, and accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup
     take the point together, each taking its share of the segments, and their shares of `ret` sum up after.
     """
     support_radius, w_norm = sph_info.support_radius[None], sph_info.w_norm[None]
@@ -2428,8 +2429,9 @@ def func_boundary_walk(
                         g_12=gs.qd_float(0.0),
                         g_22=gs.qd_float(0.0),
                         reach_sq=gs.qd_float(0.0),
+                        tri_corners=qd.Matrix.zero(gs.qd_float, 3, 3),
                     )
-                    tri_corners = func_boundary_source_window(
+                    func_boundary_source_window(
                         i_src,
                         i_b,
                         i_item,
@@ -2458,110 +2460,79 @@ def func_boundary_walk(
                                 i_along_part = i_along + i_part // 2 // n_across_window
                                 i_across_part = i_across_lo + i_part // 2 % n_across_window
                             is_down = i_part % 2 == 1
-                            is_near, corners, normal, area, extent, vel, i_bd, i_sg = func_boundary_source_segment(
+                            seg = func_boundary_source_segment(
                                 i_src,
                                 i_b,
                                 i_along_part,
                                 i_across_part,
-                                is_down,
                                 pos_src,
-                                tri_corners,
                                 window,
                                 sph_boundaries,
                                 legacy_coupler_config,
                                 support_radius,
                                 EPS,
+                                is_down,
                             )
-                            if is_near and i_part < n_parts:
+                            if seg.is_near and i_part < n_parts:
                                 seg_volume, seg_volume_grad, seg_moment_gravity = func_segment_volume(
                                     pos_src,
                                     gravity_src,
-                                    corners,
-                                    normal,
-                                    area,
-                                    extent,
+                                    seg.corners,
+                                    seg.normal,
+                                    seg.area,
+                                    seg.extent,
                                     sph_boundaries.quad_points_bary,
                                     sph_boundaries.quad_points_weight,
                                     support_radius,
                                     w_norm,
                                 )
-                                seg_vel_flux = vel.dot(seg_volume_grad)
-                                seg_dist = func_segment_dist(pos_src, corners, EPS)
-                                seg_volume_grad_world = rot @ seg_volume_grad
-                                seg_moment_gravity_world = rot @ seg_moment_gravity
-                                func_task(
-                                    i_b,
-                                    i_src,
-                                    i_sg,
-                                    i_bd,
-                                    seg_volume,
-                                    seg_volume_grad_world,
-                                    seg_moment_gravity_world,
-                                    seg_vel_flux,
-                                    seg_dist,
-                                    ret,
-                                    sph_boundaries,
+                                sample = qd.Struct(
+                                    i_src=i_src,
+                                    i_sg=seg.i_sg,
+                                    i_bd=seg.i_bd,
+                                    volume=seg_volume,
+                                    volume_grad=rot @ seg_volume_grad,
+                                    moment_gravity=rot @ seg_moment_gravity,
+                                    vel_flux=seg.vel.dot(seg_volume_grad),
+                                    surface_dist=func_segment_dist(pos_src, seg.corners, EPS),
                                 )
+                                func_task(i_b, sample, ret, sph_boundaries)
 
 
 @qd.func
-def func_task_sum_boundaries(
-    i_b: int,
-    i_src: int,
-    i_sg: int,
-    i_bd: int,
-    volume: float,
-    volume_grad: qd.types.vector(3),
-    moment_gravity: qd.types.vector(3),
-    vel_flux: float,
-    surface_dist: float,
-    ret: qd.template(),
-    sph_boundaries: SPHBoundaries,
-):
-    ret.volume = ret.volume + volume
-    ret.volume_grad = ret.volume_grad + volume_grad
-    ret.moment_gravity = ret.moment_gravity + moment_gravity
-    ret.vel_flux = ret.vel_flux + vel_flux
-    ret.surface_dist = qd.min(ret.surface_dist, surface_dist)
-    if volume_grad.norm_sqr() > 0.0:
-        func_boundaries_add(i_bd, ret)
+def func_task_sum_boundaries(i_b: int, sample: qd.template(), ret: qd.template(), sph_boundaries: SPHBoundaries):
+    ret.volume = ret.volume + sample.volume
+    ret.volume_grad = ret.volume_grad + sample.volume_grad
+    ret.moment_gravity = ret.moment_gravity + sample.moment_gravity
+    ret.vel_flux = ret.vel_flux + sample.vel_flux
+    ret.surface_dist = qd.min(ret.surface_dist, sample.surface_dist)
+    if sample.volume_grad.norm_sqr() > 0.0:
+        func_boundaries_add(sample.i_bd, ret)
         # Only the segments with liquid around them take an impulse (see kernel_sph_boundaries_impulse). Every particle
         # around a segment writes the same flag, whatever their order.
-        if i_src == 0:
-            sph_boundaries.segments_is_wet[i_sg, i_b] = True
+        if sample.i_src == 0:
+            sph_boundaries.segments_is_wet[sample.i_sg, i_b] = True
 
 
 @qd.func
-def func_task_sum_each_boundary(
-    i_b: int,
-    i_src: int,
-    i_sg: int,
-    i_bd: int,
-    volume: float,
-    volume_grad: qd.types.vector(3),
-    moment_gravity: qd.types.vector(3),
-    vel_flux: float,
-    surface_dist: float,
-    ret: qd.template(),
-    sph_boundaries: SPHBoundaries,
-):
+def func_task_sum_each_boundary(i_b: int, sample: qd.template(), ret: qd.template(), sph_boundaries: SPHBoundaries):
     # The boundaries of the particle are known from the placement of the segments, the last one taking all the others
     # when it is marked -2 (see func_boundaries_merge)
     N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
-    if volume_grad.norm_sqr() > 0.0:
+    if sample.volume_grad.norm_sqr() > 0.0:
         i_bd_ = -1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
-            if ret.boundaries_idx[j_bd_] == i_bd:
+            if ret.boundaries_idx[j_bd_] == sample.i_bd:
                 i_bd_ = j_bd_
         if i_bd_ < 0 and ret.boundaries_idx[N_BOUNDARIES - 1] == -2:
             i_bd_ = N_BOUNDARIES - 1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if i_bd_ == j_bd_:
-                ret.boundaries_volume[j_bd_] = ret.boundaries_volume[j_bd_] + volume
+                ret.boundaries_volume[j_bd_] = ret.boundaries_volume[j_bd_] + sample.volume
                 for i in qd.static(range(3)):
-                    ret.boundaries_volume_grad[j_bd_, i] = ret.boundaries_volume_grad[j_bd_, i] + volume_grad[i]
-                ret.boundaries_vel_flux[j_bd_] = ret.boundaries_vel_flux[j_bd_] + vel_flux
-                ret.boundaries_surface_dist[j_bd_] = qd.min(ret.boundaries_surface_dist[j_bd_], surface_dist)
+                    ret.boundaries_volume_grad[j_bd_, i] = ret.boundaries_volume_grad[j_bd_, i] + sample.volume_grad[i]
+                ret.boundaries_vel_flux[j_bd_] = ret.boundaries_vel_flux[j_bd_] + sample.vel_flux
+                ret.boundaries_surface_dist[j_bd_] = qd.min(ret.boundaries_surface_dist[j_bd_], sample.surface_dist)
 
 
 @qd.func

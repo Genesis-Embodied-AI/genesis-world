@@ -216,12 +216,8 @@ def _func_query_contact_depth(
     The geom AABB is expanded by ``max(probe_radius_gt, probe_radius_m)`` so a single pass serves both branches, and
     the contacting link index is recovered from ``dyn_info.geoms.link_idx[i_g]``.
     """
-    penetration_gt_max = gs.qd_float(0.0)
-    i_l_contact_gt = gs.qd_int(-1)
-    contact_normal_gt = qd.Vector.zero(gs.qd_float, 3)
-    penetration_m_max = gs.qd_float(0.0)
-    i_l_contact_m = gs.qd_int(-1)
-    contact_normal_m = qd.Vector.zero(gs.qd_float, 3)
+    hit_gt = qd.Struct(penetration=gs.qd_float(0.0), i_l=gs.qd_int(-1), normal=qd.Vector.zero(gs.qd_float, 3))
+    hit_m = qd.Struct(penetration=gs.qd_float(0.0), i_l=gs.qd_int(-1), normal=qd.Vector.zero(gs.qd_float, 3))
 
     aabb_expansion = qd.max(probe_radius_gt, probe_radius_m)
     n_geoms = prefilter_scratch.n_geoms[i_s, i_b]
@@ -234,33 +230,30 @@ def _func_query_contact_depth(
             penetration_gt = probe_radius_gt - sd
             penetration_m = probe_radius_m - sd
             # Compute the SDF normal at most once across both branches.
-            is_normal_needed = (penetration_gt > penetration_gt_max and penetration_gt > eps) or (
-                penetration_m > penetration_m_max and penetration_m > eps
+            is_normal_needed = (penetration_gt > hit_gt.penetration and penetration_gt > eps) or (
+                penetration_m > hit_m.penetration and penetration_m > eps
             )
             if is_normal_needed:
                 normal = sdf.func_normal_world_local(
                     i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info
                 )
                 i_l_contact = dyn_info.geoms.link_idx[i_g]
-                if penetration_gt > penetration_gt_max and penetration_gt > eps:
-                    penetration_gt_max = penetration_gt
-                    i_l_contact_gt = i_l_contact
-                    contact_normal_gt = normal
-                if penetration_m > penetration_m_max and penetration_m > eps:
-                    penetration_m_max = penetration_m
-                    i_l_contact_m = i_l_contact
-                    contact_normal_m = normal
+                if penetration_gt > hit_gt.penetration and penetration_gt > eps:
+                    hit_gt.penetration = penetration_gt
+                    hit_gt.i_l = i_l_contact
+                    hit_gt.normal = normal
+                if penetration_m > hit_m.penetration and penetration_m > eps:
+                    hit_m.penetration = penetration_m
+                    hit_m.i_l = i_l_contact
+                    hit_m.normal = normal
 
-    return penetration_gt_max, i_l_contact_gt, contact_normal_gt, penetration_m_max, i_l_contact_m, contact_normal_m
+    return hit_gt, hit_m
 
 
 @qd.func
 def _func_kinematic_spring_damper(
     i_b: int,
     i_l_sensor: int,
-    penetration: float,
-    i_l_contact: int,
-    contact_normal: qd.types.vector(3),
     probe_pos: qd.types.vector(3),
     probe_pos_local: qd.types.vector(3),
     link_quat: qd.types.vector(4),
@@ -269,24 +262,25 @@ def _func_kinematic_spring_damper(
     normal_exponent: float,
     shear_scalar: float,
     twist_scalar: float,
+    hit: qd.template(),
     dyn_state: DynState,
 ):
     """
-    Kinematic spring-damper force / torque in the sensor link frame from a single probe's contact query.
+    Kinematic spring-damper force and torque in the sensor link frame from one probe contact hit.
 
     Shared by the GT and measured branches of ``_kernel_kinematic_taxel`` (they differ only in which dual-radius
-    query result is fed in). Returns ``(force_local, torque_local)``; both zero when ``penetration <= 0``.
+    query result is fed in). Returns a struct of ``(force, torque)``, both zero when ``hit.penetration <= 0``.
     """
     force_local = qd.Vector.zero(gs.qd_float, 3)
     torque_local = qd.Vector.zero(gs.qd_float, 3)
-    if penetration > 0:
-        contact_normal_local = gu.qd_inv_transform_by_quat(contact_normal, link_quat)
-        penetration_pow = qd.pow(penetration, normal_exponent)
+    if hit.penetration > 0:
+        contact_normal_local = gu.qd_inv_transform_by_quat(hit.normal, link_quat)
+        penetration_pow = qd.pow(hit.penetration, normal_exponent)
         force_local = contact_normal_local * (normal_stiffness * penetration_pow)
 
-        if i_l_contact >= 0:
-            contact_vel = dyn_state.links.cd_vel[i_l_contact, i_b] + dyn_state.links.cd_ang[i_l_contact, i_b].cross(
-                probe_pos - dyn_state.links.root_COM[i_l_contact, i_b]
+        if hit.i_l >= 0:
+            contact_vel = dyn_state.links.cd_vel[hit.i_l, i_b] + dyn_state.links.cd_ang[hit.i_l, i_b].cross(
+                probe_pos - dyn_state.links.root_COM[hit.i_l, i_b]
             )
             sensor_vel, sensor_ang = func_sensor_link_vel(i_l_sensor, i_b, probe_pos, dyn_state.links)
             rel_vel_world = contact_vel - sensor_vel
@@ -294,17 +288,19 @@ def _func_kinematic_spring_damper(
 
             rel_vel_n = rel_vel_local.dot(contact_normal_local)
             v_t_local = rel_vel_local - contact_normal_local * rel_vel_n
-            force_local += (
-                contact_normal_local * (normal_damping * penetration_pow * rel_vel_n) - shear_scalar * v_t_local
+            force_local = (
+                force_local
+                + contact_normal_local * (normal_damping * penetration_pow * rel_vel_n)
+                - shear_scalar * v_t_local
             )
 
-            rel_ang_world = dyn_state.links.cd_ang[i_l_contact, i_b] - sensor_ang
-            omega_n = rel_ang_world.dot(contact_normal)
+            rel_ang_world = dyn_state.links.cd_ang[hit.i_l, i_b] - sensor_ang
+            omega_n = rel_ang_world.dot(hit.normal)
             torque_local = probe_pos_local.cross(force_local) - contact_normal_local * (twist_scalar * omega_n)
         else:
             torque_local = probe_pos_local.cross(force_local)
 
-    return force_local, torque_local
+    return qd.Struct(force=force_local, torque=torque_local)
 
 
 @qd.func
@@ -313,15 +309,11 @@ def _func_eval_kinematic_taxel_branches(
     i_s: int,
     i_p: int,
     i_l_sensor: int,
-    i_l_contact_gt: int,
-    i_l_contact_m: int,
-    penetration_gt: float,
-    contact_normal_gt: qd.types.vector(3),
-    penetration_m: float,
-    contact_normal_m: qd.types.vector(3),
     probe_pos: qd.types.vector(3),
     probe_pos_local: qd.types.vector(3),
     link_quat: qd.types.vector(4),
+    hit_gt: qd.template(),
+    hit_m: qd.template(),
     dyn_state: DynState,
     probes_info: ProbesInfo,
     taxel_info: KinematicTaxelInfo,
@@ -329,22 +321,19 @@ def _func_eval_kinematic_taxel_branches(
 ):
     """Evaluate the ground-truth branch, then the measured one when it differs, through one instance of the model."""
     # Gain scales measured penetration only; force/torque then scale as ``gain ** normal_exponent``.
-    penetration_m_gained = penetration_m * probes_info.gains[i_p, i_b]
-    force_gt = qd.Vector.zero(gs.qd_float, 3)
-    torque_gt = qd.Vector.zero(gs.qd_float, 3)
-    force_m = qd.Vector.zero(gs.qd_float, 3)
-    torque_m = qd.Vector.zero(gs.qd_float, 3)
+    hit_m_gained = qd.Struct(
+        penetration=hit_m.penetration * probes_info.gains[i_p, i_b], i_l=hit_m.i_l, normal=hit_m.normal
+    )
+    wrench_gt = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
+    wrench_m = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
     for i_branch in range(1 if is_measured_equal_gt else 2):
         is_gt = i_branch == 0
-        penetration, i_l_contact, contact_normal = penetration_m_gained, i_l_contact_m, contact_normal_m
+        hit = hit_m_gained
         if is_gt:
-            penetration, i_l_contact, contact_normal = penetration_gt, i_l_contact_gt, contact_normal_gt
-        force, torque = _func_kinematic_spring_damper(
+            hit = hit_gt
+        wrench = _func_kinematic_spring_damper(
             i_b,
             i_l_sensor,
-            penetration,
-            i_l_contact,
-            contact_normal,
             probe_pos,
             probe_pos_local,
             link_quat,
@@ -353,15 +342,14 @@ def _func_eval_kinematic_taxel_branches(
             taxel_info.normal_exponent[i_s],
             taxel_info.shear_scalar[i_s],
             taxel_info.twist_scalar[i_s],
+            hit,
             dyn_state,
         )
         if is_gt:
-            force_gt = force
-            torque_gt = torque
+            wrench_gt = wrench
         if not is_gt or is_measured_equal_gt:
-            force_m = force
-            torque_m = torque
-    return force_gt, torque_gt, force_m, torque_m
+            wrench_m = wrench
+    return wrench_gt, wrench_m
 
 
 @qd.kernel(fastcache=True)
@@ -401,10 +389,8 @@ def _kernel_kinematic_taxel(
     ):
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
-        force_local_gt = qd.Vector.zero(gs.qd_float, 3)
-        torque_local_gt = qd.Vector.zero(gs.qd_float, 3)
-        force_local_m = qd.Vector.zero(gs.qd_float, 3)
-        torque_local_m = qd.Vector.zero(gs.qd_float, 3)
+        wrench_gt = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
+        wrench_m = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
 
         # Zero-radius filler probes (grid padding) emit zero force/torque and skip all geometry queries
         if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_geoms[i_s, i_b] > 0:
@@ -420,14 +406,7 @@ def _kernel_kinematic_taxel(
                 else probe_radius
             )
 
-            (
-                penetration_gt_max,
-                i_l_contact_gt,
-                contact_normal_gt,
-                penetration_m_max,
-                i_l_contact_m,
-                contact_normal_m,
-            ) = _func_query_contact_depth(
+            hit_gt, hit_m = _func_query_contact_depth(
                 i_b,
                 i_s,
                 probe_pos,
@@ -441,30 +420,26 @@ def _kernel_kinematic_taxel(
                 eps,
             )
 
-            force_local_gt, torque_local_gt, force_local_m, torque_local_m = _func_eval_kinematic_taxel_branches(
+            wrench_gt, wrench_m = _func_eval_kinematic_taxel_branches(
                 i_b,
                 i_s,
                 i_p,
                 i_l_sensor,
-                i_l_contact_gt,
-                i_l_contact_m,
-                penetration_gt_max,
-                contact_normal_gt,
-                penetration_m_max,
-                contact_normal_m,
                 probe_pos,
                 probe_pos_local,
                 link_quat,
+                hit_gt,
+                hit_m,
                 dyn_state,
                 probes_info,
                 taxel_info,
                 is_measured_equal_gt,
             )
 
-        taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = force_local_gt
-        taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = torque_local_gt
-        taxel_state.measured_timeline.force[i_slot, i_p, i_b] = force_local_m
-        taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque_local_m
+        taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = wrench_gt.force
+        taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = wrench_gt.torque
+        taxel_state.measured_timeline.force[i_slot, i_p, i_b] = wrench_m.force
+        taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = wrench_m.torque
 
 
 @qd.func
@@ -860,10 +835,8 @@ def _kernel_kinematic_taxel_bvh(
     ):
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
-        force_gt = qd.Vector.zero(gs.qd_float, 3)
-        torque_gt = qd.Vector.zero(gs.qd_float, 3)
-        force_m = qd.Vector.zero(gs.qd_float, 3)
-        torque_m = qd.Vector.zero(gs.qd_float, 3)
+        wrench_gt = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
+        wrench_m = qd.Struct(force=qd.Vector.zero(gs.qd_float, 3), torque=qd.Vector.zero(gs.qd_float, 3))
 
         # Zero-radius filler probes (grid padding) emit zero force/torque and skip all geometry queries
         if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_contacts[i_s, i_b] > 0:
@@ -887,34 +860,36 @@ def _kernel_kinematic_taxel_bvh(
             penetration_m = qd.max(0.0, probe_radius_m - sd)
             i_g_safe = qd.max(i_g_closest, 0)
             i_l_closest = dyn_info.geoms.link_idx[i_g_safe]
-            i_l_contact_gt = i_l_closest if penetration_gt > 0.0 else -1
-            i_l_contact_m = i_l_closest if penetration_m > 0.0 else -1
-            contact_normal_gt = normal_closest if penetration_gt > 0.0 else qd.Vector.zero(gs.qd_float, 3)
-            contact_normal_m = normal_closest if penetration_m > 0.0 else qd.Vector.zero(gs.qd_float, 3)
-            force_gt, torque_gt, force_m, torque_m = _func_eval_kinematic_taxel_branches(
+            hit_gt = qd.Struct(
+                penetration=penetration_gt,
+                i_l=i_l_closest if penetration_gt > 0.0 else -1,
+                normal=normal_closest if penetration_gt > 0.0 else qd.Vector.zero(gs.qd_float, 3),
+            )
+            hit_m = qd.Struct(
+                penetration=penetration_m,
+                i_l=i_l_closest if penetration_m > 0.0 else -1,
+                normal=normal_closest if penetration_m > 0.0 else qd.Vector.zero(gs.qd_float, 3),
+            )
+            wrench_gt, wrench_m = _func_eval_kinematic_taxel_branches(
                 i_b,
                 i_s,
                 i_p,
                 i_l_sensor,
-                i_l_contact_gt,
-                i_l_contact_m,
-                penetration_gt,
-                contact_normal_gt,
-                penetration_m,
-                contact_normal_m,
                 probe_pos,
                 probe_pos_local,
                 link_quat,
+                hit_gt,
+                hit_m,
                 dyn_state,
                 probes_info,
                 taxel_info,
                 is_measured_equal_gt,
             )
 
-        taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = force_gt
-        taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = torque_gt
-        taxel_state.measured_timeline.force[i_slot, i_p, i_b] = force_m
-        taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque_m
+        taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = wrench_gt.force
+        taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = wrench_gt.torque
+        taxel_state.measured_timeline.force[i_slot, i_p, i_b] = wrench_m.force
+        taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = wrench_m.torque
 
 
 class KinematicTactileArrayMixin(ContactDepthQueryArrayMixin, ProbeSensorArrayMixin, ContactFilterArrayMixin):
