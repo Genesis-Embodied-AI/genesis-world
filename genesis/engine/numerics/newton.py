@@ -10,7 +10,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.base_solver import ERROR_CODE
-from genesis.utils.data import ENVS, Data, DataKind, HandlerGroup, Size, field
+from genesis.utils.data import ENVS, Config, Data, DataKind, HandlerGroup, Size, field
 from genesis.utils.misc import qd_isfinite
 
 from .bcoo import func_add_by_key, func_reduce_triplets, func_set_n_triplets, func_sort_triplets
@@ -59,6 +59,12 @@ class NEWTON_STATUS(IntFlag):
     SEARCH_OVERFLOW = 4
     TRUNCATED = 8
     FAILED_ITERATIONS = 16
+
+
+class DofSegmentConfig(Config):
+    """Index of the DOF segment of a handler in the Newton rows, keying the kernels that read its rows."""
+
+    segment_idx: int
 
 
 class NewtonEnvsState(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):

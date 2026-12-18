@@ -349,7 +349,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         # Inertia writes the FEM rows first, and the registration order sets the summation order of the assembly
         fem_state = self._fem_solver.fem_state
         nodes = (fem_system.nodes_state, fem_system.nodes_info)
-        self._fem_inertia = FEMInertia(fem_system.segment_idx, fem_state, *nodes, self._contact_system.contact_state)
+        self._fem_inertia = FEMInertia(fem_system.segment_config, fem_state, *nodes, self._contact_system.contact_state)
         self._fem_inertia.build(self._newton_stages)
         for term_cls, n_elements in (
             (BaraffWitkinMembrane, len(rest.triangles_verts_idx)),
@@ -357,7 +357,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             (DihedralBending, len(rest.dihedral_hinges_verts_idx)),
         ):
             if n_elements > 0:
-                self._fem_terms.append(term_cls(fem_system.segment_idx, rest, fem_state, *nodes))
+                self._fem_terms.append(term_cls(fem_system.segment_config, rest, fem_state, *nodes))
         for term in self._fem_terms:
             term.build(self._newton_stages)
         if self._rigid_solver_adapter is not None:

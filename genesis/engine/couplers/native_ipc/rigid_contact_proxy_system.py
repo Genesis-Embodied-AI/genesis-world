@@ -26,6 +26,7 @@ from genesis.engine.numerics.newton import (
     LINE_SEARCH_STATE,
     NEWTON_ERROR_CODE,
     NEWTON_FAILURE,
+    DofSegmentConfig,
     NewtonEnvsState,
     NewtonInfo,
     NewtonLoopsState,
@@ -679,7 +680,7 @@ class RigidContactProxySystem:
         self._rigid_adapter = rigid_adapter
         self._rigid_dofs = rigid_adapter.rigid_dofs if rigid_adapter is not None else None
         self._rigid_links = rigid_adapter.rigid_links if rigid_adapter is not None else None
-        self._segment_idx = -1
+        self._segment_config: DofSegmentConfig | None = None
         self.has_moving_proxies = bool(not contact_proxies.is_fixed.all())
 
         n_proxies = len(contact_proxies.links_idx)
@@ -743,7 +744,7 @@ class RigidContactProxySystem:
         contact_system.add_block_route(RigidBlockRoute(self_route_config))
         fem_route_config = BlockRouteConfig(partition_a_idx=fem_partition_idx, partition_b_idx=partition_idx)
         contact_system.add_block_route(FEMRigidBlockRoute(fem_route_config))
-        self._segment_idx = stages.dofs.add(self)
+        self._segment_config = DofSegmentConfig(segment_idx=stages.dofs.add(self))
         stages.kkt.add(self)
         stages.line_search.add(self)
 
@@ -868,7 +869,7 @@ class RigidContactProxySystem:
             self.proxies_envs.is_merit_evaluated[i_b] = False
         for i_p, i_b in qd.ndrange(n_proxies, n_envs):
             if envs.is_active[i_b] and not self.proxies_info.is_fixed[i_p]:
-                dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+                dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
                 twist_pos, twist_rot = self._func_expand_one(i_p, i_b, self._rigid_dofs.dx)
                 particular = self.proxies.particular[i_p, i_b]
                 direction_pos = twist_pos + particular[0:3]
@@ -974,7 +975,7 @@ class RigidContactProxySystem:
                 envs.energy_start[i_b] = envs.energy_start[i_b] - self.proxies_envs.penalty[i_b]
                 self.proxies_envs.penalty[i_b] = 0.0
         for i_p, i_b in qd.ndrange(n_proxies, n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
             for k in qd.static(range(6)):
                 newton_rows.dofs_env_idx[i_dof + k] = i_b
@@ -1009,7 +1010,7 @@ class RigidContactProxySystem:
                         qd.atomic_add(self.proxies_envs.penalty[i_b], penalty)
                         qd.atomic_add(envs.energy_start[i_b], penalty)
         for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             vertex_start = self.proxy_ls_info.vertex_start[None]
             i_p = self.proxy_vertices_info.proxy_idx[i_pv]
             self._contact_state.vertices.dof_idx[vertex_start + i_pv, i_b] = func_proxy_dof(
@@ -1034,8 +1035,8 @@ class RigidContactProxySystem:
             self.proxies.hessian_particular_rot[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
         for i_entry in range(newton_rows.matrix.n_entries[None]):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
-            dof_end = newton_rows.segments_start[qd.static(self._segment_idx) + 1]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
+            dof_end = newton_rows.segments_start[qd.static(self._segment_config.segment_idx + 1)]
             _func_accumulate_proxy_bcoo_entry(
                 i_entry,
                 n_proxies,
@@ -1059,7 +1060,7 @@ class RigidContactProxySystem:
                 self._rigid_links.stiffness[i_l, i_b] = lift.transpose() @ self._rigid_links.stiffness[i_l, i_b] @ lift
 
         for i_p, i_b in qd.ndrange(n_proxies, n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
             slack_force = qd.Vector.zero(gs.qd_float, 3)
             slack_torque = qd.Vector.zero(gs.qd_float, 3)
@@ -1087,7 +1088,7 @@ class RigidContactProxySystem:
         """Set proxy block-Jacobi preconditioner (nonzero only during restoration)."""
         n_proxies = self.proxies_info.link_idx.shape[0]
         for i_p, i_b in qd.ndrange(n_proxies, self.proxies.constraint.shape[1]):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
             i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
             jacobi_pos = qd.Matrix.zero(gs.qd_float, 3, 3)
             jacobi_rot = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -1109,7 +1110,7 @@ class RigidContactProxySystem:
         n_proxies = self.proxies_info.link_idx.shape[0]
         for i_p, i_b in qd.ndrange(n_proxies, self.proxies.constraint.shape[1]):
             if envs.is_pcg_active[i_b] and not self.proxies_info.is_fixed[i_p]:
-                dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+                dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
                 i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
                 twist_pos, twist_rot = self._func_expand_one(i_p, i_b, self._rigid_dofs.p)
                 if self.proxies_envs.is_restoration[i_b]:
@@ -1130,7 +1131,7 @@ class RigidContactProxySystem:
         n_proxies = self.proxies_info.link_idx.shape[0]
         for i_p, i_b in qd.ndrange(n_proxies, self.proxies.constraint.shape[1]):
             if envs.is_pcg_active[i_b]:
-                dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
+                dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
                 i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
                 product_pos = qd.Vector.zero(gs.qd_float, 3)
                 product_rot = qd.Vector.zero(gs.qd_float, 3)
@@ -1221,8 +1222,8 @@ class RigidContactProxySystem:
             if self.proxies_envs.is_merit_probe[i_b]:
                 self.proxies_envs.merit_slope[i_b] = 0.0
         for i_dof in range(n_total_dofs):
-            proxy_dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
-            proxy_dof_end = newton_rows.segments_start[qd.static(self._segment_idx) + 1]
+            proxy_dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
+            proxy_dof_end = newton_rows.segments_start[qd.static(self._segment_config.segment_idx + 1)]
             if i_dof < proxy_dof_start or i_dof >= proxy_dof_end:
                 i_b = newton_rows.dofs_env_idx[i_dof]
                 if self.proxies_envs.is_merit_probe[i_b]:
@@ -1237,8 +1238,8 @@ class RigidContactProxySystem:
         # Subtract d_p . (H_{p,non-proxy} d_{non-proxy}) directly from BCOO cross entries
         for i_entry in range(newton_rows.matrix.n_entries[None]):
             if loops.is_line_search_running[()] == int(LINE_SEARCH_STATE.MERIT_PROBE):
-                proxy_dof_start = newton_rows.segments_start[qd.static(self._segment_idx)]
-                proxy_dof_end = newton_rows.segments_start[qd.static(self._segment_idx) + 1]
+                proxy_dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
+                proxy_dof_end = newton_rows.segments_start[qd.static(self._segment_config.segment_idx + 1)]
                 i_dof, j_dof, block = func_read_entry(i_entry, newton_rows.matrix, block_rows=3, block_cols=3)
                 if i_dof < proxy_dof_start and j_dof >= proxy_dof_start and j_dof < proxy_dof_end:
                     rel_j = j_dof - proxy_dof_start
