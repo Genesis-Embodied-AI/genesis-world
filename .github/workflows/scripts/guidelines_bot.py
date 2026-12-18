@@ -262,17 +262,14 @@ def review(repo, number, kind):
             "high_confidence_coding_guidelines_violations": {"type": "integer"},
         },
     }
-    # Effort "xhigh" rather than the default "high", at which adaptive thinking can skip reasoning over a long diff and
-    # return a severe verdict on a glance. The thinking needs a large max_tokens, which the SDK only streams.
-    with anthropic.Anthropic().beta.messages.stream(
+    response = anthropic.Anthropic().beta.messages.create(
         model=MODEL,
-        max_tokens=64000,
+        max_tokens=16000,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
-        output_config={"effort": "xhigh", "format": {"type": "json_schema", "schema": schema}},
+        output_config={"format": {"type": "json_schema", "schema": schema}},
         messages=[{"role": "user", "content": prompt}],
-    ) as stream:
-        response = stream.get_final_message()
+    )
     if response.stop_reason != "end_turn":
         raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
     output = json.loads(next(block.text for block in response.content if block.type == "text"))
