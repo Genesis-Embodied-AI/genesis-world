@@ -27,8 +27,7 @@ env:
   # file. A severe violation closes the item for good, a fixable one closes it until its author fixes it, and a minor
   # one is commented without closing. The message is the bullet of the comment, where {contributing}, {coding} and
   # {pr_template} link the guidelines. The criterion defines the violation for Claude, and a violation without one is
-  # decided by the script. A violation with needs_full_diff is judged from the content of the diff, so the bot skips it
-  # when the diff exceeds what it reads, which pr_too_large reports.
+  # decided by the script.
   GUIDELINES_BOT_RULES: |
     issue:
       issue_template:
@@ -70,12 +69,15 @@ env:
         criterion: >-
           a bug report of a physics or rendering defect attaches no video or screenshot showing it.
     pr:
+      pr_too_large:
+        severity: severe
+        message: >-
+          Pull requests whose diff exceeds 100,000 characters are not accepted, per the {contributing}
       pr_issue_not_planned:
         severity: severe
         message: >-
           The issue this pull request resolves was closed as not planned, violating the {contributing}
       pr_not_accepted:
-        needs_full_diff: true
         severity: severe
         message: >-
           Formatting, documentation, invalid input handling and warning-only pull requests are not accepted, per the
@@ -121,7 +123,6 @@ env:
           the title lacks its tag or does not state the benefit to users, or a section of the description template
           other than Tests and validation is left empty.
       pr_scope:
-        needs_full_diff: true
         severity: minor
         message: >-
           Pull request covers more than one orthogonal objective, violating the {contributing}
@@ -135,13 +136,7 @@ env:
           the pull request lacks the validation that the Tests and validation section of its template asks for (the
           tests run and their environment, a screenshot or video for a physics or rendering change, a performance
           comparison for a physics or rendering change, an accuracy comparison for a physics change).
-      pr_too_large:
-        severity: minor
-        message: >-
-          Pull request is too large for the bot to read in full, so its content was not checked. Large pull requests
-          from external contributors are rarely accepted, per the {contributing}
       pr_no_regression_test:
-        needs_full_diff: true
         severity: minor
         message: >-
           Bug fix lacks the regression test that the {coding} ask for

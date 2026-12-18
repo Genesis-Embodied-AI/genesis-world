@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 MARKER = "<!-- guidelines-bot"
 LABEL = "guidelines violation"
-MAX_DIFF_CHARS = 200_000
+MAX_DIFF_CHARS = 100_000
 MODEL = "claude-sonnet-5-5"
 GUIDELINES_URL = "https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md"
 CONTRIBUTING = f"[contributor guidelines]({GUIDELINES_URL})"
@@ -66,8 +66,6 @@ class Violation(NamedTuple):
     criterion: str | None
     """Definition of the violation for Claude, which decides whether the item commits it, or None for a violation that
     the script decides from the facts it fetches."""
-    needs_full_diff: bool
-    """Whether the violation is judged from the content of the diff, which the bot skips when it truncates the diff."""
 
 
 # The rules live in the workflow, beside the rest of the configuration of the bot.
@@ -78,7 +76,6 @@ VIOLATIONS = {
             rule["message"].format(contributing=CONTRIBUTING, coding=CODING, pr_template=PR_TEMPLATE),
             Severity(rule["severity"]),
             rule.get("criterion"),
-            rule.get("needs_full_diff", False),
         )
         for violation_id, rule in rules.items()
     }
@@ -127,13 +124,11 @@ def gh_unless(statuses, *args):
 
 @functools.cache
 def is_team_member(repo, login):
-    # A collaborator of the repository or a member of its organization, including a member without access to the
-    # repository. The association of an item misses the members whose membership is private, so both lists are asked of
-    # the API instead, which answers 404 for a user absent from the list. Private members are visible to a token with
-    # the organization permission Members: read alone.
+    # The organization check needs the permission Members: read, and counts as no membership when the token lacks it.
+    if gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None:
+        return True
     org = repo.split("/")[0]
-    paths = [f"repos/{repo}/collaborators/{login}", f"orgs/{org}/members/{login}"]
-    return any(gh_unless([404], "api", path) is not None for path in paths)
+    return gh_unless([403, 404], "api", f"orgs/{org}/members/{login}") is not None
 
 
 @functools.cache
@@ -149,7 +144,7 @@ def bot_login():
     return os.environ.get("GUIDELINES_BOT_LOGIN") or gh_json("api", "user")["login"]
 
 
-def item_context(repo, number, kind):
+def item_context(repo, number, kind, diff):
     # 'gh pr view' and 'gh issue view' fail on genesis-world with a projectCards GraphQL error, so the item is read
     # over REST. Only the comments of its author are kept, since a maintainer's reply is not the contributor's work.
     item = gh_json("api", f"repos/{repo}/issues/{number}")
@@ -164,25 +159,7 @@ def item_context(repo, number, kind):
     }
     if kind == "issue":
         return context
-    # GitHub answers 406 for the diff of a pull request that changes more than 300 files.
-    diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
-    is_diff_truncated = diff is None
-    diff = diff if diff is not None else "[diff too large for GitHub to render]"
-    # Each file gets an equal share of the budget that the smaller files leave, so that the files sorted first in the
-    # diff never hide the others. A file within its share is kept whole.
-    files_diffs = re.split(r"(?m)^(?=diff --git )", diff)
-    budget, cap = MAX_DIFF_CHARS, None
-    for i, size in enumerate(sorted(map(len, files_diffs))):
-        share = budget // (len(files_diffs) - i)
-        if size > share:
-            cap = share
-            break
-        budget -= size
-    if cap is not None:
-        truncated = f"\n[diff of this file truncated after {cap} characters]\n"
-        diff = "".join(d if len(d) <= cap else d[:cap] + truncated for d in files_diffs)
     context["diff"] = diff
-    context["is_diff_truncated"] = is_diff_truncated or cap is not None
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
     context["changed_files"] = [f"{f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})" for f in files]
     context["has_new_engine_module"] = any(
@@ -226,7 +203,14 @@ def item_context(repo, number, kind):
 
 
 def review(repo, number, kind):
-    context = item_context(repo, number, kind)
+    # The size is checked first, since Claude cannot judge a diff it only partly reads. GitHub answers 406 for the diff
+    # of a pull request that changes more than 300 files.
+    diff = None
+    if kind == "pr":
+        diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
+        if diff is None or len(diff) > MAX_DIFF_CHARS:
+            return Verdict(kind, ["pr_too_large"], False), "no request to Claude"
+    context = item_context(repo, number, kind, diff)
     guideline_paths = ["CONTRIBUTING.md", *sorted(REPO_ROOT.glob(".github/ISSUE_TEMPLATE/*.yml"))]
     if kind == "pr":
         guideline_paths += [".github/pull_request_template.md", "AGENTS.md", "CODING_GUIDELINES.md"]
@@ -234,15 +218,8 @@ def review(repo, number, kind):
         f"=== {REPO_ROOT.joinpath(path).relative_to(REPO_ROOT)} ===\n{REPO_ROOT.joinpath(path).read_text()}"
         for path in guideline_paths
     )
-    # A truncated diff hides part of the change, so a verdict on its content would be a guess.
-    is_diff_truncated = kind == "pr" and context["is_diff_truncated"]
     asked = {
-        k: {
-            violation_id: v
-            for violation_id, v in VIOLATIONS[k].items()
-            if v.criterion is not None and not (is_diff_truncated and v.needs_full_diff)
-        }
-        for k in VIOLATIONS
+        k: {violation_id: v for violation_id, v in VIOLATIONS[k].items() if v.criterion is not None} for k in VIOLATIONS
     }
     # A blank line separates the paragraphs of a criterion, each indented under the bullet of its violation.
     criteria = {
@@ -299,10 +276,8 @@ def review(repo, number, kind):
         decided_issues = [i for i in issues if not i["is_closed_by_guidelines_bot"]]
         if decided_issues and all(i["state_reason"] == "not_planned" for i in decided_issues):
             violations.append("pr_issue_not_planned")
-        if is_diff_truncated:
-            violations.append("pr_too_large")
     coding_violations = output["high_confidence_coding_guidelines_violations"]
-    has_coding_violations = kind == "pr" and not is_diff_truncated and coding_violations > CODING_VIOLATIONS_UNREPORTED
+    has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
     return Verdict(kind, violations, has_coding_violations), usage
 
 
