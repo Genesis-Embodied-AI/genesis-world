@@ -1020,7 +1020,6 @@ def test_changelog_refresh():
     manual_log.add(manual_data.pos, envs_idx=[0, 2])
     assert qd_to_torch(manual_data.derived) is None
     envs_stale = manual_log.envs_stale(manual_data.derived)
-    assert envs_stale is not None
     assert_equal(envs_stale, [True, False, True])
     env_0_mask = torch.tensor([True, False, False], dtype=torch.bool, device=gs.device)
     if gs.backend == gs.metal:
@@ -1029,7 +1028,6 @@ def test_changelog_refresh():
     assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
     assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
     envs_stale_rem = manual_log.envs_stale(manual_data.derived)
-    assert envs_stale_rem is not None
     assert_equal(envs_stale_rem, [False, False, True])
     if gs.backend == gs.metal:
         torch.mps.synchronize()
@@ -1039,7 +1037,6 @@ def test_changelog_refresh():
 
     manual_log.add(manual_data.pos, envs_idx=[1])
     envs_stale_1 = manual_log.envs_stale(manual_data.derived)
-    assert envs_stale_1 is not None
     assert_equal(envs_stale_1, [False, True, False])
     if gs.backend == gs.metal:
         torch.mps.synchronize()

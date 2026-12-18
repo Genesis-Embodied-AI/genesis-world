@@ -1027,6 +1027,8 @@ class Collider:
         if envs_mask is None:
             kernel_detection(*common_args)
         else:
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
             kernel_masked_detection(envs_mask, *common_args)
 
     def get_contacts(

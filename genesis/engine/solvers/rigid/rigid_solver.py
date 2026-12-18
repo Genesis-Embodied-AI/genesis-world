@@ -1729,8 +1729,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             envs_sel = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
             envs_sel[indices_to_mask(envs_idx)] = True
             envs_mask = envs_sel if envs_mask is None else envs_mask & envs_sel
-        if envs_mask is not None and gs.backend == gs.metal:
-            torch.mps.synchronize()
         self.collider.detection(envs_mask)
 
     def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
@@ -1752,15 +1750,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             Integer tensor of colliding ``(geom_a, geom_b)`` pairs with shape ``(n_contacts, 2)`` for non-parallelized
             scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
         """
-        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx)
-        if self.collider._n_valid_geom_pairs == 0 or len(envs_idx_t) == 0:
+        is_partial = envs_idx is not None
+        if is_partial:
+            envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        if self.collider._n_valid_geom_pairs == 0 or (is_partial and len(envs_idx) == 0):
             has_pairs = self.collider._n_valid_geom_pairs > 0
             width = self.collider.collider_state.contact_sort_idx.shape[0] if is_padded and has_pairs else 0
-            shape = (width, 2) if self.n_envs == 0 else (len(envs_idx_t), width, 2)
+            n_envs_out = len(envs_idx) if is_partial else self.n_envs
+            shape = (width, 2) if self.n_envs == 0 else (n_envs_out, width, 2)
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
-        self._detect_collision(envs_idx_t if envs_idx is not None else None)
+        self._detect_collision(envs_idx)
 
-        with no_read_guard() if envs_idx is not None else nullcontext():
+        with no_read_guard() if is_partial else nullcontext():
             contacts = self.collider.get_contacts(
                 as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=None
             )
