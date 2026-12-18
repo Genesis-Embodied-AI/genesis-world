@@ -834,6 +834,11 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # every solver integrates at is settled from the active ones, and that is settled before any of them builds.
         return self.n_elements > 0
 
+    @property
+    def has_volume_entities(self) -> bool:
+        """Whether the solver holds any volumetric (non-cloth) FEM entity."""
+        return any(not isinstance(entity.material, FEM.Cloth) for entity in self._entities)
+
     def add_entity(
         self,
         idx: int,
@@ -905,6 +910,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
             return
+        if self._is_free_solve_skipped and not self.has_volume_entities:
+            return
         # The IPC coupler simulates the FEM entities itself. Imported here to avoid a circular dependency, the couplers
         # depending on the solvers.
         from genesis.engine.couplers import IPCCoupler
@@ -928,6 +935,9 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
     def substep_post_coupling(self) -> None:
         if not self.is_active:
+            return
+        if self._is_free_solve_skipped and not self.has_volume_entities:
+            kernel_copy_next_to_state(self.fem_state)
             return
         kernel_compute_pos(self.fem_state, self.fem_info, self._errno)
         if not self._use_implicit_solver:

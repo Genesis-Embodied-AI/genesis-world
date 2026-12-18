@@ -167,6 +167,121 @@ def qd_svd(A: qd.types.matrix(3, 3)):
 
 
 @qd.func
+def qd_symmetric_eigen(A, tolerance: float, max_sweeps: int):
+    """Decompose a symmetric matrix into Q diag(eigenvalues) Q^T by cyclic Jacobi rotations.
+
+    The sweeps stop once the off-diagonal entries have a Frobenius norm below 'tolerance' times the one of the matrix,
+    or after 'max_sweeps' sweeps. A rotation is skipped where its off-diagonal entry is at most the smallest normal
+    float of the simulation precision, so that rows and columns of zeros padding a smaller matrix cost no work and never
+    divide by zero. Returns the eigenvalues, in no particular order, and the orthonormal eigenvectors as the columns of
+    a matrix.
+    """
+    N = qd.static(A.n)
+    TINY = qd.static(1e-37 if qd.lang.impl.get_runtime().default_fp == qd.f32 else 1e-300)
+    B = A
+    Q = qd.Matrix.identity(gs.qd_float, N)
+    frobenius_sq = (A * A).sum()
+    for _ in range(max_sweeps):
+        # Summed over the off-diagonal entries alone, since the total minus the diagonal would cancel to rounding noise
+        B_off = B
+        for i in qd.static(range(N)):
+            B_off[i, i] = 0.0
+        off_sq = (B_off * B_off).sum()
+        if off_sq < tolerance * tolerance * frobenius_sq:
+            break
+        for p in range(N - 1):
+            for q in range(p + 1, N):
+                b_pq = B[p, q]
+                if qd.abs(b_pq) > TINY:
+                    tau = (B[q, q] - B[p, p]) / (2.0 * b_pq)
+                    t = 1.0 / (qd.abs(tau) + qd.sqrt(1.0 + tau * tau))
+                    if tau < 0.0:
+                        t = -t
+                    c = 1.0 / qd.sqrt(1.0 + t * t)
+                    s = t * c
+                    col_p = B[:, p]
+                    col_q = B[:, q]
+                    B[:, p] = c * col_p - s * col_q
+                    B[:, q] = s * col_p + c * col_q
+                    row_p = B[p, :]
+                    row_q = B[q, :]
+                    B[p, :] = c * row_p - s * row_q
+                    B[q, :] = s * row_p + c * row_q
+                    q_col_p = Q[:, p]
+                    q_col_q = Q[:, q]
+                    Q[:, p] = c * q_col_p - s * q_col_q
+                    Q[:, q] = s * q_col_p + c * q_col_q
+    eigenvalues = qd.Vector.zero(gs.qd_float, N)
+    for i in qd.static(range(N)):
+        eigenvalues[i] = B[i, i]
+    return eigenvalues, Q
+
+
+@qd.func
+def qd_project_psd(A, max_rank: qd.template(), rank_tolerance: float, tolerance: float, max_sweeps: int):
+    """Project a symmetric matrix onto the positive semi-definite (PSD) cone by clamping negative eigenvalues to zero.
+
+    A matrix of rank at most 'max_rank' is first written as V T V^T, V an orthonormal basis of its range built from its
+    columns by Gram-Schmidt, so that only the small matrix T gets decomposed, and the projection is rebuilt from the
+    positive eigenpairs of T alone. Columns whose part outside the basis is below 'rank_tolerance' times the Frobenius
+    norm of the matrix add no direction. A matrix of higher rank is decomposed whole, and returned untouched if already
+    PSD. 'tolerance' and 'max_sweeps' are those of qd_symmetric_eigen. Returns the projected matrix, exactly symmetric.
+    """
+    N = qd.static(A.n)
+    projected = qd.Matrix.zero(gs.qd_float, N, N)
+    if qd.static(max_rank < N):
+        frobenius = qd.sqrt((A * A).sum())
+        basis = qd.Matrix.zero(gs.qd_float, N, max_rank)
+        rank = 0
+        is_low_rank = True
+        for j in range(N):
+            column = A[:, j]
+            # Classical Gram-Schmidt alone loses orthogonality in floating point, hence a second pass
+            for _ in qd.static(range(2)):
+                for i_col in range(rank):
+                    axis = basis[:, i_col]
+                    column = column - axis.dot(column) * axis
+            column_norm = column.norm()
+            if column_norm > rank_tolerance * frobenius:
+                if rank < max_rank:
+                    basis[:, rank] = column * (1.0 / column_norm)
+                    rank = rank + 1
+                else:
+                    is_low_rank = False
+
+        if is_low_rank:
+            # Padded with zeros beyond the rank, which the rotations of the decomposition skip
+            reduced = qd.Matrix.zero(gs.qd_float, max_rank, max_rank)
+            for j in range(rank):
+                image = A @ basis[:, j]
+                reduced[:, j] = basis.transpose() @ image
+            eigenvalues, eigenvectors = qd_symmetric_eigen(reduced, tolerance, max_sweeps)
+            for i_eig in range(rank):
+                if eigenvalues[i_eig] > 0.0:
+                    axis = basis @ eigenvectors[:, i_eig]
+                    projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
+        else:
+            eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
+            if eigenvalues.min() >= 0.0:
+                projected = A
+            else:
+                for i_eig in range(N):
+                    if eigenvalues[i_eig] > 0.0:
+                        axis = eigenvectors[:, i_eig]
+                        projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
+    else:
+        eigenvalues, eigenvectors = qd_symmetric_eigen(A, tolerance, max_sweeps)
+        if eigenvalues.min() >= 0.0:
+            projected = A
+        else:
+            for i_eig in range(N):
+                if eigenvalues[i_eig] > 0.0:
+                    axis = eigenvectors[:, i_eig]
+                    projected = projected + eigenvalues[i_eig] * axis.outer_product(axis)
+    return 0.5 * (projected + projected.transpose())
+
+
+@qd.func
 def qd_R_to_xyz(R, eps):
     """
     Convert a rotation matrix into intrinsic x-y-z Euler angles.
