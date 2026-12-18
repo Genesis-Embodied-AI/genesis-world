@@ -15,6 +15,7 @@ from .solvers import (
     KinematicOptions,
     LegacyCouplerOptions,
     MPMOptions,
+    NativeIPCCouplerOptions,
     PBDOptions,
     RigidOptions,
     SimOptions,
@@ -107,6 +108,31 @@ class SceneOptions(Options):
             gs.raise_exception(
                 "`rigid_options.enable_mujoco_compatibility` cannot be True when `sim_options.requires_grad` is True."
             )
+
+        # NativeIPCCoupler proxies RigidSolver's constraint solve through a single-valid-value Newton configuration.
+        if isinstance(self.coupler, NativeIPCCouplerOptions):
+            rigid_fields_set = self.rigid.model_fields_set
+            ipc_conflicts = []
+            if "friction_cone" in rigid_fields_set and self.rigid.friction_cone != gs.friction_cone.pyramidal:
+                ipc_conflicts.append("`rigid_options.friction_cone` must be `gs.friction_cone.pyramidal`")
+            else:
+                self.rigid.friction_cone = gs.friction_cone.pyramidal
+            if "constraint_solver" in rigid_fields_set and self.rigid.constraint_solver != gs.constraint_solver.Newton:
+                ipc_conflicts.append("`rigid_options.constraint_solver` must be `gs.constraint_solver.Newton`")
+            else:
+                self.rigid.constraint_solver = gs.constraint_solver.Newton
+            if "use_hibernation" in rigid_fields_set and self.rigid.use_hibernation:
+                ipc_conflicts.append("`rigid_options.use_hibernation` must be False")
+            else:
+                self.rigid.use_hibernation = False
+            if "noslip_iterations" in rigid_fields_set and self.rigid.noslip_iterations != 0:
+                ipc_conflicts.append("`rigid_options.noslip_iterations` must be 0")
+            else:
+                self.rigid.noslip_iterations = 0
+            if ipc_conflicts:
+                gs.raise_exception(
+                    "Incompatible RigidOptions for NativeIPCCouplerOptions: " + "; ".join(ipc_conflicts) + "."
+                )
 
         # Each option inherits from the simulation options the values it leaves unset, on fields it declares.
         # 'model_copy_from' fills only fields both sides declare, so one loop covers every option by name.
