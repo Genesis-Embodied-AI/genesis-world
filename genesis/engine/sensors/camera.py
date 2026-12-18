@@ -35,6 +35,7 @@ from genesis.vis.rasterizer import Rasterizer, RasterizerContext
 from .base_sensor import (
     ArrayT,
     KinematicSensorArrayMixin,
+    OffsettableSensorArrayMixin,
     OffsettableSensorMixin,
     OptionsT,
     Sensor,
@@ -148,7 +149,9 @@ class BatchRendererCameraWrapper(BaseCameraWrapper):
 # ========================== Base Camera Array and Handle ==========================
 
 
-class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraReturnType]):
+class CameraSensorArray(
+    OffsettableSensorArrayMixin, KinematicSensorArrayMixin, SensorArray[OptionsT, CameraReturnType]
+):
     """
     Array of the cameras of one backend, rendering an RGB frame per environment on read and keeping the frames between
     reads.
@@ -158,7 +161,6 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
     `_render_current_state`.
     """
 
-    _has_pose_offsets: ClassVar[bool] = True
     # Cameras render on read (see read), so the per-step ring pipeline and the options it implements are refused
     has_ring_pipeline: ClassVar[bool] = False
     # Whether the backend renders every camera of the type in one pass (see _render_current_state)
@@ -175,8 +177,24 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         super().build(n_envs)
 
         n_envs_ = self.n_envs_
-        # Populate the inherited pose-offset tables from each camera's offset_T or (pos, lookat, up) so get_pos,
-        # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share one source of truth.
+        # The frames of each camera, written by the renders and served by the reads
+        for sensor in self._sensors:
+            w, h = sensor.options.res
+            self.images.append(torch.zeros((n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device))
+
+        # Bitmask tracking whether each camera's cached frame matches the current scene state
+        self._rendered_mask: int = 0
+        # Track solver geometry changes lazily (zero per-setter overhead, no back-reference on solvers) and subscribe
+        # to visual changes on render_context so setters outside a step invalidate cached frames automatically.
+        self._geometry_trackers = [solver.changelog.track(StateChange.GEOMETRY) for solver in self._sim.active_solvers]
+        self._visual_subscriber = Subscriber(
+            to=frozenset((StateChange.VISUAL,)), callback=lambda *args, **kwargs: self.forget_frames()
+        )
+        self._sim.render_context.subscribe(self._visual_subscriber)
+
+    def _init_pose_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        # A camera states its pose relative to its link with offset_T, or else with (pos, lookat, up), so that get_pos,
+        # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share the offsets of the attachment info.
         offsets_pos_list: list[torch.Tensor] = []
         offsets_quat_list: list[torch.Tensor] = []
         for sensor in self._sensors:
@@ -192,25 +210,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
                 offset_quat = T_to_quat(pos_lookat_up_to_T(offset_pos, lookat, up))
             offsets_pos_list.append(offset_pos)
             offsets_quat_list.append(offset_quat)
-        offsets_pos = torch.stack(offsets_pos_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
-        offsets_quat = torch.stack(offsets_quat_list, dim=0)[:, None].expand(-1, n_envs_, -1).contiguous()
-        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos)
-        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat)
-
-        # The frames of each camera, written by the renders and served by the reads
-        for sensor in self._sensors:
-            w, h = sensor.options.res
-            self.images.append(torch.zeros((n_envs_, h, w, 3), dtype=torch.uint8, device=gs.device))
-
-        # Bitmask tracking whether each camera's cached frame matches the current scene state
-        self._rendered_mask: int = 0
-        # Track solver geometry changes lazily (zero per-setter overhead, no back-reference on solvers) and subscribe
-        # to visual changes on render_context so setters outside a step invalidate cached frames automatically.
-        self._geometry_trackers = [solver.changelog.track(StateChange.GEOMETRY) for solver in self._sim.active_solvers]
-        self._visual_subscriber = Subscriber(
-            to=frozenset((StateChange.VISUAL,)), callback=lambda *args, **kwargs: self.forget_frames()
-        )
-        self._sim.render_context.subscribe(self._visual_subscriber)
+        return torch.stack(offsets_pos_list, dim=0), torch.stack(offsets_quat_list, dim=0)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:

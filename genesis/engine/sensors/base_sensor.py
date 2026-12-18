@@ -22,7 +22,6 @@ from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.options.sensors import SensorOptions
-from genesis.options.sensors.options import OffsettableSensorOptionsMixin
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumericType
 from genesis.utils.data import (
@@ -2008,7 +2007,7 @@ def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_stat
 class LinkAttachedSensorArrayMixin:
     """Array of sensors attached to a link, holding their attachment links and pose offsets per environment."""
 
-    # Whether the sensors of the array take a pose offset from their link (see OffsettableSensorMixin)
+    # Whether the sensors of the array take a pose offset from their link (see OffsettableSensorArrayMixin)
     _has_pose_offsets: ClassVar[bool] = False
 
     def build(self, n_envs: int) -> None:
@@ -2021,22 +2020,36 @@ class LinkAttachedSensorArrayMixin:
         )
         links_idx = np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int)
         self.attachment_info.links_idx.from_numpy(links_idx)
-        # The cameras state their pose with options of their own, which their build writes (see CameraSensorArray)
-        if isinstance(self._sensors[0].options, OffsettableSensorOptionsMixin):
-            offsets_pos = torch.tensor(
-                [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
-            )
-            offsets_euler = [sensor.options.euler_offset for sensor in self._sensors]
-            offsets_quat = torch.as_tensor(euler_to_quat(offsets_euler), dtype=gs.tc_float, device=gs.device)
-            qd_from_torch(self.attachment_info.offsets_pos, offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous())
-            qd_from_torch(self.attachment_info.offsets_quat, offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous())
-            if gs.use_zerocopy and gs.backend == gs.metal:
-                torch.mps.synchronize()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         yield from iter_data(self, "attachment_info")
+
+
+class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
+    """Array of sensors mounted at a pose offset from their link, writable per sensor and environment."""
+
+    _has_pose_offsets: ClassVar[bool] = True
+
+    def build(self, n_envs: int) -> None:
+        super().build(n_envs)
+
+        n_envs_ = self.n_envs_
+        offsets_pos, offsets_quat = self._init_pose_offsets()
+        qd_from_torch(self.attachment_info.offsets_pos, offsets_pos[:, None].expand(-1, n_envs_, -1).contiguous())
+        qd_from_torch(self.attachment_info.offsets_quat, offsets_quat[:, None].expand(-1, n_envs_, -1).contiguous())
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    def _init_pose_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the position and quaternion offset of each sensor that its options state, shared by every env."""
+        offsets_pos = torch.tensor(
+            [sensor.options.pos_offset for sensor in self._sensors], dtype=gs.tc_float, device=gs.device
+        )
+        offsets_euler = [sensor.options.euler_offset for sensor in self._sensors]
+        offsets_quat = torch.as_tensor(euler_to_quat(offsets_euler), dtype=gs.tc_float, device=gs.device)
+        return offsets_pos, offsets_quat
 
     def set_pos_offset(
         self,

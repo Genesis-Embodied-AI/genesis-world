@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from enum import IntEnum
-from typing import ClassVar, NamedTuple
+from typing import NamedTuple
 
 import torch
 
@@ -19,6 +19,7 @@ from genesis.utils.misc import qd_from_torch, qd_to_torch
 from .base_sensor import (
     SENSORS,
     FieldSpec,
+    OffsettableSensorArrayMixin,
     OffsettableSensorMixin,
     RigidSensorArrayMixin,
     RigidSensorMixin,
@@ -287,11 +288,10 @@ class IMUReturnType(NamedTuple):
     mag: torch.Tensor  # added magnetometer to complete 9-axis IMU
 
 
-class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
+class IMUSensorArray(OffsettableSensorArrayMixin, RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
     """Array of all IMU sensors in the scene."""
 
     is_checkpointable: bool = True
-    _has_pose_offsets: ClassVar[bool] = True
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)

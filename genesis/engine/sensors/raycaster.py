@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import ClassVar, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -30,6 +30,7 @@ from genesis.utils.raycast_qd import (
 from .base_sensor import (
     FieldSpec,
     KinematicSensorArrayMixin,
+    OffsettableSensorArrayMixin,
     OffsettableSensorMixin,
     OptionsT,
     ScalarFieldPipelineState,
@@ -218,11 +219,12 @@ class RaycasterReturnType(NamedTuple):
     distances: torch.Tensor
 
 
-class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT, RaycasterReturnType]):
+class RaycasterSensorArray(
+    OffsettableSensorArrayMixin, KinematicSensorArrayMixin, SimpleSensorArray[OptionsT, RaycasterReturnType]
+):
     """Array of all raycaster sensors of one type."""
 
     is_checkpointable: bool = True
-    _has_pose_offsets: ClassVar[bool] = True
 
     def _build_field_storage(self):
         points_layout, dist_layout = self._intermediate_layouts
