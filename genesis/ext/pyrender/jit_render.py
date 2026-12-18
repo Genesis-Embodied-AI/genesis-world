@@ -447,8 +447,8 @@ class JITRenderer:
         self._lights_buffer = None
         self.lights_tex = 0
         self._is_lights_uploaded = False
-        # The (nodes revision, grid pass) the texels of the lights were gathered for (see 'set_light')
-        self._lights_texels_key = None
+        # The lights revision the texels of the lights were gathered at (see 'set_light')
+        self._lights_texels_revision = None
         # Whether the rasterizer warned that some lights cast no shadow (see 'set_light')
         self._is_shadows_cap_logged = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
@@ -594,8 +594,10 @@ class JITRenderer:
 
         self._mesh_textures = mesh_textures.copy()
 
+        # The first lights alone get shadow maps (see 'lights_shadow_slot' in 'set_light')
         shadow_textures = set()
-        for light in scene.lights:
+        for node in tuple(scene.light_nodes)[:MAX_N_LIGHTS]:
+            light = node.light
             if flags & light.shadow_flag and light.shadow_texture is None:
                 light.generate_shadow_texture()
             if light.shadow_texture is not None:
@@ -667,11 +669,15 @@ class JITRenderer:
         # The view-projection matrix of the shadow camera of each light, one per face of the cube map of a point light
         self.lights_matrix = np.zeros((n, 6, 4, 4), np.float32)
         self.lights_idx_by_node = {}
+        # The texels of the buffer texture read by 'lights' in mesh.frag follow the lights alone, so that the light
+        # setup following the bounds of the scene at every step uploads nothing. They hold the positions in the frame
+        # of each environment, and the grid pass adds the offset of the first one in the shader, so that grid passes
+        # and environment passes share them.
+        is_texels_stale = self._lights_texels_revision != scene.lights_revision
         # Five texels per light: the position and the kind, the direction (-z axis of the light) and the scale of the
         # falloff of a spot light, the x axis and the offset of that falloff, then the range (0 for a light reaching
         # every distance), the shadow slot, the shape and the area of an area light, then the dimensions of that shape
         lights_texels = np.zeros((n, 5, 4), np.float32)
-        lights_radiance = np.zeros((n_envs, n, 4), np.float32)
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
@@ -680,14 +686,8 @@ class JITRenderer:
         for i, node in enumerate(light_nodes):
             light = node.light
             pose = scene.get_pose(node)
-            if is_grid and not isinstance(light, DirectionalLight):
-                pose = pose.copy()
-                pose[:3, 3] += self.envs_offset[0]
-            self.lights_idx_by_node[node] = i
-            self.lights_type[i] = light.light_type
-            self.lights_pos[i] = pose[:3, 3]
             light_dir = -pose[:3, 2]
-            lights_texels[i, 0, :3] = self.lights_pos[i]
+            lights_texels[i, 0, :3] = pose[:3, 3]
             lights_texels[i, 0, 3] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
             lights_texels[i, 1, :3] = light_dir
             lights_texels[i, 2, :3] = pose[:3, 0]
@@ -696,7 +696,12 @@ class JITRenderer:
             if isinstance(light, AreaLight):
                 lights_texels[i, 3, 2:] = light.shape, light.area
                 lights_texels[i, 4, :3] = light.dimensions
-            lights_radiance[:, i, :3] = np.asarray(light.intensity)[..., None] * light.color
+            if is_grid and not isinstance(light, DirectionalLight):
+                pose = pose.copy()
+                pose[:3, 3] += self.envs_offset[0]
+            self.lights_idx_by_node[node] = i
+            self.lights_type[i] = light.light_type
+            self.lights_pos[i] = pose[:3, 3]
 
             if light.shadow_texture is not None:
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
@@ -717,7 +722,7 @@ class JITRenderer:
             if isinstance(light, SpotLight):
                 # The falloff of a spot light across its cone, as glTF defines it
                 cos_outer = np.cos(light.outer_cone_angle)
-                # The options keep the inner cone strictly inside the outer one, so the falloff never divides by zero
+                # The options keep the inner cone strictly inside the outer one, which keeps this denominator positive
                 angle_scale = 1.0 / (np.cos(light.inner_cone_angle) - cos_outer)
                 lights_texels[i, 1, 3], lights_texels[i, 2, 3] = angle_scale, -cos_outer * angle_scale
                 camera = PerspectiveCamera(
@@ -753,16 +758,17 @@ class JITRenderer:
             self.lights_shadow_max[self.lights_type[i]] += 1
         lights_texels[:, 3, 1] = self.lights_shadow_slot
 
-        # The texels of the buffer texture read by 'lights' in mesh.frag: a header holding the number of lights, the
-        # texels of each light, then the radiance of each light in each environment. They follow the poses of the
-        # lights alone, so that the light setup following the bounds of the scene at every step uploads nothing.
-        texels_key = (scene.nodes_revision, is_grid)
-        if self._lights_texels_key != texels_key:
-            header = np.array(((n, n_envs, 0.0, 0.0),), np.float32)
+        # A header holding the number of lights and the offset of the first environment in the grid, the texels of each
+        # light, then the radiance of each light in each environment
+        if is_texels_stale:
+            header = np.array(((n, *self.envs_offset[0]),), np.float32)
+            lights_radiance = np.zeros((n_envs, n, 4), np.float32)
+            for i, node in enumerate(light_nodes):
+                lights_radiance[:, i, :3] = node.light.intensity[:, None] * node.light.color
             self.lights_texels = np.concatenate(
                 (header, lights_texels.reshape((-1, 4)), lights_radiance.reshape((-1, 4)))
             )
-            self._lights_texels_key = texels_key
+            self._lights_texels_revision = scene.lights_revision
             self._is_lights_uploaded = False
 
         return is_textures_ready

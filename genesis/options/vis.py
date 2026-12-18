@@ -190,10 +190,12 @@ class EV100(LightIntensity):
     """
     The exposure value at ISO 100, a base-2 logarithmic scale of brightness.
 
-    It reads as 2**(EV100 - 3) candela for a point or a spot light, and as 2**(EV100 - 3) nit for an area light.
+    It reads as 2**(EV100 - 3) candela for a point or a spot light, and as 2**(EV100 - 3) nit for an area light. Its
+    value lies in [-64, 64].
     """
 
     unit: Literal[gs.light_unit.ev100] = gs.light_unit.ev100
+    value: Annotated[ValidFloat, Field(ge=-64.0, le=64.0)]
 
 
 if TYPE_CHECKING:
@@ -222,8 +224,8 @@ class Kelvin(_ValueOptions):
         The color in linear sRGB, scaled so that its largest channel is 1, the intensity of the light setting the
         brightness.
 
-        It follows the cubic fit of the Planckian locus by Kang et al. (2002). A channel outside the sRGB gamut, the blue
-        at the lowest temperatures, is clipped to 0.
+        It follows the cubic fit of the Planckian locus by Kang et al. (2002). A channel outside the sRGB gamut, the
+        blue at the lowest temperatures, is clipped to 0.
         """
         t_inv = 1e3 / self.value
         if self.value <= 4000.0:
@@ -259,6 +261,11 @@ class LightOptions(Options):
         # Every reader of the intensity sees a unit class, a float being lux on a directional light and lumen elsewhere
         if isinstance(self.intensity, float):
             self.intensity = Lux(self.intensity) if isinstance(self, DirectionalLight) else Lumen(self.intensity)
+
+    @property
+    def rgb(self) -> tuple[float, float, float]:
+        """The color of the light in linear RGB, the color of a temperature for a ``Kelvin`` color."""
+        return self.color.rgb if isinstance(self.color, Kelvin) else self.color
 
     def emission(self, intensity: LightIntensity) -> float:
         """
@@ -381,6 +388,9 @@ class SpotLight(PositionedLight):
             # The frame the rasterizer built from 'dir', so that the light renders the same
             self.quat = tuple(gu.R_to_quat(gu.z_up_to_R(-np.array(self.dir))).tolist())
             self.dir = None
+            # The cone of a spot light declared with 'dir' alone spans the former default 'cutoff' of 45 degrees
+            if not self.model_fields_set & {"inner_angle", "outer_angle", "cutoff"}:
+                self.inner_angle, self.outer_angle = 0.0, 45.0
         if self.cutoff is not None:
             if self.model_fields_set & {"inner_angle", "outer_angle"}:
                 gs.raise_exception("'cutoff' is deprecated and replaced by 'outer_angle'. Set only the latter.")
@@ -548,7 +558,7 @@ class AreaLight(PositionedLight):
     range : float | None, optional
         The distance at which the light fades out to zero (see PointLight). Defaults to None.
     texture : str | None, optional
-        The path of an image modulating the light across its surface. Defaults to None.
+        The path of an image modulating the light across its surface. The rasterizer refuses it. Defaults to None.
     color : tuple of float, shape (3,) | Kelvin, optional
         The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
     """

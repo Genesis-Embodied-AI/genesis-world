@@ -2451,6 +2451,8 @@ def test_light_per_env_intensity_and_color(renderer, show_viewer):
             sun.set_intensity(1.0, envs_idx=envs_idx)
     with pytest.raises(gs.GenesisException):
         sun.set_intensity(gs.options.vis.Candela(1.0))
+    with pytest.raises(gs.GenesisException):
+        sun.set_color((2.0, 0.0, 0.0))
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, CAM_HEIGHT),
@@ -2460,6 +2462,10 @@ def test_light_per_env_intensity_and_color(renderer, show_viewer):
     )
     scene.build(n_envs=N_ENVS)
     rgb = cam.render()[0]
+    with pytest.raises(gs.GenesisException):
+        sun.set_intensity(0.0)
+    with pytest.raises(gs.GenesisException):
+        sun.set_color((1.0, 1.0, 1.0))
 
     # No default light shows in a scene declaring lights, even where all of them are off
     assert_equal(rgb[2], 0)
@@ -2491,6 +2497,13 @@ def test_light_intensity_units(renderer, show_viewer):
     # A disc of luminance L lights the point below its centre with pi * L * R^2 / (R^2 + H^2)
     RADIUS = 0.3
     LUMINANCE = ILLUMINANCE * (RADIUS**2 + HEIGHT**2) / (np.pi * RADIUS**2)
+    # The rasterizer lights the point below a shape with L * A / (d^2 + A / pi), A being the area of the shape seen from
+    # the point and d its distance to the shape (see 'AreaLight')
+    RECTANGLE = gs.options.vis.Rectangle(width=0.4, height=0.2)
+    SPHERE = gs.options.vis.Sphere(radius=RADIUS)
+    TUBE = gs.options.vis.Tube(length=0.6, radius=0.05)
+    RECTANGLE_SEEN = RECTANGLE.width * RECTANGLE.height
+    TUBE_SEEN = 2.0 * TUBE.length * TUBE.radius
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
@@ -2579,6 +2592,32 @@ def test_light_intensity_units(renderer, show_viewer):
             shape=gs.options.vis.Disc(radius=RADIUS),
             intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * np.pi * RADIUS**2),
         ),
+        # The other shapes: a rectangle, then a sphere and a tube along x whose lowest point stands at the height, the
+        # sphere lighting the point as the disc does, all three emitting pi * L * A lumen from their whole surface
+        gs.options.vis.AreaLight(
+            pos=(0.0, 0.0, HEIGHT),
+            shape=RECTANGLE,
+            intensity=gs.options.vis.Nit(ILLUMINANCE * (HEIGHT**2 + RECTANGLE_SEEN / np.pi) / RECTANGLE_SEEN),
+        ),
+        gs.options.vis.AreaLight(
+            pos=(0.0, 0.0, HEIGHT + RADIUS),
+            shape=SPHERE,
+            intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * SPHERE.area),
+        ),
+        gs.options.vis.AreaLight(
+            pos=(0.0, 0.0, HEIGHT + TUBE.radius),
+            shape=TUBE,
+            intensity=gs.options.vis.Lumen(
+                np.pi * ILLUMINANCE * (HEIGHT**2 + TUBE_SEEN / np.pi) / TUBE_SEEN * TUBE.area
+            ),
+        ),
+        # A spot pointing down, declared through the deprecated 'dir' and 'cutoff'
+        gs.options.vis.SpotLight(
+            pos=(0.0, 0.0, HEIGHT),
+            dir=(0.0, 0.0, -1.0),
+            cutoff=60.0,
+            intensity=gs.options.vis.Lumen(FLUX),
+        ),
     )
     n_envs = len(lights_options)
     for i_light, options in enumerate(lights_options):
@@ -2595,7 +2634,7 @@ def test_light_intensity_units(renderer, show_viewer):
     rgb = cam.render()[0]
 
     assert_equal(rgb[1:3, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
-    assert_equal(rgb[7:12, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
+    assert_equal(rgb[7:, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
     assert_equal(rgb[3:5], 0)
     assert_equal(rgb[5, CENTRE, CENTRE], rgb[6, CENTRE, CENTRE])
 
@@ -2687,7 +2726,9 @@ def test_light_options_validation():
 def test_light_color_temperature():
     # The black-body colors in linear sRGB that the CIE color matching functions give, decoded from their sRGB values
     for kelvin, color in ((2700.0, (1.0, 0.396, 0.095)), (6500.0, (1.0, 0.947, 0.984)), (10000.0, (0.604, 0.708, 1.0))):
-        assert_allclose(gs.options.vis.Kelvin(kelvin).rgb, color, atol=0.05)
+        rgb = gs.options.vis.Kelvin(kelvin).rgb
+        assert_allclose(rgb, color, atol=0.05)
+        assert_equal(max(rgb), 1.0)
 
 
 @pytest.mark.required
@@ -2750,7 +2791,6 @@ def test_surface_opacity_and_transmission(
             split_envs=True,
             # Black leaves each surface worth exactly its own contribution, so the composite below needs no offset
             background_color=(0.0, 0.0, 0.0),
-            lights=[light],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.5, 0.0, 0.5),
@@ -2759,6 +2799,7 @@ def test_surface_opacity_and_transmission(
         renderer=renderer,
         show_viewer=show_viewer,
     )
+    scene.add_light(light)
     # The red box of a dynamic texture shows an opaque variant from build (auto opacity), while the blue one exercises
     # numeric opacity multiplying RGBA alpha (static image_texture and dynamic_texture at n_envs == 0) and forced
     # transparent mode preserving per-env dynamic alpha (n_envs == 2).

@@ -3,8 +3,6 @@ lights."""
 
 from abc import ABC, abstractmethod
 
-import numpy as np
-
 from OpenGL.GL import GL_CLAMP_TO_BORDER, GL_FLOAT, GL_HALF_FLOAT, GL_LINEAR, GL_NEAREST, GL_UNSIGNED_SHORT
 
 from .constants import (
@@ -19,7 +17,6 @@ from .constants import (
 )
 from .sampler import Sampler
 from .texture import CubeMapTexture, Texture
-from .utils import format_color_vector
 
 
 class Light(ABC):
@@ -27,11 +24,11 @@ class Light(ABC):
 
     Parameters
     ----------
-    color : (3,) float | (n_envs, 3) float
-        The RGB color of the light in linear space, or its color in each rendered environment.
-    intensity : float | (n_envs,) float
-        The brightness of the light, or its brightness in each rendered environment: in lux for a directional light, in
-        candela for a point or a spot light, and in nit for an area light.
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
+        The brightness of the light in each rendered environment: in lux for a directional light, in candela for a
+        point or a spot light, and in nit for an area light.
     """
 
     light_type: int
@@ -40,7 +37,7 @@ class Light(ABC):
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
 
     def __init__(self, color, intensity):
-        self.color = format_color_vector(color, 3) if np.ndim(color) < 2 else np.array(color, np.float32)
+        self.color = color
         self.intensity = intensity
         self._shadow_texture = None
         self._transmittance_texture = None
@@ -191,16 +188,16 @@ class SpotLight(Light):
 class AreaLight(PointLight):
     """A light emitted by a surface, whose shadows are those of a point light at its center.
 
-    A surface receives the light of the shape as that of a point light standing at the closest point of the shape, with
-    the intensity of the shape seen from the surface: its luminance times its area projected along the direction of the
-    surface. A flat shape emits along the -z axis of its node.
+    A surface receives the light of the shape from the point of the shape facing it, with the luminance times the area
+    of the shape projected toward the surface, divided by the squared distance plus that area over pi. This is exact on
+    the axis of a disc and stays below pi times the luminance. A flat shape emits along the -z axis of its node.
 
     Parameters
     ----------
-    color : (3,) float | (n_envs, 3) float
-        The RGB color of the light in linear space, or its color in each rendered environment.
-    intensity : float | (n_envs,) float
-        The luminance of the surface of the light in nit, or its luminance in each rendered environment.
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
+        The luminance of the surface of the light in nit in each rendered environment.
     shape : int
         The shape of the surface (see AreaShape in constants.py).
     dimensions : (3,) float

@@ -79,7 +79,8 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, after a header texel holding their number. Five texels per light hold its position and kind
+// The lights of the scene, after a header texel holding their number and the offset of the first environment in the
+// grid. Their positions lie in the frame of each environment. Five texels per light hold its position and kind
 // (0 directional, 1 point, 2 spot, 3 area), its direction (the -z axis of the light) and the scale of the falloff of a
 // spot light, its x axis and the offset of that falloff, then its range (0 for none), the slot of its shadow maps (-1
 // for none), the shape and the area of an area light (see 'AreaShape' in constants.py), then the dimensions of that
@@ -87,6 +88,8 @@ uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 uniform samplerBuffer lights;
 // The environment whose lights the pass reads, the first one in a pass drawing the environments side by side
 uniform int lights_row;
+// 1 in a pass drawing the environments side by side, which places the lights where the first one is drawn
+uniform float env_offset_scale;
 uniform vec3 cam_pos;
 uniform vec3 ambient_light;
 #ifdef REFLECTIVE_FLOOR
@@ -386,7 +389,9 @@ void main()
     // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
     // under the directional lights, and the ambient light below it
     vec3 sky = ambient_light;
-    int n_lights = int(texelFetch(lights, 0).x);
+    vec4 header = texelFetch(lights, 0);
+    int n_lights = int(header.x);
+    vec3 grid_offset = env_offset_scale * header.yzw;
     for (int i = 0; i < n_lights; i++) {
         int texel = 1 + 5 * i;
         vec4 position_kind = texelFetch(lights, texel);
@@ -396,6 +401,7 @@ void main()
         float range = range_slot_shape_area.x;
         int shadow_slot = int(floor(range_slot_shape_area.y + 0.5));
         int kind = int(position_kind.w + 0.5);
+        vec3 position = kind == 0 ? position_kind.xyz : position_kind.xyz + grid_offset;
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
         vec3 radiance = texelFetch(lights, 1 + 5 * n_lights + lights_row * n_lights + i).xyz;
@@ -404,13 +410,13 @@ void main()
         if (kind == 0) {
             sky += 0.5 * radiance * max(-direction_scale.z, 0.0) / PI;
         } else if (kind == 3) {
-            // An area light lights the point as a point light standing at the closest point of its shape, with the
+            // An area light lights the point as a point light standing at the point of its shape facing it, with the
             // intensity of the shape seen from the point: its luminance times its area projected along the direction
             // to the point. Dividing by the squared distance plus that area over pi keeps the irradiance below pi times
             // the luminance, its value next to an infinite emitting plane, and makes it exact on the axis of a disc.
             vec3 z_axis = -direction_scale.xyz;
             mat3 light_rot = mat3(x_axis_offset.xyz, cross(z_axis, x_axis_offset.xyz), z_axis);
-            vec3 p = transpose(light_rot) * (frag_position - position_kind.xyz);
+            vec3 p = transpose(light_rot) * (frag_position - position);
             int shape = int(range_slot_shape_area.z + 0.5);
             vec3 dims = texelFetch(lights, texel + 4).xyz;
             vec3 closest = vec3(0.0);
@@ -436,12 +442,12 @@ void main()
             } else {
                 area_seen = 4.0 * dims.x * length(vec2(dims.y * u.z, dims.z * u.y));
             }
-            vec3 to_light = light_rot * closest + position_kind.xyz - frag_position;
+            vec3 to_light = light_rot * closest + position - frag_position;
             dist = length(to_light);
             l = to_light / max(dist, 1e-6);
-            radiance *= area_seen / (dist * dist + area_seen / PI);
+            radiance *= area_seen / max(dist * dist + area_seen / PI, 1e-12);
         } else {
-            vec3 to_light = position_kind.xyz - frag_position;
+            vec3 to_light = position - frag_position;
             dist = length(to_light);
             l = to_light / dist;
             radiance /= dist * dist;
@@ -478,11 +484,13 @@ void main()
 #ifdef POINT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
             if (shadow_kind == 1 && s == shadow_slot) {
-                vec3 light_to_frag = frag_position - position_kind.xyz;
+                vec3 light_to_frag = frag_position - position;
                 float bias = max(0.05 * (1.0 - dot(n, l)), 0.005);
                 float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
                 vec4 transmittance = texture(point_lights[s].transmittance_map, light_to_frag);
-                vec3 transmitted = dist - bias > transmittance.a * 25.0 ? transmittance.rgb : vec3(1.0);
+                // The transmittance map holds the depth from the center of the light, as the shadow map does
+                bool is_behind = length(light_to_frag) - bias > transmittance.a * 25.0;
+                vec3 transmitted = is_behind ? transmittance.rgb : vec3(1.0);
                 res *= (1.0 - shadow) * transmitted;
             }
         }

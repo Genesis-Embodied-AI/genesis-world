@@ -50,6 +50,7 @@ class Scene:
         self._node_rank_next = 0
         self._revision = 0
         self._nodes_revision = 0
+        self._lights_revision = 0
 
         self.mesh_nodes = set()
         # The light nodes in the order they were added, which picks the lights casting shadows (see 'set_light' in
@@ -87,6 +88,11 @@ class Scene:
         transforms of the instances of a primitive leave it alone (see 'revision').
         """
         return self._nodes_revision
+
+    @property
+    def lights_revision(self):
+        """int : Counter of the changes to the lights of the scene, advancing when a light node is added, removed or moved."""
+        return self._lights_revision
 
     def bump_revision(self):
         """Advance the revision for a change made outside the scene API, such as a GPU buffer update."""
@@ -220,6 +226,8 @@ class Scene:
         self._bounds = None
         self._revision += 1
         self._nodes_revision += 1
+        if node.light is not None:
+            self._lights_revision += 1
 
     def has_node(self, node):
         """Tell whether a node is in the scene.
@@ -288,6 +296,8 @@ class Scene:
         if node.mesh is not None or node.light is not None:
             self._revision += 1
             self._nodes_revision += 1
+        if node.light is not None:
+            self._lights_revision += 1
 
     def _remove_node(self, node):
         self.nodes.remove(node)
@@ -301,6 +311,7 @@ class Scene:
             self.mesh_nodes.remove(node)
         if node.light is not None:
             del self.light_nodes[node]
+            self._lights_revision += 1
         if node.camera is not None:
             self._camera_nodes.remove(node)
             if self._main_camera_node is node:

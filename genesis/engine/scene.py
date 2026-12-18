@@ -662,15 +662,16 @@ class Scene(BuildableMixin, RBC):
                     "with the options of a light, such as 'gs.options.vis.DirectionalLight'."
                 )
             # The first positional argument of the legacy call is 'pos', which may be None
-            self.visualizer.add_light(*((options, *args) if options is not None or args else ()), **kwargs)
+            self.visualizer.add_light(*(() if "pos" in kwargs else (options, *args)), **kwargs)
             return None
 
         if args or kwargs:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
         if not isinstance(self.options.renderer, gs.renderers.Rasterizer):
-            gs.raise_exception(
-                "Only the rasterizer draws the lights of 'scene.add_light(options)'. Use 'scene.add_mesh_light' with "
-                "RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
+            gs.logger.warning(
+                "The interactive viewer and the rasterizer camera sensors draw the lights of 'scene.add_light(options)', "
+                "and the cameras of the scene ignore them. Use 'scene.add_mesh_light' with RayTracer, and "
+                "'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
         light = Light(options)
         self._lights.append(light)

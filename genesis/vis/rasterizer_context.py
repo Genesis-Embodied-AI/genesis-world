@@ -1049,7 +1049,14 @@ class RasterizerContext(BuildableMixin):
         """Draw a light with its emission and its color, one for all or one per rendered environment (see ``Lights``)."""
         if isinstance(light, gs.options.vis.PositionedLight) and light.texture is not None:
             gs.raise_exception("The rasterizer draws no light 'texture'.")
-        intensity = emissions * 2.0**self._exposure
+        n_envs = len(self.rendered_envs_idx)
+        intensity = np.broadcast_to(emissions * 2.0**self._exposure, (n_envs,)).astype(np.float32)
+        colors = np.broadcast_to(colors, (n_envs, 3)).astype(np.float32)
+        if not np.isfinite(intensity).all():
+            gs.raise_exception(
+                f"The intensity of a light times 2**exposure exceeds the largest value the rasterizer stores: "
+                f"{np.max(emissions)} times 2**{self._exposure}."
+            )
         if isinstance(light, gs.options.vis.DirectionalLight):
             # The light shines along the -z axis of its node
             pose = np.eye(4, dtype=np.float32)
