@@ -150,6 +150,11 @@ class DofHandlers(HandlerGroup):
             handler.func_init_solve(envs)
 
     @qd.func(requires_top_level=True)
+    def func_derive_solve_scope(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        for handler in qd.static(self.items):
+            handler.func_derive_solve_scope(newton_rows, envs)
+
+    @qd.func(requires_top_level=True)
     def func_retrieve_solution(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
         for handler in qd.static(self.items):
             handler.func_retrieve_solution(newton_rows, envs)
@@ -620,8 +625,9 @@ def kernel_compute_newton_direction(
 ):
     """Assemble the Hessian and gradient, solve the linear system with PCG, and prepare the line-search direction.
 
-    The static bin is summed along its plan without sorting, and the sorted bin sorts the exact triplet count its
-    handlers report once assembled.
+    The DOF owners derive the scope of the solve (their fixed DOFs and their row layout) before any assembly. The
+    static bin is summed along its plan without sorting, and the sorted bin sorts the exact triplet count its handlers
+    report once assembled.
     """
     for i_b in range(newton_state.envs.is_active.shape[0]):
         newton_state.envs.is_energy_dirty[i_b] = False
@@ -634,6 +640,11 @@ def kernel_compute_newton_direction(
 
     for _ in range(1):
         func_set_row_segments(newton_state.loops.segments_n_rows, newton_rows)
+    # Every term adds into the gradient, which no assembly order then depends on
+    n_dofs = newton_rows.segments_start[newton_rows.segments_start.shape[0] - 1]
+    for i_dof in range(n_dofs):
+        newton_rows.gradient[i_dof] = 0.0
+    dof_handlers.func_derive_solve_scope(newton_rows, newton_state.envs)
 
     kkt_handlers.func_kkt_linearize(newton_rows, newton_state.envs)
     assemble_handlers.func_assemble(newton_rows, newton_state.static_bin, newton_state.envs)

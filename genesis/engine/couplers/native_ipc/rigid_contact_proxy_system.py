@@ -886,6 +886,24 @@ class RigidContactProxySystem:
             self.proxies_envs.penalty_trial[i_b] = 0.0
 
     @qd.func(requires_top_level=True)
+    def func_derive_solve_scope(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        """Publish the rows of every proxy and of every proxy contact vertex."""
+        n_proxies = self.proxies_info.link_idx.shape[0]
+        n_envs = self.proxies_state.pos.shape[1]
+        for i_p, i_b in qd.ndrange(n_proxies, n_envs):
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
+            i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
+            for k in qd.static(range(6)):
+                newton_rows.dofs_env_idx[i_dof + k] = i_b
+        for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
+            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
+            vertex_start = self.proxies_info.vertex_start[None]
+            i_p = self.proxy_vertices_info.proxy_idx[i_pv]
+            self._contact_state.vertices.dof_idx[vertex_start + i_pv, i_b] = func_proxy_dof(
+                i_p, i_b, n_proxies, dof_start
+            )
+
+    @qd.func(requires_top_level=True)
     def func_retrieve_solution(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
         """Expand rigid DOF Newton directions into proxy SE(3) directions and update `max_displacement`."""
         n_envs = self.proxies_state.pos.shape[1]
@@ -992,7 +1010,7 @@ class RigidContactProxySystem:
 
     @qd.func(requires_top_level=True)
     def func_kkt_linearize(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
-        """Evaluate scratch FK at x, build proxy pose defect maps, and publish proxy row indices."""
+        """Evaluate scratch FK at x and build proxy pose defect maps."""
         self._rigid_adapter.func_compute_kinematics(has_motions=True)
         n_proxies = self.proxies_info.link_idx.shape[0]
         n_envs = self.proxies_state.pos.shape[1]
@@ -1002,11 +1020,6 @@ class RigidContactProxySystem:
                 envs.energy_start[i_b] = envs.energy_start[i_b] - self.proxies_envs.penalty[i_b]
                 self.proxies_envs.penalty[i_b] = 0.0
         for i_p, i_b in qd.ndrange(n_proxies, n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
-            i_dof = func_proxy_dof(i_p, i_b, n_proxies, dof_start)
-            for k in qd.static(range(6)):
-                newton_rows.dofs_env_idx[i_dof + k] = i_b
-                newton_rows.gradient[i_dof + k] = 0.0
             if not self.proxies_info.is_fixed[i_p]:
                 i_l = self.proxies_info.link_idx[i_p]
                 target_pos, target_quat = gu.qd_transform_pos_quat_by_trans_quat(
@@ -1036,13 +1049,6 @@ class RigidContactProxySystem:
                         )
                         qd.atomic_add(self.proxies_envs.penalty[i_b], penalty)
                         qd.atomic_add(envs.energy_start[i_b], penalty)
-        for i_pv, i_b in qd.ndrange(self.proxy_vertices_info.proxy_idx.shape[0], n_envs):
-            dof_start = newton_rows.segments_start[qd.static(self._segment_config.segment_idx)]
-            vertex_start = self.proxies_info.vertex_start[None]
-            i_p = self.proxy_vertices_info.proxy_idx[i_pv]
-            self._contact_state.vertices.dof_idx[vertex_start + i_pv, i_b] = func_proxy_dof(
-                i_p, i_b, n_proxies, dof_start
-            )
         for i_b in range(n_envs):
             if envs.is_active[i_b]:
                 self.proxies_envs.is_dual_update[i_b] = False

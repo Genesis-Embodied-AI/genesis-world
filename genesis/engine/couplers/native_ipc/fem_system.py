@@ -15,7 +15,7 @@ from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, 
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE, FEMSolver, FEMState, func_constraint_target
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.options.solvers import NativeIPCCouplerOptions
-from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, HandlerGroup, Size, field, iter_data
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, HandlerGroup, Size, field, iter_data
 from genesis.utils.misc import qd_isfinite
 
 from .contact_system import (
@@ -85,7 +85,7 @@ def build_fem_shell_rest(shells: list[FEMShell]) -> FEMShellRest:
         normals = np.cross(edge_a, edge_b)
         areas = 0.5 * np.linalg.norm(normals, axis=-1)
         if not (areas > 0.0).all():
-            gs.raise_exception("The triangles of a cloth must have a positive area. Check the input mesh.")
+            gs.raise_exception("FEM shell triangles must have a positive area. Check the input mesh.")
         unit_normals = normals / (2.0 * areas[:, None])
         rotations = gu.z_to_R(unit_normals).swapaxes(-1, -2)
         rotations[unit_normals[:, 2] + 1.0 < 1e-12] = np.diag([-1.0, -1.0, 1.0])
@@ -410,6 +410,24 @@ class FEMSystem:
             self._contact_state.vertices.pos[i_v, i_b] = x
             self._contact_state.vertices.pos_lagged[i_v, i_b] = self._fem_state.vertices.pos[i_v, i_b]
             self._contact_state.vertices.is_fixed[i_v, i_b] = self.nodes_state.is_fixed[i_v, i_b]
+
+    @qd.func(requires_top_level=True)
+    def func_derive_solve_scope(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
+        """Pin the kinematic nodes that reached their target and publish the rows of every node."""
+        n_vertices = self._fem_state.vertices.pos.shape[0]
+        n_envs = self._fem_state.vertices.pos.shape[1]
+        for i_v, i_b in qd.ndrange(n_vertices, n_envs):
+            dof_start = newton_rows.segments_start[qd.static(self.segment_config.segment_idx)]
+            pin_dist = self.nodes_info.constraint_pin_dist[None]
+            if self.nodes_state.is_kinematic[i_v, i_b] and not self.nodes_state.is_fixed[i_v, i_b]:
+                pos_error = self._fem_state.vertices.pos_next[i_v, i_b] - self.nodes_state.target_pos[i_v, i_b]
+                if pos_error.norm_sqr() < pin_dist * pin_dist:
+                    self.nodes_state.is_fixed[i_v, i_b] = True
+                    self._contact_state.vertices.is_fixed[i_v, i_b] = True
+            i_dof = dof_start + 3 * (i_b * n_vertices + i_v)
+            self._contact_state.vertices.dof_idx[i_v, i_b] = i_dof
+            for k in qd.static(range(3)):
+                newton_rows.dofs_env_idx[i_dof + k] = i_b
 
     @qd.func(requires_top_level=True)
     def func_retrieve_solution(self, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
