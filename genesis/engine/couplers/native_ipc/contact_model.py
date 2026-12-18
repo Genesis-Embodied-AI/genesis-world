@@ -399,7 +399,8 @@ def func_claim_adhesion_slot(key: qd.i64, adhesion_slots: AdhesionSlots, adhesio
     return i_found
 
 
-@qd.kernel(fastcache=True)
+# FIXME: quadrants#1039 - fastcache key misses members read by data_oriented methods, so this kernel goes without it
+@qd.kernel
 def kernel_init_adhesion_slots(adhesion_slots: AdhesionSlots, adhesion_status: AdhesionStatus):
     """Free every slot of an adhesion table."""
     EMPTY_KEY = qd.static(-1)
@@ -410,7 +411,8 @@ def kernel_init_adhesion_slots(adhesion_slots: AdhesionSlots, adhesion_status: A
         adhesion_status.is_overflow[()] = False
 
 
-@qd.kernel(fastcache=True)
+# FIXME: quadrants#1039 - fastcache key misses members read by data_oriented methods, so this kernel goes without it
+@qd.kernel
 def kernel_rehash_adhesion_slots(
     adhesion_slots_from: AdhesionSlots, adhesion_slots: AdhesionSlots, adhesion_status: AdhesionStatus
 ):
@@ -429,7 +431,8 @@ def kernel_rehash_adhesion_slots(
             adhesion_slots.ttl[i_slot] = adhesion_slots_from.ttl[i_slot_from]
 
 
-@qd.kernel(fastcache=True)
+# FIXME: quadrants#1039 - fastcache key misses members read by data_oriented methods, so this kernel goes without it
+@qd.kernel
 def kernel_clear_adhesion_envs(
     envs_mask: qd.types.ndarray(), adhesion_slots: AdhesionSlots, adhesion_info: AdhesionInfo
 ):
