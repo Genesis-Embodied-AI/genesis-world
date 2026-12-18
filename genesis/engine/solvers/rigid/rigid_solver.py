@@ -2833,6 +2833,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         is_relative = relative and not self._links_offset_pos_is_identity[idx].all()
         # See 'KinematicSolver.get_links_vel'
         if gs.use_zerocopy or self.is_recording:
+            if self.n_envs == 0 and envs_idx is not None:
+                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+            if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
             links_state = self.dyn_state.links
             values = self._read_data(
                 (
