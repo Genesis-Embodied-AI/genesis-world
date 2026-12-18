@@ -414,8 +414,10 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
         probe_sel, total_sel = self._resolve_probes_sel(resolved)
         if not resolved:
             return
+        t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
+        if not (t.isfinite() & (t > 0.0)).all():
+            gs.raise_exception(f"Probe gain must be finite and positive; got probe_gain={tensor_to_array(t)}.")
         if not isinstance(value, NumericType):
-            t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
             if t.ndim == 0:
                 value = t
             elif t.numel() == total_sel:

@@ -990,6 +990,9 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     attached_ray.set_pos_offset((0.75, -0.25, 1.25))
     if n_envs > 0:
         static_ray.set_pos_offset((1.0, 0.0, 4.0), envs_idx=1)
+    # A rejected offset leaves the previous one in place
+    with pytest.raises(gs.GenesisException, match="position offset"):
+        static_ray.set_pos_offset((1.0, 0.0, float("inf")))
     expected_z = np.array([[[3.5]], [[4.0]]]) if n_envs > 0 else np.array([[3.5]])
     expected_pts = np.zeros((*expected_z.shape, 3))
     expected_pts[..., 2] = -expected_z
@@ -1004,6 +1007,10 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     # Rotating by 60 degrees around X tilts the downward ray (hit distance doubles) while local points stay along -Z.
     cos30, sin30 = np.cos(np.deg2rad(30.0)), np.sin(np.deg2rad(30.0))
     static_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
+    with pytest.raises(gs.GenesisException, match="quaternion offset"):
+        static_ray.set_quat_offset((0.0, 0.0, 0.0, 0.0))
+    with pytest.raises(gs.GenesisException, match="quaternion offset"):
+        static_ray.set_quat_offset((float("inf"), 0.0, 0.0, 1.0))
     scene.step()
     static_data = static_ray.read()
     assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)

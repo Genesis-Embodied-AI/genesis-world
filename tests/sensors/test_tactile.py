@@ -1443,6 +1443,11 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
     gained_sensor.set_probe_gain(2.0 * GAIN)
+    # A rejected gain leaves the previous one in place
+    with pytest.raises(gs.GenesisException, match="probe_gain"):
+        gained_sensor.set_probe_gain(0.0)
+    with pytest.raises(gs.GenesisException, match="probe_gain"):
+        gained_sensor.set_probe_gain(float("nan"))
     scene.step()
     gained_gt = gained_sensor.read_ground_truth().force
     assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()

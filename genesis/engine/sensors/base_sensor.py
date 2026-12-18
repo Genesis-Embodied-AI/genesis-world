@@ -2057,6 +2057,9 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        pos_offset = torch.as_tensor(pos_offset, dtype=gs.tc_float, device=gs.device)
+        if not pos_offset.isfinite().all():
+            gs.raise_exception(f"Sensor position offset must be finite; got pos_offset={tensor_to_array(pos_offset)}.")
         self._set_field(pos_offset, self.attachment_info.offsets_pos, sensors_idx, envs_idx)
 
     def set_quat_offset(
@@ -2065,6 +2068,11 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
+        quat_offset = torch.as_tensor(quat_offset, dtype=gs.tc_float, device=gs.device)
+        if not (quat_offset.isfinite().all(dim=-1) & (torch.linalg.norm(quat_offset, dim=-1) >= gs.EPS)).all():
+            gs.raise_exception(
+                f"Sensor quaternion offset must be finite and nonzero; got quat_offset={tensor_to_array(quat_offset)}."
+            )
         self._set_field(quat_offset, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
 
 
