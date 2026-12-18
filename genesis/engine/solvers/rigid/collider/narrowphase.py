@@ -5458,6 +5458,7 @@ def _func_enqueue_for_multicontact(
 
 @qd.func
 def func_narrowphase_contact_0(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
@@ -5470,6 +5471,7 @@ def func_narrowphase_contact_0(
     support_field_info: SupportFieldInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     n_envs = collider_state.n_broad_pairs.shape[0]
@@ -5486,6 +5488,9 @@ def func_narrowphase_contact_0(
     for i_split, i_b in qd.ndrange(n_splits, n_envs, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         i_wk = i_split * n_envs + i_b
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
+        if qd.static(is_masked):
+            if not envs_mask[i_b]:
+                n_pairs = 0
         i_pair_start = i_split * n_pairs // n_splits
         i_pair_end = (i_split + 1) * n_pairs // n_splits
 
@@ -5713,6 +5718,7 @@ def func_narrowphase_contact_0(
 
 @qd.func
 def func_narrowphase_convex_vs_convex(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
@@ -5727,13 +5733,18 @@ def func_narrowphase_convex_vs_convex(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     B = collider_state.active_links_idx.shape[1]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
-        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
+        n_pairs = qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])
+        if qd.static(is_masked):
+            if not envs_mask[i_b]:
+                n_pairs = 0
+        for i_pair_ in range(n_pairs):
             i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
             i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
@@ -5985,6 +5996,7 @@ def kernel_narrowphase_diff_convex_vs_convex(
 
 @qd.func
 def func_narrowphase_convex_specializations(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -5992,12 +6004,17 @@ def func_narrowphase_convex_specializations(
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     B = collider_state.active_links_idx.shape[1]
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
-        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
+        n_pairs = qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])
+        if qd.static(is_masked):
+            if not envs_mask[i_b]:
+                n_pairs = 0
+        for i_pair_ in range(n_pairs):
             i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
             i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
@@ -6036,6 +6053,7 @@ def func_narrowphase_convex_specializations(
 
 @qd.func
 def func_narrowphase_any_vs_terrain(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
@@ -6046,6 +6064,7 @@ def func_narrowphase_any_vs_terrain(
     support_field_info: SupportFieldInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Detect the contacts of every convex geom against the terrain.
@@ -6068,7 +6087,11 @@ def func_narrowphase_any_vs_terrain(
 
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_b, i_pair_ in qd.ndrange(B, max_broad_pairs):
-            if i_pair_ < collider_state.n_broad_pairs[i_b]:
+            is_active = i_pair_ < collider_state.n_broad_pairs[i_b]
+            if qd.static(is_masked):
+                if is_active:
+                    is_active = envs_mask[i_b]
+            if is_active:
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
@@ -6127,6 +6150,7 @@ def func_narrowphase_any_vs_terrain(
 
 @qd.func
 def func_narrowphase_nonconvex_vs_nonterrain(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -6135,6 +6159,7 @@ def func_narrowphase_nonconvex_vs_nonterrain(
     sdf_info: SDFInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     if qd.static(collider_config.has_nonconvex_nonterrain):
@@ -6159,6 +6184,9 @@ def func_narrowphase_nonconvex_vs_nonterrain(
         for i_sb, tid in qd.ndrange(n_splits * B, BLOCK_DIM):
             i_split, i_b = i_sb // B, i_sb % B
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
+            if qd.static(is_masked):
+                if not envs_mask[i_b]:
+                    n_pairs = 0
             for i_pair_ in range(i_split * n_pairs // n_splits, (i_split + 1) * n_pairs // n_splits):
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]

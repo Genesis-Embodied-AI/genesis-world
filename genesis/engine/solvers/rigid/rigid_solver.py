@@ -1716,21 +1716,42 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         attrgetter("collider.collider_state.contact_data.force"),
         attrgetter("collider.collider_state.contact_data.torque"),
     )
-    def _detect_collision(self):
-        self.collider.clear()
-        self.collider.detection()
-
-    def detect_collision(self, env_idx: int = 0) -> np.ndarray:
-        # TODO: support batching
+    def _detect_collision(self, envs_idx=None):
         if self.collider._n_valid_geom_pairs == 0:
-            return np.empty((0, 2), dtype=gs.np_int)
-        self._detect_collision()
+            return
+        self.changelog.refresh_stale(self.collider.collider_state.n_contacts, self.collider.detection, envs_idx)
 
-        envs_idx = env_idx if self.n_envs > 0 else None
+    def detect_collision(self, is_padded: bool = False, envs_idx=None) -> torch.Tensor:
+        """Detect collisions in the selected environments and return the colliding geom pairs.
+
+        Environments whose contacts are already up to date are skipped, leaving their solved contact forces intact.
+
+        Parameters
+        ----------
+        is_padded : bool, optional
+            Return tensors padded to a fixed capacity along the contact axis instead of trimmed to the live contact
+            count, with -1 in invalid slots. This avoids a device-to-host synchronization. Defaults to False.
+        envs_idx : None | array_like, optional
+            The environments to detect and read, all of them if None. Defaults to None.
+
+        Returns
+        -------
+        collision_pairs : torch.Tensor
+            Integer tensor of colliding ``(geom_a, geom_b)`` pairs with shape ``(n_contacts, 2)`` for non-parallelized
+            scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
+        """
+        envs_idx_t = self.sim.sanitize_envs_idx(envs_idx)
+        if self.collider._n_valid_geom_pairs == 0 or len(envs_idx_t) == 0:
+            has_pairs = self.collider._n_valid_geom_pairs > 0
+            width = self.collider.collider_state.contact_sort_idx.shape[0] if is_padded and has_pairs else 0
+            shape = (width, 2) if self.n_envs == 0 else (len(envs_idx_t), width, 2)
+            return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
+        self._detect_collision(envs_idx_t if envs_idx is not None else None)
+
         contacts = self.collider.get_contacts(
-            as_tensor=True, to_torch=False, keep_batch_dim=True, envs_idx=envs_idx, copy=None
+            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=None
         )
-        return np.stack((contacts["geom_a"][0], contacts["geom_b"][0]), axis=1)
+        return torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
 
     def _constraint_force_grad(self):
         """

@@ -1243,19 +1243,7 @@ class ChangeLog:
         if envs_idx is not None:
             if self.is_fresh(array, excluded=excluded):
                 return True
-            tracked = _tracked_entry(array)
-            if tracked is None or tracked[0] is not self:
-                return False
-            entry = tracked[1]
-            meta = self._entries_meta[entry]
-            if meta.kind in _COMPUTED_KINDS:
-                production = self._production_of(entry)
-            else:
-                production = self._commit_production
-            if production is None:
-                return False
-            changes = None if meta.derived_refresh is not None else meta.invalidated_by
-            envs_is_changed = production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
+            envs_is_changed = self.envs_stale(array)
             return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
@@ -1304,6 +1292,60 @@ class ChangeLog:
 
         self._arrays_is_fresh[key] = is_array_fresh
         return is_array_fresh()
+
+    def envs_stale(self, array: Any) -> torch.Tensor | None:
+        """Return the mask of environments where a tracked array is stale, None for every environment.
+
+        Assumes 'is_fresh(array)' is False.
+        """
+        tracked = _tracked_entry(array)
+        if tracked is None or tracked[0] is not self:
+            return None
+        entry = tracked[1]
+        meta = self._entries_meta[entry]
+        production = self._production_of(entry) if meta.kind in _COMPUTED_KINDS else self._commit_production
+        if production is None:
+            return None
+        changes = None if meta.derived_refresh is not None else meta.invalidated_by
+        return production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
+
+    def refresh_stale(
+        self, array: Any, fn: Callable[[torch.Tensor | None], None], envs_idx: IndexType | None = None
+    ) -> None:
+        """Compute a derived array only in the stale environments of a selection, leaving fresh ones untouched.
+
+        Parameters
+        ----------
+        array : qd.Tensor
+            A tracked derived array computed by 'fn'.
+        fn : Callable[[torch.Tensor | None], None]
+            The function computing the array, taking a boolean mask of environments to update or None for all of them.
+        envs_idx : IndexType | None, optional
+            The environments to bring up to date, all of them for None. Defaults to None.
+        """
+        global _completing_pending_depth
+        if self.is_fresh(array):
+            return
+        if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER) or self.n_envs == 1:
+            fn(None)
+            return
+        envs_stale = self.envs_stale(array)
+        envs_mask = None if envs_idx is None else _selections_mask(self.n_envs, (envs_idx,), self._true)
+        is_completing_all = envs_mask is None
+        if is_completing_all:
+            envs_mask = envs_stale
+        elif envs_stale is not None:
+            envs_mask = envs_mask & envs_stale
+        if envs_mask is not None and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        if is_completing_all and envs_mask is not None:
+            _completing_pending_depth += 1
+            try:
+                fn(envs_mask)
+            finally:
+                _completing_pending_depth -= 1
+        else:
+            fn(envs_mask)
 
     def refresh(self, array: Any) -> None:
         """Refresh a derived array where it is not fresh, through the function computing it (see 'register_refresh').
@@ -1367,21 +1409,33 @@ class ChangeLog:
         production = self._productions.get(production_key)
         if production is None:
             production = self._productions[production_key] = _Production()
-        if envs_idx is None or _refresh_depth > 0 or any([envs_idx is envs_all for envs_all in self._envs_idx_all]):
+        if (
+            envs_idx is None
+            or _refresh_depth > 0
+            or _completing_pending_depth > 0
+            or any([envs_idx is envs_all for envs_all in self._envs_idx_all])
+        ):
             production.pending = None
         else:
             # The environments left out stay to refresh if they were, whichever production they came from. They are
             # accounted for on the host first, which spares the device any work where none was.
             envs_to_refresh, is_all = None, False
-            previous_productions = {
-                log._production_of(entry) for log, entries in logs_entries.items() for entry in entries
+            previous_checks = {
+                (
+                    log._production_of(entry),
+                    None if (meta := log._entries_meta[entry]).derived_refresh is not None else meta.invalidated_by,
+                )
+                for log, entries in logs_entries.items()
+                for entry in entries
             }
-            for previous in previous_productions:
+            for previous, changes in previous_checks:
                 if previous is None:
                     is_all = True
                     break
-                if previous.check()():
-                    envs_is_changed = previous.envs_to_refresh()
+                if previous.check(changes=changes)():
+                    envs_is_changed = (
+                        previous.envs_to_refresh() if changes is None else previous.envs_to_refresh(changes)
+                    )
                     if envs_is_changed is None:
                         is_all = True
                         break
@@ -1886,6 +1940,10 @@ def recorded_state_refreshes(
 
 # The depth of the refreshes running, whose writes maintain the existing state (see 'ChangeLog._record_write').
 _refresh_depth = 0
+
+# The depth of 'ChangeLog.refresh_stale' calls updating every stale environment, whose derived productions leave no
+# environment pending while scratch invalidations stay scoped to the updated mask.
+_completing_pending_depth = 0
 
 
 @contextmanager

@@ -997,9 +997,9 @@ class Collider:
             reset_warm_start,
         )
 
-    def detection(self) -> None:
+    def detection(self, envs_mask: torch.Tensor | None = None) -> None:
         # The step launches the same graph (see RigidSolver.substep).
-        kernel_detection(
+        common_args = (
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
@@ -1024,6 +1024,10 @@ class Collider:
             self._is_coop_prune,
             self._solver._errno,
         )
+        if envs_mask is None:
+            kernel_detection(*common_args)
+        else:
+            kernel_masked_detection(envs_mask, *common_args)
 
     def get_contacts(
         self,
@@ -1208,6 +1212,7 @@ class Collider:
 
 @qd.func
 def func_detection(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
@@ -1230,6 +1235,7 @@ def func_detection(
     has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
     coop_prune: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Run the broad phase, the narrow phase and the contact pruning on the geom boxes of the forward kinematics.
@@ -1240,10 +1246,20 @@ def func_detection(
     """
     if qd.static(has_valid_geom_pairs):
         func_broad_phase(
-            dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+            envs_mask,
+            dyn_state,
+            collider_state,
+            dyn_info,
+            rigid_info,
+            collider_info,
+            rigid_config,
+            collider_config,
+            is_masked,
+            errno,
         )
         if qd.static(split_narrowphase):
             func_narrowphase_contact_0(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 contact_0_mpr_state,
@@ -1256,6 +1272,7 @@ def func_detection(
                 support_field_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
             func_narrowphase_multicontact(
@@ -1276,6 +1293,7 @@ def func_detection(
             )
         else:
             func_narrowphase_convex_vs_convex(
+                envs_mask=envs_mask,
                 dyn_state=dyn_state,
                 collider_state=collider_state,
                 mpr_state=mpr_state,
@@ -1290,10 +1308,12 @@ def func_detection(
                 rigid_config=rigid_config,
                 collider_config=collider_config,
                 gjk_config=gjk_config,
+                is_masked=is_masked,
                 errno=errno,
             )
         if qd.static(collider_config.has_convex_specialization):
             func_narrowphase_convex_specializations(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1301,10 +1321,12 @@ def func_detection(
                 collider_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(collider_config.has_terrain):
             func_narrowphase_any_vs_terrain(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 multicontact_mpr_state,
@@ -1315,10 +1337,12 @@ def func_detection(
                 support_field_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(collider_config.has_nonconvex_nonterrain):
             func_narrowphase_nonconvex_vs_nonterrain(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1327,15 +1351,33 @@ def func_detection(
                 sdf_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(coop_prune):
             func_clamp_prune_contacts_coop(
-                dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+                envs_mask,
+                dyn_state,
+                collider_state,
+                dyn_info,
+                rigid_info,
+                collider_info,
+                rigid_config,
+                collider_config,
+                is_masked,
+                errno,
             )
         else:
             func_clamp_prune_contacts(
-                dyn_state, collider_state, rigid_info, collider_info, rigid_config, collider_config, errno
+                envs_mask,
+                dyn_state,
+                collider_state,
+                rigid_info,
+                collider_info,
+                rigid_config,
+                collider_config,
+                is_masked,
+                errno,
             )
 
 
@@ -1406,6 +1448,7 @@ def kernel_detection(
 ):
     """Detect the collisions of every environment, captured as one graph."""
     func_detection(
+        envs_mask=None,
         dyn_state=dyn_state,
         collider_state=collider_state,
         mpr_state=mpr_state,
@@ -1428,5 +1471,63 @@ def kernel_detection(
         has_valid_geom_pairs=has_valid_geom_pairs,
         split_narrowphase=split_narrowphase,
         coop_prune=coop_prune,
+        is_masked=False,
+        errno=errno,
+    )
+
+
+@qd.kernel(graph=True, fastcache=True)
+def kernel_masked_detection(
+    envs_mask: qd.types.ndarray(),
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    mpr_state: MPRState,
+    gjk_state: GJKState,
+    diff_contact_input: DiffContactInput,
+    contact_0_mpr_state: MPRState,
+    contact_0_gjk_state: GJKState,
+    multicontact_mpr_state: MPRState,
+    multicontact_gjk_state: GJKState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    collider_info: ColliderInfo,
+    mpr_info: MPRInfo,
+    gjk_info: GJKInfo,
+    support_field_info: SupportFieldInfo,
+    sdf_info: SDFInfo,
+    rigid_config: qd.template(),
+    collider_config: qd.template(),
+    gjk_config: qd.template(),
+    has_valid_geom_pairs: qd.template(),
+    split_narrowphase: qd.template(),
+    coop_prune: qd.template(),
+    errno: qd.Tensor,
+):
+    """Detect the collisions of the environments selected by a boolean mask, captured as one graph."""
+    func_detection(
+        envs_mask=envs_mask,
+        dyn_state=dyn_state,
+        collider_state=collider_state,
+        mpr_state=mpr_state,
+        gjk_state=gjk_state,
+        diff_contact_input=diff_contact_input,
+        contact_0_mpr_state=contact_0_mpr_state,
+        contact_0_gjk_state=contact_0_gjk_state,
+        multicontact_mpr_state=multicontact_mpr_state,
+        multicontact_gjk_state=multicontact_gjk_state,
+        dyn_info=dyn_info,
+        rigid_info=rigid_info,
+        collider_info=collider_info,
+        mpr_info=mpr_info,
+        gjk_info=gjk_info,
+        support_field_info=support_field_info,
+        sdf_info=sdf_info,
+        rigid_config=rigid_config,
+        collider_config=collider_config,
+        gjk_config=gjk_config,
+        has_valid_geom_pairs=has_valid_geom_pairs,
+        split_narrowphase=split_narrowphase,
+        coop_prune=coop_prune,
+        is_masked=True,
         errno=errno,
     )

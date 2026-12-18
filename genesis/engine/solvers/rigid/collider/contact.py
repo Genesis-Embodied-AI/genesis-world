@@ -1707,12 +1707,14 @@ def func_contact_patch_basis(normal: qd.types.vector(3)):
 
 @qd.func
 def func_clamp_prune_contacts(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Clamp + (optional) link-pair pruning, in one per-env loop pass.
@@ -1762,201 +1764,208 @@ def func_clamp_prune_contacts(
 
     qd.loop_config(name="clamp_prune_contacts", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
-        n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
-        collider_state.n_contacts[i_b] = n_contacts
-        # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_per_env gave them, and the
-        # prune runs on the live contacts after them (see n_contacts_hibernated in collider/data.py)
-        i_c_start = collider_state.n_contacts_hibernated[i_b]
+        is_active = True
+        if qd.static(is_masked):
+            is_active = envs_mask[i_b]
+        if is_active:
+            n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
+            collider_state.n_contacts[i_b] = n_contacts
+            # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_per_env gave them, and
+            # the prune runs on the live contacts after them (see n_contacts_hibernated in collider/data.py)
+            i_c_start = collider_state.n_contacts_hibernated[i_b]
 
-        # Identity permutation of the live contacts. Required so downstream consumers can always indirect through
-        # contact_sort_idx, even when pruning is inactive.
-        for i_c in range(i_c_start, n_contacts):
-            collider_state.contact_sort_idx[i_c, i_b] = i_c
+            # Identity permutation of the live contacts. Required so downstream consumers can always indirect through
+            # contact_sort_idx, even when pruning is inactive.
+            for i_c in range(i_c_start, n_contacts):
+                collider_state.contact_sort_idx[i_c, i_b] = i_c
 
-        # === Pruning phase (link-pair support polygon). Gated by static config: only emitted when the
-        # scene has multi-geom links / nonconvex / terrain, and not in autodiff mode. Skipped at runtime
-        # when contact_pruning_tolerance is 0.
-        if qd.static(collider_config.has_prunable_contacts and not rigid_config.requires_grad):
-            if n_contacts - i_c_start >= 3 and tol > gs.qd_float(0.0):
-                # Phase 1: sort contact_sort_idx by canonical (min_link, max_link) pair. It already holds the identity
-                # from the unconditional init above.
-                func_contact_heapsort(i_b, i_c_start, n_contacts, collider_state, CONTACT_ORDER.LINK_PAIR)
+            # === Pruning phase (link-pair support polygon). Gated by static config: only emitted when the
+            # scene has multi-geom links / nonconvex / terrain, and not in autodiff mode. Skipped at runtime
+            # when contact_pruning_tolerance is 0.
+            if qd.static(collider_config.has_prunable_contacts and not rigid_config.requires_grad):
+                if n_contacts - i_c_start >= 3 and tol > gs.qd_float(0.0):
+                    # Phase 1: sort contact_sort_idx by canonical (min_link, max_link) pair. It already holds the
+                    # identity from the unconditional init above.
+                    func_contact_heapsort(i_b, i_c_start, n_contacts, collider_state, CONTACT_ORDER.LINK_PAIR)
 
-                # Deterministic within-bucket order. The sort above only orders by link pair, so contacts sharing one
-                # keep the non-deterministic physical layout (atomic_add slot reservation, multi-pass narrowphase).
-                # Sorting each bucket by the intrinsic data of its contacts makes the sums over the bucket and the
-                # survivor set reproducible. The frame-local order key of each contact is held in contact_proj_v at its
-                # index, so every bucket is sorted before the walk below, whose projections overwrite these keys. A
-                # single contact is already in order. The bucket is then grouped into patches, which the walk below
-                # prunes one by one (see func_contact_group_by_normal).
-                j_c_start = i_c_start
-                for i_bucket in range(n_contacts - i_c_start):
-                    if j_c_start >= n_contacts:
-                        break
-                    j_c_end = func_contact_link_pair_end(i_b, j_c_start, n_contacts, collider_state)
-                    if j_c_end - j_c_start >= 2:
-                        for j_c_ in range(j_c_start, j_c_end):
-                            i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                            collider_state.contact_proj_v[i_c, i_b] = func_contact_frame_order_key(
-                                i_c, i_b, dyn_state, collider_state
-                            )
-                        func_contact_heapsort(i_b, j_c_start, j_c_end, collider_state, CONTACT_ORDER.INTRINSIC)
-                    if func_contact_patch_end(i_b, j_c_start, n_contacts, collider_state, cos_tol) < j_c_end:
-                        func_contact_group_by_normal(i_b, j_c_start, j_c_end, collider_state, cos_tol)
-                    j_c_start = j_c_end
-
-                # Default: keep everything. Patches that pass the gates flip their entries to drop and then mark only
-                # hull-vertex contacts as keep again.
-                for i_c_ in range(n_contacts):
-                    collider_state.contact_is_kept[i_c_, i_b] = 1
-
-                # Phase 2: walk the patches of each link pair (logical-contiguous after the sorts above).
-                j_c_start = i_c_start
-                for i_patch in range(n_contacts - i_c_start):
-                    if j_c_start >= n_contacts:
-                        break
-                    j_c_end = func_contact_patch_end(i_b, j_c_start, n_contacts, collider_state, cos_tol)
-                    n_contacts_patch = j_c_end - j_c_start
-
-                    if n_contacts_patch >= 3:
-                        i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
-
-                        # Mean normal (folded to the hemisphere of contact at j_c_start) and centroid.
-                        normal_ref = collider_state.contact_data.normal[i_c_head, i_b]
-                        mean_normal = qd.Vector.zero(gs.qd_float, 3)
-                        centroid = qd.Vector.zero(gs.qd_float, 3)
-                        for j_c_ in range(j_c_start, j_c_end):
-                            i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                            normal_c = collider_state.contact_data.normal[i_c, i_b]
-                            sign = gs.qd_float(1.0)
-                            if normal_ref.dot(normal_c) < 0.0:
-                                sign = -1.0
-                            mean_normal += sign * normal_c
-                            centroid += collider_state.contact_data.pos[i_c, i_b]
-                        centroid *= 1.0 / n_contacts_patch
-                        mean_normal_norm = mean_normal.norm()
-
-                        # Hoisted out so the hull-build branch below can read it (quadrants scopes per if).
-                        radius_sq_max = gs.qd_float(0.0)
-
-                        is_coplanar = mean_normal_norm > EPS
-                        if is_coplanar:
-                            mean_normal /= mean_normal_norm
-
-                            # Coplanarity: positions must lie in a single plane perpendicular to the mean
-                            # normal. No per-contact normal check: a contact whose normal is diagonal (e.g. an
-                            # edge-vs-edge contact at a corner of the contact patch) still participates in the 2D hull
-                            # because its position is a vertex of the patch. Dropping a collinear-edge contact in the
-                            # same patch is justified by the positional support polygon regardless of that contact's
-                            # normal direction.
-                            offset_max = gs.qd_float(0.0)
+                    # Deterministic within-bucket order. The sort above only orders by link pair, so contacts sharing
+                    # one keep the non-deterministic physical layout (atomic_add slot reservation, multi-pass
+                    # narrowphase). Sorting each bucket by the intrinsic data of its contacts makes the sums over the
+                    # bucket and the survivor set reproducible. The frame-local order key of each contact is held in
+                    # contact_proj_v at its index, so every bucket is sorted before the walk below, whose projections
+                    # overwrite these keys. A single contact is already in order. The bucket is then grouped into
+                    # patches, which the walk below prunes one by one (see func_contact_group_by_normal).
+                    j_c_start = i_c_start
+                    for i_bucket in range(n_contacts - i_c_start):
+                        if j_c_start >= n_contacts:
+                            break
+                        j_c_end = func_contact_link_pair_end(i_b, j_c_start, n_contacts, collider_state)
+                        if j_c_end - j_c_start >= 2:
                             for j_c_ in range(j_c_start, j_c_end):
                                 i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                delta = collider_state.contact_data.pos[i_c, i_b] - centroid
-                                offset = qd.abs(delta.dot(mean_normal))
-                                if offset > offset_max:
-                                    offset_max = offset
-                                radius_sq = delta.norm_sqr() - offset * offset
-                                if radius_sq > radius_sq_max:
-                                    radius_sq_max = radius_sq
-
-                            if offset_max > tol * qd.sqrt(radius_sq_max):
-                                is_coplanar = False
-
-                        if is_coplanar:
-                            axis_u, axis_v = func_contact_patch_basis(mean_normal)
-
-                            # Project patch contacts to (u, v). contact_sort_key holds u, contact_proj_v holds v. Both
-                            # are indexed by bucket-logical position so the (u, v) sort below reads them without another
-                            # indirection. The projections are taken relative to the centroid, so that their rounding
-                            # scales with the patch rather than with its distance to the origin, which the area of the
-                            # support polygon would otherwise cancel down to.
-                            for j_c_ in range(j_c_start, j_c_end):
-                                i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                delta = collider_state.contact_data.pos[i_c, i_b] - centroid
-                                collider_state.contact_sort_key[j_c_, i_b] = delta.dot(axis_u)
-                                collider_state.contact_proj_v[j_c_, i_b] = delta.dot(axis_v)
-
-                            for j_c_ in range(j_c_start, j_c_end):
-                                collider_state.contact_lex_idx[j_c_, i_b] = j_c_
-                            n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
-                                i_b,
-                                j_c_start,
-                                j_c_end,
-                                collider_state,
-                                tol,
-                                rounding=qd.sqrt(EPS * radius_sq_max),
-                                eps=EPS,
-                                sort_positions=True,
-                            )
-
-                            # Overwrite contact_is_kept[j_c_start..j_c_end) with the final drop/keep flags: drop
-                            # everything, then mark hull vertices keep.
-                            for j_c_ in range(j_c_start, j_c_end):
-                                collider_state.contact_is_kept[j_c_, i_b] = 0
-                            for k_c_ in range(n_contacts_hull):
-                                j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
-                                collider_state.contact_is_kept[j_c_, i_b] = 1
-
-                            # Restore non-hull contacts whose penetration is much deeper than the hull boundary's
-                            # average. The support-polygon argument says interior contacts are wrench-redundant only
-                            # when ALL contacts share the same normal and penetration; a contact with substantially
-                            # higher penetration than the hull's average represents a distinct physical support (the
-                            # handle of a fork resting beyond its tines, the deep middle of a long geom) and dropping it
-                            # lets the geom sink into the surface. The 3x factor is well above the typical ~1.x
-                            # penetration spread on transient/rocking faces (so non-uniform-penetration buckets like
-                            # irregular mesh contacts keep only the hull) but well below the deep interior penetrations
-                            # seen when a non-flat geom rests inside its convex envelope (so genuine deep supports are
-                            # restored).
-                            hull_penetration_max = gs.qd_float(0.0)
-                            for k_c_ in range(n_contacts_hull):
-                                j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
-                                i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                penetration = collider_state.contact_data.penetration[i_c, i_b]
-                                if penetration > hull_penetration_max:
-                                    hull_penetration_max = penetration
-                            # Preserve the deepest corner when simplifying the hull. Estimate the rounding of the
-                            # penetration from the two surface witnesses and the patch radius.
-                            if j_c_deepest_ >= 0:
-                                i_c_deepest = collider_state.contact_sort_idx[j_c_deepest_, i_b]
-                                penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
-                                penetration_rounding = EPS * (
-                                    2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
-                                    + penetration_max
-                                    + 2.0 * qd.sqrt(radius_sq_max)
+                                collider_state.contact_proj_v[i_c, i_b] = func_contact_frame_order_key(
+                                    i_c, i_b, dyn_state, collider_state
                                 )
-                                if penetration_max > hull_penetration_max + penetration_rounding:
-                                    collider_state.contact_is_kept[j_c_deepest_, i_b] = 1
-                            deep_keep_threshold = PRUNE_DEEP_PENETRATION_RATIO * hull_penetration_max
+                            func_contact_heapsort(i_b, j_c_start, j_c_end, collider_state, CONTACT_ORDER.INTRINSIC)
+                        if func_contact_patch_end(i_b, j_c_start, n_contacts, collider_state, cos_tol) < j_c_end:
+                            func_contact_group_by_normal(i_b, j_c_start, j_c_end, collider_state, cos_tol)
+                        j_c_start = j_c_end
+
+                    # Default: keep everything. Patches that pass the gates flip their entries to drop and then mark
+                    # only hull-vertex contacts as keep again.
+                    for i_c_ in range(n_contacts):
+                        collider_state.contact_is_kept[i_c_, i_b] = 1
+
+                    # Phase 2: walk the patches of each link pair (logical-contiguous after the sorts above).
+                    j_c_start = i_c_start
+                    for i_patch in range(n_contacts - i_c_start):
+                        if j_c_start >= n_contacts:
+                            break
+                        j_c_end = func_contact_patch_end(i_b, j_c_start, n_contacts, collider_state, cos_tol)
+                        n_contacts_patch = j_c_end - j_c_start
+
+                        if n_contacts_patch >= 3:
+                            i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
+
+                            # Mean normal (folded to the hemisphere of contact at j_c_start) and centroid.
+                            normal_ref = collider_state.contact_data.normal[i_c_head, i_b]
+                            mean_normal = qd.Vector.zero(gs.qd_float, 3)
+                            centroid = qd.Vector.zero(gs.qd_float, 3)
                             for j_c_ in range(j_c_start, j_c_end):
-                                if collider_state.contact_is_kept[j_c_, i_b] == 0:
+                                i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                normal_c = collider_state.contact_data.normal[i_c, i_b]
+                                sign = gs.qd_float(1.0)
+                                if normal_ref.dot(normal_c) < 0.0:
+                                    sign = -1.0
+                                mean_normal += sign * normal_c
+                                centroid += collider_state.contact_data.pos[i_c, i_b]
+                            centroid *= 1.0 / n_contacts_patch
+                            mean_normal_norm = mean_normal.norm()
+
+                            # Hoisted out so the hull-build branch below can read it (quadrants scopes per if).
+                            radius_sq_max = gs.qd_float(0.0)
+
+                            is_coplanar = mean_normal_norm > EPS
+                            if is_coplanar:
+                                mean_normal /= mean_normal_norm
+
+                                # Coplanarity: positions must lie in a single plane perpendicular to the mean normal.
+                                # No per-contact normal check: a contact whose normal is diagonal (e.g. an edge-vs-edge
+                                # contact at a corner of the contact patch) still participates in the 2D hull because
+                                # its position is a vertex of the patch. Dropping a collinear-edge contact in the same
+                                # patch is justified by the positional support polygon regardless of that contact's
+                                # normal direction.
+                                offset_max = gs.qd_float(0.0)
+                                for j_c_ in range(j_c_start, j_c_end):
                                     i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                    if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
-                                        collider_state.contact_is_kept[j_c_, i_b] = 1
+                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
+                                    offset = qd.abs(delta.dot(mean_normal))
+                                    if offset > offset_max:
+                                        offset_max = offset
+                                    radius_sq = delta.norm_sqr() - offset * offset
+                                    if radius_sq > radius_sq_max:
+                                        radius_sq_max = radius_sq
 
-                    j_c_start = j_c_end
+                                if offset_max > tol * qd.sqrt(radius_sq_max):
+                                    is_coplanar = False
 
-                # Phase 3: compact contact_sort_idx by squeezing out dropped slots.
-                i_c_next_ = i_c_start
-                for i_c_ in range(i_c_start, n_contacts):
-                    if collider_state.contact_is_kept[i_c_, i_b] != 0:
-                        if i_c_next_ != i_c_:
-                            collider_state.contact_sort_idx[i_c_next_, i_b] = collider_state.contact_sort_idx[i_c_, i_b]
-                        i_c_next_ = i_c_next_ + 1
-                collider_state.n_contacts[i_b] = i_c_next_
+                            if is_coplanar:
+                                axis_u, axis_v = func_contact_patch_basis(mean_normal)
 
-        # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that budget
-        # would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a request to
-        # increase 'max_contacts'.
-        if collider_state.n_contacts[i_b] > max_contacts:
-            collider_state.n_contacts[i_b] = max_contacts
-            errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_CONTACTS
+                                # Project patch contacts to (u, v). contact_sort_key holds u, contact_proj_v holds v.
+                                # Both are indexed by bucket-logical position so the (u, v) sort below reads them
+                                # without another indirection. The projections are taken relative to the centroid, so
+                                # that their rounding scales with the patch rather than with its distance to the
+                                # origin, which the area of the support polygon would otherwise cancel down to.
+                                for j_c_ in range(j_c_start, j_c_end):
+                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
+                                    collider_state.contact_sort_key[j_c_, i_b] = delta.dot(axis_u)
+                                    collider_state.contact_proj_v[j_c_, i_b] = delta.dot(axis_v)
 
-        func_sort_contacts_per_env(i_b, i_c_start, collider_state.n_contacts[i_b], dyn_state, collider_state)
+                                for j_c_ in range(j_c_start, j_c_end):
+                                    collider_state.contact_lex_idx[j_c_, i_b] = j_c_
+                                n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
+                                    i_b,
+                                    j_c_start,
+                                    j_c_end,
+                                    collider_state,
+                                    tol,
+                                    rounding=qd.sqrt(EPS * radius_sq_max),
+                                    eps=EPS,
+                                    sort_positions=True,
+                                )
+
+                                # Overwrite contact_is_kept[j_c_start..j_c_end) with the final drop/keep flags: drop
+                                # everything, then mark hull vertices keep.
+                                for j_c_ in range(j_c_start, j_c_end):
+                                    collider_state.contact_is_kept[j_c_, i_b] = 0
+                                for k_c_ in range(n_contacts_hull):
+                                    j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
+                                    collider_state.contact_is_kept[j_c_, i_b] = 1
+
+                                # Restore non-hull contacts whose penetration is much deeper than the hull boundary's
+                                # average. The support-polygon argument says interior contacts are wrench-redundant
+                                # only when ALL contacts share the same normal and penetration; a contact with
+                                # substantially higher penetration than the hull's average represents a distinct
+                                # physical support (the handle of a fork resting beyond its tines, the deep middle of a
+                                # long geom) and dropping it lets the geom sink into the surface. The 3x factor is well
+                                # above the typical ~1.x penetration spread on transient/rocking faces (so
+                                # non-uniform-penetration buckets like irregular mesh contacts keep only the hull) but
+                                # well below the deep interior penetrations seen when a non-flat geom rests inside its
+                                # convex envelope (so genuine deep supports are restored).
+                                hull_penetration_max = gs.qd_float(0.0)
+                                for k_c_ in range(n_contacts_hull):
+                                    j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
+                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                    penetration = collider_state.contact_data.penetration[i_c, i_b]
+                                    if penetration > hull_penetration_max:
+                                        hull_penetration_max = penetration
+                                # Preserve the deepest corner when simplifying the hull. Estimate the rounding of the
+                                # penetration from the two surface witnesses and the patch radius.
+                                if j_c_deepest_ >= 0:
+                                    i_c_deepest = collider_state.contact_sort_idx[j_c_deepest_, i_b]
+                                    penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
+                                    penetration_rounding = EPS * (
+                                        2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
+                                        + penetration_max
+                                        + 2.0 * qd.sqrt(radius_sq_max)
+                                    )
+                                    if penetration_max > hull_penetration_max + penetration_rounding:
+                                        collider_state.contact_is_kept[j_c_deepest_, i_b] = 1
+                                deep_keep_threshold = PRUNE_DEEP_PENETRATION_RATIO * hull_penetration_max
+                                for j_c_ in range(j_c_start, j_c_end):
+                                    if collider_state.contact_is_kept[j_c_, i_b] == 0:
+                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                        if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
+                                            collider_state.contact_is_kept[j_c_, i_b] = 1
+
+                        j_c_start = j_c_end
+
+                    # Phase 3: compact contact_sort_idx by squeezing out dropped slots.
+                    i_c_next_ = i_c_start
+                    for i_c_ in range(i_c_start, n_contacts):
+                        if collider_state.contact_is_kept[i_c_, i_b] != 0:
+                            if i_c_next_ != i_c_:
+                                collider_state.contact_sort_idx[i_c_next_, i_b] = collider_state.contact_sort_idx[
+                                    i_c_, i_b
+                                ]
+                            i_c_next_ = i_c_next_ + 1
+                    collider_state.n_contacts[i_b] = i_c_next_
+
+            # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that budget
+            # would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a request to
+            # increase 'max_contacts'.
+            if collider_state.n_contacts[i_b] > max_contacts:
+                collider_state.n_contacts[i_b] = max_contacts
+                errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_CONTACTS
+
+            func_sort_contacts_per_env(i_b, i_c_start, collider_state.n_contacts[i_b], dyn_state, collider_state)
 
 
 @qd.func
 def func_clamp_prune_contacts_coop(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -1964,6 +1973,7 @@ def func_clamp_prune_contacts_coop(
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """GPU-only cooperative variant of func_clamp_prune_contacts, running each env on a block of warps or on one warp.
@@ -2026,7 +2036,11 @@ def func_clamp_prune_contacts_coop(
         max_contacts_staged = MAX_CONTACTS_STAGED // n_envs_group
         i_sh_sort = i_region * max_contacts_staged
         i_sh_patch = i_region * n_threads
-        if i_b < B:
+        is_active = i_b < B
+        if qd.static(is_masked):
+            if is_active:
+                is_active = envs_mask[i_b]
+        if is_active:
             n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
             i_c_start = collider_state.n_contacts_hibernated[i_b]
             # The end of the live contacts after the prune, which the lanes of the first warp alone know once it
