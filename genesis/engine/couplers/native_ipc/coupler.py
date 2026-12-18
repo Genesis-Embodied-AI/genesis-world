@@ -13,6 +13,7 @@ from genesis.engine.numerics.newton import (
     NEWTON_ERROR_CODE,
     NEWTON_SEGMENTS,
     NEWTON_STATUS,
+    NewtonEnvsState,
     NewtonLoopsState,
     NewtonStages,
     NewtonState,
@@ -48,7 +49,7 @@ from genesis.utils.misc import (
     tensor_to_array,
 )
 
-from .contact_model import IPCContactModel
+from .contact_model import IPCContactModel, RCCAdhesiveContactModel
 from .contact_system import ContactSystem, SurfacePrimitives
 from .fem_system import FEMShell, FEMSystem, build_fem_contact_surface, build_fem_shell_rest
 from .fem_terms import BaraffWitkinMembrane, DihedralBending, FEMInertia, QuadraticBending
@@ -181,6 +182,13 @@ def kernel_contact_search(
 
 
 @qd.kernel(graph=True)
+def kernel_evolve_contact(envs: NewtonEnvsState, contact_system: qd.template(), errno: qd.Tensor):
+    """Evolve the history of the contact model again, after its storage grew to hold the pairs of the substep."""
+    contact_system.func_evolve(envs, errno)
+
+
+# FIXME: quadrants#1039 - fastcache key misses members read by data_oriented methods, so this kernel goes without it
+@qd.kernel(graph=True)
 def kernel_check_intersections(
     intersections: DOPBVHHits,
     contact_system: qd.template(),
@@ -226,6 +234,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._rigid_solver_adapter: RigidSolverAdapter | None = None
         self._rigid_contact_proxy_system: RigidContactProxySystem | None = None
         self._contact_system: ContactSystem | None = None
+        self._contact_model: IPCContactModel | None = None
         self._newton_stages: NewtonStages | None = None
         self._predict_handlers: PredictHandlers | None = None
         self._kinematic_map_handlers: KinematicMapHandlers | None = None
@@ -367,6 +376,15 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             },
         )
 
+        n_contact_vertices = len(surface.vertices_body_idx)
+        n_contact_triangles = len(surface.triangles_verts_idx)
+        if tabular.has_adhesion:
+            self._contact_model = RCCAdhesiveContactModel(
+                self.n_envs_, n_contact_vertices, n_contact_triangles, tabular
+            )
+        else:
+            self._contact_model = IPCContactModel()
+
         dyn_state = self._rigid_solver.dyn_state if self._rigid_solver.is_active else None
         dyn_info = self._rigid_solver.dyn_info if self._rigid_solver.is_active else None
         self._contact_system = ContactSystem(
@@ -381,6 +399,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             dyn_state=dyn_state,
             dyn_info=dyn_info,
             options=self.options,
+            has_sticky_normals=self._contact_model.has_sticky_normals,
         )
         rest = build_fem_shell_rest(shells)
         self._fem_system = FEMSystem(
@@ -444,7 +463,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 contact_system=self._contact_system,
                 fem_partition_idx=fem_system.partition_idx,
             )
-        self._contact_system.set_model(IPCContactModel())
+        self._contact_system.set_model(self._contact_model)
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)
@@ -690,6 +709,9 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
 
         # 4. Commit solved substep state
         kernel_commit_newton_solve(self._newton_state, stages.dofs, stages.state_evolutions, errno)
+        if self._contact_model.has_adhesion:
+            while self._contact_model.grow():
+                kernel_evolve_contact(self._newton_state.envs, self._contact_system, errno)
         if status & NEWTON_STATUS.FAILED_ITERATIONS:
             gs.logger.debug("NativeIPCCoupler Newton solve reached max_iterations without full convergence.")
 
@@ -706,6 +728,8 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         sync_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
         assign_indexed_tensor(sync_mask, reset_mask, True)
         self._forward_vertices(sync_mask)
+        if self._contact_model.has_adhesion:
+            self._contact_model.clear_envs(sync_mask)
 
     def destroy(self) -> None:
         if not self._is_active or self._is_dynamic_destroyed:

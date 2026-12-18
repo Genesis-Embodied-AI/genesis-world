@@ -261,6 +261,7 @@ def build_contact_proxies(
         edges_rest_length_sq=edges_rest_length_sq,
         triangles_verts_idx=tris,
         triangles_area_weight=areas,
+        triangles_is_shell=np.zeros(len(tris), dtype=bool),
     )
 
     n_dofs = rigid_solver.n_dofs_

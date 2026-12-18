@@ -180,6 +180,7 @@ def build_fem_contact_surface(shells: list[FEMShell], options: NativeIPCCouplerO
                 edges_rest_length_sq=edges_rest_length_sq,
                 triangles_verts_idx=shell.tris + shell.v_start,
                 triangles_area_weight=areas,
+                triangles_is_shell=np.ones(len(shell.tris), dtype=bool),
             )
         )
     return SurfacePrimitives(*[np.concatenate(arrays) for arrays in zip(*shells_primitives)])
