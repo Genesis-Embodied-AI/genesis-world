@@ -42,13 +42,10 @@ def get_links_neutral_geometry(links: "Sequence[RigidLink]") -> list[list[tuple[
 
     # The kinematics run over every entity of the solver in order, which holds the parent of an attached entity
     _, _, geoms_pos, geoms_quat, *_ = compute_forward_kinematics(solver.entities, n_envs=1)
-    geoms_row = {geom: i for i, geom in enumerate(geom for entity in solver.entities for geom in entity.geoms)}
     links_geoms_mesh = [
         [
             (
-                gu.transform_by_trans_quat(
-                    geom.init_verts, geoms_pos[0, geoms_row[geom]], geoms_quat[0, geoms_row[geom]]
-                ),
+                gu.transform_by_trans_quat(geom.init_verts, geoms_pos[0, geom.idx], geoms_quat[0, geom.idx]),
                 geom.init_faces,
             )
             for geom in link.geoms
@@ -59,18 +56,22 @@ def get_links_neutral_geometry(links: "Sequence[RigidLink]") -> list[list[tuple[
 
 
 def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.MeshSet":
-    """Return a shell of uniform thickness around links of rigid entities, as the morph of a skin of MPM particles.
+    """Return a shell around links of rigid entities, as the morph of a skin of MPM particles.
 
-    The shell holds the points outside the collision geoms of the links, with a small gap, whose distance to the nearest
-    of these geoms lies below 'thickness'. It stands where the links stand at the neutral configuration of their
-    entities, so add the rigid entities first. Attach each particle to the link nearest to it with ``MPMEntity.attach``.
+    The shell holds the points whose distance to the nearest collision geom of the links lies between a sixth of
+    'thickness' and 'thickness', the gap keeping the particles out of the geoms. It stands where the links stand at the
+    neutral configuration of their entities, so add the rigid entities first. Attach each particle to the link nearest
+    to it with ``MPMEntity.attach``.
+
+    The cost grows with the volume of the box spanning the links over the cube of 'thickness', and a box too large for
+    the thickness is refused: wrap the links in several shells, or thicken the shell.
 
     Parameters
     ----------
     links : Sequence[RigidLink]
         The links to wrap, of the rigid entities of a single scene, each holding a collision geom.
     thickness : float
-        The thickness (m) of the shell.
+        The distance (m) from the geoms to the outer surface of the shell.
 
     Returns
     -------
@@ -79,7 +80,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     """
     if not np.isfinite(thickness) or thickness <= 0.0:
         gs.raise_exception(f"The thickness of a link shell must be positive and finite, got {thickness}.")
-    if not links or not all(isinstance(link, gs.engine.entities.rigid_entity.RigidLink) for link in links):
+    if not all(isinstance(link, gs.engine.entities.rigid_entity.RigidLink) for link in links):
         gs.raise_exception("Expecting a non-empty sequence of links of rigid entities.")
     links_geoms_mesh = get_links_neutral_geometry(links)
     for link, geoms_mesh in zip(links, links_geoms_mesh):
@@ -100,8 +101,8 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     # The count is a Python integer, which a box spanning many nodes along each axis cannot overflow
     if math.prod(n_nodes_axis.tolist()) > N_NODES_MAX:
         gs.raise_exception(
-            f"The links span a box of {(n_nodes_axis - 1) * spacing} m, too large to wrap in a shell of thickness "
-            f"{thickness} m."
+            f"The links span a box too large to wrap in a shell of thickness {thickness} m. Wrap fewer or closer links "
+            "per shell, or thicken the shell."
         )
     nodes_dist = np.full(n_nodes_axis, padding)
     for verts, faces in geoms_mesh:
@@ -110,7 +111,10 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         nodes_end = np.minimum(nodes_end, n_nodes_axis)
         nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
         region = tuple(map(slice, nodes_start, nodes_end))
-        geom_dist = igl.signed_distance((lower + spacing * nodes_idx).reshape((-1, 3)), verts, faces)[0]
+        nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
+        geom_dist, *_ = igl.signed_distance(
+            nodes_pos, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+        )
         nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
     nodes_level = np.maximum(nodes_dist - thickness, 0.5 * spacing - nodes_dist)
     verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)
