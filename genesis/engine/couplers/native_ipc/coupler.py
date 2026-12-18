@@ -47,13 +47,8 @@ from genesis.utils.misc import (
     tensor_to_array,
 )
 
-from .contact_system import (
-    INIT_PAIR_CAPACITY_PER_ENV,
-    PAIR_TRIPLETS,
-    ContactSystem,
-    SurfacePrimitives,
-)
 from .contact_model import IPCContactModel
+from .contact_system import ContactSystem, SurfacePrimitives
 from .fem_system import FEMShell, FEMSystem, build_fem_contact_surface, build_fem_shell_rest
 from .fem_terms import BaraffWitkinMembrane, DihedralBending, FEMInertia, QuadraticBending
 from .rigid_contact_proxy_system import RigidContactProxySystem, build_contact_proxies
@@ -408,16 +403,14 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         n_fem_blocks = self.n_envs_ * self._fem_solver.n_vertices
         n_proxy_blocks = 2 * self.n_envs_ * len(contact_proxies.links_idx) if has_moving_proxies else 0
         init_dofs = max(3 * (n_fem_blocks + n_proxy_blocks), 3)
-        # Initial guess of the contact triplets of a pair, proxy rows taking several triplets per vertex-space block
-        pair_triplets = (2 if has_moving_proxies else 1) * PAIR_TRIPLETS
-        init_triplets = max(n_proxy_blocks + 2 * pair_triplets * INIT_PAIR_CAPACITY_PER_ENV * self.n_envs_, 64)
+        # The contact triplets grow with the pairs found, at the capacity check before every assembly
         self._newton_rows = grow_newton_rows(
             init_dofs,
-            init_triplets,
-            n_segments,
-            self.n_envs_ * n_static_blocks,
-            None,
-            self._newton_rows_retired,
+            n_triplets=0,
+            n_segments=n_segments,
+            n_static_entries=self.n_envs_ * n_static_blocks,
+            newton_rows=None,
+            newton_rows_replaced=self._newton_rows_retired,
         )
 
         # Sync initial contact surface and run build-time ET intersection check if enabled

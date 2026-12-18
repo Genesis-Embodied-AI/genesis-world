@@ -76,7 +76,6 @@ HALFPLANES_LABEL = "halfplanes"
 # Internal defaults hidden from NativeIPCCouplerOptions
 INIT_PAIR_CAPACITY_PER_ENV = 1024
 PAIR_GROW_FACTOR = 1.5
-PAIR_TRIPLETS = 10
 
 
 class SurfacePrimitives(NamedTuple):
