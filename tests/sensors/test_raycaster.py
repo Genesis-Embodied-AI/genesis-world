@@ -6,6 +6,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.render_context import Points
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.viewer_plugins.raycast import Raycaster
 
@@ -966,7 +967,7 @@ def test_pose_offsets(show_viewer, n_envs, tol):
 @pytest.mark.parametrize("n_envs", [0, 2])
 def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_envs, tol):
     MOUNT_POS = (0.0, 0.0, 3.0)
-    MOUNT_EULER = (30.0, 0.0, 45.0)
+    MOUNT_EULERS = ((30.0, 20.0, 45.0), (-25.0, 15.0, -60.0))
     MOUNT_HALF_HEIGHT = 0.1
     SENSOR_POS_OFFSET = (0.0, 0.3, 0.0)
     SENSOR_EULER_OFFSET = (20.0, -10.0, 30.0)
@@ -1001,7 +1002,7 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
         morph=gs.morphs.Box(
             size=(1.0, 1.0, 2.0 * MOUNT_HALF_HEIGHT),
             pos=MOUNT_POS,
-            euler=MOUNT_EULER,
+            euler=MOUNT_EULERS[0],
         ),
         name="mount",
     )
@@ -1028,7 +1029,7 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
                 return_world_frame=True,
                 ray_alignment=ray_alignment,
                 exclude_link_idx=gs.indices.Entity.named("obstacle", "mount"),
-                draw_debug=show_viewer,
+                draw_debug=True,
             )
         )
         for ray_alignment in ("base", "yaw", "world")
@@ -1042,6 +1043,8 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
         )
     )
     scene.build(n_envs=n_envs)
+    mount_euler = torch.tensor(MOUNT_EULERS if n_envs > 0 else MOUNT_EULERS[0], dtype=gs.tc_float, device=gs.device)
+    sensor_mount.set_quat(gu.xyz_to_quat(mount_euler, rpy=True, degrees=True))
     scene.step()
 
     assert_allclose(raycaster_unexcluded.read().distances, MOUNT_HALF_HEIGHT, tol=tol)
@@ -1049,13 +1052,12 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
     sensor_pos = sensor_mount.get_pos() + gu.transform_by_quat(
         torch.tensor(SENSOR_POS_OFFSET, dtype=gs.tc_float, device=gs.device), sensor_mount.get_quat()
     )
-    yaw_quat = gu.xyz_to_quat(
-        torch.tensor((0.0, 0.0, MOUNT_EULER[2]), dtype=gs.tc_float, device=gs.device), degrees=True
-    )
+    yaw_quat = gu.xyz_to_quat(mount_euler * mount_euler.new_tensor((0.0, 0.0, 1.0)), rpy=True, degrees=True)
     world_quat = torch.tensor((1.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device)
     offset_quat = gu.xyz_to_quat(
         torch.tensor(SENSOR_EULER_OFFSET, dtype=gs.tc_float, device=gs.device), rpy=True, degrees=True
     )
+    expected_starts = []
     for ray_alignment, aligned_quat in (
         (gs.ray_alignment.base, sensor_mount.get_quat()),
         (gs.ray_alignment.yaw, yaw_quat),
@@ -1068,3 +1070,13 @@ def test_ray_alignment_and_link_exclusion(show_viewer, use_visual_raycasting, n_
         reading = raycasters[ray_alignment].read()
         assert_allclose(reading.distances, distances, tol=tol)
         assert_allclose(reading.points, ray_starts + distances[..., None] * ray_dirs, tol=tol)
+        expected_starts.append(ray_starts.reshape((*ray_starts.shape[:-3], -1, 3)))
+
+    # The debug spheres of the ray starts of the three sensors share one marker, in the order the sensors were added
+    (starts_marker,) = (
+        marker
+        for marker in scene.sim.render_context.get_markers()
+        if isinstance(marker, Points) and marker.color == (0.5, 0.5, 1.0, 1.0)
+    )
+    starts_pos = starts_marker.pos[0] if n_envs == 0 else starts_marker.pos
+    assert_allclose(starts_pos, torch.cat(expected_starts, dim=-2), tol=tol)
