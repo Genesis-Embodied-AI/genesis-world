@@ -344,7 +344,7 @@ def test_tunneling(show_viewer):
     assert_allclose(rod.get_dofs_velocity(dofs_idx_local=slice(None, 3)), 0, atol=0.08)
 
 
-def test_overlap(show_viewer):
+def test_overlap(show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.001,
@@ -421,7 +421,7 @@ def test_overlap(show_viewer):
     # contacts induce spin, so authored link-origin velocities differ by omega x offset).
     v_sep_max = apples_overlap / float(geom.desc.sol_params[0])
     assert torch.linalg.norm(apples[1].get_vel() - apples[0].get_vel()) < v_sep_max
-    assert_allclose(apples[0].get_vel(relative=False) + apples[1].get_vel(relative=False), 0, atol=1e-6)
+    assert_allclose(apples[0].get_vel(relative=False) + apples[1].get_vel(relative=False), 0, tol=tol)
     # The apples must separate by at least the overlap, but no more than the stabilization drift accumulates
     # over the simulated horizon.
     apples_dist = torch.linalg.norm(apples[1].get_pos() - apples[0].get_pos())

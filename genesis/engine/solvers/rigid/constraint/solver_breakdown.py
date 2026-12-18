@@ -160,7 +160,7 @@ def _func_update_qfrc_constraint_per_dof(
             n_rows = constraint_state.n_rows[i_b]
             if qd.static(not rigid_config.is_single_island):
                 i_island = island_state.dofs_island_idx[i_d, i_b]
-                is_island_moving = constraint_state.island.is_improved[i_island, i_b]
+                is_island_moving = qd.cast(constraint_state.island.is_improved[i_island, i_b], qd.u1)
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
                 n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
             if is_island_moving:

@@ -106,8 +106,9 @@ class SignedDistanceFieldDescription:
         """Resolve the grid sampling the signed distance field (SDF) of a geometry, at the resolution its material asks.
 
         The grid extends past the bounding box of the geometry by a margin along each axis. Its cells have the size the
-        material asks, refined further to fit 2 across the width of a convex geometry or the thinnest walls of a closed
-        non-convex one, and clipped along each axis to the minimum resolution of the material and to 'max_res'.
+        material asks, refined further to fit 2 across the width of a convex geometry or across the thinnest walls and
+        curved feature radii of a closed non-convex one, and clipped along each axis to the minimum resolution of the
+        material and to 'max_res'.
         """
         # The vertices are a trimesh array subclass, which the grid parameters derived from them would carry into an
         # exported description
@@ -136,10 +137,14 @@ class SignedDistanceFieldDescription:
             )
             cell_size_target = min(cell_size_target, convex_width / 2.0)
         elif geom_type == GEOM_TYPE.MESH and mesh.is_watertight:
-            wall_thickness = mu.get_wall_thickness(
-                np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces), quantile=0.25
-            )
-            cell_size_target = min(cell_size_target, wall_thickness / 2.0)
+            sdf_verts = np.ascontiguousarray(sdf_tmesh.vertices)
+            sdf_faces = np.ascontiguousarray(sdf_tmesh.faces)
+            wall_thickness = mu.get_wall_thickness(sdf_verts, sdf_faces, quantile=0.25)
+            # Curved non-convex meshes (threads, gear teeth, rounded rims) also fit 2 cells across each curved feature
+            # diameter (2 * feature_radius), matching the wall-thickness rule without bloating sharp polyhedra, whose
+            # creases are handled by exact closest-triangle refinement.
+            feature_radius = mu.get_curved_feature_radius(sdf_verts, sdf_faces, quantile=0.25)
+            cell_size_target = min(cell_size_target, wall_thickness / 2.0, feature_radius)
         cell_size = gs.EPS + np.clip(cell_size_target, cell_size_lower, cell_size_upper)
         return cls(
             n_nodes=tuple((np.ceil(grid_size / cell_size).astype(gs.np_int) + 1).tolist()),

@@ -73,6 +73,24 @@ if TYPE_CHECKING:
 _CONTACT_POINT_KEYS = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal")
 
 
+class _NonconvexData(NamedTuple):
+    verts_pnormal: np.ndarray
+    edges_pnormal: np.ndarray
+    geoms_vert_pn_start: np.ndarray
+    geoms_face_pn_start: np.ndarray
+    geoms_refine_mode: np.ndarray
+    geoms_large_face_start: np.ndarray
+    geoms_large_face_end: np.ndarray
+    large_faces_idx: np.ndarray
+    curved_verts_pos: np.ndarray
+    curved_verts_pnormal: np.ndarray
+    vert_chunks_center: np.ndarray
+    vert_chunks_radius: np.ndarray
+    geoms_vert_chunk_start: np.ndarray
+    geoms_vert_chunk_end: np.ndarray
+    valid_pairs_flags: np.ndarray
+
+
 class _ContactsCache(NamedTuple):
     keys: tuple[str, ...]
     cache: TrackedCache
@@ -424,9 +442,10 @@ class Collider:
             sizes=dict(
                 geoms=self._solver.n_geoms,
                 links=self._solver.n_links,
-                nonconvex_verts=len(nonconvex_data[0]) if nonconvex_data is not None else 0,
-                nonconvex_faces=len(nonconvex_data[1]) if nonconvex_data is not None else 0,
-                large_faces=len(nonconvex_data[7]) if nonconvex_data is not None else 0,
+                nonconvex_verts=len(nonconvex_data.verts_pnormal) if nonconvex_data is not None else 0,
+                nonconvex_faces=len(nonconvex_data.edges_pnormal) if nonconvex_data is not None else 0,
+                large_faces=len(nonconvex_data.large_faces_idx) if nonconvex_data is not None else 0,
+                vert_chunks=len(nonconvex_data.vert_chunks_center) if nonconvex_data is not None else 0,
                 valid_geom_pairs=self._n_valid_geom_pairs,
                 valid_link_pairs=n_valid_link_pairs,
                 terrain_rows=terrain_hf_shape[0],
@@ -471,30 +490,26 @@ class Collider:
         if n_valid_link_pairs > 0:
             self.collider_info.valid_link_pairs_idx.from_numpy(valid_link_pairs)
         if nonconvex_data is not None:
-            (
-                verts_pnormal,
-                edges_pnormal,
-                geoms_vert_pn_start,
-                geoms_face_pn_start,
-                geoms_refine_mode,
-                geoms_large_face_start,
-                geoms_large_face_end,
-                large_faces_idx,
-                valid_pairs_flags,
-            ) = nonconvex_data
             mesh_pn = self.collider_info.mesh_pseudonormals
-            mesh_pn.geoms_vert_pnormal_start.from_numpy(geoms_vert_pn_start)
-            mesh_pn.geoms_face_pnormal_start.from_numpy(geoms_face_pn_start)
-            mesh_pn.geoms_refine_mode.from_numpy(geoms_refine_mode)
-            mesh_pn.geoms_large_face_start.from_numpy(geoms_large_face_start)
-            mesh_pn.geoms_large_face_end.from_numpy(geoms_large_face_end)
-            if len(verts_pnormal) > 0:
-                mesh_pn.verts_pnormal.from_numpy(verts_pnormal)
-            if len(edges_pnormal) > 0:
-                mesh_pn.edges_pnormal.from_numpy(edges_pnormal)
-            if len(large_faces_idx) > 0:
-                mesh_pn.large_faces_idx.from_numpy(large_faces_idx)
-            self.collider_info.valid_pairs_nonconvex_flags.from_numpy(valid_pairs_flags)
+            mesh_pn.geoms_vert_pnormal_start.from_numpy(nonconvex_data.geoms_vert_pn_start)
+            mesh_pn.geoms_face_pnormal_start.from_numpy(nonconvex_data.geoms_face_pn_start)
+            mesh_pn.geoms_refine_mode.from_numpy(nonconvex_data.geoms_refine_mode)
+            mesh_pn.geoms_large_face_start.from_numpy(nonconvex_data.geoms_large_face_start)
+            mesh_pn.geoms_large_face_end.from_numpy(nonconvex_data.geoms_large_face_end)
+            mesh_pn.geoms_vert_chunk_start.from_numpy(nonconvex_data.geoms_vert_chunk_start)
+            mesh_pn.geoms_vert_chunk_end.from_numpy(nonconvex_data.geoms_vert_chunk_end)
+            if len(nonconvex_data.verts_pnormal) > 0:
+                mesh_pn.verts_pnormal.from_numpy(nonconvex_data.verts_pnormal)
+                mesh_pn.curved_verts_pos.from_numpy(nonconvex_data.curved_verts_pos)
+                mesh_pn.curved_verts_pnormal.from_numpy(nonconvex_data.curved_verts_pnormal)
+            if len(nonconvex_data.vert_chunks_center) > 0:
+                mesh_pn.vert_chunks_center.from_numpy(nonconvex_data.vert_chunks_center)
+                mesh_pn.vert_chunks_radius.from_numpy(nonconvex_data.vert_chunks_radius)
+            if len(nonconvex_data.edges_pnormal) > 0:
+                mesh_pn.edges_pnormal.from_numpy(nonconvex_data.edges_pnormal)
+            if len(nonconvex_data.large_faces_idx) > 0:
+                mesh_pn.large_faces_idx.from_numpy(nonconvex_data.large_faces_idx)
+            self.collider_info.valid_pairs_nonconvex_flags.from_numpy(nonconvex_data.valid_pairs_flags)
         self._init_terrain_state()
 
         # The cooperative kernel, a warp or a block of warps per env (see func_clamp_prune_contacts_coop), beats the
@@ -896,10 +911,6 @@ class Collider:
 
     def _prepare_nonconvex_data(self):
         """Precompute pseudonormals, large-face indices, refine modes, and pair flags for non-convex collision."""
-        # Dihedral angles between adjacent faces: an edge with angle in (0.8 deg, 46 deg) belongs to a smooth curved
-        # surface, while angle >= 46 deg is a sharp polyhedral crease (||n1 + n2|| = 2 cos(theta / 2)).
-        curved_edge_norm_lo = 2.0 * np.cos(0.5 * np.radians(46.0))
-        curved_edge_norm_hi = 2.0 * np.cos(0.5 * np.radians(0.8))
         # Faces whose centroid-to-furthest-vertex radius exceeds 5% of the geom's AABB diagonal span enough distance
         # that interiors or edges can penetrate between vertices, so curved pairs also test them with Frank-Wolfe.
         large_face_diag_ratio = 0.05
@@ -914,10 +925,14 @@ class Collider:
         geoms_refine_mode = np.full((n_geoms,), MESH_REFINE_MODE.NONE, dtype=gs.np_int)
         geoms_large_face_start = np.zeros((n_geoms,), dtype=gs.np_int)
         geoms_large_face_end = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_n_verts = np.zeros((n_geoms,), dtype=np.int64)
+        geoms_vmin = np.zeros((n_geoms, 3), dtype=np.float64)
+        geoms_vmax = np.zeros((n_geoms, 3), dtype=np.float64)
         geoms_diag = np.zeros((n_geoms,), dtype=np.float64)
         geoms_h_max = np.zeros((n_geoms,), dtype=np.float64)
 
         verts_chunks = []
+        verts_geom_idx_chunks = []
         faces_chunks = []
         faces_geom_idx_chunks = []
         faces_global_idx_chunks = []
@@ -933,9 +948,13 @@ class Collider:
             verts_g = geom.init_verts.astype(np.float64, copy=False)
             faces_g = geom.init_faces.astype(np.int64, copy=False)
             if len(verts_g) > 0:
-                geoms_diag[i_g] = np.linalg.norm(verts_g.max(axis=0) - verts_g.min(axis=0))
+                geoms_vmin[i_g] = verts_g.min(axis=0)
+                geoms_vmax[i_g] = verts_g.max(axis=0)
+                geoms_diag[i_g] = np.linalg.norm(geoms_vmax[i_g] - geoms_vmin[i_g])
             if len(faces_g) > 0:
+                geoms_n_verts[i_g] = len(verts_g)
                 verts_chunks.append(verts_g)
+                verts_geom_idx_chunks.append(np.full(len(verts_g), i_g, dtype=np.int64))
                 faces_chunks.append(faces_g + v_offset)
                 faces_geom_idx_chunks.append(np.full(len(faces_g), i_g, dtype=np.int64))
                 faces_global_idx_chunks.append(np.arange(geom.face_start, geom.face_end, dtype=gs.np_int))
@@ -943,6 +962,7 @@ class Collider:
                 f_offset += len(faces_g)
 
         verts = np.concatenate(verts_chunks, axis=0)
+        verts_geom_idx = np.concatenate(verts_geom_idx_chunks)
         faces = np.concatenate(faces_chunks, axis=0)
         faces_geom_idx = np.concatenate(faces_geom_idx_chunks)
         faces_global_idx = np.concatenate(faces_global_idx_chunks)
@@ -978,8 +998,8 @@ class Collider:
         edges_pnormal = edges_unit[inv_faces]
 
         ep_norm_faces = ep_norm[inv_faces, 0]
-        is_curved_edge_mask = (ep_norm_faces > curved_edge_norm_lo) & (ep_norm_faces < curved_edge_norm_hi)
-        is_sharp_edge_mask = ep_norm_faces <= curved_edge_norm_lo
+        is_curved_edge_mask = (ep_norm_faces > mu.CURVED_EDGE_NORM_LO) & (ep_norm_faces < mu.CURVED_EDGE_NORM_HI)
+        is_sharp_edge_mask = ep_norm_faces <= mu.CURVED_EDGE_NORM_LO
         geoms_curved_edges = np.bincount(faces_geom_idx, weights=is_curved_edge_mask.sum(axis=1), minlength=n_geoms)
         geoms_sharp_edges = np.bincount(faces_geom_idx, weights=is_sharp_edge_mask.sum(axis=1), minlength=n_geoms)
         geoms_n_faces = np.bincount(faces_geom_idx, minlength=n_geoms)
@@ -1010,6 +1030,36 @@ class Collider:
         large_counts = np.bincount(faces_geom_idx[is_large_face_mask], minlength=n_geoms).astype(gs.np_int)
         np.cumsum(large_counts, out=geoms_large_face_end)
         geoms_large_face_start[1:] = geoms_large_face_end[:-1]
+
+        # Morton-sort vertices within each geom and pack into 32-vertex spatial chunks with bounding spheres so the
+        # curved vertex scan gets coalesced warp access, coherent SDF tile hits, and chunk-level sphere culling.
+        chunk_size = 32
+        vert_span = np.maximum(geoms_vmax[verts_geom_idx] - geoms_vmin[verts_geom_idx], gs.EPS)
+        morton_xyz = np.clip((verts - geoms_vmin[verts_geom_idx]) / vert_span * 1023.0, 0.0, 1023.0).astype(np.uint32)
+        morton_xyz = (morton_xyz | (morton_xyz << 16)) & np.uint32(0x030000FF)
+        morton_xyz = (morton_xyz | (morton_xyz << 8)) & np.uint32(0x0300F00F)
+        morton_xyz = (morton_xyz | (morton_xyz << 4)) & np.uint32(0x030C30C3)
+        morton_xyz = (morton_xyz | (morton_xyz << 2)) & np.uint32(0x09249249)
+        morton_codes = (morton_xyz[:, 0] << 2) | (morton_xyz[:, 1] << 1) | morton_xyz[:, 2]
+        morton_order = np.lexsort((morton_codes, verts_geom_idx))
+        curved_verts_pos = verts[morton_order]
+        curved_verts_pnormal = verts_pnormal[morton_order]
+
+        chunk_counts = ((geoms_n_verts + chunk_size - 1) // chunk_size).astype(gs.np_int)
+        geoms_vert_chunk_end = np.cumsum(chunk_counts, dtype=gs.np_int)
+        geoms_vert_chunk_start = np.zeros((n_geoms,), dtype=gs.np_int)
+        geoms_vert_chunk_start[1:] = geoms_vert_chunk_end[:-1]
+        n_chunks = int(geoms_vert_chunk_end[-1]) if n_geoms > 0 else 0
+        local_vert_idx = np.arange(n_verts, dtype=np.int64) - geoms_vert_pn_start[verts_geom_idx]
+        vert_chunk_idx = geoms_vert_chunk_start[verts_geom_idx] + (local_vert_idx // chunk_size)
+        chunks_min = np.full((n_chunks, 3), np.inf, dtype=np.float64)
+        chunks_max = np.full((n_chunks, 3), -np.inf, dtype=np.float64)
+        np.minimum.at(chunks_min, vert_chunk_idx, curved_verts_pos)
+        np.maximum.at(chunks_max, vert_chunk_idx, curved_verts_pos)
+        vert_chunks_center = 0.5 * (chunks_min + chunks_max)
+        vert_dist = np.linalg.norm(curved_verts_pos - vert_chunks_center[vert_chunk_idx], axis=-1)
+        vert_chunks_radius = np.zeros((n_chunks,), dtype=np.float64)
+        np.maximum.at(vert_chunks_radius, vert_chunk_idx, vert_dist)
 
         # Precompute per-valid-geom-pair canonical order and refinement flags once at build time.
         # Place the bounded side at i_ga: PLANE has infinite extent so it always goes to i_gb. For non-PLANE pairs
@@ -1066,16 +1116,22 @@ class Collider:
             flags |= np.where(is_flat_pair_mask, NONCONVEX_PAIR_FLAG.IS_FLAT_PAIR, 0)
             valid_pairs_flags[self._nonconvex_pair_mask] = flags
 
-        return (
-            verts_pnormal.astype(gs.np_float),
-            edges_pnormal.astype(gs.np_float),
-            geoms_vert_pn_start,
-            geoms_face_pn_start,
-            geoms_refine_mode,
-            geoms_large_face_start,
-            geoms_large_face_end,
-            large_faces_idx,
-            valid_pairs_flags,
+        return _NonconvexData(
+            verts_pnormal=verts_pnormal.astype(gs.np_float),
+            edges_pnormal=edges_pnormal.astype(gs.np_float),
+            geoms_vert_pn_start=geoms_vert_pn_start,
+            geoms_face_pn_start=geoms_face_pn_start,
+            geoms_refine_mode=geoms_refine_mode,
+            geoms_large_face_start=geoms_large_face_start,
+            geoms_large_face_end=geoms_large_face_end,
+            large_faces_idx=large_faces_idx,
+            curved_verts_pos=curved_verts_pos.T.astype(gs.np_float, order="C"),
+            curved_verts_pnormal=curved_verts_pnormal.T.astype(gs.np_float, order="C"),
+            vert_chunks_center=vert_chunks_center.astype(gs.np_float),
+            vert_chunks_radius=vert_chunks_radius.astype(gs.np_float),
+            geoms_vert_chunk_start=geoms_vert_chunk_start,
+            geoms_vert_chunk_end=geoms_vert_chunk_end,
+            valid_pairs_flags=valid_pairs_flags,
         )
 
     def _init_geom_pair_idx(self, geom_pair_idx):

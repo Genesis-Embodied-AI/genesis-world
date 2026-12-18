@@ -1283,7 +1283,7 @@ def func_linesearch_islands_coop_per_env(
         is_owner = tid < n_islands_chunk
         is_improved = False
         if is_owner:
-            is_improved = constraint_state.island.is_improved[i_island, i_b]
+            is_improved = qd.cast(constraint_state.island.is_improved[i_island, i_b], qd.u1)
         for i in qd.static(range(10)):
             sh_sums[i * BLOCK_DIM + tid] = 0.0
         if qd.static(rigid_config.enable_signorini_contact):
@@ -1650,7 +1650,7 @@ def func_exit_islands_coop_per_env(
         i_island = i_island_start + tid
         is_improved_prev = False
         if tid < n_islands_chunk:
-            is_improved_prev = constraint_state.island.is_improved[i_island, i_b]
+            is_improved_prev = qd.cast(constraint_state.island.is_improved[i_island, i_b], qd.u1)
         for i in qd.static(range(7)):
             sh_sums[i * BLOCK_DIM + tid] = 0.0
         qd.simt.block.sync()

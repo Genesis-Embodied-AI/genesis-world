@@ -199,3 +199,13 @@ class NONCONVEX_PAIR_FLAG(IntFlag):
     REFINE_B = auto()
     # Both canonical geoms are flat polyhedra, planes, or boxes (enables edge-edge corner tracing)
     IS_FLAT_PAIR = auto()
+
+
+class CONTACT_SLOT(IntEnum):
+    """Column offsets inside the packed per-slot accumulator array of the non-convex narrowphase."""
+
+    W = 0
+    PEN = 1
+    POS = 2
+    NORMAL = 5
+    STRIDE = 8
