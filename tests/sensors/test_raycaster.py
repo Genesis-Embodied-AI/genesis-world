@@ -5,6 +5,7 @@ import pytest
 import torch
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.viewer_plugins.raycast import Raycaster
 
@@ -949,3 +950,12 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     static_data = static_ray.read()
     assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
     assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+
+    # Compose the mount offset in the link frame (link * offset): rotating the link +90 deg around Z and the sensor +60
+    # deg around the link's X tilts the downward ray along world -X (not +Y as offset * link would).
+    box.set_quat(gu.euler_to_quat((0.0, 0.0, 90.0)))
+    attached_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
+    scene.step()
+    attached_data = attached_ray.read()
+    assert_allclose(attached_data.distances, 4.5, tol=tol)
+    assert_allclose(attached_data.points, (0.25 - 4.5 * np.sqrt(3.0) / 2.0, 0.75, 0.0), tol=tol)

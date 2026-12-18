@@ -165,23 +165,34 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     assert_allclose(imu.read().ang_vel, (0.0, 0.0, 0.0), tol=1e-5)
     assert_allclose(imu.read().mag, (-MAG_FIELD[0], -MAG_FIELD[1], MAG_FIELD[2]), tol=tol)
 
-    # rotate IMU 90 deg around x axis means gravity should be along -y axis
+    # Rotate IMU +90 deg around the link's X axis (sensor_quat = link * offset): sensor +Y points along link +Z (world
+    # +Z), so proper acceleration stays along +Y regardless of the link's 180 deg Z rotation, and sensor +Z points along
+    # link -Y (world +Y).
     imu.set_quat_offset(gu.euler_to_quat((90.0, 0.0, 0.0)))
     scene.step()
-    assert_allclose(imu.read().lin_acc, (0.0, GRAVITY, 0.0), tol=5e-6)
-    assert_allclose(imu.read().mag, (-MAG_FIELD[0], -MAG_FIELD[2], -MAG_FIELD[1]), tol=tol)
+    assert_allclose(imu.read().lin_acc, (0.0, -GRAVITY, 0.0), tol=5e-6)
+    assert_allclose(imu.read().mag, (-MAG_FIELD[0], MAG_FIELD[2], MAG_FIELD[1]), tol=tol)
 
     imu.set_acc_cross_axis_coupling((0.0, 1.0, 0.0))
     scene.step()
-    assert_allclose(imu.read().lin_acc, GRAVITY, tol=5e-6)
+    assert_allclose(imu.read().lin_acc, -GRAVITY, tol=5e-6)
 
+    # Compose a two-axis mount offset on a generally rotated spinning link (link * offset != offset * link) and verify
+    # angular velocity and magnetic field in the sensor frame.
+    imu.set_acc_cross_axis_coupling((0.0, 0.0, 0.0))
     scene.reset()
+    offset_quat = torch.as_tensor(gu.euler_to_quat((-90.0, 0.0, 90.0)), dtype=gs.tc_float, device=gs.device)
+    box.set_quat(gu.euler_to_quat((30.0, -45.0, 60.0)))
     box.set_dofs_velocity((1.0, 2.0, 3.0), dofs_idx_local=slice(3, None))
+    imu.set_quat_offset(offset_quat)
     scene.step()
-    assert_allclose(imu.read_ground_truth().ang_vel, (1.0, 3.0, -2.0), tol=0.1)
+    link_quat = box.get_quat()
+    sensor_quat = gu.transform_quat_by_quat(offset_quat.expand_as(link_quat), link_quat)
+    mag_world = torch.as_tensor(MAG_FIELD, dtype=gs.tc_float, device=gs.device).expand((*link_quat.shape[:-1], 3))
+    assert_allclose(imu.read_ground_truth().ang_vel, gu.inv_transform_by_quat(box.get_ang(), sensor_quat), tol=tol)
+    assert_allclose(imu.read_ground_truth().mag, gu.inv_transform_by_quat(mag_world, sensor_quat), tol=tol)
 
     imu.set_quat_offset((1.0, 0.0, 0.0, 0.0))
-    imu.set_acc_cross_axis_coupling((0.0, 0.0, 0.0))
     scene.reset()
 
     assert_allclose(imu.read().lin_acc, 0.0, tol=gs.EPS)  # biased, but cache hasn't been updated yet
