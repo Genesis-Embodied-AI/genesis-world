@@ -24,8 +24,8 @@ from genesis.engine.bvh import PackedInstances, get_meshes_trees
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind, untracked_launches
-from genesis.grad.bridge import register_custom_backward
+from genesis.engine.state_change import StateChange, TrackedCache, no_read_guard, scoped_kind, untracked_launches
+from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
     assign_indexed_tensor,
@@ -194,6 +194,14 @@ class Collider:
             _ContactsCache(_CONTACT_POINT_KEYS, TrackedCache(*contact_points_arrays)),
             _ContactsCache(contact_forces_keys, TrackedCache(*contact_forces_arrays)),
         )
+        # Environments whose contact points were computed by an explicit 'detect_collision' since their last geometry or
+        # model write, clear, or step. Kept apart from ChangeLog freshness, which tracks step-committed state alone.
+        self._is_all_detected = False
+        self._is_all_contacts_valid = False
+        self._detected_envs_mask: torch.Tensor | None = None
+        self._detected_contacts_cache: dict[tuple, dict[str, Any]] = {}
+        self._detected_tracker = rigid_solver.changelog.track(StateChange.GEOMETRY, StateChange.MODEL, n_contacts)
+        self._detected_tracker.pull()
         # The net contact force of every link (see 'get_links_net_contact_force'), which follows the forces of the
         # contacts and the links they pair
         self._links_net_contact_force_cache = TrackedCache(
@@ -1160,9 +1168,54 @@ class Collider:
             reset_warm_start,
         )
 
-    def detection(self) -> None:
+    def detection(self, envs_idx=None, *, is_step: bool = True) -> None:
         # The step launches the same graph (see RigidSolver.substep).
-        kernel_detection(
+        envs_mask = None
+        was_all = True
+        is_all_covered = False
+        if not is_step:
+            prev_all_valid = self._is_all_contacts_valid
+            record = self._detected_tracker.pull()
+            if record is not None:
+                self._detected_contacts_cache.clear()
+                self._is_all_contacts_valid = False
+                if record.envs is None:
+                    self._is_all_detected = False
+                    self._detected_envs_mask = None
+                elif self._is_all_detected:
+                    self._is_all_detected = False
+                    self._detected_envs_mask = ~record.envs
+                elif self._detected_envs_mask is not None:
+                    self._detected_envs_mask = self._detected_envs_mask & ~record.envs
+            if self._is_all_detected and not is_recording_launches():
+                return
+            was_all = envs_idx is None or is_recording_launches() or self._solver.n_envs_ == 1
+            if was_all:
+                is_all_covered = True
+            else:
+                is_all_covered = (
+                    (
+                        prev_all_valid
+                        and (
+                            record is None
+                            or (
+                                record.selections is not None
+                                and all(sel.envs_idx is envs_idx for sel in record.selections)
+                            )
+                        )
+                    )
+                    or self._solver.changelog.is_fresh(self.collider_state.n_contacts)
+                    or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_selection=envs_idx)
+                    is envs_idx
+                )
+                if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+                    envs_mask = envs_idx.to(device=gs.device)
+                else:
+                    envs_mask = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
+                    assign_indexed_tensor(envs_mask, (self._solver.sim.sanitize_envs_idx(envs_idx),), True)
+            if self._detected_envs_mask is not None and not is_recording_launches():
+                envs_mask = ~self._detected_envs_mask if was_all else envs_mask & ~self._detected_envs_mask
+        common_args = (
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
@@ -1188,6 +1241,25 @@ class Collider:
             self._is_coop_prune,
             self._solver._errno,
         )
+        if envs_mask is None:
+            kernel_detection(*common_args)
+        else:
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            kernel_masked_detection(envs_mask, *common_args)
+        if not is_step:
+            if was_all:
+                self._is_all_detected = True
+                self._is_all_contacts_valid = True
+                self._detected_envs_mask = None
+            else:
+                self._is_all_contacts_valid = self._is_all_contacts_valid or is_all_covered
+                if self._detected_envs_mask is None:
+                    self._detected_envs_mask = envs_mask
+                else:
+                    self._detected_envs_mask = self._detected_envs_mask | envs_mask
+            self._detected_contacts_cache.clear()
+            self._detected_tracker.pull()
 
     def get_contacts(
         self,
@@ -1196,38 +1268,76 @@ class Collider:
         keep_batch_dim: bool = False,
         is_padded: bool = False,
         envs_idx=None,
+        force_update: bool = False,
         *,
         copy: bool | None = True,
     ):
         """Return the contacts the latest step or detection found, None while they are stale in an environment read.
 
         The environments 'envs_idx' alone are read, all of them for None, in the order given along the batch dimension.
-        The contacts of the other environments may be stale. The forces alone are None after a change of the velocities
-        or a detection, until the next step.
+        The contacts of the other environments may be stale. When 'force_update' is True, collision detection runs on
+        the selected environments first, leaving unselected environments and their solved forces intact. The forces
+        alone are None after a change of the velocities or a detection, until the next step.
         """
-        envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
+        is_partial = envs_idx is not None
+        envs_selection = envs_idx
+        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+        if force_update and len(envs_idx) > 0:
+            self._solver._detect_collision(envs_selection)
+        if (record := self._detected_tracker.pull()) is not None:
+            self._detected_contacts_cache.clear()
+            self._is_all_contacts_valid = False
+            if record.envs is None:
+                self._is_all_detected = False
+                self._detected_envs_mask = None
+            elif self._is_all_detected:
+                self._is_all_detected = False
+                self._detected_envs_mask = ~record.envs
+            elif self._detected_envs_mask is not None:
+                self._detected_envs_mask = self._detected_envs_mask & ~record.envs
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
         # buffers avoids caching and cloning full-capacity tensors). Partial reads gather only 'envs_idx' directly.
-        use_cache = envs_idx is None and not (bool(copy) and is_padded)
+        use_cache = not is_partial and not (bool(copy) and is_padded)
         n_contacts_sel = None
         width = None
         needs_metal_sync = False
         contacts_results = []
         for keys, cache in self._contacts_caches:
-            results = cache.get(envs_idx_t if envs_idx is not None else None)
+            if keys is _CONTACT_POINT_KEYS and (force_update or self._is_all_contacts_valid):
+                results = self._detected_contacts_cache if not is_partial and self._is_all_contacts_valid else {}
+            elif force_update and len(envs_idx) > 0:
+                results = None
+            else:
+                results = cache.get(envs_idx if is_partial else None)
+                if results is None and keys is _CONTACT_POINT_KEYS and self._detected_envs_mask is not None:
+                    envs_stale = self._solver.changelog.envs_stale(self.collider_state.n_contacts)
+                    if not is_partial:
+                        envs_remaining = ~self._detected_envs_mask
+                        if envs_stale is not None:
+                            envs_remaining = envs_remaining & envs_stale
+                        if not envs_remaining.any():
+                            results = self._detected_contacts_cache
+                    else:
+                        envs_remaining = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
+                        assign_indexed_tensor(envs_remaining, (envs_idx,), True)
+                        envs_remaining &= ~self._detected_envs_mask
+                        if envs_stale is not None:
+                            envs_remaining &= envs_stale
+                        if not envs_remaining.any():
+                            results = {}
             if results is None:
                 contacts_results.append(None)
             elif not use_cache or layout not in results:
                 if width is None:
                     if is_padded:
                         width = self.collider_state.contact_sort_idx.shape[0]
-                    elif len(envs_idx_t) == 0:
+                    elif len(envs_idx) == 0:
                         width = 0
                     else:
                         with no_read_guard():
                             n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-                        n_contacts_sel = n_contacts_all if envs_idx is None else n_contacts_all[envs_idx_t]
+                        n_contacts_sel = n_contacts_all[envs_idx] if is_partial else n_contacts_all
                         width = int(n_contacts_sel.max().item())
                 if n_contacts_sel is None and (
                     (is_padded and keys is _CONTACT_POINT_KEYS)
@@ -1235,9 +1345,9 @@ class Collider:
                 ):
                     with no_read_guard():
                         n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-                    n_contacts_sel = n_contacts_all if envs_idx is None else n_contacts_all[envs_idx_t]
+                    n_contacts_sel = n_contacts_all[envs_idx] if is_partial else n_contacts_all
                 fields_data, launched = self._get_contacts_fields(
-                    keys, envs_idx, envs_idx_t, n_contacts_sel, width, *layout
+                    keys, is_partial, envs_idx, n_contacts_sel, width, *layout
                 )
                 needs_metal_sync = needs_metal_sync or launched
                 if use_cache:
@@ -1293,8 +1403,8 @@ class Collider:
     def _get_contacts_fields(
         self,
         keys: tuple[str, ...],
-        envs_idx,
-        envs_idx_t: torch.Tensor,
+        is_partial: bool,
+        envs_idx: torch.Tensor,
         n_contacts_sel: torch.Tensor | None,
         width: int,
         as_tensor: bool,
@@ -1303,7 +1413,7 @@ class Collider:
         is_padded: bool,
     ) -> tuple[dict[str, Any], bool]:
         n_envs = self._solver.n_envs
-        n_envs_sel = len(envs_idx_t)
+        n_envs_sel = len(envs_idx)
         launched = n_envs_sel > 0 and width > 0
 
         if keys is _CONTACT_POINT_KEYS:
@@ -1315,7 +1425,7 @@ class Collider:
                     torch.mps.synchronize()
                 with untracked_launches():
                     kernel_collider_get_contact_points(
-                        envs_idx_t, iout, penetration, vout, self.collider_state, self._solver.rigid_config
+                        envs_idx, iout, penetration, vout, self.collider_state, self._solver.rigid_config
                     )
             fields = (*iout.unbind(0), penetration, *vout.unbind(0))
         else:
@@ -1324,7 +1434,7 @@ class Collider:
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
                 with untracked_launches():
-                    kernel_collider_get_contact_forces(envs_idx_t, vout, self.collider_state, self._solver.rigid_config)
+                    kernel_collider_get_contact_forces(envs_idx, vout, self.collider_state, self._solver.rigid_config)
             fields = vout.unbind(0)
 
         if launched and not to_torch and gs.backend == gs.metal:
@@ -1347,7 +1457,7 @@ class Collider:
             contact_data[key] = data
 
         if is_padded and keys is _CONTACT_POINT_KEYS:
-            n_contacts_out = n_contacts_sel.clone() if envs_idx is None else n_contacts_sel
+            n_contacts_out = n_contacts_sel if is_partial else n_contacts_sel.clone()
             contact_data["n_contacts"] = n_contacts_out if to_torch else tensor_to_array(n_contacts_out)
 
         return contact_data, launched
@@ -1372,6 +1482,7 @@ class Collider:
 
 @qd.func
 def func_detection(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
@@ -1395,6 +1506,7 @@ def func_detection(
     has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
     coop_prune: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Run the broad phase, the narrow phase and the contact pruning on the geom boxes of the forward kinematics.
@@ -1405,10 +1517,20 @@ def func_detection(
     """
     if qd.static(has_valid_geom_pairs):
         func_broad_phase(
-            dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+            envs_mask,
+            dyn_state,
+            collider_state,
+            dyn_info,
+            rigid_info,
+            collider_info,
+            rigid_config,
+            collider_config,
+            is_masked,
+            errno,
         )
         if qd.static(split_narrowphase):
             func_narrowphase_contact_0(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 contact_0_mpr_state,
@@ -1421,6 +1543,7 @@ def func_detection(
                 support_field_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
             func_narrowphase_multicontact(
@@ -1441,6 +1564,7 @@ def func_detection(
             )
         else:
             func_narrowphase_convex_vs_convex(
+                envs_mask=envs_mask,
                 dyn_state=dyn_state,
                 collider_state=collider_state,
                 mpr_state=mpr_state,
@@ -1455,10 +1579,12 @@ def func_detection(
                 rigid_config=rigid_config,
                 collider_config=collider_config,
                 gjk_config=gjk_config,
+                is_masked=is_masked,
                 errno=errno,
             )
         if qd.static(collider_config.has_convex_specialization):
             func_narrowphase_convex_specializations(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1466,10 +1592,12 @@ def func_detection(
                 collider_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(collider_config.has_terrain):
             func_narrowphase_any_vs_terrain(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 multicontact_mpr_state,
@@ -1480,10 +1608,12 @@ def func_detection(
                 support_field_info,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(collider_config.has_nonconvex_nonterrain):
             func_narrowphase_nonconvex_vs_nonterrain(
+                envs_mask,
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1493,15 +1623,33 @@ def func_detection(
                 meshes_trees,
                 rigid_config,
                 collider_config,
+                is_masked,
                 errno,
             )
         if qd.static(coop_prune):
             func_clamp_prune_contacts_coop(
-                dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+                envs_mask,
+                dyn_state,
+                collider_state,
+                dyn_info,
+                rigid_info,
+                collider_info,
+                rigid_config,
+                collider_config,
+                is_masked,
+                errno,
             )
         else:
             func_clamp_prune_contacts(
-                dyn_state, collider_state, rigid_info, collider_info, rigid_config, collider_config, errno
+                envs_mask,
+                dyn_state,
+                collider_state,
+                rigid_info,
+                collider_info,
+                rigid_config,
+                collider_config,
+                is_masked,
+                errno,
             )
 
 
@@ -1573,6 +1721,7 @@ def kernel_detection(
 ):
     """Detect the collisions of every environment, captured as one graph."""
     func_detection(
+        envs_mask=None,
         dyn_state=dyn_state,
         collider_state=collider_state,
         mpr_state=mpr_state,
@@ -1596,5 +1745,65 @@ def kernel_detection(
         has_valid_geom_pairs=has_valid_geom_pairs,
         split_narrowphase=split_narrowphase,
         coop_prune=coop_prune,
+        is_masked=False,
+        errno=errno,
+    )
+
+
+@qd.kernel(graph=True, fastcache=True)
+def kernel_masked_detection(
+    envs_mask: qd.types.ndarray(),
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    mpr_state: MPRState,
+    gjk_state: GJKState,
+    diff_contact_input: DiffContactInput,
+    contact_0_mpr_state: MPRState,
+    contact_0_gjk_state: GJKState,
+    multicontact_mpr_state: MPRState,
+    multicontact_gjk_state: GJKState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    collider_info: ColliderInfo,
+    mpr_info: MPRInfo,
+    gjk_info: GJKInfo,
+    support_field_info: SupportFieldInfo,
+    sdf_info: SDFInfo,
+    meshes_trees: PackedInstances,
+    rigid_config: qd.template(),
+    collider_config: qd.template(),
+    gjk_config: qd.template(),
+    has_valid_geom_pairs: qd.template(),
+    split_narrowphase: qd.template(),
+    coop_prune: qd.template(),
+    errno: qd.Tensor,
+):
+    """Detect the collisions of the environments selected by a boolean mask, captured as one graph."""
+    func_detection(
+        envs_mask=envs_mask,
+        dyn_state=dyn_state,
+        collider_state=collider_state,
+        mpr_state=mpr_state,
+        gjk_state=gjk_state,
+        diff_contact_input=diff_contact_input,
+        contact_0_mpr_state=contact_0_mpr_state,
+        contact_0_gjk_state=contact_0_gjk_state,
+        multicontact_mpr_state=multicontact_mpr_state,
+        multicontact_gjk_state=multicontact_gjk_state,
+        dyn_info=dyn_info,
+        rigid_info=rigid_info,
+        collider_info=collider_info,
+        mpr_info=mpr_info,
+        gjk_info=gjk_info,
+        support_field_info=support_field_info,
+        sdf_info=sdf_info,
+        meshes_trees=meshes_trees,
+        rigid_config=rigid_config,
+        collider_config=collider_config,
+        gjk_config=gjk_config,
+        has_valid_geom_pairs=has_valid_geom_pairs,
+        split_narrowphase=split_narrowphase,
+        coop_prune=coop_prune,
+        is_masked=True,
         errno=errno,
     )

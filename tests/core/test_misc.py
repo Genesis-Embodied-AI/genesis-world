@@ -621,17 +621,17 @@ def test_tensor_read_write_mixed_selection():
             for dtype in (gs.tc_float, torch.uint32):
                 tensor_scalar = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
                 tensor_block = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
-                block = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
-                block_t = torch.as_tensor(block, dtype=dtype, device=gs.device)
+                block_np = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
+                block = torch.as_tensor(block_np, dtype=dtype, device=gs.device)
                 with no_cuda_sync():
                     mask = indices_to_mask(selection_0, selection_1)
                     assign_indexed_tensor(tensor_scalar, mask, 7)
-                    assign_indexed_tensor(tensor_block, mask, block_t)
+                    assign_indexed_tensor(tensor_block, mask, block)
                 expected_scalar = tensor_ref.copy()
                 expected_scalar[idx] = 7
                 assert_equal(tensor_scalar, expected_scalar)
                 expected_block = tensor_ref.copy()
-                expected_block[idx] = block
+                expected_block[idx] = block_np
                 assert_equal(tensor_block, expected_block)
 
     # 'allow_fancy=False' turns a single-element device tensor into a slice view and rejects multi-element selections.
@@ -1007,6 +1007,42 @@ def test_changelog_refresh():
     assert_equal(qd_to_torch(data.chained), [8.0, 10.0, 12.0])
     changelog.add(data.vel, envs_idx=[1])
     assert not changelog.is_fresh(data.chained)
+
+    # Querying envs_stale and passing the returned mask to a manual masked kernel clears pending staleness on the host
+    # without registering a refresh, while a partial subset leaves the remaining stale environments pending.
+    manual_data = _DummyData(sizes={ENVS: N_ENVS})
+    manual_log = ChangeLog(N_ENVS)
+    manual_log.register_arrays(iter_data(SimpleNamespace(data=manual_data), "data"))
+    write_array(manual_data.vel, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    write_array(manual_data.derived, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.commit()
+    write_array(manual_data.vel, torch.tensor([10.0, 20.0, 30.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.add(manual_data.pos, envs_idx=[0, 2])
+    assert qd_to_torch(manual_data.derived) is None
+    envs_stale = manual_log.envs_stale(manual_data.derived)
+    assert_equal(envs_stale, [True, False, True])
+    env_0_mask = torch.tensor([True, False, False], dtype=torch.bool, device=gs.device)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(env_0_mask, manual_data)
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
+    assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
+    envs_stale_rem = manual_log.envs_stale(manual_data.derived)
+    assert_equal(envs_stale_rem, [False, False, True])
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(envs_stale_rem, manual_data)
+    assert manual_log.is_fresh(manual_data.derived)
+    assert_equal(qd_to_torch(manual_data.derived), [10.0, 2.0, 30.0])
+
+    manual_log.add(manual_data.pos, envs_idx=[1])
+    envs_stale_1 = manual_log.envs_stale(manual_data.derived)
+    assert_equal(envs_stale_1, [False, True, False])
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(envs_stale_1, manual_data)
+    assert manual_log.is_fresh(manual_data.derived)
+    assert_equal(qd_to_torch(manual_data.derived), [10.0, 20.0, 30.0])
 
     # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
     item_data = _DummyData(sizes={ENVS: N_ENVS})

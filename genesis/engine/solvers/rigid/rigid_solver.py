@@ -649,15 +649,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
                 for envs_idx, items in record.selections or ((None, None),):
-                    envs_idx_t = solver._sim.sanitize_envs_idx(envs_idx)
+                    envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
-                            links_idx_t = sanitize_index(
+                            links_idx = sanitize_index(
                                 items_idx, expected_size=-1, max_size=solver.n_links, dim=0, name=name
                             )
                             kernel_wake_up_entities_by_links(
-                                links_idx_t,
-                                envs_idx_t,
+                                links_idx,
+                                envs_idx,
                                 links_is_reached,
                                 solver.dyn_state,
                                 solver.island_state,
@@ -668,12 +668,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                             )
                         else:
                             n_items = solver.n_dofs if name == "dofs_idx" else solver.n_qs
-                            items_idx_t = sanitize_index(
-                                items_idx, expected_size=-1, max_size=n_items, dim=0, name=name
-                            )
+                            items_idx = sanitize_index(items_idx, expected_size=-1, max_size=n_items, dim=0, name=name)
                             kernel_wake_up_entities_by_items(
-                                items_idx_t,
-                                envs_idx_t,
+                                items_idx,
+                                envs_idx,
                                 solver.dyn_state,
                                 solver.island_state,
                                 solver.dyn_info,
@@ -1685,27 +1683,44 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._is_external_wrench_exact:
             kernel_flush_external_wrenches(self.dyn_state.links)
 
-    # A detection finds contacts without solving their forces, which only a step does
-    @scoped_kind(
-        DataKind.SCRATCH,
-        attrgetter("collider.collider_state.contact_data.force"),
-        attrgetter("collider.collider_state.contact_data.torque"),
-    )
-    def _detect_collision(self):
-        self.collider.clear()
-        self.collider.detection()
-
-    def detect_collision(self, env_idx: int = 0) -> np.ndarray:
-        # TODO: support batching
+    # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
+    # in the selected environments (while Collider tracks detected contact points for get_contacts).
+    @scoped_kind(DataKind.SCRATCH, attrgetter("collider.collider_state"))
+    def _detect_collision(self, envs_idx=None):
         if self.collider._n_valid_geom_pairs == 0:
-            return np.empty((0, 2), dtype=gs.np_int)
-        self._detect_collision()
+            return
+        self.collider.detection(envs_idx, is_step=False)
 
-        envs_idx = env_idx if self.n_envs > 0 else None
+    def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
+        """Detect collisions in the selected environments and return the colliding geom pairs.
+
+        Runs collision detection on the selected environments at their current poses without stepping physics, leaving
+        unselected environments and their solved contact forces intact. Environments already detected at their current
+        pose are skipped.
+
+        Parameters
+        ----------
+        envs_idx : None | array_like, optional
+            The environments to detect and read, all of them if None. Defaults to None.
+        is_padded : bool, optional
+            Return tensors padded to a fixed capacity along the contact axis instead of trimmed to the live contact
+            count, with -1 in invalid slots. This avoids a device-to-host synchronization. Defaults to False.
+
+        Returns
+        -------
+        collision_pairs : torch.Tensor
+            Integer tensor of colliding ``(geom_a, geom_b)`` pairs with shape ``(n_contacts, 2)`` for non-parallelized
+            scenes or ``(n_envs, n_contacts, 2)`` for parallelized scenes, padded with -1 in unused slots.
+        """
+        if self.collider._n_valid_geom_pairs == 0:
+            if envs_idx is not None:
+                envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+            shape = (0, 2) if self.n_envs == 0 else (self.n_envs if envs_idx is None else len(envs_idx), 0, 2)
+            return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
         contacts = self.collider.get_contacts(
-            as_tensor=True, to_torch=False, keep_batch_dim=True, envs_idx=envs_idx, copy=None
+            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, force_update=True, copy=None
         )
-        return np.stack((contacts["geom_a"][0], contacts["geom_b"][0]), axis=1)
+        return torch.stack((contacts["geom_a"], contacts["geom_b"]), dim=-1)
 
     def _constraint_force_grad(self):
         """
@@ -3268,8 +3283,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception(f"Invalid `name` {name}.")
 
         if gs.use_zerocopy:
-            field_t = qd_to_torch(field, copy=False)
-            assign_indexed_tensor(field_t, indices_to_mask(geoms_idx), values)
+            field = qd_to_torch(field, copy=False)
+            assign_indexed_tensor(field, indices_to_mask(geoms_idx), values)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3474,8 +3489,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def clear_external_force(self):
         if gs.use_zerocopy:
             for cfrc_input in (self.dyn_state.links.cfrc_input_ang, self.dyn_state.links.cfrc_input_vel):
-                cfrc_input_t = qd_to_torch(cfrc_input, copy=False)
-                cfrc_input_t.zero_()
+                cfrc_input = qd_to_torch(cfrc_input, copy=False)
+                cfrc_input.zero_()
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return

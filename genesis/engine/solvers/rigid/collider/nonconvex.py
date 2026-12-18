@@ -1307,6 +1307,7 @@ def _func_curved_pair_loop(
 
 @qd.func
 def _func_narrowphase_nonconvex_curved(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -1315,6 +1316,7 @@ def _func_narrowphase_nonconvex_curved(
     sdf_info: SDFInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Non-convex narrowphase for curved mesh pairs: fused vertex scan plus large-face Frank-Wolfe.
@@ -1343,60 +1345,65 @@ def _func_narrowphase_nonconvex_curved(
     )
     # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_sb, tid in qd.ndrange(n_splits * B, BLOCK_DIM):
+        is_active = True
+        if qd.static(is_masked):
+            is_active = bool(envs_mask[i_sb % B])
         if qd.static(is_coop):
             sh_slot_w = qd.simt.block.SharedArray((N_SLOTS,), gs.qd_float)
             sh_slot_pen = qd.simt.block.SharedArray((N_SLOTS,), gs.qd_float)
             sh_slot_pos = qd.simt.block.SharedArray((N_SLOTS, 3), gs.qd_float)
             sh_slot_normal = qd.simt.block.SharedArray((N_SLOTS, 3), gs.qd_float)
-            _func_curved_pair_loop(
-                i_sb,
-                tid,
-                sh_slot_w,
-                sh_slot_pen,
-                sh_slot_pos,
-                sh_slot_normal,
-                dyn_state,
-                collider_state,
-                dyn_info,
-                rigid_info,
-                collider_info,
-                sdf_info,
-                rigid_config,
-                collider_config,
-                B,
-                n_splits,
-                max_broad_pairs,
-                is_coop=True,
-                BLOCK_DIM=BLOCK_DIM,
-                errno=errno,
-            )
+            if is_active:
+                _func_curved_pair_loop(
+                    i_sb,
+                    tid,
+                    sh_slot_w,
+                    sh_slot_pen,
+                    sh_slot_pos,
+                    sh_slot_normal,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    collider_info,
+                    sdf_info,
+                    rigid_config,
+                    collider_config,
+                    B,
+                    n_splits,
+                    max_broad_pairs,
+                    is_coop=True,
+                    BLOCK_DIM=BLOCK_DIM,
+                    errno=errno,
+                )
         else:
-            sh_slot_w = qd.Vector.zero(gs.qd_float, N_SLOTS)
-            sh_slot_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
-            sh_slot_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-            sh_slot_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-            _func_curved_pair_loop(
-                i_sb,
-                tid,
-                sh_slot_w,
-                sh_slot_pen,
-                sh_slot_pos,
-                sh_slot_normal,
-                dyn_state,
-                collider_state,
-                dyn_info,
-                rigid_info,
-                collider_info,
-                sdf_info,
-                rigid_config,
-                collider_config,
-                B,
-                n_splits,
-                max_broad_pairs,
-                is_coop=False,
-                BLOCK_DIM=BLOCK_DIM,
-                errno=errno,
-            )
+            if is_active:
+                sh_slot_w = qd.Vector.zero(gs.qd_float, N_SLOTS)
+                sh_slot_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
+                sh_slot_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+                sh_slot_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+                _func_curved_pair_loop(
+                    i_sb,
+                    tid,
+                    sh_slot_w,
+                    sh_slot_pen,
+                    sh_slot_pos,
+                    sh_slot_normal,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    collider_info,
+                    sdf_info,
+                    rigid_config,
+                    collider_config,
+                    B,
+                    n_splits,
+                    max_broad_pairs,
+                    is_coop=False,
+                    BLOCK_DIM=BLOCK_DIM,
+                    errno=errno,
+                )
 
 
 @qd.func
@@ -1873,6 +1880,7 @@ def _func_refined_pair_loop(
 
 @qd.func
 def _func_narrowphase_nonconvex_refined(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -1882,6 +1890,7 @@ def _func_narrowphase_nonconvex_refined(
     meshes_trees: PackedInstances,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Non-convex narrowphase for flat, coarse-SDF, and smooth-primitive pairs using BVH + exact LBVH refinement.
@@ -1913,6 +1922,9 @@ def _func_narrowphase_nonconvex_refined(
     )
     # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_sb, tid in qd.ndrange(n_splits * B, BLOCK_DIM):
+        is_active = True
+        if qd.static(is_masked):
+            is_active = bool(envs_mask[i_sb % B])
         if qd.static(is_coop):
             sh_stack = qd.simt.block.SharedArray((STACK_CAP,), gs.qd_int)
             sh_leaves = qd.simt.block.SharedArray((LEAF_CAP,), gs.qd_int)
@@ -1925,83 +1937,86 @@ def _func_narrowphase_nonconvex_refined(
             sh_slot_pen = qd.simt.block.SharedArray((N_SLOTS,), gs.qd_float)
             sh_slot_pos = qd.simt.block.SharedArray((N_SLOTS, 3), gs.qd_float)
             sh_slot_normal = qd.simt.block.SharedArray((N_SLOTS, 3), gs.qd_float)
-            _func_refined_pair_loop(
-                i_sb,
-                tid,
-                sh_stack,
-                sh_leaves,
-                sh_counts,
-                sh_hit_cone,
-                sh_hit_data,
-                sh_slot_w,
-                sh_slot_score,
-                sh_slot_pen,
-                sh_slot_pos,
-                sh_slot_normal,
-                dyn_state,
-                collider_state,
-                dyn_info,
-                rigid_info,
-                collider_info,
-                sdf_info,
-                meshes_trees,
-                rigid_config,
-                collider_config,
-                B,
-                n_splits,
-                max_broad_pairs,
-                is_coop=True,
-                BLOCK_DIM=BLOCK_DIM,
-                STACK_CAP=STACK_CAP,
-                STACK_MULTI_POP_LIMIT=STACK_MULTI_POP_LIMIT,
-                errno=errno,
-            )
+            if is_active:
+                _func_refined_pair_loop(
+                    i_sb,
+                    tid,
+                    sh_stack,
+                    sh_leaves,
+                    sh_counts,
+                    sh_hit_cone,
+                    sh_hit_data,
+                    sh_slot_w,
+                    sh_slot_score,
+                    sh_slot_pen,
+                    sh_slot_pos,
+                    sh_slot_normal,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    collider_info,
+                    sdf_info,
+                    meshes_trees,
+                    rigid_config,
+                    collider_config,
+                    B,
+                    n_splits,
+                    max_broad_pairs,
+                    is_coop=True,
+                    BLOCK_DIM=BLOCK_DIM,
+                    STACK_CAP=STACK_CAP,
+                    STACK_MULTI_POP_LIMIT=STACK_MULTI_POP_LIMIT,
+                    errno=errno,
+                )
         else:
-            sh_stack = qd.Vector.zero(gs.qd_int, STACK_CAP)
-            sh_leaves = qd.Vector.zero(gs.qd_int, 1)
-            sh_counts = qd.Vector.zero(gs.qd_int, 3)
-            sh_hit_cone = qd.Vector.zero(gs.qd_int, 1)
-            sh_hit_data = qd.Matrix.zero(gs.qd_float, 1, 9)
-            sh_slot_w = qd.Vector.zero(gs.qd_float, N_SLOTS)
-            sh_slot_score = qd.Vector.zero(gs.qd_float, N_SLOTS)
-            sh_slot_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
-            sh_slot_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-            sh_slot_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-            _func_refined_pair_loop(
-                i_sb,
-                tid,
-                sh_stack,
-                sh_leaves,
-                sh_counts,
-                sh_hit_cone,
-                sh_hit_data,
-                sh_slot_w,
-                sh_slot_score,
-                sh_slot_pen,
-                sh_slot_pos,
-                sh_slot_normal,
-                dyn_state,
-                collider_state,
-                dyn_info,
-                rigid_info,
-                collider_info,
-                sdf_info,
-                meshes_trees,
-                rigid_config,
-                collider_config,
-                B,
-                n_splits,
-                max_broad_pairs,
-                is_coop=False,
-                BLOCK_DIM=BLOCK_DIM,
-                STACK_CAP=STACK_CAP,
-                STACK_MULTI_POP_LIMIT=STACK_MULTI_POP_LIMIT,
-                errno=errno,
-            )
+            if is_active:
+                sh_stack = qd.Vector.zero(gs.qd_int, STACK_CAP)
+                sh_leaves = qd.Vector.zero(gs.qd_int, 1)
+                sh_counts = qd.Vector.zero(gs.qd_int, 3)
+                sh_hit_cone = qd.Vector.zero(gs.qd_int, 1)
+                sh_hit_data = qd.Matrix.zero(gs.qd_float, 1, 9)
+                sh_slot_w = qd.Vector.zero(gs.qd_float, N_SLOTS)
+                sh_slot_score = qd.Vector.zero(gs.qd_float, N_SLOTS)
+                sh_slot_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
+                sh_slot_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+                sh_slot_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+                _func_refined_pair_loop(
+                    i_sb,
+                    tid,
+                    sh_stack,
+                    sh_leaves,
+                    sh_counts,
+                    sh_hit_cone,
+                    sh_hit_data,
+                    sh_slot_w,
+                    sh_slot_score,
+                    sh_slot_pen,
+                    sh_slot_pos,
+                    sh_slot_normal,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    collider_info,
+                    sdf_info,
+                    meshes_trees,
+                    rigid_config,
+                    collider_config,
+                    B,
+                    n_splits,
+                    max_broad_pairs,
+                    is_coop=False,
+                    BLOCK_DIM=BLOCK_DIM,
+                    STACK_CAP=STACK_CAP,
+                    STACK_MULTI_POP_LIMIT=STACK_MULTI_POP_LIMIT,
+                    errno=errno,
+                )
 
 
 @qd.func
 def func_narrowphase_nonconvex_vs_nonterrain(
+    envs_mask: qd.template(),
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -2011,6 +2026,7 @@ def func_narrowphase_nonconvex_vs_nonterrain(
     meshes_trees: PackedInstances,
     rigid_config: qd.template(),
     collider_config: qd.template(),
+    is_masked: qd.template(),
     errno: qd.Tensor,
 ):
     """Detect non-convex non-terrain contacts via the curved-mesh and refined-mesh narrowphase passes."""
@@ -2019,6 +2035,7 @@ def func_narrowphase_nonconvex_vs_nonterrain(
         # max_contacts_per_nonconvex_pair); the dispatch is unconditional so disabling multi-contact never drops
         # collisions.
         _func_narrowphase_nonconvex_curved(
+            envs_mask,
             dyn_state,
             collider_state,
             dyn_info,
@@ -2027,9 +2044,11 @@ def func_narrowphase_nonconvex_vs_nonterrain(
             sdf_info,
             rigid_config,
             collider_config,
+            is_masked,
             errno,
         )
         _func_narrowphase_nonconvex_refined(
+            envs_mask,
             dyn_state,
             collider_state,
             dyn_info,
@@ -2039,5 +2058,6 @@ def func_narrowphase_nonconvex_vs_nonterrain(
             meshes_trees,
             rigid_config,
             collider_config,
+            is_masked,
             errno,
         )
