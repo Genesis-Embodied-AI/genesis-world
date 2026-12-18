@@ -646,6 +646,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
         if self._rigid_mpm_hybrid is not None:
             self._rigid_mpm_hybrid.update_soft_parts()
+        if self.rigid_solver.is_active:
+            self.rigid_solver.flush_external_wrenches()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').

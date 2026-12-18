@@ -848,9 +848,11 @@ class TrajectoryFileWriter(BaseFileWriter):
         # whole (see '_read_frame').
         self._frame_views: list[np.ndarray | torch.Tensor] | None = None
         self._staging: torch.Tensor | None = None
+        # FIXME: quadrants#970 - a 0-d field has no zero-copy view
+        has_frame_views = gs.use_zerocopy and all(field.shape for field in self._fields[: len(arrays)])
         # See DEVICE_ENCODED_FRAME_BYTES
         self._is_device_encoded = (
-            gs.use_zerocopy and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES
+            has_frame_views and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES
         )
         # A slot holds several frames when they are small, at most a chunk of them, and a slot is handed over at the end
         # of a chunk (see '_get_frame'), so that its frames all belong to one chunk
@@ -863,7 +865,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._slots_mask: np.ndarray | None = None
         self._copy_stream: torch.cuda.Stream | None = None
         self._frame_graphs: dict[tuple[int, ...], torch.cuda.CUDAGraph] = {}
-        if gs.use_zerocopy:
+        if has_frame_views:
             self._frame_views = []
             for field in self._fields[: len(arrays)]:
                 if field.nbytes:
@@ -902,13 +904,13 @@ class TrajectoryFileWriter(BaseFileWriter):
         # The compression thread waits on the event of a slot for the copies of its frames to land (see
         # '_compress_frames'). The frame graphs record it where they can, which takes external events for the host to
         # see the record of each replay (see IS_GRAPH_EVENT_SUPPORTED).
-        self._is_slot_event_captured = gs.use_zerocopy and gs.device.type == "cuda" and IS_GRAPH_EVENT_SUPPORTED
+        self._is_slot_event_captured = has_frame_views and gs.device.type == "cuda" and IS_GRAPH_EVENT_SUPPORTED
         self._slots_event = [
             torch.cuda.Event(external=self._is_slot_event_captured) if gs.device.type == "cuda" else None
             for _ in range(N_FRAME_SLOTS)
         ]
         slots_event_captured = self._slots_event if self._is_slot_event_captured else [None] * N_FRAME_SLOTS
-        if gs.use_zerocopy and gs.device.type == "cuda":
+        if has_frame_views and gs.device.type == "cuda":
             # Launching each operation of a frame copy costs more host time than the device takes to run them all, so
             # they are captured once in a CUDA graph per place of the frame in the slots, and per staging buffer and
             # encoding when the device encodes it, a frame launching one. The graphs run one after the other, so they

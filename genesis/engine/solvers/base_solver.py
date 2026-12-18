@@ -162,7 +162,8 @@ class ErrnoMixin:
         Declare the error flags the kernels of the component write per env, one bit per error, and the report of each.
 
         `errno` is a sticky `DataKind.STATE` array of the component (kernels bitwise-OR into it, and checkpoints save
-        and restore it directly). 'check_errno' raises the message returned by the report of the first flagged error, in
+        and restore it directly), or `None` when the component is unused and has no flags so its `reports` are not
+        registered. 'check_errno' raises the message returned by the report of the first flagged error, in
         the order of `reports`. A report runs when its error raises, so that its message can name what the flags alone
         cannot tell apart, such as the environment past a capacity. The flags of the backward pass come after those of
         `reports`, as 'StepOperation.backward' sets them.
