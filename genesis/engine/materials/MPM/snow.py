@@ -2,6 +2,8 @@ from typing import ClassVar
 
 from pydantic import StrictBool, model_validator
 
+import quadrants as qd
+
 import genesis as gs
 from genesis.constants import STRUCTURE
 
@@ -51,3 +53,18 @@ class Snow(ElastoPlastic):
     @property
     def model_id(self) -> MPM_MODEL:
         return MPM_MODEL.SNOW
+
+
+@qd.func
+def func_snow_plastic_volume_ratio(S: qd.types.matrix(3, 3), S_proj: qd.types.matrix(3, 3), Jp: float):
+    """Return the plastic volume ratio of the snow, which takes the volume change that the yield clamp removes."""
+    Jp_proj = Jp
+    for i in qd.static(range(3)):
+        Jp_proj *= S[i, i] / S_proj[i, i]
+    return Jp_proj
+
+
+@qd.func
+def func_snow_hardening(Jp: float):
+    """Return the factor of the Lame parameters of the snow, which hardens as its plastic volume ratio decreases."""
+    return qd.exp(10 * (1.0 - Jp))

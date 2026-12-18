@@ -19,8 +19,10 @@ from genesis.engine.materials import MPM
 from genesis.engine.materials.MPM.base import MPM_MODEL, func_corotated_stress
 from genesis.engine.materials.MPM.elastic import func_neohookean_stress
 from genesis.engine.materials.MPM.elasto_plastic import func_von_mises_projection, func_yield_clamp
+from genesis.engine.materials.MPM.liquid import func_liquid_pressure, func_liquid_projection
 from genesis.engine.materials.MPM.muscle import func_muscle_stress
 from genesis.engine.materials.MPM.sand import func_sand_projection, func_sand_stress
+from genesis.engine.materials.MPM.snow import func_snow_hardening, func_snow_plastic_volume_ratio
 from genesis.engine.render_context import (
     LABELS_HUE_STEP,
     Points,
@@ -909,19 +911,18 @@ def func_particle_material(
     if qd.static(mpm_config.has_yield_clamp or mpm_config.has_snow):
         if model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW:
             S_proj = func_yield_clamp(mpm_info.materials.yield_lower[i_mat], mpm_info.materials.yield_higher[i_mat], S)
-            F_proj = U @ S_proj @ V.transpose()
-            # The snow keeps the volume change that the clamp removes, which hardens it under compression
             if qd.static(mpm_config.has_snow):
                 if model == MPM_MODEL.SNOW:
-                    for i in qd.static(range(3)):
-                        Jp_proj *= S[i, i] / S_proj[i, i]
-    if qd.static(mpm_config.has_liquid or mpm_config.has_viscous_liquid):
-        if model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
-            F_proj = qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
+                    Jp_proj = func_snow_plastic_volume_ratio(S, S_proj, Jp)
     if qd.static(mpm_config.has_sand):
         if model == MPM_MODEL.SAND:
             S_proj, Jp_proj = func_sand_projection(mu, lam, mpm_info.materials.sand_alpha[i_mat], S, Jp, eps)
+    if qd.static(mpm_config.has_yield_clamp or mpm_config.has_snow or mpm_config.has_sand):
+        if model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW or model == MPM_MODEL.SAND:
             F_proj = U @ S_proj @ V.transpose()
+    if qd.static(mpm_config.has_liquid or mpm_config.has_viscous_liquid):
+        if model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
+            F_proj = func_liquid_projection(J)
 
     # The corotated models share one instance of their stress, each picking its deformation gradient and its Lame
     # parameters. A viscous liquid reads the advected deformation gradient, whose shear the plasticity removes, and
@@ -948,14 +949,14 @@ def func_particle_material(
                     F_stress = F_tmp
             if qd.static(mpm_config.has_snow):
                 if model == MPM_MODEL.SNOW:
-                    hardening = qd.exp(10 * (1.0 - Jp))
+                    hardening = func_snow_hardening(Jp)
             stress = func_corotated_stress(mu * hardening, lam * hardening, J, F_stress, U @ V.transpose())
     if qd.static(mpm_config.has_neohookean):
         if model == MPM_MODEL.NEOHOOKEAN:
             stress = func_neohookean_stress(mu, lam, J, F_tmp)
     if qd.static(mpm_config.has_liquid):
         if model == MPM_MODEL.LIQUID:
-            stress = qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+            stress = func_liquid_pressure(lam, J)
     if qd.static(mpm_config.has_sand):
         if model == MPM_MODEL.SAND:
             stress = func_sand_stress(mu, lam, F_proj, U, S_proj, V)
