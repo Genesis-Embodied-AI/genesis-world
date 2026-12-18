@@ -1,3 +1,4 @@
+from .contact import Adhesion, ContactElement, ContactPair, ContactTabular
 from .misc import CoacdOptions, FoamOptions
 from .patches import Geom, Vertex, VGeom
 from .profiling import ProfilingOptions
@@ -25,8 +26,12 @@ from .solvers import (
 from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
 
 __all__ = [
+    "Adhesion",
     "BaseCouplerOptions",
     "CoacdOptions",
+    "ContactElement",
+    "ContactPair",
+    "ContactTabular",
     "EntityVisOptions",
     "FEMOptions",
     "FEMVisOptions",

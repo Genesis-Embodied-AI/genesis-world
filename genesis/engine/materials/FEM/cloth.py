@@ -11,6 +11,7 @@ from typing import Literal
 import quadrants as qd
 
 import genesis as gs
+from genesis.options.contact import ContactElement
 from genesis.typing import NonNegativeFloat, PositiveFloat
 
 from .base import Base
@@ -59,6 +60,10 @@ class Cloth(Base):
         Friction coefficient of contacts. Defaults to 0.05.
     contact_resistance : float | None, optional
         Contact stiffness override (Pa). If None, uses the coupler default. Defaults to None.
+    contact_element : ContactElement | None, optional
+        The contact element of the entities of this material in ``NativeIPCCouplerOptions.contact_tabular``, which
+        sets their friction, contact stiffness and adhesion against every other element. If None, the default element
+        of the tabular. Defaults to None.
     """
 
     E: PositiveFloat = 1e4
@@ -73,6 +78,7 @@ class Cloth(Base):
     bending_stiffness: NonNegativeFloat | None = None
     model: Literal["linear", "stable_neohookean", "linear_corotated"] = "stable_neohookean"
     friction_mu: NonNegativeFloat = 0.05
+    contact_element: ContactElement | None = None
 
 
 # ------------------------------------------------------------------------------------

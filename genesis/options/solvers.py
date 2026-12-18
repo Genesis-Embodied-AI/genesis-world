@@ -6,6 +6,7 @@ from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator,
 import genesis as gs
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
+from .contact import ContactTabular
 from .options import Options
 
 ############################ Top level: simulator and coupler ############################
@@ -399,6 +400,12 @@ class NativeIPCCouplerOptions(BaseCouplerOptions):
         Whether to check initial surfaces for edge-triangle intersections at build time. Disabling it skips build-time
         checking at the cost of accepting intersecting inputs. Pre-step external position changes are always checked.
         Defaults to True.
+    contact_tabular : ContactTabular | None, optional
+        The friction, contact stiffness and adhesion of every pair of contact elements, the entities binding to elements
+        through the ``contact_element`` of their materials. It is then the only source of these parameters, the friction
+        and contact resistance of the materials being ignored, and it alone enables adhesion. If None, each entity takes
+        an element of its own, whose pairs combine the friction and contact resistance of the two materials, without
+        adhesion. Defaults to None.
     """
 
     d_hat: PositiveFloat = 1e-3
@@ -409,6 +416,7 @@ class NativeIPCCouplerOptions(BaseCouplerOptions):
     pcg_max_iterations: PositiveInt = 500
     enable_self_collision: StrictBool = True
     intersection_check: StrictBool = True
+    contact_tabular: ContactTabular | None = None
 
 
 ############################ Solvers inside simulator ############################
