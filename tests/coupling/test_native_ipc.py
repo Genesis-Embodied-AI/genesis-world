@@ -1084,14 +1084,16 @@ def test_contact_tabular_resolution(tmp_path):
     # The copies of a tabular resolve as the tabular, inherited adhesions included, and take its handles
     for tabular_copy in (copy.deepcopy(tabular), tabular.model_copy(deep=True)):
         assert tabular_copy.at(wall, tape) == tabular.at(wall, tape)
-    # A scene exported and loaded back holds the same tabular
+    # A scene holds the tabular as it was given, whatever later changes its caller makes to it, and a scene exported
+    # and loaded back holds the same
+    tabular_given = copy.deepcopy(tabular)
     scene = gs.Scene(coupler_options=gs.options.NativeIPCCouplerOptions(contact_tabular=tabular))
-    scene.export(tmp_path / "tabular.gscene")
-    assert gs.Scene.load(tmp_path / "tabular.gscene").options.coupler.contact_tabular == tabular
     # A row inheriting the adhesion of the default row follows its later changes
     tabular.default_model(friction_rate=0.2, resistance=1e5)
     assert tabular.at(tape, wall).adhesion is None
     assert tabular.at(tape, table).adhesion is not None
+    scene.export(tmp_path / "tabular.gscene")
+    assert gs.Scene.load(tmp_path / "tabular.gscene").options.coupler.contact_tabular == tabular_given
 
     with pytest.raises(gs.GenesisException, match="second and third"):
         tabular.insert(
@@ -1112,6 +1114,23 @@ def test_contact_tabular_resolution(tmp_path):
             tabular.insert(tape, table, friction_rate=friction_rate, resistance=resistance)
     with pytest.raises(gs.GenesisException, match="default row"):
         gs.options.ContactTabular(rows=())
+    # Assigning the elements or the rows checks them as a whole, and a refused value leaves the tabular as it was
+    rows_given = tabular.rows
+    row_self_mixed = gs.options.ContactRow(
+        a_id=tape.id,
+        b_id=tape.id,
+        friction_rate=0.1,
+        resistance=1e5,
+        adhesion=gs.options.Adhesion(Cn=1.0, sticky=(1, 1, 0, 1)),
+    )
+    with pytest.raises(gs.GenesisException, match="second and third"):
+        tabular.rows = (*rows_given, row_self_mixed)
+    with pytest.raises(gs.GenesisException, match="default row"):
+        tabular.rows = tuple(row for row in rows_given if row.b_id > 0)
+    with pytest.raises(gs.GenesisException, match="name"):
+        tabular.create(4)
+    assert tabular.rows == rows_given
+    assert tabular.elements_name == ("default", "tape", "table", "wall")
     with pytest.raises(gs.GenesisException, match="sticky"):
         gs.options.Adhesion(Cn=1.0, sticky=(0, 2, 1, 1))
     with pytest.raises(gs.GenesisException, match="rest_gap_ratio"):
@@ -1478,6 +1497,8 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         scene.step()
         betas_prev = resting_betas()
     assert model.adhesion_slots.key.shape[0] == capacity
+    # The slots counted as used are those holding a pair or an expired one, the expired ones claimed again included
+    assert int(qd_to_numpy(model.adhesion_status.n_used)) == (qd_to_numpy(model.adhesion_slots.key) != -1).sum()
 
     # Lifted off the table, the resting strip releases, and its pairs leave the table once out of contact long enough
     target_poss = strip_resting.get_verts_pos()
@@ -1505,9 +1526,7 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         n_envs=2,
         n_vertices=65537,
         n_triangles=65536,
-        element_pairs=[
-            [tabular.at(element, element_other) for element_other in tabular.elements] for element in tabular.elements
-        ],
+        element_pairs=tabular.resolve(),
     )
     keys = torch.tensor([65536], dtype=torch.int64, device=gs.device)
     betas = torch.tensor([0.5], dtype=gs.tc_float, device=gs.device)

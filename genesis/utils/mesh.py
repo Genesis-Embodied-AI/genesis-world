@@ -2201,7 +2201,8 @@ def create_plane(
 
     # Grid of vertices spanning the plane, split in cells no larger than PLANE_MAX_CELL_SIZE (see its definition)
     vmesh = create_grid(plane_size, tuple(math.ceil(size / PLANE_MAX_CELL_SIZE) for size in plane_size))
-    verts = vmesh.vertices.copy()
+    # The UVs derive from the float32 vertices of the grid, which the mesh holds in float64
+    verts = vmesh.vertices.astype(np.float32)
 
     if double_sided:
         # Add reversed faces for back-facing visibility

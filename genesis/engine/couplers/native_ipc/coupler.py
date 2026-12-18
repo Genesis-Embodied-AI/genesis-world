@@ -36,7 +36,7 @@ from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.fem_solver import FEMSolver
 from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.engine.state_change import StateChange, Tracker
-from genesis.options.contact import ContactTabular
+from genesis.options.contact import ContactRow, ContactTabular
 from genesis.options.solvers import NativeIPCCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, HandlerGroup, field, iter_data
@@ -89,26 +89,43 @@ def _build_auto_contact_tabular(
     body, which has none. A plane contributes neither, its pairs taking the friction and the resistance of the cloth.
     Returns the tabular and the elements of the cloths, of the rigid entities and of the planes.
     """
-    tabular = ContactTabular()
-    cloths_element = [tabular.create(f"cloth_{i}") for i in range(len(cloths_friction_mu))]
-    rigids_element = [tabular.create(f"rigid_{i}") for i in range(len(rigids_friction_mu))]
-    planes_element = [tabular.create(f"plane_{i}") for i in range(n_planes)]
+    n_cloths, n_rigids = len(cloths_friction_mu), len(rigids_friction_mu)
+    tabular = ContactTabular(
+        elements_name=(
+            "default",
+            *(f"cloth_{i}" for i in range(n_cloths)),
+            *(f"rigid_{i}" for i in range(n_rigids)),
+            *(f"plane_{i}" for i in range(n_planes)),
+        )
+    )
+    elements = tabular.elements
+    cloths_element = elements[1 : 1 + n_cloths]
+    rigids_element = elements[1 + n_cloths : 1 + n_cloths + n_rigids]
+    planes_element = elements[1 + n_cloths + n_rigids :]
+    # The rows are gathered first and set at once, which validates the tabular a single time. Every pair lists the
+    # element of lower id first, the cloths preceding the rigid entities and the planes.
+    rows = list(tabular.rows)
     for i, (element, friction_mu, resistance) in enumerate(zip(cloths_element, cloths_friction_mu, cloths_resistance)):
         for element_other, friction_mu_other, resistance_other in zip(
             cloths_element[i:], cloths_friction_mu[i:], cloths_resistance[i:]
         ):
-            tabular.insert(
-                element,
-                element_other,
-                friction_rate=0.5 * (friction_mu + friction_mu_other),
-                resistance=0.5 * (resistance + resistance_other),
+            friction_rate = 0.5 * (friction_mu + friction_mu_other)
+            resistance_pair = 0.5 * (resistance + resistance_other)
+            rows.append(
+                ContactRow(
+                    a_id=element.id, b_id=element_other.id, friction_rate=friction_rate, resistance=resistance_pair
+                )
             )
         for element_other, friction_mu_other in zip(rigids_element, rigids_friction_mu):
-            tabular.insert(
-                element, element_other, friction_rate=0.5 * (friction_mu + friction_mu_other), resistance=resistance
+            friction_rate = 0.5 * (friction_mu + friction_mu_other)
+            rows.append(
+                ContactRow(a_id=element.id, b_id=element_other.id, friction_rate=friction_rate, resistance=resistance)
             )
         for element_other in planes_element:
-            tabular.insert(element, element_other, friction_rate=friction_mu, resistance=resistance)
+            rows.append(
+                ContactRow(a_id=element.id, b_id=element_other.id, friction_rate=friction_mu, resistance=resistance)
+            )
+    tabular.rows = tuple(rows)
     return tabular, cloths_element, rigids_element, planes_element
 
 
@@ -312,8 +329,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             cloths_element = [entity.material.contact_element or tabular.default_element for entity in fem_entities]
             rigids_element = [entity.material.contact_element or tabular.default_element for entity in rigid_entities]
             halfplanes_element = [rigids_element[rigid_entities.index(geom.entity)] for geom in plane_geoms]
-        elements = tabular.elements
-        element_pairs = [[tabular.at(element, element_other) for element_other in elements] for element in elements]
+        element_pairs = tabular.resolve()
         element_pairs_friction_mu = np.array([[pair.friction_rate for pair in row] for row in element_pairs])
         element_pairs_resistance = np.array([[pair.resistance for pair in row] for row in element_pairs])
 
