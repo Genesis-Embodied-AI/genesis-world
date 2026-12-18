@@ -1721,19 +1721,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def detect_collision(self, env_idx: int = 0) -> np.ndarray:
         # TODO: support batching
+        if self.collider._n_valid_geom_pairs == 0:
+            return np.empty((0, 2), dtype=gs.np_int)
         self._detect_collision()
 
-        collider_state = self.collider.collider_state
-        n_contacts = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
-        collision_pairs = np.empty((n_contacts, 2), dtype=np.int32)
-        collision_pairs[:, 0] = qd_to_numpy(
-            collider_state.contact_data.geom_a_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
+        envs_idx = env_idx if self.n_envs > 0 else None
+        contacts = self.collider.get_contacts(
+            as_tensor=True, to_torch=False, keep_batch_dim=True, envs_idx=envs_idx, copy=None
         )
-        collision_pairs[:, 1] = qd_to_numpy(
-            collider_state.contact_data.geom_b_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
-        )
-
-        return collision_pairs
+        return np.stack((contacts["geom_a"][0], contacts["geom_b"][0]), axis=1)
 
     def _constraint_force_grad(self):
         """

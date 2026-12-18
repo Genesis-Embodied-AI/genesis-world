@@ -1,6 +1,9 @@
+from itertools import product
+
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -809,6 +812,24 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
                 show_FPS=False,
             ),
             show_viewer=show_viewer,
+        )
+        # A compound body resting on a separate plane triggers link-pair pruning before the pad-ball pair, shifting the
+        # pad-ball contact past n_contacts in contact_data so both backends must read through contact_sort_idx.
+        scene.add_entity(
+            gs.morphs.Plane(
+                pos=(0.0, 0.0, -0.5),
+            ),
+        )
+        sub_boxes = []
+        for sx, sy in product((-1, 0, 1), repeat=2):
+            mesh = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+            mesh.apply_translation((0.1 * sx, 0.1 * sy, 0.0))
+            sub_boxes.append(mesh)
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=sub_boxes,
+                pos=(-2.0, 0.0, -0.5 + 0.05 - 0.002),
+            ),
         )
         pad = scene.add_entity(
             gs.morphs.Box(

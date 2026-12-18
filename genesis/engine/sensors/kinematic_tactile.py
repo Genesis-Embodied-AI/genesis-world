@@ -118,9 +118,10 @@ def _kernel_build_sensor_contact_idx(
         i_l = sensors_link_idx[i_s]
         n_contacts_added = gs.qd_int(0)
         n_contacts = collider_state.n_contacts[i_b]
-        for i_c in range(n_contacts):
+        for i_c_ in range(n_contacts):
             if n_contacts_added >= max_contacts_per_sensor:
                 break
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
             i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
             i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             is_on_a = i_la == i_l and not _func_is_link_filtered(i_s, i_lb, filter_links_idx)
@@ -158,7 +159,8 @@ def _kernel_build_sensor_geom_idx(
         i_l = sensors_link_idx[i_s]
         n_geoms_added = gs.qd_int(0)
         n_contacts = collider_state.n_contacts[i_b]
-        for i_c in range(n_contacts):
+        for i_c_ in range(n_contacts):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
             i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
             i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             # A self-contact (sensor link on both sides) is deduped naturally below.
