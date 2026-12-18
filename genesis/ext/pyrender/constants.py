@@ -7,7 +7,7 @@ DEFAULT_Z_FAR = 100.0
 DEFAULT_SCENE_SCALE = 5.0
 """The size of the scene that the camera of the viewer frames at first, in meters."""
 MAX_N_LIGHTS = 4
-"""The maximum number of lights casting shadows in one environment (see 'set_light' in jit_render.py)."""
+"""The maximum number of lights casting shadows in a scene (see 'set_light' in jit_render.py)."""
 TARGET_OPEN_GL_MAJOR = 4
 """The major version of the OpenGL context requested first."""
 TARGET_OPEN_GL_MINOR = 2
@@ -113,11 +113,24 @@ class TexChannels(IntEnum):
 
 
 class LightType:
-    """The kind of a light, as the compiled passes read it."""
+    """The kind of a light, which selects the array of its shadow maps in the compiled passes."""
 
     DIRECTIONAL = 0
     POINT = 1
     SPOT = 2
+
+
+LIGHT_KIND_AREA = 3
+"""The kind that the shader reads for an area light, whose shadow maps are those of a point light."""
+
+
+class AreaShape:
+    """The shape of the emitting surface of an area light, as the shader reads it."""
+
+    RECTANGLE = 0
+    DISC = 1
+    SPHERE = 2
+    TUBE = 3
 
 
 LIGHTS_UNIFORM = ("directional_lights", "point_lights", "spot_lights")

@@ -671,10 +671,11 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             intensity = light_config.get("intensity", 1.0)
             if light_config.get("type", "directional") == "point":
                 pos = light_config.get("pos", (0.0, 0.0, 5.0))
-                self.context.add_light(PointLight(pos=pos, color=color, intensity=Candela(intensity)))
+                light = PointLight(pos=pos, color=color, intensity=Candela(intensity))
             else:
                 direction = light_config.get("dir", (0.0, 0.0, -1.0))
-                self.context.add_light(DirectionalLight(dir=direction, color=color, intensity=intensity))
+                light = DirectionalLight(dir=direction, color=color, intensity=intensity)
+            self.context.add_light(light, light.emission(light.intensity), light.color)
 
         camera_wrapper = self._camera_wrappers[i_s]
         self.renderer.add_camera(camera_wrapper)

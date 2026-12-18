@@ -135,7 +135,16 @@ class ViewerOptions(Options):
             self.enable_default_keybinds = False
 
 
-class LightIntensity(Options):
+class _ValueOptions(Options):
+    """Options holding a single value, which goes positionally when written by hand and by keyword from a mapping."""
+
+    def __init__(self, value: float | None = None, /, **data: Any) -> None:
+        if value is not None:
+            data["value"] = value
+        super().__init__(**data)
+
+
+class LightIntensity(_ValueOptions):
     """
     The intensity of a light in a given unit (see Lux, Lumen, Candela, Nit and EV100).
 
@@ -147,12 +156,6 @@ class LightIntensity(Options):
 
     unit: StrEnumType[gs.light_unit]
     value: ValidFloat
-
-    def __init__(self, value: float | None = None, /, **data: Any) -> None:
-        # The value goes positionally when written by hand, and by keyword when validated from a mapping
-        if value is not None:
-            data["value"] = value
-        super().__init__(**data)
 
 
 class Lux(LightIntensity):
@@ -201,7 +204,7 @@ else:
     AreaIntensityType = NonNegativeFloat | Annotated[Lumen | Nit | EV100, Field(discriminator="unit")]
 
 
-class Kelvin(Options):
+class Kelvin(_ValueOptions):
     """
     The color of the light of a black body at a temperature, such as 2700 K for a warm bulb or 6500 K for daylight.
 
@@ -212,11 +215,6 @@ class Kelvin(Options):
     """
 
     value: Annotated[ValidFloat, Field(ge=1667.0, le=25000.0)]
-
-    def __init__(self, value: float | None = None, /, **data: Any) -> None:
-        if value is not None:
-            data["value"] = value
-        super().__init__(**data)
 
     @property
     def rgb(self) -> tuple[float, float, float]:
@@ -255,13 +253,26 @@ class LightOptions(Options):
     """The options every kind of light shares (see DirectionalLight, PointLight, SpotLight and AreaLight)."""
 
     color: UnitIntervalVec3Type | Kelvin = (1.0, 1.0, 1.0)
-    shadow: StrictBool | None = None
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         # Every reader of the intensity sees a unit class, a float being lux on a directional light and lumen elsewhere
         if isinstance(self.intensity, float):
             self.intensity = Lux(self.intensity) if isinstance(self, DirectionalLight) else Lumen(self.intensity)
+
+    def emission(self, intensity: LightIntensity) -> float:
+        """
+        Return an intensity of the light in the unit its kind emits in: lux for a directional light, candela for a point
+        or a spot light, and nit for an area light.
+
+        A flux in lumen spreads over the full sphere around a point or a spot light. EV100 reads as 2**(EV100 - 3)
+        candela, or nit for an area light.
+        """
+        if isinstance(intensity, EV100):
+            return 2.0 ** (intensity.value - 3.0)
+        if isinstance(intensity, Lumen):
+            return intensity.value / (4.0 * np.pi)
+        return intensity.value
 
 
 class DirectionalLight(LightOptions):
@@ -279,10 +290,6 @@ class DirectionalLight(LightOptions):
         rasterizer draws sharp shadows whatever its value. Defaults to 0.
     color : tuple of float, shape (3,) | Kelvin, optional
         The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
-    shadow : bool | None, optional
-        Whether the light casts shadows. Each shadow costs a render of the scene from the light, and the rasterizer draws
-        the shadows of 4 lights at most in each environment. None casts them while that budget allows, and True past it
-        raises when the scene builds. Defaults to None.
     """
 
     type: Literal["directional"] = "directional"
@@ -321,8 +328,6 @@ class PointLight(PositionedLight):
         Defaults to None.
     color : tuple of float, shape (3,) | Kelvin, optional
         The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
-    shadow : bool | None, optional
-        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["point"] = "point"
@@ -355,8 +360,6 @@ class SpotLight(PositionedLight):
         The path of an image projected by the light, as a gobo does. The rasterizer refuses it. Defaults to None.
     color : tuple of float, shape (3,) | Kelvin, optional
         The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
-    shadow : bool | None, optional
-        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["spot"] = "spot"
@@ -376,14 +379,12 @@ class SpotLight(PositionedLight):
                 "axis of the cone."
             )
             # The frame the rasterizer built from 'dir', so that the light renders the same
-            self.quat = tuple(gu.R_to_quat(gu.z_up_to_R(-np.array(self.dir))))
+            self.quat = tuple(gu.R_to_quat(gu.z_up_to_R(-np.array(self.dir))).tolist())
             self.dir = None
         if self.cutoff is not None:
             if self.model_fields_set & {"inner_angle", "outer_angle"}:
                 gs.raise_exception("'cutoff' is deprecated and replaced by 'outer_angle'. Set only the latter.")
-            gs.logger.warning(
-                "'cutoff' is deprecated. Use 'outer_angle=cutoff' with 'inner_angle=0.0', which render the same."
-            )
+            gs.logger.warning("'cutoff' is deprecated. Use 'outer_angle=cutoff' with 'inner_angle=0.0'.")
             self.inner_angle, self.outer_angle, self.cutoff = 0.0, self.cutoff, None
         if self.inner_angle >= self.outer_angle:
             gs.raise_exception(
@@ -440,6 +441,11 @@ class Rectangle(Options):
     height: PositiveFloat = 1.0
     barn_doors: BarnDoors | None = None
 
+    @property
+    def area(self) -> float:
+        """The area of the emitting surface, in square meters."""
+        return self.width * self.height
+
 
 class Disc(Options):
     """
@@ -454,6 +460,11 @@ class Disc(Options):
     type: Literal["disc"] = "disc"
     radius: PositiveFloat | PositiveVec2FType = 0.5
 
+    @property
+    def area(self) -> float:
+        """The area of the emitting surface, in square meters."""
+        return np.pi * np.prod(np.broadcast_to(self.radius, 2))
+
 
 class Sphere(Options):
     """
@@ -467,6 +478,16 @@ class Sphere(Options):
 
     type: Literal["sphere"] = "sphere"
     radius: PositiveFloat | PositiveVec3FType = 0.5
+
+    @property
+    def area(self) -> float:
+        """
+        The area of the emitting surface, in square meters.
+
+        The area of an ellipsoid follows the approximation of Knud Thomsen, exact for a sphere, within 1.1% otherwise.
+        """
+        a_p, b_p, c_p = np.broadcast_to(self.radius, 3) ** 1.6075
+        return 4.0 * np.pi * ((a_p * b_p + a_p * c_p + b_p * c_p) / 3.0) ** (1.0 / 1.6075)
 
 
 class Tube(Options):
@@ -485,6 +506,16 @@ class Tube(Options):
     length: PositiveFloat = 1.0
     radius: PositiveFloat | PositiveVec2FType = 0.05
 
+    @property
+    def area(self) -> float:
+        """
+        The area of the emitting surface, the side of the cylinder without its ends, in square meters.
+
+        The perimeter of an elliptic section follows the approximation of Ramanujan, exact for a circle.
+        """
+        a, b = np.broadcast_to(self.radius, 2)
+        return self.length * np.pi * (3.0 * (a + b) - np.sqrt((3.0 * a + b) * (a + 3.0 * b)))
+
 
 if TYPE_CHECKING:
     AreaShapeType = Mapping[str, Any] | Rectangle | Disc | Sphere | Tube
@@ -496,17 +527,19 @@ class AreaLight(PositionedLight):
     """
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
-    The rasterizer refuses it.
+    The rasterizer lights a surface with the light of the shape seen from it, and draws hard shadows cast from the
+    center of the shape. It ignores the spread and the barn doors.
 
     Parameters
     ----------
     intensity : float | Lumen | Nit | EV100, optional
-        The intensity of the light, a float being its luminous flux in lumen. Defaults to Lumen(1.0).
+        The intensity of the light, a float being its luminous flux in lumen. A flux leaves one side of a flat shape,
+        and the whole surface of a sphere or a tube. Defaults to Lumen(1.0).
     shape : Rectangle | Disc | Sphere | Tube, optional
         The emitting surface, with its dimensions. Defaults to a 1 m square.
     spread : Spread | None, optional
         A cone the light emits within. None for the full hemisphere of a flat shape. Barn doors and a spread exclude
-        each other. Defaults to None.
+        each other. The rasterizer ignores it. Defaults to None.
     pos : tuple of float, shape (3,), optional
         The position of the center of the light, in the frame of each environment. Defaults to (0, 0, 0).
     quat : tuple of float, shape (4,), optional
@@ -518,8 +551,6 @@ class AreaLight(PositionedLight):
         The path of an image modulating the light across its surface. Defaults to None.
     color : tuple of float, shape (3,) | Kelvin, optional
         The color of the light, each channel in [0, 1], or a temperature. Defaults to white.
-    shadow : bool | None, optional
-        Whether the light casts shadows (see DirectionalLight). Defaults to None.
     """
 
     type: Literal["area"] = "area"
@@ -531,6 +562,12 @@ class AreaLight(PositionedLight):
         super().model_post_init(context)
         if self.spread is not None and isinstance(self.shape, Rectangle) and self.shape.barn_doors is not None:
             gs.raise_exception("An area light takes barn doors or a spread, not both.")
+
+    def emission(self, intensity: LightIntensity) -> float:
+        # A flux in lumen leaves the emitting surface as a lambertian emitter, which gives out pi times its luminance
+        if isinstance(intensity, Lumen):
+            return intensity.value / (np.pi * self.shape.area)
+        return super().emission(intensity)
 
 
 DEFAULT_LIGHT = DirectionalLight(dir=(-1.0, -1.0, -1.0), intensity=5.0)
@@ -659,7 +696,8 @@ class VisOptions(Options):
     show_cameras : bool
         Whether to render the cameras added to the scene, together with their frustums. Default to False.
     shadow : bool
-        Whether to render shadow. Defaults to True.
+        Whether to render shadows. Each light casting shadows costs a render of the scene from it, and the rasterizer
+        draws the shadows of the first 4 lights that the scene declares. Defaults to True.
     plane_reflection : bool
         Whether a plane mirrors the scene in the rasterizer, as much as the reflectance of its surface gives and blurred
         by its roughness. It costs one more render of the scene per frame of each camera. Defaults to False.

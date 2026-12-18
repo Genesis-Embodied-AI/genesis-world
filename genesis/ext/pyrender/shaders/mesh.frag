@@ -79,11 +79,11 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, after a header texel holding their number and that of the rendered environments. Four texels
-// per light hold its position and kind (0 directional, 1 point, 2 spot), its direction and the scale of the falloff of
-// a spot light, its radiance and the offset of that falloff, then its range, 0 for none. Then one texel per environment
-// holds the start and the number of its entries in the table that follows, each entry holding the index of a light the
-// environment holds and the slot of its shadow maps there, -1 for none (see 'JITRenderer.set_light').
+// The lights of the scene, after a header texel holding their number. Five texels per light hold its position and kind
+// (0 directional, 1 point, 2 spot, 3 area), its direction (the -z axis of the light) and the scale of the falloff of a
+// spot light, its x axis and the offset of that falloff, then its range (0 for none), the slot of its shadow maps (-1
+// for none), the shape and the area of an area light (see 'AreaShape' in constants.py), then the dimensions of that
+// shape. Then one texel per environment and light holds the radiance of the light there (see 'JITRenderer.set_light').
 uniform samplerBuffer lights;
 // The environment whose lights the pass reads, the first one in a pass drawing the environments side by side
 uniform int lights_row;
@@ -386,29 +386,67 @@ void main()
     // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
     // under the directional lights, and the ambient light below it
     vec3 sky = ambient_light;
-    vec4 header = texelFetch(lights, 0);
-    int n_lights = int(header.x);
-    int entries_start = 1 + 4 * n_lights + int(header.y);
-    vec4 env_entries = texelFetch(lights, 1 + 4 * n_lights + lights_row);
-    for (int k = 0; k < int(env_entries.y); k++) {
-        vec4 entry = texelFetch(lights, entries_start + int(env_entries.x) + k);
-        int texel = 1 + 4 * int(entry.x);
-        int shadow_slot = int(entry.y);
+    int n_lights = int(texelFetch(lights, 0).x);
+    for (int i = 0; i < n_lights; i++) {
+        int texel = 1 + 5 * i;
         vec4 position_kind = texelFetch(lights, texel);
         vec4 direction_scale = texelFetch(lights, texel + 1);
-        vec4 radiance_offset = texelFetch(lights, texel + 2);
-        float range = texelFetch(lights, texel + 3).x;
+        vec4 x_axis_offset = texelFetch(lights, texel + 2);
+        vec4 range_slot_shape_area = texelFetch(lights, texel + 3);
+        float range = range_slot_shape_area.x;
+        int shadow_slot = int(floor(range_slot_shape_area.y + 0.5));
         int kind = int(position_kind.w + 0.5);
-        vec3 radiance = radiance_offset.xyz;
+        // An area light casts the shadows of a point light at its center
+        int shadow_kind = kind == 3 ? 1 : kind;
+        vec3 radiance = texelFetch(lights, 1 + 5 * n_lights + lights_row * n_lights + i).xyz;
         vec3 l = normalize(-1.0 * direction_scale.xyz); // Vector towards light
         float dist = 0.0;
         if (kind == 0) {
             sky += 0.5 * radiance * max(-direction_scale.z, 0.0) / PI;
+        } else if (kind == 3) {
+            // An area light lights the point as a point light standing at the closest point of its shape, with the
+            // intensity of the shape seen from the point: its luminance times its area projected along the direction
+            // to the point. Dividing by the squared distance plus that area over pi keeps the irradiance below pi times
+            // the luminance, its value next to an infinite emitting plane, and makes it exact on the axis of a disc.
+            vec3 z_axis = -direction_scale.xyz;
+            mat3 light_rot = mat3(x_axis_offset.xyz, cross(z_axis, x_axis_offset.xyz), z_axis);
+            vec3 p = transpose(light_rot) * (frag_position - position_kind.xyz);
+            int shape = int(range_slot_shape_area.z + 0.5);
+            vec3 dims = texelFetch(lights, texel + 4).xyz;
+            vec3 closest = vec3(0.0);
+            if (shape == 0) {
+                closest.xy = clamp(p.xy, -dims.xy, dims.xy);
+            } else if (shape == 1) {
+                vec2 q = p.xy / dims.xy;
+                closest.xy = dims.xy * q / max(length(q), 1.0);
+            } else if (shape == 2) {
+                vec3 q = p / dims;
+                closest = dims * q / max(length(q), 1e-6);
+            } else {
+                vec2 q = p.yz / dims.yz;
+                closest = vec3(clamp(p.x, -dims.x, dims.x), dims.yz * q / max(length(q), 1e-6));
+            }
+            // The direction from the shape to the point, zero for a point on the shape, which it then leaves unlit
+            vec3 u = (p - closest) / max(length(p - closest), 1e-6);
+            float area_seen;
+            if (shape <= 1) {
+                area_seen = range_slot_shape_area.w * max(-u.z, 0.0);
+            } else if (shape == 2) {
+                area_seen = PI * dims.x * dims.y * dims.z * length(u / dims);
+            } else {
+                area_seen = 4.0 * dims.x * length(vec2(dims.y * u.z, dims.z * u.y));
+            }
+            vec3 to_light = light_rot * closest + position_kind.xyz - frag_position;
+            dist = length(to_light);
+            l = to_light / max(dist, 1e-6);
+            radiance *= area_seen / (dist * dist + area_seen / PI);
         } else {
             vec3 to_light = position_kind.xyz - frag_position;
             dist = length(to_light);
             l = to_light / dist;
             radiance /= dist * dist;
+        }
+        if (kind != 0) {
             if (range > 0.0) {
                 // The inverse square falloff, brought smoothly to zero at the range of the light, as glTF defines it
                 float range_ratio = dist / range;
@@ -418,17 +456,17 @@ void main()
             if (kind == 2) {
                 // The falloff across the cone, as glTF defines it
                 float cd = clamp(dot(direction_scale.xyz, -l), 0.0, 1.0);
-                float falloff = clamp(cd * direction_scale.w + radiance_offset.w, 0.0, 1.0);
+                float falloff = clamp(cd * direction_scale.w + x_axis_offset.w, 0.0, 1.0);
                 radiance *= falloff * falloff;
             }
         }
         vec3 res = compute_brdf(n, v, l, roughness, metallic, f0, c_diff, base_color.rgb, radiance);
 
-        // The shadow maps of a slot are read by a constant index, which every driver accepts for an array of samplers
+        // GLSL 3.30 indexes an array of samplers by a constant alone, so each loop tests its slot against the light's
         float nl = clamp(dot(n, l), 0.0, 1.0);
 #ifdef DIRECTIONAL_LIGHT_SHADOWS
         for (int s = 0; s < MAX_DIRECTIONAL_LIGHTS; s++) {
-            if (kind == 0 && s == shadow_slot) {
+            if (shadow_kind == 0 && s == shadow_slot) {
                 float shadow = shadow_calc(directional_lights[s].light_matrix, directional_lights[s].shadow_map, nl);
                 vec3 transmitted = transmittance_calc(
                     directional_lights[s].light_matrix, directional_lights[s].transmittance_map, nl
@@ -439,7 +477,7 @@ void main()
 #endif
 #ifdef POINT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
-            if (kind == 1 && s == shadow_slot) {
+            if (shadow_kind == 1 && s == shadow_slot) {
                 vec3 light_to_frag = frag_position - position_kind.xyz;
                 float bias = max(0.05 * (1.0 - dot(n, l)), 0.005);
                 float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
@@ -451,9 +489,11 @@ void main()
 #endif
 #ifdef SPOT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
-            if (kind == 2 && s == shadow_slot) {
+            if (shadow_kind == 2 && s == shadow_slot) {
                 float shadow = shadow_calc(spot_lights[s].light_matrix, spot_lights[s].shadow_map, nl);
-                vec3 transmitted = transmittance_calc(spot_lights[s].light_matrix, spot_lights[s].transmittance_map, nl);
+                vec3 transmitted = transmittance_calc(
+                    spot_lights[s].light_matrix, spot_lights[s].transmittance_map, nl
+                );
                 res *= (1.0 - shadow) * transmitted;
             }
         }

@@ -624,7 +624,7 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self.owner = owner
         # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
         self.dynamic_textures: DynamicTextures | None = None
-        # The lights the scoped context declares, None for one declaring none
+        # The lights of the scene, which its own scoped context alone holds (see 'SceneScopedRenderContext')
         self.lights: Lights | None = None
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
@@ -862,12 +862,14 @@ def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | 
 
 
 class Lights(NamedTuple):
-    """The lights of a scene, each in some of its environments, which the rasterizer draws."""
+    """The lights of a scene, in every environment, which the rasterizer draws."""
 
     options: "tuple[LightOptions, ...]"
     """The options of each light, in the order the scene declares them."""
-    envs_mask: np.ndarray
-    """Whether each environment holds each light, one row per environment, a single row without parallel ones."""
+    emissions: np.ndarray
+    """The emission of each light in each environment (see ``LightOptions.emission``), one row per environment."""
+    colors: np.ndarray
+    """The color of each light in each environment in linear RGB, one row per environment."""
     exposure: float
     """The exposure the lights are seen with, in stops (see ``VisOptions.exposure``)."""
 

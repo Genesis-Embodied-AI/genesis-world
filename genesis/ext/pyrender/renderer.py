@@ -271,11 +271,10 @@ class Renderer:
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
                 shadow_map_revision = (scene.revision, i_b, self.jit.view)
-                # A light with no shadow slot in the environment drawn needs no shadow map (see 'JITRenderer.set_light')
-                shadow_slot = self.jit.lights_shadow_slot[max(i_b, 0)]
+                # A light with no shadow slot needs no shadow map (see 'JITRenderer.set_light')
                 for light_node in scene.light_nodes:
                     light = light_node.light
-                    if shadow_slot[self.jit.lights_idx_by_node[light_node]] < 0:
+                    if self.jit.lights_shadow_slot[self.jit.lights_idx_by_node[light_node]] < 0:
                         continue
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_b)
@@ -801,7 +800,7 @@ class Renderer:
 
         return program
 
-    def _get_primitive_program(self, primitive, flags, program_flags):
+    def _get_primitive_program(self, primitive, flags, program_flags, shadow_max):
         vertex_shader = None
         fragment_shader = None
         geometry_shader = None
@@ -891,14 +890,14 @@ class Renderer:
             defines["SPOT_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
-        # The arrays of shadow maps hold the slots of the lights casting shadows, with one slot at least (see 'set_light'
-        # in jit_render.py)
+        # The arrays of shadow maps hold the shadow slots of the lights, with one slot at least (see 'set_light' in
+        # jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
             ("MAX_POINT_LIGHTS", LightType.POINT),
             ("MAX_SPOT_LIGHTS", LightType.SPOT),
         ):
-            defines[name] = max(self.jit.lights_shadow_max[light_type], 1)
+            defines[name] = max(shadow_max[light_type], 1)
 
         # Set up vertex normal defines
         if program_flags & ProgramFlags.VERTEX_NORMALS:

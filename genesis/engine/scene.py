@@ -276,7 +276,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights: list[Light] = [Light(options, None) for options in self.options.vis.lights or ()]
+        self._lights: list[Light] = [Light(options) for options in self.options.vis.lights or ()]
 
         # visualizer
         self._visualizer = Visualizer(
@@ -617,7 +617,7 @@ class Scene(BuildableMixin, RBC):
             )
 
     @overload
-    def add_light(self, options: LightOptions, *, envs_idx: "IndexType | None" = ...) -> Light: ...
+    def add_light(self, options: LightOptions) -> Light: ...
 
     @overload
     def add_light(
@@ -633,26 +633,22 @@ class Scene(BuildableMixin, RBC):
     ) -> None: ...
 
     @gs.assert_unbuilt
-    def add_light(
-        self, options: LightOptions | None = None, *args, envs_idx: "IndexType | None" = None, **kwargs
-    ) -> Light | None:
+    def add_light(self, options: LightOptions | None = None, *args, **kwargs) -> Light | None:
         """
-        Add a light to every environment of the scene or to some of them, which the rasterizer draws.
+        Add a light to every environment of the scene, which the rasterizer draws.
 
-        The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
-        sensors. A view rendering each environment alone lights it with the lights it holds. The interactive viewer and
-        the cameras showing the environments side by side light all of them with the lights of the first rendered
-        environment (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
-        The batch renderer takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional,
-        castshadow, cutoff, attenuation)`` adds without returning a handle.
+        The light stands at the same pose in every environment, and its handle sets its intensity and its color per
+        environment before the scene builds. The rasterizer draws the lights in the interactive viewer, the cameras of
+        the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments side
+        by side light all of them as the first rendered environment (see ``VisOptions.split_envs``). A scene declaring
+        no light is lit by one white directional light. The batch renderer takes lights of its own, which
+        ``scene.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)`` adds without
+        returning a handle.
 
         Parameters
         ----------
         options : gs.options.vis.LightOptions
             The options of the light, its pose given in the frame of each environment.
-        envs_idx : None | int | array_like, optional
-            The environments holding the light, every environment if None. A scene without parallel environments takes
-            None alone. Defaults to None.
 
         Returns
         -------
@@ -665,27 +661,18 @@ class Scene(BuildableMixin, RBC):
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
                     "with the options of a light, such as 'gs.options.vis.DirectionalLight'."
                 )
-            if envs_idx is not None:
-                gs.raise_exception("BatchRenderer puts its lights in every environment, so it takes no 'envs_idx'.")
             # The first positional argument of the legacy call is 'pos', which may be None
             self.visualizer.add_light(*((options, *args) if options is not None or args else ()), **kwargs)
             return None
 
         if args or kwargs:
-            gs.raise_exception("'scene.add_light(options)' takes 'envs_idx' alone besides the options of the light.")
+            gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
         if not isinstance(self.options.renderer, gs.renderers.Rasterizer):
             gs.raise_exception(
-                "'scene.add_light(options)' is drawn by the rasterizer. Use 'scene.add_mesh_light' with RayTracer, and "
-                "'scene.add_light(pos, dir, ...)' with BatchRenderer."
+                "Only the rasterizer draws the lights of 'scene.add_light(options)'. Use 'scene.add_mesh_light' with "
+                "RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
-        if envs_idx is not None:
-            envs_idx = np.atleast_1d(tensor_to_array(envs_idx) if isinstance(envs_idx, torch.Tensor) else envs_idx)
-            if envs_idx.ndim != 1 or len(envs_idx) == 0 or not np.issubdtype(envs_idx.dtype, np.integer):
-                gs.raise_exception("'envs_idx' of a light is an index or a nonempty sequence of indices.")
-            if (envs_idx < 0).any() or len(np.unique(envs_idx)) < len(envs_idx):
-                gs.raise_exception("'envs_idx' of a light holds distinct nonnegative indices.")
-            envs_idx = tuple(envs_idx.tolist())
-        light = Light(options, envs_idx)
+        light = Light(options)
         self._lights.append(light)
         return light
 
@@ -1084,23 +1071,17 @@ class Scene(BuildableMixin, RBC):
                 center = (np.max(self.envs_offset, axis=0) + np.min(self.envs_offset, axis=0)) / 2.0
                 self.envs_offset -= center
 
-            # 'VisOptions.lights=[]' asks for a scene without any light
+            # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
             lights = self._lights
             if not lights and self.options.vis.lights is None:
-                lights = [Light(DEFAULT_LIGHT, None)]
-            envs_mask = np.zeros((n_envs_, len(lights)), dtype=np.bool_)
-            for i_light, light in enumerate(lights):
-                if light.envs_idx is None:
-                    envs_mask[:, i_light] = True
-                elif n_envs == 0:
-                    gs.raise_exception("'envs_idx' of a light is not supported for a non-parallelized scene.")
-                elif max(light.envs_idx) >= n_envs:
-                    gs.raise_exception(
-                        f"'envs_idx' of a light out of range: {light.envs_idx} for {n_envs} environments."
-                    )
-                else:
-                    envs_mask[light.envs_idx, i_light] = True
-            lights_record = Lights(tuple(light.options for light in lights), envs_mask, self.options.vis.exposure)
+                lights = [Light(DEFAULT_LIGHT)]
+            emissions = np.empty((n_envs_, len(lights)), gs.np_float)
+            colors = np.empty((n_envs_, len(lights), 3), gs.np_float)
+            for i, light in enumerate(lights):
+                emissions[:, i], colors[:, i] = light.build(n_envs)
+            lights_record = Lights(
+                tuple(light.options for light in lights), emissions, colors, self.options.vis.exposure
+            )
 
             # The scoped context registers before the simulator builds, so that the camera sensors building with it
             # read its lights

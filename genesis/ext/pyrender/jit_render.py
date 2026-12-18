@@ -16,6 +16,7 @@ from .constants import (
     BufFlags,
     FLOAT_SZ,
     LIGHT_FIELDS,
+    LIGHT_KIND_AREA,
     LightType,
     MAX_N_LIGHTS,
     ProgramFlags,
@@ -25,7 +26,7 @@ from .constants import (
     UNIFORMS_NAME,
     ViewFlags,
 )
-from .light import DirectionalLight, PointLight, SpotLight
+from .light import AreaLight, DirectionalLight, PointLight, SpotLight
 from .numba_gl_wrapper import GLWrapper
 from .sampler import Sampler
 from .scene import CORNER_INDICES
@@ -208,7 +209,6 @@ def bind_lighting(
     set_uniform_3fv(uniforms_loc[U_AMBIENT_LIGHT], ambient_light, gl)
     # Whether each slot of the array of shadow maps of each kind is bound to the maps of a light
     is_slot_bound = np.zeros((len(LIGHTS_SHADOW_FLAG), MAX_N_LIGHTS), np.bool_)
-    shadow_slot = lights_shadow_slot[max(env_idx, 0)]
     active_texture = 0
     depth_tex = -1
     cube_tex = -1
@@ -217,9 +217,10 @@ def bind_lighting(
 
     for i in range(len(lights_type)):
         light_type = lights_type[i]
-        if shadow_slot[i] >= 0 and flags & LIGHTS_SHADOW_FLAG[light_type]:
-            u = U_LIGHTS + (light_type * MAX_N_LIGHTS + shadow_slot[i]) * N_LIGHT_FIELDS
-            is_slot_bound[light_type, shadow_slot[i]] = True
+        shadow_slot = lights_shadow_slot[i]
+        if shadow_slot >= 0 and flags & LIGHTS_SHADOW_FLAG[light_type]:
+            u = U_LIGHTS + (light_type * MAX_N_LIGHTS + shadow_slot) * N_LIGHT_FIELDS
+            is_slot_bound[light_type, shadow_slot] = True
             # Unit 0 holds the material textures (see the comment below)
             if active_texture == 0:
                 active_texture += 1
@@ -248,9 +249,9 @@ def bind_lighting(
 
     # A draw fails when sampler uniforms of two types point at the same texture unit, and every sampler left unset
     # points at unit 0 along with the material textures (sampler2D). So the shadow samplers (sampler2DShadow,
-    # samplerCube) take units of their own, and the slots that no light of the environment fills point at one of those. A
-    # unit that no light fills holds a placeholder of its type, since a sampler reading no complete texture makes the
-    # draw invalid on some drivers.
+    # samplerCube) take units of their own, and the slots that no light fills point at one of those. A unit that no
+    # light fills holds a placeholder of its type, since a sampler reading no complete texture makes the draw invalid on
+    # some drivers.
     if flags & (RenderFlags_SHADOWS_DIRECTIONAL | RenderFlags_SHADOWS_SPOT) and depth_tex < 0:
         if active_texture == 0:
             active_texture += 1
@@ -446,6 +447,8 @@ class JITRenderer:
         self._lights_buffer = None
         self.lights_tex = 0
         self._is_lights_uploaded = False
+        # The (nodes revision, grid pass) the texels of the lights were gathered for (see 'set_light')
+        self._lights_texels_key = None
         # Whether the rasterizer warned that some lights cast no shadow (see 'set_light')
         self._is_shadows_cap_logged = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
@@ -648,9 +651,9 @@ class JITRenderer:
     def set_light(self, is_grid):
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
 
-        Each rendered environment holds some of the lights (see 'Light.envs_mask'). A pass drawing one environment
-        shades it with the lights it holds, and the grid pass shades every environment with those of the first one
-        (see 'lights' in mesh.frag), standing where that environment is drawn in the grid.
+        Every rendered environment holds every light, with a radiance of its own (see 'Light.color'). The grid pass
+        shades every environment as the first one (see 'lights' in mesh.frag), each light standing where that
+        environment is drawn in the grid.
         """
         scene = self._scene
         light_nodes = scene.light_nodes
@@ -664,10 +667,11 @@ class JITRenderer:
         # The view-projection matrix of the shadow camera of each light, one per face of the cube map of a point light
         self.lights_matrix = np.zeros((n, 6, 4, 4), np.float32)
         self.lights_idx_by_node = {}
-        lights_envs_mask = np.ones((n_envs, n), np.bool_)
-        # Four texels per light: the position and the kind, the direction and the scale of the falloff of a spot light,
-        # the radiance and the offset of that falloff, then the range, 0 for a light reaching every distance
-        lights_texels = np.zeros((n, 4, 4), np.float32)
+        # Five texels per light: the position and the kind, the direction (-z axis of the light) and the scale of the
+        # falloff of a spot light, the x axis and the offset of that falloff, then the range (0 for a light reaching
+        # every distance), the shadow slot, the shape and the area of an area light, then the dimensions of that shape
+        lights_texels = np.zeros((n, 5, 4), np.float32)
+        lights_radiance = np.zeros((n_envs, n, 4), np.float32)
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
@@ -683,14 +687,16 @@ class JITRenderer:
             self.lights_type[i] = light.light_type
             self.lights_pos[i] = pose[:3, 3]
             light_dir = -pose[:3, 2]
-            if light.envs_mask is not None:
-                lights_envs_mask[:, i] = light.envs_mask
             lights_texels[i, 0, :3] = self.lights_pos[i]
-            lights_texels[i, 0, 3] = light.light_type
+            lights_texels[i, 0, 3] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
             lights_texels[i, 1, :3] = light_dir
-            lights_texels[i, 2, :3] = light.intensity * light.color
+            lights_texels[i, 2, :3] = pose[:3, 0]
             if not isinstance(light, DirectionalLight) and light.range is not None:
                 lights_texels[i, 3, 0] = light.range
+            if isinstance(light, AreaLight):
+                lights_texels[i, 3, 2:] = light.shape, light.area
+                lights_texels[i, 4, :3] = light.dimensions
+            lights_radiance[:, i, :3] = np.asarray(light.intensity)[..., None] * light.color
 
             if light.shadow_texture is not None:
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
@@ -730,49 +736,34 @@ class JITRenderer:
                 camera = OrthographicCamera(xmag=radius, ymag=radius, znear=0.01 * scene_scale, zfar=10 * scene_scale)
             self.lights_matrix[i, 0] = camera.get_projection_matrix() @ np.linalg.inv(pose)
 
-        # The slot of the shadow maps of each light in the array of its kind in each environment, -1 for none. The
-        # shaders declare the arrays of every kind, sized by the most slots of that kind that one environment fills,
-        # which all share the texture units of every driver with the material textures. So a light casting shadows
-        # takes a slot of its kind in each environment holding it while the arrays hold at most 'MAX_N_LIGHTS' slots
-        # in all. The lights requiring shadows take their slots first, which the rasterizer context guarantees they
-        # all get (see 'on_lights' in rasterizer_context.py), then the others in the order the scene declares them.
-        self.lights_shadow_slot = np.full((n_envs, n), -1, np.int32)
-        self.lights_shadow_max = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
-        envs_n_shadowed = np.zeros((n_envs, len(LIGHTS_SHADOW_FLAG)), np.int32)
-        is_shadow_dropped = False
-        lights_shadow = [node.light.shadow for node in light_nodes]
-        for i in sorted(range(n), key=lambda i: lights_shadow[i] is not True):
-            light_type = self.lights_type[i]
-            if lights_shadow[i] is False:
-                continue
-            envs_mask = lights_envs_mask[:, i]
-            n_shadowed_max = max(self.lights_shadow_max[light_type], envs_n_shadowed[envs_mask, light_type].max() + 1)
-            if self.lights_shadow_max.sum() - self.lights_shadow_max[light_type] + n_shadowed_max > MAX_N_LIGHTS:
-                is_shadow_dropped = True
-                continue
-            self.lights_shadow_slot[envs_mask, i] = envs_n_shadowed[envs_mask, light_type]
-            envs_n_shadowed[envs_mask, light_type] += 1
-            self.lights_shadow_max[light_type] = n_shadowed_max
-        if is_shadow_dropped and not self._is_shadows_cap_logged:
+        # The slot of the shadow maps of each light in the array of its kind, -1 for none, and the number of slots of
+        # each kind. The arrays share the texture units of every driver with the material textures, so the first
+        # 'MAX_N_LIGHTS' lights that the scene declares get shadow maps, and the others light it without shadows.
+        n_shadowed = min(n, MAX_N_LIGHTS)
+        if n > n_shadowed and not self._is_shadows_cap_logged:
             gs.logger.warning(
-                f"The rasterizer draws the shadows of {MAX_N_LIGHTS} lights per environment at most. The lights declared "
-                "after them light the scene without shadows."
+                f"The rasterizer draws the shadows of the first {MAX_N_LIGHTS} lights of a scene. The {n - n_shadowed} "
+                "lights declared after them light it without shadows."
             )
             self._is_shadows_cap_logged = True
+        self.lights_shadow_slot = np.full(n, -1, np.int32)
+        self.lights_shadow_max = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
+        for i in range(n_shadowed):
+            self.lights_shadow_slot[i] = self.lights_shadow_max[self.lights_type[i]]
+            self.lights_shadow_max[self.lights_type[i]] += 1
+        lights_texels[:, 3, 1] = self.lights_shadow_slot
 
-        # The texels of the buffer texture read by 'lights' in mesh.frag: a header holding the number of lights and of
-        # environments, the texels of each light, the range of its entries in the table below for each environment,
-        # then the table, one entry per light an environment holds, with its index and its shadow slot there
-        envs_n_lights = np.count_nonzero(lights_envs_mask, axis=1)
-        envs_light_start = np.cumsum(envs_n_lights) - envs_n_lights
-        envs_range = np.zeros((n_envs, 4), np.float32)
-        envs_range[:, 0], envs_range[:, 1] = envs_light_start, envs_n_lights
-        envs_idx, lights_idx = np.nonzero(lights_envs_mask)
-        entries = np.zeros((len(lights_idx), 4), np.float32)
-        entries[:, 0], entries[:, 1] = lights_idx, self.lights_shadow_slot[envs_idx, lights_idx]
-        header = np.array(((n, n_envs, 0.0, 0.0),), np.float32)
-        self.lights_texels = np.concatenate((header, lights_texels.reshape((-1, 4)), envs_range, entries))
-        self._is_lights_uploaded = False
+        # The texels of the buffer texture read by 'lights' in mesh.frag: a header holding the number of lights, the
+        # texels of each light, then the radiance of each light in each environment. They follow the poses of the
+        # lights alone, so that the light setup following the bounds of the scene at every step uploads nothing.
+        texels_key = (scene.nodes_revision, is_grid)
+        if self._lights_texels_key != texels_key:
+            header = np.array(((n, n_envs, 0.0, 0.0),), np.float32)
+            self.lights_texels = np.concatenate(
+                (header, lights_texels.reshape((-1, 4)), lights_radiance.reshape((-1, 4)))
+            )
+            self._lights_texels_key = texels_key
+            self._is_lights_uploaded = False
 
         return is_textures_ready
 
@@ -993,8 +984,9 @@ class JITRenderer:
 
     def load_programs(self, renderer, flags, program_flags):
         """Return the programs of a pass, resolved once per set of flags and per size of the arrays of shadow maps."""
-        # The arrays of shadow maps that a program declares follow the slots of the lights (see 'set_light')
-        programs_key = (flags, program_flags, *self.lights_shadow_max.tolist())
+        # The arrays of shadow maps that a program declares follow the shadow slots of the lights (see 'set_light')
+        shadow_max = tuple(self.lights_shadow_max.tolist())
+        programs_key = (flags, program_flags, shadow_max)
         if programs_key not in self.programs:
             program_ids = np.zeros_like(self.vao_id)
             uniforms_loc = np.zeros((len(self.vao_id), len(UNIFORMS_NAME)), np.int32)
@@ -1007,7 +999,7 @@ class JITRenderer:
                 # A single floor mirrors the scene, the one the reflection is set up for (see 'reflection_mat')
                 if not self.is_reflective_floor[i]:
                     prim_flags &= ~RenderFlags.REFLECTIVE_FLOOR
-                program = renderer._get_primitive_program(primitive, prim_flags, program_flags)
+                program = renderer._get_primitive_program(primitive, prim_flags, program_flags, shadow_max)
                 program_ids[i] = program._program_id
                 uniforms_loc[i] = program.uniforms_loc
             self.programs[programs_key] = PassPrograms(program_ids, uniforms_loc)
@@ -1114,7 +1106,7 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.float32[:, :, :, :],
-                nb.int32[:, :],
+                nb.int32[:],
                 nb.int32[:],
                 nb.int32,
                 nb.float32[:],
