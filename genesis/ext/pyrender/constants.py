@@ -7,7 +7,7 @@ DEFAULT_Z_FAR = 100.0
 DEFAULT_SCENE_SCALE = 5.0
 """The size of the scene that the camera of the viewer frames at first, in meters."""
 MAX_N_LIGHTS = 4
-"""The maximum number of lights of a scene (see 'set_light' in jit_render.py)."""
+"""The maximum number of lights casting shadows in one environment (see 'set_light' in jit_render.py)."""
 TARGET_OPEN_GL_MAJOR = 4
 """The major version of the OpenGL context requested first."""
 TARGET_OPEN_GL_MINOR = 2
@@ -121,19 +121,13 @@ class LightType:
 
 
 LIGHTS_UNIFORM = ("directional_lights", "point_lights", "spot_lights")
-"""The uniform array of the lights of each kind, in the order of the values of 'LightType'."""
+"""The uniform array of the shadow maps of the lights of each kind, in the order of the values of 'LightType'."""
 LIGHT_FIELDS = (
-    "color",
-    "intensity",
-    "position",
-    "direction",
-    "light_angle_scale",
-    "light_angle_offset",
     "shadow_map",
     "transmittance_map",
     "light_matrix",
 )
-"""The fields of the uniform of a light that the compiled passes set."""
+"""The fields of the uniform of the shadow maps of a light that the compiled passes set."""
 UNIFORMS_NAME = (
     "M",
     "V",
@@ -147,9 +141,8 @@ UNIFORMS_NAME = (
     "screen_size",
     "normal_magnitude",
     "color",
-    "n_directional_lights",
-    "n_point_lights",
-    "n_spot_lights",
+    "lights",
+    "lights_row",
     "material.base_color_factor",
     "material.metallic_factor",
     "material.roughness_factor",

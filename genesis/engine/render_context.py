@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.surfaces import Surface
+    from genesis.options.vis import LightOptions
     from genesis.typing import IndexType
 
 
@@ -623,6 +624,8 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self.owner = owner
         # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
         self.dynamic_textures: DynamicTextures | None = None
+        # The lights the scoped context declares, None for one declaring none
+        self.lights: Lights | None = None
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
@@ -856,6 +859,17 @@ def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | 
     if not variants_idx:
         gs.raise_exception("No variant given.")
     return variants_idx if len(variants_idx) > 1 else variants_idx[0]
+
+
+class Lights(NamedTuple):
+    """The lights of a scene, each in some of its environments, which the rasterizer draws."""
+
+    options: "tuple[LightOptions, ...]"
+    """The options of each light, in the order the scene declares them."""
+    envs_mask: np.ndarray
+    """Whether each environment holds each light, one row per environment, a single row without parallel ones."""
+    exposure: float
+    """The exposure the lights are seen with, in stops (see ``VisOptions.exposure``)."""
 
 
 class _TextureRecord(NamedTuple):
@@ -1719,6 +1733,13 @@ class RenderContext:
         envs_idx = self._envs_idx if envs_idx is None or self._n_envs == 0 else self._sanitize_envs_idx(envs_idx)
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
+
+    def get_lights(self) -> tuple[Lights, ...]:
+        """Return the lights every scoped context declares."""
+        self._make_pending()
+        return tuple(
+            record.scoped_context.lights for record in self._records if record.scoped_context.lights is not None
+        )
 
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""

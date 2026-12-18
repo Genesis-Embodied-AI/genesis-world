@@ -163,7 +163,17 @@ class Visualizer(BuildableMixin, RBC):
         else:
             gs.raise_exception("`add_mesh_light` is specific to raytracer renderer.")
 
-    def add_light(self, pos, dir, color, intensity, directional, castshadow, cutoff, attenuation):
+    def add_light(
+        self,
+        pos,
+        dir,
+        color=(1.0, 1.0, 1.0),
+        intensity=1.0,
+        directional=False,
+        castshadow=True,
+        cutoff=45.0,
+        attenuation=0.0,
+    ):
         if self._batch_renderer is not None:
             self._batch_renderer.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)
         else:

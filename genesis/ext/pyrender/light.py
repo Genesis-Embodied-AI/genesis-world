@@ -28,6 +28,10 @@ class Light(ABC):
         The RGB color of the light, in linear space.
     intensity : float
         The brightness of the light, in lux for a directional light and in candela for a point or a spot light.
+    is_casting_shadow : bool, optional
+        Whether the light casts shadows, within the lights that the renderer gives a shadow map. Defaults to True.
+    envs_mask : (n_envs,) bool, optional
+        Whether each environment holds the light, every environment if None. Defaults to None.
     """
 
     light_type: int
@@ -35,9 +39,11 @@ class Light(ABC):
     shadow_flag: int
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
 
-    def __init__(self, color, intensity):
+    def __init__(self, color, intensity, is_casting_shadow=True, envs_mask=None):
         self.color = format_color_vector(color, 3)
         self.intensity = intensity
+        self.is_casting_shadow = is_casting_shadow
+        self.envs_mask = envs_mask
         self._shadow_texture = None
         self._transmittance_texture = None
         # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
@@ -120,10 +126,20 @@ class PointLight(Light):
         The RGB color of the light, in linear space.
     intensity : float
         The luminous intensity of the light, in candela.
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
+    is_casting_shadow : bool, optional
+        Whether the light casts shadows. Defaults to True.
+    envs_mask : (n_envs,) bool, optional
+        Whether each environment holds the light, every environment if None. Defaults to None.
     """
 
     light_type = LightType.POINT
     shadow_flag = RenderFlags.SHADOWS_POINT
+
+    def __init__(self, color, intensity, range=None, is_casting_shadow=True, envs_mask=None):
+        super().__init__(color, intensity, is_casting_shadow, envs_mask)
+        self.range = range
 
     def generate_shadow_texture(self):
         # The depth cube map is compared texel by texel, while the tint of the light, which varies slowly across a
@@ -142,7 +158,7 @@ class PointLight(Light):
 class SpotLight(Light):
     """A light shining in a cone from its position, whose intensity decays as the inverse square distance.
 
-    The intensity fades from the axis of the cone to its edge.
+    The intensity is full within the inner cone and fades out to zero at the edge of the outer cone.
 
     Parameters
     ----------
@@ -150,16 +166,28 @@ class SpotLight(Light):
         The RGB color of the light, in linear space.
     intensity : float
         The luminous intensity of the light on the axis of its cone, in candela.
-    cone_angle : float
-        The angle between the axis of the cone and its edge, in radians, in (0, pi / 2).
+    inner_cone_angle : float
+        The angle between the axis and the edge of the cone of full intensity, in radians.
+    outer_cone_angle : float
+        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
+    is_casting_shadow : bool, optional
+        Whether the light casts shadows. Defaults to True.
+    envs_mask : (n_envs,) bool, optional
+        Whether each environment holds the light, every environment if None. Defaults to None.
     """
 
     light_type = LightType.SPOT
     shadow_flag = RenderFlags.SHADOWS_SPOT
 
-    def __init__(self, color, intensity, cone_angle):
-        super().__init__(color, intensity)
-        self.cone_angle = cone_angle
+    def __init__(
+        self, color, intensity, inner_cone_angle, outer_cone_angle, range=None, is_casting_shadow=True, envs_mask=None
+    ):
+        super().__init__(color, intensity, is_casting_shadow, envs_mask)
+        self.inner_cone_angle = inner_cone_angle
+        self.outer_cone_angle = outer_cone_angle
+        self.range = range
 
     def generate_shadow_texture(self):
         # The shadow camera of a spot light projects in perspective from a near plane close to the light (see 'Texture')

@@ -666,6 +666,51 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     return kernel / kernel.sum()
 
 
+def temperature_to_color(kelvin: float) -> tuple[float, float, float]:
+    """
+    Return the color of the light of a black body at a temperature, as the ``color`` of a light takes it.
+
+    The color is the chromaticity of the black body in linear sRGB, scaled so that its largest channel is 1, the
+    ``intensity`` of the light setting the brightness. It follows the cubic fit of the Planckian locus by Kang et al.
+    (2002). A channel outside the sRGB gamut, the blue at the lowest temperatures, is clipped to 0.
+
+    Parameters
+    ----------
+    kelvin : float
+        The temperature in kelvin, in [1667, 25000]: about 2700 for an incandescent bulb, 5500 for noon daylight and
+        6500 for an overcast sky.
+
+    Returns
+    -------
+    color : tuple of float, shape (3,)
+        The linear RGB color, each channel in [0, 1].
+    """
+    if not 1667.0 <= kelvin <= 25000.0:
+        raise_exception(f"The temperature of a light lies in [1667, 25000] K, got {kelvin}.")
+    t_inv = 1e3 / kelvin
+    if kelvin <= 4000.0:
+        x = ((-0.2661239 * t_inv - 0.2343589) * t_inv + 0.8776956) * t_inv + 0.179910
+    else:
+        x = ((-3.0258469 * t_inv + 2.1070379) * t_inv + 0.2226347) * t_inv + 0.240390
+    if kelvin <= 2222.0:
+        y = ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683
+    elif kelvin <= 4000.0:
+        y = ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867
+    else:
+        y = ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483
+    # The tristimulus values of unit luminance, then the linear sRGB primaries under the D65 white point
+    xyz = np.array((x / y, 1.0, (1.0 - x - y) / y))
+    xyz_to_rgb = np.array(
+        (
+            (3.2406, -1.5372, -0.4986),
+            (-0.9689, 1.8758, 0.0415),
+            (0.0557, -0.2040, 1.0570),
+        )
+    )
+    rgb = np.clip(xyz_to_rgb @ xyz, 0.0, None)
+    return tuple((rgb / rgb.max()).tolist())
+
+
 def concat_with_tensor(
     tensor: torch.Tensor, value, expand: tuple[int, ...] | None = None, dim: int = 0, flatten: bool = False
 ):

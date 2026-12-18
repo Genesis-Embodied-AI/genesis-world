@@ -3,47 +3,19 @@
 // Structs
 ///////////////////////////////////////////////////////////////////////////////
 
-struct SpotLight {
-    vec3 color;
-    float intensity;
-    vec3 position;
-    vec3 direction;
-    // The falloff across the cone, as glTF defines it: clamp(cos(angle to the axis) * scale + offset, 0, 1) squared
-    float light_angle_scale;
-    float light_angle_offset;
-
-    #ifdef SPOT_LIGHT_SHADOWS
+// The shadow maps of a directional or a spot light
+struct PlanarShadow {
     sampler2DShadow shadow_map;
     // The share of each color of the light that transparent surfaces let through, and the depth of the nearest one
     sampler2D transmittance_map;
     mat4 light_matrix;
-    #endif
 };
 
-struct DirectionalLight {
-    vec3 color;
-    float intensity;
-    vec3 direction;
-
-    #ifdef DIRECTIONAL_LIGHT_SHADOWS
-    sampler2DShadow shadow_map;
-    // The share of each color of the light that transparent surfaces let through, and the depth of the nearest one
-    sampler2D transmittance_map;
-    mat4 light_matrix;
-    #endif
-};
-
-struct PointLight {
-    vec3 color;
-    float intensity;
-    float range;
-    vec3 position;
-
-    #ifdef POINT_LIGHT_SHADOWS
+// The shadow maps of a point light
+struct CubeShadow {
     samplerCube shadow_map;
     // The share of each color of the light that transparent surfaces let through, and the distance of the nearest one
     samplerCube transmittance_map;
-    #endif
 };
 
 struct Material {
@@ -97,12 +69,24 @@ struct PBRInfo {
 // Uniforms
 ///////////////////////////////////////////////////////////////////////////////
 uniform Material material;
-uniform PointLight point_lights[MAX_POINT_LIGHTS];
-uniform int n_point_lights;
-uniform DirectionalLight directional_lights[MAX_DIRECTIONAL_LIGHTS];
-uniform int n_directional_lights;
-uniform SpotLight spot_lights[MAX_SPOT_LIGHTS];
-uniform int n_spot_lights;
+// The shadow maps of the lights casting shadows, by their slot in the array of their kind (see 'JITRenderer.set_light')
+#ifdef DIRECTIONAL_LIGHT_SHADOWS
+uniform PlanarShadow directional_lights[MAX_DIRECTIONAL_LIGHTS];
+#endif
+#ifdef POINT_LIGHT_SHADOWS
+uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
+#endif
+#ifdef SPOT_LIGHT_SHADOWS
+uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
+#endif
+// The lights of the scene, after a header texel holding their number and that of the rendered environments. Four texels
+// per light hold its position and kind (0 directional, 1 point, 2 spot), its direction and the scale of the falloff of
+// a spot light, its radiance and the offset of that falloff, then its range, 0 for none. Then one texel per environment
+// holds the start and the number of its entries in the table that follows, each entry holding the index of a light the
+// environment holds and the slot of its shadow maps there, -1 for none (see 'JITRenderer.set_light').
+uniform samplerBuffer lights;
+// The environment whose lights the pass reads, the first one in a pass drawing the environments side by side
+uniform int lights_row;
 uniform vec3 cam_pos;
 uniform vec3 ambient_light;
 #ifdef REFLECTIVE_FLOOR
@@ -399,77 +383,80 @@ void main()
         n = -n;
     }
 
-    // Loop over lights
-    for (int i = 0; i < n_directional_lights; i++) {
-        vec3 direction = directional_lights[i].direction;
-        vec3 l = normalize(-1.0 * direction);   // Vector towards light
+    // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
+    // under the directional lights, and the ambient light below it
+    vec3 sky = ambient_light;
+    vec4 header = texelFetch(lights, 0);
+    int n_lights = int(header.x);
+    int entries_start = 1 + 4 * n_lights + int(header.y);
+    vec4 env_entries = texelFetch(lights, 1 + 4 * n_lights + lights_row);
+    for (int k = 0; k < int(env_entries.y); k++) {
+        vec4 entry = texelFetch(lights, entries_start + int(env_entries.x) + k);
+        int texel = 1 + 4 * int(entry.x);
+        int shadow_slot = int(entry.y);
+        vec4 position_kind = texelFetch(lights, texel);
+        vec4 direction_scale = texelFetch(lights, texel + 1);
+        vec4 radiance_offset = texelFetch(lights, texel + 2);
+        float range = texelFetch(lights, texel + 3).x;
+        int kind = int(position_kind.w + 0.5);
+        vec3 radiance = radiance_offset.xyz;
+        vec3 l = normalize(-1.0 * direction_scale.xyz); // Vector towards light
+        float dist = 0.0;
+        if (kind == 0) {
+            sky += 0.5 * radiance * max(-direction_scale.z, 0.0) / PI;
+        } else {
+            vec3 to_light = position_kind.xyz - frag_position;
+            dist = length(to_light);
+            l = to_light / dist;
+            radiance /= dist * dist;
+            if (range > 0.0) {
+                // The inverse square falloff, brought smoothly to zero at the range of the light, as glTF defines it
+                float range_ratio = dist / range;
+                float range_falloff = clamp(1.0 - range_ratio * range_ratio * range_ratio * range_ratio, 0.0, 1.0);
+                radiance *= range_falloff * range_falloff;
+            }
+            if (kind == 2) {
+                // The falloff across the cone, as glTF defines it
+                float cd = clamp(dot(direction_scale.xyz, -l), 0.0, 1.0);
+                float falloff = clamp(cd * direction_scale.w + radiance_offset.w, 0.0, 1.0);
+                radiance *= falloff * falloff;
+            }
+        }
+        vec3 res = compute_brdf(n, v, l, roughness, metallic, f0, c_diff, base_color.rgb, radiance);
 
-        // Compute attenuation and radiance
-        float attenuation = directional_lights[i].intensity;
-        vec3 radiance = attenuation * directional_lights[i].color;
-
-        // Compute outbound color
-        vec3 res = compute_brdf(n, v, l, roughness, metallic,
-                                f0, c_diff, base_color.rgb, radiance);
-
-        // Compute shadow
-#ifdef DIRECTIONAL_LIGHT_SHADOWS
-        float nl = clamp(dot(n,l), 0.0, 1.0);
-        float shadow = shadow_calc(directional_lights[i].light_matrix, directional_lights[i].shadow_map, nl);
-        vec3 transmitted = transmittance_calc(
-            directional_lights[i].light_matrix, directional_lights[i].transmittance_map, nl
-        );
-        res = res * (1.0 - shadow) * transmitted;
-#endif
-        color.xyz += res;
-    }
-
-    for (int i = 0; i < n_point_lights; i++) {
-        vec3 position = point_lights[i].position;
-        vec3 l = normalize(position - frag_position); // Vector towards light
-
-        // Compute attenuation and radiance
-        float dist = length(position - frag_position);
-        float attenuation = point_lights[i].intensity / (dist * dist);
-        vec3 radiance = attenuation * point_lights[i].color;
-
-        // Compute outbound color
-        vec3 res = compute_brdf(n, v, l, roughness, metallic,
-                                f0, c_diff, base_color.rgb, radiance);
-
-#ifdef POINT_LIGHT_SHADOWS
-        float bias = max(0.05 * (1.0 - dot(n, l)), 0.005);
-        float shadow = point_PCF(point_lights[i].shadow_map, frag_position - position, bias);
-        vec4 transmittance = texture(point_lights[i].transmittance_map, frag_position - position);
-        vec3 transmitted = dist - bias > transmittance.a * 25.0 ? transmittance.rgb : vec3(1.0);
-        res *= (1.0 - shadow) * transmitted;
-#endif
-
-        color.xyz += res;
-    }
-    for (int i = 0; i < n_spot_lights; i++) {
-        vec3 position = spot_lights[i].position;
-        vec3 l = normalize(position - frag_position); // Vector towards light
-
-        // Compute attenuation and radiance
-        vec3 direction = spot_lights[i].direction;
-        float las = spot_lights[i].light_angle_scale;
-        float lao = spot_lights[i].light_angle_offset;
-        float dist = length(position - frag_position);
-        float cd = clamp(dot(direction, -l), 0.0, 1.0);
-        float attenuation = clamp(cd * las + lao, 0.0, 1.0);
-        attenuation = attenuation * attenuation * spot_lights[i].intensity;
-        attenuation = attenuation / (dist * dist);
-        vec3 radiance = attenuation * spot_lights[i].color;
-
-        // Compute outbound color
-        vec3 res = compute_brdf(n, v, l, roughness, metallic,
-                                f0, c_diff, base_color.rgb, radiance);
-#ifdef SPOT_LIGHT_SHADOWS
+        // The shadow maps of a slot are read by a constant index, which every driver accepts for an array of samplers
         float nl = clamp(dot(n, l), 0.0, 1.0);
-        float shadow = shadow_calc(spot_lights[i].light_matrix, spot_lights[i].shadow_map, nl);
-        vec3 transmitted = transmittance_calc(spot_lights[i].light_matrix, spot_lights[i].transmittance_map, nl);
-        res = res * (1.0 - shadow) * transmitted;
+#ifdef DIRECTIONAL_LIGHT_SHADOWS
+        for (int s = 0; s < MAX_DIRECTIONAL_LIGHTS; s++) {
+            if (kind == 0 && s == shadow_slot) {
+                float shadow = shadow_calc(directional_lights[s].light_matrix, directional_lights[s].shadow_map, nl);
+                vec3 transmitted = transmittance_calc(
+                    directional_lights[s].light_matrix, directional_lights[s].transmittance_map, nl
+                );
+                res *= (1.0 - shadow) * transmitted;
+            }
+        }
+#endif
+#ifdef POINT_LIGHT_SHADOWS
+        for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
+            if (kind == 1 && s == shadow_slot) {
+                vec3 light_to_frag = frag_position - position_kind.xyz;
+                float bias = max(0.05 * (1.0 - dot(n, l)), 0.005);
+                float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
+                vec4 transmittance = texture(point_lights[s].transmittance_map, light_to_frag);
+                vec3 transmitted = dist - bias > transmittance.a * 25.0 ? transmittance.rgb : vec3(1.0);
+                res *= (1.0 - shadow) * transmitted;
+            }
+        }
+#endif
+#ifdef SPOT_LIGHT_SHADOWS
+        for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
+            if (kind == 2 && s == shadow_slot) {
+                float shadow = shadow_calc(spot_lights[s].light_matrix, spot_lights[s].shadow_map, nl);
+                vec3 transmitted = transmittance_calc(spot_lights[s].light_matrix, spot_lights[s].transmittance_map, nl);
+                res *= (1.0 - shadow) * transmitted;
+            }
+        }
 #endif
         color.xyz += res;
     }
@@ -481,13 +468,6 @@ void main()
 #endif
     color.xyz += occlusion * (1.0 - transmission) * base_color.xyz * ambient_light;
 
-    // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
-    // under the directional lights, and the ambient light below it
-    vec3 sky = ambient_light;
-    for (int i = 0; i < n_directional_lights; i++) {
-        float elevation = max(-directional_lights[i].direction.z, 0.0);
-        sky += 0.5 * directional_lights[i].intensity * directional_lights[i].color * elevation / PI;
-    }
     vec3 env = occlusion * mix(ambient_light, sky, smoothstep(-0.1, 0.1, reflect(-v, n).z));
     float nv_env = clamp(abs(dot(n, v)), 0.0, 1.0);
 

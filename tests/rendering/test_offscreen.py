@@ -2382,6 +2382,289 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_light_per_env_rendering(renderer, show_viewer):
+    N_ENVS = 7
+    RES = 64
+    CAM_HEIGHT = 2.0
+    # The patches of the ground in the shadow of the box and away from it, seen from above
+    SHADOW = (slice(30, 34), slice(39, 43))
+    LIT = (slice(30, 34), slice(17, 21))
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            split_envs=True,
+            # Black leaves an environment that no light reaches black
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 3.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    # A slab wholly in view of every camera: software rendering backends misrasterize geometry straddling the edge of
+    # the view
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.0, 1.0, 0.02),
+            pos=(0.0, 0.0, -0.01),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.1),
+            fixed=True,
+        ),
+    )
+    # Environments 0 to 4 hold one light each, the same in all of them, so that the fifth light of the scene casts the
+    # shadow of environment 4. Environment 5 holds none, and environment 6 the same light without shadows.
+    sun = gs.options.vis.DirectionalLight(
+        dir=(1.0, 0.0, -1.0),
+        intensity=2.0,
+    )
+    for i_b in range(5):
+        scene.add_light(sun, envs_idx=i_b)
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(1.0, 0.0, -1.0),
+            intensity=2.0,
+            shadow=False,
+        ),
+        envs_idx=[6],
+    )
+    for envs_idx in ([], [1, 1], [-1]):
+        with pytest.raises(gs.GenesisException):
+            scene.add_light(sun, envs_idx=envs_idx)
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, CAM_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+    )
+    scene.build(n_envs=N_ENVS)
+    rgb = cam.render()[0]
+
+    # No default light shows in a scene declaring lights
+    assert_equal(rgb[5], 0)
+    # Each environment holds its own light alone, with its shadow, which a light leaking into another environment
+    # would brighten
+    for i_b in (1, 2, 3, 4):
+        assert_equal(rgb[i_b], rgb[0])
+    assert_equal(rgb[0][SHADOW], 0)
+    assert_equal(rgb[6][LIT], rgb[0][LIT])
+    assert_equal(rgb[6][SHADOW], rgb[0][LIT])
+
+    for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS)):
+        scene_invalid = gs.Scene(show_viewer=False)
+        scene_invalid.add_light(gs.options.vis.DirectionalLight(), envs_idx=envs_idx)
+        with pytest.raises(gs.GenesisException):
+            scene_invalid.build(n_envs=n_envs)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_light_intensity_units(renderer, show_viewer):
+    # An odd resolution puts the centre of a pixel on the axis of the camera
+    RES = 65
+    CENTRE = RES // 2
+    HEIGHT = 1.0
+    ILLUMINANCE = 2.0
+    # The flux of a light shining in every direction that gives the illuminance at the given distance
+    FLUX = 4.0 * np.pi * HEIGHT**2 * ILLUMINANCE
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            split_envs=True,
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -3.0, 3.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.0, 1.0, 0.02),
+            pos=(0.0, 0.0, -0.01),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
+    )
+    # The same illuminance below each light: a sun, a bulb, and a spot pointing down
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(0.0, 0.0, -1.0),
+            intensity=ILLUMINANCE,
+        ),
+        envs_idx=0,
+    )
+    scene.add_light(
+        gs.options.vis.PointLight(
+            pos=(0.0, 0.0, HEIGHT),
+            intensity=FLUX,
+        ),
+        envs_idx=1,
+    )
+    scene.add_light(
+        gs.options.vis.SpotLight(
+            pos=(0.0, 0.0, HEIGHT),
+            inner_angle=30.0,
+            outer_angle=60.0,
+            intensity=gs.options.vis.Lumen(FLUX),
+        ),
+        envs_idx=2,
+    )
+    # A bulb whose range falls short of the ground, a spot turned upwards, and a bulb whose range reaches the ground
+    scene.add_light(
+        gs.options.vis.PointLight(
+            pos=(0.0, 0.0, HEIGHT),
+            range=0.9 * HEIGHT,
+            intensity=FLUX,
+        ),
+        envs_idx=3,
+    )
+    scene.add_light(
+        gs.options.vis.SpotLight(
+            pos=(0.0, 0.0, HEIGHT),
+            quat=(0.0, 1.0, 0.0, 0.0),
+            intensity=FLUX,
+        ),
+        envs_idx=4,
+    )
+    scene.add_light(
+        gs.options.vis.PointLight(
+            pos=(0.0, 0.0, HEIGHT),
+            range=1.1 * HEIGHT,
+            intensity=FLUX,
+        ),
+        envs_idx=5,
+    )
+    # The same illuminance again, given in the other units: lux, candela, and an exposure value of 2**(EV100 - 3) cd
+    scene.add_light(
+        gs.options.vis.DirectionalLight(
+            dir=(0.0, 0.0, -1.0),
+            intensity=gs.options.vis.Lux(ILLUMINANCE),
+        ),
+        envs_idx=6,
+    )
+    scene.add_light(
+        gs.options.vis.PointLight(
+            pos=(0.0, 0.0, HEIGHT),
+            intensity=gs.options.vis.Candela(HEIGHT**2 * ILLUMINANCE),
+        ),
+        envs_idx=7,
+    )
+    scene.add_light(
+        gs.options.vis.SpotLight(
+            pos=(0.0, 0.0, HEIGHT),
+            inner_angle=30.0,
+            outer_angle=60.0,
+            intensity=gs.options.vis.EV100(3.0 + np.log2(HEIGHT**2 * ILLUMINANCE)),
+        ),
+        envs_idx=8,
+    )
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, 2.0 * HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+    )
+    scene.build(n_envs=9)
+    rgb = cam.render()[0]
+
+    assert_equal(rgb[1:3, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
+    assert_equal(rgb[6:9, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
+    assert_equal(rgb[3:5], 0)
+    assert (rgb[5, CENTRE, CENTRE] > 0).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_light_exposure(renderer, show_viewer):
+    # Each stop of exposure halves the light that reaches the camera, which twice the intensity restores
+    rgbs = []
+    for exposure, intensity in ((0.0, 2.0), (-1.0, 4.0)):
+        scene = gs.Scene(
+            vis_options=gs.options.VisOptions(
+                exposure=exposure,
+                lights=[
+                    gs.options.vis.DirectionalLight(
+                        dir=(-1.0, -1.0, -1.0),
+                        intensity=intensity,
+                    ),
+                    gs.options.vis.PointLight(
+                        pos=(0.5, -0.5, 1.0),
+                        intensity=4.0 * np.pi * intensity,
+                    ),
+                ],
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.0, -3.0, 3.0),
+                camera_lookat=(0.0, 0.0, 0.0),
+            ),
+            renderer=renderer,
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(1.0, 1.0, 0.02),
+                pos=(0.0, 0.0, -0.01),
+                fixed=True,
+            ),
+        )
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=(0.2, 0.2, 0.2),
+                pos=(0.0, 0.0, 0.1),
+                fixed=True,
+            ),
+        )
+        cam = scene.add_camera(
+            res=(64, 64),
+            pos=(1.0, -1.0, 1.5),
+            lookat=(0.0, 0.0, 0.0),
+            fov=40.0,
+        )
+        scene.build()
+        rgbs.append(cam.render()[0])
+    assert_equal(rgbs[1], rgbs[0])
+
+
+@pytest.mark.required
+def test_light_options_validation():
+    gs.options.vis.AreaLight(shape="disc", size=(1.0, 0.5, 0.0))
+    for options_cls, options_kwargs in (
+        (gs.options.vis.SpotLight, {"inner_angle": 30.0, "outer_angle": 30.0}),
+        (gs.options.vis.SpotLight, {"dir": (0.0, 0.0, -1.0), "quat": (1.0, 0.0, 0.0, 0.0)}),
+        (gs.options.vis.DirectionalLight, {"dir": (0.0, 0.0, 0.0)}),
+        (gs.options.vis.PointLight, {"intensity": -1.0}),
+        (gs.options.vis.DirectionalLight, {"intensity": gs.options.vis.Lumen(1.0)}),
+        (gs.options.vis.PointLight, {"intensity": gs.options.vis.Nit(1.0)}),
+        (gs.options.vis.Candela, {"value": -1.0}),
+        (gs.options.vis.AreaLight, {"shape": "sphere", "size": (1.0, 1.0, 0.0)}),
+        (gs.options.vis.AreaLight, {"shape": "rectangle", "size": (1.0, 0.0, 0.0)}),
+        (gs.options.vis.AreaLight, {"shape": "disc", "beam": gs.options.vis.BarnDoors(angle=45.0, length=0.1)}),
+    ):
+        with pytest.raises(gs.GenesisException):
+            options_cls(**options_kwargs)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize(
     "alpha_source, n_envs", [("color", 2), ("image_texture", 2), ("dynamic_texture", 0), ("dynamic_texture", 2)]
 )
@@ -2418,15 +2701,16 @@ def test_surface_opacity_and_transmission(
         light = gs.options.vis.PointLight(
             pos=(3.3, 2.7, 5.9),
             color=(1.0, 1.0, 1.0),
-            intensity=255.0,
+            intensity=4.0 * np.pi * 255.0,
         )
     else:
         light = gs.options.vis.SpotLight(
             pos=(3.3, 2.7, 5.9),
-            dir=(-1.0, -1.0, -2.0),
+            quat=gu.R_to_quat(gu.z_up_to_R(np.array((1.0, 1.0, 2.0)))),
+            inner_angle=0.0,
+            outer_angle=30.0,
             color=(1.0, 1.0, 1.0),
-            intensity=255.0,
-            cutoff=30.0,
+            intensity=4.0 * np.pi * 255.0,
         )
 
     scene = gs.Scene(

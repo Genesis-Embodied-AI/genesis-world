@@ -224,7 +224,7 @@ class Renderer:
         """
         # A pass with the environments drawn side by side moves every environment-instanced primitive by its
         # environment offset (see 'JITRenderer.env_offset_buffer'). A pass rendering the environments one at a time
-        # draws them where they are, so their lighting and shadows are the same in every environment.
+        # draws them where they are, in the frame where the lights of each environment stand.
         is_grid = not is_env_pass(flags)
 
         # Update context with meshes and textures
@@ -271,8 +271,12 @@ class Renderer:
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
                 shadow_map_revision = (scene.revision, i_b, self.jit.view)
+                # A light with no shadow slot in the environment drawn needs no shadow map (see 'JITRenderer.set_light')
+                shadow_slot = self.jit.lights_shadow_slot[max(i_b, 0)]
                 for light_node in scene.light_nodes:
                     light = light_node.light
+                    if shadow_slot[self.jit.lights_idx_by_node[light_node]] < 0:
+                        continue
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_b)
                         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -887,14 +891,14 @@ class Renderer:
             defines["SPOT_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
-        # The light arrays hold the lights of the scene, with one slot at least, so that the samplers of their shadow
-        # and transmittance maps fit in the texture units of every driver along with those of the material
+        # The arrays of shadow maps hold the slots of the lights casting shadows, with one slot at least (see 'set_light'
+        # in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
             ("MAX_POINT_LIGHTS", LightType.POINT),
             ("MAX_SPOT_LIGHTS", LightType.SPOT),
         ):
-            defines[name] = max(np.count_nonzero(self.jit.lights_type == light_type), 1)
+            defines[name] = max(self.jit.lights_shadow_max[light_type], 1)
 
         # Set up vertex normal defines
         if program_flags & ProgramFlags.VERTEX_NORMALS:

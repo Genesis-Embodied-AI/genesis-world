@@ -52,7 +52,9 @@ class Scene:
         self._nodes_revision = 0
 
         self.mesh_nodes = set()
-        self.light_nodes = set()
+        # The light nodes in the order they were added, which picks the lights casting shadows (see 'set_light' in
+        # jit_render.py)
+        self.light_nodes: dict[Node, None] = {}
         self._camera_nodes = set()
         self._main_camera_node = None
         self._bounds = None
@@ -198,7 +200,7 @@ class Scene:
             self.has_meshes_changed = True
             self.mesh_nodes.add(node)
         if node.light is not None:
-            self.light_nodes.add(node)
+            self.light_nodes[node] = None
         if node.camera is not None:
             self._camera_nodes.add(node)
             if self._main_camera_node is None:
@@ -298,7 +300,7 @@ class Scene:
             self.has_meshes_changed = True
             self.mesh_nodes.remove(node)
         if node.light is not None:
-            self.light_nodes.remove(node)
+            del self.light_nodes[node]
         if node.camera is not None:
             self._camera_nodes.remove(node)
             if self._main_camera_node is node:
