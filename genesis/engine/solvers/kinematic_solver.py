@@ -890,9 +890,9 @@ class KinematicSolver(Solver):
     @mutates
     def set_qpos(self, qpos, qs_idx=None, envs_idx=None):
         if gs.use_zerocopy:
-            qpos_view = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
+            qpos_t = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
-            assign_indexed_tensor(qpos_view, mask, qpos)
+            assign_indexed_tensor(qpos_t, mask, qpos)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
@@ -1244,8 +1244,8 @@ class KinematicSolver(Solver):
             for member, data in ((targets.pos, poss), (targets.quat, quats)):
                 member = qd_to_torch(member, copy=False)
                 member[:n_links, envs_idx] = data
-            target_init_qpos = qd_to_torch(targets.init_qpos, copy=False)
-            target_init_qpos[:n_qs, envs_idx] = init_qpos.T
+            init_qpos_t = qd_to_torch(targets.init_qpos, copy=False)
+            init_qpos_t[:n_qs, envs_idx] = init_qpos.T
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:

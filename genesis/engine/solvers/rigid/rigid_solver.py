@@ -2430,9 +2430,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         envs_idx: IndexType | None = None,
     ) -> None:
         if gs.use_zerocopy:
-            qpos_view = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
+            qpos_t = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
-            assign_indexed_tensor(qpos_view, mask, qpos)
+            assign_indexed_tensor(qpos_t, mask, qpos)
             if mask and isinstance(mask[0], torch.Tensor):
                 envs_idx = mask[0].reshape((-1,))
             if gs.backend == gs.metal:
@@ -3291,17 +3291,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
-        values_tensor = torch.as_tensor(values)
+        values_t = torch.as_tensor(values)
         if name == "friction":
-            if not ((values_tensor >= 1e-2) & (values_tensor <= 5.0)).all():
+            if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
                 gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
             field = self.dyn_info.geoms.friction
         elif name == "friction_torsional":
-            if not ((values_tensor >= 0.0) & torch.isfinite(values_tensor)).all():
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
                 gs.raise_exception("`friction_torsional` must be non-negative.")
             field = self.dyn_info.geoms.friction_torsional
         elif name == "friction_rolling":
-            if not ((values_tensor >= 0.0) & torch.isfinite(values_tensor)).all():
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
                 gs.raise_exception("`friction_rolling` must be non-negative.")
             field = self.dyn_info.geoms.friction_rolling
         else:
