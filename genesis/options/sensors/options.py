@@ -144,10 +144,13 @@ class SensorOptions[SensorT: "Sensor"](Options):
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
         if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
-            msg = (
-                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' or "
-                "'link.add_sensor(...)' instead."
-            )
+            if isinstance(self, KinematicSensorOptionsMixin):
+                msg = (
+                    "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' "
+                    "or 'link.add_sensor(...)' instead."
+                )
+            else:
+                msg = "'entity_idx' is deprecated. Add the sensor with 'entity.add_sensor(...)' instead."
             warn_once(type(self), msg)
 
 
@@ -165,10 +168,12 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
 
 class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
     """
-    Options for sensors mounted at a fixed pose on their link, which frames their measurements.
+    Options for sensors that measure in a frame of their own, offset from the link they are attached to.
 
     The offsets are taken in the frame of the link the sensor is attached to (see ``Scene.add_sensor``), so the same
     options attach the same sensor to the same link of any identical entity, and in the world frame for a static sensor.
+    They set the initial pose of the sensor, which ``set_pos_offset`` and ``set_quat_offset`` of the sensor change per
+    environment after the scene is built.
 
     Parameters
     ----------
@@ -184,7 +189,8 @@ class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMix
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
     """
-    Options for sensors mounted on one link of a RigidEntity (e.g. contact, contact force, IMU, tactile).
+    Options for sensors attached to one link of a RigidEntity, or static where the sensor allows it (e.g. contact,
+    contact force, IMU, tactile).
 
     Any sensor whose output depends on physics quantities (contact pairs, friction, inertial dynamics) belongs
     here.
@@ -632,15 +638,16 @@ class Raycaster(OffsettableSensorOptionsMixin["RaycasterSensor"], SimpleSensorOp
     pattern: RaycastPatternOptions
         The raycasting pattern for the sensor.
     min_range : float, optional
-        The minimum sensing range in meters. A ray whose closest hit is nearer reads as a miss (``no_hit_value``), as
-        a surface inside the blind zone of a real range sensor still blocks what lies behind it. Defaults to 0.0.
+        The minimum sensing range in meters. A ray whose closest hit is nearer reads as a miss: its distance is
+        ``no_hit_value`` and its point is zero. The near surface still hides what lies behind it, as in the blind zone
+        of a real range sensor. Defaults to 0.0.
     max_range : float, optional
         The maximum sensing range in meters. Defaults to 20.0.
     no_hit_value : float, optional
         The value to return for no hit. Defaults to max_range if not specified.
     return_world_frame : bool, optional
         Whether to return points in the world frame. Defaults to False, where each point is the hit relative to its ray
-        start, along the axes of the sensor frame (the link frame rotated by ``euler_offset``).
+        start, along the axes of the sensor frame (the link frame rotated by the orientation offset of the sensor).
     return_points : bool, optional
         Whether to return the per-ray hit points. Defaults to True. When False, ``read().points`` is None and only
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.
