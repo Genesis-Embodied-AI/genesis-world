@@ -661,8 +661,8 @@ def test_contact_api(n_envs, show_viewer):
         compound.set_pos((-5.0, 0.0, 0.05 - 0.002), envs_idx=[0])
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[2])
         with no_cuda_sync():
-            pairs_env_0 = solver.detect_collision(is_padded=True, envs_idx=[0])
-            robot_pairs_env_0 = robot.detect_collision(is_padded=True, envs_idx=[0])
+            pairs_env_0 = solver.detect_collision(envs_idx=[0], is_padded=True)
+            robot_pairs_env_0 = robot.detect_collision(envs_idx=[0], is_padded=True)
         contacts_env_0 = solver.collider.get_contacts(is_padded=True, envs_idx=[0])
         assert_equal(pairs_env_0, torch.stack((contacts_env_0["geom_a"], contacts_env_0["geom_b"]), dim=-1))
         robot_contacts_env_0 = robot.get_contacts(is_padded=True, envs_idx=[0])
@@ -673,7 +673,7 @@ def test_contact_api(n_envs, show_viewer):
         assert solver.collider.get_contacts(envs_idx=[2]) is None
         assert_equal(solver.collider.get_contacts(is_padded=True, envs_idx=[1])["force"], forces_after_step[1:2])
 
-        pairs_20 = solver.detect_collision(is_padded=False, envs_idx=[2, 0])
+        pairs_20 = solver.detect_collision(envs_idx=[2, 0], is_padded=False)
         contacts_20 = solver.collider.get_contacts(is_padded=False, envs_idx=[2, 0])
         assert_equal(pairs_20, torch.stack((contacts_20["geom_a"], contacts_20["geom_b"]), dim=-1))
         assert not ((pairs_20[0] >= compound.geom_start) & (pairs_20[0] < compound.geom_end)).any()
@@ -685,7 +685,7 @@ def test_contact_api(n_envs, show_viewer):
         robot.set_dofs_velocity(robot.get_dofs_velocity(envs_idx=1), envs_idx=1)
         compound.set_pos((-5.0, 0.0, 5.0), envs_idx=[0])
         with no_cuda_sync():
-            solver.detect_collision(is_padded=True, envs_idx=[0])
+            solver.detect_collision(envs_idx=[0], is_padded=True)
         contacts_vel_1 = solver.collider.get_contacts(envs_idx=[1])
         assert contacts_vel_1 is not None and contacts_vel_1["force"] is None
         compound.set_pos((-5.0, 0.0, 0.05 - 0.002), envs_idx=[0])
@@ -694,10 +694,10 @@ def test_contact_api(n_envs, show_viewer):
         contacts_vel_1_full = solver.collider.get_contacts(envs_idx=[1])
         assert contacts_vel_1_full is not None and contacts_vel_1_full["force"] is None
 
-        assert solver.detect_collision(is_padded=False, envs_idx=[]).shape == (0, 0, 2)
-        assert solver.detect_collision(is_padded=True, envs_idx=[]).shape == (0, capacity, 2)
-        assert robot.detect_collision(is_padded=False, envs_idx=[]).shape == (0, 0, 2)
-        assert robot.detect_collision(is_padded=True, envs_idx=[]).shape == (0, capacity, 2)
+        assert solver.detect_collision(envs_idx=[], is_padded=False).shape == (0, 0, 2)
+        assert solver.detect_collision(envs_idx=[], is_padded=True).shape == (0, capacity, 2)
+        assert robot.detect_collision(envs_idx=[], is_padded=False).shape == (0, 0, 2)
+        assert robot.detect_collision(envs_idx=[], is_padded=True).shape == (0, capacity, 2)
 
 
 @pytest.mark.required

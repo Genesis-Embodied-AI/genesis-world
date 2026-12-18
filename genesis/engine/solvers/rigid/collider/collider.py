@@ -154,6 +154,7 @@ class Collider:
 
         rigid_solver.changelog.register_arrays(self.data)
         rigid_solver.changelog.register_refresh(self.reset)
+        rigid_solver.changelog.register_refresh(self.detection, on_read=False)
         # The results of 'get_contacts' by layout, the contact points apart from their forces, which also follow the
         # dynamics (see 'invalidated_by' in collider/data.py).
         contact_data = self.collider_state.contact_data

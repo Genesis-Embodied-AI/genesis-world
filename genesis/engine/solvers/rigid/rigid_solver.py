@@ -1721,20 +1721,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def _detect_collision(self, envs_idx=None):
         if self.collider._n_valid_geom_pairs == 0:
             return
-        self.changelog.refresh_stale(self.collider.collider_state.n_contacts, self.collider.detection, envs_idx)
+        self.changelog.refresh(self.collider.collider_state.n_contacts, envs_idx=envs_idx)
 
-    def detect_collision(self, is_padded: bool = False, envs_idx=None) -> torch.Tensor:
+    def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
         """Detect collisions in the selected environments and return the colliding geom pairs.
 
         Environments whose contacts are already up to date are skipped, leaving their solved contact forces intact.
 
         Parameters
         ----------
+        envs_idx : None | array_like, optional
+            The environments to detect and read, all of them if None. Defaults to None.
         is_padded : bool, optional
             Return tensors padded to a fixed capacity along the contact axis instead of trimmed to the live contact
             count, with -1 in invalid slots. This avoids a device-to-host synchronization. Defaults to False.
-        envs_idx : None | array_like, optional
-            The environments to detect and read, all of them if None. Defaults to None.
 
         Returns
         -------

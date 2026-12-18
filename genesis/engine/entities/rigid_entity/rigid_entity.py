@@ -3025,7 +3025,7 @@ class RigidEntity(KinematicEntity):
 
     @gs.assert_built
     def detect_collision(
-        self, with_entity=None, exclude_self_contact: bool = False, is_padded: bool = False, envs_idx=None
+        self, envs_idx=None, with_entity=None, exclude_self_contact: bool = False, is_padded: bool = False
     ) -> torch.Tensor:
         """Detect collisions involving this entity in the selected environments and return the colliding geom pairs.
 
@@ -3034,6 +3034,8 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
+        envs_idx : None | array_like, optional
+            The environments to detect and read, all of them if None. Defaults to None.
         with_entity : RigidEntity, optional
             The entity to check collision with, any entity if None. Pass ``self`` for self-collisions only.
             Defaults to None.
@@ -3043,8 +3045,6 @@ class RigidEntity(KinematicEntity):
             Return tensors padded to a fixed capacity along the contact axis instead of trimmed to the live contact
             count, with -1 in invalid or non-matching slots. This avoids a device-to-host synchronization.
             Defaults to False.
-        envs_idx : None | array_like, optional
-            The environments to detect and read, all of them if None. Defaults to None.
 
         Returns
         -------
@@ -3058,7 +3058,7 @@ class RigidEntity(KinematicEntity):
 
         envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
         if self._solver.collider._n_valid_geom_pairs == 0 or len(envs_idx_t) == 0:
-            return self._solver.detect_collision(is_padded=is_padded, envs_idx=envs_idx)
+            return self._solver.detect_collision(envs_idx=envs_idx, is_padded=is_padded)
 
         self._solver._detect_collision(envs_idx_t if envs_idx is not None else None)
         with no_read_guard() if envs_idx is not None else nullcontext():

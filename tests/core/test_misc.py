@@ -1008,6 +1008,36 @@ def test_changelog_refresh():
     changelog.add(data.vel, envs_idx=[1])
     assert not changelog.is_fresh(data.chained)
 
+    # Registering a derived refresh with on_read=False leaves stale reads returning None and refreshes only stale envs
+    # selected by an explicit refresh(array, envs_idx=...).
+    manual_data = _DummyData(sizes={ENVS: N_ENVS})
+    manual_log = ChangeLog(N_ENVS)
+    manual_log.register_arrays(iter_data(SimpleNamespace(data=manual_data), "data"))
+    manual_masks = []
+
+    def refresh_manual(envs_mask=None):
+        manual_masks.append(None if envs_mask is None else envs_mask.clone())
+        kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, manual_data)
+
+    manual_log.register_refresh(refresh_manual, on_read=False)
+    write_array(manual_data.vel, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    write_array(manual_data.derived, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.commit()
+    write_array(manual_data.vel, torch.tensor([10.0, 20.0, 30.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.add(manual_data.pos, envs_idx=[0, 2])
+    assert qd_to_torch(manual_data.derived) is None
+    assert not manual_masks
+    manual_log.refresh(manual_data.derived, envs_idx=[0])
+    assert len(manual_masks) == 1 and manual_masks[-1] is not None
+    assert_equal(manual_masks[-1], [True, False, False])
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
+    assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
+    manual_log.refresh(manual_data.derived)
+    assert len(manual_masks) == 2 and manual_masks[-1] is not None
+    assert_equal(manual_masks[-1], [False, False, True])
+    assert manual_log.is_fresh(manual_data.derived)
+    assert_equal(qd_to_torch(manual_data.derived), [10.0, 2.0, 30.0])
+
     # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
     item_data = _DummyData(sizes={ENVS: N_ENVS})
     item_log = ChangeLog(N_ENVS)
