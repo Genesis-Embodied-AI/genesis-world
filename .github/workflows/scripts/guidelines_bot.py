@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 MARKER = "<!-- guidelines-bot"
 LABEL = "guidelines violation"
-MAX_DIFF_CHARS = 200_000
+MAX_DIFF_CHARS = 100_000
 MODEL = "claude-sonnet-5-5"
 GUIDELINES_URL = "https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md"
 CONTRIBUTING = f"[contributor guidelines]({GUIDELINES_URL})"
@@ -73,7 +73,9 @@ RULES = yaml.safe_load(yaml.safe_load((HERE.parent / "guidelines_bot.yml").read_
 VIOLATIONS = {
     kind: {
         violation_id: Violation(
-            rule["message"].format(contributing=CONTRIBUTING, coding=CODING, pr_template=PR_TEMPLATE),
+            rule["message"].format(
+                contributing=CONTRIBUTING, coding=CODING, pr_template=PR_TEMPLATE, max_diff_chars=MAX_DIFF_CHARS
+            ),
             Severity(rule["severity"]),
             rule.get("criterion"),
         )
@@ -123,10 +125,12 @@ def gh_unless(statuses, *args):
 
 
 @functools.cache
-def is_collaborator(repo, login):
-    # The association of an item misses the organization members whose membership is private, so the collaborator
-    # list is asked of the API instead, which answers 404 for a user who is no collaborator.
-    return gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None
+def is_team_member(repo, login):
+    # A team member is a collaborator of the repository or a member of its organization.
+    if gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None:
+        return True
+    org = repo.split("/")[0]
+    return gh_unless([404], "api", f"orgs/{org}/members/{login}") is not None
 
 
 @functools.cache
@@ -142,7 +146,7 @@ def bot_login():
     return os.environ.get("GUIDELINES_BOT_LOGIN") or gh_json("api", "user")["login"]
 
 
-def item_context(repo, number, kind):
+def item_context(repo, number, kind, diff):
     # 'gh pr view' and 'gh issue view' fail on genesis-world with a projectCards GraphQL error, so the item is read
     # over REST. Only the comments of its author are kept, since a maintainer's reply is not the contributor's work.
     item = gh_json("api", f"repos/{repo}/issues/{number}")
@@ -157,14 +161,9 @@ def item_context(repo, number, kind):
     }
     if kind == "issue":
         return context
-    # GitHub answers 406 for the diff of a pull request that changes more than 300 files.
-    diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
-    diff = diff if diff is not None else "[diff too large for GitHub to render]"
-    if len(diff) > MAX_DIFF_CHARS:
-        diff = diff[:MAX_DIFF_CHARS] + f"\n[diff truncated after {MAX_DIFF_CHARS} characters]"
     context["diff"] = diff
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
-    context["changed_files"] = [f"{f['filename']} (+{f['additions']} -{f['deletions']})" for f in files]
+    context["changed_files"] = [f"{f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})" for f in files]
     # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
     # of another repository says nothing about this one. A reference may name the repository before a rename, which
     # keeps its owner, so only the names under that owner are looked up, which bounds the requests a body can cost.
@@ -203,7 +202,14 @@ def item_context(repo, number, kind):
 
 
 def review(repo, number, kind):
-    context = item_context(repo, number, kind)
+    # The size is checked first, since Claude cannot judge a diff it only partly reads. GitHub answers 406 for a diff
+    # too large to render, which is over the budget too.
+    diff = None
+    if kind == "pr":
+        diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
+        if diff is None or len(diff) > MAX_DIFF_CHARS:
+            return Verdict(kind, ["pr_too_large"], False), "no request to Claude"
+    context = item_context(repo, number, kind, diff)
     guideline_paths = ["CONTRIBUTING.md", *sorted(REPO_ROOT.glob(".github/ISSUE_TEMPLATE/*.yml"))]
     if kind == "pr":
         guideline_paths += [".github/pull_request_template.md", "AGENTS.md", "CODING_GUIDELINES.md"]
@@ -255,7 +261,7 @@ def review(repo, number, kind):
     if response.stop_reason != "end_turn":
         raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
     output = json.loads(next(block.text for block in response.content if block.type == "text"))
-    usage = f"{response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
+    usage = f"{response.model}, {response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
     violations = list(dict.fromkeys(output["violations"]))
     if kind == "pr":
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
@@ -353,17 +359,17 @@ def apply(repo, number, verdict, is_closed):
 
 
 def is_overridden(repo, number):
-    # A collaborator reopening an item or removing its label overrides the verdict of the bot, which would otherwise
+    # A team member reopening an item or removing its label overrides the verdict of the bot, which would otherwise
     # close it again. The bot removes the label itself from an item that passes, so its own events do not count.
     events = gh_json("api", f"repos/{repo}/issues/{number}/events", "--paginate")
     return any(
-        e["actor"]["login"] != bot_login() and is_collaborator(repo, e["actor"]["login"])
+        e["actor"]["login"] != bot_login() and is_team_member(repo, e["actor"]["login"])
         for e in events
         if e["event"] == "reopened" or (e["event"] == "unlabeled" and e["label"]["name"] == LABEL)
     )
 
 
-def review_item(repo, number, include_collaborators, dry_run):
+def review_item(repo, number, include_team_members, dry_run):
     item = gh_json("api", f"repos/{repo}/issues/{number}")
     kind = "pr" if "pull_request" in item else "issue"
     author = item["user"]["login"]
@@ -383,11 +389,11 @@ def review_item(repo, number, include_collaborators, dry_run):
     if item["created_at"] < since:
         print(f"#{number}: skipped, opened before {since}")
         return
-    if is_collaborator(repo, author) and not include_collaborators:
-        print(f"#{number}: skipped, {author} is a collaborator")
+    if is_team_member(repo, author) and not include_team_members:
+        print(f"#{number}: skipped, {author} is a team member")
         return
     if is_overridden(repo, number):
-        print(f"#{number}: skipped, a collaborator reopened it or removed its label")
+        print(f"#{number}: skipped, a team member reopened it or removed its label")
         return
     verdict, usage = review(repo, number, kind)
     print(f"#{number} ({kind}): {verdict}, {usage}")
@@ -403,12 +409,12 @@ def main():
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "Genesis-Embodied-AI/genesis-world"))
     parser.add_argument("--dry-run", action="store_true", help="print the verdict, post and close nothing")
     parser.add_argument(
-        "--include-collaborators",
+        "--include-team-members",
         action="store_true",
-        help="also check the items of collaborators, for testing on a fork",
+        help="also check the items of collaborators and organization members, for testing on a fork",
     )
     args = parser.parse_args()
-    review_item(args.repo, args.number, args.include_collaborators, args.dry_run)
+    review_item(args.repo, args.number, args.include_team_members, args.dry_run)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 name: Guidelines Bot
 
-# Checks every new issue and pull request of an external contributor against the contributor guidelines (see
-# .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with a token of the Genesis CI GitHub
-# App and an Anthropic access token, so it never checks out the code of a pull request: Claude reads the item, its diff
-# and the guidelines in its prompt, without any tool. It runs only once the variable GUIDELINES_BOT_SINCE is set.
+# Checks every new issue and pull request against the contributor guidelines, except those of the collaborators of the
+# repository and the members of the organization (see .github/workflows/scripts/guidelines_bot.py). It runs from the
+# default branch with a token of the Genesis CI GitHub App and an Anthropic access token, so it never checks out the
+# code of a pull request: Claude reads the item, its diff and the guidelines in its prompt, without any tool. It runs
+# only once the variable GUIDELINES_BOT_SINCE is set.
 # An item the bot closed is checked again when its author edits it or comments on it, and reopened once it is fixed.
 on:
   issues:
@@ -69,6 +70,11 @@ env:
         criterion: >-
           a bug report of a physics or rendering defect attaches no video or screenshot showing it.
     pr:
+      pr_too_large:
+        severity: severe
+        message: >-
+          Pull requests whose diff exceeds {max_diff_chars:,} characters or is too large for GitHub to render are not
+          accepted, per the {contributing}
       pr_issue_not_planned:
         severity: severe
         message: >-
@@ -161,6 +167,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
+      # The organization permission Members: read lets the bot exempt the organization members who are no collaborators.
       - name: Create a token of the GitHub App
         id: app-token
         uses: actions/create-github-app-token@v3
@@ -169,6 +176,7 @@ jobs:
           private-key: ${{ secrets.GENESIS_CI_APP_PRIVATE_KEY }}
           permission-issues: write
           permission-pull-requests: write
+          permission-members: read
 
       - name: Checkout the guidelines
         uses: actions/checkout@v7
