@@ -28,7 +28,6 @@ from genesis.engine.numerics.newton_rows import (
 )
 from genesis.engine.solvers.fem_solver import FEMState
 from genesis.utils.data import ConfigItem, Data, DataItem, DataKind, Size, field, iter_data
-from genesis.utils.misc import qd_to_numpy
 
 from .fem_system import FEMNodesInfo, FEMNodesState, FEMShellRest
 
@@ -132,13 +131,10 @@ class FEMInertia:
 
     def build(self, stages: NewtonStages) -> None:
         """Register the inertia assembly and energy into the Newton stages."""
-        stages.assembles.add(self)
-        stages.energies.add(self)
-
-    def static_blocks(self) -> tuple[int, np.ndarray]:
-        """Return the DOF segment index and the node pairs of the diagonal blocks of the inertia, one per node."""
         nodes_idx = np.arange(self._fem_state.vertices.pos.shape[0])
-        return self._segment_config.segment_idx, np.stack((nodes_idx, nodes_idx), axis=-1)
+        blocks_nodes_idx = np.stack((nodes_idx, nodes_idx), axis=-1)
+        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
+        stages.energies.add(self)
 
     @qd.func
     def func_count_positions(self) -> int:
@@ -225,18 +221,15 @@ class BaraffWitkinMembrane:
             ]
         )
 
-    def build(self, stages: NewtonStages) -> None:
+    def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the membrane assembly and energy into the Newton stages."""
-        stages.assembles.add(self)
+        blocks_nodes_idx = _stencil_static_blocks(rest.triangles_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "triangles_info")
-
-    def static_blocks(self) -> tuple[int, np.ndarray]:
-        """Return the DOF segment index and the node pairs of the blocks of the triangles, 6 per triangle."""
-        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.triangles_info.verts_idx))
 
     @qd.func
     def func_count_positions(self) -> int:
@@ -344,18 +337,15 @@ class QuadraticBending:
             ]
         )
 
-    def build(self, stages: NewtonStages) -> None:
+    def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the quadratic bending assembly and energy into the Newton stages."""
-        stages.assembles.add(self)
+        blocks_nodes_idx = _stencil_static_blocks(rest.quadratic_hinges_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "hinges_info")
-
-    def static_blocks(self) -> tuple[int, np.ndarray]:
-        """Return the DOF segment index and the node pairs of the blocks of the hinges, 10 per hinge."""
-        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.hinges_info.verts_idx))
 
     @qd.func
     def func_count_positions(self) -> int:
@@ -449,18 +439,15 @@ class DihedralBending:
             ]
         )
 
-    def build(self, stages: NewtonStages) -> None:
+    def build(self, stages: NewtonStages, rest: FEMShellRest) -> None:
         """Register the dihedral bending assembly and energy into the Newton stages."""
-        stages.assembles.add(self)
+        blocks_nodes_idx = _stencil_static_blocks(rest.dihedral_hinges_verts_idx)
+        stages.assembles.add(self, self._segment_config.segment_idx, blocks_nodes_idx)
         stages.energies.add(self)
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the term (freed by Simulator.destroy)."""
         yield from iter_data(self, "hinges_info")
-
-    def static_blocks(self) -> tuple[int, np.ndarray]:
-        """Return the DOF segment index and the node pairs of the blocks of the hinges, 10 per hinge."""
-        return self._segment_config.segment_idx, _stencil_static_blocks(qd_to_numpy(self.hinges_info.verts_idx))
 
     @qd.func
     def func_count_positions(self) -> int:

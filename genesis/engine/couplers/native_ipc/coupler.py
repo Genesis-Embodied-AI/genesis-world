@@ -361,7 +361,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             if n_elements > 0:
                 self._fem_terms.append(term_cls(fem_system.segment_config, rest, fem_state, *nodes))
         for term in self._fem_terms:
-            term.build(self._newton_stages)
+            term.build(self._newton_stages, rest)
         if self._rigid_solver_adapter is not None:
             self._rigid_solver_adapter.build(self._newton_stages)
         if self._rigid_contact_proxy_system is not None:
@@ -375,7 +375,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)
-        static_plan = build_static_bin_plan(self._newton_stages.assembles.static_patterns())
+        static_plan = build_static_bin_plan(self._newton_stages.assembles.static_patterns)
         n_static_blocks = len(static_plan.blocks_idx)
         self._newton_state = NewtonState(
             sizes={

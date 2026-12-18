@@ -1176,30 +1176,6 @@ class ContactSystem:
     # ---------------------- Newton term system protocol (@qd.func) -----------------------
 
     @qd.func
-    def _func_count_category_blocks(self, i_p: qd.template(), j_p: qd.template()) -> int:
-        """Return the number of vertex-space Hessian blocks the assembly writes between two partitions."""
-        n_blocks = self.pairs.n_blocks[i_p, j_p] + self.lagged_pairs.n_blocks[i_p, j_p]
-        if qd.static(self.contact_config.has_halfplanes and i_p == 0 and j_p == 0):
-            n_halfplane_vertices = self.contact_state.halfplanes.friction_force.shape[0]
-            n_blocks = n_blocks + self.contact_state.vertices.pos.shape[1] * n_halfplane_vertices
-        return n_blocks
-
-    @qd.func
-    def func_count_blocks_bound(self) -> int:
-        """Bound the triplets the routes write for the current pairs by the blocks before their summation."""
-        n_envs = self.contact_state.vertices.pos.shape[1]
-        n_triplets = gs.qd_int(0)
-        for route in qd.static(self.gradient_routes.items):
-            i_p = qd.static(route.route_config.partition_idx)
-            n_vertices = self.partitions_info.vertex_end[i_p] - self.partitions_info.vertex_start[i_p]
-            n_triplets = n_triplets + route.TRIPLETS_PER_VERTEX * n_envs * n_vertices
-        for route in qd.static(self.block_routes.items):
-            i_p = qd.static(route.route_config.partition_a_idx)
-            j_p = qd.static(route.route_config.partition_b_idx)
-            n_triplets = n_triplets + route.TRIPLETS_PER_BLOCK * self._func_count_category_blocks(i_p, j_p)
-        return n_triplets
-
-    @qd.func
     def func_is_staging_short(self) -> bool:
         """Count the vertex-space blocks the next assembly writes and tell whether they outgrow their capacity."""
         PAIR_SLOTS = qd.static(10)
@@ -1332,8 +1308,12 @@ class ContactSystem:
                 self.blocks.categories_end[i_p, j_p] = i_entry + 1
 
     @qd.func
-    def func_count_blocks(self) -> int:
-        """Return the number of triplets the routes write for the blocks summed by the last assembly."""
+    def func_count_blocks(self, is_bound: qd.template()) -> int:
+        """Count the triplets the routes write, before the assembly as a bound or after it exactly.
+
+        The bound (`is_bound`) counts the blocks of the current pairs before their summation, which sizes the capacity.
+        The exact count reads the blocks summed by the last assembly.
+        """
         n_envs = self.contact_state.vertices.pos.shape[1]
         n_triplets = gs.qd_int(0)
         for route in qd.static(self.gradient_routes.items):
@@ -1343,8 +1323,15 @@ class ContactSystem:
         for route in qd.static(self.block_routes.items):
             i_p = qd.static(route.route_config.partition_a_idx)
             j_p = qd.static(route.route_config.partition_b_idx)
-            n_entries = self.blocks.categories_end[i_p, j_p] - self.blocks.categories_start[i_p, j_p]
-            n_triplets = n_triplets + route.TRIPLETS_PER_BLOCK * n_entries
+            n_blocks = gs.qd_int(0)
+            if qd.static(is_bound):
+                n_blocks = self.pairs.n_blocks[i_p, j_p] + self.lagged_pairs.n_blocks[i_p, j_p]
+                if qd.static(self.contact_config.has_halfplanes and i_p == 0 and j_p == 0):
+                    n_halfplane_vertices = self.contact_state.halfplanes.friction_force.shape[0]
+                    n_blocks = n_blocks + n_envs * n_halfplane_vertices
+            else:
+                n_blocks = self.blocks.categories_end[i_p, j_p] - self.blocks.categories_start[i_p, j_p]
+            n_triplets = n_triplets + route.TRIPLETS_PER_BLOCK * n_blocks
         return n_triplets
 
     @qd.func(requires_top_level=True)
