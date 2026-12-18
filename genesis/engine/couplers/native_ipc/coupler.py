@@ -607,7 +607,8 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 errno,
             )
             status = int(qd_to_numpy(loops.status))
-            if status & NEWTON_STATUS.ROWS_OVERFLOW:
+            # A finished solve assembles nothing more, so the lists its last swept search found need no rows
+            if status & NEWTON_STATUS.RUNNING and status & NEWTON_STATUS.ROWS_OVERFLOW:
                 self._ensure_rows_capacity()
 
         # 4. Commit solved substep state
