@@ -765,22 +765,30 @@ def test_same_process_plane_and_bending_variants(is_reversed, show_viewer, cloth
 
 @pytest.mark.required
 @pytest.mark.precision("64")
+@pytest.mark.parametrize("has_adhesion", [False, True])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_swept_growth_preserves_friction_snapshot(show_viewer, cloth_grid_mesh):
+def test_swept_growth_preserves_friction_snapshot(has_adhesion, show_viewer, cloth_grid_mesh):
     """Verify growing live contact pairs mid-step preserves the substep-frozen friction snapshot."""
     mesh_path, _, _ = cloth_grid_mesh
+    # The frozen pairs carry their adhesion intensity along with their friction, bonded from their first contact
+    tabular = gs.options.ContactTabular()
+    tabular.default_model(
+        friction_rate=0.5,
+        resistance=1e4,
+        adhesion=gs.options.Adhesion(Cn=0.5, beta0=1.0) if has_adhesion else None,
+    )
     scene = gs.Scene(
-        coupler_options=gs.options.NativeIPCCouplerOptions(kappa=1e4),
+        coupler_options=gs.options.NativeIPCCouplerOptions(contact_tabular=tabular),
         show_viewer=show_viewer,
     )
     scene.add_entity(morph=gs.morphs.Plane())
     cloth_low = scene.add_entity(
         morph=gs.morphs.Mesh(pos=(0.0, 0.0, 0.02), file=mesh_path),
-        material=gs.materials.FEM.Cloth(friction_mu=0.5),
+        material=gs.materials.FEM.Cloth(),
     )
     cloth_high = scene.add_entity(
         morph=gs.morphs.Mesh(pos=(0.0, 0.0, 0.0225), file=mesh_path),
-        material=gs.materials.FEM.Cloth(friction_mu=0.5),
+        material=gs.materials.FEM.Cloth(),
     )
     scene.build(n_envs=0)
     scene.step()
@@ -792,6 +800,9 @@ def test_swept_growth_preserves_friction_snapshot(show_viewer, cloth_grid_mesh):
     pt_idx_before = qd_to_numpy(cs.lagged_pairs.pt_idx, copy=True)[:n_pt]
     pt_force_before = qd_to_numpy(cs.lagged_pairs.pt_normal_force, copy=True)[:n_pt]
     assert (pt_force_before > 0.0).any()
+    if has_adhesion:
+        pt_beta_before = qd_to_numpy(cs.lagged_pairs.pt_beta, copy=True)[:n_pt]
+        assert (pt_beta_before > 0.0).any()
 
     old_capacity = cs.pairs.pt_idx.shape[0]
     old_lagged_pairs = cs.lagged_pairs
@@ -805,6 +816,8 @@ def test_swept_growth_preserves_friction_snapshot(show_viewer, cloth_grid_mesh):
     assert_equal(qd_to_numpy(cs.lagged_pairs.n_pairs), n_pairs_before)
     assert_equal(qd_to_numpy(cs.lagged_pairs.pt_idx)[:n_pt], pt_idx_before)
     assert_equal(qd_to_numpy(cs.lagged_pairs.pt_normal_force)[:n_pt], pt_force_before)
+    if has_adhesion:
+        assert_equal(qd_to_numpy(cs.lagged_pairs.pt_beta)[:n_pt], pt_beta_before)
 
     cs.ensure_lagged_capacity()
     assert cs.lagged_pairs.pt_idx.shape[0] == cs.pairs.pt_idx.shape[0]
