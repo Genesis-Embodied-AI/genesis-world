@@ -199,6 +199,7 @@ class RigidJointDescription:
     dofs_motion_ang: np.ndarray | None = None
     dofs_motion_vel: np.ndarray | None = None
     dofs_limit: np.ndarray | None = None
+    dofs_vel_limit: np.ndarray | None = None
     dofs_invweight: np.ndarray | None = None
     dofs_frictionloss: np.ndarray | None = None
     dofs_stiffness: np.ndarray | None = None
@@ -222,6 +223,8 @@ class RigidJointDescription:
                 self.dofs_motion_vel = np.eye(6, 3) if self.n_dofs == 6 else np.zeros((0, 3))
         if self.dofs_limit is None:
             self.dofs_limit = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
+        if self.dofs_vel_limit is None:
+            self.dofs_vel_limit = np.full(self.n_dofs, np.inf)
         if self.dofs_force_range is None:
             self.dofs_force_range = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
         if self.dofs_act_bias is None:
@@ -979,12 +982,19 @@ class KinematicEntityDescription(EntityDescription):
                                 break
                 l_infos = l_infos_mj
 
-                # Mujoco is not parsing actuators properties
+                # Mujoco does not parse actuator properties or URDF joint velocity limits
                 for j_info_gs in chain.from_iterable(links_j_infos):
                     for j_info_mj in chain.from_iterable(links_j_infos_mj):
                         if j_info_mj["name"] == j_info_gs["name"]:
-                            for name in ("dofs_force_range", "dofs_armature", "dofs_act_gain", "dofs_act_bias"):
-                                j_info_mj[name] = j_info_gs[name]
+                            for name in (
+                                "dofs_force_range",
+                                "dofs_armature",
+                                "dofs_act_gain",
+                                "dofs_act_bias",
+                                "dofs_vel_limit",
+                            ):
+                                if name in j_info_gs:
+                                    j_info_mj[name] = j_info_gs[name]
                             break
                 links_j_infos = links_j_infos_mj
 

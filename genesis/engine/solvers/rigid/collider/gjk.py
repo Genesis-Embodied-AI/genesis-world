@@ -435,7 +435,8 @@ def func_gjk(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     overlap_only: qd.template(),
-    shrink_sphere: bool,
+    compute_distance: qd.template() = False,
+    shrink_sphere: bool = False,
 ):
     """
     GJK algorithm to compute the minimum distance between two convex geoms.
@@ -478,7 +479,7 @@ def func_gjk(
     # Lambda for barycentric coordinates
     lambda_ = gs.qd_vec4(1.0, 0.0, 0.0, 0.0)
     # Whether or not we need to compute the exact distance.
-    is_dist_needed = shrink_sphere
+    is_dist_needed = True if qd.static(compute_distance) else shrink_sphere
     # We can use GJK intersection algorithm only for collision detection if we do not have to compute the distance.
     is_intersect_usable = not is_dist_needed
     # Support vector to compute the next support point.

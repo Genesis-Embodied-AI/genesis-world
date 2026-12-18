@@ -1650,3 +1650,30 @@ def neutral_self_collision_cases(asset_tmp_path):
         ET.SubElement(body_tip, "geom", **tip_geom)
 
     return mjcf
+
+
+@pytest.fixture
+def max_true_penetration():
+    """Return a helper measuring the deepest real contact penetration against obstacles over a waypoint sequence.
+
+    Queries the collider directly as ground truth independent of any proxy geometry. The returned callable updates
+    the entity pose across waypoints so it also replays the trajectory when the viewer is enabled.
+    """
+
+    def measure(scene, entity, qpos_waypoints, obstacles, show_viewer):
+        penetration_max = 0.0
+        for waypoint in qpos_waypoints:
+            entity.set_qpos(waypoint, zero_velocity=False)
+            if show_viewer:
+                scene.visualizer.update()
+            scene.rigid_solver.detect_collision()
+            for obstacle in obstacles:
+                contacts = entity.get_contacts(with_entity=obstacle)
+                penetration = contacts["penetration"]
+                if scene.n_envs > 0:
+                    penetration = penetration[contacts["valid_mask"]]
+                if penetration.numel() > 0:
+                    penetration_max = max(penetration_max, float(penetration.max()))
+        return penetration_max
+
+    return measure

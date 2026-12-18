@@ -23,6 +23,7 @@ class RIGID_ERROR_CODE(ERROR_CODE):
     INVALID_CONTACT_NAN = auto()
     INVALID_FORCE_NAN = auto()
     INVALID_ACC_NAN = auto()
+    OVERFLOW_PLANNER_EXCLUSIONS = auto()
 
 
 QS = Size("qs")
@@ -198,6 +199,7 @@ class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
     motion_ang: qd.Tensor = field((float, 3))
     motion_vel: qd.Tensor = field((float, 3))
     limit: qd.Tensor = field((float, 2))
+    vel_limit: qd.Tensor = field(float)
     act_gain: qd.Tensor = field(float)
     act_bias: qd.Tensor = field((float, 3))
     force_range: qd.Tensor = field((float, 2))

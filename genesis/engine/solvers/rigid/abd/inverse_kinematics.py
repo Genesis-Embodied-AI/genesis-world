@@ -101,6 +101,8 @@ class IKScratch(Data, kind=DataKind.SCRATCH):
 
 @qd.func
 def func_forward_kinematics_scratch(
+    i_col_out: int,
+    i_col_q: int,
     i_b: int,
     i_e: int,
     i_l_start: int,
@@ -118,9 +120,9 @@ def func_forward_kinematics_scratch(
 ):
     """Forward kinematics of one entity on caller-owned scratch buffers.
 
-    Reads the configuration from qpos[:, i_b] (entity-local q coordinates offset by i_q_start) and writes link poses
-    and joint frames at column i_b of the given tensors. The live solver state is only read (model info and the fixed
-    root pose). Handles every joint type, so callers get kinematics without mutating solver state.
+    Reads the configuration from qpos[:, i_col_q] (entity-local q coordinates offset by i_q_start) and writes link poses
+    and joint frames at column i_col_out of the given tensors, reading solver model info and fixed root poses for
+    environment i_b. Handles every joint type, so callers get kinematics without mutating solver state.
     """
     for i_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -129,8 +131,8 @@ def func_forward_kinematics_scratch(
         quat = dyn_info.links.quat[I_l]
         i_pl = dyn_info.links.parent_idx[I_l]
         if i_pl != -1:
-            parent_pos = links_pos[i_pl - i_l_start, i_b]
-            parent_quat = links_quat[i_pl - i_l_start, i_b]
+            parent_pos = links_pos[i_pl - i_l_start, i_col_out]
+            parent_quat = links_quat[i_pl - i_l_start, i_col_out]
             pos = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
             quat = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
@@ -144,49 +146,71 @@ def func_forward_kinematics_scratch(
             i_q_ = i_q_joint - i_q_start
             if joint_type == gs.JOINT_TYPE.FREE:
                 # Six-DOF root: the configuration carries the base position (3) then orientation quaternion (4).
-                base_pos = qd.Vector([qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b]], dt=gs.qd_float)
-                joints_xanchor[i_j - i_j_start, i_b] = base_pos
-                joints_xaxis[i_j - i_j_start, i_b] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
+                base_pos = qd.Vector(
+                    [qpos[i_q_, i_col_q], qpos[i_q_ + 1, i_col_q], qpos[i_q_ + 2, i_col_q]], dt=gs.qd_float
+                )
+                joints_xanchor[i_j - i_j_start, i_col_out] = base_pos
+                joints_xaxis[i_j - i_j_start, i_col_out] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
                 base_quat = qd.Vector(
-                    [qpos[i_q_ + 3, i_b], qpos[i_q_ + 4, i_b], qpos[i_q_ + 5, i_b], qpos[i_q_ + 6, i_b]], dt=gs.qd_float
+                    [
+                        qpos[i_q_ + 3, i_col_q],
+                        qpos[i_q_ + 4, i_col_q],
+                        qpos[i_q_ + 5, i_col_q],
+                        qpos[i_q_ + 6, i_col_q],
+                    ],
+                    dt=gs.qd_float,
                 )
                 pos = base_pos
                 quat = base_quat / base_quat.norm()
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 # Three-DOF ball joint: the configuration carries a local orientation quaternion (4).
                 qloc = qd.Vector(
-                    [qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b], qpos[i_q_ + 3, i_b]], dt=gs.qd_float
+                    [
+                        qpos[i_q_, i_col_q],
+                        qpos[i_q_ + 1, i_col_q],
+                        qpos[i_q_ + 2, i_col_q],
+                        qpos[i_q_ + 3, i_col_q],
+                    ],
+                    dt=gs.qd_float,
                 )
-                joints_xanchor[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
-                joints_xaxis[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(
+                joints_xanchor[i_j - i_j_start, i_col_out] = (
+                    gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
+                )
+                joints_xaxis[i_j - i_j_start, i_col_out] = gu.qd_transform_by_quat(
                     qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat
                 )
                 quat = gu.qd_transform_quat_by_quat(qloc, quat)
-                pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
+                pos = joints_xanchor[i_j - i_j_start, i_col_out] - gu.qd_transform_by_quat(
+                    dyn_info.joints.pos[I_j], quat
+                )
             elif joint_type != gs.JOINT_TYPE.FIXED:
                 axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
                     axis = dyn_info.dofs.motion_ang[I_d]
                 else:
                     axis = dyn_info.dofs.motion_vel[I_d]
-                joints_xanchor[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
-                joints_xaxis[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(axis, quat)
+                joints_xanchor[i_j - i_j_start, i_col_out] = (
+                    gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
+                )
+                joints_xaxis[i_j - i_j_start, i_col_out] = gu.qd_transform_by_quat(axis, quat)
 
-                q_delta = qpos[i_q_, i_b] - rigid_info.qpos0[i_q_joint, i_b]
+                q_delta = qpos[i_q_, i_col_q] - rigid_info.qpos0[i_q_joint, i_b]
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
                     qloc = gu.qd_rotvec_to_quat(axis * q_delta)
                     quat = gu.qd_transform_quat_by_quat(qloc, quat)
-                    pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
+                    pos = joints_xanchor[i_j - i_j_start, i_col_out] - gu.qd_transform_by_quat(
+                        dyn_info.joints.pos[I_j], quat
+                    )
                 else:
-                    pos = pos + joints_xaxis[i_j - i_j_start, i_b] * q_delta
+                    pos = pos + joints_xaxis[i_j - i_j_start, i_col_out] * q_delta
 
         # See func_forward_kinematics_link
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
             pos = dyn_state.fixed_roots.pos[i_fr, i_b]
             quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr, i_b], rigid_info.EPS[None])
-        links_pos[i_l - i_l_start, i_b] = pos
-        links_quat[i_l - i_l_start, i_b] = quat
+        links_pos[i_l - i_l_start, i_col_out] = pos
+        links_quat[i_l - i_l_start, i_col_out] = quat
 
 
 @qd.func
@@ -482,6 +506,8 @@ def func_inverse_kinematics(
             # The last iteration only evaluates the residual of the configuration the iteration budget ends on.
             for i_iter in range(max_solver_iters + 1):
                 func_forward_kinematics_scratch(
+                    i_b,
+                    i_b,
                     i_b,
                     i_e,
                     i_l_start,
