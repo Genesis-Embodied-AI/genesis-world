@@ -187,7 +187,6 @@ def kernel_evolve_contact(envs: NewtonEnvsState, contact_system: qd.template(), 
     contact_system.func_evolve(envs, errno)
 
 
-# FIXME: quadrants#1039 - fastcache key misses members read by data_oriented methods, so this kernel goes without it
 @qd.kernel(graph=True)
 def kernel_check_intersections(
     intersections: DOPBVHHits,
