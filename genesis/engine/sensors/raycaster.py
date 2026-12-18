@@ -66,7 +66,7 @@ def _func_update_raycaster_rigid_poses(
             attachment_info.offsets_pos[i_s, i_b], link_pos, link_quat
         )
         raycaster_scratch.sensors_quat[i_s, i_b] = gu.qd_transform_quat_by_quat(
-            link_quat, attachment_info.offsets_quat[i_s, i_b]
+            attachment_info.offsets_quat[i_s, i_b], link_quat
         )
 
 

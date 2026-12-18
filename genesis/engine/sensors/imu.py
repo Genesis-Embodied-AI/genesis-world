@@ -103,7 +103,7 @@ def _func_update_imu_raw_data(
         acc_imu = acc + acc_ang.cross(offset_pos_world) + ang.cross(ang.cross(offset_pos_world))
 
         # An accelerometer measures proper acceleration, so gravity is subtracted before rotating into the sensor frame
-        sensor_quat = gu.qd_transform_quat_by_quat(quat, offset_quat)
+        sensor_quat = gu.qd_transform_quat_by_quat(offset_quat, quat)
         lin_acc_s = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], sensor_quat)
         ang_vel_s = gu.qd_inv_transform_by_quat(ang, sensor_quat)
         mag_s = gu.qd_inv_transform_by_quat(mag, sensor_quat)
