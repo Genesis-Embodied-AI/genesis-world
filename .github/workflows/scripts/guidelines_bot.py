@@ -114,34 +114,29 @@ def gh_json(*args):
     return json.loads(gh(*args))
 
 
-def gh_unless(errors, *args):
-    """Run gh, and return its output, or None if the request fails with one of the errors expected.
-
-    Each error is a fragment of the message that gh prints, such as "HTTP 404" for a status.
-    """
+def gh_unless(statuses, *args):
+    """Run gh, and return its output, or None if the request fails with one of the HTTP statuses expected."""
     request = subprocess.run(["gh", *args], capture_output=True, text=True)
     if request.returncode == 0:
         return request.stdout
-    if not any(error in request.stderr for error in errors):
+    if not any(f"HTTP {status}" in request.stderr for status in statuses):
         request.check_returncode()
     return None
 
 
 @functools.cache
 def is_team_member(repo, login):
-    # A team member is a collaborator of the repository or a member of its organization. The organization check needs
-    # the permission Members: read, and counts as no membership when the token lacks it.
-    if gh_unless(["HTTP 404"], "api", f"repos/{repo}/collaborators/{login}") is not None:
+    # A team member is a collaborator of the repository or a member of its organization.
+    if gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None:
         return True
     org = repo.split("/")[0]
-    errors = ["HTTP 404", "Resource not accessible by integration"]
-    return gh_unless(errors, "api", f"orgs/{org}/members/{login}") is not None
+    return gh_unless([404], "api", f"orgs/{org}/members/{login}") is not None
 
 
 @functools.cache
 def repo_full_name(name):
     # The API redirects the name a repository had before a rename to the repository, and answers 404 for no repository.
-    repository = gh_unless(["HTTP 404"], "api", f"repos/{name}")
+    repository = gh_unless([404], "api", f"repos/{name}")
     return json.loads(repository)["full_name"] if repository is not None else None
 
 
@@ -184,7 +179,7 @@ def item_context(repo, number, kind, diff):
     context["linked_issues"] = []
     for issue_number in issues_numbers:
         # A number naming no issue, or a deleted one, links nothing.
-        issue = gh_unless(["HTTP 404", "HTTP 410"], "api", f"repos/{repo}/issues/{issue_number}")
+        issue = gh_unless([404, 410], "api", f"repos/{repo}/issues/{issue_number}")
         if issue is None:
             continue
         issue = json.loads(issue)
@@ -211,9 +206,7 @@ def review(repo, number, kind):
     # too large to render, which is over the budget too.
     diff = None
     if kind == "pr":
-        diff = gh_unless(
-            ["HTTP 406"], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff"
-        )
+        diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
         if diff is None or len(diff) > MAX_DIFF_CHARS:
             return Verdict(kind, ["pr_too_large"], False), "no request to Claude"
     context = item_context(repo, number, kind, diff)
@@ -338,7 +331,7 @@ def apply(repo, number, verdict, is_closed):
     # GitHub refuses to reopen a pull request whose branch was deleted or force-pushed while it was closed, so the
     # item is reopened before its comment says so, and the comment asks for a new pull request where it cannot be.
     reopen = ("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
-    is_reopen_refused = is_reopening and gh_unless(["HTTP 422"], *reopen) is None
+    is_reopen_refused = is_reopening and gh_unless([422], *reopen) is None
     is_reopened = is_reopening and not is_reopen_refused
     body = render(verdict, is_reopened, is_reopen_refused)
     comment = bot_comment(repo, number)
