@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
 
 import numpy as np
@@ -19,6 +20,7 @@ from genesis.engine.render_context import RenderContext, ScopedRenderContext, Sh
 from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
+from genesis.options.sensors import SensorOptions
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumericType
 from genesis.utils.data import (
@@ -55,7 +57,6 @@ if TYPE_CHECKING:
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SolverCheckpoint
-    from genesis.options.sensors.options import SensorOptions
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
     from .sensor_manager import SensorManager
@@ -804,6 +805,20 @@ class SharedSensorContext(ABC):
         """Release the resources the context holds when the scene is torn down."""
 
 
+@dataclass
+class SensorDescription:
+    """Describe one sensor as it was added to a scene: its options and what it is attached to.
+
+    ``entity_name`` names the entity the sensor is attached to, or None for a static sensor. When attached to a
+    specific link of a kinematic entity rather than the entity as a whole, ``link_idx_local`` holds that link's
+    local index within the entity; None means the anchor was the entity itself.
+    """
+
+    options: SensorOptions
+    entity_name: str | None = None
+    link_idx_local: int | None = None
+
+
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
 ArrayT = TypeVar("ArrayT", bound="SensorArray")
 DataT = typing_extensions.TypeVar("DataT", default=torch.Tensor, covariant=True)
@@ -874,6 +889,16 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         # Per-array ordinal insertion index (matches `array.sensors[sensor.idx_local] is sensor`, like
         # `Entity.idx_local`).
         self._idx_local: int = self._array.n_sensors
+        self._desc: SensorDescription = SensorDescription(
+            options=self._options,
+            entity_name=None if entity is None else entity.name,
+            link_idx_local=None if anchor is None or isinstance(anchor, Entity) else anchor.idx_local,
+        )
+
+    @property
+    def desc(self) -> SensorDescription:
+        """The description this sensor was created from."""
+        return self._desc
 
     @property
     def render_context(self) -> ScopedRenderContext | None:

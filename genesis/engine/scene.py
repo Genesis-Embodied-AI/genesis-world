@@ -38,6 +38,7 @@ from genesis.engine.render_context import (
     Shape,
     StaticMeshBatch,
 )
+from genesis.engine.sensors.base_sensor import SensorDescription
 from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
@@ -59,7 +60,7 @@ from genesis.options.entities import EntityT, get_default_surface, get_entity_sp
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
-from genesis.options.sensors.options import KinematicSensorOptionsMixin
+from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -91,14 +92,16 @@ STEP_RATE_LOG_INTERVAL = 0.05
 
 @dataclasses.dataclass
 class SceneDescription:
-    """Describe one scene as it was authored: the options it was created with, and every entity added to it.
+    """Describe one scene as it was authored: the options it was created with, and every entity and sensor added to it.
 
-    Each entity stands as its own description (see 'EntityDescription'), so a scene is created from this alone. A
-    scene created from one is built by whoever loads it, with the environment layout they ask for.
+    Each entity and sensor stands as its own description (see 'EntityDescription' and 'SensorDescription'), so a scene
+    is created from this alone. A scene created from one is built by whoever loads it, with the environment layout they
+    ask for.
     """
 
     options: SceneOptions
     entities: list[EntityDescription] = dataclasses.field(default_factory=list)
+    sensors: list[SensorDescription] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -1776,16 +1779,16 @@ class Scene(BuildableMixin, RBC):
     # ----------------------------------- utilities --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def _reject_unexportable(self, *, warn_sensors: bool = True) -> None:
+    def _reject_unexportable(self) -> None:
         """Raise when the scene holds an emitter or a force field, which no description covers, and warn about what
         'export' leaves out.
         """
         # A scene holding what alters the simulation is rejected, since a file leaving it out would restore other
-        # physics. Everything else is left out with a warning: what observes or draws the simulation, and every
+        # physics. Everything else is left out with a warning: what draws the simulation outside sensors, and every
         # callback. Every solver holds the same force fields, so one solver names them all.
         rejected_kinds = Counter(type(emitter).__name__ for emitter in self._emitters)
         rejected_kinds.update(type(force_field).__name__ for force_field in self._sim.solvers[0]._added_force_fields)
-        omitted_kinds = Counter(type(sensor).__name__ for sensor in self.sensors) if warn_sensors else Counter()
+        omitted_kinds: Counter[str] = Counter()
         if self._visualizer is not None:
             omitted_kinds.update(type(camera).__name__ for camera in self._visualizer.cameras)
         if self._pre_step_callbacks:
@@ -1799,6 +1802,11 @@ class Scene(BuildableMixin, RBC):
         ]
         if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
             surfaces.append(self.options.renderer.env_surface)
+        surfaces += [
+            sensor.options.env_surface
+            for sensor in self.sensors
+            if isinstance(sensor.options, RaytracerCameraOptions) and sensor.options.env_surface is not None
+        ]
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
         # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a
         # scene was authored from.
@@ -1840,8 +1848,7 @@ class Scene(BuildableMixin, RBC):
 
         Left out of the file, with a warning:
 
-        - a camera
-        - a sensor
+        - a camera added through the visualizer
         - a callback Genesis calls at every step
         - a texture read from an HDR or EXR file
         - the visual vertices an entity was given at runtime
@@ -1925,32 +1932,38 @@ class Scene(BuildableMixin, RBC):
         # replaces.
         for desc in described.entities:
             scene._sim.add_entity(desc=desc)
+        for sensor_desc in described.sensors:
+            anchor = None
+            if sensor_desc.entity_name is not None:
+                entity = scene.get_entity(name=sensor_desc.entity_name)
+                anchor = entity if sensor_desc.link_idx_local is None else entity.links[sensor_desc.link_idx_local]
+            with namespace(scene._namespace):
+                sensor = scene._sim.add_sensor(sensor_desc.options, anchor)
+            if sensor.entity is not None:
+                sensor.entity._sensors.append(sensor)
         return scene
-
-    def _build_checkpoint(self, *, warn_sensors: bool) -> SceneCheckpoint:
-        self._reject_unexportable(warn_sensors=warn_sensors)
-        return SceneCheckpoint(
-            scene=self.desc, digest=self._desc_digest, layout=self._layout, sim=self._sim.__getstate__()
-        )
 
     @gs.assert_built
     def __getstate__(self) -> SceneCheckpoint:
         """Return the SceneCheckpoint of this built scene, for '__setstate__' to restore.
 
         The description travels by reference and the arrays as copies made where they live (see 'Solver.__getstate__'),
-        so a save and a restore within one process cost one copy on the device and preserve sensors as well as solvers.
-        Pickling a scene calls '__reduce__', which warns that sensors are omitted because unpickling recreates the scene
-        from its description.
+        so a save and a restore within one process cost one copy on the device. Pickling a scene reads this record,
+        and unpickling creates and builds the scene, then restores the record, preserving sensors as well as solvers.
+        What a description leaves out is left out of a copy the same way, and reported as 'export' reports it.
 
         Returns
         -------
         state : SceneCheckpoint
             The scene as its description, the environment layout it was built with, and the state of its simulator.
         """
-        return self._build_checkpoint(warn_sensors=False)
+        self._reject_unexportable()
+        return SceneCheckpoint(
+            scene=self.desc, digest=self._desc_digest, layout=self._layout, sim=self._sim.__getstate__()
+        )
 
     def __reduce__(self):
-        return (self._from_state, (self._build_checkpoint(warn_sensors=True),))
+        return (self._from_state, (self.__getstate__(),))
 
     @gs.assert_built
     def save_checkpoint(self, path: str | os.PathLike) -> None:
@@ -2043,16 +2056,6 @@ class Scene(BuildableMixin, RBC):
         """Create, build and restore the scene a checkpoint describes. '__reduce__' names it as the loader."""
         scene = cls._from_description(state.scene)
         scene.build(**dataclasses.asdict(state.layout))
-        # A description carries no sensor, so a scene recreated from it holds none to restore
-        systems = scene._sim.checkpoint_systems
-        if set(state.sim.solvers) != set(systems):
-            state = dataclasses.replace(
-                state,
-                sim=dataclasses.replace(
-                    state.sim,
-                    solvers={name: record for name, record in state.sim.solvers.items() if name in systems},
-                ),
-            )
         scene.__setstate__(state)
         return scene
 
