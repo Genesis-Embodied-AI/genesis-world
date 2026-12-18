@@ -627,30 +627,31 @@ class RayTriangles:
 
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
-        tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for i_v_ in qd.static(range(3)):
-            i_v = self.faces_verts_idx[i_elem][i_v_]
-            if qd.static(self.is_world_verts):
-                tri_verts[:, i_v_] = self.verts[i_v, i_b]
-            else:
-                tri_verts[:, i_v_] = self.verts[i_v]
-        v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
-        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.EPS[None])
         # The faces of every mesh share the tree of an environment in the world, so the meshes are filtered per face
+        is_kept = True
         if qd.static(self.is_world_verts and self.has_candidate_geoms):
             i_m = self.faces_mesh_idx[i_elem]
-            if not self.func_is_instance_kept(i_b, i_query, i_m):
-                distance = -1.0
-        if distance >= 0.0 and distance < bound:
-            bound = distance
-            if qd.static(self.is_recording_hits):
-                normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
+            is_kept = self.func_is_instance_kept(i_b, i_query, i_m)
+        if is_kept:
+            tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
+            for i_v_ in qd.static(range(3)):
+                i_v = self.faces_verts_idx[i_elem][i_v_]
                 if qd.static(self.is_world_verts):
-                    self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
+                    tri_verts[:, i_v_] = self.verts[i_v, i_b]
                 else:
-                    self.hits.mesh_idx[i_query] = i_inst
-                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
-                self.hits.normal[i_query] = normal
+                    tri_verts[:, i_v_] = self.verts[i_v]
+            v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
+            distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.EPS[None])
+            if distance >= 0.0 and distance < bound:
+                bound = distance
+                if qd.static(self.is_recording_hits):
+                    normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
+                    if qd.static(self.is_world_verts):
+                        self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
+                    else:
+                        self.hits.mesh_idx[i_query] = i_inst
+                        normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
+                    self.hits.normal[i_query] = normal
         return bound
 
 
