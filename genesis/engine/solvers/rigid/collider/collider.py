@@ -23,8 +23,8 @@ import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind, untracked_launches
-from genesis.grad.bridge import register_custom_backward
+from genesis.engine.state_change import StateChange, TrackedCache, no_read_guard, scoped_kind, untracked_launches
+from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
     assign_indexed_tensor,
@@ -179,6 +179,13 @@ class Collider:
             _ContactsCache(_CONTACT_POINT_KEYS, TrackedCache(*contact_points_arrays)),
             _ContactsCache(contact_forces_keys, TrackedCache(*contact_forces_arrays)),
         )
+        # Environments whose contact points were computed by an explicit 'detect_collision' since their last geometry or
+        # model write, clear, or step. Kept apart from ChangeLog freshness, which tracks step-committed state alone.
+        self._is_all_detected = False
+        self._detected_envs_mask: torch.Tensor | None = None
+        self._detected_contacts_cache: dict[tuple, dict[str, Any]] = {}
+        self._detected_tracker = rigid_solver.changelog.track(StateChange.GEOMETRY, StateChange.MODEL, n_contacts)
+        self._detected_tracker.pull()
         # The net contact force of every link (see 'get_links_net_contact_force'), which follows the forces of the
         # contacts and the links they pair
         self._links_net_contact_force_cache = TrackedCache(
@@ -997,8 +1004,24 @@ class Collider:
             reset_warm_start,
         )
 
-    def detection(self, envs_mask: torch.Tensor | None = None) -> None:
+    def detection(self, envs_mask: torch.Tensor | None = None, *, is_step: bool = True) -> None:
         # The step launches the same graph (see RigidSolver.substep).
+        was_all = envs_mask is None
+        if not is_step:
+            if (record := self._detected_tracker.pull()) is not None:
+                self._detected_contacts_cache.clear()
+                if record.envs is None:
+                    self._is_all_detected = False
+                    self._detected_envs_mask = None
+                elif self._is_all_detected:
+                    self._is_all_detected = False
+                    self._detected_envs_mask = ~record.envs
+                elif self._detected_envs_mask is not None:
+                    self._detected_envs_mask[record.envs] = False
+            if self._is_all_detected:
+                return
+            if self._detected_envs_mask is not None and not is_recording_launches():
+                envs_mask = ~self._detected_envs_mask if was_all else envs_mask & ~self._detected_envs_mask
         common_args = (
             self._solver.dyn_state,
             self.collider_state,
@@ -1030,6 +1053,16 @@ class Collider:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             kernel_masked_detection(envs_mask, *common_args)
+        if not is_step:
+            if was_all:
+                self._is_all_detected = True
+                self._detected_envs_mask = None
+            elif self._detected_envs_mask is None:
+                self._detected_envs_mask = envs_mask
+            else:
+                self._detected_envs_mask |= envs_mask
+            self._detected_contacts_cache.clear()
+            self._detected_tracker.pull()
 
     def get_contacts(
         self,
@@ -1047,6 +1080,16 @@ class Collider:
         The contacts of the other environments may be stale. The forces alone are None after a change of the velocities
         or a detection, until the next step.
         """
+        if (record := self._detected_tracker.pull()) is not None:
+            self._detected_contacts_cache.clear()
+            if record.envs is None:
+                self._is_all_detected = False
+                self._detected_envs_mask = None
+            elif self._is_all_detected:
+                self._is_all_detected = False
+                self._detected_envs_mask = ~record.envs
+            elif self._detected_envs_mask is not None:
+                self._detected_envs_mask[record.envs] = False
         envs_idx_t = self._solver.sim.sanitize_envs_idx(envs_idx)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
@@ -1058,6 +1101,20 @@ class Collider:
         contacts_results = []
         for keys, cache in self._contacts_caches:
             results = cache.get(envs_idx_t if envs_idx is not None else None)
+            if results is None and keys is _CONTACT_POINT_KEYS:
+                if self._is_all_detected:
+                    results = self._detected_contacts_cache
+                elif self._detected_envs_mask is not None:
+                    if envs_idx is None:
+                        envs_remaining = ~self._detected_envs_mask
+                    else:
+                        envs_remaining = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
+                        envs_remaining[envs_idx_t] = True
+                        envs_remaining &= ~self._detected_envs_mask
+                    if not envs_remaining.any() or self._solver.changelog.is_fresh(
+                        self.collider_state.n_contacts, envs_idx=envs_remaining
+                    ):
+                        results = self._detected_contacts_cache if envs_idx is None else {}
             if results is None:
                 contacts_results.append(None)
             elif not use_cache or layout not in results:

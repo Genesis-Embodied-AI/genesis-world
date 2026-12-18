@@ -182,9 +182,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # solve they took part in, for the contact getters and the per-link contact force alone. Every per-step pass
     # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
-    n_contacts_hibernated: qd.Tensor = field(
-        int, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL)
-    )
+    n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     contact_cache: ContactCache = field(labels=WARM_START)
     broad_pairs_idx: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))

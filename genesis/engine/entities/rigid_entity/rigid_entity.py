@@ -3029,8 +3029,9 @@ class RigidEntity(KinematicEntity):
     ) -> torch.Tensor:
         """Detect collisions involving this entity in the selected environments and return the colliding geom pairs.
 
-        Runs collision detection on stale environments without stepping physics, leaving up-to-date environments and
-        their solved contact forces intact.
+        Runs collision detection on the selected environments at their current poses without stepping physics, leaving
+        unselected environments and their solved contact forces intact. Environments already detected at their current
+        pose are skipped.
 
         Parameters
         ----------

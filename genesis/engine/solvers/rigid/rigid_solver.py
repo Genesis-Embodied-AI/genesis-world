@@ -1712,29 +1712,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._is_external_wrench_exact:
             kernel_flush_external_wrenches(self.dyn_state.links)
 
-    # A detection finds contacts without solving their forces, which only a step does
-    @scoped_kind(
-        DataKind.SCRATCH,
-        attrgetter("collider.collider_state.contact_data.force"),
-        attrgetter("collider.collider_state.contact_data.torque"),
-    )
+    # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
+    # in the selected environments (while Collider tracks detected contact points for get_contacts).
+    @scoped_kind(DataKind.SCRATCH, attrgetter("collider.collider_state"))
     def _detect_collision(self, envs_idx=None):
-        if self.collider._n_valid_geom_pairs == 0 or self.changelog.is_fresh(self.collider.collider_state.n_contacts):
+        if self.collider._n_valid_geom_pairs == 0:
             return
-        if is_recording_launches() or self.n_envs_ == 1:
-            self.collider.detection()
-            return
-        envs_mask = self.changelog.envs_stale(self.collider.collider_state.n_contacts)
-        if envs_idx is not None:
-            envs_sel = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
-            envs_sel[indices_to_mask(envs_idx)] = True
-            envs_mask = envs_sel if envs_mask is None else envs_mask & envs_sel
-        self.collider.detection(envs_mask)
+        if envs_idx is None or is_recording_launches() or self.n_envs_ == 1:
+            self.collider.detection(is_step=False)
+        else:
+            envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+            envs_mask[indices_to_mask(envs_idx)] = True
+            self.collider.detection(envs_mask, is_step=False)
 
     def detect_collision(self, envs_idx=None, is_padded: bool = False) -> torch.Tensor:
         """Detect collisions in the selected environments and return the colliding geom pairs.
 
-        Environments whose contacts are already up to date are skipped, leaving their solved contact forces intact.
+        Runs collision detection on the selected environments at their current poses without stepping physics, leaving
+        unselected environments and their solved contact forces intact. Environments already detected at their current
+        pose are skipped.
 
         Parameters
         ----------
