@@ -1,3 +1,4 @@
+import copy
 import math
 import xml.etree.ElementTree as ET
 
@@ -10,6 +11,7 @@ import trimesh
 import quadrants as qd
 
 import genesis as gs
+from genesis.engine.couplers.native_ipc.contact_model import RCCAdhesiveContactModel, kernel_rehash_adhesion_slots
 from genesis.engine.couplers.native_ipc.coupler import _build_auto_contact_tabular
 from genesis.engine.ipc.adhesion import (
     func_adhesion_beta_rate,
@@ -588,7 +590,7 @@ def test_articulated_gripper_cloth_interaction(show_viewer, cloth_grid_mesh, par
 @pytest.mark.required
 @pytest.mark.precision("64")
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_options_validation_and_inactive_without_cloth(show_viewer):
+def test_options_validation_and_inactive_without_cloth(show_viewer, tmp_path):
     N_STEPS = 40
     BOX_HALF_Z = 0.05
 
@@ -612,6 +614,17 @@ def test_options_validation_and_inactive_without_cloth(show_viewer):
                 coupler_options=gs.options.NativeIPCCouplerOptions(),
                 show_viewer=show_viewer,
             )
+
+    # A cloth with a degenerate triangle fails the build halfway, which reports it and leaves the scene destroyable
+    degenerate_file = str(tmp_path / "degenerate_cloth.obj")
+    trimesh.Trimesh(
+        [(0.0, 0.0, 0.0), (0.1, 0.0, 0.0), (0.0, 0.1, 0.0), (0.2, 0.0, 0.0)], [(0, 1, 2), (0, 1, 3)]
+    ).export(degenerate_file)
+    scene = gs.Scene(coupler_options=gs.options.NativeIPCCouplerOptions(), show_viewer=show_viewer)
+    scene.add_entity(morph=gs.morphs.Mesh(file=degenerate_file), material=gs.materials.FEM.Cloth())
+    with pytest.raises(gs.GenesisException, match="positive area"):
+        scene.build()
+    scene.destroy()
 
     scene = gs.Scene(
         coupler_options=gs.options.NativeIPCCouplerOptions(),
@@ -1127,7 +1140,7 @@ def test_adhesion_sticky_side():
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_contact_tabular_resolution():
+def test_contact_tabular_resolution(tmp_path):
     tabular = gs.options.ContactTabular()
     tape, table, wall = (tabular.create(name) for name in ("tape", "table", "wall"))
     adhesion_default = gs.options.Adhesion(
@@ -1153,6 +1166,13 @@ def test_contact_tabular_resolution():
     assert tabular.at(table, wall).adhesion is None
     assert tabular.at(wall, wall) == (0.2, 1e5, adhesion_default)
     assert tabular.has_adhesion
+    # The copies of a tabular resolve as the tabular, inherited adhesions included, and take its handles
+    for tabular_copy in (copy.deepcopy(tabular), tabular.model_copy(deep=True)):
+        assert tabular_copy.at(wall, tape) == tabular.at(wall, tape)
+    # A scene exported and loaded back holds the same tabular
+    scene = gs.Scene(coupler_options=gs.options.NativeIPCCouplerOptions(contact_tabular=tabular))
+    scene.export(tmp_path / "tabular.gscene")
+    assert gs.Scene.load(tmp_path / "tabular.gscene").options.coupler.contact_tabular == tabular
     # A row inheriting the adhesion of the default row follows its later changes
     tabular.default_model(friction_rate=0.2, resistance=1e5)
     assert tabular.at(tape, wall).adhesion is None
@@ -1170,10 +1190,13 @@ def test_contact_tabular_resolution():
         tabular.insert(tabular.default_element, tabular.default_element, friction_rate=0.1, resistance=1e5)
     with pytest.raises(gs.GenesisException, match="another tabular"):
         tabular.insert(tape, gs.options.ContactTabular().create("other"), friction_rate=0.1, resistance=1e5)
-    with pytest.raises(gs.GenesisException, match="friction_rate"):
-        tabular.insert(tape, table, friction_rate=-0.1, resistance=1e5)
-    with pytest.raises(gs.GenesisException, match="resistance"):
-        tabular.insert(tape, table, friction_rate=0.1, resistance=0.0)
+    with pytest.raises(gs.GenesisException, match="another tabular"):
+        tabular.at(tape, gs.options.ContactElement(id=4, name="tape"))
+    for friction_rate, resistance in ((-0.1, 1e5), (math.inf, 1e5), (0.1, 0.0), (0.1, math.inf)):
+        with pytest.raises(gs.GenesisException, match="friction_rate" if resistance == 1e5 else "resistance"):
+            tabular.insert(tape, table, friction_rate=friction_rate, resistance=resistance)
+    with pytest.raises(gs.GenesisException, match="default row"):
+        gs.options.ContactTabular(rows=())
     with pytest.raises(gs.GenesisException, match="sticky"):
         gs.options.Adhesion(Cn=1.0, sticky=(0, 2, 1, 1))
     with pytest.raises(gs.GenesisException, match="rest_gap_ratio"):
@@ -1432,6 +1455,7 @@ def test_adhesion_single_sided_incline(show_viewer, cloth_strip_mesh):
 def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_mesh):
     N_STEPS_PRESSED = 30
     N_STEPS_TTL = 64
+    N_RESETS = 6
     BOX_TOP = 0.1
     GAP = 1.5e-3
 
@@ -1458,7 +1482,7 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
             contact_tabular=tabular,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.0, -0.8, 0.4),
+            camera_pos=(0.0, -1.2, 0.5),
             camera_lookat=(0.0, 0.0, 0.1),
         ),
         show_viewer=show_viewer,
@@ -1469,32 +1493,34 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
     scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0, 0.0, 0.5 * BOX_TOP),
-            size=(0.8, 0.5, BOX_TOP),
+            size=(1.2, 0.5, BOX_TOP),
             fixed=True,
         ),
         material=gs.materials.Rigid(
             contact_element=table,
         ),
     )
-    # A strip resting on the table, and a larger one landing on it later, whose pairs overflow the table of intensities
+    # A strip resting on the table, and two larger ones landing on it later, whose pairs overflow the table of
+    # intensities
     strip_resting = scene.add_entity(
         morph=gs.morphs.Mesh(
-            pos=(-0.3, 0.0, BOX_TOP + GAP),
+            pos=(-0.5, 0.0, BOX_TOP + GAP),
             file=cloth_strip_mesh,
         ),
         material=gs.materials.FEM.Cloth(
             contact_element=strip,
         ),
     )
-    scene.add_entity(
-        morph=gs.morphs.Mesh(
-            pos=(0.15, 0.0, BOX_TOP + 0.02),
-            file=cloth_grid_mesh[0],
-        ),
-        material=gs.materials.FEM.Cloth(
-            contact_element=strip,
-        ),
-    )
+    for x in (-0.2, 0.25):
+        scene.add_entity(
+            morph=gs.morphs.Mesh(
+                pos=(x, 0.0, BOX_TOP + 0.02),
+                file=cloth_grid_mesh[0],
+            ),
+            material=gs.materials.FEM.Cloth(
+                contact_element=strip,
+            ),
+        )
     scene.build(n_envs=2)
 
     # The intensity of the pairs of the resting strip in each environment, read from the table of the coupler
@@ -1508,9 +1534,12 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         betas = qd_to_numpy(model.adhesion_slots.beta)
         is_resting = (keys >= 0) & np.isin((keys // n_triangles) % n_vertices, resting_verts_idx)
         envs_idx = keys // (n_triangles * n_vertices)
-        return [betas[is_resting & (envs_idx == i_b)] for i_b in range(2)]
+        return [
+            dict(zip(keys[is_resting & (envs_idx == i_b)], betas[is_resting & (envs_idx == i_b)])) for i_b in range(2)
+        ]
 
-    # Pressed against the table, the strips engage, and the table of intensities grows without losing any of them
+    # Pressed against the table, the strips engage, and the table of intensities grows without losing any of them: each
+    # pair keeps its intensity, which grows while pressed
     capacity_0 = model.adhesion_slots.key.shape[0]
     betas_prev = resting_betas()
     for _ in range(N_STEPS_PRESSED):
@@ -1518,15 +1547,22 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         betas = resting_betas()
         for betas_env, betas_env_prev in zip(betas, betas_prev):
             assert len(betas_env) > 0
-            assert len(betas_env_prev) == 0 or betas_env.mean() > betas_env_prev.mean()
+            assert all(key in betas_env and betas_env[key] >= beta for key, beta in betas_env_prev.items())
+            assert len(betas_env_prev) == 0 or np.mean([*betas_env.values()]) > np.mean([*betas_env_prev.values()])
         betas_prev = betas
-    assert model.adhesion_slots.key.shape[0] > capacity_0
+    capacity = model.adhesion_slots.key.shape[0]
+    assert capacity > capacity_0
 
-    # Resetting an environment forgets its intensities alone
-    scene.reset(envs_idx=[1])
-    betas = resting_betas()
-    assert len(betas[1]) == 0
-    assert_equal(betas[0], betas_prev[0])
+    # Resetting an environment forgets its intensities alone, and resetting it again and again at the same load keeps
+    # the capacity of the table
+    for _ in range(N_RESETS):
+        scene.reset(envs_idx=[1])
+        betas = resting_betas()
+        assert len(betas[1]) == 0
+        assert betas[0] == betas_prev[0]
+        scene.step()
+        betas_prev = resting_betas()
+    assert model.adhesion_slots.key.shape[0] == capacity
 
     # Lifted off the table, the resting strip releases, and its pairs leave the table once out of contact long enough
     target_poss = strip_resting.get_verts_pos()
@@ -1536,10 +1572,90 @@ def test_adhesion_intensity_lifecycle(show_viewer, cloth_strip_mesh, cloth_grid_
         target_poss=target_poss,
     )
     scene.step()
-    assert_equal(resting_betas()[0], 0.0)
+    assert_equal([*resting_betas()[0].values()], 0.0)
     for _ in range(N_STEPS_TTL - 2):
         scene.step()
     assert len(resting_betas()[0]) > 0
     for _ in range(2):
         scene.step()
     assert len(resting_betas()[0]) == 0
+
+    # Resetting every environment empties the table
+    scene.reset()
+    assert (qd_to_numpy(model.adhesion_slots.key) == -1).all()
+
+    # Resetting an environment forgets its intensities alone where the keys of an environment exceed 32 bits: the key
+    # 65536 of the first environment is the vertex 1 against the triangle 0
+    model_large = RCCAdhesiveContactModel(
+        n_envs=2,
+        n_vertices=65537,
+        n_triangles=65536,
+        element_pairs=[
+            [tabular.at(element, element_other) for element_other in tabular.elements] for element in tabular.elements
+        ],
+    )
+    keys = torch.tensor([65536], dtype=torch.int64, device=gs.device)
+    betas = torch.tensor([0.5], dtype=gs.tc_float, device=gs.device)
+    ttls = torch.tensor([64], dtype=gs.tc_int, device=gs.device)
+    kernel_rehash_adhesion_slots(keys, betas, ttls, model_large.adhesion_slots, model_large.adhesion_status)
+    model_large.clear_envs(torch.tensor([False, True], device=gs.device))
+    assert 65536 in qd_to_numpy(model_large.adhesion_slots.key)
+    model_large.clear_envs(torch.tensor([True, False], device=gs.device))
+    assert 65536 not in qd_to_numpy(model_large.adhesion_slots.key)
+    model_large.destroy()
+
+
+@pytest.mark.required
+@pytest.mark.precision("64")
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_adhesion_non_finite_intensity_error(show_viewer, cloth_strip_mesh):
+    N_STEPS = 2
+    BOX_TOP = 0.1
+    GAP = 1.5e-3
+
+    # An engagement rate too large for the floating-point range makes the evolution of the intensity overflow
+    tabular = gs.options.ContactTabular()
+    strip, table = tabular.create("strip"), tabular.create("table")
+    tabular.insert(
+        strip,
+        table,
+        friction_rate=0.1,
+        resistance=1e4,
+        adhesion=gs.options.Adhesion(
+            Cn=0.5,
+            bonding_rate=1e307,
+        ),
+    )
+    scene = gs.Scene(
+        coupler_options=gs.options.NativeIPCCouplerOptions(
+            contact_tabular=tabular,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.5, 0.3),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5 * BOX_TOP),
+            size=(0.3, 0.2, BOX_TOP),
+            fixed=True,
+        ),
+        material=gs.materials.Rigid(
+            contact_element=table,
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Mesh(
+            pos=(0.0, 0.0, BOX_TOP + GAP),
+            file=cloth_strip_mesh,
+        ),
+        material=gs.materials.FEM.Cloth(
+            contact_element=strip,
+        ),
+    )
+    scene.build()
+    with pytest.raises(gs.GenesisException, match="Non-finite adhesion intensity"):
+        for _ in range(N_STEPS):
+            scene.step()

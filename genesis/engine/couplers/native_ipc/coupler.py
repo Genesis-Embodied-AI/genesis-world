@@ -372,6 +372,9 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 NEWTON_ERROR_CODE.SOLVE_EXHAUSTED: lambda: (
                     "NativeIPCCoupler Newton solve reached max_iterations without satisfying proxy consistency."
                 ),
+                NEWTON_ERROR_CODE.NON_FINITE_ADHESION_INTENSITY: lambda: (
+                    "Non-finite adhesion intensity in NativeIPCCoupler. Check the adhesion of the contact tabular."
+                ),
             },
         )
 
@@ -379,7 +382,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
         n_contact_triangles = len(surface.triangles_verts_idx)
         if tabular.has_adhesion:
             self._contact_model = RCCAdhesiveContactModel(
-                self.n_envs_, n_contact_vertices, n_contact_triangles, tabular
+                self.n_envs_, n_contact_vertices, n_contact_triangles, element_pairs
             )
         else:
             self._contact_model = IPCContactModel()
@@ -397,8 +400,8 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             halfplanes_element_idx=[element.id for element in halfplanes_element],
             dyn_state=dyn_state,
             dyn_info=dyn_info,
+            model=self._contact_model,
             options=self.options,
-            has_sticky_normals=self._contact_model.has_sticky_normals,
         )
         rest = build_fem_shell_rest(shells)
         self._fem_system = FEMSystem(
@@ -462,7 +465,6 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
                 contact_system=self._contact_system,
                 fem_partition_idx=fem_system.partition_idx,
             )
-        self._contact_system.set_model(self._contact_model)
         self._contact_system.build(self._newton_stages)
 
         n_segments = len(self._newton_stages.dofs.items)

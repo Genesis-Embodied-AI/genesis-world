@@ -2155,6 +2155,33 @@ def create_box(extents=None, color=(1.0, 1.0, 1.0, 1.0), bounds=None, wireframe=
     return mesh
 
 
+def create_grid(size: tuple[float, float], n_cells: tuple[int, int]) -> trimesh.Trimesh:
+    """
+    Create a flat rectangular grid of triangles in the xy plane, centered at the origin, its triangles facing +z.
+
+    Parameters
+    ----------
+    size : tuple[float, float]
+        The extents of the grid along x and y.
+    n_cells : tuple[int, int]
+        The number of cells along x and y, each cell split into two triangles.
+
+    Returns
+    -------
+    mesh : trimesh.Trimesh
+        The grid, the vertex of the i-th column along x and the j-th row along y at index i * (n_cells[1] + 1) + j.
+    """
+    verts_x = np.linspace(-0.5 * size[0], 0.5 * size[0], n_cells[0] + 1)
+    verts_y = np.linspace(-0.5 * size[1], 0.5 * size[1], n_cells[1] + 1)
+    verts = np.zeros((n_cells[0] + 1, n_cells[1] + 1, 3), dtype=np.float32)
+    verts[..., 0], verts[..., 1] = np.meshgrid(verts_x, verts_y, indexing="ij")
+    verts = verts.reshape((-1, 3))
+    verts_idx = np.arange(len(verts), dtype=np.int32).reshape((n_cells[0] + 1, n_cells[1] + 1))
+    v00, v10, v11, v01 = verts_idx[:-1, :-1], verts_idx[1:, :-1], verts_idx[1:, 1:], verts_idx[:-1, 1:]
+    faces = np.stack((np.stack((v00, v10, v11), axis=-1), np.stack((v00, v11, v01), axis=-1)), axis=-2).reshape((-1, 3))
+    return trimesh.Trimesh(verts, faces, process=False)
+
+
 def create_plane(
     normal=(0.0, 0.0, 1.0),
     plane_size=(1e3, 1e3),
@@ -2173,21 +2200,13 @@ def create_plane(
     mesh.vertices = gu.transform_by_R(mesh.vertices, gu.z_up_to_R(np.asarray(normal, dtype=np.float32)))
 
     # Grid of vertices spanning the plane, split in cells no larger than PLANE_MAX_CELL_SIZE (see its definition)
-    n_cells_x, n_cells_y = (math.ceil(size / PLANE_MAX_CELL_SIZE) for size in plane_size)
-    verts_x = np.linspace(-0.5 * plane_size[0], 0.5 * plane_size[0], n_cells_x + 1)
-    verts_y = np.linspace(-0.5 * plane_size[1], 0.5 * plane_size[1], n_cells_y + 1)
-    verts = np.zeros((n_cells_x + 1, n_cells_y + 1, 3), dtype=np.float32)
-    verts[..., 0], verts[..., 1] = np.meshgrid(verts_x, verts_y, indexing="ij")
-    verts = verts.reshape((-1, 3))
-    verts_idx = np.arange(len(verts), dtype=np.int32).reshape((n_cells_x + 1, n_cells_y + 1))
-    v00, v10, v11, v01 = verts_idx[:-1, :-1], verts_idx[1:, :-1], verts_idx[1:, 1:], verts_idx[:-1, 1:]
-    faces = np.stack((np.stack((v00, v10, v11), axis=-1), np.stack((v00, v11, v01), axis=-1)), axis=-2).reshape((-1, 3))
+    vmesh = create_grid(plane_size, tuple(math.ceil(size / PLANE_MAX_CELL_SIZE) for size in plane_size))
+    verts = vmesh.vertices.copy()
 
     if double_sided:
         # Add reversed faces for back-facing visibility
-        faces = np.vstack([faces, faces[:, ::-1]])
+        vmesh.faces = np.vstack([vmesh.faces, vmesh.faces[:, ::-1]])
 
-    vmesh = trimesh.Trimesh(verts, faces, process=False)
     # Align visual surface with the collision top face, both at z=0 in link-local frame, so morph.pos specifies
     # the actual rendered surface position.
     vmesh.vertices = gu.transform_by_R(vmesh.vertices, gu.z_up_to_R(np.asarray(normal, dtype=np.float32)))
