@@ -1611,10 +1611,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         enable_constraint = not self._disable_constraint
         is_noslip = self._options.noslip_iterations > 0
 
-        # The wrenches the other solvers summed exactly over the previous substep join the external wrench of the links
-        if self._is_external_wrench_exact:
-            kernel_flush_external_wrenches(self.dyn_state.links)
-
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
         # its own bodies.
@@ -1708,6 +1704,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._errno,
             )
         self.changelog.commit()
+
+    def flush_external_wrenches(self):
+        # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
+        if self._is_external_wrench_exact:
+            kernel_flush_external_wrenches(self.dyn_state.links)
 
     # A detection finds contacts without solving their forces, which only a step does
     @scoped_kind(

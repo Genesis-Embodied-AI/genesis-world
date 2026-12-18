@@ -439,7 +439,7 @@ class Data:
     `requires_grad` gives gradients to the arrays declared with `grad`. The property tables `env_first`, `layout` and
     `unused` map a selection of arrays (a label, a field reference, a tuple of them, or None for all) to whether the
     environment dimension comes first in memory (by default on CPU alone), the order the dimensions are stored in, and
-    whether the array is a 0-d placeholder no kernel reads.
+    whether the array is left absent (None) because no kernel reads it.
     """
 
     kind: ClassVar["DataKind | None"] = None
@@ -648,6 +648,8 @@ class Data:
             path, struct = pending.pop()
             for data_field in dataclasses.fields(struct):
                 value = getattr(struct, data_field.name)
+                if value is None:
+                    continue
                 if id(value) in held:
                     raise TypeError(f"{name}() holds {'.'.join((*path, data_field.name))} twice.")
                 held.add(id(value))
@@ -753,26 +755,19 @@ def _selection_depth(scope, items, leaf) -> int | None:
 
 
 def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
+    if properties.get("unused"):
+        return None
     # The element type, its base resolved to the precision of the simulation and its element shape to the sizes
     dtype, element_shape = leaf.spec.dtype if isinstance(leaf.spec.dtype, tuple) else (leaf.spec.dtype, ())
     if isinstance(dtype, types.FunctionType):
         dtype = dtype()
     dtype = base_dtype = {float: gs.qd_float, int: gs.qd_int, bool: gs.qd_bool}.get(dtype, dtype)
     element_dims = element_shape if isinstance(element_shape, tuple) else (element_shape,)
-    element_sizes = [str(dim) for dim in element_dims if isinstance(dim, Size)]
-    is_element_sized = all([sizes.get(name) is not None for name in element_sizes])
-    # An unused array whose element shape is sized by no given size is a placeholder of the element base type
-    if is_element_sized or not properties.get("unused"):
-        element_dims = [dim.size(sizes) if isinstance(dim, _SizeArithmetic) else dim for dim in element_dims]
-        if len(element_dims) == 1:
-            dtype = qd.types.vector(*element_dims, dtype)
-        elif len(element_dims) == 2:
-            dtype = qd.types.matrix(*element_dims, dtype)
-
-    # FIXME: quadrants#856 - a kernel cannot take None for a struct argument, so an unused array is a 0-d placeholder
-    # rather than absent, each one costing a buffer and a kernel argument.
-    if properties.get("unused"):
-        return V(dtype=dtype, shape=())
+    element_dims = [dim.size(sizes) if isinstance(dim, _SizeArithmetic) else dim for dim in element_dims]
+    if len(element_dims) == 1:
+        dtype = qd.types.vector(*element_dims, dtype)
+    elif len(element_dims) == 2:
+        dtype = qd.types.matrix(*element_dims, dtype)
     if leaf.is_constant:
         value = values
         for name in leaf.path:
@@ -853,7 +848,7 @@ class ArrayItem(NamedTuple):
     """An array of a solver or of the simulator, under the dotted name of the slot and fields reaching it.
 
     It is a quadrants array, or a torch tensor such as the step counts of the simulator, which a restore fills in place
-    (see 'fill_data'). An unused array is a 0-d placeholder (see 'unused' in Data), which a restore leaves as built.
+    (see 'fill_data').
     """
 
     name: str
@@ -915,6 +910,8 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
         owner, attr, kind, name, change, invalidated_by, shape = pending.pop()
         value = getattr(owner, attr)
         is_owner_struct = dataclasses.is_dataclass(owner) or isinstance(owner, tuple)
+        if value is None and is_owner_struct:
+            continue
         if isinstance(value, Config):
             yield ConfigItem(name, value)
         elif isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor)):
@@ -994,8 +991,7 @@ def check_data(items: Iterable[DataItem], values: Mapping[str, np.ndarray | torc
 
     A value read from a record has the shape of its item, and is floating exactly when its item is. Its dtype may differ
     otherwise, as it is cast when written: a one-byte boolean fills an int32 flag. Any other mismatch raises, and so
-    does a name on one side only, since the record comes from another build or version. An unused array, of shape () on
-    either side, stays as built.
+    does a name on one side only, since the record comes from another build or version.
     """
     items = tuple(items)
     unshared = sorted({item.name for item in items} ^ set(values))
@@ -1015,8 +1011,6 @@ def check_data(items: Iterable[DataItem], values: Mapping[str, np.ndarray | torc
                 element_shape = (array.n, array.m)[: array.ndim]
             else:
                 element_shape = ()
-            if tuple(array.shape) == () or tuple(value.shape) == element_shape:
-                continue
             shape, dtype = (*array.shape, *element_shape), array.dtype
             is_item_real = dtype in qd.types.primitive_types.real_types
         else:

@@ -269,30 +269,21 @@ def _frame_arrays(frame: np.ndarray, fields: list[FrameField], kinds: frozenset[
     arrays = {}
     for field in fields:
         if field.kind in kinds:
-            # An unused array is listed 0-d and empty, and is given back as the placeholder a checkpoint holds
-            if not field.shape and not field.nbytes:
-                arrays[field.name] = np.zeros((), dtype=field.dtype)
-                continue
             array = frame[field.offset : field.offset + field.nbytes].view(field.dtype)
             arrays[field.name] = array.reshape([field.shape[i] for i in field.axes]).transpose(np.argsort(field.axes))
     return arrays
 
 
-def _arrays_fields(items: list[DataItem], kinds: frozenset[DataKind], drop_unused: bool) -> list[FrameField]:
+def _arrays_fields(items: list[DataItem], kinds: frozenset[DataKind]) -> list[FrameField]:
     """Lay out the arrays of the given kinds back to back, from the start of a frame.
 
-    With 'drop_unused', an unused array is listed 0-d and empty. Where zero-copy views exist, an array keeps the memory
-    order of its view, a permutation of its canonical axes. Otherwise it is canonical.
+    Where zero-copy views exist, an array keeps the memory order of its view, a permutation of its canonical axes.
+    Otherwise it is canonical.
     """
     fields = []
     offset = 0
     for item in items:
         if isinstance(item, ArrayItem) and item.kind in kinds:
-            # An unused array is a 0-d placeholder (see 'unused' in Data), which a restore leaves as built
-            if drop_unused and not item.array.shape and not isinstance(item.array, torch.Tensor):
-                array = data_to_array(item.array)
-                fields.append(FrameField(item.name, item.kind, (), array.dtype.str, offset, 0, ()))
-                continue
             # The memory order of the view, so that a frame is copied from the views as they lie, layout-tagged arrays
             # included (see 'TrajectoryFileWriter.build')
             if gs.use_zerocopy and item.array.shape:
@@ -345,7 +336,7 @@ def _write_scalars(scalars: list[ScalarItem], scalars_fields: list[FrameField], 
 
 
 def _frame_fields(
-    items: list[DataItem], phases: tuple[str, ...], kinds: frozenset[DataKind], drop_unused: bool
+    items: list[DataItem], phases: tuple[str, ...], kinds: frozenset[DataKind]
 ) -> tuple[list[FrameField], int]:
     """Lay out one frame of the given kinds (see '_read_frame'), and return its fields and its size.
 
@@ -353,7 +344,7 @@ def _frame_fields(
     (see 'ScalarItem') and the wall time of every phase of a step. The scalars and the timings start on a multiple of
     FRAME_ALIGNMENT, and so does the size of the frame. The bytes in between are zeros.
     """
-    fields = _arrays_fields(items, kinds, drop_unused)
+    fields = _arrays_fields(items, kinds)
     offset = -(-sum(field.nbytes for field in fields) // FRAME_ALIGNMENT) * FRAME_ALIGNMENT
     scalars_fields = _scalars_fields(items, kinds, offset)
     fields += scalars_fields
@@ -579,7 +570,7 @@ class _InfoRecorder:
     """Track DataKind.INFO mutations on the stepping thread and encode INFO / IPAT records on the compression thread."""
 
     def __init__(self, sim: "Simulator", all_items: list[DataItem]):
-        array_fields = _arrays_fields(all_items, INFO_KINDS, drop_unused=True)
+        array_fields = _arrays_fields(all_items, INFO_KINDS)
         scalar_fields = _scalars_fields(all_items, INFO_KINDS, sum(field.nbytes for field in array_fields))
         self.fields = array_fields + scalar_fields
         self.size = sum(field.nbytes for field in self.fields)
@@ -597,7 +588,10 @@ class _InfoRecorder:
             if not field.nbytes:
                 continue
             item = self._arrays[field.name]
-            view = data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy else None
+            # FIXME: quadrants#970 - a 0-d field has no zero-copy view
+            view = (
+                data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy and item.array.shape else None
+            )
             owner_name = field.name.split(".", 1)[0]
             solver = solver_by_name.get(owner_name)
             if solver is not None and not isinstance(item.array, torch.Tensor):
@@ -775,7 +769,7 @@ def save_checkpoint(path: str | os.PathLike, source: "TrajectorySource") -> None
     'Scene.save_checkpoint').
     """
     items = list(source.sim.data(CHECKPOINT_FILE_KINDS))
-    fields, frame_size = _frame_fields(items, source.sim.step_timer.phases, CHECKPOINT_FILE_KINDS, drop_unused=False)
+    fields, frame_size = _frame_fields(items, source.sim.step_timer.phases, CHECKPOINT_FILE_KINDS)
     with open(path, "wb") as file:
         file.write(
             _header(
@@ -817,10 +811,8 @@ class TrajectoryFileWriter(BaseFileWriter):
         phases = sim.step_timer.phases
         # The data of the solvers is walked once, as walking it costs more than a step of a small scene
         all_items = list(sim.data(CHECKPOINT_FILE_KINDS))
-        # The frames of the steps leave the unused arrays out, as they are read once per step. The last record holds
-        # them, with the scratch.
         # The exact frame holds the kinds of every mode, so it sizes them all.
-        exact_fields, _ = _frame_fields(all_items, phases, MODES_KINDS["exact"], drop_unused=True)
+        exact_fields, _ = _frame_fields(all_items, phases, MODES_KINDS["exact"])
         modes_frame_size = {
             mode: sum(field.nbytes for field in exact_fields if field.kind in kinds)
             for mode, kinds in MODES_KINDS.items()
@@ -835,10 +827,8 @@ class TrajectoryFileWriter(BaseFileWriter):
                 f"{modes_frame_size['minimal'] / 1e6:.1f} MB (see TrajectoryFile)."
             )
         self._kinds = MODES_KINDS[self._mode]
-        self._fields, self._frame_size = _frame_fields(all_items, phases, self._kinds, drop_unused=True)
-        self._last_fields, self._last_frame_size = _frame_fields(
-            all_items, phases, CHECKPOINT_FILE_KINDS, drop_unused=False
-        )
+        self._fields, self._frame_size = _frame_fields(all_items, phases, self._kinds)
+        self._last_fields, self._last_frame_size = _frame_fields(all_items, phases, CHECKPOINT_FILE_KINDS)
         self._info = _InfoRecorder(sim, all_items)
         self._i_frame = 0
         self._steps_field = next(field for field in self._fields if field.name == STEPS_FIELD)
@@ -856,13 +846,13 @@ class TrajectoryFileWriter(BaseFileWriter):
         # The arrays of a built scene keep their memory, so the byte view each array is copied from is taken once, in
         # the memory order the frame stores it in (see '_frame_fields'). Without zero-copy views each frame is read
         # whole (see '_read_frame').
-        # FIXME: quadrants#970 - a 0-d field has no zero-copy view, and reading one per frame runs a copy kernel. The
-        # step frames leave out the 0-d arrays (see '_frame_fields'), whose content the step frames therefore lack.
         self._frame_views: list[np.ndarray | torch.Tensor] | None = None
         self._staging: torch.Tensor | None = None
+        # FIXME: quadrants#970 - a 0-d field has no zero-copy view
+        has_frame_views = gs.use_zerocopy and all(field.shape for field in self._fields[: len(arrays)])
         # See DEVICE_ENCODED_FRAME_BYTES
         self._is_device_encoded = (
-            gs.use_zerocopy and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES
+            has_frame_views and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES
         )
         # A slot holds several frames when they are small, at most a chunk of them, and a slot is handed over at the end
         # of a chunk (see '_get_frame'), so that its frames all belong to one chunk
@@ -875,7 +865,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._slots_mask: np.ndarray | None = None
         self._copy_stream: torch.cuda.Stream | None = None
         self._frame_graphs: dict[tuple[int, ...], torch.cuda.CUDAGraph] = {}
-        if gs.use_zerocopy:
+        if has_frame_views:
             self._frame_views = []
             for field in self._fields[: len(arrays)]:
                 if field.nbytes:
@@ -914,13 +904,13 @@ class TrajectoryFileWriter(BaseFileWriter):
         # The compression thread waits on the event of a slot for the copies of its frames to land (see
         # '_compress_frames'). The frame graphs record it where they can, which takes external events for the host to
         # see the record of each replay (see IS_GRAPH_EVENT_SUPPORTED).
-        self._is_slot_event_captured = gs.use_zerocopy and gs.device.type == "cuda" and IS_GRAPH_EVENT_SUPPORTED
+        self._is_slot_event_captured = has_frame_views and gs.device.type == "cuda" and IS_GRAPH_EVENT_SUPPORTED
         self._slots_event = [
             torch.cuda.Event(external=self._is_slot_event_captured) if gs.device.type == "cuda" else None
             for _ in range(N_FRAME_SLOTS)
         ]
         slots_event_captured = self._slots_event if self._is_slot_event_captured else [None] * N_FRAME_SLOTS
-        if gs.use_zerocopy and gs.device.type == "cuda":
+        if has_frame_views and gs.device.type == "cuda":
             # Launching each operation of a frame copy costs more host time than the device takes to run them all, so
             # they are captured once in a CUDA graph per place of the frame in the slots, and per staging buffer and
             # encoding when the device encodes it, a frame launching one. The graphs run one after the other, so they

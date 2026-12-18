@@ -326,9 +326,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     n_settled_steps: qd.Tensor = field(int, kind=DataKind.STATE)
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
     # 6 i_l + i holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
-    # opt it in when the accumulation order must be fixed, and the rigid solver adds it to the external wrench of the
-    # links before its next substep reads it (see kernel_flush_external_wrenches).
-    cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.STATE, labels=DYNAMICS)
+    # opt it in when the accumulation order must be fixed, and the simulator adds it to the external wrench of the
+    # links at the end of the substep (see kernel_flush_external_wrenches).
+    cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.SCRATCH, labels=DYNAMICS)
 
 
 class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):

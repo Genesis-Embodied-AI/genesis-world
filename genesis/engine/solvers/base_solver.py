@@ -157,19 +157,20 @@ class ErrnoMixin:
     _error_reports: dict[int, Callable[[], str]] = {}
     _errno_async: _AsyncErrno | None = None
 
-    def register_errors(self, errno: qd.Tensor, reports: dict[int, Callable[[], str]]) -> None:
+    def register_errors(self, errno: qd.Tensor | None, reports: dict[int, Callable[[], str]]) -> None:
         """
         Declare the error flags the kernels of the component write per env, one bit per error, and the report of each.
 
         `errno` is a sticky `DataKind.STATE` array of the component (kernels bitwise-OR into it, and checkpoints save
-        and restore it directly). 'check_errno' raises the message returned by the report of the first flagged error, in
+        and restore it directly), or `None` when the component is unused and has no flags so its `reports` are not
+        registered. 'check_errno' raises the message returned by the report of the first flagged error, in
         the order of `reports`. A report runs when its error raises, so that its message can name what the flags alone
         cannot tell apart, such as the environment past a capacity. The flags of the backward pass come after those of
         `reports`, as 'StepOperation.backward' sets them.
         """
         # Each error owns its bit, those of the backward pass included
         assert not reports.keys() & self._error_reports.keys(), f"{type(self).__name__} reuses a reserved error bit."
-        if not errno.shape:
+        if errno is None:
             return
         self._errno = errno
         self._error_reports = {**reports, **self._error_reports}
@@ -328,8 +329,7 @@ class CheckpointMixin:
         kinds = frozenset((DataKind.STATE,)) if boundary_only else CHECKPOINT_KINDS
         if boundary_only:
             if self._boundary_items is None:
-                # The gradients ('iter_data' names each one after its array) and the placeholders of the features
-                # switched off (see 'ArrayItem') hold nothing a replay reads
+                # The gradients ('iter_data' names each one after its array) hold nothing a replay reads
                 self._boundary_items = BoundaryItems(
                     items=[], items_viewed=[], views=[], items_copied=[], grads=[], items_grad_copied=[]
                 )
@@ -338,8 +338,7 @@ class CheckpointMixin:
                     if isinstance(item, ConfigItem) or item.kind != DataKind.STATE:
                         continue
                     if isinstance(item, ArrayItem):
-                        is_placeholder = not isinstance(item.array, torch.Tensor) and not item.array.shape
-                        if item.name in grad_names or is_placeholder:
+                        if item.name in grad_names:
                             continue
                         if not isinstance(item.array, torch.Tensor) and item.array.has_grad():
                             grad_names.add(f"{item.name}.grad")
