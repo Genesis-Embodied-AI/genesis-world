@@ -9,11 +9,11 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.render_context import Arrows, CircularArrows, Shape
-from genesis.engine.solvers.rigid.data import DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import CrossCouplingAxisType, IMU as IMUOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, ScalarItem, eoa, field, iter_data
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, ScalarItem, eoa, field, iter_data, opt_in
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 from .base_sensor import (
@@ -34,8 +34,8 @@ from .base_sensor import (
     _view_3d_contiguous,
     func_advance_step_counters,
     func_finalize_float_field,
-    func_sensor_link_motion,
     func_sensor_link_pose,
+    func_sensor_link_vel,
 )
 
 
@@ -89,22 +89,31 @@ def _func_update_imu_raw_data(
         offset_quat = attachment_info.offsets_quat[i_s, i_b]
         mag = imu_info.magnetic_field[i_s, i_b]
 
-        # Spatial velocity and acceleration are expressed at the root of the kinematic tree, hence the transport to the
-        # link origin before converting the spatial acceleration to the classical one.
         pos, quat = func_sensor_link_pose(i_l, i_b, dyn_state.links)
-        cd_vel, ang, cacc_vel, acc_ang, root_com = func_sensor_link_motion(i_l, i_b, dyn_state.links)
-        cpos = pos - root_com
-        vel = cd_vel + ang.cross(cpos)
-        acc = cacc_vel + acc_ang.cross(cpos) + ang.cross(vel)
+        _, ang = func_sensor_link_vel(i_l, i_b, pos, dyn_state.links)
+
+        # The accelerometer works in the link frame at the instant of the acceleration, the start of the last substep.
+        # Rotating it by the orientation the substep ends with would tilt the measured acceleration by the rotation of
+        # the link over the substep (see acc_lin in rigid/data.py).
+        acc = qd.Vector.zero(gs.qd_float, 3)
+        acc_ang = qd.Vector.zero(gs.qd_float, 3)
+        acc_quat = qd.Vector([1.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
+        acc_ang_vel = qd.Vector.zero(gs.qd_float, 3)
+        if i_l >= 0:
+            acc = dyn_state.links.acc_lin[i_l, i_b]
+            acc_ang = dyn_state.links.cacc_ang[i_l, i_b]
+            acc_quat = dyn_state.links.acc_quat[i_l, i_b]
+            acc_ang_vel = dyn_state.links.acc_cd_ang[i_l, i_b]
 
         # Rigid-body transport from the link origin to the measurement point: a_imu = a + alpha x r + w x (w x r). A
         # zero mounting offset contributes nothing, so this stays unconditional.
-        offset_pos_world = gu.qd_transform_by_quat(offset_pos, quat)
-        acc_imu = acc + acc_ang.cross(offset_pos_world) + ang.cross(ang.cross(offset_pos_world))
+        offset_pos_world = gu.qd_transform_by_quat(offset_pos, acc_quat)
+        acc_imu = acc + acc_ang.cross(offset_pos_world) + acc_ang_vel.cross(acc_ang_vel.cross(offset_pos_world))
 
         # An accelerometer measures proper acceleration, so gravity is subtracted before rotating into the sensor frame
+        acc_sensor_quat = gu.qd_transform_quat_by_quat(offset_quat, acc_quat)
+        lin_acc_s = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], acc_sensor_quat)
         sensor_quat = gu.qd_transform_quat_by_quat(offset_quat, quat)
-        lin_acc_s = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], sensor_quat)
         ang_vel_s = gu.qd_inv_transform_by_quat(ang, sensor_quat)
         mag_s = gu.qd_inv_transform_by_quat(mag, sensor_quat)
         if qd.static(has_align):
@@ -281,6 +290,13 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
     """Array of all IMU sensors in the scene."""
 
     is_checkpointable: bool = True
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # IMU accelerometers need the link's start-of-substep orientation and angular velocity to transport and rotate
+        # acc_lin after integration overwrites links.quat and links.cd_ang (see func_step_2).
+        opt_in(RigidData.dyn_state.links.acc_quat)
+        opt_in(RigidData.dyn_state.links.acc_cd_ang)
 
     def _build_field_storage(self):
         self.imu_state = IMUState(sizes={"sensors": self.n_sensors, "envs": self.n_envs_})

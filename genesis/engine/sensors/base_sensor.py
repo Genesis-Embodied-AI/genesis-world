@@ -2039,20 +2039,14 @@ def func_sensor_link_pose(i_l: int, i_b: int, links_state: LinksState):
 
 
 @qd.func
-def func_sensor_link_motion(i_l: int, i_b: int, links_state: LinksState):
-    """Return spatial velocity, acceleration, and root COM of a sensor's link, or zeros when static."""
-    cd_vel = qd.Vector.zero(gs.qd_float, 3)
-    cd_ang = qd.Vector.zero(gs.qd_float, 3)
-    cacc_vel = qd.Vector.zero(gs.qd_float, 3)
-    cacc_ang = qd.Vector.zero(gs.qd_float, 3)
-    root_com = qd.Vector.zero(gs.qd_float, 3)
+def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_state: LinksState):
+    """Return the classical world linear and angular velocity of a sensor's link at a world point, or zeros when static."""
+    vel = qd.Vector.zero(gs.qd_float, 3)
+    ang = qd.Vector.zero(gs.qd_float, 3)
     if i_l >= 0:
-        cd_vel = links_state.cd_vel[i_l, i_b]
-        cd_ang = links_state.cd_ang[i_l, i_b]
-        cacc_vel = links_state.cacc_vel[i_l, i_b]
-        cacc_ang = links_state.cacc_ang[i_l, i_b]
-        root_com = links_state.root_COM[i_l, i_b]
-    return cd_vel, cd_ang, cacc_vel, cacc_ang, root_com
+        ang = links_state.cd_ang[i_l, i_b]
+        vel = links_state.cd_vel[i_l, i_b] + ang.cross(pos - links_state.root_COM[i_l, i_b])
+    return vel, ang
 
 
 class _SolverLinkGroup(NamedTuple):

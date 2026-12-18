@@ -1623,8 +1623,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
             else:
                 self._compute_constraint_force()
-            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
             )
@@ -2847,7 +2847,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return links_vel
 
     @guard_reads
-    def get_links_acc(self, links_idx=None, envs_idx=None, *, relative=False):
+    def get_links_acc(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
         is_relative = relative and not self._links_offset_pos_is_identity[idx].all()
         # See 'KinematicSolver.get_links_vel'
@@ -2857,31 +2857,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
                 gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
             links_state = self.dyn_state.links
+            if not is_relative:
+                links_acc = self._read_data(links_state.acc_lin, envs_idx, links_idx, copy=copy)
+                return links_acc if links_acc is None or self.n_envs > 0 else links_acc[0]
             values = self._read_data(
-                (
-                    links_state.pos,
-                    links_state.root_COM,
-                    links_state.cacc_ang,
-                    links_state.cacc_vel,
-                    links_state.cd_ang,
-                    links_state.cd_vel,
-                ),
+                (links_state.acc_lin, links_state.cacc_ang, links_state.acc_quat, links_state.acc_cd_ang),
                 envs_idx,
                 links_idx,
             )
             if values is None:
                 return None
-            pos, root_COM, cacc_ang, cacc_vel, cd_ang, cd_vel = values
-            if is_relative:
-                quat = self._read_data(links_state.quat, envs_idx, links_idx)
-                offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                arm = pos - root_COM - _offset_world_shift(offset_pos, offset_quat, quat)
-            else:
-                arm = pos - root_COM
-            acc_lin = cacc_vel + cacc_ang.cross(arm, dim=-1)
-            vel = cd_vel + cd_ang.cross(arm, dim=-1)
-            links_acc = acc_lin + cd_ang.cross(vel, dim=-1)
+            acc_lin, cacc_ang, acc_quat, acc_cd_ang = values
+            offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
+            offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
+            offset_shift = _offset_world_shift(offset_pos, offset_quat, acc_quat)
+            links_acc = (
+                acc_lin
+                - cacc_ang.cross(offset_shift, dim=-1)
+                - acc_cd_ang.cross(acc_cd_ang.cross(offset_shift, dim=-1), dim=-1)
+            )
             return links_acc[0] if self.n_envs == 0 else links_acc
 
         links_acc, links_idx, envs_idx = self._sanitize_io_variables(
@@ -3653,15 +3647,15 @@ def kernel_step_1(
 def func_step_2(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template(), errno: qd.Tensor
 ):
-    # Position, Velocity and Acceleration data must be consistent when computing links acceleration, otherwise it
-    # would not corresponds to anyting physical. There is no other way than doing this right before integration,
-    # because the acceleration at the end of the step is unknown for now as it may change discontinuous between
-    # before and after integration under the effect of external forces and constraints. This means that
-    # acceleration data will be shifted one timestep in the past, but there isn't really any way around.
-    # A substep whose launches are recorded for its backward pass runs these steps as one launch each (see
+    # Position, velocity and acceleration must belong to the same instant when computing link accelerations. Running
+    # func_update_acc after func_integrate and before func_copy_next_to_state uses the final integrated dofs.acc
+    # (including implicit damping and midpoint free-body updates) while link pose, velocity and tree COM still hold
+    # their pre-integration values. The accelerations therefore lag one substep behind the pose and velocity the step
+    # ends with, since the acceleration at the end of the step depends on forces and constraints not yet known. A
+    # substep whose launches are recorded for its backward pass runs these steps as one launch each (see
     # 'RigidSolver.substep').
-    func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=False)
     func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False)
+    func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=False)
     func_copy_next_to_state(dyn_state, rigid_info, rigid_config, errno)
     func_clear_external_wrench(dyn_state, dyn_info, rigid_info, rigid_config)
     if qd.static(not rigid_config.enable_mujoco_compatibility):
