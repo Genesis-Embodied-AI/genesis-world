@@ -1,9 +1,10 @@
 name: Guidelines Bot
 
-# Checks every new issue and pull request of an author outside the organization against the contributor guidelines (see
-# .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with a token of the Genesis CI GitHub
-# App and an Anthropic access token, so it never checks out the code of a pull request: Claude reads the item, its diff
-# and the guidelines in its prompt, without any tool. It runs only once the variable GUIDELINES_BOT_SINCE is set.
+# Checks every new issue and pull request against the contributor guidelines, except those of the collaborators of the
+# repository and the members of the organization (see .github/workflows/scripts/guidelines_bot.py). It runs from the
+# default branch with a token of the Genesis CI GitHub App and an Anthropic access token, so it never checks out the
+# code of a pull request: Claude reads the item, its diff and the guidelines in its prompt, without any tool. It runs
+# only once the variable GUIDELINES_BOT_SINCE is set.
 # An item the bot closed is checked again when its author edits it or comments on it, and reopened once it is fixed.
 on:
   issues:
@@ -72,7 +73,7 @@ env:
       pr_too_large:
         severity: severe
         message: >-
-          Pull requests whose diff exceeds 100,000 characters are not accepted, per the {contributing}
+          Pull requests whose diff exceeds 100,000 characters or 300 files are not accepted, per the {contributing}
       pr_issue_not_planned:
         severity: severe
         message: >-

@@ -162,9 +162,6 @@ def item_context(repo, number, kind, diff):
     context["diff"] = diff
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
     context["changed_files"] = [f"{f['filename']} ({f['status']}, +{f['additions']} -{f['deletions']})" for f in files]
-    context["has_new_engine_module"] = any(
-        f["status"] == "added" and f["filename"].startswith("genesis/") and f["filename"].endswith(".py") for f in files
-    )
     # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
     # of another repository says nothing about this one. A reference may name the repository before a rename, which
     # keeps its owner, so only the names under that owner are looked up, which bounds the requests a body can cost.
@@ -265,10 +262,6 @@ def review(repo, number, kind):
     usage = f"{response.model}, {response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
     violations = list(dict.fromkeys(output["violations"]))
     if kind == "pr":
-        # A pull request adding a module to the engine is neither a documentation, formatting or warning-only change
-        # nor a check of invalid input, so `pr_not_accepted` on it is a misreading that would close it for good.
-        if context["has_new_engine_module"]:
-            violations = [v for v in violations if v != "pr_not_accepted"]
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
         if not issues:
             violations.append("pr_no_issue")
