@@ -34,7 +34,7 @@ from genesis.utils.data import (
     field,
     iter_data,
 )
-from genesis.utils.geom import euler_to_quat, hash_fill
+from genesis.utils.geom import euler_to_quat, qd_hash01, qd_hash_randn
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
@@ -182,7 +182,7 @@ def _resolve_field_layouts(
                 sensor_shapes=tuple(sensor_shapes),
                 sensor_counts=tuple(sensor_counts),
                 is_uniform=is_uniform,
-                elem_sensor_idx=torch.tensor(elem_sensor_idx_list, dtype=torch.int64, device=gs.device),
+                elem_sensor_idx=torch.tensor(elem_sensor_idx_list, dtype=gs.tc_int, device=gs.device),
             )
         )
     return tuple(layouts)
@@ -293,18 +293,124 @@ def _may_be_nonzero(value: Any, *, use_abs: bool = False) -> bool:
 
 def _alloc_field_tensor(layout: _FieldLayout, n_envs: int, depth: int | None = None) -> torch.Tensor | None:
     """
-    Allocate a C-contiguous env-last tensor and return its batch-first view.
+    Allocate a C-contiguous per-environment tensor matching Quadrants' memory order and return its batch-first view.
 
-    The backing storage has shape ``([depth,] total_count, n_envs, *elem_shape)`` so kernels get coalesced
-    per-environment writes, while Python consumers see ``([depth,] n_envs, total_count, *elem_shape)``.
+    On CPU, backing storage is env-first ``([depth,] n_envs, total_count, *elem_shape)``; on GPU, backing storage is
+    env-last ``([depth,] total_count, n_envs, *elem_shape)`` transposed to batch-first so both CPU threads and GPU
+    warps get coalesced accesses while Python consumers always see ``([depth,] n_envs, total_count, *elem_shape)``.
     """
     if layout.total_count == 0:
         return None
+    if gs.backend == gs.cpu:
+        shape = (
+            (n_envs, layout.total_count, *layout.elem_shape)
+            if depth is None
+            else (depth, n_envs, layout.total_count, *layout.elem_shape)
+        )
+        return torch.zeros(shape, dtype=layout.dtype, device=gs.device)
     if depth is None:
         raw = torch.zeros((layout.total_count, n_envs, *layout.elem_shape), dtype=layout.dtype, device=gs.device)
         return raw.transpose(0, 1)
     raw = torch.zeros((depth, layout.total_count, n_envs, *layout.elem_shape), dtype=layout.dtype, device=gs.device)
     return raw.transpose(1, 2)
+
+
+def _view_3d_contiguous(tensor: torch.Tensor, is_env_first: bool) -> torch.Tensor:
+    """View a ``(B, n_elems, *elem_shape)`` tensor as a contiguous 3-D tensor for Quadrants kernels."""
+    n_envs, n_elems = tensor.shape[0], tensor.shape[1]
+    n_comp = math.prod(tensor.shape[2:])
+    if is_env_first:
+        return tensor.contiguous().reshape((n_envs, n_elems, n_comp))
+    return tensor.transpose(0, 1).contiguous().reshape((n_elems, n_envs, n_comp))
+
+
+def _view_4d_contiguous(tensor: torch.Tensor, is_env_first: bool) -> torch.Tensor:
+    """View a ``(depth, B, n_elems, *elem_shape)`` ring tensor as a contiguous 4-D tensor for Quadrants kernels."""
+    depth, n_envs, n_elems = tensor.shape[0], tensor.shape[1], tensor.shape[2]
+    n_comp = math.prod(tensor.shape[3:])
+    if is_env_first:
+        return tensor.contiguous().reshape((depth, n_envs, n_elems, n_comp))
+    return tensor.transpose(1, 2).contiguous().reshape((depth, n_elems, n_envs, n_comp))
+
+
+@qd.kernel(fastcache=True)
+def _kernel_apply_hardware_imperfections(
+    i_field: int,
+    rng_seed: int,
+    rng_step: int,
+    leaf: qd.types.ndarray(ndim=3),
+    rw: qd.types.ndarray(ndim=3),
+    cur_rw: qd.types.ndarray(ndim=3),
+    noise: qd.types.ndarray(ndim=3),
+    bias: qd.types.ndarray(ndim=3),
+    resolution: qd.types.ndarray(ndim=3),
+    eps: float,
+    is_env_first: qd.template(),
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+):
+    """Fuse random walk, Gaussian noise, bias, and quantization into one pass over a 3-D field view."""
+    n_0 = leaf.shape[0]
+    n_1 = leaf.shape[1]
+    n_comp = leaf.shape[2]
+    for i_0, i_1 in qd.ndrange(n_0, n_1):
+        i_b = i_0 if qd.static(is_env_first) else i_1
+        i_e = i_1 if qd.static(is_env_first) else i_0
+        for i_c in range(n_comp):
+            val = leaf[i_0, i_1, i_c]
+            k3_base = (i_field * 0x10000 + i_e * n_comp + i_c) << 3
+            if qd.static(has_rw):
+                rw_val = cur_rw[i_0, i_1, i_c] + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 3) * rw[i_0, i_1, i_c]
+                cur_rw[i_0, i_1, i_c] = rw_val
+                val = val + rw_val
+            if qd.static(has_noise):
+                val = val + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 4) * noise[i_0, i_1, i_c]
+            if qd.static(has_bias):
+                val = val + bias[i_0, i_1, i_c]
+            if qd.static(has_res):
+                res = resolution[i_0, i_1, i_c]
+                if res > eps:
+                    val = qd.round(val / res) * res
+            leaf[i_0, i_1, i_c] = val
+
+
+@qd.kernel(fastcache=True)
+def _kernel_apply_delay(
+    cur_idx: int,
+    rng_seed: int,
+    rng_step: int,
+    ring: qd.types.ndarray(ndim=4),
+    out: qd.types.ndarray(ndim=3),
+    delays_ts: qd.types.ndarray(ndim=2),
+    jitter_ts: qd.types.ndarray(ndim=2),
+    elem_sensor_idx: qd.types.ndarray(ndim=1),
+    is_env_first: qd.template(),
+    delays_env_first: qd.template(),
+    is_uniform: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Sample stale ring slots at ``delay + jitter`` steps back with deterministic counter-based jitter."""
+    depth = ring.shape[0]
+    n_0 = out.shape[0]
+    n_1 = out.shape[1]
+    n_comp = out.shape[2]
+    for i_0, i_1 in qd.ndrange(n_0, n_1):
+        i_b = i_0 if qd.static(is_env_first) else i_1
+        i_e = i_1 if qd.static(is_env_first) else i_0
+        i_s = i_e if qd.static(is_uniform) else elem_sensor_idx[i_e]
+        delay = delays_ts[i_b, i_s] if qd.static(delays_env_first) else delays_ts[i_s, i_b]
+        if qd.static(has_jitter):
+            u0 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 1)
+            u1 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 2)
+            jit = jitter_ts[i_b, i_s] if qd.static(delays_env_first) else jitter_ts[i_s, i_b]
+            delay = int(gs.qd_float(delay) + u0 * jit + u1)
+        i_slot = (cur_idx - delay) % depth
+        if i_slot < 0:
+            i_slot = i_slot + depth
+        for i_c in range(n_comp):
+            out[i_0, i_1, i_c] = ring[i_slot, i_0, i_1, i_c]
 
 
 @qd.kernel(fastcache=True)
@@ -375,7 +481,9 @@ def _kernel_fill_ring_per_elem(envs_idx: qd.types.ndarray(), values: qd.types.nd
 
 
 SENSORS = Size("sensors")
+ELEMS = Size("elems")
 TIMELINE_DEPTH = Size("timeline_depth")
+RETURN_DEPTH = Size("return_depth")
 
 
 class SensorAttachmentInfo(Data, kind=DataKind.INFO):
@@ -384,6 +492,247 @@ class SensorAttachmentInfo(Data, kind=DataKind.INFO):
     links_idx: qd.Tensor = field(int, shape=(SENSORS,), kind=DataKind.CONSTANT)
     offsets_pos: qd.Tensor = field((float, 3), shape=(SENSORS, ENVS))
     offsets_quat: qd.Tensor = field((float, 4), shape=(SENSORS, ENVS))
+
+
+class SensorStepCounters(Data, kind=DataKind.STATE):
+    """Device-resident step and ring cursors kept in lockstep with host cursors for compute-graph replay."""
+
+    rng_step: qd.Tensor = field(int, shape=())
+    tl_idx: qd.Tensor = field(int, shape=())
+    ret_idx: qd.Tensor = field(int, shape=())
+
+
+class SensorDelayInfo(Data, kind=DataKind.INFO):
+    """Per-sensor, per-environment delay and jitter tables for Quadrants delay sampling."""
+
+    delays_ts: qd.Tensor = field(int, shape=(SENSORS, ENVS), kind=DataKind.CONSTANT)
+    jitter_ts: qd.Tensor = field(float, shape=(SENSORS, ENVS))
+
+
+class ScalarImperfectionData(Data, kind=DataKind.INFO):
+    """Hardware readout imperfection tables for a scalar float sensor field."""
+
+    random_walk: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    cur_random_walk: qd.Tensor = field(float, shape=(ELEMS, ENVS), kind=DataKind.STATE)
+    noise: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    bias: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    resolution: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+
+
+class Vec3ImperfectionData(Data, kind=DataKind.INFO):
+    """Hardware readout imperfection tables for a 3-vector float sensor field."""
+
+    random_walk: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    cur_random_walk: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS), kind=DataKind.STATE)
+    noise: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    bias: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    resolution: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+
+
+class ScalarFieldPipelineState(Data, kind=DataKind.STATE):
+    """Per-field intermediate and return-space storage for a scalar float sensor field."""
+
+    ground_truth: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    gt_tl: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, ELEMS, ENVS))
+    m_tl: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, ELEMS, ENVS))
+    intermediate: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    output: qd.Tensor = field(float, shape=(ELEMS, ENVS))
+    gt_ring: qd.Tensor = field(float, shape=(RETURN_DEPTH, ELEMS, ENVS))
+    m_ring: qd.Tensor = field(float, shape=(RETURN_DEPTH, ELEMS, ENVS))
+    elem_sensor_idx: qd.Tensor = field(int, shape=(ELEMS,), kind=DataKind.CONSTANT)
+
+
+class Vec3FieldPipelineState(Data, kind=DataKind.STATE):
+    """Per-field intermediate and return-space storage for a 3-vector float sensor field."""
+
+    ground_truth: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    gt_tl: qd.Tensor = field((float, 3), shape=(TIMELINE_DEPTH, ELEMS, ENVS))
+    m_tl: qd.Tensor = field((float, 3), shape=(TIMELINE_DEPTH, ELEMS, ENVS))
+    intermediate: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    output: qd.Tensor = field((float, 3), shape=(ELEMS, ENVS))
+    gt_ring: qd.Tensor = field((float, 3), shape=(RETURN_DEPTH, ELEMS, ENVS))
+    m_ring: qd.Tensor = field((float, 3), shape=(RETURN_DEPTH, ELEMS, ENVS))
+    elem_sensor_idx: qd.Tensor = field(int, shape=(ELEMS,), kind=DataKind.CONSTANT)
+
+
+class BoolFieldPipelineState(Data, kind=DataKind.STATE):
+    """Per-field return-space storage for a scalar boolean sensor field."""
+
+    output: qd.Tensor = field(bool, shape=(ELEMS, ENVS))
+    gt_ring: qd.Tensor = field(bool, shape=(RETURN_DEPTH, ELEMS, ENVS))
+    m_ring: qd.Tensor = field(bool, shape=(RETURN_DEPTH, ELEMS, ENVS))
+    elem_sensor_idx: qd.Tensor = field(int, shape=(ELEMS,), kind=DataKind.CONSTANT)
+
+
+@qd.kernel(fastcache=True)
+def _kernel_set_step_counters(rng_step: int, tl_idx: int, ret_idx: int, counters: SensorStepCounters):
+    """Write host step counters into the device counter struct."""
+    for _ in range(1):
+        counters.rng_step[None] = rng_step
+        counters.tl_idx[None] = tl_idx
+        counters.ret_idx[None] = ret_idx
+
+
+@qd.func
+def func_advance_step_counters(
+    counters: SensorStepCounters,
+    tl_depth: int,
+    ret_depth: int,
+    has_ret_ring: qd.template(),
+):
+    """Advance device-resident RNG step and ring cursors at the start of a sensor compute graph."""
+    for _ in range(1):
+        counters.rng_step[None] = counters.rng_step[None] + 1
+        counters.tl_idx[None] = (counters.tl_idx[None] + 1) % tl_depth
+        if qd.static(has_ret_ring):
+            counters.ret_idx[None] = (counters.ret_idx[None] + 1) % ret_depth
+
+
+@qd.func
+def func_apply_field_imperfections(
+    i_field: int,
+    i_e: int,
+    i_b: int,
+    rng_seed: int,
+    rng_step: int,
+    val,
+    imp_data: qd.template(),
+    eps: float,
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+):
+    """Apply random walk, Gaussian noise, bias, and resolution quantization to one scalar or vector element."""
+    v_m = val
+    if qd.static(val.is_tensor()):
+        if qd.static(has_rw):
+            cur_rw_v = imp_data.cur_random_walk[i_e, i_b]
+            rw_v = imp_data.random_walk[i_e, i_b]
+            for i_c in qd.static(range(val.n)):
+                k3_base = (i_field * 0x10000 + i_e * val.n + i_c) << 3
+                cur_rw_v[i_c] = cur_rw_v[i_c] + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 3) * rw_v[i_c]
+            imp_data.cur_random_walk[i_e, i_b] = cur_rw_v
+            v_m = v_m + cur_rw_v
+        if qd.static(has_noise):
+            noise_v = imp_data.noise[i_e, i_b]
+            for i_c in qd.static(range(val.n)):
+                k3_base = (i_field * 0x10000 + i_e * val.n + i_c) << 3
+                v_m[i_c] = v_m[i_c] + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 4) * noise_v[i_c]
+        if qd.static(has_bias):
+            v_m = v_m + imp_data.bias[i_e, i_b]
+        if qd.static(has_res):
+            res_v = imp_data.resolution[i_e, i_b]
+            for i_c in qd.static(range(val.n)):
+                res = res_v[i_c]
+                if res > eps:
+                    v_m[i_c] = qd.round(v_m[i_c] / res) * res
+    else:
+        k3_base = (i_field * 0x10000 + i_e) << 3
+        if qd.static(has_rw):
+            rw_step = qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 3) * imp_data.random_walk[i_e, i_b]
+            rw_val = imp_data.cur_random_walk[i_e, i_b] + rw_step
+            imp_data.cur_random_walk[i_e, i_b] = rw_val
+            v_m = v_m + rw_val
+        if qd.static(has_noise):
+            v_m = v_m + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 4) * imp_data.noise[i_e, i_b]
+        if qd.static(has_bias):
+            v_m = v_m + imp_data.bias[i_e, i_b]
+        if qd.static(has_res):
+            res = imp_data.resolution[i_e, i_b]
+            if res > eps:
+                v_m = qd.round(v_m / res) * res
+    return v_m
+
+
+@qd.func
+def func_sample_delay_slot(
+    i_s: int,
+    i_b: int,
+    ret_idx: int,
+    ret_depth: int,
+    rng_seed: int,
+    rng_step: int,
+    delay_info: SensorDelayInfo,
+    has_jitter: qd.template(),
+) -> int:
+    """Compute the ring-buffer slot index for sensor ``i_s`` after applying configured delay and optional jitter."""
+    delay = delay_info.delays_ts[i_s, i_b]
+    if qd.static(has_jitter):
+        u0 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 1)
+        u1 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 2)
+        delay = int(gs.qd_float(delay) + u0 * delay_info.jitter_ts[i_s, i_b] + u1)
+    i_slot = (ret_idx - delay) % ret_depth
+    if i_slot < 0:
+        i_slot = i_slot + ret_depth
+    return i_slot
+
+
+@qd.func
+def func_finalize_float_field(
+    i_field: int,
+    rng_seed: int,
+    gt: qd.Tensor,
+    gt_tl: qd.Tensor,
+    m_tl: qd.Tensor,
+    pipe_state: qd.template(),
+    imp_data: qd.template(),
+    counters: SensorStepCounters,
+    delay_info: SensorDelayInfo,
+    eps: float,
+    copy_from_gt: qd.template(),
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+    has_ret_ring: qd.template(),
+    is_uniform: qd.template(),
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Fuse timeline sync, readout imperfections, return-ring push, and delay sampling in one pass."""
+    for i_e, i_b in qd.ndrange(gt.shape[0], gt.shape[1], axes=qd.static(eoa(gt))):
+        rng_step = counters.rng_step[None]
+        tl_idx = counters.tl_idx[None]
+        v_gt = gt[i_e, i_b]
+        v_m = v_gt
+        if qd.static(copy_from_gt):
+            gt_tl[tl_idx, i_e, i_b] = v_gt
+            m_tl[tl_idx, i_e, i_b] = v_gt
+        else:
+            v_gt = gt_tl[tl_idx, i_e, i_b]
+            v_m = m_tl[tl_idx, i_e, i_b]
+            gt[i_e, i_b] = v_gt
+        v_m = func_apply_field_imperfections(
+            i_field,
+            i_e,
+            i_b,
+            rng_seed,
+            rng_step,
+            v_m,
+            imp_data,
+            eps=eps,
+            has_rw=has_rw,
+            has_noise=has_noise,
+            has_bias=has_bias,
+            has_res=has_res,
+        )
+        pipe_state.intermediate[i_e, i_b] = v_m
+        if qd.static(has_ret_ring):
+            ret_idx = counters.ret_idx[None]
+            ret_depth = pipe_state.m_ring.shape[0]
+            pipe_state.gt_ring[ret_idx, i_e, i_b] = v_gt
+            pipe_state.m_ring[ret_idx, i_e, i_b] = v_m
+            if qd.static(has_delay or has_jitter):
+                i_s = i_e
+                if qd.static(not is_uniform):
+                    i_s = pipe_state.elem_sensor_idx[i_e]
+                i_slot = func_sample_delay_slot(
+                    i_s, i_b, ret_idx, ret_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
+                )
+                pipe_state.output[i_e, i_b] = pipe_state.m_ring[i_slot, i_e, i_b]
+            else:
+                pipe_state.output[i_e, i_b] = v_m
 
 
 class _SensorInitArgs(NamedTuple):
@@ -600,6 +949,11 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._reset_value: float | torch.Tensor = 0.0
         self._rng_seed: int = 0
         self._rng_step: int = 0
+        self._needs_metal_sync: bool = False
+        self._step_counters: SensorStepCounters | None = None
+        self._delay_info: SensorDelayInfo | None = None
+        self._pipe_states: tuple[ScalarFieldPipelineState | Vec3FieldPipelineState | None, ...] = ()
+        self._ret_bool_states: tuple[BoolFieldPipelineState | None, ...] = ()
         self.render_context: ScopedRenderContext | None = None
 
     # =============================== registration ===============================
@@ -643,9 +997,12 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
 
     @staticmethod
     def _copy_leaves(dst: tuple[torch.Tensor | None, ...], src: tuple[torch.Tensor | None, ...]) -> None:
-        for dst_leaf, src_leaf in zip(dst, src):
-            if dst_leaf is not None and src_leaf is not None:
-                dst_leaf.copy_(src_leaf)
+        pairs = [(d, s) for d, s in zip(dst, src) if d is not None and s is not None]
+        if len(pairs) > 1:
+            dsts, srcs = zip(*pairs)
+            torch._foreach_copy_(dsts, srcs)
+        elif pairs:
+            pairs[0][0].copy_(pairs[0][1])
 
     # =============================== methods to implement ===============================
 
@@ -699,21 +1056,51 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             )
             return
 
-        if self.has_any_jitter:
-            # Uniform jitter in [0, jitter_ts) per env per sensor; probabilistic rounding onto integer ring slots
-            # preserves the expected continuous-time shift while staying dtype-safe (no interpolation across slots).
-            jitter_shape = (self.n_envs_, self.n_sensors)
-            cur_jitter_ts = hash_fill(jitter_shape, self._rng_seed, self._rng_step, k3_offset=1).mul_(self.jitter_ts)
-            round_u = hash_fill(jitter_shape, self._rng_seed, self._rng_step, k3_offset=2)
-            cur_delay_ts_int = (self.delays_ts + cur_jitter_ts + round_u).to(dtype=torch.int64)
-        else:
-            cur_delay_ts_int = self.delays_ts
-
-        for layout, ring_leaf, cache_leaf in zip(self._return_layouts, ring_leaves, cache_leaves):
+        assert self._ret_cursor is not None
+        cur_idx = self._ret_cursor.idx
+        is_env_first = gs.backend == gs.cpu
+        use_cached = return_ring is self._measured_return_timeline and return_cache is self._return_cache
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        delays_env_first = is_env_first or self._delay_info is None
+        delays_v = self.delays_ts if delays_env_first else self.delays_ts.T
+        jitter_v = self.jitter_ts if delays_env_first else self.jitter_ts.T
+        for i_field, (layout, ring_leaf, cache_leaf) in enumerate(zip(self._return_layouts, ring_leaves, cache_leaves)):
             if ring_leaf is None or cache_leaf is None:
                 continue
-            elem_delays = cur_delay_ts_int if layout.is_uniform else cur_delay_ts_int[:, layout.elem_sensor_idx]
-            cache_leaf.copy_(ring_leaf.at(elem_delays, per_row=True))
+            if use_cached:
+                ring_v = self._m_ret_rings_4d[i_field]
+                out_v = self._ret_views_3d[i_field]
+                is_view_aliased = True
+            else:
+                ring_buf = ring_leaf.buffer
+                out_buf = cache_leaf
+                # Metal kernels accept uint8 rather than 1-byte torch.bool when a custom plugin uses torch.bool
+                if gs.backend == gs.metal and ring_buf.dtype == torch.bool:
+                    ring_buf = ring_buf.view(torch.uint8)
+                    out_buf = out_buf.view(torch.uint8)
+                ring_v = _view_4d_contiguous(ring_buf, is_env_first)
+                out_v = _view_3d_contiguous(out_buf, is_env_first)
+                is_view_aliased = out_v.data_ptr() == out_buf.data_ptr()
+            _kernel_apply_delay(
+                cur_idx,
+                self._rng_seed,
+                self._rng_step,
+                ring_v,
+                out_v,
+                delays_v,
+                jitter_v,
+                layout.elem_sensor_idx,
+                is_env_first=is_env_first,
+                delays_env_first=delays_env_first,
+                is_uniform=layout.is_uniform,
+                has_jitter=self.has_any_jitter,
+            )
+            if not is_view_aliased:
+                src = out_v if is_env_first else out_v.transpose(0, 1)
+                out_buf.copy_(src.reshape(out_buf.shape))
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            qd.sync()
 
     def _post_process(
         self,
@@ -767,7 +1154,12 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
     ) -> torch.Tensor | None:
         if raw is not None and gs.use_zerocopy:
             view = qd_to_torch(raw, transpose=True, copy=False)
-            return view if depth is None else view.transpose(0, 1)
+            if depth is not None:
+                view = view.transpose(0, 1)
+            expected_ndim = (3 if depth is not None else 2) + len(layout.elem_shape)
+            if view.ndim < expected_ndim:
+                view = view.unsqueeze(-1)
+            return view
         return _alloc_field_tensor(layout, n_envs, depth)
 
     @gs.assert_unbuilt
@@ -832,18 +1224,32 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             delay_depth = max(delay_depth, delay_ts + (2 if options.delay > 0.0 else 1))
 
         n_envs_ = self.n_envs_
-        self.delays_ts = torch.stack([torch.as_tensor(delays_ts, dtype=torch.int64, device=gs.device)] * n_envs_)
-        self.jitter_ts = torch.stack([torch.as_tensor(jitter_ts, dtype=gs.tc_float, device=gs.device)] * n_envs_)
+        delays_cpu = np.broadcast_to(np.array(delays_ts, dtype=gs.np_int)[:, None], (self.n_sensors, n_envs_))
+        jitter_cpu = np.broadcast_to(np.array(jitter_ts, dtype=gs.np_float)[:, None], (self.n_sensors, n_envs_))
+        if gs.use_zerocopy:
+            self._delay_info = SensorDelayInfo(sizes={SENSORS: self.n_sensors, ENVS: n_envs_})
+            self._delay_info.delays_ts.from_numpy(np.ascontiguousarray(delays_cpu))
+            self._delay_info.jitter_ts.from_numpy(np.ascontiguousarray(jitter_cpu))
+            self.delays_ts = qd_to_torch(self._delay_info.delays_ts, transpose=True, copy=False)
+            self.jitter_ts = qd_to_torch(self._delay_info.jitter_ts, transpose=True, copy=False)
+        else:
+            self.delays_ts = torch.stack([torch.as_tensor(delays_ts, dtype=gs.tc_int, device=gs.device)] * n_envs_)
+            self.jitter_ts = torch.stack([torch.as_tensor(jitter_ts, dtype=gs.tc_float, device=gs.device)] * n_envs_)
         # Python flags gate per-step delay/jitter work on the host without a GPU-syncing reduction.
         self.has_any_delay = any(delay > 0 for delay in delays_ts)
         self.has_any_jitter = any(jitter > gs.EPS for jitter in jitter_ts)
 
-        # Intermediate working caches and paired timeline rings, backed by env-last tensors (or Data structs for
-        # kernel-backed arrays) for coalesced kernels. Depth is at least 2 so stateful `_apply_transform` filters can
-        # read slot 1 (previous step).
+        # Intermediate working caches and paired timeline rings, backed by Data structs under zero-copy (so built-in
+        # sensors can run inside a single Quadrants compute graph) and env-last Torch tensors otherwise.
         max_history = max(self.history_lengths, default=0)
         self._tl_depth = max(2, max_history)
         self._tl_cursor = RingCursor()
+        is_post_process_overridden = type(self)._post_process is not SensorArray._post_process
+        has_ret_rings = delay_depth > 1 or max_history > 0 or is_post_process_overridden
+        self._ret_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1) if has_ret_rings else 0
+        self._ret_cursor: RingCursor | None = RingCursor() if has_ret_rings else None
+        if gs.use_zerocopy:
+            self._step_counters = SensorStepCounters(sizes={})
         n_int_fields = len(self._intermediate_layouts)
         qd_storage = self._build_field_storage()
         if qd_storage is None:
@@ -852,21 +1258,79 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             self._m_tl_raws: tuple[qd.Tensor | None, ...] = (None,) * n_int_fields
         else:
             self._gt_raws, self._gt_tl_raws, self._m_tl_raws = qd_storage
+
+        pipe_states: list[ScalarFieldPipelineState | Vec3FieldPipelineState | None] = []
+        gt_qd_list: list[qd.Tensor | None] = []
+        gt_tl_qd_list: list[qd.Tensor | None] = []
+        m_tl_qd_list: list[qd.Tensor | None] = []
+        int_leaves_list: list[torch.Tensor | None] = []
+        same_ret_schema = self._ret_data_cls is self._int_data_cls and len(self._return_layouts) == n_int_fields
+        same_ret_field = tuple(
+            same_ret_schema
+            and lay.dtype == ret.dtype
+            and lay.elem_shape == ret.elem_shape
+            and lay.sensor_slices == ret.sensor_slices
+            for lay, ret in zip(self._intermediate_layouts, self._return_layouts)
+        )
+        for k, lay in enumerate(self._intermediate_layouts):
+            gt_raw, gt_tl_raw, m_tl_raw = self._gt_raws[k], self._gt_tl_raws[k], self._m_tl_raws[k]
+            pipe_cls = (
+                ScalarFieldPipelineState
+                if lay.dtype == gs.tc_float and lay.elem_shape in ((), (1,))
+                else Vec3FieldPipelineState
+                if lay.dtype == gs.tc_float and lay.elem_shape == (3,)
+                else None
+            )
+            if gs.use_zerocopy and lay.total_count > 0 and pipe_cls is not None:
+                use_ret_on_pipe = has_ret_rings and same_ret_field[k]
+                unused = {
+                    pipe_cls.ground_truth: gt_raw is not None,
+                    pipe_cls.gt_tl: gt_tl_raw is not None,
+                    pipe_cls.m_tl: m_tl_raw is not None,
+                    pipe_cls.output: not use_ret_on_pipe,
+                    pipe_cls.gt_ring: not use_ret_on_pipe,
+                    pipe_cls.m_ring: not use_ret_on_pipe,
+                    pipe_cls.elem_sensor_idx: (not use_ret_on_pipe) or lay.is_uniform,
+                }
+                sizes = {ELEMS: lay.total_count, ENVS: n_envs_}
+                if gt_tl_raw is None or m_tl_raw is None:
+                    sizes[TIMELINE_DEPTH] = self._tl_depth
+                if use_ret_on_pipe:
+                    sizes[RETURN_DEPTH] = self._ret_depth
+                pipe = pipe_cls(sizes=sizes, unused=unused)
+                if use_ret_on_pipe and not lay.is_uniform:
+                    qd_from_torch(pipe.elem_sensor_idx, lay.elem_sensor_idx)
+                pipe_states.append(pipe)
+                gt_qd_list.append(pipe.ground_truth if gt_raw is None else gt_raw)
+                gt_tl_qd_list.append(pipe.gt_tl if gt_tl_raw is None else gt_tl_raw)
+                m_tl_qd_list.append(pipe.m_tl if m_tl_raw is None else m_tl_raw)
+                int_leaves_list.append(self._wrap_field_view(pipe.intermediate, lay, n_envs_))
+            else:
+                pipe_states.append(None)
+                gt_qd_list.append(gt_raw)
+                gt_tl_qd_list.append(gt_tl_raw)
+                m_tl_qd_list.append(m_tl_raw)
+                int_leaves_list.append(_alloc_field_tensor(lay, n_envs_))
+
+        self._pipe_states = tuple(pipe_states)
+        self._gt_qd = tuple(gt_qd_list)
+        self._gt_tl_qd = tuple(gt_tl_qd_list)
+        self._m_tl_qd = tuple(m_tl_qd_list)
         self._has_any_qd_gt: bool = any(raw is not None for raw in self._gt_raws)
         self._has_any_qd_storage: bool = any(
             raw is not None for raws in (self._gt_raws, self._gt_tl_raws, self._m_tl_raws) for raw in raws
         )
         self._gt_leaves = tuple(
-            self._wrap_field_view(raw, lay, n_envs_) for raw, lay in zip(self._gt_raws, self._intermediate_layouts)
+            self._wrap_field_view(raw, lay, n_envs_) for raw, lay in zip(self._gt_qd, self._intermediate_layouts)
         )
-        self._int_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._intermediate_layouts)
+        self._int_leaves = tuple(int_leaves_list)
         gt_tl_views = tuple(
             self._wrap_field_view(raw, lay, n_envs_, self._tl_depth)
-            for raw, lay in zip(self._gt_tl_raws, self._intermediate_layouts)
+            for raw, lay in zip(self._gt_tl_qd, self._intermediate_layouts)
         )
         m_tl_views = tuple(
             self._wrap_field_view(raw, lay, n_envs_, self._tl_depth)
-            for raw, lay in zip(self._m_tl_raws, self._intermediate_layouts)
+            for raw, lay in zip(self._m_tl_qd, self._intermediate_layouts)
         )
         self._gt_tl_rings = tuple(
             None if v is None else TensorRingBuffer(v, cursor=self._tl_cursor) for v in gt_tl_views
@@ -879,18 +1343,42 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
 
         # Return-space rings and cache: allocated only when delay, history, or an overridden `_post_process` needs
         # them; otherwise `_ret_leaves` aliases `_int_leaves` directly with zero extra memory or copies.
-        is_post_process_overridden = type(self)._post_process is not SensorArray._post_process
-        if delay_depth > 1 or max_history > 0 or is_post_process_overridden:
-            self._ret_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1)
-            self._ret_cursor: RingCursor | None = RingCursor()
-            gt_ret_views = tuple(_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
-            m_ret_views = tuple(_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
-            self._ret_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._return_layouts)
+        ret_bool_states: list[BoolFieldPipelineState | None] = []
+        if has_ret_rings:
+            gt_ret_views_list: list[torch.Tensor | None] = []
+            m_ret_views_list: list[torch.Tensor | None] = []
+            ret_leaves_list: list[torch.Tensor | None] = []
+            for k, lay in enumerate(self._return_layouts):
+                pipe = self._pipe_states[k] if same_ret_field[k] else None
+                if pipe is not None:
+                    ret_bool_states.append(None)
+                    gt_ret_views_list.append(self._wrap_field_view(pipe.gt_ring, lay, n_envs_, self._ret_depth))
+                    m_ret_views_list.append(self._wrap_field_view(pipe.m_ring, lay, n_envs_, self._ret_depth))
+                    ret_leaves_list.append(self._wrap_field_view(pipe.output, lay, n_envs_))
+                elif (
+                    gs.use_zerocopy and lay.total_count > 0 and lay.dtype == gs.tc_bool and lay.elem_shape in ((), (1,))
+                ):
+                    bpipe = BoolFieldPipelineState(
+                        sizes={ELEMS: lay.total_count, ENVS: n_envs_, RETURN_DEPTH: self._ret_depth},
+                        unused={BoolFieldPipelineState.elem_sensor_idx: lay.is_uniform},
+                    )
+                    if not lay.is_uniform:
+                        qd_from_torch(bpipe.elem_sensor_idx, lay.elem_sensor_idx)
+                    ret_bool_states.append(bpipe)
+                    gt_ret_views_list.append(self._wrap_field_view(bpipe.gt_ring, lay, n_envs_, self._ret_depth))
+                    m_ret_views_list.append(self._wrap_field_view(bpipe.m_ring, lay, n_envs_, self._ret_depth))
+                    ret_leaves_list.append(self._wrap_field_view(bpipe.output, lay, n_envs_))
+                else:
+                    ret_bool_states.append(None)
+                    gt_ret_views_list.append(_alloc_field_tensor(lay, n_envs_, self._ret_depth))
+                    m_ret_views_list.append(_alloc_field_tensor(lay, n_envs_, self._ret_depth))
+                    ret_leaves_list.append(_alloc_field_tensor(lay, n_envs_))
+            self._ret_leaves = tuple(ret_leaves_list)
             self._gt_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
-                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in gt_ret_views
+                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in gt_ret_views_list
             )
             self._m_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
-                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in m_ret_views
+                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in m_ret_views_list
             )
             self._ground_truth_return_timeline: TensorRingBuffer | _StructuredTimeline | None = self._wrap_timeline(
                 self._gt_ret_rings, self._ret_data_cls
@@ -900,17 +1388,43 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             )
             self._return_cache: DataT = self._wrap(self._ret_leaves, self._ret_data_cls)
         else:
-            self._ret_depth = 0
-            self._ret_cursor = None
             self._gt_ret_rings = None
             self._m_ret_rings = None
             self._ground_truth_return_timeline = None
             self._measured_return_timeline = None
             self._ret_leaves = self._int_leaves
             self._return_cache = self._intermediate_cache
+        self._ret_bool_states = tuple(ret_bool_states)
+        is_env_first = gs.backend == gs.cpu
+        self._int_views_3d = tuple(
+            None if leaf is None else _view_3d_contiguous(leaf, is_env_first) for leaf in self._int_leaves
+        )
+        if self._m_ret_rings is not None:
+            self._m_ret_rings_4d: tuple[torch.Tensor | None, ...] = tuple(
+                None
+                if r is None
+                else _view_4d_contiguous(
+                    r.buffer.view(torch.uint8) if gs.backend == gs.metal and r.buffer.dtype == torch.bool else r.buffer,
+                    is_env_first,
+                )
+                for r in self._m_ret_rings
+            )
+            self._ret_views_3d: tuple[torch.Tensor | None, ...] = tuple(
+                None
+                if leaf is None
+                else _view_3d_contiguous(
+                    leaf.view(torch.uint8) if gs.backend == gs.metal and leaf.dtype == torch.bool else leaf,
+                    is_env_first,
+                )
+                for leaf in self._ret_leaves
+            )
+        else:
+            self._m_ret_rings_4d = ()
+            self._ret_views_3d = ()
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
         self._rng_seed = int(torch.randint(0, 2**31 - 1, (), dtype=torch.int64).item())
         self._rng_step = 0
+        self._sync_step_counters_to_device()
 
     def _iter_field_items(
         self,
@@ -976,6 +1490,40 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             assert self._ret_cursor is not None
             yield ScalarItem("return_timeline_cursor", DataKind.STATE, self._ret_cursor, "idx")
 
+    def _sync_metal_after_graph(self) -> None:
+        if self._needs_metal_sync:
+            qd.sync()
+            self._needs_metal_sync = False
+
+    def _sync_step_counters_to_device(self) -> None:
+        if self._step_counters is None:
+            return
+        ret_idx = -1 if self._ret_cursor is None else self._ret_cursor.idx
+        _kernel_set_step_counters(self._rng_step, self._tl_cursor.idx, ret_idx, self._step_counters)
+
+    def _advance_host_counters(self) -> None:
+        self._rng_step += 1
+        self._tl_cursor.idx = (self._tl_cursor.idx + 1) % self._tl_depth
+        if self._ret_cursor is not None:
+            self._ret_cursor.idx = (self._ret_cursor.idx + 1) % self._ret_depth
+
+    def _finish_graph_step(self) -> None:
+        self._advance_host_counters()
+        if gs.backend == gs.metal:
+            self._needs_metal_sync = True
+        self.changelog.commit()
+
+    @property
+    def _can_use_qd_graph(self) -> bool:
+        return (
+            bool(gs.use_zerocopy)
+            and self._step_counters is not None
+            and self._delay_info is not None
+            and all(
+                p is not None or lay.total_count == 0 for p, lay in zip(self._pipe_states, self._intermediate_layouts)
+            )
+        )
+
     def load_checkpoint(
         self,
         checkpoint: "SolverCheckpoint",
@@ -983,6 +1531,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         boundary_only: bool = False,
         envs_idx: IndexType | None = None,
     ) -> list[DataItem]:
+        self._sync_metal_after_graph()
         if boundary_only and envs_idx is not None and self.has_ring_pipeline:
             # Align saved ring slots with the live shared cursor so partial-env restores preserve other envs' ordering.
             arrays = dict(checkpoint.arrays)
@@ -1000,14 +1549,19 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                             arrays[name] = torch.roll(arr, shifts=ret_shift, dims=0)
             checkpoint = type(checkpoint)(arrays=arrays, configs=checkpoint.configs, kinds=checkpoint.kinds)
         items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
-        if self.has_ring_pipeline and self._has_any_qd_storage and not gs.use_zerocopy:
-            for raw, view in zip(self._gt_raws, self._gt_leaves):
-                if raw is not None and view is not None:
-                    qd_from_torch(raw, view.transpose(0, 1).contiguous())
-            for raws, rings in ((self._gt_tl_raws, self._gt_tl_rings), (self._m_tl_raws, self._m_tl_rings)):
-                for raw, ring in zip(raws, rings):
-                    if raw is not None and ring is not None:
-                        qd_from_torch(raw, ring.buffer.transpose(1, 2).contiguous())
+        if self.has_ring_pipeline:
+            if gs.use_zerocopy:
+                self._sync_step_counters_to_device()
+            elif self._has_any_qd_storage:
+                for raw, view in zip(self._gt_raws, self._gt_leaves):
+                    if raw is not None and view is not None:
+                        src = view.squeeze(-1) if view.ndim > len(raw.shape) else view
+                        qd_from_torch(raw, src.transpose(0, 1).contiguous())
+                for raws, rings in ((self._gt_tl_raws, self._gt_tl_rings), (self._m_tl_raws, self._m_tl_rings)):
+                    for raw, ring in zip(raws, rings):
+                        if raw is not None and ring is not None:
+                            src = ring.buffer.squeeze(-1) if ring.buffer.ndim > len(raw.shape) else ring.buffer
+                            qd_from_torch(raw, src.transpose(1, 2).contiguous())
         if not boundary_only:
             self.changelog.commit()
         return items
@@ -1031,12 +1585,14 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 )
                 assert self._ret_cursor is not None
                 self._ret_cursor.idx = (self._ret_cursor.idx + 1) % self._ret_depth
-                for ring, leaf in zip(self._m_ret_rings, self._unwrap(measured_projected)):
-                    if ring is not None:
-                        ring.set(leaf)
-                for ring, leaf in zip(self._gt_ret_rings, self._unwrap(ground_truth_projected)):
-                    if ring is not None:
-                        ring.set(leaf)
+                self._copy_leaves(
+                    tuple(None if r is None else r.at(0, copy=False) for r in self._m_ret_rings),
+                    self._unwrap(measured_projected),
+                )
+                self._copy_leaves(
+                    tuple(None if r is None else r.at(0, copy=False) for r in self._gt_ret_rings),
+                    self._unwrap(ground_truth_projected),
+                )
                 self._apply_delay(self._measured_return_timeline, self._return_cache)
         # The readings sample the sensors as they stand (see 'Shape.invalidated_by')
         self.changelog.commit()
@@ -1073,6 +1629,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         """Reset the sensors of the type in the given environments, clearing every cache and ring."""
+        self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
         self._fill_caches(envs_idx, self._reset_value)
 
@@ -1126,11 +1683,15 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 for leaf_ring in rings:
                     if leaf_ring is not None:
                         leaf_ring.buffer[ring_mask] = value
-        if self._has_any_qd_storage:
+        if (
+            self._has_any_qd_storage
+            or any(p is not None for p in self._pipe_states)
+            or any(p is not None for p in self._ret_bool_states)
+        ):
             if gs.use_zerocopy:
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
-            else:
+            elif self._has_any_qd_storage:
                 for raw in self._gt_raws:
                     if raw is not None:
                         self._fill_qd_field(raw, envs_idx, value)
@@ -1172,6 +1733,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             ``True`` always returns fresh tensors, ``None`` returns a view when zero-copy allows it, and ``False``
             raises if allocation is required. Defaults to ``True``.
         """
+        self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
         is_scalar = isinstance(sensors_idx, (int, np.integer))
         # Uniform arrays without history pass a 1-D device tensor straight to `indices_to_mask` (zero GPU syncs,
@@ -1242,12 +1804,19 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 if is_scalar:
                     leaf = leaf.reshape((leaf.shape[0], history_length, *shape))
             else:
-                mask = indices_to_mask(envs_idx, elem_sel, boolean_mask=False, allow_fancy=copy is not False)
-                leaf = ret_leaf[mask]
-                if is_scalar:
-                    leaf = leaf.reshape((leaf.shape[0], *shape))
-                if copy is True and not any(isinstance(entry, torch.Tensor) for entry in mask):
-                    leaf = leaf.clone()
+                if envs_idx is None and isinstance(elem_sel, slice):
+                    leaf = ret_leaf[:, elem_sel]
+                    if is_scalar:
+                        leaf = leaf.reshape((leaf.shape[0], *shape))
+                    if copy is True:
+                        leaf = leaf.clone()
+                else:
+                    mask = indices_to_mask(envs_idx, elem_sel, boolean_mask=False, allow_fancy=copy is not False)
+                    leaf = ret_leaf[mask]
+                    if is_scalar:
+                        leaf = leaf.reshape((leaf.shape[0], *shape))
+                    if copy is True and not any(isinstance(entry, torch.Tensor) for entry in mask):
+                        leaf = leaf.clone()
             if self.n_envs == 0:
                 leaf = leaf[0]
             out_leaves.append(leaf)
@@ -1381,9 +1950,11 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 f"Sensor jitter must not exceed each sensor's read delay={delays.tolist()}; "
                 f"got jitter={jitter_np.tolist()}."
             )
+        self._sync_metal_after_graph()
         col_idx = slice(resolved[0], resolved[0] + 1) if isinstance(sensors_idx, (int, np.integer)) else sensors_idx
         jitter_ts = jitter_np / self._dt
-        self._set_field(jitter_ts, self.jitter_ts, sensors_idx, envs_idx, col_idx=col_idx)
+        jitter_target = self._delay_info.jitter_ts if self._delay_info is not None else self.jitter_ts
+        self._set_field(jitter_ts, jitter_target, sensors_idx, envs_idx, col_idx=col_idx)
         if np.any(jitter_ts > gs.EPS):
             self.has_any_jitter = True
         else:
@@ -1600,6 +2171,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         *,
         record_change: bool = True,
     ) -> None:
+        self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
         resolved = self._resolve_sensors_idx(sensors_idx)
         for i_s in resolved:
@@ -1636,25 +2208,66 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                     _write_imperfection_leaf(leaf, layout, i_s, t[..., start : start + n_elem], envs_idx)
                     start += n_elem
         if record_change:
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def build(self, n_envs: int) -> None:
         """Allocate per-field imperfection tables and populate them from every sensor's options."""
         super().build(n_envs)
 
-        self._resolution, self._bias, self._random_walk, self._cur_random_walk, self._noise = (
-            tuple(
-                torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
-                if lay.total_count > 0 and lay.dtype.is_floating_point
+        imp_data_list: list[ScalarImperfectionData | Vec3ImperfectionData | None] = []
+        res_list: list[torch.Tensor | None] = []
+        bias_list: list[torch.Tensor | None] = []
+        rw_list: list[torch.Tensor | None] = []
+        cur_rw_list: list[torch.Tensor | None] = []
+        noise_list: list[torch.Tensor | None] = []
+        for lay in self._intermediate_layouts:
+            if not lay.dtype.is_floating_point or lay.total_count == 0:
+                imp_data_list.append(None)
+                for dst in (res_list, bias_list, rw_list, cur_rw_list, noise_list):
+                    dst.append(None)
+                continue
+            imp_cls = (
+                ScalarImperfectionData
+                if lay.dtype == gs.tc_float and lay.elem_shape in ((), (1,))
+                else Vec3ImperfectionData
+                if lay.dtype == gs.tc_float and lay.elem_shape == (3,)
                 else None
-                for lay in self._intermediate_layouts
             )
-            for _ in range(5)
-        )
+            if gs.use_zerocopy and lay.total_count > 0 and imp_cls is not None:
+                imp = imp_cls(sizes={ELEMS: lay.total_count, ENVS: self.n_envs_})
+                imp_data_list.append(imp)
+                res_list.append(self._wrap_field_view(imp.resolution, lay, self.n_envs_))
+                bias_list.append(self._wrap_field_view(imp.bias, lay, self.n_envs_))
+                rw_list.append(self._wrap_field_view(imp.random_walk, lay, self.n_envs_))
+                cur_rw_list.append(self._wrap_field_view(imp.cur_random_walk, lay, self.n_envs_))
+                noise_list.append(self._wrap_field_view(imp.noise, lay, self.n_envs_))
+            else:
+                imp_data_list.append(None)
+                for dst in (res_list, bias_list, rw_list, cur_rw_list, noise_list):
+                    dst.append(_alloc_field_tensor(lay, self.n_envs_))
+        self._imp_data: tuple[ScalarImperfectionData | Vec3ImperfectionData | None, ...] = tuple(imp_data_list)
+        self._resolution = tuple(res_list)
+        self._bias = tuple(bias_list)
+        self._random_walk = tuple(rw_list)
+        self._cur_random_walk = tuple(cur_rw_list)
+        self._noise = tuple(noise_list)
         self.resolution = self._wrap(self._resolution, self._int_data_cls)
         self.bias = self._wrap(self._bias, self._int_data_cls)
         self.random_walk = self._wrap(self._random_walk, self._int_data_cls)
         self.noise = self._wrap(self._noise, self._int_data_cls)
+        is_env_first = gs.backend == gs.cpu
+        (
+            self._res_views_3d,
+            self._bias_views_3d,
+            self._rw_views_3d,
+            self._cur_rw_views_3d,
+            self._noise_views_3d,
+        ) = (
+            tuple(None if leaf is None else _view_3d_contiguous(leaf, is_env_first) for leaf in leaves)
+            for leaves in (self._resolution, self._bias, self._random_walk, self._cur_random_walk, self._noise)
+        )
 
         # Python flags gate hardware-imperfection kernels on the host without a per-step GPU-syncing reduction.
         # Setters latch them to True without ever clearing them back to False so runtime setters never sync the device.
@@ -1674,6 +2287,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 self.has_any_bias |= _may_be_nonzero(opts.bias, use_abs=True)
                 self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
                 self.has_any_noise |= _may_be_nonzero(opts.noise)
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -1699,6 +2314,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         for leaf in self._cur_random_walk:
             if leaf is not None:
                 leaf[envs_mask] = 0.0
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
 
     def set_resolution(
         self,
@@ -1800,32 +2417,52 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         Runs on ``_intermediate_cache`` (a copy of slot 0), keeping ``_measured_timeline`` clean so readout noise
         does not compound through ``_apply_transform`` recurrence on subsequent steps.
         """
-        for i_field, (leaf, rw, cur_rw, noise, bias, resolution) in enumerate(
+        if not (self.has_any_random_walk or self.has_any_noise or self.has_any_bias or self.has_any_resolution):
+            return
+        is_env_first = gs.backend == gs.cpu
+        use_cached = measured_slot_0 is self._intermediate_cache
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        for i_field, (leaf, rw_v, cur_rw_v, noise_v, bias_v, res_v) in enumerate(
             zip(
                 self._unwrap(measured_slot_0),
-                self._random_walk,
-                self._cur_random_walk,
-                self._noise,
-                self._bias,
-                self._resolution,
+                self._rw_views_3d,
+                self._cur_rw_views_3d,
+                self._noise_views_3d,
+                self._bias_views_3d,
+                self._res_views_3d,
             )
         ):
-            if leaf is None or rw is None:
+            if leaf is None or rw_v is None:
                 continue
-            if self.has_any_random_walk or self.has_any_noise:
-                k3_field = (i_field * 0x10000) << 3
-                if self.has_any_random_walk:
-                    cur_rw += hash_fill(leaf.shape, self._rng_seed, self._rng_step, k3_field | 3, is_normal=True) * rw
-                    leaf += cur_rw
-                if self.has_any_noise:
-                    leaf += hash_fill(leaf.shape, self._rng_seed, self._rng_step, k3_field | 4, is_normal=True) * noise
-            if self.has_any_bias:
-                leaf += bias
-            if self.has_any_resolution:
-                mask = resolution > gs.EPS
-                safe_res = torch.where(mask, resolution, 1.0)
-                quantized = torch.round(leaf / safe_res) * safe_res
-                leaf.copy_(torch.where(mask, quantized, leaf))
+            if use_cached:
+                leaf_v = self._int_views_3d[i_field]
+                is_leaf_aliased = True
+            else:
+                leaf_v = _view_3d_contiguous(leaf, is_env_first)
+                is_leaf_aliased = leaf_v.data_ptr() == leaf.data_ptr()
+            _kernel_apply_hardware_imperfections(
+                i_field,
+                self._rng_seed,
+                self._rng_step,
+                leaf_v,
+                rw_v,
+                cur_rw_v,
+                noise_v,
+                bias_v,
+                res_v,
+                eps=gs.EPS,
+                is_env_first=is_env_first,
+                has_rw=self.has_any_random_walk,
+                has_noise=self.has_any_noise,
+                has_bias=self.has_any_bias,
+                has_res=self.has_any_resolution,
+            )
+            if not is_leaf_aliased:
+                src = leaf_v if is_env_first else leaf_v.transpose(0, 1)
+                leaf.copy_(src.reshape(leaf.shape))
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            qd.sync()
 
 
 class SimpleSensor(Sensor[OptionsT, ArrayT]):

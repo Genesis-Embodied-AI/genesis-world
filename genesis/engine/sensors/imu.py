@@ -23,10 +23,17 @@ from .base_sensor import (
     RigidSensorMixin,
     Sensor,
     SensorAttachmentInfo,
+    SensorDelayInfo,
+    SensorStepCounters,
     SimpleSensor,
     SimpleSensorArray,
+    Vec3FieldPipelineState,
+    Vec3ImperfectionData,
     _StructuredTimeline,
     _uniform_or_tensor,
+    _view_3d_contiguous,
+    func_advance_step_counters,
+    func_finalize_float_field,
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
@@ -62,20 +69,16 @@ class IMUInfo(Data, kind=DataKind.INFO):
     alignment_mag: qd.Tensor = field((float, (3, 3)), shape=(SENSORS, ENVS))
 
 
-@qd.kernel(fastcache=True)
-def _kernel_update_imu_raw_data(
+@qd.func
+def _func_update_imu_raw_data(
     imu_state: IMUState,
     dyn_state: DynState,
     rigid_info: RigidInfo,
     attachment_info: SensorAttachmentInfo,
     imu_info: IMUInfo,
+    has_align: qd.template(),
 ):
-    """
-    Compute the raw (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame.
-
-    Reading the link state directly keeps the whole per-step update to a single launch, which is what the cost of the
-    sensor is made of: the arithmetic itself is negligible next to a simulation step.
-    """
+    """Compute the raw (and optionally alignment-rotated) IMU triplet of every sensor in its own frame."""
     for i_s, i_b in qd.ndrange(
         attachment_info.links_idx.shape[0],
         imu_state.ground_truth.lin_acc.shape[1],
@@ -101,11 +104,148 @@ def _kernel_update_imu_raw_data(
 
         # An accelerometer measures proper acceleration, so gravity is subtracted before rotating into the sensor frame
         sensor_quat = gu.qd_transform_quat_by_quat(quat, offset_quat)
-        imu_state.ground_truth.lin_acc[i_s, i_b] = gu.qd_inv_transform_by_quat(
-            acc_imu - rigid_info.gravity[i_b], sensor_quat
-        )
-        imu_state.ground_truth.ang_vel[i_s, i_b] = gu.qd_inv_transform_by_quat(ang, sensor_quat)
-        imu_state.ground_truth.mag[i_s, i_b] = gu.qd_inv_transform_by_quat(mag, sensor_quat)
+        lin_acc_s = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], sensor_quat)
+        ang_vel_s = gu.qd_inv_transform_by_quat(ang, sensor_quat)
+        mag_s = gu.qd_inv_transform_by_quat(mag, sensor_quat)
+        if qd.static(has_align):
+            lin_acc_s = imu_info.alignment_acc[i_s, i_b] @ lin_acc_s
+            ang_vel_s = imu_info.alignment_gyro[i_s, i_b] @ ang_vel_s
+            mag_s = imu_info.alignment_mag[i_s, i_b] @ mag_s
+        imu_state.ground_truth.lin_acc[i_s, i_b] = lin_acc_s
+        imu_state.ground_truth.ang_vel[i_s, i_b] = ang_vel_s
+        imu_state.ground_truth.mag[i_s, i_b] = mag_s
+
+
+@qd.kernel(fastcache=True)
+def _kernel_update_imu_raw_data(
+    imu_state: IMUState,
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    attachment_info: SensorAttachmentInfo,
+    imu_info: IMUInfo,
+):
+    """Compute the raw (linear acceleration, angular velocity, magnetic field) triplet of every IMU in its own frame."""
+    _func_update_imu_raw_data(imu_state, dyn_state, rigid_info, attachment_info, imu_info, has_align=False)
+
+
+@qd.kernel(graph=True, fastcache=True)
+def _kernel_imu_step_graph(
+    rng_seed: int,
+    tl_depth: int,
+    ret_depth: int,
+    imu_state: IMUState,
+    acc_pipe: Vec3FieldPipelineState,
+    gyro_pipe: Vec3FieldPipelineState,
+    mag_pipe: Vec3FieldPipelineState,
+    acc_imp: Vec3ImperfectionData,
+    gyro_imp: Vec3ImperfectionData,
+    mag_imp: Vec3ImperfectionData,
+    counters: SensorStepCounters,
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    attachment_info: SensorAttachmentInfo,
+    imu_info: IMUInfo,
+    delay_info: SensorDelayInfo,
+    eps: float,
+    has_align: qd.template(),
+    has_rw: qd.template(),
+    has_noise: qd.template(),
+    has_bias: qd.template(),
+    has_res: qd.template(),
+    has_ret_ring: qd.template(),
+    has_delay: qd.template(),
+    has_jitter: qd.template(),
+):
+    """Run the full IMU step (kinematics, alignment, readout imperfections, rings, and delay) as one compute graph."""
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
+    _func_update_imu_raw_data(imu_state, dyn_state, rigid_info, attachment_info, imu_info, has_align=has_align)
+    func_finalize_float_field(
+        0,
+        rng_seed,
+        imu_state.ground_truth.lin_acc,
+        acc_pipe.gt_tl,
+        acc_pipe.m_tl,
+        acc_pipe,
+        acc_imp,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=True,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=True,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
+    func_finalize_float_field(
+        1,
+        rng_seed,
+        imu_state.ground_truth.ang_vel,
+        gyro_pipe.gt_tl,
+        gyro_pipe.m_tl,
+        gyro_pipe,
+        gyro_imp,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=True,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=True,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
+    func_finalize_float_field(
+        2,
+        rng_seed,
+        imu_state.ground_truth.mag,
+        mag_pipe.gt_tl,
+        mag_pipe.m_tl,
+        mag_pipe,
+        mag_imp,
+        counters,
+        delay_info,
+        eps=eps,
+        copy_from_gt=True,
+        has_rw=has_rw,
+        has_noise=has_noise,
+        has_bias=has_bias,
+        has_res=has_res,
+        has_ret_ring=has_ret_ring,
+        is_uniform=True,
+        has_delay=has_delay,
+        has_jitter=has_jitter,
+    )
+
+
+@qd.kernel(fastcache=True)
+def _kernel_imu_apply_alignment(
+    lin_acc: qd.types.ndarray(ndim=3),
+    ang_vel: qd.types.ndarray(ndim=3),
+    mag: qd.types.ndarray(ndim=3),
+    imu_info: IMUInfo,
+    is_env_first: qd.template(),
+):
+    """Apply per-instrument 3x3 alignment rotations in place across all IMU sensors and environments."""
+    for i_0, i_1 in qd.ndrange(lin_acc.shape[0], lin_acc.shape[1]):
+        i_b = i_0 if qd.static(is_env_first) else i_1
+        i_s = i_1 if qd.static(is_env_first) else i_0
+        acc_v = qd.Vector([lin_acc[i_0, i_1, 0], lin_acc[i_0, i_1, 1], lin_acc[i_0, i_1, 2]])
+        gyro_v = qd.Vector([ang_vel[i_0, i_1, 0], ang_vel[i_0, i_1, 1], ang_vel[i_0, i_1, 2]])
+        mag_v = qd.Vector([mag[i_0, i_1, 0], mag[i_0, i_1, 1], mag[i_0, i_1, 2]])
+        acc_out = imu_info.alignment_acc[i_s, i_b] @ acc_v
+        gyro_out = imu_info.alignment_gyro[i_s, i_b] @ gyro_v
+        mag_out = imu_info.alignment_mag[i_s, i_b] @ mag_v
+        for i in qd.static(range(3)):
+            lin_acc[i_0, i_1, i] = acc_out[i]
+            ang_vel[i_0, i_1, i] = gyro_out[i]
+            mag[i_0, i_1, i] = mag_out[i]
 
 
 def _get_cross_axis_coupling_to_alignment_matrix(
@@ -196,6 +336,39 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         self._set_field(rot_matrix, alignment_fields[instrument], sensors_idx, envs_idx)
         self.has_any_alignment = True
 
+    def step(self) -> None:
+        if type(self) is IMUSensorArray and self._can_use_qd_graph:
+            _kernel_imu_step_graph(
+                self._rng_seed,
+                self._tl_depth,
+                self._ret_depth,
+                self.imu_state,
+                self._pipe_states[0],
+                self._pipe_states[1],
+                self._pipe_states[2],
+                self._imp_data[0],
+                self._imp_data[1],
+                self._imp_data[2],
+                self._step_counters,
+                self.solver.dyn_state,
+                self.solver.rigid_info,
+                self.attachment_info,
+                self.imu_info,
+                self._delay_info,
+                eps=gs.EPS,
+                has_align=self.has_any_alignment,
+                has_rw=self.has_any_random_walk,
+                has_noise=self.has_any_noise,
+                has_bias=self.has_any_bias,
+                has_res=self.has_any_resolution,
+                has_ret_ring=self._m_ret_rings is not None,
+                has_delay=self.has_any_delay,
+                has_jitter=self.has_any_jitter,
+            )
+            self._finish_graph_step()
+            return
+        super().step()
+
     def _update_raw_data(self, raw_data: IMUReturnType) -> None:
         if gs.use_zerocopy and gs.backend == gs.metal:
             # Flush any prior step's Torch reads/writes on the shared zero-copy buffer before the kernel overwrites it
@@ -216,10 +389,19 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         # `timeline` and `is_measured` are received for API uniformity but not read.
         if not self.has_any_alignment:
             return
-        alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
-        for target_field, leaf in zip(alignment_fields, data):
-            alignment_rot = qd_to_torch(target_field, transpose=True)
-            leaf.copy_(torch.matmul(alignment_rot, leaf.unsqueeze(-1)).squeeze(-1))
+        is_env_first = gs.backend == gs.cpu
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            torch.mps.synchronize()
+        acc_v = _view_3d_contiguous(data.lin_acc, is_env_first)
+        gyro_v = _view_3d_contiguous(data.ang_vel, is_env_first)
+        mag_v = _view_3d_contiguous(data.mag, is_env_first)
+        _kernel_imu_apply_alignment(acc_v, gyro_v, mag_v, self.imu_info, is_env_first=is_env_first)
+        for leaf, view in zip(data, (acc_v, gyro_v, mag_v)):
+            if view.data_ptr() != leaf.data_ptr():
+                src = view if is_env_first else view.transpose(0, 1)
+                leaf.copy_(src.reshape(leaf.shape))
+        if gs.use_zerocopy and gs.backend == gs.metal:
+            qd.sync()
 
     def _update_markers(
         self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
