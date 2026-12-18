@@ -9,7 +9,7 @@ import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.utils.misc import qd_to_numpy, tensor_to_array
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
 from ..utils.assets import get_hf_dataset
@@ -194,11 +194,11 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
         max_v_seen = max(max_v_seen, float(v.abs().max()))
     assert max_v_seen < 0.05, f"velocity spike during settling: max |v| = {max_v_seen:.4f}"
 
-    contacts = scene.rigid_solver.collider.collider_state.contact_data
-    n_contacts = int(scene.rigid_solver.collider.collider_state.n_contacts[0])
-    normals = qd_to_numpy(contacts.normal, transpose=True)
-    positions = qd_to_numpy(contacts.pos, transpose=True)
-    ga = qd_to_numpy(contacts.geom_a_idx, transpose=True)
+    contacts = scene.rigid_solver.collider.get_contacts(as_tensor=True, to_torch=False, keep_batch_dim=True)
+    normals = contacts["normal"]
+    positions = contacts["position"]
+    ga = contacts["geom_a"]
+    n_contacts = ga.shape[1]
     obj_idx = obj.geoms[0].idx
     floor_contacts = []
     wall_contacts = []

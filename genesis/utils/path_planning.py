@@ -241,8 +241,9 @@ class PathPlanner(ABC):
         is_plan_with_obj: qd.i32,
     ) -> qd.i32:
         is_collision_detected = qd.cast(False, gs.qd_int)
-        for i_c in range(collider_state.n_contacts[i_b]):
+        for i_c_ in range(collider_state.n_contacts[i_b]):
             if not is_collision_detected:
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
                 i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
                 i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
 

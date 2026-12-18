@@ -1,9 +1,11 @@
 from contextlib import nullcontext
 from copy import deepcopy
+from itertools import product
 
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -382,6 +384,18 @@ def test_contact_api(n_envs, show_viewer):
         show_FPS=False,
     )
     scene.add_entity(gs.morphs.Plane())
+    sub_boxes = []
+    for sx, sy in product((-1, 0, 1), repeat=2):
+        mesh = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+        mesh.apply_translation((0.1 * sx, 0.1 * sy, 0.0))
+        sub_boxes.append(mesh)
+    # Kept above the plane while the robot settles, then placed onto it to trigger link-pair pruning before the robot.
+    compound = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=sub_boxes,
+            pos=(-5.0, 0.0, 5.0),
+        ),
+    )
     robot = scene.add_entity(
         gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
@@ -392,8 +406,8 @@ def test_contact_api(n_envs, show_viewer):
 
     # Start each environment at a distinct pose above the ground so contact counts differ across envs.
     rng = np.random.default_rng(0)
-    dofs_limit = qd_to_numpy(solver.dyn_info.dofs.limit, transpose=True)
-    dof_bounds = np.broadcast_to(dofs_limit, (max(n_envs, 1), solver.n_dofs, 2)).copy()
+    dofs_limit = qd_to_numpy(solver.dyn_info.dofs.limit, transpose=True)[robot.dof_start : robot.dof_end]
+    dof_bounds = np.broadcast_to(dofs_limit, (max(n_envs, 1), robot.n_dofs, 2)).copy()
     dof_bounds[..., :2, :] = (-1.0, 1.0)
     dof_bounds[..., 2, :] = (0.7, 1.0)
     dof_bounds[..., 3:6, :] = (-np.pi / 2, np.pi / 2)
@@ -578,6 +592,24 @@ def test_contact_api(n_envs, show_viewer):
         for key, value in robot.get_contacts(is_padded=False, envs_idx=[1, 2]).items():
             assert value.shape[1] == n_contacts_12_max
             assert_equal(value, robot_contacts_trimmed[key][1:, :n_contacts_12_max])
+
+    # Place the compound body onto the plane so its 36 raw contacts prune down to 4 corners and push the robot's
+    # contacts past the compacted n_contacts prefix in contact_data; detect_collision must still return them.
+    compound.set_pos((-5.0, 0.0, 0.05 - 0.002))
+    for i_b in range(max(n_envs, 1)):
+        envs_idx = i_b if n_envs > 0 else None
+        solver_pairs = solver.detect_collision(i_b)
+        robot_pairs = robot.detect_collision(i_b)
+        contacts = solver.collider.get_contacts(as_tensor=True, to_torch=False, keep_batch_dim=True, envs_idx=envs_idx)
+        expected_pairs = np.stack((contacts["geom_a"][0], contacts["geom_b"][0]), axis=1)
+        assert_equal(solver_pairs, expected_pairs)
+        robot_contacts = robot.get_contacts(envs_idx=envs_idx)
+        valid_mask = robot_contacts["valid_mask"] if n_envs > 0 else slice(None)
+        robot_geom_a = tensor_to_array(robot_contacts["geom_a"][valid_mask])
+        robot_geom_b = tensor_to_array(robot_contacts["geom_b"][valid_mask])
+        expected_robot_pairs = np.stack((robot_geom_a, robot_geom_b), axis=1)
+        assert len(expected_robot_pairs) > 0
+        assert_equal(robot_pairs, expected_robot_pairs)
 
 
 @pytest.mark.required

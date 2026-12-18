@@ -623,7 +623,8 @@ def check_mujoco_data_consistency(
     efc_atol, qvel_atol = _compute_efc_tolerances(mj_sim, tol)
 
     if gs_n_rows and not ignore_constraints:
-        gs_contact_pos = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.pos)[:gs_n_contacts, 0]
+        gs_contacts = gs_sim.rigid_solver.collider.get_contacts(as_tensor=True, to_torch=False, keep_batch_dim=True)
+        gs_contact_pos = gs_contacts["position"][0]
         mj_contact_pos = mj_sim.data.contact.pos
         # Sort based on the axis with the largest variation
         max_var_axis = 0
@@ -638,14 +639,10 @@ def check_mujoco_data_consistency(
         gs_sidx = np.argsort(gs_contact_pos[:, max_var_axis])
         mj_sidx = np.argsort(mj_contact_pos[:, max_var_axis])
         assert_allclose(gs_contact_pos[gs_sidx], mj_contact_pos[mj_sidx], tol=tol)
-        gs_contact_normal = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.normal)[
-            :gs_n_contacts, 0
-        ]
+        gs_contact_normal = gs_contacts["normal"][0]
         mj_contact_normal = -mj_sim.data.contact.frame[:, :3]
         assert_allclose(gs_contact_normal[gs_sidx], mj_contact_normal[mj_sidx], tol=tol)
-        gs_penetration = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.penetration)[
-            :gs_n_contacts, 0
-        ]
+        gs_penetration = gs_contacts["penetration"][0]
         mj_penetration = -mj_sim.data.contact.dist
         assert_allclose(gs_penetration[gs_sidx], mj_penetration[mj_sidx], tol=tol)
 

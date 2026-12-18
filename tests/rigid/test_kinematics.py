@@ -1,9 +1,11 @@
+from itertools import product
 import sys
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -684,6 +686,24 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
         show_viewer=show_viewer,
         show_FPS=False,
     )
+    # Place a compound body resting on a plane far from the arm so its coplanar ground contacts trigger link-pair
+    # pruning and shift the arm's obstacle contacts past the compacted n_contacts prefix in contact_data.
+    scene.add_entity(
+        gs.morphs.Plane(
+            pos=(0.0, 0.0, -0.5),
+        ),
+    )
+    sub_boxes = []
+    for sx, sy in product((-1, 0, 1), repeat=2):
+        mesh = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+        mesh.apply_translation((0.1 * sx, 0.1 * sy, 0.0))
+        sub_boxes.append(mesh)
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=sub_boxes,
+            pos=(-3.0, 0.0, -0.5 + 0.05 - 0.002),
+        ),
+    )
     cubes = []
     for pos_x in (-0.15, 0.15):
         for y_i in range(-3, 3):
@@ -704,7 +724,6 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
         ),
     )
     scene.build(n_envs=n_envs)
-    collider_state = scene.rigid_solver.collider.collider_state
 
     hand = franka.get_link("hand")
     hand_pos_ref = torch.tensor([0.3, 0.1, 0.1], dtype=gs.tc_float, device=gs.device)
@@ -716,7 +735,8 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
     qpos_goal[..., -2:] = 0.04
     franka.set_qpos(qpos_goal)
     scene.rigid_solver.detect_collision()
-    assert not collider_state.n_contacts.to_numpy().any()
+    goal_contacts = franka.get_contacts()
+    assert not (goal_contacts["valid_mask"].any() if n_envs > 0 else len(goal_contacts["geom_a"]))
     franka.set_qpos(torch.zeros_like(qpos_goal))
 
     num_waypoints = 300
@@ -757,21 +777,24 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
     assert_allclose(avoidance_path[0], 0.0, tol=tol)
     assert_allclose(avoidance_path[-1], qpos_goal, tol=tol)
 
+    cube_link_start, cube_link_end = cubes[0].link_start, cubes[-1].link_end
     for path, avoid_collision in ((free_path, False), (avoidance_path, True)):
         max_penetration = float("-inf")
         for waypoint in path:
             franka.set_qpos(waypoint)
 
-            # Check if the cube is colliding with the robot
+            # Check if any cube is colliding with the robot
             scene.rigid_solver.detect_collision()
-            n_contacts = collider_state.n_contacts.to_numpy()
-            for i_b in range(max(scene.n_envs, 1)):
-                for i_c in range(n_contacts[i_b]):
-                    contact_link_a = collider_state.contact_data.link_a_idx[i_c, i_b]
-                    contact_link_b = collider_state.contact_data.link_b_idx[i_c, i_b]
-                    penetration = collider_state.contact_data.penetration[i_c, i_b]
-                    if any(i_g < len(cubes) for i_g in (contact_link_a, contact_link_b)):
-                        max_penetration = max(max_penetration, penetration)
+            contacts = franka.get_contacts()
+            valid = contacts["valid_mask"] if n_envs > 0 else slice(None)
+            link_a = contacts["link_a"][valid]
+            link_b = contacts["link_b"][valid]
+            penetration = contacts["penetration"][valid]
+            is_cube = ((link_a >= cube_link_start) & (link_a < cube_link_end)) | (
+                (link_b >= cube_link_start) & (link_b < cube_link_end)
+            )
+            if is_cube.any():
+                max_penetration = max(max_penetration, float(penetration[is_cube].max()))
 
         args = (max_penetration, 5e-3)
         np.testing.assert_array_less(*(args if avoid_collision else args[::-1]))
