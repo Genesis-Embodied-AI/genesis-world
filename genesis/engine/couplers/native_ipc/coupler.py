@@ -493,7 +493,12 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             )
 
     def _ensure_rows_capacity(self) -> None:
-        assert self._newton_state is not None and self._newton_rows is not None and self._newton_stages is not None
+        assert (
+            self._newton_state is not None
+            and self._newton_rows is not None
+            and self._newton_stages is not None
+            and self._contact_system is not None
+        )
         n_rows_needed = int(qd_to_numpy(self._newton_state.loops.n_rows_needed))
         n_triplets_needed = int(qd_to_numpy(self._newton_state.loops.n_triplets_needed))
         self._newton_rows = grow_newton_rows(
@@ -504,6 +509,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
             self._newton_rows,
             self._newton_rows_retired,
         )
+        self._contact_system.grow_blocks()
         kernel_clear_newton_status(int(NEWTON_STATUS.ROWS_OVERFLOW), self._newton_state.loops)
 
     def _search_with_growth(self, *, is_swept: bool) -> int:
