@@ -16,10 +16,10 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import MPMEntity
 from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.materials import MPM
-from genesis.engine.materials.MPM.base import MPM_MODEL, func_corotated_stress
+from genesis.engine.materials.MPM.base import MPM_MODEL, func_corotated_stress, func_volumetric_stress
 from genesis.engine.materials.MPM.elastic import func_neohookean_stress
 from genesis.engine.materials.MPM.elasto_plastic import func_von_mises_projection, func_yield_clamp
-from genesis.engine.materials.MPM.liquid import func_liquid_pressure, func_liquid_projection
+from genesis.engine.materials.MPM.liquid import func_liquid_projection
 from genesis.engine.materials.MPM.muscle import func_muscle_stress
 from genesis.engine.materials.MPM.sand import func_sand_projection, func_sand_stress
 from genesis.engine.materials.MPM.snow import func_snow_hardening, func_snow_plastic_volume_ratio
@@ -77,7 +77,7 @@ GRID_Z = Size("grid_z")
 # The tiles of cells of the grid, and the groups of environments a warp gathers the cells of a tile for (see MPMTiles)
 TILES = Size("tiles")
 ENVS_GROUPS = Size("envs_groups")
-# The distinct materials of the entities (see MPMMaterialsInfo)
+# The distinct materials of the entities (see MPMMaterials)
 MATERIALS = Size("materials")
 # The arrays of the sparse reset of the grid, which the backward pass leaves out (see MPMGrid)
 SPARSE_GRID_RESET = "sparse_grid_reset"
@@ -139,7 +139,7 @@ class MPMParticlesInfo(Data, kind=DataKind.INFO, shape=(PARTICLES,)):
     muscle_direction: qd.Tensor = field((float, 3))
 
 
-class MPMMaterialsInfo(Data, kind=DataKind.CONSTANT, shape=(MATERIALS,)):
+class MPMMaterials(Data, kind=DataKind.CONSTANT, shape=(MATERIALS,)):
     """
     Model parameters of the distinct materials of the material point method (MPM) entities, one value per material.
 
@@ -218,7 +218,7 @@ class MPMInfo(Data, kind=DataKind.CONSTANT):
     """Model parameters of the material point method (MPM) solver."""
 
     particles: MPMParticlesInfo
-    materials: MPMMaterialsInfo
+    materials: MPMMaterials
     boundary: CubeBoundary
     gravity: qd.Tensor = field((float, 3), shape=(ENVS,), kind=DataKind.INFO)
     substep_dt: qd.Tensor = field(float, shape=())
@@ -392,7 +392,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             )
 
         # The index of each distinct material of the entities, by which the particles read the parameters of their
-        # material (see MPMMaterialsInfo). Equal materials share an index.
+        # material (see MPMMaterials). Equal materials share an index.
         self._materials_idx: dict[MPM.Base, int] = {}
 
         # The particles stay a few cells away from the walls, where the stencil of a particle reaches outside the grid
@@ -445,7 +445,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         )
         if self.is_active:
             kernel_clear_particle_constraints(self.particle_constraints)
-            # The parameters a material leaves out are zero, which the models reading them never see
+            # A parameter that a material does not have is stored as zero, and no model of that material reads it
             materials_info = self.mpm_info.materials
             materials_values = [
                 (materials_info.model, [m.model_id for m in materials]),
@@ -892,10 +892,26 @@ def func_particle_material(
     mpm_config: qd.template(),
     eps: float,
 ):
-    """Return the deformation gradient and plastic volume ratio of a particle once plasticity applies, and its stress.
-
-    The stress is the Kirchhoff stress, and the plastic volume ratio given is the one the substep starts from.
     """
+    Return the deformation gradient and the plastic state of a particle once plasticity applies, and its stress.
+
+    The stress is the Kirchhoff stress. The plastic state `Jp` is the plastic volume ratio of the snow and the
+    logarithmic volume correction of the sand, and the one given is the one the substep starts from.
+    """
+    # U, S, V hold the singular value decomposition only when MPMConfig.is_svd_needed, which every model reading them
+    # must therefore set (see the build of MPMConfig).
+    qd.static_assert(
+        mpm_config.is_svd_needed
+        or not (
+            mpm_config.has_corotated
+            or mpm_config.has_von_mises
+            or mpm_config.has_yield_clamp
+            or mpm_config.has_viscous_liquid
+            or mpm_config.has_sand
+            or mpm_config.has_snow
+        ),
+        "a constitutive model of the scene reads the singular value decomposition, which is skipped",
+    )
     model = mpm_info.materials.model[i_mat]
     mu = mpm_info.materials.mu[i_mat]
     lam = mpm_info.materials.lam[i_mat]
@@ -950,13 +966,14 @@ def func_particle_material(
             if qd.static(mpm_config.has_snow):
                 if model == MPM_MODEL.SNOW:
                     hardening = func_snow_hardening(Jp)
-            stress = func_corotated_stress(mu * hardening, lam * hardening, J, F_stress, U @ V.transpose())
+            R = U @ V.transpose()
+            stress = func_corotated_stress(mu=mu * hardening, lam=lam * hardening, J=J, F=F_stress, R=R)
     if qd.static(mpm_config.has_neohookean):
         if model == MPM_MODEL.NEOHOOKEAN:
             stress = func_neohookean_stress(mu, lam, J, F_tmp)
     if qd.static(mpm_config.has_liquid):
         if model == MPM_MODEL.LIQUID:
-            stress = func_liquid_pressure(lam, J)
+            stress = func_volumetric_stress(lam, J)
     if qd.static(mpm_config.has_sand):
         if model == MPM_MODEL.SAND:
             stress = func_sand_stress(mu, lam, F_proj, U, S_proj, V)

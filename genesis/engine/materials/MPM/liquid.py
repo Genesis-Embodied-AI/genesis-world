@@ -46,9 +46,3 @@ class Liquid(Base):
 def func_liquid_projection(J: float):
     """Return the deformation gradient of a liquid, the isotropic dilation of the volume ratio, which keeps no shear."""
     return qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
-
-
-@qd.func
-def func_liquid_pressure(lam: float, J: float):
-    """Return the Kirchhoff stress of an inviscid liquid, the pressure of its volume ratio."""
-    return qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)

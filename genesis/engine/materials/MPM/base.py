@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class MPM_MODEL(IntEnum):
-    """The constitutive models of the MPM materials, by which the MPM kernels dispatch each particle."""
+    """The constitutive models of the material point method (MPM) materials, on which the kernels dispatch particles."""
 
     COROTATED = 0
     NEOHOOKEAN = 1
@@ -85,11 +85,21 @@ class Base(Material["MPMEntity"]):
 
     @property
     def model_id(self) -> MPM_MODEL:
-        """The constitutive model of the material, as the MPM kernels dispatch on it."""
+        """The constitutive model of the material, on which the material point method (MPM) kernels dispatch."""
         raise NotImplementedError
 
 
 @qd.func
+def func_volumetric_stress(lam: float, J: float):
+    """Return the Kirchhoff stress of the volume change alone, which the fixed corotated model and liquids share."""
+    return qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+
+
+@qd.func
 def func_corotated_stress(mu: float, lam: float, J: float, F: qd.types.matrix(3, 3), R: qd.types.matrix(3, 3)):
-    """Return the Kirchhoff stress of the fixed corotated model, `R` being the rotation of the polar decomposition."""
-    return 2 * mu * (F - R) @ F.transpose() + qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+    """
+    Return the Kirchhoff stress of the fixed corotated model.
+
+    `R` is the rotation of the polar decomposition of the deformation gradient `F`.
+    """
+    return 2 * mu * (F - R) @ F.transpose() + func_volumetric_stress(lam, J)
