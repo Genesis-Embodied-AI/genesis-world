@@ -199,11 +199,13 @@ def test_particle_constraints(show_viewer, tol):
 @pytest.mark.required
 def test_link_attachment(show_viewer):
     THICKNESS = 0.05
+    GRAVITY = 9.81
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=3e-3,
             substeps=10,
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
         mpm_options=gs.options.MPMOptions(
             lower_bound=(0.0, 0.0, -0.2),
@@ -253,8 +255,8 @@ def test_link_attachment(show_viewer):
             link_shell(arm_links, thickness=thickness)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
-    # Links far apart wrap in a shell around each of them
-    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=THICKNESS).files[0].vertices
+    # Links far apart wrap in a shell around each of them, the space between them costing nothing whatever its size
+    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=3e-3).files[0].vertices
     assert (shell_verts[:, 0] < 1.0).any() and (shell_verts[:, 0] > 2.9).any()
     skin = scene.add_entity(
         morph=link_shell(arm_links, thickness=THICKNESS),
@@ -274,6 +276,20 @@ def test_link_attachment(show_viewer):
     )
     with pytest.raises(gs.GenesisException, match="added to the scene before"):
         skin.attach(late_box)
+    # Blocks held by all their particles from a fixed link, each spring stretched by the weight of its particle alone,
+    # since the block translates as a whole
+    blocks_stiffness = (1e2, 4e2)
+    blocks = []
+    for i, stiffness in enumerate(blocks_stiffness):
+        block = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.8 + 0.1 * i, 0.15, 0.6),
+                size=(0.04, 0.04, 0.04),
+            ),
+            material=gs.materials.MPM.Elastic(),
+        )
+        block.attach(late_box, stiffness=stiffness)
+        blocks.append(block)
     for stiffness in (0.0, float("inf")):
         with pytest.raises(gs.GenesisException, match="positive and finite"):
             skin.attach(robot, stiffness=stiffness)
@@ -313,6 +329,17 @@ def test_link_attachment(show_viewer):
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
     assert_equal(skin.get_particles_vel()[2], 0.0)
+
+    # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
+    # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)
+    substep_dt = scene.sim.substep_dt
+    sag_atol = 1e-15 if gs.np_float == np.float64 else 5e-7
+    for block, stiffness in zip(blocks, blocks_stiffness):
+        particle_mass = tensor_to_array(block.get_mass())[:, None] / block.n_particles
+        damping = 2.0 * np.sqrt(stiffness * particle_mass)
+        block_sag = block.init_particles[:, 2] - tensor_to_array(block.get_particles_pos())[..., 2]
+        block_sag_0 = GRAVITY * (particle_mass + substep_dt * damping + substep_dt**2 * stiffness) / stiffness
+        assert_allclose(block_sag, block_sag_0.repeat(block.n_particles, axis=-1), atol=sag_atol)
 
     # Each particle keeps its distance to the geom of the link it is attached to, up to the stretch of its spring
     particles_pos = tensor_to_array(skin.get_particles_pos())
