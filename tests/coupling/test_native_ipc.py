@@ -389,96 +389,6 @@ def test_static_rigid_proxy_cloth_drape(has_ground, show_viewer, cloth_grid_mesh
 
 @pytest.mark.required
 @pytest.mark.precision("64")
-@pytest.mark.parametrize("is_reversed", [False, True])
-@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_scene_sequence_kernel_isolation(is_reversed, show_viewer, cloth_grid_mesh):
-    N_STEPS = 30
-    BOX_HALF = 0.08
-    LOW_BOX_Z = 0.04
-    MOVING_BOX_HALF = 0.06
-    MOVING_BOX_Z = 0.54
-
-    mesh_path, corners, _ = cloth_grid_mesh
-
-    # Scenes differing in their ground plane and screw-path proxies, built one after the other in one process, must
-    # each run their own kernels
-    scenes_kind = ["groundless_drape", "ground_drape", "moving_box"]
-    if is_reversed:
-        scenes_kind.reverse()
-    for scene_kind in scenes_kind:
-        scene = gs.Scene(
-            coupler_options=gs.options.NativeIPCCouplerOptions(
-                kappa=1e4,
-            ),
-            viewer_options=gs.options.ViewerOptions(
-                camera_pos=(0.0, -1.0, 0.5),
-                camera_lookat=(0.0, 0.0, 0.2),
-            ),
-            show_viewer=show_viewer,
-        )
-        if scene_kind != "groundless_drape":
-            scene.add_entity(
-                morph=gs.morphs.Plane(),
-            )
-        if scene_kind == "moving_box":
-            cloth = scene.add_entity(
-                morph=gs.morphs.Mesh(
-                    pos=(0.0, 0.0, 0.40),
-                    file=mesh_path,
-                ),
-                material=gs.materials.FEM.Cloth(
-                    bending="hinge",
-                    bending_E=1e6,
-                ),
-            )
-            box = scene.add_entity(
-                morph=gs.morphs.Box(
-                    pos=(0.0, 0.0, MOVING_BOX_Z),
-                    size=(2.0 * MOVING_BOX_HALF, 2.0 * MOVING_BOX_HALF, 2.0 * MOVING_BOX_HALF),
-                ),
-                material=gs.materials.Rigid(
-                    rho=500.0,
-                ),
-            )
-        else:
-            scene.add_entity(
-                morph=gs.morphs.Box(
-                    pos=(0.0, 0.0, LOW_BOX_Z),
-                    fixed=True,
-                    size=(2.0 * BOX_HALF, 2.0 * BOX_HALF, 2.0 * BOX_HALF),
-                ),
-            )
-            cloth = scene.add_entity(
-                morph=gs.morphs.Mesh(
-                    pos=(0.0, 0.0, LOW_BOX_Z + 0.14),
-                    file=mesh_path,
-                ),
-                material=gs.materials.FEM.Cloth(
-                    bending="hinge",
-                    bending_E=1e6,
-                ),
-            )
-        scene.build(n_envs=2)
-        if scene_kind == "moving_box":
-            cloth.set_vertex_constraints(
-                verts_idx_local=corners,
-                target_poss=cloth.get_verts_pos()[..., corners, :].clone(),
-            )
-        for _ in range(N_STEPS):
-            scene.step()
-
-        cloth_min_z = cloth.get_verts_pos()[..., 2].min(dim=-1).values
-        if scene_kind == "ground_drape":
-            # The corners draped over the low box reach the ground, which stops them
-            assert (cloth_min_z > 0.0).all()
-        elif scene_kind == "groundless_drape":
-            assert (cloth_min_z < -0.02).all()
-        else:
-            assert (box.get_pos()[..., 2] - MOVING_BOX_HALF > cloth_min_z).all()
-
-
-@pytest.mark.required
-@pytest.mark.precision("64")
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 def test_moving_rigid_cloth_two_way_coupling(n_envs, show_viewer, cloth_grid_mesh):
@@ -698,41 +608,110 @@ def test_options_validation_and_inactive_without_cloth(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.precision("64")
-@pytest.mark.parametrize("backend", [gs.cpu])
-def test_same_process_plane_and_bending_variants(show_viewer, cloth_grid_mesh):
-    """Verify scenes toggling compile-time handler configs in one process do not reuse stale kernels."""
-    N_STEPS = 15
-    CLOTH_Z = 0.05
-    mesh_path, _, _ = cloth_grid_mesh
+@pytest.mark.parametrize("is_reversed", [False, True])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_same_process_plane_and_bending_variants(is_reversed, show_viewer, cloth_grid_mesh):
+    N_STEPS = 30
+    DT = 1e-2
+    GRAVITY = -9.81
+    BOX_HALF = 0.08
+    LOW_BOX_Z = 0.04
+    MOVING_CLOTH_Z = 0.40
+    MOVING_BOX_HALF = 0.06
+    MOVING_BOX_Z = 0.54
 
-    def _run_drop(*, with_plane: bool, bending: str):
+    mesh_path, corners, _ = cloth_grid_mesh
+
+    # Scenes differing in their ground plane, their bending model and their screw-path proxies, built one after the
+    # other in one process, must each run their own kernels
+    scenes_kind = ["groundless_drape", "ground_drape", "moving_box"]
+    if is_reversed:
+        scenes_kind.reverse()
+    for scene_kind in scenes_kind:
         scene = gs.Scene(
-            coupler_options=gs.options.NativeIPCCouplerOptions(kappa=1e4),
+            sim_options=gs.options.SimOptions(
+                dt=DT,
+                gravity=(0.0, 0.0, GRAVITY),
+            ),
+            coupler_options=gs.options.NativeIPCCouplerOptions(
+                kappa=1e4,
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.0, -1.0, 0.5),
+                camera_lookat=(0.0, 0.0, 0.2),
+            ),
             show_viewer=show_viewer,
         )
-        if with_plane:
-            scene.add_entity(morph=gs.morphs.Plane())
-        cloth = scene.add_entity(
-            morph=gs.morphs.Mesh(pos=(0.0, 0.0, CLOTH_Z), file=mesh_path),
-            material=gs.materials.FEM.Cloth(bending=bending, bending_E=1e6),
-        )
-        scene.build(n_envs=0)
+        if scene_kind != "groundless_drape":
+            scene.add_entity(
+                morph=gs.morphs.Plane(),
+            )
+        if scene_kind == "moving_box":
+            cloth = scene.add_entity(
+                morph=gs.morphs.Mesh(
+                    pos=(0.0, 0.0, MOVING_CLOTH_Z),
+                    file=mesh_path,
+                ),
+                material=gs.materials.FEM.Cloth(
+                    bending="hinge",
+                    bending_E=1e6,
+                ),
+            )
+            box = scene.add_entity(
+                morph=gs.morphs.Box(
+                    pos=(0.0, 0.0, MOVING_BOX_Z),
+                    size=(2.0 * MOVING_BOX_HALF, 2.0 * MOVING_BOX_HALF, 2.0 * MOVING_BOX_HALF),
+                ),
+                material=gs.materials.Rigid(
+                    rho=500.0,
+                ),
+            )
+        else:
+            scene.add_entity(
+                morph=gs.morphs.Box(
+                    pos=(0.0, 0.0, LOW_BOX_Z),
+                    fixed=True,
+                    size=(2.0 * BOX_HALF, 2.0 * BOX_HALF, 2.0 * BOX_HALF),
+                ),
+            )
+            cloth = scene.add_entity(
+                morph=gs.morphs.Mesh(
+                    pos=(0.0, 0.0, LOW_BOX_Z + 0.14),
+                    file=mesh_path,
+                ),
+                material=gs.materials.FEM.Cloth(
+                    bending="hinge" if scene_kind == "groundless_drape" else "quadratic",
+                    bending_E=1e6,
+                ),
+            )
+        scene.build(n_envs=2)
+        if scene_kind == "moving_box":
+            cloth.set_vertex_constraints(
+                verts_idx_local=corners,
+                target_poss=cloth.get_verts_pos()[..., corners, :].clone(),
+            )
         for _ in range(N_STEPS):
             scene.step()
-        pos = cloth.get_verts_pos().clone()
-        intersections = len(scene._sim._coupler.find_intersections())
+
+        cloth_pos = cloth.get_verts_pos()
+        assert torch.isfinite(cloth_pos).all()
+        cloth_min_z = cloth_pos[..., 2].min(dim=-1).values
+        assert len(scene._sim._coupler.find_intersections()) == 0
+        if scene_kind == "ground_drape":
+            # The corners draped over the low box reach the ground, which stops them
+            assert (cloth_min_z > 0.0).all()
+        elif scene_kind == "groundless_drape":
+            assert (cloth_min_z < -0.02).all()
+        else:
+            # The box falls onto the pinned cloth, which sags under it and holds it well above its free fall, clear of
+            # the ground
+            box_bottom_z = box.get_pos()[..., 2] - MOVING_BOX_HALF
+            free_fall_bottom_z = (MOVING_BOX_Z - MOVING_BOX_HALF) + 0.5 * GRAVITY * (N_STEPS * DT) ** 2
+            assert (cloth_min_z < MOVING_CLOTH_Z - 0.2).all()
+            assert (box_bottom_z > free_fall_bottom_z + 0.05).all()
+            assert (box_bottom_z > cloth_min_z).all()
+            assert (cloth_min_z > 0.0).all()
         scene.destroy()
-        return pos, intersections
-
-    pos_no_plane, et_no_plane = _run_drop(with_plane=False, bending="hinge")
-    assert torch.isfinite(pos_no_plane).all()
-    assert (pos_no_plane[..., 2] < -0.02).all()
-    assert et_no_plane == 0
-
-    pos_with_plane, et_with_plane = _run_drop(with_plane=True, bending="quadratic")
-    assert torch.isfinite(pos_with_plane).all()
-    assert (pos_with_plane[..., 2] > 0.0).all()
-    assert et_with_plane == 0
 
 
 @pytest.mark.required
