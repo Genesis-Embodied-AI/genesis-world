@@ -373,6 +373,7 @@ class NativeIPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin
 
         n_segments = len(self._newton_stages.dofs.items)
         static_plan = build_static_bin_plan(self._newton_stages.assembles.static_patterns)
+        self._newton_stages.assembles.static_patterns.clear()
         n_static_blocks = len(static_plan.blocks_idx)
         self._newton_state = NewtonState(
             sizes={

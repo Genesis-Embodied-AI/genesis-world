@@ -182,17 +182,18 @@ class AssembleHandlers(HandlerGroup):
     """Handlers adding gradient entries and writing the values of their fixed-sparsity Hessian blocks.
 
     A handler declares its blocks once as it registers (its DOF segment index and the local 3x3 block pairs of its
-    positions) and writes the value of every position of every environment each Newton iteration, its positions
-    following those of the handlers registered before it (`func_count_positions`).
+    positions, held in `static_patterns` until the static bin plan is built) and writes the value of every position of
+    every environment each Newton iteration, its positions following those of the handlers registered before it
+    (`func_count_positions`).
     """
 
     def __init__(self) -> None:
         super().__init__()
         self.static_patterns: list[tuple[int, np.ndarray]] = []
 
-    def add(self, item, segment_idx: int, blocks_nodes_idx: np.ndarray) -> int:
-        """Register a handler with the DOF segment index and the local block pairs of its positions, in writing order."""
-        self.static_patterns.append((segment_idx, blocks_nodes_idx))
+    def add(self, item, segment_idx: int, block_pairs: np.ndarray) -> int:
+        """Register a handler with the DOF segment index and the local block pairs of its positions."""
+        self.static_patterns.append((segment_idx, block_pairs))
         return super().add(item)
 
     @qd.func(requires_top_level=True)
