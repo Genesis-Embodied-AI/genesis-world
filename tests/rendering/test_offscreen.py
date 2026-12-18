@@ -2494,9 +2494,11 @@ def test_light_intensity_units(renderer, show_viewer):
     FLUX = 4.0 * np.pi * HEIGHT**2 * ILLUMINANCE
     # The share of the light a range of 1.1 times the distance leaves (see 'PointLight.range')
     RANGE_FALLOFF = (1.0 - (1.0 / 1.1) ** 4) ** 2
-    # A disc of luminance L lights the point below its centre with pi * L * R^2 / (R^2 + H^2)
+    # The area lights hang low, so that the light they give falls off sharply past the edges of their shapes. A disc of
+    # luminance L lights the point below its centre with pi * L * R^2 / (R^2 + H^2).
+    AREA_HEIGHT = 0.2
     RADIUS = 0.3
-    LUMINANCE = ILLUMINANCE * (RADIUS**2 + HEIGHT**2) / (np.pi * RADIUS**2)
+    LUMINANCE = ILLUMINANCE * (RADIUS**2 + AREA_HEIGHT**2) / (np.pi * RADIUS**2)
     # The rasterizer lights the point below a shape with L * A / (d^2 + A / pi), A being the area of the shape seen from
     # the point and d its distance to the shape (see 'AreaLight')
     RECTANGLE = gs.options.vis.Rectangle(width=0.4, height=0.2)
@@ -2583,32 +2585,32 @@ def test_light_intensity_units(renderer, show_viewer):
             intensity=gs.options.vis.EV100(3.0 + np.log2(HEIGHT**2 * ILLUMINANCE)),
         ),
         gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, HEIGHT),
+            pos=(0.0, 0.0, AREA_HEIGHT),
             shape=gs.options.vis.Disc(radius=RADIUS),
             intensity=gs.options.vis.Nit(LUMINANCE),
         ),
         gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, HEIGHT),
+            pos=(0.0, 0.0, AREA_HEIGHT),
             shape=gs.options.vis.Disc(radius=RADIUS),
             intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * np.pi * RADIUS**2),
         ),
         # The other shapes: a rectangle, then a sphere and a tube along x whose lowest point stands at the height, the
         # sphere lighting the point as the disc does, all three emitting pi * L * A lumen from their whole surface
         gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, HEIGHT),
+            pos=(0.0, 0.0, AREA_HEIGHT),
             shape=RECTANGLE,
-            intensity=gs.options.vis.Nit(ILLUMINANCE * (HEIGHT**2 + RECTANGLE_SEEN / np.pi) / RECTANGLE_SEEN),
+            intensity=gs.options.vis.Nit(ILLUMINANCE * (AREA_HEIGHT**2 + RECTANGLE_SEEN / np.pi) / RECTANGLE_SEEN),
         ),
         gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, HEIGHT + RADIUS),
+            pos=(0.0, 0.0, AREA_HEIGHT + RADIUS),
             shape=SPHERE,
             intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * SPHERE.area),
         ),
         gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, HEIGHT + TUBE.radius),
+            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radius),
             shape=TUBE,
             intensity=gs.options.vis.Lumen(
-                np.pi * ILLUMINANCE * (HEIGHT**2 + TUBE_SEEN / np.pi) / TUBE_SEEN * TUBE.area
+                np.pi * ILLUMINANCE * (AREA_HEIGHT**2 + TUBE_SEEN / np.pi) / TUBE_SEEN * TUBE.area
             ),
         ),
         # A spot pointing down, declared through the deprecated 'dir' and 'cutoff'
@@ -2637,6 +2639,22 @@ def test_light_intensity_units(renderer, show_viewer):
     assert_equal(rgb[7:, CENTRE, CENTRE], rgb[0, CENTRE, CENTRE])
     assert_equal(rgb[3:5], 0)
     assert_equal(rgb[5, CENTRE, CENTRE], rgb[6, CENTRE, CENTRE])
+
+    # Over the ground below a disc, a rectangle or the axis of a tube, each shape lights the ground as the sun does, and
+    # less once 10 cm beyond its edge. The camera looks down -z, with x to the right of the image and y up it.
+    pixel_size = 2.0 * (2.0 * HEIGHT) * np.tan(np.deg2rad(20.0)) / RES
+    coords = (np.arange(RES) - CENTRE) * pixel_size
+    x, y = coords[None, :], -coords[:, None]
+    is_ground = (np.abs(x) < 0.45) & (np.abs(y) < 0.45)
+    for i_b, distance_out in (
+        (10, np.hypot(x, y) - RADIUS),
+        (12, np.maximum(np.abs(x) - 0.5 * RECTANGLE.width, np.abs(y) - 0.5 * RECTANGLE.height)),
+        (14, np.where(np.abs(y) < 0.5 * pixel_size, np.abs(x) - 0.5 * TUBE.length, np.nan)),
+    ):
+        is_under = is_ground & (distance_out < -pixel_size)
+        is_beside = is_ground & (distance_out > 0.1)
+        assert_equal(rgb[i_b][is_under], rgb[0][is_under])
+        assert (rgb[i_b][is_beside] < rgb[0][is_beside]).all()
 
 
 @pytest.mark.required
