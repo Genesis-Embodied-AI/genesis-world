@@ -63,10 +63,11 @@ VERTEX_CONSTRAINT_FIX_TOL = 0.2
 
 
 class ClothConfig(Config):
-    """Compile-time flags for cloth bending models."""
+    """Compile-time flags for cloth bending models and rigid contact surface layout."""
 
     has_quadratic_bending: bool
     has_dihedral_bending: bool
+    has_moving_rigid_vertices: bool
 
 
 class ClothTrianglesInfo(Data, kind=DataKind.CONSTANT, shape=(CLOTH_TRIANGLES,)):
@@ -256,6 +257,7 @@ def build_cloth_contact_surface(fem_solver: FEMSolver, options: NativeIPCCoupler
                 vertices_friction_mu=np.full(entity.n_vertices, material.friction_mu, dtype=gs.np_float),
                 vertices_body_idx=np.full(entity.n_vertices, i_body, dtype=gs.np_int),
                 vertices_tag=np.full(entity.n_vertices, tag, dtype=gs.np_int),
+                vertices_is_rigid=np.zeros(entity.n_vertices, dtype=bool),
                 edges_verts_idx=edges_verts_idx + entity.v_start,
                 edges_area_weight=edges_area_weight,
                 edges_rest_length_sq=edges_rest_length_sq,
@@ -638,6 +640,7 @@ def _func_cloth_publish_vertex(
     fem_state: FEMState,
     cloth_state: ClothState,
     contact_state: ContactState,
+    has_moving_rigid: qd.template(),
 ):
     """Publish one cloth vertex position into the contact surface."""
     x = fem_state.vertices.pos[i_v, i_b]
@@ -645,6 +648,10 @@ def _func_cloth_publish_vertex(
     contact_state.vertices.pos_lagged[i_v, i_b] = x
     contact_state.vertices.displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
     contact_state.vertices.is_fixed[i_v, i_b] = cloth_state.is_fixed[i_v, i_b]
+    if qd.static(has_moving_rigid):
+        contact_state.vertices.pivot[i_v, i_b] = x
+        contact_state.vertices.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        contact_state.vertices.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.func(requires_top_level=True)
@@ -652,10 +659,11 @@ def _func_cloth_forward_vertices(
     fem_state: FEMState,
     cloth_state: ClothState,
     contact_state: ContactState,
+    has_moving_rigid: qd.template(),
 ):
     """Publish current cloth vertex positions into the contact surface."""
     for i_v, i_b in qd.ndrange(*fem_state.vertices.pos.shape):
-        _func_cloth_publish_vertex(i_v, i_b, fem_state, cloth_state, contact_state)
+        _func_cloth_publish_vertex(i_v, i_b, fem_state, cloth_state, contact_state, has_moving_rigid)
 
 
 @qd.data_oriented
@@ -669,6 +677,7 @@ class ClothSystem:
         fem_solver: FEMSolver,
         links_state: LinksState,
         contact_state: ContactState,
+        has_moving_rigid_vertices: bool,
         options: NativeIPCCouplerOptions,
     ) -> None:
         self._fem_solver = fem_solver
@@ -686,6 +695,7 @@ class ClothSystem:
         self.cloth_config = ClothConfig(
             has_quadratic_bending=has_quadratic,
             has_dihedral_bending=has_dihedral,
+            has_moving_rigid_vertices=has_moving_rigid_vertices,
         )
         self.cloth_info = ClothInfo(
             sizes={
@@ -768,14 +778,26 @@ class ClothSystem:
     @qd.func(requires_top_level=True)
     def func_forward_vertices(self):
         """Publish current cloth vertex positions to `contact_state.vertices`."""
-        _func_cloth_forward_vertices(self._fem_state, self.cloth_state, self._contact_state)
+        _func_cloth_forward_vertices(
+            self._fem_state,
+            self.cloth_state,
+            self._contact_state,
+            self.cloth_config.has_moving_rigid_vertices,
+        )
 
     @qd.func(requires_top_level=True)
     def func_reset_and_forward_vertices(self, envs_mask: qd.Tensor):
         """Publish current cloth vertex positions after an external geometry write or reset."""
         for i_v, i_b in qd.ndrange(*self._fem_state.vertices.pos.shape):
             if envs_mask[i_b]:
-                _func_cloth_publish_vertex(i_v, i_b, self._fem_state, self.cloth_state, self._contact_state)
+                _func_cloth_publish_vertex(
+                    i_v,
+                    i_b,
+                    self._fem_state,
+                    self.cloth_state,
+                    self._contact_state,
+                    self.cloth_config.has_moving_rigid_vertices,
+                )
 
     # ---------------------- Newton DOF system protocol (@qd.func) ------------------------
 
@@ -806,6 +828,10 @@ class ClothSystem:
             self._contact_state.vertices.pos[i_v, i_b] = x
             self._contact_state.vertices.pos_lagged[i_v, i_b] = self._fem_state.vertices.pos[i_v, i_b]
             self._contact_state.vertices.is_fixed[i_v, i_b] = self.cloth_state.is_fixed[i_v, i_b]
+            if qd.static(self.cloth_config.has_moving_rigid_vertices):
+                self._contact_state.vertices.pivot[i_v, i_b] = x
+                self._contact_state.vertices.pivot_displacement[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                self._contact_state.vertices.rotation[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     @qd.func(requires_top_level=True)
     def func_assemble(self, triplet_start: int, newton_rows: NewtonRowsState, envs: NewtonEnvsState):
@@ -867,7 +893,20 @@ class ClothSystem:
                 self.cloth_state.pos_start[i_v, i_b] = x
                 self.cloth_state.displacement[i_v, i_b] = displacement
                 self._contact_state.vertices.displacement[i_v, i_b] = displacement
+                if qd.static(self.cloth_config.has_moving_rigid_vertices):
+                    self._contact_state.vertices.pivot_displacement[i_v, i_b] = displacement
                 qd.atomic_max(envs.max_displacement[i_b], qd.max(qd.abs(displacement).max(), 0.0))
+
+    @qd.func(requires_top_level=True)
+    def func_scale_direction(self, envs_mask: qd.Tensor, scale: qd.Tensor):
+        """Scale cloth Newton direction and contact sweep by per-env `scale`."""
+        for i_v, i_b in qd.ndrange(*self._fem_state.vertices.pos.shape):
+            if envs_mask[i_b]:
+                displacement = scale[i_b] * self.cloth_state.displacement[i_v, i_b]
+                self.cloth_state.displacement[i_v, i_b] = displacement
+                self._contact_state.vertices.displacement[i_v, i_b] = displacement
+                if qd.static(self.cloth_config.has_moving_rigid_vertices):
+                    self._contact_state.vertices.pivot_displacement[i_v, i_b] = displacement
 
     @qd.func(requires_top_level=True)
     def func_step_forward(self, envs_mask: qd.Tensor, alpha: qd.Tensor, errno: qd.Tensor):
@@ -877,6 +916,8 @@ class ClothSystem:
                 x = self.cloth_state.pos_start[i_v, i_b] + alpha[i_b] * self.cloth_state.displacement[i_v, i_b]
                 self._fem_state.vertices.pos_next[i_v, i_b] = x
                 self._contact_state.vertices.pos[i_v, i_b] = x
+                if qd.static(self.cloth_config.has_moving_rigid_vertices):
+                    self._contact_state.vertices.pivot[i_v, i_b] = x
 
     @qd.func(requires_top_level=True)
     def func_commit_solve(self, envs: NewtonEnvsState, errno: qd.Tensor):
