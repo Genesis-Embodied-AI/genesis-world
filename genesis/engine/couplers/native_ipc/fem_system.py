@@ -10,14 +10,25 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.numerics.newton import NEWTON_ERROR_CODE, NewtonEnvsState, NewtonStages
-from genesis.engine.numerics.newton_rows import NewtonRowsState, func_read_vec3
+from genesis.engine.numerics.bcoo import func_write_triplet
+from genesis.engine.numerics.newton_rows import NewtonRowsState, func_add_vec3, func_read_vec3
 from genesis.engine.solvers.fem_solver import FEM_ERROR_CODE, FEMSolver, FEMState, func_constraint_target
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.options.solvers import NativeIPCCouplerOptions
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, HandlerGroup, Size, field, iter_data
 from genesis.utils.misc import qd_isfinite
 
-from .contact_system import ContactState, SurfacePrimitives, surface_area_weights
+from .contact_system import (
+    BlockRouteConfig,
+    ContactBlocks,
+    ContactInfo,
+    ContactState,
+    ContactSystem,
+    GradientRouteConfig,
+    SurfacePrimitives,
+    func_read_block,
+    surface_area_weights,
+)
 
 FEM_NODES = Size("fem_nodes")
 
@@ -166,7 +177,6 @@ def build_fem_contact_surface(shells: list[FEMShell], options: NativeIPCCouplerO
                 vertices_friction_mu=np.full(n_vertices, shell.friction_mu, dtype=gs.np_float),
                 vertices_body_idx=np.full(n_vertices, i_body, dtype=gs.np_int),
                 vertices_tag=np.full(n_vertices, tag, dtype=gs.np_int),
-                vertices_is_rigid=np.zeros(n_vertices, dtype=bool),
                 edges_verts_idx=edges_verts_idx + shell.v_start,
                 edges_area_weight=edges_area_weight,
                 edges_rest_length_sq=edges_rest_length_sq,
@@ -226,6 +236,62 @@ def _func_fem_publish_vertex(
 
 
 @qd.data_oriented
+class FEMGradientRoute:
+    """Route adding the contact gradient of every FEM contact vertex to the rows of its node."""
+
+    TRIPLETS_PER_VERTEX = 0
+
+    def __init__(self, route_config: GradientRouteConfig) -> None:
+        self.route_config = route_config
+
+    @qd.func(requires_top_level=True)
+    def func_distribute(
+        self,
+        vertex_start: int,
+        vertex_end: int,
+        triplet_start: int,
+        newton_rows: NewtonRowsState,
+        contact_state: ContactState,
+        contact_info: ContactInfo,
+    ):
+        for i_v_, i_b in qd.ndrange(vertex_end - vertex_start, contact_state.vertices.pos.shape[1]):
+            i_v = vertex_start + i_v_
+            if not contact_state.vertices.is_fixed[i_v, i_b]:
+                i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+                func_add_vec3(newton_rows.gradient, i_dof, contact_state.vertices.gradient[i_v, i_b])
+
+
+@qd.data_oriented
+class FEMBlockRoute:
+    """Route writing every contact Hessian block between two FEM contact vertices on the rows of their nodes."""
+
+    TRIPLETS_PER_BLOCK = 1
+
+    def __init__(self, route_config: BlockRouteConfig) -> None:
+        self.route_config = route_config
+
+    @qd.func(requires_top_level=True)
+    def func_distribute(
+        self,
+        entry_start: int,
+        entry_end: int,
+        triplet_start: int,
+        newton_rows: NewtonRowsState,
+        contact_blocks: ContactBlocks,
+        contact_state: ContactState,
+        contact_info: ContactInfo,
+    ):
+        for i_entry in range(entry_start, entry_end):
+            i_b, i_v, j_v, block = func_read_block(i_entry, contact_blocks, contact_state)
+            if contact_state.vertices.is_fixed[i_v, i_b] or contact_state.vertices.is_fixed[j_v, i_b]:
+                block = qd.Matrix.zero(gs.qd_float, 3, 3)
+            i_dof = contact_state.vertices.dof_idx[i_v, i_b]
+            j_dof = contact_state.vertices.dof_idx[j_v, i_b]
+            i_t = triplet_start + i_entry - entry_start
+            func_write_triplet(i_t, i_dof, j_dof, block, newton_rows.matrix, is_symmetric=True)
+
+
+@qd.data_oriented
 class FEMSystem:
     """DOF owner of the FEM nodes (3 DOFs per node and environment) solved in the unified Newton loop."""
 
@@ -247,6 +313,7 @@ class FEMSystem:
         self._contact_state = contact_state
         self._fem_errno = fem_solver._errno
         self.segment_idx = -1
+        self.partition_idx = -1
 
         self.nodes_config = FEMNodesConfig(has_moving_rigid_vertices=has_moving_rigid_vertices)
         self.nodes_info = FEMNodesInfo(
@@ -260,11 +327,23 @@ class FEMSystem:
         self.nodes_state = FEMNodesState(sizes={FEM_NODES: fem_solver.n_vertices, ENVS: n_envs})
         self.nodes_info.mass.from_numpy(nodes_mass.astype(gs.np_float, copy=False))
 
-    def build(self, stages: NewtonStages, *, predict_handlers: HandlerGroup, kinematic_map_handlers: HandlerGroup):
-        """Register FEM node prediction, contact surface publishing, and DOFs into coupler and Newton stages."""
+    def build(
+        self,
+        stages: NewtonStages,
+        *,
+        predict_handlers: HandlerGroup,
+        kinematic_map_handlers: HandlerGroup,
+        contact_system: ContactSystem,
+    ) -> None:
+        """Register node prediction, contact surface publishing, DOFs, and contact routes into the coupler stages."""
         predict_handlers.add(self)
         kinematic_map_handlers.add(self)
         self.segment_idx = stages.dofs.add(self)
+        n_vertices = self._fem_state.vertices.pos.shape[0]
+        self.partition_idx = contact_system.add_vertex_partition(n_vertices, is_screw_path=False)
+        contact_system.add_gradient_route(FEMGradientRoute(GradientRouteConfig(partition_idx=self.partition_idx)))
+        block_route_config = BlockRouteConfig(partition_a_idx=self.partition_idx, partition_b_idx=self.partition_idx)
+        contact_system.add_block_route(FEMBlockRoute(block_route_config))
 
     def iter_fixed_data(self) -> Iterator[DataItem | ConfigItem]:
         """Yield fixed-size Data structs owned by the FEM system (freed by Simulator.destroy)."""
