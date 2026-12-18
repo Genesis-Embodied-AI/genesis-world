@@ -227,7 +227,7 @@ def _value_seq_depth(value) -> int:
     """Return how many sequence layers wrap 'value', 0 for a scalar, mapping, or NamedTuple."""
     if not _is_sequence(type(value)) or _is_namedtuple(type(value)):
         return 0
-    return 1 + (_value_seq_depth(value[0]) if value else 0)
+    return 1 + (_value_seq_depth(next(iter(value))) if value else 0)
 
 
 def _type_seq_depth(annotation) -> int:

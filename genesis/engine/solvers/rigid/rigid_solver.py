@@ -2849,6 +2849,41 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     @guard_reads
     def get_links_acc(self, links_idx=None, envs_idx=None, *, relative=False):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
+        is_relative = relative and not self._links_offset_pos_is_identity[idx].all()
+        # See 'KinematicSolver.get_links_vel'
+        if gs.use_zerocopy or self.is_recording:
+            if self.n_envs == 0 and envs_idx is not None:
+                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+            if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+            links_state = self.dyn_state.links
+            values = self._read_data(
+                (
+                    links_state.pos,
+                    links_state.root_COM,
+                    links_state.cacc_ang,
+                    links_state.cacc_vel,
+                    links_state.cd_ang,
+                    links_state.cd_vel,
+                ),
+                envs_idx,
+                links_idx,
+            )
+            if values is None:
+                return None
+            pos, root_COM, cacc_ang, cacc_vel, cd_ang, cd_vel = values
+            if is_relative:
+                quat = self._read_data(links_state.quat, envs_idx, links_idx)
+                offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
+                offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
+                arm = pos - root_COM - _offset_world_shift(offset_pos, offset_quat, quat)
+            else:
+                arm = pos - root_COM
+            acc_lin = cacc_vel + cacc_ang.cross(arm, dim=-1)
+            vel = cd_vel + cd_ang.cross(arm, dim=-1)
+            links_acc = acc_lin + cd_ang.cross(vel, dim=-1)
+            return links_acc[0] if self.n_envs == 0 else links_acc
+
         links_acc, links_idx, envs_idx = self._sanitize_io_variables(
             None, links_idx, self.n_links, "links_idx", envs_idx, (3,)
         )
@@ -2861,7 +2896,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self._links_offset_quat,
             self.dyn_state,
             self.rigid_config,
-            is_relative=relative and not self._links_offset_pos_is_identity[idx].all(),
+            is_relative=is_relative,
         )
         return links_acc
 
