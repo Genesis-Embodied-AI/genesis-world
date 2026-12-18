@@ -1448,6 +1448,14 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()
     assert_allclose(gained_sensor.read().force, gained_gt * 2.0 * GAIN, tol=tol)
 
+    if n_envs > 0:
+        gained_sensor.set_probe_gain(GAIN, envs_idx=1)
+        scene.step()
+        gained_meas = gained_sensor.read().force
+        gained_gt = gained_sensor.read_ground_truth().force
+        assert_allclose(gained_meas[0], gained_gt[0] * 2.0 * GAIN, tol=tol)
+        assert_allclose(gained_meas[1], gained_gt[1] * GAIN, tol=tol)
+
     taxel_box.set_pos((0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 + 0.2))
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
