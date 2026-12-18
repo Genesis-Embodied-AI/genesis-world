@@ -2467,6 +2467,13 @@ def test_light_per_env_rendering(renderer, show_viewer):
         scene_invalid.add_light(gs.options.vis.DirectionalLight(), envs_idx=envs_idx)
         with pytest.raises(gs.GenesisException):
             scene_invalid.build(n_envs=n_envs)
+    # More lights requiring shadows in one environment than shadow maps, and a light requiring shadows that are off
+    for is_shadow, n_lights in ((True, 5), (False, 1)):
+        scene_invalid = gs.Scene(vis_options=gs.options.VisOptions(shadow=is_shadow), show_viewer=False)
+        for _ in range(n_lights):
+            scene_invalid.add_light(gs.options.vis.DirectionalLight(shadow=True))
+        with pytest.raises(gs.GenesisException):
+            scene_invalid.build()
 
 
 @pytest.mark.required

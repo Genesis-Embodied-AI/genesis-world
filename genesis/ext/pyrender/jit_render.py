@@ -457,7 +457,7 @@ class JITRenderer:
         self.placeholder_tex = None
         self._context_revision = None
         self.set_primitive([], [])
-        self.set_light()
+        self.set_light(is_grid=False)
         self.reflection_mat = np.identity(4, np.float32)
 
     def _update_instances(self):
@@ -525,7 +525,7 @@ class JITRenderer:
             scene.bounds = self.scene_bounds[is_grid]
         lights_revision = (scene.revision, is_grid)
         if self._lights_revision != lights_revision:
-            self._is_lighting_ready = self.set_light()
+            self._is_lighting_ready = self.set_light(is_grid)
             self._lights_revision = lights_revision if self._is_lighting_ready else None
         return self._is_lighting_ready
 
@@ -645,12 +645,12 @@ class JITRenderer:
         self.lights_tex = 0
         self._is_lights_uploaded = False
 
-    def set_light(self):
+    def set_light(self, is_grid):
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
 
         Each rendered environment holds some of the lights (see 'Light.envs_mask'). A pass drawing one environment
         shades it with the lights it holds, and the grid pass shades every environment with those of the first one
-        (see 'lights' in mesh.frag).
+        (see 'lights' in mesh.frag), standing where that environment is drawn in the grid.
         """
         scene = self._scene
         light_nodes = scene.light_nodes
@@ -676,6 +676,9 @@ class JITRenderer:
         for i, node in enumerate(light_nodes):
             light = node.light
             pose = scene.get_pose(node)
+            if is_grid and not isinstance(light, DirectionalLight):
+                pose = pose.copy()
+                pose[:3, 3] += self.envs_offset[0]
             self.lights_idx_by_node[node] = i
             self.lights_type[i] = light.light_type
             self.lights_pos[i] = pose[:3, 3]

@@ -1023,7 +1023,7 @@ class RasterizerContext(BuildableMixin):
                     gs.raise_exception("A light sets 'shadow=True' while 'VisOptions.shadow' is False.")
                 kinds = (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)
                 kinds_mask = np.array([[isinstance(options, kind) for options in lights.options] for kind in kinds])
-                envs_n_required = envs_mask_rendered @ (kinds_mask & is_shadow_required).T
+                envs_n_required = (envs_mask_rendered[:, None, :] & kinds_mask & is_shadow_required).sum(axis=-1)
                 if envs_n_required.max(axis=0).sum() > MAX_N_LIGHTS:
                     gs.raise_exception(
                         f"The rasterizer draws the shadows of {MAX_N_LIGHTS} lights per environment at most, and more "
