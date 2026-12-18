@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import NamedTuple
 
 import numpy as np
@@ -8,6 +9,7 @@ from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Raycaster as RaycasterOptions
 from genesis.typing import IndexType
+from genesis.utils.data import ConfigItem, DataItem, iter_data
 from genesis.utils.geom import normalize, transform_by_trans_quat, transform_quat_by_quat
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 from genesis.utils.raycast_qd import (
@@ -94,6 +96,8 @@ class RaycasterReturnType(NamedTuple):
 class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT, RaycasterReturnType]):
     """Array of all raycaster sensors of one type."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         points_layout, dist_layout = self._intermediate_layouts
         self._has_any_points: bool = points_layout.total_count > 0
@@ -157,6 +161,12 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             if gs.use_zerocopy
             else torch.empty((self.n_envs_, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
         )
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "raycaster_info")
+        yield from iter_data(self, "raycaster_scratch")
 
     def _get_field_specs(self, sensor: Sensor) -> RaycasterReturnType:
         shape = sensor.options.pattern.return_shape

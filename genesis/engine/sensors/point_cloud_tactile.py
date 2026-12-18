@@ -1,4 +1,5 @@
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -19,7 +20,7 @@ from genesis.options.sensors import (
     ProximityTaxel as ProximityTaxelOptions,
 )
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 from genesis.utils.point_cloud import sample_mesh_point_cloud
 from genesis.utils.raycast_qd import CandidateGeoms, ClosestQuery, func_sphere_intersects_aabb
@@ -288,14 +289,14 @@ class ElastomerGeoms(Data, kind=DataKind.CONSTANT):
 class SurfaceState(Data, kind=DataKind.STATE, shape=(PC_POINTS, ENVS)):
     """The state of each tracked point at the surface of the elastomer of its sensor in each environment."""
 
-    # Position in the frame of the link of the sensor
-    pos_sensor: qd.Tensor = field((float, 3))
+    # Position in the frame of the link of the sensor, recomputed each step
+    pos_sensor: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
     # Position where the point anchored, zero while released
     anchor_pos_sensor: qd.Tensor = field((float, 3))
-    depth: qd.Tensor = field(float)
+    depth: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     is_anchored: qd.Tensor = field(bool)
     # Whether the point lies near the elastomer of its sensor, cleared every step
-    is_candidate: qd.Tensor = field(bool)
+    is_candidate: qd.Tensor = field(bool, kind=DataKind.SCRATCH)
 
 
 # The taxels of a proximity taxel class
@@ -421,6 +422,8 @@ class ProximityPoints:
 @qd.kernel
 def _kernel_point_cloud_proximity_taxel_bvh(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     proximity_state: ProximityTaxelState,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
@@ -458,7 +461,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         has_noised_radius = probe_radius_noise > eps
         radius_m = radius_gt
         if has_noised_radius:
-            radius_m = func_noised_probe_radius(radius_gt, probe_radius_noise, eps)
+            radius_m = func_noised_probe_radius(i_p, i_b, radius_gt, probe_radius_noise, rng_seed, rng_step, eps)
 
         pressure_sum = qd.Vector.zero(gs.qd_float, 2)
         omega_w = qd.Vector.zero(gs.qd_float, 2)
@@ -688,6 +691,8 @@ class ProximityTaxelSensorArray(
 ):
     """Array of spherical point-cloud taxels: per-taxel force and torque in link-local frame vs tracked meshes."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.proximity_state = ProximityTaxelState(
             sizes={
@@ -719,6 +724,15 @@ class ProximityTaxelSensorArray(
         sums = ProximitySums(sizes=dict(taxels=self.total_n_probes, envs=self.n_envs_))
         self.proximity_query = ProximityPoints(self.points, sums, self.solver.rigid_info.EPS)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "proximity_info")
+        # Timeline fields are already yielded via SensorArray.data.
+        for item in iter_data(self, "proximity_state"):
+            if item.name == "proximity_state.taxel_signal":
+                yield item
+
     def _get_field_specs(self, sensor: Sensor) -> ProximityTaxelReturnType:
         spec = FieldSpec((*sensor._probe_layout_shape, 3), elem_ndim=1)
         return ProximityTaxelReturnType(force=spec, torque=spec)
@@ -732,9 +746,11 @@ class ProximityTaxelSensorArray(
     def _update_current_timestep_data(
         self, ground_truth_slot_0: ProximityTaxelReturnType, measured_slot_0: ProximityTaxelReturnType
     ) -> None:
-        i_slot = int(self._tl_idx)
+        i_slot = self._tl_cursor.idx
         _kernel_point_cloud_proximity_taxel_bvh(
             i_slot,
+            self._rng_seed,
+            self._rng_step,
             self.proximity_state,
             self.solver.dyn_state,
             self.attachment_info,
@@ -1458,6 +1474,8 @@ class ElastomerTaxelSensorArray(
 ):
     """Array of ElastomerTaxel sensors computing 3D marker displacement fields."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.elastomer_state = ElastomerState(
             sizes={
@@ -1691,6 +1709,14 @@ class ElastomerTaxelSensorArray(
                 closest_query=closest_queries[1] if is_raycast else None,
             )
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "elastomer_info")
+        yield from iter_data(self, "elastomer_scratch")
+        if self.surface_query is not None:
+            yield from iter_data(self.surface_query, "surface")
+
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         # Only the hysteresis flag needs clearing on env reset. elastomer_scratch.probes_depth is overwritten every step;
@@ -1720,7 +1746,7 @@ class ElastomerTaxelSensorArray(
         # overwritten by their producing kernels every step. Grid-FFT probes get zero from dilate, then shear adds in,
         # then the FFT adds its dilation last so only one Quadrants-to-Torch sync runs per step.
         solver = self.solver
-        i_slot = int(self._tl_idx)
+        i_slot = self._tl_cursor.idx
         if self.contact_depth_query == "sdf":
             _kernel_elastomer_dilate(
                 i_slot,

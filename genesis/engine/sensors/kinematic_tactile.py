@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -18,7 +19,7 @@ from genesis.options.sensors import (
     ContactProbe as ContactProbeOptions,
     KinematicTaxel as KinematicTaxelOptions,
 )
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.utils.raycast_qd import CandidateGeoms
 from genesis.utils.sdf import SDFInfo
@@ -364,6 +365,8 @@ def _func_eval_kinematic_taxel_branches(
 @qd.kernel(fastcache=True)
 def _kernel_kinematic_taxel(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     taxel_state: TaxelState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -411,7 +414,7 @@ def _kernel_kinematic_taxel(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -467,6 +470,8 @@ def _kernel_kinematic_taxel(
 @qd.kernel(fastcache=True)
 def _kernel_contact_depth_probe(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -507,7 +512,7 @@ def _kernel_contact_depth_probe(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -536,6 +541,8 @@ def _kernel_contact_depth_probe(
 @qd.kernel
 def _kernel_contact_depth_probe_bvh(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -577,7 +584,7 @@ def _kernel_contact_depth_probe_bvh(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -598,6 +605,8 @@ def _kernel_contact_depth_probe_bvh(
 @qd.kernel
 def _kernel_kinematic_taxel_bvh(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     taxel_state: TaxelState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -645,7 +654,7 @@ def _kernel_kinematic_taxel_bvh(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(probe_radius, probe_radius_noise, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -712,6 +721,11 @@ class KinematicTactileArrayMixin(ContactDepthQueryArrayMixin, ProbeSensorArrayMi
                 tensor_to_array(self.probe_sensor_idx), candidate_geoms
             )
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "prefilter_scratch")
+
 
 class ContactDepthProbeSensorArray(
     ViscoelasticHysteresisArrayMixin,
@@ -720,6 +734,8 @@ class ContactDepthProbeSensorArray(
     SimpleSensorArray[ContactDepthProbeOptions, torch.Tensor],
 ):
     """Array of ContactDepthProbe sensors returning contact depth in meters per probe."""
+
+    is_checkpointable: bool = True
 
     def _build_field_storage(self):
         self.depth_state = ContactDepthState(
@@ -736,10 +752,12 @@ class ContactDepthProbeSensorArray(
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         solver = self.solver
-        i_slot = int(self._tl_idx)
+        i_slot = self._tl_cursor.idx
         if self.contact_depth_query == "sdf":
             _kernel_contact_depth_probe(
                 i_slot,
+                self._rng_seed,
+                self._rng_step,
                 self.depth_state,
                 self.prefilter_scratch,
                 solver.dyn_state,
@@ -754,6 +772,8 @@ class ContactDepthProbeSensorArray(
         else:
             _kernel_contact_depth_probe_bvh(
                 i_slot,
+                self._rng_seed,
+                self._rng_step,
                 self.depth_state,
                 self.prefilter_scratch,
                 solver.dyn_state,
@@ -871,6 +891,8 @@ class KinematicTaxelSensorArray(
 ):
     """Array of kinematic taxels: spring-damper force and torque per probe from contact geometry and relative motion."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.taxel_state = TaxelState(
             sizes={
@@ -897,6 +919,11 @@ class KinematicTaxelSensorArray(
         self.taxel_info.shear_scalar.from_numpy(shear_scalar)
         self.taxel_info.twist_scalar.from_numpy(twist_scalar)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "taxel_info")
+
     def _get_field_specs(self, sensor: Sensor) -> KinematicTaxelReturnType:
         spec = FieldSpec((*sensor._probe_layout_shape, 3), elem_ndim=1)
         return KinematicTaxelReturnType(force=spec, torque=spec)
@@ -905,13 +932,15 @@ class KinematicTaxelSensorArray(
         self, ground_truth_slot_0: KinematicTaxelReturnType, measured_slot_0: KinematicTaxelReturnType
     ) -> None:
         solver = self.solver
-        i_slot = int(self._tl_idx)
+        i_slot = self._tl_cursor.idx
         # The measured branch is provably identical to GT (and the kernel can skip recomputing it) when no probe
         # has a noised sensing radius and no probe has a non-unit measured-branch gain.
         is_measured_equal_gt = not self.has_any_probe_radius_noise and not self.has_any_probe_gain
         if self.contact_depth_query == "sdf":
             _kernel_kinematic_taxel(
                 i_slot,
+                self._rng_seed,
+                self._rng_step,
                 self.taxel_state,
                 self.prefilter_scratch,
                 solver.dyn_state,
@@ -930,6 +959,8 @@ class KinematicTaxelSensorArray(
         else:
             _kernel_kinematic_taxel_bvh(
                 i_slot,
+                self._rng_seed,
+                self._rng_step,
                 self.taxel_state,
                 self.prefilter_scratch,
                 solver.dyn_state,

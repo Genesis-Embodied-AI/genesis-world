@@ -1,4 +1,5 @@
 import dataclasses
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ from genesis.engine.solvers.rigid.data import DynState
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import SurfaceDistanceProbe as SurfaceDistanceProbeOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.misc import qd_to_torch
 from genesis.utils.raycast_qd import closest_point_on_triangle, func_sphere_intersects_aabb
 
@@ -156,6 +157,8 @@ class SurfaceDistanceState(Data, kind=DataKind.STATE):
 @qd.kernel
 def _kernel_surface_distance_probe_bvh(
     i_slot: int,
+    rng_seed: int,
+    rng_step: int,
     surface_state: SurfaceDistanceState,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
@@ -184,7 +187,9 @@ def _kernel_surface_distance_probe_bvh(
         radius_gt = probes_info.radii[i_p]
         radius_m = radius_gt
         if probes_info.radii_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probes_info.radii_noise[i_p], eps)
+            radius_m = func_noised_probe_radius(
+                i_p, i_b, radius_gt, probes_info.radii_noise[i_p], rng_seed, rng_step, eps
+            )
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
@@ -230,6 +235,8 @@ class SurfaceDistanceProbeSensorArray(
 ):
     """Array of all SurfaceDistanceProbe sensors in a scene."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.surface_state = SurfaceDistanceState(
             sizes={
@@ -257,6 +264,14 @@ class SurfaceDistanceProbeSensorArray(
 
         self.bvh.build_closest_query(self.total_n_probes, self.n_envs_)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        # Timeline fields are already yielded via SensorArray.data.
+        for item in iter_data(self, "surface_state"):
+            if not item.name.endswith("_timeline"):
+                yield item
+
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         # Pre-first-step placeholder. The kernel writes world-frame nearest points on each step; before that, an
@@ -267,9 +282,11 @@ class SurfaceDistanceProbeSensorArray(
             torch.mps.synchronize()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
-        i_slot = int(self._tl_idx)
+        i_slot = self._tl_cursor.idx
         _kernel_surface_distance_probe_bvh(
             i_slot,
+            self._rng_seed,
+            self._rng_step,
             self.surface_state,
             self.solver.dyn_state,
             self.attachment_info,

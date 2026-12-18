@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -10,7 +11,7 @@ from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Arrows, Points, Shape
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Contact as ContactSensorOptions, ContactForce as ContactForceSensorOptions
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.geom import inv_transform_by_quat, qd_inv_transform_by_quat, transform_by_quat
 from genesis.utils.misc import qd_to_torch
 
@@ -154,9 +155,16 @@ class ContactFilterArrayMixin:
         self.filter_links_idx = qd_to_torch(self.filter_info.filter_links_idx, copy=None)
         self.filtered_sensor_idx = torch.tensor(filtered_sensors, dtype=gs.tc_int, device=gs.device)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "filter_info")
+
 
 class ContactSensorArray(ContactFilterArrayMixin, SimpleSensorArray[ContactSensorOptions, torch.Tensor]):
     """Array of all rigid contact sensors."""
+
+    is_checkpointable: bool = True
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -247,6 +255,8 @@ class ContactForceSensorArray(
     ContactFilterArrayMixin, RigidSensorArrayMixin, SimpleSensorArray[ContactForceSensorOptions, torch.Tensor]
 ):
     """Array of all rigid contact force sensors."""
+
+    is_checkpointable: bool = True
 
     def _build_field_storage(self):
         if gs.use_zerocopy:

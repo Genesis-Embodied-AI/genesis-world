@@ -1,4 +1,5 @@
 import math
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
@@ -12,7 +13,18 @@ from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
 from genesis.typing import IndexType, NumericType
-from genesis.utils.data import ENVS, Data, DataKind, Size, field
+from genesis.utils.data import (
+    ENVS,
+    ArrayItem,
+    ConfigItem,
+    Data,
+    DataItem,
+    DataKind,
+    ScalarItem,
+    Size,
+    field,
+    iter_data,
+)
 from genesis.utils.misc import BuildableMixin, indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 
 from .base_sensor import SENSORS, _select_layout_elems
@@ -38,13 +50,14 @@ class ProbesInfo(Data, kind=DataKind.CONSTANT):
 
 
 @qd.func
-def func_noised_probe_radius(probe_radius: float, probe_radius_noise: float, eps: float) -> float:
+def func_noised_probe_radius(
+    i_p: int, i_b: int, probe_radius: float, probe_radius_noise: float, rng_seed: int, rng_step: int, eps: float
+) -> float:
+    """Sample a positive noised probe radius deterministically from the counter-based PRNG."""
     radius = probe_radius
     if probe_radius_noise > eps:
-        radius = qd.max(
-            gs.qd_float(0.0),
-            probe_radius + (qd.random(gs.qd_float) * gs.qd_float(2.0) - gs.qd_float(1.0)) * probe_radius_noise,
-        )
+        u = gu.qd_hash01(rng_seed, rng_step, i_b, (i_p << 3) | 0)
+        radius = qd.max(gs.qd_float(0.0), probe_radius + (u * gs.qd_float(2.0) - gs.qd_float(1.0)) * probe_radius_noise)
     return radius
 
 
@@ -169,6 +182,15 @@ class ProbeSensorArrayMixin:
             self.dead_taxel_mask = torch.zeros((n_envs_, total_n_probes), dtype=torch.bool, device=gs.device)
             self.dead_taxel_values = torch.zeros((n_envs_, total_n_probes), dtype=gs.tc_float, device=gs.device)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "probes_info")
+        yield ScalarItem("has_any_probe_gain", DataKind.INFO, self, "has_any_probe_gain")
+        if self.has_any_dead_taxel:
+            yield ArrayItem("dead_taxel_mask", DataKind.INFO, self.dead_taxel_mask, envs_axis=0)
+            yield ArrayItem("dead_taxel_values", DataKind.INFO, self.dead_taxel_values, envs_axis=0)
+
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         envs_mask = indices_to_mask(envs_idx)
@@ -187,14 +209,14 @@ class ProbeSensorArrayMixin:
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
         # Resample dead mask + values per env for affected probes.
         if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
-            prob = self.dead_taxel_probability.unsqueeze(0)  # (1, total_n_probes)
-            n_envs = self.dead_taxel_mask[envs_mask].shape[0]
-            rolls = torch.rand((n_envs, self.total_n_probes), device=gs.device, dtype=gs.tc_float)
-            self.dead_taxel_mask[envs_mask] = rolls < prob
-            low = self.dead_taxel_value_low.unsqueeze(0)
-            high = self.dead_taxel_value_high.unsqueeze(0)
-            uniforms = torch.rand((n_envs, self.total_n_probes), device=gs.device, dtype=gs.tc_float)
-            self.dead_taxel_values[envs_mask] = uniforms * (high - low) + low
+            sub_mask = self.dead_taxel_mask[envs_mask]
+            rolls = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
+            self.dead_taxel_mask[envs_mask] = rolls < self.dead_taxel_probability
+            uniforms = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
+            self.dead_taxel_values[envs_mask] = (
+                uniforms * (self.dead_taxel_value_high - self.dead_taxel_value_low) + self.dead_taxel_value_low
+            )
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def _resolve_probes_sel(self, resolved_sensors: tuple[int, ...]) -> tuple[slice | list[int], int]:
         sel, total = _select_layout_elems(self._intermediate_layouts[0], resolved_sensors)
