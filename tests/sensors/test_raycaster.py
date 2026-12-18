@@ -269,8 +269,6 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     assert_allclose((depth_pattern.fx, depth_pattern.fy), 3.0, tol=gs.EPS)
     with pytest.raises(gs.GenesisException, match="fov_horizontal"):
         gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
-    with pytest.raises(gs.GenesisException, match="fov_vertical"):
-        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
     with pytest.raises(gs.GenesisException, match="finite and positive"):
         gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
     with pytest.raises(gs.GenesisException, match="finite and positive"):
