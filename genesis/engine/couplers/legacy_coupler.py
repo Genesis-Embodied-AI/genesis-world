@@ -532,27 +532,27 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # FIXME: SIM-767 - These springs carry over the attachment of the removed hybrid entity.
         # Their reaction on the links is explicit, so a skin much heavier than its links can diverge.
-        # Attach the particles of the MPM entities to their rigid links, one group per link and stiffness.
+        # Attach the particles of the MPM entities to their rigid links, the same way in every environment.
         rigid_entities = {entity.name: entity for entity in self.rigid_solver.entities}
         for entity in self.mpm_solver.entities:
             desc = entity.desc
+            if desc.attached_particles_idx.size == 0:
+                continue
             links_name = np.stack((desc.attached_entities_name, desc.attached_links_name), axis=-1)
             links_name_unique, particles_link = np.unique(links_name, axis=0, return_inverse=True)
             links_idx = np.array(
                 [rigid_entities[name].get_link(link_name).idx for name, link_name in links_name_unique]
             )
-            links_stiffness = np.stack((links_idx[particles_link], desc.attached_stiffness), axis=-1)
-            groups, particles_group = np.unique(links_stiffness, axis=0, return_inverse=True)
-            for i_g, (link_idx, stiffness) in enumerate(groups):
-                particles_mask = np.zeros((self.n_envs_, entity.n_particles), dtype=gs.np_bool)
-                particles_mask[:, desc.attached_particles_idx[particles_group == i_g]] = True
-                self.attach_mpm_particles_to_link(
-                    torch.from_numpy(particles_mask).to(gs.device),
-                    int(link_idx),
-                    float(stiffness),
-                    particles_start=entity.particle_start,
-                    is_two_way=True,
-                )
+            particles_link_idx = np.full((1, entity.n_particles), -1, dtype=gs.np_int)
+            particles_link_idx[0, desc.attached_particles_idx] = links_idx[particles_link]
+            particles_stiffness = np.zeros((1, entity.n_particles), dtype=gs.np_float)
+            particles_stiffness[0, desc.attached_particles_idx] = desc.attached_stiffness
+            self.attach_mpm_particles_to_link(
+                torch.from_numpy(particles_link_idx).to(gs.device),
+                torch.from_numpy(particles_stiffness).to(gs.device),
+                particles_start=entity.particle_start,
+                is_two_way=True,
+            )
         self._is_built = True
 
     def destroy(self) -> None:
@@ -1054,23 +1054,33 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     # ------------------------------------------------------------------------------------
 
     def attach_mpm_particles_to_link(
-        self, particles_mask: torch.Tensor, link_idx: int, stiffness: float, *, particles_start: int, is_two_way: bool
+        self,
+        particles_link_idx: torch.Tensor,
+        particles_stiffness: torch.Tensor,
+        *,
+        particles_start: int,
+        is_two_way: bool,
     ) -> None:
         """
-        Pull some MPM particles toward where they stand now in the frame of a rigid link, by critically damped springs.
+        Pull some MPM particles toward where they stand now in the frame of rigid links, by critically damped springs.
 
-        The mask selects the particles of each environment, the first of its columns being the particle of index
-        'particles_start'. The link takes the reaction of the springs when 'is_two_way' holds.
+        Both arrays hold a row per environment, or a single row for all of them, and a column per particle from the
+        particle of index 'particles_start' on. Each particle of non-negative link index attaches to that link through a
+        spring of the given stiffness, the others staying as they are. The links take the reaction of the springs when
+        'is_two_way' holds.
         """
         if not self.has_rigid_mpm_attachment:
             gs.raise_exception("Attaching MPM particles to a rigid link requires a scene holding both kinds of entity.")
-        if not 0 <= link_idx < self.rigid_solver.n_links:
-            gs.raise_exception(f"Link index {link_idx} is out of range [0, {self.rigid_solver.n_links}).")
+        is_attached_mask = particles_link_idx >= 0
+        if (particles_link_idx >= self.rigid_solver.n_links).any():
+            gs.raise_exception(f"Link indices are out of range [0, {self.rigid_solver.n_links}).")
+        stiffness = particles_stiffness.expand(particles_link_idx.shape)[is_attached_mask]
+        if not ((stiffness > 0.0) & stiffness.isfinite()).all():
+            gs.raise_exception("The stiffness of the springs must be positive and finite.")
         kernel_attach_mpm_to_rigid_link(
             particles_start,
-            link_idx,
-            stiffness,
-            particles_mask,
+            particles_link_idx,
+            particles_stiffness,
             self.mpm_solver.mpm_state,
             self.rigid_solver.dyn_state.links,
             self.legacy_coupler_state,
@@ -1783,21 +1793,23 @@ def kernel_detach_pbd_from_rigid_link(
 @qd.kernel(fastcache=True)
 def kernel_attach_mpm_to_rigid_link(
     particles_start: int,
-    i_l: int,
-    stiffness: float,
-    particles_mask: qd.types.ndarray(),
+    particles_link_idx: qd.types.ndarray(),
+    particles_stiffness: qd.types.ndarray(),
     mpm_state: MPMState,
     links_state: LinksState,
     legacy_coupler_state: LegacyCouplerState,
     is_two_way: bool,
 ):
-    """Attach the MPM particles a mask selects to a link, pulled toward where they are now, in the frame of the link."""
+    """Attach MPM particles to rigid links, each pulled toward where it is now, in the frame of its link."""
     for i_p_, i_b in qd.ndrange(
-        particles_mask.shape[1],
-        particles_mask.shape[0],
+        particles_link_idx.shape[1],
+        legacy_coupler_state.n_mpm_particles_attached.shape[0],
         axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx)),
     ):
-        if particles_mask[i_b, i_p_]:
+        # A single row of an array applies to every environment
+        i_l = particles_link_idx[qd.min(i_b, particles_link_idx.shape[0] - 1), i_p_]
+        stiffness = particles_stiffness[qd.min(i_b, particles_stiffness.shape[0] - 1), i_p_]
+        if i_l >= 0:
             i_p = i_p_ + particles_start
             if legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] < 0:
                 qd.atomic_add(legacy_coupler_state.n_mpm_particles_attached[i_b], 1)
@@ -1876,7 +1888,7 @@ def kernel_apply_mpm_link_attachment_reactions(
     func_add_external_wrench), except in the variant autodiff reverses (`is_backward`).
     """
     # The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
-    # reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the force.
+    # reverses a launch at the values it left (see LaunchRecorder).
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):

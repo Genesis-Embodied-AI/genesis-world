@@ -127,6 +127,8 @@ class MPMEntity(ParticleEntity):
         """
         if not isinstance(parent_entity, gs.engine.entities.RigidEntity):
             gs.raise_exception(f"Particles attach to the links of a rigid entity, got {type(parent_entity).__name__}.")
+        # FIXME: SIM-782 - Reads the scenes of both entities, until the entities expose their geometry and their scene
+        # to the other solvers before the scene builds (see 'get_links_neutral_geometry').
         if parent_entity.scene is not self.scene:
             gs.raise_exception("Particles attach to the links of an entity of their own scene.")
         if parent_entity.idx > self.idx:
@@ -140,12 +142,10 @@ class MPMEntity(ParticleEntity):
             links = [parent_entity.get_link(name) for name in links_name]
         particles_idx = np.arange(self._n_particles)
         if particles_idx_local is not None:
-            particles_idx = np.atleast_1d(particles_idx[particles_idx_local])
+            particles_idx = np.unique(particles_idx[particles_idx_local])
 
         # Each particle goes to the link of the nearest collision geom, at the neutral configuration
         links_geoms_mesh = get_links_neutral_geometry(links)
-        if not any(links_geoms_mesh):
-            gs.raise_exception("The links the particles are attached to hold no collision geom.")
         particles_pos = self._particles[particles_idx]
         links_dist = np.full((len(links), len(particles_idx)), np.inf)
         for i_l, geoms_mesh in enumerate(links_geoms_mesh):

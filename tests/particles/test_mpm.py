@@ -200,6 +200,7 @@ def test_particle_constraints(show_viewer, tol):
 def test_link_attachment(show_viewer):
     THICKNESS = 0.05
     GRAVITY = 9.81
+    SPINNER_BLOCK_VEL = 0.5
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -249,7 +250,7 @@ def test_link_attachment(show_viewer):
         link_shell(arm_links, thickness=0.0)
     with pytest.raises(gs.GenesisException, match="non-empty"):
         link_shell([], thickness=THICKNESS)
-    # The thinnest shell spans more nodes than a 64-bit integer counts
+    # A thin shell spans too many nodes, the thinnest one more than a 64-bit integer counts
     for thickness in (1e-3, 1e-9):
         with pytest.raises(gs.GenesisException, match="too large"):
             link_shell(arm_links, thickness=thickness)
@@ -257,7 +258,9 @@ def test_link_attachment(show_viewer):
         link_shell(robot.links, thickness=THICKNESS)
     # Links far apart wrap in a shell around each of them, the space between them costing nothing whatever its size
     shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=3e-3).files[0].vertices
-    assert (shell_verts[:, 0] < 1.0).any() and (shell_verts[:, 0] > 2.9).any()
+    far_shell_verts_x = shell_verts[shell_verts[:, 0] > 2.0, 0]
+    assert (shell_verts[:, 0] < 1.0).any()
+    assert_allclose((far_shell_verts_x.min(), far_shell_verts_x.max()), (3.0 - 0.028, 3.0 + 0.028), atol=1e-3)
     skin = scene.add_entity(
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
@@ -290,6 +293,23 @@ def test_link_attachment(show_viewer):
         )
         block.attach(late_box, stiffness=stiffness)
         blocks.append(block)
+    spinner = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, 0.8, 0.7),
+            size=(0.05, 0.05, 0.05),
+        ),
+        material=gs.materials.Rigid(
+            rho=1e4,
+        ),
+    )
+    spinner_block = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.6, 0.845, 0.7),
+            size=(0.03, 0.03, 0.03),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    spinner_block.attach(spinner)
     for stiffness in (0.0, float("inf")):
         with pytest.raises(gs.GenesisException, match="positive and finite"):
             skin.attach(robot, stiffness=stiffness)
@@ -299,6 +319,10 @@ def test_link_attachment(show_viewer):
     skin.attach(robot, parent_links_name=links_name)
     skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
     scene.build(n_envs=3)
+    # The springs of the first block take the stiffness of the second one in the second environment alone
+    block_mask = np.array([[False], [True], [False]]).repeat(blocks[0].n_particles, axis=1)
+    blocks[0].set_particle_constraints(block_mask, late_box.links[0].idx, stiffness=blocks_stiffness[1])
+    spinner_block.set_velocity((SPINNER_BLOCK_VEL, 0.0, 0.0))
     # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
     # inactive skin neither weighs on the links nor moves
     cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
@@ -329,12 +353,22 @@ def test_link_attachment(show_viewer):
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
     assert_equal(skin.get_particles_vel()[2], 0.0)
+    # The springs pull the free box at the points the particles are attached to, off its center of mass, and the
+    # momentum they give it along the push is the momentum the block loses
+    assert (spinner.get_ang()[..., 2] < -0.2).all()
+    spinner_block_momentum_x = spinner_block.get_mass() * spinner_block.get_particles_vel()[..., 0].mean(dim=-1)
+    spinner_momentum_x = spinner.get_mass() * spinner.get_vel()[..., 0]
+    assert_allclose(
+        spinner_momentum_x + spinner_block_momentum_x, SPINNER_BLOCK_VEL * spinner_block.get_mass(), atol=5e-8
+    )
 
     # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
     # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)
     substep_dt = scene.sim.substep_dt
     sag_atol = 1e-15 if gs.np_float == np.float64 else 5e-7
-    for block, stiffness in zip(blocks, blocks_stiffness):
+    blocks_envs_stiffness = np.array(blocks_stiffness)[:, None, None].repeat(scene.n_envs, axis=1)
+    blocks_envs_stiffness[0, 1] = blocks_stiffness[1]
+    for block, stiffness in zip(blocks, blocks_envs_stiffness):
         particle_mass = tensor_to_array(block.get_mass())[:, None] / block.n_particles
         damping = 2.0 * np.sqrt(stiffness * particle_mass)
         block_sag = block.init_particles[:, 2] - tensor_to_array(block.get_particles_pos())[..., 2]

@@ -694,9 +694,10 @@ Please decrease the simulation timestep or adjust the material parameters."""
         """
         Attach some particles to a rigid link with critically damped springs.
 
-        Each particle is pulled toward the position it holds now, expressed in the frame of the link. A spring applies the
-        force -k (x - x_t) - 2 sqrt(k m) (v - v_t) to a particle of mass m, x_t and v_t being the position and velocity
-        of its target. The link takes no reaction of the springs. The scene must use the legacy coupler, which holds the
+        Each particle is pulled toward the position it holds now, expressed in the frame of the link, by a spring of
+        stiffness k and damping 2 sqrt(k m) for a particle of mass m. The spring is integrated implicitly, which keeps it
+        stable whatever its stiffness, so that a particle hanging from a fixed link rests g (m + dt c + dt^2 k) / k below
+        its target, dt being the substep and c the damping. The link takes no reaction of the springs. The scene must use the legacy coupler, which holds the
         springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
@@ -710,15 +711,16 @@ Please decrease the simulation timestep or adjust the material parameters."""
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
-        if not isinstance(link_idx, int):
-            gs.raise_exception("link_idx must be an integer.")
-        if not 0.0 < stiffness < float("inf"):
-            gs.raise_exception(f"The stiffness of the springs must be positive and finite, got {stiffness}.")
+        if not isinstance(link_idx, int) or link_idx < 0:
+            gs.raise_exception(f"link_idx must be a non-negative integer, got {link_idx}.")
         if not isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
             gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
+        particles_link_idx = torch.full(particles_mask.shape, -1, dtype=gs.tc_int, device=gs.device)
+        particles_link_idx[particles_mask] = link_idx
+        particles_stiffness = torch.full((1, particles_mask.shape[1]), stiffness, dtype=gs.tc_float, device=gs.device)
         self._sim.coupler.attach_mpm_particles_to_link(
-            particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
+            particles_link_idx, particles_stiffness, particles_start=particles_start, is_two_way=False
         )
         # The springs are state of the coupler, which has no change log, so the solver records a MODEL change for it.
         # The change invalidates the rollouts recorded before it, whose backward pass would read the new springs.

@@ -253,8 +253,9 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
 # Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision), kernel_svd (approximate
-# SVD backward near repeated singular values at F = I) and kernel_apply_mpm_link_attachment_reactions (its launch adds
-# the reactions to the exact sums of the links, which the finite differences of the launch do not read).
+# SVD backward near repeated singular values at F = I) and kernel_apply_mpm_link_attachment_reactions (with
+# deterministic accumulation, its launch adds the reactions to the exact sums of the links, which the finite
+# differences of the launch do not read).
 @pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd", "kernel_apply_mpm_link_attachment_reactions")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
@@ -328,10 +329,10 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
         box_loss = (box.get_pos() ** 2).sum() + (box.get_quat()[..., 1:] ** 2).sum()
         return box_loss, (fem_block.get_verts_pos() ** 2).sum()
 
-    tol = 2e-10 if precision == "64" else 1e-4
+    tol = 2e-10 if precision == "64" else 1e-5
     # In single precision, the implicit solve rounds the displacement of each substep against the positions, which
     # makes its finite differences noisy, while its analytic gradient matches double precision.
-    fem_tol = 2e-10 if precision == "64" else (1e-3 if use_implicit_solver else 5e-4)
+    fem_tol = 2e-10 if precision == "64" else (2e-4 if use_implicit_solver else 1e-4)
     vel = np.tile([0.1, 0.2, -0.1, 0.5, -0.3, 0.4], (2, 1))
     vel_ana = torch.tensor(vel, dtype=gs.tc_float, device=gs.device, requires_grad=True)
     box_loss, _ = rollout(vel_ana)
@@ -341,7 +342,8 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     (fem_grad,) = torch.autograd.grad(rollout(vel_ana)[1], vel_ana)
     # The finite differences run on the same scene without gradients, which simulates the same physics. A rollout after
     # a reset starts free of the coupling wrench the previous one left.
-    eps = 1e-6 if precision == "64" else 1e-2
+    # The contacts of the block with the box make the losses non-smooth a few millimeters per second away
+    eps = 1e-6 if precision == "64" else 1e-3
     fd_grad = np.zeros((2, *vel.shape))
     with torch.no_grad():
         for i, j in np.ndindex(vel.shape):
