@@ -799,6 +799,7 @@ class ContactSystem:
 
         has_halfplanes = len(halfplanes_geom_idx) > 0
         self._has_halfplanes = has_halfplanes
+        self._n_halfplane_vertices = n_halfplane_vertices if has_halfplanes else 0
         self.contact_config: ContactConfig | None = None
         self.screw_paths: ScrewPaths | None = None
         n_vertices = len(surface.vertices_body_idx)
@@ -929,7 +930,7 @@ class ContactSystem:
             self.retire(self.blocks)
         # The lagged pairs grow up to the capacity of the live ones alone (see 'ensure_lagged_capacity')
         n_pairs = sum(self.pairs.pt_idx.shape + self.pairs.ee_idx.shape)
-        n_halfplane_blocks = self.contact_state.halfplanes.friction_force.shape[0] * self._n_envs
+        n_halfplane_blocks = self._n_halfplane_vertices * self._n_envs
         n_blocks = PAIR_TRIPLETS * 2 * n_pairs + n_halfplane_blocks
         self.blocks = ContactBlocks(
             sizes={
@@ -944,7 +945,7 @@ class ContactSystem:
         n_vertices = self.contact_info.vertices.partition_idx.shape[0]
         assert sum(self._partitions_n_vertices) == n_vertices
         # Halfplanes act on the vertices of the first partition alone
-        assert self.contact_state.halfplanes.friction_force.shape[0] == self._partitions_n_vertices[0]
+        assert not self._has_halfplanes or self._n_halfplane_vertices == self._partitions_n_vertices[0]
         partitions_idx = np.repeat(np.arange(len(self._partitions_n_vertices)), self._partitions_n_vertices)
         self.contact_info.vertices.partition_idx.from_numpy(partitions_idx.astype(gs.np_int, copy=False))
         has_screw_paths = self.screw_paths is not None
@@ -967,8 +968,11 @@ class ContactSystem:
         """Yield fixed-size Data structs owned by the system (freed by Simulator.destroy)."""
         yield from iter_data(self, "contact_info")
         yield from iter_data(self, "contact_state")
-        yield from iter_data(self, "partitions_info")
-        yield from iter_data(self, "screw_paths")
+        # A build interrupted before 'build' leaves the structs sized by the partitions unallocated
+        if self.partitions_info is not None:
+            yield from iter_data(self, "partitions_info")
+        if self.screw_paths is not None:
+            yield from iter_data(self, "screw_paths")
         yield from self.broad_phase.iter_fixed_data()
 
     def retire(self, struct: Data) -> None:
@@ -1004,9 +1008,9 @@ class ContactSystem:
     def destroy(self) -> None:
         """Free dynamically grown buffers and clear retired struct references."""
         self.broad_phase.destroy_dynamic()
-        self.retire(self.pairs)
-        self.retire(self.lagged_pairs)
-        self.retire(self.blocks)
+        for struct in (self.pairs, self.lagged_pairs, self.blocks):
+            if struct is not None:
+                self.retire(struct)
         self._retired.clear()
 
     # ---------------------- Coupler search & intersection stages (@qd.func) --------------
