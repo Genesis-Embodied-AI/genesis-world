@@ -3316,8 +3316,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def _set_geoms_friction(self, values, geoms_idx, name):
         values_t = torch.as_tensor(values)
         if name == "friction":
-            if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
-                gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
+            if not ((values_t >= 0.0) & (values_t <= 5.0)).all():
+                gs.raise_exception("`friction` must be in the range [0.0, 5.0] for simulation stability.")
             field = self.dyn_info.geoms.friction
         elif name == "friction_torsional":
             if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():

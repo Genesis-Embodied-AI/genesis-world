@@ -1314,9 +1314,9 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
     assert not geom_plane.metadata.get("watertightened", False)
 
     if convexify:
-        # Only the L-shape sub-group may be decomposed, with its primitive box merged along: the mesh boxes must
-        # survive as four separate convex geoms instead of one hull spanning their gap, and the primitive boxes must
-        # pass through untouched.
+        # Only the L-shape and its touching primitive box may be fused and decomposed: the disjoint box sitting inside
+        # their union AABB must survive untouched alongside the other two primitive boxes, and the four convex mesh
+        # boxes must survive as separate convex geoms.
         geoms_decomposed = [geom for geom in entity.geoms if geom.metadata.get("decomposed", False)]
         geoms_box = [
             geom
@@ -1329,7 +1329,7 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
             assert geom.is_convex
             assert not geom.metadata.get("merged", False)
             assert_allclose(geom.init_verts.max(axis=0) - geom.init_verts.min(axis=0), 0.1, tol=5e-9)
-        assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 2
+        assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 3
     elif watertighten is not None:
         # All multi-geom sub-groups are fused systematically, including bare primitives. The mesh boxes with adjacent
         # collision masks belong to distinct sub-groups and must survive as two separate geoms.
@@ -1338,9 +1338,54 @@ def test_convexify_fusion_groups(convexify, watertighten, xml_path):
         assert len(entity.geoms) == 6
     else:
         # Disabling watertightening on the nonconvex path opts out of fusion entirely: every geom passes through.
-        assert len(entity.geoms) == 9
+        assert len(entity.geoms) == 10
         assert not any(geom.metadata.get("merged", False) for geom in entity.geoms)
-        assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 3
+        assert len([geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.BOX]) == 4
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["disjoint_concave_supports"])
+def test_convexify_disjoint_concave_geoms(xml_path, show_viewer):
+    GRAVITY = 9.81
+    DT = 0.002
+    N_STEPS = 120
+    RELEASE_GAP = 0.012
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            constraint_timeconst=None,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.9, 0.6, 0.35),
+            camera_lookat=(0.0, 0.6, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    entity = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+            decimate=False,
+            decompose_robot_error_threshold=0.0,
+            coacd_options=gs.options.CoacdOptions(
+                threshold=0.05,
+            ),
+            recompute_inertia=True,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # Every probe starts RELEASE_GAP above z=0 on its support's center feature (pyramid tip, V-crack bottom,
+    # square-hole bottom, saddle origin) and must settle at q = -RELEASE_GAP rather than catching on a convexified lid.
+    # CoACD's 0.05 concavity threshold approximates the square-hole bottom to ~1e-4 m on CPU/Metal/CUDA.
+    assert_allclose(entity.get_dofs_position(), -RELEASE_GAP, atol=2e-4)
+    assert_allclose(entity.get_dofs_velocity(), 0.0, atol=2e-3)
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup

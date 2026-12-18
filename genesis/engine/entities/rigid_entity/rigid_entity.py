@@ -3265,7 +3265,7 @@ class RigidEntity(KinematicEntity):
 
         Warning
         -------
-        The friction coefficient must be in range [1e-2, 5.0] for simulation stability.
+        The friction coefficient must be in range [0.0, 5.0] for simulation stability.
 
         Parameters
         ----------
