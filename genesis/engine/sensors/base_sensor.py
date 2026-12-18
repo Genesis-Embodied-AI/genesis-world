@@ -16,12 +16,25 @@ import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
+from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.repr_base import RBC
 from genesis.typing import IndexType, LaxFArrayType, NumericType
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
-from genesis.utils.geom import euler_to_quat
+from genesis.utils.data import (
+    ENVS,
+    ArrayItem,
+    ConfigItem,
+    Data,
+    DataItem,
+    DataKind,
+    ScalarItem,
+    Size,
+    eoa,
+    field,
+    iter_data,
+)
+from genesis.utils.geom import euler_to_quat, hash_fill
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
@@ -34,13 +47,14 @@ from genesis.utils.misc import (
     sanitize_index,
     tensor_to_array,
 )
-from genesis.utils.ring_buffer import TensorRingBuffer
+from genesis.utils.ring_buffer import RingCursor, TensorRingBuffer
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
+    from genesis.engine.states.solvers import SolverCheckpoint
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
@@ -565,7 +579,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         return self._manager.sim.scene.add_recorder(self.read, rec_options)
 
 
-class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
+class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
     """
     Array of every sensor of one type in the scene: it owns their per-field aggregate tensors and steps all of them.
 
@@ -584,6 +598,8 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         self._manager = manager
         self._sensors: list[Sensor] = []
         self._reset_value: float | torch.Tensor = 0.0
+        self._rng_seed: int = 0
+        self._rng_step: int = 0
         self.render_context: ScopedRenderContext | None = None
 
     # =============================== registration ===============================
@@ -686,8 +702,10 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         if self.has_any_jitter:
             # Uniform jitter in [0, jitter_ts) per env per sensor; probabilistic rounding onto integer ring slots
             # preserves the expected continuous-time shift while staying dtype-safe (no interpolation across slots).
-            cur_jitter_ts = torch.rand_like(self.jitter_ts).mul_(self.jitter_ts)
-            cur_delay_ts_int = (self.delays_ts + cur_jitter_ts + torch.rand_like(cur_jitter_ts)).to(dtype=torch.int64)
+            jitter_shape = (self.n_envs_, self.n_sensors)
+            cur_jitter_ts = hash_fill(jitter_shape, self._rng_seed, self._rng_step, k3_offset=1).mul_(self.jitter_ts)
+            round_u = hash_fill(jitter_shape, self._rng_seed, self._rng_step, k3_offset=2)
+            cur_delay_ts_int = (self.delays_ts + cur_jitter_ts + round_u).to(dtype=torch.int64)
         else:
             cur_delay_ts_int = self.delays_ts
 
@@ -825,7 +843,7 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         # read slot 1 (previous step).
         max_history = max(self.history_lengths, default=0)
         self._tl_depth = max(2, max_history)
-        self._tl_idx = torch.tensor(-1, dtype=gs.tc_int, device="cpu")
+        self._tl_cursor = RingCursor()
         n_int_fields = len(self._intermediate_layouts)
         qd_storage = self._build_field_storage()
         if qd_storage is None:
@@ -850,8 +868,10 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
             self._wrap_field_view(raw, lay, n_envs_, self._tl_depth)
             for raw, lay in zip(self._m_tl_raws, self._intermediate_layouts)
         )
-        self._gt_tl_rings = tuple(None if v is None else TensorRingBuffer(v, idx=self._tl_idx) for v in gt_tl_views)
-        self._m_tl_rings = tuple(None if v is None else TensorRingBuffer(v, idx=self._tl_idx) for v in m_tl_views)
+        self._gt_tl_rings = tuple(
+            None if v is None else TensorRingBuffer(v, cursor=self._tl_cursor) for v in gt_tl_views
+        )
+        self._m_tl_rings = tuple(None if v is None else TensorRingBuffer(v, cursor=self._tl_cursor) for v in m_tl_views)
         self._ground_truth_cache = self._wrap(self._gt_leaves, self._int_data_cls)
         self._intermediate_cache = self._wrap(self._int_leaves, self._int_data_cls)
         self._measured_timeline = self._wrap_timeline(self._m_tl_rings, self._int_data_cls)
@@ -862,15 +882,15 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
         is_post_process_overridden = type(self)._post_process is not SensorArray._post_process
         if delay_depth > 1 or max_history > 0 or is_post_process_overridden:
             self._ret_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1)
-            self._ret_idx: torch.Tensor | None = torch.tensor(-1, dtype=gs.tc_int, device="cpu")
+            self._ret_cursor: RingCursor | None = RingCursor()
             gt_ret_views = tuple(_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
             m_ret_views = tuple(_alloc_field_tensor(lay, n_envs_, self._ret_depth) for lay in self._return_layouts)
             self._ret_leaves = tuple(_alloc_field_tensor(lay, n_envs_) for lay in self._return_layouts)
             self._gt_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
-                None if v is None else TensorRingBuffer(v, idx=self._ret_idx) for v in gt_ret_views
+                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in gt_ret_views
             )
             self._m_ret_rings: tuple[TensorRingBuffer | None, ...] | None = tuple(
-                None if v is None else TensorRingBuffer(v, idx=self._ret_idx) for v in m_ret_views
+                None if v is None else TensorRingBuffer(v, cursor=self._ret_cursor) for v in m_ret_views
             )
             self._ground_truth_return_timeline: TensorRingBuffer | _StructuredTimeline | None = self._wrap_timeline(
                 self._gt_ret_rings, self._ret_data_cls
@@ -881,7 +901,7 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
             self._return_cache: DataT = self._wrap(self._ret_leaves, self._ret_data_cls)
         else:
             self._ret_depth = 0
-            self._ret_idx = None
+            self._ret_cursor = None
             self._gt_ret_rings = None
             self._m_ret_rings = None
             self._ground_truth_return_timeline = None
@@ -889,13 +909,116 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
             self._ret_leaves = self._int_leaves
             self._return_cache = self._intermediate_cache
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
+        self._rng_seed = int(torch.randint(0, 2**31 - 1, (), dtype=torch.int64).item())
+        self._rng_step = 0
+
+    def _iter_field_items(
+        self,
+        prefix: str,
+        kind: DataKind,
+        view_leaves: tuple[torch.Tensor | None, ...],
+        data_cls: type | None,
+        *,
+        is_ring: bool = False,
+    ) -> Iterator[DataItem]:
+        names = data_cls._fields if data_cls is not None else ("",)
+        for field_name, view_leaf in zip(names, view_leaves):
+            if view_leaf is None:
+                continue
+            item_name = f"{prefix}.{field_name}" if field_name else prefix
+            yield ArrayItem(item_name, kind, view_leaf, envs_axis=1 if is_ring else 0)
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        """Yield every array and scalar of the sensor array for checkpoints and trajectories."""
+        if not self.has_ring_pipeline:
+            return
+        yield ScalarItem("rng_seed", DataKind.INFO, self, "_rng_seed")
+        yield ScalarItem("rng_step", DataKind.STATE, self, "_rng_step")
+        yield ArrayItem("delays_ts", DataKind.CONSTANT, self.delays_ts, envs_axis=0)
+        yield ArrayItem("jitter_ts", DataKind.INFO, self.jitter_ts, envs_axis=0)
+        yield ScalarItem("has_any_jitter", DataKind.INFO, self, "has_any_jitter")
+        yield from self._iter_field_items("ground_truth_cache", DataKind.STATE, self._gt_leaves, self._int_data_cls)
+        # When return rings exist, `_int_leaves` is overwritten every step and never read across steps (pure SCRATCH).
+        int_kind = DataKind.SCRATCH if self._m_ret_rings is not None else DataKind.STATE
+        yield from self._iter_field_items("intermediate_cache", int_kind, self._int_leaves, self._int_data_cls)
+        yield from self._iter_field_items(
+            "ground_truth_timeline",
+            DataKind.STATE,
+            tuple(None if r is None else r.buffer for r in self._gt_tl_rings),
+            self._int_data_cls,
+            is_ring=True,
+        )
+        yield from self._iter_field_items(
+            "measured_timeline",
+            DataKind.STATE,
+            tuple(None if r is None else r.buffer for r in self._m_tl_rings),
+            self._int_data_cls,
+            is_ring=True,
+        )
+        yield ScalarItem("timeline_cursor", DataKind.STATE, self._tl_cursor, "idx")
+        if self._m_ret_rings is not None:
+            yield from self._iter_field_items(
+                "ground_truth_return_timeline",
+                DataKind.STATE,
+                tuple(None if r is None else r.buffer for r in self._gt_ret_rings),
+                self._ret_data_cls,
+                is_ring=True,
+            )
+            yield from self._iter_field_items(
+                "measured_return_timeline",
+                DataKind.STATE,
+                tuple(None if r is None else r.buffer for r in self._m_ret_rings),
+                self._ret_data_cls,
+                is_ring=True,
+            )
+            yield from self._iter_field_items("return_cache", DataKind.STATE, self._ret_leaves, self._ret_data_cls)
+            assert self._ret_cursor is not None
+            yield ScalarItem("return_timeline_cursor", DataKind.STATE, self._ret_cursor, "idx")
+
+    def load_checkpoint(
+        self,
+        checkpoint: "SolverCheckpoint",
+        *,
+        boundary_only: bool = False,
+        envs_idx: IndexType | None = None,
+    ) -> list[DataItem]:
+        if boundary_only and envs_idx is not None and self.has_ring_pipeline:
+            # Align saved ring slots with the live shared cursor so partial-env restores preserve other envs' ordering.
+            arrays = dict(checkpoint.arrays)
+            tl_shift = (self._tl_cursor.idx - int(arrays["timeline_cursor"].item())) % self._tl_depth
+            if tl_shift:
+                for name, arr in arrays.items():
+                    if name.startswith(("ground_truth_timeline", "measured_timeline")):
+                        arrays[name] = torch.roll(arr, shifts=tl_shift, dims=0)
+            if self._m_ret_rings is not None:
+                assert self._ret_cursor is not None
+                ret_shift = (self._ret_cursor.idx - int(arrays["return_timeline_cursor"].item())) % self._ret_depth
+                if ret_shift:
+                    for name, arr in arrays.items():
+                        if name.startswith(("ground_truth_return_timeline", "measured_return_timeline")):
+                            arrays[name] = torch.roll(arr, shifts=ret_shift, dims=0)
+            checkpoint = type(checkpoint)(arrays=arrays, configs=checkpoint.configs, kinds=checkpoint.kinds)
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        if self.has_ring_pipeline and self._has_any_qd_storage and not gs.use_zerocopy:
+            for raw, view in zip(self._gt_raws, self._gt_leaves):
+                if raw is not None and view is not None:
+                    qd_from_torch(raw, view.transpose(0, 1).contiguous())
+            for raws, rings in ((self._gt_tl_raws, self._gt_tl_rings), (self._m_tl_raws, self._m_tl_rings)):
+                for raw, ring in zip(raws, rings):
+                    if raw is not None and ring is not None:
+                        qd_from_torch(raw, ring.buffer.transpose(1, 2).contiguous())
+        if not boundary_only:
+            self.changelog.commit()
+        return items
 
     def step(self) -> None:
         """Advance the sensors of this type by one simulation step."""
         if self.has_ring_pipeline:
+            self._rng_step += 1
             # Timeline rings rotate before `_update_cache` so slot 0 is a fresh write slot and slot 1 holds the previous
-            # step for `_apply_transform` recurrence. Both rings share their index, so one rotation advances both.
-            self._tl_idx.add_(1).remainder_(self._tl_depth)
+            # step for `_apply_transform` recurrence. Both rings share their cursor, so one rotation advances both.
+            self._tl_cursor.idx = (self._tl_cursor.idx + 1) % self._tl_depth
             self._update_cache()
             if self._m_ret_rings is not None:
                 # Return-space rings rotate AFTER `_post_process` so `timeline.at(0)` holds the previous step's
@@ -906,7 +1029,8 @@ class SensorArray(TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[Opt
                 ground_truth_projected = self._post_process(
                     self._ground_truth_cache, self._ground_truth_return_timeline, is_measured=False
                 )
-                self._ret_idx.add_(1).remainder_(self._ret_depth)
+                assert self._ret_cursor is not None
+                self._ret_cursor.idx = (self._ret_cursor.idx + 1) % self._ret_depth
                 for ring, leaf in zip(self._m_ret_rings, self._unwrap(measured_projected)):
                     if ring is not None:
                         ring.set(leaf)
@@ -1327,6 +1451,11 @@ class LinkAttachedSensorArrayMixin:
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "attachment_info")
+
     def set_pos_offset(
         self,
         pos_offset: LaxFArrayType,
@@ -1427,6 +1556,11 @@ class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
     """Handle of a link-attached sensor exposing pose-offset setters."""
 
     @gs.assert_built
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "attachment_info")
+
     def set_pos_offset(self, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         self._array.set_pos_offset(pos_offset, self._idx_local, envs_idx)
 
@@ -1541,6 +1675,24 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
                 self.has_any_random_walk |= _may_be_nonzero(opts.random_walk)
                 self.has_any_noise |= _may_be_nonzero(opts.noise)
 
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        names = self._int_data_cls._fields if self._int_data_cls is not None else ("",)
+        for table_name, kind, leaves in (
+            ("resolution", DataKind.INFO, self._resolution),
+            ("bias", DataKind.INFO, self._bias),
+            ("random_walk", DataKind.INFO, self._random_walk),
+            ("cur_random_walk", DataKind.STATE, self._cur_random_walk),
+            ("noise", DataKind.INFO, self._noise),
+        ):
+            for field_name, leaf in zip(names, leaves):
+                if leaf is not None:
+                    item_name = f"{table_name}.{field_name}" if field_name else table_name
+                    yield ArrayItem(item_name, kind, leaf, envs_axis=0)
+        for flag_name in ("has_any_resolution", "has_any_bias", "has_any_random_walk", "has_any_noise"):
+            yield ScalarItem(flag_name, DataKind.INFO, self, flag_name)
+
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         envs_mask = indices_to_mask(envs_idx)
@@ -1648,21 +1800,25 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         Runs on ``_intermediate_cache`` (a copy of slot 0), keeping ``_measured_timeline`` clean so readout noise
         does not compound through ``_apply_transform`` recurrence on subsequent steps.
         """
-        for leaf, rw, cur_rw, noise, bias, resolution in zip(
-            self._unwrap(measured_slot_0),
-            self._random_walk,
-            self._cur_random_walk,
-            self._noise,
-            self._bias,
-            self._resolution,
+        for i_field, (leaf, rw, cur_rw, noise, bias, resolution) in enumerate(
+            zip(
+                self._unwrap(measured_slot_0),
+                self._random_walk,
+                self._cur_random_walk,
+                self._noise,
+                self._bias,
+                self._resolution,
+            )
         ):
             if leaf is None or rw is None:
                 continue
-            if self.has_any_random_walk:
-                cur_rw += torch.normal(0.0, rw)
-                leaf += cur_rw
-            if self.has_any_noise:
-                leaf += torch.normal(0.0, noise)
+            if self.has_any_random_walk or self.has_any_noise:
+                k3_field = (i_field * 0x10000) << 3
+                if self.has_any_random_walk:
+                    cur_rw += hash_fill(leaf.shape, self._rng_seed, self._rng_step, k3_field | 3, is_normal=True) * rw
+                    leaf += cur_rw
+                if self.has_any_noise:
+                    leaf += hash_fill(leaf.shape, self._rng_seed, self._rng_step, k3_field | 4, is_normal=True) * noise
             if self.has_any_bias:
                 leaf += bias
             if self.has_any_resolution:

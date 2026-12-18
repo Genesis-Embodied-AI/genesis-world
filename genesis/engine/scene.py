@@ -1776,7 +1776,7 @@ class Scene(BuildableMixin, RBC):
     # ----------------------------------- utilities --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def _reject_unexportable(self) -> None:
+    def _reject_unexportable(self, *, warn_sensors: bool = True) -> None:
         """Raise when the scene holds an emitter or a force field, which no description covers, and warn about what
         'export' leaves out.
         """
@@ -1785,7 +1785,7 @@ class Scene(BuildableMixin, RBC):
         # callback. Every solver holds the same force fields, so one solver names them all.
         rejected_kinds = Counter(type(emitter).__name__ for emitter in self._emitters)
         rejected_kinds.update(type(force_field).__name__ for force_field in self._sim.solvers[0]._added_force_fields)
-        omitted_kinds = Counter(type(sensor).__name__ for sensor in self.sensors)
+        omitted_kinds = Counter(type(sensor).__name__ for sensor in self.sensors) if warn_sensors else Counter()
         if self._visualizer is not None:
             omitted_kinds.update(type(camera).__name__ for camera in self._visualizer.cameras)
         if self._pre_step_callbacks:
@@ -1927,27 +1927,30 @@ class Scene(BuildableMixin, RBC):
             scene._sim.add_entity(desc=desc)
         return scene
 
+    def _build_checkpoint(self, *, warn_sensors: bool) -> SceneCheckpoint:
+        self._reject_unexportable(warn_sensors=warn_sensors)
+        return SceneCheckpoint(
+            scene=self.desc, digest=self._desc_digest, layout=self._layout, sim=self._sim.__getstate__()
+        )
+
     @gs.assert_built
     def __getstate__(self) -> SceneCheckpoint:
         """Return the SceneCheckpoint of this built scene, for '__setstate__' to restore.
 
         The description travels by reference and the arrays as copies made where they live (see 'Solver.__getstate__'),
-        so a save and a restore within one process cost one copy on the device. Pickling a scene reads this record,
-        and unpickling creates and builds the scene, then restores the record. What a description leaves out is left
-        out of a copy the same way, and reported as 'export' reports it.
+        so a save and a restore within one process cost one copy on the device and preserve sensors as well as solvers.
+        Pickling a scene calls '__reduce__', which warns that sensors are omitted because unpickling recreates the scene
+        from its description.
 
         Returns
         -------
         state : SceneCheckpoint
             The scene as its description, the environment layout it was built with, and the state of its simulator.
         """
-        self._reject_unexportable()
-        return SceneCheckpoint(
-            scene=self.desc, digest=self._desc_digest, layout=self._layout, sim=self._sim.__getstate__()
-        )
+        return self._build_checkpoint(warn_sensors=False)
 
     def __reduce__(self):
-        return (self._from_state, (self.__getstate__(),))
+        return (self._from_state, (self._build_checkpoint(warn_sensors=True),))
 
     @gs.assert_built
     def save_checkpoint(self, path: str | os.PathLike) -> None:
@@ -2040,6 +2043,16 @@ class Scene(BuildableMixin, RBC):
         """Create, build and restore the scene a checkpoint describes. '__reduce__' names it as the loader."""
         scene = cls._from_description(state.scene)
         scene.build(**dataclasses.asdict(state.layout))
+        # A description carries no sensor, so a scene recreated from it holds none to restore
+        systems = scene._sim.checkpoint_systems
+        if set(state.sim.solvers) != set(systems):
+            state = dataclasses.replace(
+                state,
+                sim=dataclasses.replace(
+                    state.sim,
+                    solvers={name: record for name, record in state.sim.solvers.items() if name in systems},
+                ),
+            )
         scene.__setstate__(state)
         return scene
 
@@ -2049,9 +2062,9 @@ class Scene(BuildableMixin, RBC):
 
         The scene must be built from the description the state was read from, with the same environment layout, since
         the arrays written back are the ones that build allocates. A state from another layout is rejected, and a state
-        from another build by the names of the arrays that differ. Everything around the state restarts as under
-        'reset': the autograd graph of the rollout, the sensors and the recorders forget the run that led here, and the
-        visualizer redraws, the interactive viewer when a refresh is due.
+        from another build by the names of the arrays that differ. Sensors are restored as recorded, caches and rings
+        included. Everything else restarts as under 'reset': the autograd graph of the rollout and the recorders forget
+        the run that led here, and the visualizer redraws (the interactive viewer when a refresh is due).
 
         Parameters
         ----------

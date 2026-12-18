@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+
 import numpy as np
 import torch
 
@@ -12,7 +14,7 @@ from genesis.engine.solvers.rigid.data import LINKS, DynState
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import TemperatureGrid as TemperatureGridOptions, TemperatureProperties
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 from genesis.utils.ring_buffer import TensorRingBuffer
 
@@ -399,6 +401,8 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
     Its change log records the changes of the temperatures, the state of the sensors that each measurement advances.
     """
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.simulate_all_link_temps = any(sensor.options.simulate_all_link_temperatures for sensor in self._sensors)
         max_raw_contacts = int(self.solver.collider.collider_info.max_raw_contacts[None])
@@ -583,6 +587,15 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
                 torch.mps.synchronize()
         # Cached cell vertices for debug markers, built lazily on first marker update
         self._debug_cells_verts: list[torch.Tensor | None] = [None] * self.n_sensors
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "temperature_info")
+        # `grid_temp` is already yielded via `ground_truth_cache` by SensorArray.data.
+        for item in iter_data(self, "temperature_state"):
+            if item.name != "temperature_state.grid_temp":
+                yield item
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         if self.simulate_all_link_temps:

@@ -242,7 +242,21 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     assert_allclose(
         raster_cam_attached.get_pos(), sphere.get_pos() + torch.tensor((0.0, 2.0, 0.0), device=gs.device), tol=1e-5
     )
-    assert (raster_cam0.read().rgb != shifted_frame).any()
+    offset_frame = raster_cam0.read().rgb.clone()
+    assert (offset_frame != shifted_frame).any()
+
+    # Checkpointing a detached camera restores both its pose offset and renderer transform, and invalidating DERIVED
+    # re-renders from that restored pose rather than the moved pose.
+    checkpoint = scene.__getstate__()
+    raster_cam0.set_pos_offset((-2.0, 0.0, 1.0))
+    moved_frame = raster_cam0.read().rgb.clone()
+    assert (moved_frame != offset_frame).any()
+    scene.__setstate__(checkpoint)
+    assert_allclose(raster_cam0.get_pos(), (2.5, 0.0, 1.0), tol=1e-5)
+    assert_equal(raster_cam0.read().rgb, offset_frame)
+    # Force a fresh render from the restored renderer transform to prove the renderer itself was moved back
+    raster_cam0._array.forget_frames()
+    assert_equal(raster_cam0.read().rgb, offset_frame)
 
 
 @pytest.mark.required

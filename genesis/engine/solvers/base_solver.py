@@ -358,6 +358,9 @@ class CheckpointMixin:
                         self._boundary_items.items_copied.append(item)
                         continue
                     if isinstance(item.array, torch.Tensor):
+                        if item.array.device != gs.device:
+                            self._boundary_items.items_copied.append(item)
+                            continue
                         view = item.array
                     else:
                         try:
@@ -425,13 +428,15 @@ class CheckpointMixin:
             # in this process, which spares checking them against the scene
             items_mask = {}
             if envs_idx is not None:
-                # The saved arrays are written back whole through a mask of the selected environments, which spares
-                # reading their count back from the device (see 'assign_indexed_tensor').
+                # The saved arrays are written back whole through a mask of the selected environments along each
+                # array's environment axis, which spares reading their count back from the device.
                 envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
                 assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), value=True)
                 for item in self._boundary_items.items:
-                    if isinstance(item, ArrayItem):
-                        items_mask[item.name] = (*[slice(None)] * (len(item.array.shape) - 1), envs_mask)
+                    if isinstance(item, ArrayItem) and item.envs_axis is not None:
+                        mask = [slice(None)] * len(item.array.shape)
+                        mask[item.envs_axis] = envs_mask
+                        items_mask[item.name] = tuple(mask)
             if self._boundary_items.views:
                 # The writes wait for the last kernel to be done with the arrays (see qd_to_torch)
                 if gs.backend == gs.metal:
@@ -441,13 +446,17 @@ class CheckpointMixin:
                     torch._foreach_copy_(self._boundary_items.views, values)
                 else:
                     for item, view, value in zip(self._boundary_items.items_viewed, self._boundary_items.views, values):
-                        assign_indexed_tensor(view, items_mask[item.name], value)
+                        if item.name in items_mask:
+                            assign_indexed_tensor(view, items_mask[item.name], value)
             items = self._boundary_items.items_copied
+            if envs_idx is not None:
+                # Non-batched scalars and tensors shared across all environments stay untouched on partial-env restore.
+                items = [item for item in items if isinstance(item, ArrayItem) and item.envs_axis is not None]
             arrays = {item.name: checkpoint.arrays[item.name] for item in items}
             if envs_idx is not None:
                 # The arrays without a view are written whole, their other environments as they stand
                 for item in items:
-                    if isinstance(item, ArrayItem):
+                    if isinstance(item, ArrayItem) and item.name in items_mask:
                         array = data_to_array(item.array, to_torch=True, copy=True)
                         assign_indexed_tensor(array, items_mask[item.name], arrays[item.name])
                         arrays[item.name] = array

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from enum import IntEnum
 from typing import NamedTuple
 
@@ -12,7 +13,7 @@ from genesis.engine.solvers.rigid.data import DynState, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import CrossCouplingAxisType, IMU as IMUOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ENVS, Data, DataKind, eoa, field
+from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, ScalarItem, eoa, field, iter_data
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 from .base_sensor import (
@@ -139,6 +140,8 @@ class IMUReturnType(NamedTuple):
 class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMUReturnType]):
     """Array of all IMU sensors in the scene."""
 
+    is_checkpointable: bool = True
+
     def _build_field_storage(self):
         self.imu_state = IMUState(sizes={"sensors": self.n_sensors, "envs": self.n_envs_})
         gt = self.imu_state.ground_truth
@@ -170,6 +173,12 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         qd_from_torch(self.imu_info.magnetic_field, magnetic_field_env)
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
+
+    @property
+    def data(self) -> Iterator[DataItem | ConfigItem]:
+        yield from super().data
+        yield from iter_data(self, "imu_info")
+        yield ScalarItem("has_any_alignment", DataKind.INFO, self, "has_any_alignment")
 
     def _get_field_specs(self, sensor: Sensor) -> IMUReturnType:
         return IMUReturnType(FieldSpec((3,)), FieldSpec((3,)), FieldSpec((3,)))

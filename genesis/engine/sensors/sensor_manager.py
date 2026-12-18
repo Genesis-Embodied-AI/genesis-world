@@ -224,6 +224,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
         return self._sim
 
     @property
+    def arrays(self) -> dict[str, SensorArray]:
+        """Sensor arrays keyed by the class name of the sensor type each array owns."""
+        return {sensor_cls.__name__: array for sensor_cls, array in self._arrays.items()}
+
+    @property
     def n_sensors(self) -> int:
         return len(self._sensors)
 
