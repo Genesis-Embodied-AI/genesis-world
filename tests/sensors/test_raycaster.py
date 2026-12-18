@@ -151,6 +151,29 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             no_hit_value=-1.0,
         )
     )
+    # A box only the visual target holds lies nearer than min_range, above the ground the collision target holds
+    near_raycaster = graze_sensor.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=gs.sensors.raycaster.GridPattern(
+                resolution=1.0,
+                size=(0.0, 0.0),
+                direction=(0.0, 0.0, -1.0),
+            ),
+            min_range=0.5 * GRAZE_FACE_Z,
+            no_hit_value=-1.0,
+        )
+    )
+    scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+                pos=(-(GRAZE_RANGE + 0.5 * BOX_SIZE), -RAYCAST_GRID_SIZE_X, 0.5 * GRAZE_FACE_Z),
+                collision=False,
+                fixed=True,
+            ),
+            use_visual_raycasting=True,
+        ),
+    )
 
     obstacle_1 = scene.add_entity(
         spec=gs.entities.Rigid(
@@ -220,6 +243,9 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
         assert_allclose(grid_raycaster_min_range.read().distances, grid_distances_ref, tol=gs.EPS)
 
     assert_allclose(graze_raycaster.read().distances, GRAZE_RANGE, tol=gs.EPS)
+    # The closest hit over both targets reads as a miss, its point included
+    assert_equal(near_raycaster.read().distances, -1.0)
+    assert_equal(near_raycaster.read().points, 0.0)
 
     # Validate spherical raycast
     spherical_distances = spherical_raycaster.read().distances
