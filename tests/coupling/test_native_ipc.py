@@ -1081,20 +1081,18 @@ def test_adhesion_sticky_side():
         masks, stencils, normal_sums, normal_norm_sums, normals, is_sticky, ALIGNMENT_MIN, NORM_RATIO_MIN
     )
 
-    # Engaged faces from the oriented volume of the stencil and from the normal of the point against the direction to
-    # its projection on the plane of the triangle, both faces of the point being required where its normal is edge-on
+    # The engaged face of the triangle from the sign of the oriented volume of the stencil, and that of the point from
+    # its normal against the direction from the point to the plane of the triangle, opposite to the volume times the
+    # normal of the triangle, both faces of the point being required where its normal is edge-on
     normals_ref = np.tile(normals_case, (16, 1))
     edges = stencils[:, 2:] - stencils[:, 1:2]
     plane_normals = np.cross(edges[:, 0], edges[:, 1])
-    plane_normals_sq = (plane_normals**2).sum(axis=-1)
     volumes = np.linalg.det(np.stack((edges[:, 0], edges[:, 1], stencils[:, 0] - stencils[:, 1]), axis=1))
     is_degenerate = np.abs(volumes) < 1e-12
-    heights = volumes / np.where(is_degenerate, 1.0, plane_normals_sq)
     is_side_t_negative = volumes < 0.0
-    is_side_p_negative = (normals_ref * plane_normals).sum(axis=-1) * heights > 0.0
-    alignments_ref = (normals_ref * plane_normals).sum(axis=-1) / np.sqrt(
-        np.where(is_degenerate, 1.0, plane_normals_sq)
-    )
+    is_side_p_negative = (normals_ref * plane_normals).sum(axis=-1) * volumes > 0.0
+    plane_normals_norm = np.linalg.norm(plane_normals, axis=-1)
+    alignments_ref = (normals_ref * plane_normals).sum(axis=-1) / np.where(is_degenerate, 1.0, plane_normals_norm)
     is_edge_on = np.abs(alignments_ref) <= ALIGNMENT_MIN
     bits = (masks[:, None] >> np.arange(4)) & 1
     rows = np.arange(len(masks))
