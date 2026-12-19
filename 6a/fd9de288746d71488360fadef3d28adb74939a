@@ -1,0 +1,58 @@
+genesis/ext/pyrender/shaders/point_shadow.vert
+  s_3bcc784db186a4::t_3e99bfd2039295 4-5,7,28
+  s_3bcc784db186a4::t_3eb2706909fd5b 6,8,29,32
+  s_3bcc784db186a4::t_05f9f25c7b4b76 30-31
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_3eb2706909fd5b 249
+  s_3bcc784db186a4::t_31582d2d241718 159
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_69283934f725a9 643-646
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_7567c2834796ae 448-452,454,456,459-463,552-576
+  s_3bcc784db186a4::t_6d4239adcca40d 144
+  s_3bcc784db186a4::t_03df04e48b88cd 14,16,18,90,92-95,257-279,281-283,288-289,295-297,299,305-318,320-327,330-331,333-335,340,466-467,469,586,597-599
+  s_3bcc784db186a4::t_36431286ce88ee 468,470
+  s_3bcc784db186a4::t_4f94e9b0dca5a8 338-339,343-344,348-349
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_c4584f70f16d31 458-459,471-473,483,539-542,557-559,683,687-689,700,716-718,745,752-753,771
+  s_3bcc784db186a4::t_9277d6ad006649 33,142,204,208,227,248,253,273,275,1187,1244,1303,1685-1686,1690,1693,1699-1702,1800
+  s_3bcc784db186a4::t_5dfea246b559a8 1471,1506,1532,1540-1542,1812,1823-1825,1860
+  s_3bcc784db186a4::t_3eb2706909fd5b 1836-1837
+genesis/ext/pyrender/shaders/mesh_depth.vert
+  s_3bcc784db186a4::t_3eb2706909fd5b 25-27,30,44,46-55
+  s_3bcc784db186a4::t_31582d2d241718 8-9,28-29,41,45
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_1263fe5e3f92fb 2421,2430-2442,2485-2486,2488,2491,2498
+  s_3bcc784db186a4::t_a10dc280710cc6 2497
+genesis/ext/pyrender/texture.py
+  s_3bcc784db186a4::t_2d11fdb63d845b 380-441
+  s_3bcc784db186a4::t_8e641675522a49 371-374,376-379
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_325591c4f7ca6c 272-273,276,287,600,616,636
+  s_3bcc784db186a4::t_efbd0400f75a6d 866-868
+  s_3bcc784db186a4::t_4a8d7ec70796e0 12
+  s_3bcc784db186a4::t_09eaf5b634d371 277-280,290-292
+genesis/ext/pyrender/shaders/point_shadow.geom
+  s_3bcc784db186a4::t_3e99bfd2039295 20-22,27-28,44
+  s_3bcc784db186a4::t_3eb2706909fd5b 18-19,23,26,29,43,45-50
+genesis/ext/pyrender/light.py
+  s_3bcc784db186a4::t_2d11fdb63d845b 19,50,61,136-138,141
+genesis/options/vis.py
+  s_3bcc784db186a4::t_69283934f725a9 720-722
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6afd9de288746d71488360fadef3d28adb74939a",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
