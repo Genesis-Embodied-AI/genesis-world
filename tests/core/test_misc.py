@@ -23,7 +23,7 @@ from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, Tracker
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
-from genesis.utils.data import Data, DataKind, Size, field, iter_data
+from genesis.utils.data import ENVS, Data, DataKind, Size, field, iter_data, iter_state_arrays
 from genesis.utils.misc import (
     assign_indexed_tensor,
     broadcast_tensor,
@@ -1398,3 +1398,79 @@ def test_warn_solver_numerical_stability(boxes_size, caplog):
     with caplog.at_level("WARNING"):
         scene.build()
     assert any("too small for the constraint solver" in record.message for record in caplog.records)
+
+
+@pytest.mark.required
+def test_data_kind_inheritance():
+    ITEMS = Size("items")
+
+    class _Leaf(Data):
+        x: qd.Tensor = field(float)
+
+    class _Mid(Data):
+        leaf: _Leaf
+
+    class _OwnKind(Data, kind=DataKind.SCRATCH):
+        val: qd.Tensor = field(float)
+        override_leaf: qd.Tensor = field(float, kind=DataKind.DERIVED)
+
+    class _ConstLeaf(Data):
+        eps: qd.Tensor = field(float, shape=())
+        arr: qd.Tensor = field(float, shape=(ITEMS,))
+
+    class _ConstRoot(Data, kind=DataKind.CONSTANT):
+        sub: _ConstLeaf
+
+    class _Root(Data, kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,)):
+        inherited: _Mid = field(shape=(ITEMS, ENVS))
+        own_kind: _OwnKind = field(shape=(ITEMS, ENVS))
+        field_override: _OwnKind = field(shape=(ITEMS, ENVS), kind=DataKind.INFO, invalidated_by=(StateChange.MODEL,))
+        direct: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
+
+    root = _Root(sizes={"items": 2, "envs": 3})
+    items = {item.name: item for item in iter_data(SimpleNamespace(root=root), "root")}
+
+    # Kind, invalidated_by, and shape propagate into nested Data structs whose own kind is None.
+    assert items["root.inherited.leaf.x"].kind == DataKind.STATE
+    assert items["root.inherited.leaf.x"].invalidated_by == (StateChange.GEOMETRY,)
+    assert items["root.inherited.leaf.x"].envs_axis == 1
+
+    # A nested Data struct declaring its own kind overrides the enclosing default and resets class-level invalidated_by.
+    assert items["root.own_kind.val"].kind == DataKind.SCRATCH
+    assert items["root.own_kind.val"].invalidated_by is None
+    assert items["root.own_kind.override_leaf"].kind == DataKind.DERIVED
+
+    # Field-level kind/invalidated_by override a member's class defaults, while deeper leaf specs still take precedence.
+    assert items["root.field_override.val"].kind == DataKind.INFO
+    assert items["root.field_override.val"].invalidated_by == (StateChange.MODEL,)
+    assert items["root.field_override.override_leaf"].kind == DataKind.DERIVED
+    assert items["root.field_override.override_leaf"].invalidated_by == (StateChange.MODEL,)
+
+    assert items["root.direct"].kind == DataKind.DERIVED
+    assert items["root.direct"].envs_axis == 0
+
+    # iter_state_arrays resolves kinds identically to iter_data (excluding INFO and CONSTANT).
+    state_paths = {path for path, _ in iter_state_arrays(root)}
+    assert state_paths == {
+        ("inherited", "leaf", "x"),
+        ("own_kind", "val"),
+        ("own_kind", "override_leaf"),
+        ("field_override", "override_leaf"),
+        ("direct",),
+    }
+
+    # Nested Data with kind=None inside a CONSTANT root recognizes scalar constants and yields no state arrays.
+    const_root = _ConstRoot(sizes={"items": 2}, values={"sub": {"eps": 1e-4}})
+    const_items = {item.name: item for item in iter_data(SimpleNamespace(c=const_root), "c")}
+    assert const_items["c.sub.eps"].kind == DataKind.CONSTANT
+    assert const_items["c.sub.arr"].kind == DataKind.CONSTANT
+    assert list(iter_state_arrays(const_root)) == []
+
+    # Bare per-env array preserves explicit envs_axis; untyped nested Data raises when no kind is given anywhere.
+    bare = torch.zeros(3, dtype=gs.tc_int, device=gs.device)
+    (bare_item,) = list(iter_data(SimpleNamespace(bare=bare), "bare", DataKind.STATE, envs_axis=0))
+    assert bare_item.envs_axis == 0
+
+    untyped = _Leaf()
+    with pytest.raises(gs.GenesisException, match="gives a kind"):
+        list(iter_data(SimpleNamespace(u=untyped), "u"))
