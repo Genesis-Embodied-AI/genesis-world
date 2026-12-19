@@ -5545,19 +5545,17 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             if i_eq < n_equalities and dyn_info.equalities.eq_type[i_eq, i_b] != gs.EQUALITY_TYPE.JOINT:
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
                 i_con = qd.atomic_add(self.link_equalities.n_constraints_batch[None], 1)
-                _n_rows, point1, point2, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
-                    i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config
-                )
+                eq_rows = func_equality_link_rows(i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config)
                 self.link_equalities.constraints.env_idx[i_con] = i_b
                 self.link_equalities.constraints.equality_idx[i_con] = i_eq
                 self.link_equalities.constraints.link1_idx[i_con] = dyn_info.equalities.eq_obj1id[i_eq, i_b]
                 self.link_equalities.constraints.link2_idx[i_con] = dyn_info.equalities.eq_obj2id[i_eq, i_b]
-                self.link_equalities.constraints.point1[i_con] = point1
-                self.link_equalities.constraints.point2[i_con] = point2
-                self.link_equalities.constraints.lin_dirs[i_con] = lin_dirs
-                self.link_equalities.constraints.ang_dirs[i_con] = ang_dirs
+                self.link_equalities.constraints.point1[i_con] = eq_rows.point1
+                self.link_equalities.constraints.point2[i_con] = eq_rows.point2
+                self.link_equalities.constraints.lin_dirs[i_con] = eq_rows.lin_dirs
+                self.link_equalities.constraints.ang_dirs[i_con] = eq_rows.ang_dirs
                 # The stabilization velocity brings the error of each row to zero over a substep
-                self.link_equalities.constraints.v_hat[i_con] = -errors * dt_inv
+                self.link_equalities.constraints.v_hat[i_con] = -eq_rows.errors * dt_inv
 
     @qd.func
     def func_compute_delassus(

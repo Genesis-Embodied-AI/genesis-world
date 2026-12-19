@@ -252,30 +252,8 @@ def _func_islands_linesearch_and_apply(
                 if is_moved:
                     _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((10 * BLOCK_DIM,), gs.qd_float)
-                # The regime changes of the 'signorini' cost alone, a single slot otherwise (see func_cone_head_kinks in
-                # linesearch.py)
-                sh_kinks = qd.simt.block.SharedArray(
-                    (qd.static(3 * BLOCK_DIM if rigid_config.enable_signorini_contact else 1),), gs.qd_float
-                )
-                sh_alphas = qd.simt.block.SharedArray((3 * BLOCK_DIM,), gs.qd_float)
-                sh_n_alphas = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_is_pending = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_alpha_accepted = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
-                    i_b,
-                    tid,
-                    sh_sums,
-                    sh_kinks,
-                    sh_alphas,
-                    sh_n_alphas,
-                    sh_is_pending,
-                    sh_alpha_accepted,
-                    dyn_state,
-                    island_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
+                    i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
@@ -323,20 +301,8 @@ def _func_islands_update_search_direction(
                     if is_improved:
                         n_iters_left[()] = constraint_state.n_iters_left_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((7 * BLOCK_DIM,), gs.qd_float)
-                sh_is_improved = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-                sh_cg_beta = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_improved = linesearch.func_exit_islands_coop_per_env(
-                    i_b,
-                    tid,
-                    sh_sums,
-                    sh_is_improved,
-                    sh_cg_beta,
-                    island_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
-                    certify=False,
+                    i_b, tid, island_state, constraint_state, rigid_info, rigid_config, certify=False
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_improved
