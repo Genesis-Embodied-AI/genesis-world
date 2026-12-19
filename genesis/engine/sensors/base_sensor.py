@@ -1928,6 +1928,14 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
     ) -> None:
         """Write into selected items of a per-environment table and record a model change."""
         self._check_envs_idx(envs_idx)
+        # A torch tensor is written unchecked, since reading it back would wait on the device holding it. A sequence is
+        # converted to a tensor here rather than by the write, which costs less.
+        if not isinstance(value, torch.Tensor):
+            value_np = np.asarray(value, dtype=gs.np_float)
+            if not np.isfinite(value_np).all():
+                gs.raise_exception(f"Sensor values must be finite; got {value}.")
+            if value_np.ndim > 0:
+                value = torch.as_tensor(value_np, device=gs.device)
         target_idx = (slice(None) if sensors_idx is None else sensors_idx) if col_idx is None else col_idx
         if isinstance(target, torch.Tensor):
             self._write_torch_field(value, target, target_idx, envs_idx)
@@ -2057,9 +2065,6 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        pos_offset = torch.as_tensor(pos_offset, dtype=gs.tc_float, device=gs.device)
-        if not pos_offset.isfinite().all():
-            gs.raise_exception(f"Sensor position offset must be finite; got pos_offset={tensor_to_array(pos_offset)}.")
         self._set_field(pos_offset, self.attachment_info.offsets_pos, sensors_idx, envs_idx)
 
     def set_quat_offset(
@@ -2068,11 +2073,13 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        quat_offset = torch.as_tensor(quat_offset, dtype=gs.tc_float, device=gs.device)
-        if not (quat_offset.isfinite().all(dim=-1) & (torch.linalg.norm(quat_offset, dim=-1) >= gs.EPS)).all():
-            gs.raise_exception(
-                f"Sensor quaternion offset must be finite and nonzero; got quat_offset={tensor_to_array(quat_offset)}."
-            )
+        # A torch tensor is stored as given, since normalizing it on its device would cost as much as the write itself
+        if not isinstance(quat_offset, torch.Tensor):
+            quat_offset = np.asarray(quat_offset, dtype=gs.np_float)
+            quat_norm = np.linalg.norm(quat_offset, axis=-1, keepdims=True)
+            if (quat_norm < gs.EPS).any():
+                gs.raise_exception(f"Sensor quaternion offset must be nonzero; got quat_offset={quat_offset.tolist()}.")
+            quat_offset = quat_offset / quat_norm
         self._set_field(quat_offset, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
 
 
@@ -2186,6 +2193,10 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     ) -> None:
         self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
+        # A torch tensor is written unchecked (see '_set_field')
+        fields = value if self._int_data_cls is not None and isinstance(value, self._int_data_cls) else (value,)
+        if not all(np.isfinite(f).all() for f in fields if f is not None and not isinstance(f, torch.Tensor)):
+            gs.raise_exception(f"Sensor values must be finite; got {value}.")
         resolved = self._resolve_sensors_idx(sensors_idx)
         for i_s in resolved:
             active = [

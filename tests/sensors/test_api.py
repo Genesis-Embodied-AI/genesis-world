@@ -755,6 +755,8 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     # A rejected value leaves the previous one in place
     with pytest.raises(gs.GenesisException, match="imperfection values"):
         imu.set_bias((1.0,) * 10)
+    with pytest.raises(gs.GenesisException, match="finite"):
+        imu.set_bias(float("nan"))
     scene.step()
     assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
     # A device tensor is checked like any other value: a jitter longer than the step is refused

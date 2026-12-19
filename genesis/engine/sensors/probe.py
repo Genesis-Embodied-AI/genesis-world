@@ -12,7 +12,7 @@ import genesis.utils.geom as gu
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
-from genesis.typing import IndexType, NumericType
+from genesis.typing import IndexType
 from genesis.utils.data import (
     ENVS,
     ArrayItem,
@@ -410,23 +410,21 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
     def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
         """Set the per-probe measured-branch contact-depth gain for the selected sensors in the given envs."""
         self._check_envs_idx(envs_idx)
+        gains = value if isinstance(value, torch.Tensor) else np.asarray(value, dtype=gs.np_float)
+        if isinstance(gains, np.ndarray) and gains.min() <= 0.0:
+            gs.raise_exception(f"Probe gain must be positive; got probe_gain={value}.")
         resolved = self._resolve_sensors_idx(sensors_idx)
         probe_sel, total_sel = self._resolve_probes_sel(resolved)
         if not resolved:
             return
-        t = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
-        if not (t.isfinite() & (t > 0.0)).all():
-            gs.raise_exception(f"Probe gain must be finite and positive; got probe_gain={tensor_to_array(t)}.")
-        if not isinstance(value, NumericType):
-            if t.ndim == 0:
-                value = t
-            elif t.numel() == total_sel:
-                value = t.reshape(-1)
-            elif t.ndim >= 2 and math.prod(t.shape[1:]) == total_sel:
+        if gains.ndim > 0:
+            if math.prod(gains.shape) == total_sel:
+                value = gains.reshape(-1)
+            elif gains.ndim >= 2 and math.prod(gains.shape[1:]) == total_sel:
                 # One value per probe for each selected environment, the probes of a grid in its row-major order
-                value = t.reshape((t.shape[0], total_sel))
+                value = gains.reshape((gains.shape[0], total_sel))
             else:
-                gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
+                gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {math.prod(gains.shape)}.")
         self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self.has_any_probe_gain = True
