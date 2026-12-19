@@ -134,6 +134,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     substep_dt: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
+    signorini_extrapolations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
+    extrapolation_ridge: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
+    extrapolation_tolerance_sq: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     ls_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     ls_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     noslip_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
@@ -583,6 +586,7 @@ class RigidConfig(Config):
     # iterate, rather than jointly with it through the coupled cone (see gs.contact_resolution). It implies
     # enable_elliptic_friction, whose rows separate the normal force from the friction disc.
     enable_signorini_contact: bool
+    enable_signorini_extrapolation: bool
     enable_multi_contact: bool
     enable_joint_limit: bool
     box_box_detection: bool
@@ -744,6 +748,9 @@ class RigidData(Data):
                 substep_dt=solver._substep_dt,
                 iterations=options.iterations,
                 tolerance=options.tolerance,
+                signorini_extrapolations=3,
+                extrapolation_ridge=1e-6,
+                extrapolation_tolerance_sq=1e-6,
                 ls_iterations=options.ls_iterations,
                 ls_tolerance=options.ls_tolerance,
                 noslip_iterations=options.noslip_iterations,

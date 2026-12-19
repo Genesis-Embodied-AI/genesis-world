@@ -434,6 +434,7 @@ class KinematicSolver(Solver):
             enable_mujoco_compatibility=False,
             enable_elliptic_friction=False,
             enable_signorini_contact=False,
+            enable_signorini_extrapolation=False,
             enable_multi_contact=False,
             enable_collision=False,
             enable_joint_limit=False,

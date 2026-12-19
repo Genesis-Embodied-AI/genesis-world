@@ -845,6 +845,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_mujoco_compatibility=self._enable_mujoco_compatibility,
             enable_elliptic_friction=self._options.friction_cone == gs.friction_cone.elliptic,
             enable_signorini_contact=self._contact_resolution == gs.contact_resolution.signorini,
+            enable_signorini_extrapolation=(
+                self._contact_resolution == gs.contact_resolution.signorini and self._options.iterations >= 2
+            ),
             enable_torsional_friction=self._options.enable_torsional_friction,
             enable_rolling_friction=self._options.enable_rolling_friction,
             enable_multi_contact=self._enable_multi_contact,

@@ -713,10 +713,19 @@ def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
+@pytest.mark.parametrize(
+    "contact_resolution, iterations",
+    [
+        (gs.contact_resolution.convex, 25),
+        (gs.contact_resolution.signorini, 25),
+        (gs.contact_resolution.signorini, 16),
+    ],
+)
+def test_dofs_force_balance_advanced(contact_resolution, iterations, show_viewer, tol):
     DT = 0.01
-    FORCE_TOL = 2e-4
+    # At 16 Newton steps the cube still has a force imbalance around 0.02 in this grasp. Three guarded
+    # extrapolations bring it below 0.005. Keep the tighter check on the full-budget solves.
+    FORCE_TOL = 5e-3 if iterations == 16 else 2e-4
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -726,6 +735,7 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
             integrator=gs.integrator.Euler,
             friction_cone=gs.friction_cone.elliptic,
             contact_resolution=contact_resolution,
+            iterations=iterations,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.5, 0.0, 0.8),

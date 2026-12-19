@@ -670,7 +670,9 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         How a contact's normal force and friction force are resolved against each other.
         'gs.contact_resolution.signorini' bounds friction against the normal force the contact has developed, so sliding
         never inflates it and a body launched horizontally decelerates at mu * g instead of lifting off, at the cost of
-        extra solver iterations. 'gs.contact_resolution.convex' poses the contact as a single convex program, which
+        extra solver iterations. A Signorini island still iterating at the limit can take up to three additional
+        residual corrections without further Newton factorizations when the budget is at least two iterations.
+        'gs.contact_resolution.convex' poses the contact as a single convex program, which
         converges more predictably on stiff scenes but lets fast sliding buy normal force. See 'gs.contact_resolution'
         for the description of each model. Defaults to None, resolving to 'signorini' with the elliptic cone and the
         Newton solver, and 'convex' otherwise - the pyramidal cone's rows do not separate, and the conjugate gradient

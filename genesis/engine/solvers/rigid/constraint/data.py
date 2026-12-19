@@ -31,6 +31,7 @@ SERIAL = "serial"
 NEWTON = "newton"
 CONE_INCREMENTAL = "cone_incremental"
 SIGNORINI = "signorini"
+EXTRAPOLATION = "extrapolation"
 CONE_FREE_REUSE = "cone_free_reuse"
 NOSLIP = "noslip"
 NOSLIP_COOPERATIVE = "noslip_cooperative"
@@ -193,3 +194,13 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     above_cap_wave_n_islands: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_wave_n_blocks: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_wave_work_idx: qd.Tensor = field(qd.i32, shape=(ABOVE_CAP_WAVE,), labels=MULTIBLOCK_ABOVE_CAP)
+    # Exit extrapolation. Two pre-step states and a trial, kept separate until both residual tests pass.
+    extrapolation_iters: qd.Tensor = field(int, shape=(ENVS,), labels=EXTRAPOLATION)
+    extrapolation_acc: qd.Tensor = field(float, shape=(2, DOFS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    extrapolation_residual: qd.Tensor = field(float, shape=(2, DOFS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_acc: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_Ma: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_qfrc: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_Jaref: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_force: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))
+    trial_active: qd.Tensor = field(bool, shape=(ROWS, ENVS), labels=(COOPERATIVE, EXTRAPOLATION))

@@ -21,7 +21,14 @@ from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynStat
 from genesis.engine.state_change import untracked_launches
 from genesis.grad.bridge import no_grad, replayed_by
 from genesis.utils.data import DataItem, eoa, iter_data
-from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, qd_to_numpy, qd_to_torch
+from genesis.utils.misc import (
+    assign_indexed_tensor,
+    broadcast_tensor,
+    indices_to_mask,
+    qd_isfinite,
+    qd_to_numpy,
+    qd_to_torch,
+)
 
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
@@ -186,6 +193,7 @@ class ConstraintSolver:
                 newton=config.solver_type != gs.constraint_solver.Newton,
                 cone_incremental=not (config.enable_elliptic_friction and config.backend == gs.cpu),
                 signorini=not config.enable_signorini_contact,
+                extrapolation=not config.enable_signorini_extrapolation,
                 cone_free_reuse=not config.enable_cone_free_hessian_reuse,
                 noslip=solver._options.noslip_iterations == 0,
                 noslip_cooperative=not config.enable_cooperative_noslip,
@@ -4579,7 +4587,9 @@ def _func_cone_zone(rows_jaref, cone: qd.template(), rigid_config: qd.template()
 
 
 @qd.func
-def _func_cone_head_load(i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
+def _func_cone_head_load(
+    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template(), trial: qd.template() = False
+):
     """Load the shared per-contact scalars of the elliptic cone whose head (normal) row is i_row.
 
     Returns a struct (efc_D, friction, mu, jaref, latch): the per-row impedances, the per-row friction coefficients
@@ -4594,7 +4604,10 @@ def _func_cone_head_load(i_row: int, i_b: int, constraint_state: ConstraintState
     rows_jaref = qd.Vector.zero(gs.qd_float, CONE_DIM)
     for i in qd.static(range(CONE_DIM)):
         rows_efc_D[i] = constraint_state.efc_D[i_row + i, i_b]
-        rows_jaref[i] = constraint_state.Jaref[i_row + i, i_b]
+        if qd.static(trial):
+            rows_jaref[i] = constraint_state.trial_Jaref[i_row + i, i_b]
+        else:
+            rows_jaref[i] = constraint_state.Jaref[i_row + i, i_b]
     friction = constraint_state.efc_frictionloss[i_row, i_b]
     rows_friction = qd.Vector.zero(gs.qd_float, CONE_DIM)
     for i in qd.static(range(CONE_DIM)):
@@ -4606,7 +4619,10 @@ def _func_cone_head_load(i_row: int, i_b: int, constraint_state: ConstraintState
     latch = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_signorini_contact):
         nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
-        latch = constraint_state.cone_latch[(i_row - nef) // CONE_DIM, i_b]
+        if qd.static(trial):
+            latch = qd.max(-rows_efc_D[0] * rows_jaref[0], 0.0)
+        else:
+            latch = constraint_state.cone_latch[(i_row - nef) // CONE_DIM, i_b]
     return qd.Struct(efc_D=rows_efc_D, friction=rows_friction, mu=mu, jaref=rows_jaref, latch=latch)
 
 
@@ -5176,7 +5192,7 @@ def func_update_constraint_per_env(
             # Beware 'is_active' does not refer to whether a row is active, but whether its quadratic cost is active
             for i_row_ in range(i_row_end - i_row_start):
                 i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
-                cost_sum = cost_sum + _func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
+                cost_sum = cost_sum + func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
 
     # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
     # sizes. A scene holding one island per env gathers every dof over every row, whose loads carry no dependent index.
@@ -5220,9 +5236,30 @@ def func_update_constraint_per_env(
 
 
 @qd.func
-def _func_update_efc_force_per_row(
-    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
-):
+def _func_scalar_force(i_row: int, i_b: int, ne: int, nef: int, Jaref: float, constraint_state: ConstraintState):
+    """Return force, quadratic activity and excess cost of a scalar constraint row."""
+    cost = gs.qd_float(0.0)
+    is_active = True
+    floss_force = gs.qd_float(0.0)
+    if ne <= i_row and i_row < nef:
+        floss = constraint_state.efc_frictionloss[i_row, i_b]
+        diag = constraint_state.diag[i_row, i_b]
+        bound = diag * floss
+        is_neg = Jaref <= -bound
+        is_pos = Jaref >= bound
+        is_active = not (is_neg or is_pos)
+        floss_force = is_neg * floss + is_pos * -floss
+        cost = is_neg * floss * (-0.5 * bound - Jaref)
+        cost = cost + is_pos * floss * (-0.5 * bound + Jaref)
+    elif nef <= i_row:
+        is_active = Jaref < 0
+
+    force = floss_force + (-Jaref * constraint_state.efc_D[i_row, i_b] * is_active)
+    return force, is_active, cost
+
+
+@qd.func
+def func_update_efc_force_per_row(i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
     """Update is_active and efc_force of one (row, env) pair from its Jaref and return the row's extra cost.
 
     The extra cost is what the row adds beyond its quadratic term: the coupled cost of an elliptic cone resolved at its
@@ -5247,26 +5284,11 @@ def _func_update_efc_force_per_row(
             rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
         ):
             constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
-        constraint_state.is_active[i_row, i_b] = True
-        floss_force = gs.qd_float(0.0)
-        if ne <= i_row and i_row < nef:
-            floss = constraint_state.efc_frictionloss[i_row, i_b]
-            diag = constraint_state.diag[i_row, i_b]
-            bound = diag * floss
-            is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
-            is_pos = constraint_state.Jaref[i_row, i_b] >= bound
-            constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
-            floss_force = is_neg * floss + is_pos * -floss
-            cost = is_neg * floss * (-0.5 * bound - constraint_state.Jaref[i_row, i_b])
-            cost = cost + is_pos * floss * (-0.5 * bound + constraint_state.Jaref[i_row, i_b])
-        elif nef <= i_row:
-            constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
-
-        constraint_state.efc_force[i_row, i_b] = floss_force + (
-            -constraint_state.Jaref[i_row, i_b]
-            * constraint_state.efc_D[i_row, i_b]
-            * constraint_state.is_active[i_row, i_b]
+        force, is_active, cost = _func_scalar_force(
+            i_row, i_b, ne, nef, constraint_state.Jaref[i_row, i_b], constraint_state
         )
+        constraint_state.efc_force[i_row, i_b] = force
+        constraint_state.is_active[i_row, i_b] = is_active
     return cost
 
 
@@ -5301,14 +5323,14 @@ def _func_update_efc_force(constraint_state: ConstraintState, rigid_config: qd.t
             for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_row = i_chunk_ * BLOCK_DIM + tid
                 if i_row < n_rows:
-                    _func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
+                    func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
     else:
         qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_row, i_b in qd.ndrange(
             max_rows, B, axes=qd.static((1, 0) if rigid_config.enable_constraint_env_first else None)
         ):
             if i_row < constraint_state.n_rows[i_b]:
-                _func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
+                func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
 
 
 @qd.func
@@ -5520,12 +5542,17 @@ def func_initialize_Jaref(qacc: qd.Tensor, constraint_state: ConstraintState, ri
 
 
 @qd.func
-def _func_initialize_Jaref_per_row(i_row: int, i_b: int, qacc: qd.template(), constraint_state: ConstraintState):
+def _func_initialize_Jaref_per_row(
+    i_row: int, i_b: int, qacc: qd.template(), constraint_state: ConstraintState, trial: qd.template() = False
+):
     Jaref = -constraint_state.aref[i_row, i_b]
     for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
         Jaref = Jaref + constraint_state.jac[i_row, i_d, i_b] * qacc[i_d, i_b]
-    constraint_state.Jaref[i_row, i_b] = Jaref
+    if qd.static(trial):
+        constraint_state.trial_Jaref[i_row, i_b] = Jaref
+    else:
+        constraint_state.Jaref[i_row, i_b] = Jaref
 
 
 @qd.func
@@ -5635,6 +5662,8 @@ def func_solve_init_pre(
     for i_b, tid in qd.ndrange(B, N_LANES):
         if tid == 0:
             constraint_state.is_improved[i_b] = constraint_state.n_rows[i_b] > 0
+            if qd.static(rigid_config.enable_signorini_extrapolation):
+                constraint_state.extrapolation_iters[i_b] = 0
         func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_config)
 
     if qd.static(keep_qacc):
@@ -6018,6 +6047,8 @@ def _kernel_solve_monolith(
                 # Checked at the top so a solve certified converged on its seed runs zero iterations.
                 if not constraint_state.is_improved[i_b]:
                     break
+                if qd.static(rigid_config.enable_signorini_extrapolation):
+                    func_save_extrapolation_per_env(i_b, constraint_state, rigid_info)
                 func_solve_iter_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
         else:
             constraint_state.is_improved[i_b] = False
@@ -6148,6 +6179,312 @@ def func_update_contact_force(
 
 
 @qd.func
+def func_save_extrapolation_per_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
+    """Save accelerations before the penultimate and final steps of an environment still iterating."""
+    i_iter = constraint_state.extrapolation_iters[i_b]
+    i_slot = i_iter - rigid_info.iterations[None] + 2
+    if i_slot >= 0:
+        for i_d in range(constraint_state.qacc.shape[0]):
+            constraint_state.extrapolation_acc[i_slot, i_d, i_b] = constraint_state.qacc[i_d, i_b]
+    constraint_state.extrapolation_iters[i_b] = i_iter + 1
+
+
+@qd.func
+def _func_evaluate_extrapolation(
+    i_b: int,
+    i_island: int,
+    tid: int,
+    i_eval: int,
+    c0: float,
+    c1: float,
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    block_dim: qd.template(),
+):
+    """Evaluate the exact friction discs at the trial acceleration, leaving the accepted state intact."""
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    ne = constraint_state.n_rows_equality[i_b]
+    nef = ne + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef + constraint_state.n_rows_cone[i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    n_dof_chunks = (n_dofs + block_dim - 1) // block_dim
+    n_row_chunks = (n_rows + block_dim - 1) // block_dim
+    for i_chunk_ in range(n_dof_chunks):
+        i_d_ = i_chunk_ * block_dim + tid
+        if i_d_ < n_dofs:
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+            a = constraint_state.qacc[i_d, i_b]
+            if i_eval == 1 or i_eval == 2:
+                a = constraint_state.extrapolation_acc[i_eval - 1, i_d, i_b]
+            elif i_eval >= 3:
+                a = (
+                    a
+                    + c0 * (constraint_state.extrapolation_acc[0, i_d, i_b] - a)
+                    + c1 * (constraint_state.extrapolation_acc[1, i_d, i_b] - a)
+                )
+            constraint_state.trial_acc[i_d, i_b] = a
+    if qd.static(block_dim > 1):
+        qd.simt.block.sync()
+    for i_chunk_ in range(n_row_chunks):
+        i_row_ = i_chunk_ * block_dim + tid
+        if i_row_ < n_rows:
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+            _func_initialize_Jaref_per_row(i_row, i_b, constraint_state.trial_acc, constraint_state, trial=True)
+    if qd.static(block_dim > 1):
+        qd.simt.block.sync()
+    for i_chunk_ in range(n_row_chunks):
+        i_row_ = i_chunk_ * block_dim + tid
+        if i_row_ < n_rows:
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+            if nef <= i_row and i_row < ncone:
+                if (i_row - nef) % CONE_DIM == 0:
+                    cone = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config, trial=True)
+                    forces, _cost, _hessian = _func_disc_middle(cone.jaref, cone, rigid_config)
+                    for i in qd.static(range(CONE_DIM)):
+                        constraint_state.trial_force[i_row + i, i_b] = forces[i]
+                        constraint_state.trial_active[i_row + i, i_b] = False
+            else:
+                force, is_active, _ = _func_scalar_force(
+                    i_row, i_b, ne, nef, constraint_state.trial_Jaref[i_row, i_b], constraint_state
+                )
+                constraint_state.trial_force[i_row, i_b] = force
+                constraint_state.trial_active[i_row, i_b] = is_active
+    if qd.static(block_dim > 1):
+        qd.simt.block.sync()
+    residual_sq = gs.qd_float(0.0)
+    force_sq = gs.qd_float(0.0)
+    load_sq = gs.qd_float(0.0)
+    for i_chunk_ in range(n_dof_chunks):
+        i_d_ = i_chunk_ * block_dim + tid
+        if i_d_ < n_dofs:
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+            Ma = gs.qd_float(0.0)
+            for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+                Ma = Ma + rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.trial_acc[j_d, i_b]
+            qfrc = gs.qd_float(0.0)
+            for i_row_ in range(n_rows):
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                qfrc = qfrc + constraint_state.jac[i_row, i_d, i_b] * constraint_state.trial_force[i_row, i_b]
+            load = dyn_state.dofs.qf_smooth[i_d, i_b]
+            r = Ma - load - qfrc
+            if i_eval < 2:
+                constraint_state.extrapolation_residual[i_eval, i_d, i_b] = r
+            else:
+                constraint_state.trial_Ma[i_d, i_b] = Ma
+                constraint_state.trial_qfrc[i_d, i_b] = qfrc
+            residual_sq = residual_sq + r * r
+            force_sq = force_sq + qfrc * qfrc
+            load_sq = load_sq + load * load
+    if qd.static(block_dim > 1):
+        residual_sq = su.qd_block_sum(residual_sq)
+        force_sq = su.qd_block_sum(force_sq)
+        load_sq = su.qd_block_sum(load_sq)
+    return residual_sq, qd.max(force_sq, load_sq)
+
+
+@qd.func
+def _func_fit_extrapolation(
+    i_b: int,
+    i_island: int,
+    tid: int,
+    i_eval: int,
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    block_dim: qd.template(),
+    accept: bool,
+):
+    """Fit r + [r_old - r, r_recent - r] c to zero using the two most recent alternatives to the accepted state.
+
+    The first fit already has both accelerations. On later fits, keep the newer alternative and the losing
+    acceleration. A rejected proposal still provides a secant without changing the state we return.
+    """
+    g00 = gs.qd_float(0.0)
+    g01 = gs.qd_float(0.0)
+    g11 = gs.qd_float(0.0)
+    b0 = gs.qd_float(0.0)
+    b1 = gs.qd_float(0.0)
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    for i_chunk_ in range((n_dofs + block_dim - 1) // block_dim):
+        i_d_ = i_chunk_ * block_dim + tid
+        if i_d_ < n_dofs:
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+            r = constraint_state.extrapolation_residual[0, i_d, i_b]
+            r_old = constraint_state.extrapolation_residual[1, i_d, i_b]
+            r_recent = (
+                constraint_state.trial_Ma[i_d, i_b]
+                - dyn_state.dofs.qf_smooth[i_d, i_b]
+                - constraint_state.trial_qfrc[i_d, i_b]
+            )
+            if i_eval >= 3:
+                other = constraint_state.trial_acc[i_d, i_b]
+                if accept:
+                    other = constraint_state.qacc[i_d, i_b]
+                    r, r_recent = r_recent, r
+                    constraint_state.extrapolation_residual[0, i_d, i_b] = r
+                constraint_state.extrapolation_acc[0, i_d, i_b] = constraint_state.extrapolation_acc[1, i_d, i_b]
+                constraint_state.extrapolation_acc[1, i_d, i_b] = other
+            constraint_state.extrapolation_residual[1, i_d, i_b] = r_recent
+            d0 = r_old - r
+            d1 = r_recent - r
+            g00 = g00 + d0 * d0
+            g01 = g01 + d0 * d1
+            g11 = g11 + d1 * d1
+            b0 = b0 - d0 * r
+            b1 = b1 - d1 * r
+    if qd.static(block_dim > 1):
+        g00 = su.qd_block_sum(g00)
+        g01 = su.qd_block_sum(g01)
+        g11 = su.qd_block_sum(g11)
+        b0 = su.qd_block_sum(b0)
+        b1 = su.qd_block_sum(b1)
+    # Normalize before computing the determinant. A stationary history gives no direction.
+    trace = g00 + g11
+    c0 = gs.qd_float(0.0)
+    c1 = gs.qd_float(0.0)
+    if trace > 0.0:
+        g00 = g00 / trace + rigid_info.extrapolation_ridge[None]
+        g01 = g01 / trace
+        g11 = g11 / trace + rigid_info.extrapolation_ridge[None]
+        det = g00 * g11 - g01 * g01
+        c0 = (g11 * b0 - g01 * b1) / trace / det
+        c1 = (g00 * b1 - g01 * b0) / trace / det
+    return c0, c1, trace
+
+
+@qd.func
+def func_extrapolate(
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    errno: qd.Tensor,
+):
+    """Start the bounded extrapolation from the last three Newton states.
+
+    Evaluate the endpoint first, then its two predecessors and finally each fitted acceleration. The fit predicts
+    the residual only on an affine branch. Re-evaluate the contact law at the trial before committing any change.
+    """
+    BLOCK_DIM = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
+    B = constraint_state.qacc.shape[1]
+    # The serial arm packs independent environments into the warp.
+    qd.loop_config(name="extrapolate", block_dim=32)
+    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
+        if (
+            constraint_state.extrapolation_iters[i_b] == rigid_info.iterations[None]
+            and constraint_state.n_rows_cone[i_b] > 0
+        ):
+            nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+            ncone = nef + constraint_state.n_rows_cone[i_b]
+            # Each independent island owns its own fit and acceptance test. Settled islands keep their solution.
+            for i_island in range(island_state.n_islands[i_b]):
+                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+                n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+                has_contact = False
+                if constraint_state.island.is_improved[i_island, i_b]:
+                    # The rows of an island are in index order. Stop at the first contact or limit.
+                    for i_row_ in range(n_rows):
+                        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                        if i_row >= nef:
+                            has_contact = i_row < ncone
+                            break
+                if has_contact:
+                    i_d_start = island_state.dof_slices.start[i_island, i_b]
+                    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+                    n_dof_chunks = (n_dofs + BLOCK_DIM - 1) // BLOCK_DIM
+                    n_row_chunks = (n_rows + BLOCK_DIM - 1) // BLOCK_DIM
+                    c0 = gs.qd_float(0.0)
+                    c1 = gs.qd_float(0.0)
+                    best_sq = gs.qd_float(0.0)
+                    scale_sq = gs.qd_float(0.0)
+                    evaluate = True
+                    n_evals = 3 + rigid_info.signorini_extrapolations[None]
+                    for i_eval in range(n_evals):
+                        if evaluate:
+                            residual_sq, trial_scale_sq = _func_evaluate_extrapolation(
+                                i_b,
+                                i_island,
+                                tid,
+                                i_eval,
+                                c0,
+                                c1,
+                                dyn_state,
+                                island_state,
+                                constraint_state,
+                                rigid_info,
+                                rigid_config,
+                                BLOCK_DIM,
+                            )
+                            accept = False
+                            if not (qd_isfinite(residual_sq) and qd_isfinite(trial_scale_sq)):
+                                if tid == 0:
+                                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_FORCE_NAN
+                                evaluate = False
+                            elif i_eval == 0 or i_eval >= 3:
+                                if i_eval >= 3:
+                                    accept = residual_sq < best_sq and residual_sq / best_sq * scale_sq < trial_scale_sq
+                                if i_eval == 0 or accept:
+                                    best_sq = residual_sq
+                                    scale_sq = trial_scale_sq
+                                    evaluate = best_sq > rigid_info.extrapolation_tolerance_sq[None] * scale_sq
+                            if evaluate and i_eval >= 2 and i_eval + 1 < n_evals:
+                                c0, c1, trace = _func_fit_extrapolation(
+                                    i_b,
+                                    i_island,
+                                    tid,
+                                    i_eval,
+                                    dyn_state,
+                                    island_state,
+                                    constraint_state,
+                                    rigid_info,
+                                    BLOCK_DIM,
+                                    accept,
+                                )
+                                evaluate = trace > 0.0
+                                if not (qd_isfinite(trace) and qd_isfinite(c0) and qd_isfinite(c1)):
+                                    if tid == 0:
+                                        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_FORCE_NAN
+                                    evaluate = False
+                            if accept:
+                                for i_chunk_ in range(n_dof_chunks):
+                                    i_d_ = i_chunk_ * BLOCK_DIM + tid
+                                    if i_d_ < n_dofs:
+                                        i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+                                        constraint_state.qacc[i_d, i_b] = constraint_state.trial_acc[i_d, i_b]
+                                        constraint_state.Ma[i_d, i_b] = constraint_state.trial_Ma[i_d, i_b]
+                                        constraint_state.qfrc_constraint[i_d, i_b] = constraint_state.trial_qfrc[
+                                            i_d, i_b
+                                        ]
+                                for i_chunk_ in range(n_row_chunks):
+                                    i_row_ = i_chunk_ * BLOCK_DIM + tid
+                                    if i_row_ < n_rows:
+                                        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                                        constraint_state.Jaref[i_row, i_b] = constraint_state.trial_Jaref[i_row, i_b]
+                                        constraint_state.efc_force[i_row, i_b] = constraint_state.trial_force[
+                                            i_row, i_b
+                                        ]
+                                        constraint_state.is_active[i_row, i_b] = constraint_state.trial_active[
+                                            i_row, i_b
+                                        ]
+                                        if nef <= i_row and i_row < ncone and (i_row - nef) % CONE_DIM == 0:
+                                            i_cone = (i_row - nef) // CONE_DIM
+                                            constraint_state.cone_latch[i_cone, i_b] = constraint_state.trial_force[
+                                                i_row, i_b
+                                            ]
+                                            constraint_state.cone_latch_gap[i_cone, i_b] = 0.0
+
+
+@qd.func
 def func_resolve_post(
     dyn_state: DynState,
     island_state: IslandState,
@@ -6162,6 +6499,8 @@ def func_resolve_post(
 
     The noslip iterations run on the friction forces in between when run_noslip is set.
     """
+    if qd.static(rigid_config.enable_signorini_extrapolation):
+        func_extrapolate(dyn_state, island_state, constraint_state, rigid_info, rigid_config, errno)
     func_update_qacc(dyn_state, constraint_state, rigid_config, errno)
     if qd.static(run_noslip):
         constraint_noslip.func_noslip(

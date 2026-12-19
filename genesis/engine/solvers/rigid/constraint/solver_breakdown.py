@@ -20,55 +20,12 @@ LS_ALPHA_MAX = 1e4
 
 
 @qd.func
-def _func_update_constraint_forces_per_row(
-    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
-):
-    """Update the active flag and the force of one row (see _func_update_moving_constraint_forces_per_row)."""
-    ne = constraint_state.n_rows_equality[i_b]
-    nef = ne + constraint_state.n_rows_frictionloss[i_b]
-    ncone = nef
-    if qd.static(rigid_config.enable_elliptic_friction):
-        ncone = ncone + constraint_state.n_rows_cone[i_b]
-
-    if qd.static(rigid_config.enable_elliptic_friction) and (nef <= i_row and i_row < ncone):
-        # Elliptic cone (one-thread-per-row): only the head thread resolves the coupled rows and writes all of
-        # them; the friction-row threads are no-ops (race-free). The coupled middle-zone cost is discarded here; the
-        # linesearch evaluates the cone cost delta directly.
-        if (i_row - nef) % qd.static(rigid_config.rows_per_contact) == 0:
-            solver.func_cone_update_rows(i_row, i_b, constraint_state, rigid_config)
-    else:
-        if qd.static(
-            rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
-        ):
-            constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
-        constraint_state.is_active[i_row, i_b] = True
-        floss_force = gs.qd_float(0.0)
-
-        if ne <= i_row and i_row < nef:
-            floss = constraint_state.efc_frictionloss[i_row, i_b]
-            diag = constraint_state.diag[i_row, i_b]
-            bound = diag * floss
-            is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
-            is_pos = constraint_state.Jaref[i_row, i_b] >= bound
-            constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
-            floss_force = is_neg * floss + is_pos * -floss
-        elif nef <= i_row:
-            constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
-
-        constraint_state.efc_force[i_row, i_b] = floss_force + (
-            -constraint_state.Jaref[i_row, i_b]
-            * constraint_state.efc_D[i_row, i_b]
-            * constraint_state.is_active[i_row, i_b]
-        )
-
-
-@qd.func
 def _func_update_moving_constraint_forces_per_row(
     i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Update the active flag and the force of one row of an iterating env, a row standing still keeping both."""
     if solver.func_is_row_moving(i_row, i_b, island_state, constraint_state, skip_settled_islands=True):
-        _func_update_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
+        solver.func_update_efc_force_per_row(i_row, i_b, constraint_state, rigid_config)
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
     ):
@@ -234,6 +191,10 @@ def _func_islands_linesearch_and_apply(
             constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
             n_iters_left[()] = 0
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+            if qd.static(rigid_config.enable_signorini_extrapolation):
+                if tid == 0:
+                    solver.func_save_extrapolation_per_env(i_b, constraint_state, rigid_info)
+                qd.simt.block.sync()
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
                 is_moved = linesearch.func_search_single_island_per_env(
