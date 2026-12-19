@@ -179,7 +179,7 @@ class MESH_REFINE_MODE(IntEnum):
     NONE = auto()
     # Watertight curved mesh refined only when its SDF cells are coarse relative to the paired geometry
     CURVED = auto()
-    # Watertight flat polyhedron always refined with exact LBVH closest-triangle queries and edge tracing
+    # Watertight polyhedron with sharp creases always refined with exact LBVH closest-triangle queries
     FLAT = auto()
 
 
@@ -197,8 +197,6 @@ class NONCONVEX_PAIR_FLAG(IntFlag):
     REFINE_A = auto()
     # Enable exact LBVH closest-triangle refinement when testing against canonical geom b (phase 0)
     REFINE_B = auto()
-    # Both canonical geoms are flat polyhedra, planes, or boxes (enables edge-edge corner tracing)
-    IS_FLAT_PAIR = auto()
 
 
 class CONTACT_SLOT(IntEnum):

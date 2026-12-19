@@ -1074,7 +1074,6 @@ class Collider:
             gs.GEOM_TYPE.CAPSULE,
             gs.GEOM_TYPE.CYLINDER,
         )
-        flat_types = (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.BOX)
         valid_pairs_flags = np.zeros((self._n_valid_geom_pairs,), dtype=gs.np_int)
         if self._nonconvex_pair_mask.any():
             pairs_sorted = np.sort(self._valid_geom_pairs[self._nonconvex_pair_mask], axis=1)
@@ -1091,30 +1090,33 @@ class Collider:
             type_a, type_b = self._geoms_type[ga], self._geoms_type[gb]
             mode_a, mode_b = geoms_refine_mode[ga], geoms_refine_mode[gb]
 
-            is_flat_pair_mask = (np.isin(type_a, flat_types) | (mode_a == MESH_REFINE_MODE.FLAT)) & (
-                np.isin(type_b, flat_types) | (mode_b == MESH_REFINE_MODE.FLAT)
-            )
+            is_flat_plane_mask = (type_b == gs.GEOM_TYPE.PLANE) & (mode_a == MESH_REFINE_MODE.FLAT)
             is_smooth_pair_mask = np.isin(type_a, smooth_types) | np.isin(type_b, smooth_types)
             is_refine_b_mask = (type_b == gs.GEOM_TYPE.MESH) & (
                 (mode_b == MESH_REFINE_MODE.FLAT)
-                | ((mode_b == MESH_REFINE_MODE.CURVED) & (geoms_h_max[gb] > coarse_sdf_diag_ratio * geoms_diag[ga]))
+                | (
+                    (mode_b == MESH_REFINE_MODE.CURVED)
+                    & ((type_a == gs.GEOM_TYPE.BOX) | (geoms_h_max[gb] > coarse_sdf_diag_ratio * geoms_diag[ga]))
+                )
             )
             is_refine_a_mask = (
                 (type_a == gs.GEOM_TYPE.MESH)
                 & (type_b != gs.GEOM_TYPE.PLANE)
                 & (
                     (mode_a == MESH_REFINE_MODE.FLAT)
-                    | ((mode_a == MESH_REFINE_MODE.CURVED) & (geoms_h_max[ga] > coarse_sdf_diag_ratio * geoms_diag[gb]))
+                    | (
+                        (mode_a == MESH_REFINE_MODE.CURVED)
+                        & ((type_b == gs.GEOM_TYPE.BOX) | (geoms_h_max[ga] > coarse_sdf_diag_ratio * geoms_diag[gb]))
+                    )
                 )
             )
-            is_refined_mask = is_smooth_pair_mask | is_flat_pair_mask | is_refine_a_mask | is_refine_b_mask
+            is_refined_mask = is_smooth_pair_mask | is_flat_plane_mask | is_refine_a_mask | is_refine_b_mask
 
             flags = np.full(len(g0), NONCONVEX_PAIR_FLAG.IS_NONCONVEX, dtype=gs.np_int)
             flags |= np.where(is_swap_mask, NONCONVEX_PAIR_FLAG.SWAP, 0)
             flags |= np.where(is_refined_mask, NONCONVEX_PAIR_FLAG.IS_REFINED, 0)
             flags |= np.where(is_refine_a_mask, NONCONVEX_PAIR_FLAG.REFINE_A, 0)
             flags |= np.where(is_refine_b_mask, NONCONVEX_PAIR_FLAG.REFINE_B, 0)
-            flags |= np.where(is_flat_pair_mask, NONCONVEX_PAIR_FLAG.IS_FLAT_PAIR, 0)
             valid_pairs_flags[self._nonconvex_pair_mask] = flags
 
         return _NonconvexData(
