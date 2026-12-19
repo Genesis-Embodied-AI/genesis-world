@@ -714,18 +714,19 @@ def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "contact_resolution, iterations",
+    "contact_resolution, iterations, force_tol",
     [
-        (gs.contact_resolution.convex, 25),
-        (gs.contact_resolution.signorini, 25),
-        (gs.contact_resolution.signorini, 16),
+        (gs.contact_resolution.convex, 25, 2e-4),
+        (gs.contact_resolution.signorini, 25, 2e-4),
+        # At 16 steps the correction brings the cube's imbalance down from 0.020 to 0.003. At 10 a trial
+        # improves the exact contact residual but more than doubles the imbalance of the reported forces
+        # from 0.069 to 0.146. The guard must reject it.
+        (gs.contact_resolution.signorini, 16, 5e-3),
+        (gs.contact_resolution.signorini, 10, 9e-2),
     ],
 )
-def test_dofs_force_balance_advanced(contact_resolution, iterations, show_viewer, tol):
+def test_dofs_force_balance_advanced(contact_resolution, iterations, force_tol, show_viewer, tol):
     DT = 0.01
-    # At 16 Newton steps the cube still has a force imbalance around 0.02 in this grasp. Three guarded
-    # extrapolations bring it below 0.005. Keep the tighter check on the full-budget solves.
-    FORCE_TOL = 5e-3 if iterations == 16 else 2e-4
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -799,7 +800,7 @@ def test_dofs_force_balance_advanced(contact_resolution, iterations, show_viewer
     for entity, vel in zip((cube, hand), vel_prev):
         acc = (entity.get_dofs_velocity() - vel) / DT
         assert_allclose(acc, entity.get_dofs_acc(), tol=tol)
-        assert_allclose(entity.get_mass_mat() @ acc, entity.get_dofs_force(), tol=FORCE_TOL)
+        assert_allclose(entity.get_mass_mat() @ acc, entity.get_dofs_force(), tol=force_tol)
 
 
 @pytest.mark.required

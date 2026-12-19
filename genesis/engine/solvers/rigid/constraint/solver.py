@@ -6257,6 +6257,7 @@ def _func_evaluate_extrapolation(
                 constraint_state.trial_active[i_row, i_b] = is_active
     if qd.static(block_dim > 1):
         qd.simt.block.sync()
+    max_imbalance = gs.qd_float(0.0)
     residual_sq = gs.qd_float(0.0)
     force_sq = gs.qd_float(0.0)
     load_sq = gs.qd_float(0.0)
@@ -6273,6 +6274,11 @@ def _func_evaluate_extrapolation(
                 qfrc = qfrc + constraint_state.jac[i_row, i_d, i_b] * constraint_state.trial_force[i_row, i_b]
             load = dyn_state.dofs.qf_smooth[i_d, i_b]
             r = Ma - load - qfrc
+            # At the Newton endpoint the latched forces can differ from the exact contact law.
+            imbalance = r
+            if i_eval == 0:
+                imbalance = Ma - load - constraint_state.qfrc_constraint[i_d, i_b]
+            max_imbalance = qd.max(max_imbalance, qd.abs(imbalance))
             if i_eval < 2:
                 constraint_state.extrapolation_residual[i_eval, i_d, i_b] = r
             else:
@@ -6285,7 +6291,8 @@ def _func_evaluate_extrapolation(
         residual_sq = su.qd_block_sum(residual_sq)
         force_sq = su.qd_block_sum(force_sq)
         load_sq = su.qd_block_sum(load_sq)
-    return residual_sq, qd.max(force_sq, load_sq)
+        max_imbalance = su.qd_block_max(max_imbalance)
+    return residual_sq, qd.max(force_sq, load_sq), max_imbalance
 
 
 @qd.func
@@ -6405,13 +6412,14 @@ def func_extrapolate(
                     n_row_chunks = (n_rows + BLOCK_DIM - 1) // BLOCK_DIM
                     c0 = gs.qd_float(0.0)
                     c1 = gs.qd_float(0.0)
+                    best_imbalance = gs.qd_float(0.0)
                     best_sq = gs.qd_float(0.0)
                     scale_sq = gs.qd_float(0.0)
                     evaluate = True
                     n_evals = 3 + rigid_info.signorini_extrapolations[None]
                     for i_eval in range(n_evals):
                         if evaluate:
-                            residual_sq, trial_scale_sq = _func_evaluate_extrapolation(
+                            residual_sq, trial_scale_sq, max_imbalance = _func_evaluate_extrapolation(
                                 i_b,
                                 i_island,
                                 tid,
@@ -6426,14 +6434,21 @@ def func_extrapolate(
                                 BLOCK_DIM,
                             )
                             accept = False
-                            if not (qd_isfinite(residual_sq) and qd_isfinite(trial_scale_sq)):
+                            if not (
+                                qd_isfinite(residual_sq) and qd_isfinite(trial_scale_sq) and qd_isfinite(max_imbalance)
+                            ):
                                 if tid == 0:
                                     errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_FORCE_NAN
                                 evaluate = False
                             elif i_eval == 0 or i_eval >= 3:
                                 if i_eval >= 3:
-                                    accept = residual_sq < best_sq and residual_sq / best_sq * scale_sq < trial_scale_sq
+                                    accept = (
+                                        max_imbalance <= best_imbalance
+                                        and residual_sq < best_sq
+                                        and residual_sq / best_sq * scale_sq < trial_scale_sq
+                                    )
                                 if i_eval == 0 or accept:
+                                    best_imbalance = max_imbalance
                                     best_sq = residual_sq
                                     scale_sq = trial_scale_sq
                                     evaluate = best_sq > rigid_info.extrapolation_tolerance_sq[None] * scale_sq
