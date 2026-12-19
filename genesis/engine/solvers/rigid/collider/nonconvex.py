@@ -250,39 +250,6 @@ def _func_map_hit_to_cone(
 
 
 @qd.func
-def _func_tri_cover_radius_sq(v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.types.vector(3)) -> float:
-    """Return a conservative squared upper bound on the max distance from any triangle point to its nearest vertex."""
-    e0_sq = (v1 - v0).norm_sqr()
-    e1_sq = (v2 - v1).norm_sqr()
-    e2_sq = (v0 - v2).norm_sqr()
-    side_max_sq = e0_sq
-    side_1_sq = e1_sq
-    side_2_sq = e2_sq
-    if e1_sq >= e0_sq and e1_sq >= e2_sq:
-        side_max_sq, side_1_sq, side_2_sq = e1_sq, e0_sq, e2_sq
-    elif e2_sq >= e0_sq:
-        side_max_sq, side_1_sq, side_2_sq = e2_sq, e0_sq, e1_sq
-    # Every point in the triangle lies within side_max of all vertices, so side_max_sq is a safe fallback on degeneracy
-    r_sq = side_max_sq
-    if side_1_sq + side_2_sq <= side_max_sq:
-        denom_1_sq = (side_2_sq + side_max_sq - side_1_sq) ** 2
-        denom_2_sq = (side_1_sq + side_max_sq - side_2_sq) ** 2
-        if denom_1_sq > 0.0 and denom_2_sq > 0.0:
-            r_sq = qd.min(
-                qd.max(
-                    side_max_sq * side_2_sq**2 / denom_1_sq,
-                    side_max_sq * side_1_sq**2 / denom_2_sq,
-                ),
-                side_max_sq,
-            )
-    else:
-        area2_sq = (v1 - v0).cross(v2 - v0).norm_sqr()
-        if area2_sq > 0.0:
-            r_sq = qd.min((side_1_sq * side_2_sq * side_max_sq) / (4.0 * area2_sq), side_max_sq)
-    return r_sq
-
-
-@qd.func
 def _func_fw_triangle_vs_sdf(
     j_gb: int,
     v0: qd.types.vector(3),
@@ -336,18 +303,8 @@ def _func_fw_triangle_vs_sdf(
             sd_v2 = v2.norm() - radius_sph
             is_cand = True
     else:
-        # Longest-edge midpoint gives a tighter enclosing ball (0.5*L vs 2/3*L on obtuse/fan triangles) than centroid
-        e01_sq = (v1 - v0).norm_sqr()
-        e12_sq = (v2 - v1).norm_sqr()
-        e20_sq = (v0 - v2).norm_sqr()
-        tri_center = 0.5 * (v0 + v1)
-        i_long = 0
-        if e12_sq >= e01_sq and e12_sq >= e20_sq:
-            tri_center = 0.5 * (v1 + v2)
-            i_long = 1
-        elif e20_sq >= e01_sq:
-            tri_center = 0.5 * (v2 + v0)
-            i_long = 2
+        # Symmetric centroid keeps flat-resting ties centered on the triangle (no bias toward one edge)
+        tri_center = (v0 + v1 + v2) * (1.0 / 3.0)
         tri_radius = qd.sqrt(
             qd.max(qd.max((v0 - tri_center).norm_sqr(), (v1 - tri_center).norm_sqr()), (v2 - tri_center).norm_sqr())
         )
@@ -366,11 +323,11 @@ def _func_fw_triangle_vs_sdf(
                 is_passed_fast = False
 
         if is_passed_fast:
-            # Single-call-site state machine: state == 0 evaluates seeds (eval_grad=False) — longest-edge midpoint
-            # tri_center, vertices, and on large faces the remaining two edge midpoints and interior hint so a long edge
-            # bridging a narrow rim cannot miss its minimum; state == 1 fetches initial gradient at best seed; state ==
-            # 2 probes alpha_try; state == 3 probes quadratic alpha_quad (carrying grad_cand directly into next iter).
-            n_seeds = 7 if (qd.static(is_curved_only) or tri_radius > hint_min_radius) else 4
+            # Single-call-site state machine: state == 0 evaluates seeds (eval_grad=False) — centroid, vertices, and on
+            # large faces the three edge midpoints and interior hint so a long edge bridging a narrow rim cannot miss
+            # its minimum; state == 1 fetches initial gradient at best seed; state == 2 probes alpha_try; state == 3
+            # probes quadratic alpha_quad (carrying grad_cand directly into the next iteration).
+            n_seeds = 8 if (qd.static(is_curved_only) or tri_radius > hint_min_radius) else 4
             state = 0
             i_seed = 0
             i_iter = 0
@@ -383,7 +340,7 @@ def _func_fw_triangle_vs_sdf(
             grad_cand = qd.Vector.zero(gs.qd_float, 3)
             has_grad = False
 
-            for _ in range(7 + 1 + 2 * N_FW_ITERS):
+            for _ in range(8 + 1 + 2 * N_FW_ITERS):
                 is_eval_grad = state > 0
                 sd_eval = 0.0
                 grad_eval = qd.Vector.zero(gs.qd_float, 3)
@@ -409,20 +366,6 @@ def _func_fw_triangle_vs_sdf(
                         sd_best = sd_eval
                         pos_min = pos_eval
                     i_seed = i_seed + 1
-                    if i_seed == 4 and is_cull_valid and sd_best > accept_margin:
-                        # Exact 4-ball cover cull on the two sub-triangles sharing longest-edge midpoint tri_center:
-                        # if sd - accept_margin >= r_cover at every vertex of both sub-triangles, 1-Lipschitzness
-                        # guarantees sd >= accept_margin everywhere on the triangle.
-                        va = v0 if i_long == 0 else (v1 if i_long == 1 else v2)
-                        vb = v1 if i_long == 0 else (v2 if i_long == 1 else v0)
-                        vc = v2 if i_long == 0 else (v0 if i_long == 1 else v1)
-                        r_cov_sq = qd.max(
-                            _func_tri_cover_radius_sq(va, tri_center, vc),
-                            _func_tri_cover_radius_sq(tri_center, vb, vc),
-                        )
-                        sd_margin = sd_best - accept_margin
-                        if sd_margin**2 >= r_cov_sq:
-                            break
                     if i_seed < n_seeds:
                         if i_seed == 1:
                             pos_eval = v0
@@ -431,17 +374,11 @@ def _func_fw_triangle_vs_sdf(
                         elif i_seed == 3:
                             pos_eval = v2
                         elif i_seed == 4:
-                            pos_eval = (
-                                0.5 * (v1 + v2)
-                                if i_long == 0
-                                else (0.5 * (v2 + v0) if i_long == 1 else 0.5 * (v0 + v1))
-                            )
+                            pos_eval = 0.5 * (v0 + v1)
                         elif i_seed == 5:
-                            pos_eval = (
-                                0.5 * (v2 + v0)
-                                if i_long == 0
-                                else (0.5 * (v0 + v1) if i_long == 1 else 0.5 * (v1 + v2))
-                            )
+                            pos_eval = 0.5 * (v1 + v2)
+                        elif i_seed == 6:
+                            pos_eval = 0.5 * (v2 + v0)
                         else:
                             pos_eval = closest_point_on_triangle(seed_hint_b, v0, v1, v2)
                     else:
@@ -505,11 +442,7 @@ def _func_fw_triangle_vs_sdf(
                         state = 2
 
             if has_grad and sd_best < accept_margin:
-                if qd.static(is_curved_only):
-                    if sd_best < qd.min(qd.min(sd_v0, sd_v1), sd_v2) - 1e-6 * geom_scale:
-                        is_cand = True
-                else:
-                    is_cand = True
+                is_cand = True
 
     return is_cand, pos_min, sd_best, grad_min, sd_v0, sd_v1, sd_v2
 
@@ -1667,6 +1600,8 @@ def _func_merge_existing_slot_contact(
     i_c_ex_: int,
     i_ga: int,
     i_b: int,
+    n_existing: int,
+    tol_sq: float,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     center_a_local: qd.types.vector(3),
@@ -1676,7 +1611,7 @@ def _func_merge_existing_slot_contact(
     collider_state: ColliderState,
     is_ex_half_merged: bool,
 ):
-    """Merge any large-face slot colliding with an existing vertex-pass contact in place and seed dedup pos."""
+    """Merge a large-face slot colliding with an existing vertex-pass contact unless blending creates a duplicate."""
     MIN_MEAN_NORMAL_NORM = qd.static(0.1)
     i_c = sh_emit_idx[i_c_ex_]
     c_pos_w = collider_state.contact_data.pos[i_c, i_b]
@@ -1713,14 +1648,20 @@ def _func_merge_existing_slot_contact(
         )
         normal_norm = normal_blended.norm()
         if normal_norm > MIN_MEAN_NORMAL_NORM:
-            collider_state.contact_data.pos[i_c, i_b] = pos_blended
-            collider_state.contact_data.normal[i_c, i_b] = normal_blended / normal_norm
-            collider_state.contact_data.penetration[i_c, i_b] = qd.max(c_pen, pen_slot)
-            c_pos_w = pos_blended
+            is_dup = False
+            for i_other_ in range(n_existing):
+                if i_other_ != i_c_ex_:
+                    other_pos = qd.Vector([sh_emit_pos[i_other_, j] for j in qd.static(range(3))], dt=gs.qd_float)
+                    if (pos_blended - other_pos).norm_sqr() < tol_sq:
+                        is_dup = True
+            if not is_dup:
+                collider_state.contact_data.pos[i_c, i_b] = pos_blended
+                collider_state.contact_data.normal[i_c, i_b] = normal_blended / normal_norm
+                collider_state.contact_data.penetration[i_c, i_b] = qd.max(c_pen, pen_slot)
+                for j in qd.static(range(3)):
+                    sh_emit_pos[i_c_ex_, j] = pos_blended[j]
         sh_slots[i_slot_ex, CONTACT_SLOT.W] = 0.0
         sh_slots[i_slot_ex, CONTACT_SLOT.PEN] = 0.0
-    for j in qd.static(range(3)):
-        sh_emit_pos[i_c_ex_, j] = c_pos_w[j]
 
 
 @qd.func
@@ -1960,14 +1901,30 @@ def _func_curved_faces_pair_loop(
                             for i_cone in range(26):
                                 _func_merge_cone_halves(i_cone, sh_slots)
 
-                    # Each existing contact from the vertex pass lies in a distinct convex cone-quadrant slot.
+                    # Seed dedup buffer with existing vertex-pass contacts before merging colliding large-face slots
+                    # sequentially so an in-place blend cannot move one contact within tol of another existing contact.
                     for i_chunk_ in range((n_existing + BLOCK_DIM - 1) // BLOCK_DIM):
                         i_c_ex_ = i_chunk_ * BLOCK_DIM + tid
                         if i_c_ex_ < n_existing:
+                            i_c = sh_emit_idx[i_c_ex_]
+                            c_pos_w = collider_state.contact_data.pos[i_c, i_b]
+                            for j in qd.static(range(3)):
+                                sh_emit_pos[i_c_ex_, j] = c_pos_w[j]
+                    if qd.static(is_coop):
+                        qd.simt.block.sync()
+
+                    is_merge_owner = True
+                    if qd.static(is_coop):
+                        is_merge_owner = tid == 0
+                    if is_merge_owner:
+                        tol_sq = tol**2
+                        for i_c_ex_ in range(n_existing):
                             _func_merge_existing_slot_contact(
                                 i_c_ex_,
                                 i_ga,
                                 i_b,
+                                n_existing,
+                                tol_sq,
                                 pos_a,
                                 quat_a,
                                 center_a_local,
