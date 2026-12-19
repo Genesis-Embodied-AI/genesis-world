@@ -2843,6 +2843,23 @@ def test_glass_tint(renderer, show_viewer):
         transmittance = 1.0 - coverage + coverage * transmittance
         assert_allclose(patch_pair, patch_alone + transmittance**2 * patch_board, atol=0.5)
 
+    # The glass encloses the water, but its centre lies behind the centre of the water. Drawing
+    # the glass first must still show the water through the front face and report that face's depth.
+    board.set_pos(PARKED)
+    glass.set_pos((0.58, 1.5, 0.5))
+    liquid.deactivate()
+    scene.step()
+    glass_rgb, glass_depth, *_ = cam_liquid.render(depth=True)
+    liquid.activate()
+    scene.step()
+    filled_rgb, filled_depth, *_ = cam_liquid.render(depth=True)
+    rgb, *_ = cam_liquid.render()
+    assert_equal(filled_rgb, rgb)
+    assert_allclose(filled_depth[..., CENTRE, CENTRE], glass_depth[..., CENTRE, CENTRE], atol=1e-5)
+    red_empty = tensor_to_array(glass_rgb)[..., CENTRE, CENTRE, 0].mean(axis=(-2, -1))
+    red_filled = tensor_to_array(filled_rgb)[..., CENTRE, CENTRE, 0].mean(axis=(-2, -1))
+    assert (red_filled < red_empty).all()
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
