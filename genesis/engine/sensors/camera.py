@@ -28,7 +28,7 @@ from genesis.utils.geom import (
     transform_by_trans_quat,
     transform_quat_by_quat,
 )
-from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
+from genesis.utils.misc import indices_to_mask, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer, RasterizerContext
 
