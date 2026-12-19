@@ -449,11 +449,11 @@ def _func_sdf_local(
             if out_len > eps:
                 grad_mesh = sign_xyz * (box_pos / out_len)
             elif box_dist[0] >= box_dist[1] and box_dist[0] >= box_dist[2]:
-                grad_mesh[0] = sign_xyz[0]
+                grad_mesh = qd.Vector([sign_xyz[0], 0.0, 0.0], dt=gs.qd_float)
             elif box_dist[1] >= box_dist[2]:
-                grad_mesh[1] = sign_xyz[1]
+                grad_mesh = qd.Vector([0.0, sign_xyz[1], 0.0], dt=gs.qd_float)
             else:
-                grad_mesh[2] = sign_xyz[2]
+                grad_mesh = qd.Vector([0.0, 0.0, sign_xyz[2]], dt=gs.qd_float)
     else:
         pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
         if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):

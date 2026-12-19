@@ -894,14 +894,17 @@ class ConfigItem(NamedTuple):
     config: object
 
 
-def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterator[DataItem | ConfigItem]:
+def iter_data(
+    owner: object, attr: str, kind: DataKind | None = None, *, envs_axis: int | None = None
+) -> Iterator[DataItem | ConfigItem]:
     """Yield the data of an attribute, one item per array if it is a struct, named by the fields reaching it.
 
     The attribute is 'attr' of 'owner', and an item of a struct is named by 'attr' and the fields reaching it, joined
     with dots. Structs are dataclasses and named tuples, nested to any depth, whose arrays take the kind of their field
     (see 'field') else that of their struct. A quadrants array carrying gradients yields them as one more item named
     'grad'. A Python native scalar of an object outside any struct, such as a flag, yields an item of the given kind,
-    which a restore sets back. A static config yields a ConfigItem. Anything else raises.
+    which a restore sets back. A static config yields a ConfigItem. `envs_axis` gives the environment axis of a bare
+    array outside any struct. Anything else raises.
     """
     # The attributes left to walk, depth first in declaration order, each with the kind, the categories it is
     # invalidated by and the shape that it inherits, its name and the category of its field.
@@ -918,12 +921,16 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
             if kind is None:
                 gs.raise_exception(f"'{attr}' holds an array that no struct or annotation gives a kind.")
             # A placeholder holds none of the dimensions of its field, and a size given as () drops its own (see 'Data')
-            envs_axis = None
-            if shape is not None and len(shape) == len(value.shape):
-                envs_axis = next((i for i, dim in enumerate(shape) if dim is ENVS), None)
-            yield ArrayItem(name, kind, value, change, invalidated_by, envs_axis)
+            item_envs_axis = envs_axis
+            if shape is not None:
+                item_envs_axis = (
+                    next((i for i, dim in enumerate(shape) if dim is ENVS), None)
+                    if len(shape) == len(value.shape)
+                    else None
+                )
+            yield ArrayItem(name, kind, value, change, invalidated_by, item_envs_axis)
             if not isinstance(value, torch.Tensor) and value.has_grad():
-                yield ArrayItem(f"{name}.grad", kind, value.grad)
+                yield ArrayItem(f"{name}.grad", kind, value.grad, envs_axis=item_envs_axis)
         elif dataclasses.is_dataclass(value) or isinstance(value, tuple):
             if shape is None and isinstance(value, Data):
                 shape = type(value)._shape

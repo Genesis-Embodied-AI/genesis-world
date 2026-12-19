@@ -763,7 +763,7 @@ def two_tori_mjcfs(asset_tmp_path):
         body = ET.SubElement(worldbody, "body", name="body")
         ET.SubElement(body, "freejoint")
         ET.SubElement(body, "geom", name="torus_a", type="mesh", mesh="torus_a")
-        ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.1")
+        ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.04")
         ET.SubElement(body, "geom", name="cap", type="box", size="0.02 0.02 0.02", pos="0 0 0.2", friction="0.5")
         ET.SubElement(body, "geom", name="tet", type="mesh", mesh="tet", pos="0 0 0.3", friction="0.8")
         if mjcf_path is None:

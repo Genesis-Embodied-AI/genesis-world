@@ -945,7 +945,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         yield from iter_data(self.data_manager, "fem_info")
         yield from iter_data(self.data_manager, "fem_state")
         yield from iter_data(self, "vertex_constraints")
-        yield from iter_data(self.data_manager, "errno", DataKind.STATE)
+        yield from iter_data(self.data_manager, "errno", DataKind.STATE, envs_axis=0)
         yield from iter_data(self, "fem_config")
 
     # ------------------------------------------------------------------------------------

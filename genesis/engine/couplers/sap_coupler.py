@@ -1811,7 +1811,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # A coupler whose build failed holds no array
         if self.sap_data is None:
             return
-        yield from iter_data(self.sap_data, "errno", DataKind.STATE)
+        yield from iter_data(self.sap_data, "errno", DataKind.STATE, envs_axis=0)
         if self._enable_lagged_friction:
             yield from iter_data(self.sap_data, "lagged_friction")
 

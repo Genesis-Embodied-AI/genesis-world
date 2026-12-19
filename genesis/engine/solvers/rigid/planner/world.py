@@ -128,7 +128,6 @@ def func_world_signed_distance_gradient(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     sdf_info: sdf_utils.SDFInfo,
-    collider_config: qd.template(),
     planner_config: qd.template(),
 ):
     """Compute the unit-norm world-frame signed distance gradient pointing away from an obstacle geom."""
@@ -187,10 +186,7 @@ def func_world_signed_distance_gradient(
         grad = gu.qd_transform_by_quat(grad_local, g_quat)
     else:
         if qd.static(planner_config.has_sdf_obstacles):
-            grad = sdf_utils.func_grad_world_local(
-                i_g, x, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
-            )
-            grad_norm = grad.norm()
-            if grad_norm > EPS:
-                grad = grad / grad_norm
+            grad_sdf = sdf_utils.func_normal_world_local(i_g, x, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info)
+            if grad_sdf.norm() > EPS:
+                grad = grad_sdf
     return grad
