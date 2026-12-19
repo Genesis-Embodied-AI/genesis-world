@@ -911,10 +911,10 @@ def iter_data(
     the environment axis of a bare array outside any struct. Anything else raises.
     """
     # The attributes left to walk, depth first in declaration order, each with the field-override and class-default
-    # kind and invalidation categories it inherits, its name, the category of its field, and its shape.
-    pending = [(owner, attr, kind, None, attr, None, None, None, None)]
+    # kind, its name, the category of its field, the invalidation categories it inherits, and its shape.
+    pending = [(owner, attr, kind, None, attr, None, None, None)]
     while pending:
-        owner, attr, kind, default_kind, name, change, invalidated_by, default_invalidated_by, shape = pending.pop()
+        owner, attr, kind, default_kind, name, change, invalidated_by, shape = pending.pop()
         value = getattr(owner, attr)
         is_owner_struct = dataclasses.is_dataclass(owner) or isinstance(owner, tuple)
         if value is None and is_owner_struct:
@@ -925,7 +925,6 @@ def iter_data(
             item_kind = default_kind if kind is None else kind
             if item_kind is None:
                 gs.raise_exception(f"'{attr}' holds an array that no struct or annotation gives a kind.")
-            item_invalidated_by = default_invalidated_by if invalidated_by is None else invalidated_by
             # A placeholder holds none of the dimensions of its field, and a size given as () drops its own (see 'Data')
             item_envs_axis = envs_axis
             if shape is not None:
@@ -934,16 +933,13 @@ def iter_data(
                     if len(shape) == len(value.shape)
                     else None
                 )
-            yield ArrayItem(name, item_kind, value, change, item_invalidated_by, item_envs_axis)
+            yield ArrayItem(name, item_kind, value, change, invalidated_by, item_envs_axis)
             if not isinstance(value, torch.Tensor) and value.has_grad():
                 yield ArrayItem(f"{name}.grad", item_kind, value.grad, envs_axis=item_envs_axis)
         elif dataclasses.is_dataclass(value) or isinstance(value, tuple):
             if isinstance(value, Data):
                 if type(value).kind is not None:
                     default_kind = type(value).kind
-                    default_invalidated_by = type(value).invalidated_by
-                elif type(value).invalidated_by is not None:
-                    default_invalidated_by = type(value).invalidated_by
                 if shape is None:
                     shape = type(value)._shape
             if dataclasses.is_dataclass(value):
@@ -952,11 +948,14 @@ def iter_data(
                 members = [(member, _FieldSpec()) for member in value._fields]
             for member, member_spec in reversed(members):
                 member_value = getattr(value, member)
+                is_member_array = isinstance(member_value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor))
                 member_kind = kind if member_spec.kind is None else member_spec.kind
                 member_change = change if member_spec.change is None else member_spec.change
                 member_invalidated_by = (
                     invalidated_by if member_spec.invalidated_by is None else member_spec.invalidated_by
                 )
+                if member_invalidated_by is None and is_member_array and isinstance(value, Data):
+                    member_invalidated_by = type(value).invalidated_by
                 # A member takes the shape of its field, else the default of its class, else that of its holder
                 member_shape = member_spec.shape
                 if member_shape is None and isinstance(member_value, Data):
@@ -972,7 +971,6 @@ def iter_data(
                         f"{name}.{member}",
                         member_change,
                         member_invalidated_by,
-                        default_invalidated_by,
                         member_shape,
                     )
                 )

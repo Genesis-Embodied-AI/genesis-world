@@ -1430,12 +1430,13 @@ def test_data_kind_inheritance():
     root = _Root(sizes={"items": 2, "envs": 3})
     items = {item.name: item for item in iter_data(SimpleNamespace(root=root), "root")}
 
-    # Kind, invalidated_by, and shape propagate into nested Data structs whose own kind is None.
+    # Kind and shape propagate into nested Data structs whose own kind is None, while class-level invalidated_by stays
+    # scoped to direct arrays of the struct.
     assert items["root.inherited.leaf.x"].kind == DataKind.STATE
-    assert items["root.inherited.leaf.x"].invalidated_by == (StateChange.GEOMETRY,)
+    assert items["root.inherited.leaf.x"].invalidated_by is None
     assert items["root.inherited.leaf.x"].envs_axis == 1
 
-    # A nested Data struct declaring its own kind overrides the enclosing default and resets class-level invalidated_by.
+    # A nested Data struct declaring its own kind overrides the enclosing default.
     assert items["root.own_kind.val"].kind == DataKind.SCRATCH
     assert items["root.own_kind.val"].invalidated_by is None
     assert items["root.own_kind.override_leaf"].kind == DataKind.DERIVED
@@ -1447,6 +1448,7 @@ def test_data_kind_inheritance():
     assert items["root.field_override.override_leaf"].invalidated_by == (StateChange.MODEL,)
 
     assert items["root.direct"].kind == DataKind.DERIVED
+    assert items["root.direct"].invalidated_by == (StateChange.GEOMETRY,)
     assert items["root.direct"].envs_axis == 0
 
     # iter_state_arrays resolves kinds identically to iter_data (excluding INFO and CONSTANT).
