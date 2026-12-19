@@ -732,21 +732,25 @@ def test_mesh_wall_thickness():
 
 
 @pytest.mark.required
-def test_mesh_curved_feature_radius():
+def test_mesh_curved_feature_radius(tol):
     MINOR_RADIUS = 8e-3
     MAJOR_RADIUS = 8e-2
 
-    # Curvature radius of a smooth curved surface scales linearly with mesh scale and is tessellation-independent
-    for minor_sections in (24, 48):
+    # Curvature radius of a smooth curved surface is tessellation-independent and scales linearly with mesh scale.
+    # Polygonal chord/facet discretization on a 24-section (resp. 48-section) torus gives 3.5e-3 (resp. 1.3e-3)
+    # relative error; linear scale invariance holds to machine precision (tol).
+    for minor_sections, max_rel_err in ((24, 5e-3), (48, 2e-3)):
         torus = trimesh.creation.torus(
             major_radius=MAJOR_RADIUS,
             minor_radius=MINOR_RADIUS,
             major_sections=64,
             minor_sections=minor_sections,
         )
-        for scale in (1e-3, 1.0, 1e3):
+        radius_ref = mu.get_curved_feature_radius(torus.vertices, torus.faces, quantile=0.25)
+        assert_allclose(radius_ref, MINOR_RADIUS, rtol=max_rel_err)
+        for scale in (1e-3, 1e3):
             radius = mu.get_curved_feature_radius(scale * torus.vertices, torus.faces, quantile=0.25)
-            assert_allclose(radius, scale * MINOR_RADIUS, rtol=2e-2)
+            assert_allclose(radius, scale * radius_ref, tol=tol)
 
     # Flat / sharp polyhedra return inf so their SDF grids stay coarse (exact LBVH refinement handles their creases)
     box = trimesh.creation.box(extents=(0.2, 0.2, 0.2))

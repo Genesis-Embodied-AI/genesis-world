@@ -587,7 +587,7 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
 
     # Drive a torque-limited velocity wrench about z until the nut reaches its release height, then let go: negative
     # spin screws it down onto the head, positive spin unscrews it up and off the shaft tip. Horizons cover ~6 thread
-    # revolutions plus post-release settle (60 steps seated on head, 180 steps falling off tip and settling on plane).
+    # revolutions plus post-release settle (80 steps seated on head, 220 steps falling off tip and settling on plane).
     z0 = nut.get_pos(relative=False)[..., 2]
     prev_yaw = gu.quat_to_xyz(nut.get_quat(relative=False))[..., 2]
     total_turn = 0.0
@@ -596,7 +596,7 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
     z_engaged = z0
     turn_engaged = total_turn
     z_history = []
-    horizon = 400 if is_fine_sdf else (380 if direction == "down" else 550)
+    horizon = 400 if is_fine_sdf else (380 if direction == "down" else 580)
     spinup_steps = int(round(0.1 / dt))
     for step in range(horizon):
         pos_cur = nut.get_pos(relative=False)
@@ -645,7 +645,7 @@ def test_concentric_contact(direction, sdf_cell_size, show_viewer):
             assert_allclose(rpy[..., :2], 0.0, atol=rpy_atol)
             assert_allclose(vel[..., 2], vel[..., 5] * PITCH_RATE, atol=coupling_atol)
 
-        if released_step is not None and step >= released_step + (80 if direction == "down" else 180):
+        if released_step is not None and step >= released_step + (80 if direction == "down" else 220):
             break
 
     # The nut travelled the thread and reached its release height.

@@ -92,8 +92,24 @@ class SDF:
         grids_n_tiles = np.array([len(g.tiles_min_coeff) for g in grids_sdf], dtype=gs.np_int)
         grids_n_coarse_cells = np.array([len(g.coarse_val) for g in grids_sdf], dtype=gs.np_int)
         grids_tile_idx_start = np.cumsum(grids_n_tile_idx, dtype=gs.np_int) - grids_n_tile_idx
-        grids_tile_cell_start = np.cumsum(grids_n_tile_cells, dtype=gs.np_int) - grids_n_tile_cells
         grids_coarse_cell_start = np.cumsum(grids_n_coarse_cells, dtype=gs.np_int) - grids_n_coarse_cells
+
+        # Pack sparse tile grids before dense grids in tiles_coeff so every sparse tile offset i_tile_base maps
+        # directly to i_tile_base // SDF_TILE_VOL in tiles_min_coeff without shifting past preceding dense grids.
+        is_sparse_grid = grids_n_tile_idx > 0
+        sparse_grid_indices = np.flatnonzero(is_sparse_grid)
+        dense_grid_indices = np.flatnonzero(~is_sparse_grid)
+        grids_tile_cell_start = np.zeros((n_grids,), dtype=gs.np_int)
+        n_sparse_cells = 0
+        if len(sparse_grid_indices) > 0:
+            sparse_counts = grids_n_tile_cells[sparse_grid_indices]
+            grids_tile_cell_start[sparse_grid_indices] = np.cumsum(sparse_counts, dtype=gs.np_int) - sparse_counts
+            n_sparse_cells = int(sparse_counts.sum())
+        if len(dense_grid_indices) > 0:
+            dense_counts = grids_n_tile_cells[dense_grid_indices]
+            grids_tile_cell_start[dense_grid_indices] = (
+                n_sparse_cells + np.cumsum(dense_counts, dtype=gs.np_int) - dense_counts
+            )
 
         n_tile_idx_total = int(grids_n_tile_idx.sum())
         n_tile_cells_total = int(grids_n_tile_cells.sum())
@@ -152,8 +168,9 @@ class SDF:
                 ).astype(gs.np_int, copy=False)
                 self.sdf_info.tile_idx.from_numpy(tile_idx_all)
             if n_tile_cells_total > 0:
+                coeff_order = np.concatenate((sparse_grid_indices, dense_grid_indices))
                 self.sdf_info.tiles_coeff.from_numpy(
-                    np.concatenate([g.tiles_coeff for g in grids_sdf]).astype(gs.np_float, copy=False)
+                    np.concatenate([grids_sdf[i].tiles_coeff for i in coeff_order]).astype(gs.np_float, copy=False)
                 )
             if n_tiles_total > 0:
                 self.sdf_info.tiles_min_coeff.from_numpy(
@@ -173,7 +190,14 @@ def func_is_outside_sdf_grid(i_g: int, pos_sdf: qd.types.vector(3), sdf_info: SD
 
 
 @qd.func
-def _func_proxy_sdf(i_g: int, pos_sdf: qd.types.vector(3), sdf_info: SDFInfo, eps: float, need_grad: qd.template()):
+def _func_proxy_sdf(
+    i_g: int,
+    pos_sdf: qd.types.vector(3),
+    sdf_info: SDFInfo,
+    eps: float,
+    need_grad: qd.template(),
+    eval_grad: bool = True,
+):
     # Smooth radial proxy strictly larger than every in-grid value outside the grid bounding cube.
     # Not 1-Lipschitz across the boundary discontinuity, so callers must not use it for sphere culling.
     center = (sdf_info.geoms_info.sdf_res[i_g] - 1) * 0.5
@@ -181,7 +205,8 @@ def _func_proxy_sdf(i_g: int, pos_sdf: qd.types.vector(3), sdf_info: SDFInfo, ep
     sd = delta_mesh.norm() + sdf_info.geoms_info.sdf_max[i_g]
     grad_mesh = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(need_grad):
-        grad_mesh = gu.qd_normalize(delta_mesh, eps)
+        if eval_grad:
+            grad_mesh = gu.qd_normalize(delta_mesh, eps)
     return sd, grad_mesh
 
 
@@ -224,9 +249,9 @@ def _func_eval_bspline_patch(
     ox = pos_sdf[0] - qd.cast(cell[0], gs.qd_float)
     oy = pos_sdf[1] - qd.cast(cell[1], gs.qd_float)
     oz = pos_sdf[2] - qd.cast(cell[2], gs.qd_float)
-    w0_x, w1_x, w2_x = 0.5 * (0.5 - ox) * (0.5 - ox), 0.75 - ox * ox, 0.5 * (0.5 + ox) * (0.5 + ox)
-    w0_y, w1_y, w2_y = 0.5 * (0.5 - oy) * (0.5 - oy), 0.75 - oy * oy, 0.5 * (0.5 + oy) * (0.5 + oy)
-    w0_z, w1_z, w2_z = 0.5 * (0.5 - oz) * (0.5 - oz), 0.75 - oz * oz, 0.5 * (0.5 + oz) * (0.5 + oz)
+    w0_x, w1_x, w2_x = 0.5 * (0.5 - ox) ** 2, 0.75 - ox**2, 0.5 * (0.5 + ox) ** 2
+    w0_y, w1_y, w2_y = 0.5 * (0.5 - oy) ** 2, 0.75 - oy**2, 0.5 * (0.5 + oy) ** 2
+    w0_z, w1_z, w2_z = 0.5 * (0.5 - oz) ** 2, 0.75 - oz**2, 0.5 * (0.5 + oz) ** 2
     dw0_z, dw1_z, dw2_z = oz - 0.5, -2.0 * oz, oz + 0.5
 
     sd = 0.0
@@ -277,7 +302,7 @@ def _func_eval_true_sdf_impl(
 ):
     TILE_INNER = qd.static(6)
     TILE_SIZE = qd.static(8)
-    TILE_STRIDE_X = qd.static(TILE_SIZE * TILE_SIZE)
+    TILE_STRIDE_X = qd.static(TILE_SIZE**2)
     sdf_res = sdf_info.geoms_info.sdf_res[i_g]
     cell_size = sdf_info.geoms_info.sdf_cell_size[i_g]
     i_tile_idx_start = sdf_info.geoms_info.sdf_tile_idx_start[i_g]
@@ -423,7 +448,7 @@ def func_true_sdf_if_negative_precomp(
     """Evaluate signed distance (and optional gradient) when strictly negative using pre-hoisted tile start."""
     TILE_INNER = qd.static(6)
     TILE_SIZE = qd.static(8)
-    TILE_STRIDE_X = qd.static(TILE_SIZE * TILE_SIZE)
+    TILE_STRIDE_X = qd.static(TILE_SIZE**2)
     TILE_VOL = qd.static(512)
     sdf_res = sdf_info.geoms_info.sdf_res[i_g]
     is_hit = False
@@ -489,6 +514,7 @@ def func_box_sdf_and_grad(
     box_half_ext: qd.types.vector(3),
     eps: float,
     need_grad: qd.template(),
+    eval_grad: bool = True,
 ):
     """Evaluate signed distance and outward gradient of an axis-aligned box in its local frame."""
     box_dist = qd.abs(pos_mesh) - box_half_ext
@@ -497,15 +523,16 @@ def func_box_sdf_and_grad(
     sd = out_len + qd.min(box_dist.max(), 0.0)
     grad_mesh = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(need_grad):
-        sign_xyz = qd.select(pos_mesh >= 0.0, 1.0, -1.0)
-        if out_len > eps:
-            grad_mesh = sign_xyz * (box_pos / out_len)
-        elif box_dist[0] >= box_dist[1] and box_dist[0] >= box_dist[2]:
-            grad_mesh = qd.Vector([sign_xyz[0], 0.0, 0.0], dt=gs.qd_float)
-        elif box_dist[1] >= box_dist[2]:
-            grad_mesh = qd.Vector([0.0, sign_xyz[1], 0.0], dt=gs.qd_float)
-        else:
-            grad_mesh = qd.Vector([0.0, 0.0, sign_xyz[2]], dt=gs.qd_float)
+        if eval_grad:
+            sign_xyz = qd.select(pos_mesh >= 0.0, 1.0, -1.0)
+            if out_len > eps:
+                grad_mesh = sign_xyz * (box_pos / out_len)
+            elif box_dist[0] >= box_dist[1] and box_dist[0] >= box_dist[2]:
+                grad_mesh = qd.Vector([sign_xyz[0], 0.0, 0.0], dt=gs.qd_float)
+            elif box_dist[1] >= box_dist[2]:
+                grad_mesh = qd.Vector([0.0, sign_xyz[1], 0.0], dt=gs.qd_float)
+            else:
+                grad_mesh = qd.Vector([0.0, 0.0, sign_xyz[2]], dt=gs.qd_float)
     return sd, grad_mesh
 
 
@@ -537,11 +564,13 @@ def func_sdf_box_or_mesh_local(
     sd = 0.0
     grad_mesh = qd.Vector.zero(gs.qd_float, 3)
     if geoms_info.type[i_g] == gs.GEOM_TYPE.BOX:
-        sd, grad_mesh = func_box_sdf_and_grad(pos_mesh, 0.5 * geoms_info.data[i_g][:3], eps, need_grad=need_grad)
+        sd, grad_mesh = func_box_sdf_and_grad(
+            pos_mesh, 0.5 * geoms_info.data[i_g][:3], eps, need_grad=need_grad, eval_grad=eval_grad
+        )
     else:
         pos_sdf = func_mesh_to_sdf(i_g, pos_mesh, sdf_info)
         if func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
-            sd, grad_mesh = _func_proxy_sdf(i_g, pos_sdf, sdf_info, eps, need_grad=need_grad)
+            sd, grad_mesh = _func_proxy_sdf(i_g, pos_sdf, sdf_info, eps, need_grad=need_grad, eval_grad=eval_grad)
         else:
             sd, grad_mesh = _func_eval_true_sdf_impl(i_g, pos_sdf, sdf_info, need_grad=need_grad, eval_grad=eval_grad)
     return sd, grad_mesh
@@ -564,19 +593,22 @@ def _func_sdf_local(
     if geom_type == gs.GEOM_TYPE.SPHERE:
         sd = pos_mesh.norm() - geoms_info.data[i_g][0]
         if qd.static(need_grad):
-            grad_mesh = gu.qd_normalize(pos_mesh, eps)
+            if eval_grad:
+                grad_mesh = gu.qd_normalize(pos_mesh, eps)
     elif geom_type == gs.GEOM_TYPE.PLANE:
         plane_normal = geoms_info.data[i_g][:3]
         sd = pos_mesh.dot(plane_normal)
         if qd.static(need_grad):
-            grad_mesh = plane_normal
+            if eval_grad:
+                grad_mesh = plane_normal
     elif geom_type == gs.GEOM_TYPE.CAPSULE:
         geom_data = geoms_info.data[i_g]
         half_len = 0.5 * geom_data[1]
         offset = pos_mesh - qd.Vector([0.0, 0.0, qd.math.clamp(pos_mesh[2], -half_len, half_len)], dt=gs.qd_float)
         sd = offset.norm() - geom_data[0]
         if qd.static(need_grad):
-            grad_mesh = gu.qd_normalize(offset, eps)
+            if eval_grad:
+                grad_mesh = gu.qd_normalize(offset, eps)
     elif geom_type == gs.GEOM_TYPE.CYLINDER:
         geom_data = geoms_info.data[i_g]
         r_xy = pos_mesh[:2].norm()
@@ -585,16 +617,18 @@ def _func_sdf_local(
         out_len = d_pos.norm()
         sd = out_len + qd.min(d_rc.max(), 0.0)
         if qd.static(need_grad):
-            sign_z = 1.0 if pos_mesh[2] >= 0.0 else -1.0
-            r_hat = pos_mesh[:2] / r_xy if r_xy > eps else qd.Vector([1.0, 0.0], dt=gs.qd_float)
-            if out_len > eps:
-                grad_mesh = (
-                    qd.Vector([r_hat[0] * d_pos[0], r_hat[1] * d_pos[0], sign_z * d_pos[1]], dt=gs.qd_float) / out_len
-                )
-            elif d_rc[0] >= d_rc[1]:
-                grad_mesh = qd.Vector([r_hat[0], r_hat[1], 0.0], dt=gs.qd_float)
-            else:
-                grad_mesh = qd.Vector([0.0, 0.0, sign_z], dt=gs.qd_float)
+            if eval_grad:
+                sign_z = 1.0 if pos_mesh[2] >= 0.0 else -1.0
+                r_hat = pos_mesh[:2] / r_xy if r_xy > eps else qd.Vector([1.0, 0.0], dt=gs.qd_float)
+                if out_len > eps:
+                    grad_mesh = (
+                        qd.Vector([r_hat[0] * d_pos[0], r_hat[1] * d_pos[0], sign_z * d_pos[1]], dt=gs.qd_float)
+                        / out_len
+                    )
+                elif d_rc[0] >= d_rc[1]:
+                    grad_mesh = qd.Vector([r_hat[0], r_hat[1], 0.0], dt=gs.qd_float)
+                else:
+                    grad_mesh = qd.Vector([0.0, 0.0, sign_z], dt=gs.qd_float)
     else:
         sd, grad_mesh = func_sdf_box_or_mesh_local(
             i_g, pos_mesh, geoms_info, sdf_info, eps, need_grad=need_grad, eval_grad=eval_grad

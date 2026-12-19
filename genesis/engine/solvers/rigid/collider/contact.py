@@ -1493,8 +1493,8 @@ def func_contact_group_by_normal_coop(
     """Warp-parallel counterpart of func_contact_group_by_normal for buckets up to 64 contacts.
 
     Returns whether any resulting patch holds at least 3 contacts (only those patches can prune contacts in phase 2).
-    When no patch reaches 3 contacts, contact_sort_idx is left untouched in its phase-1 order. Falls back to lane 0
-    for buckets exceeding 64 contacts.
+    Always writes the grouped permutation back to contact_sort_idx so non-transitive normal agreement cannot expose a
+    spurious 3-contact run when another bucket triggers phase 2. Falls back to lane 0 for buckets exceeding 64 contacts.
     """
     N_LANES = qd.static(32)
     n_bucket = i_c_end - i_c_start
@@ -1541,11 +1541,10 @@ def func_contact_group_by_normal_coop(
             i_c_out_ = i_c_out_ + n_hit_1
             if n_hit_0 + n_hit_1 >= 3:
                 has_large_patch = True
-        if has_large_patch:
-            if i_lane < n_bucket:
-                collider_state.contact_sort_idx[i_c_out_0_, i_b] = i_c_0
-            if (i_lane + N_LANES) < n_bucket:
-                collider_state.contact_sort_idx[i_c_out_1_, i_b] = i_c_1
+        if i_lane < n_bucket:
+            collider_state.contact_sort_idx[i_c_out_0_, i_b] = i_c_0
+        if (i_lane + N_LANES) < n_bucket:
+            collider_state.contact_sort_idx[i_c_out_1_, i_b] = i_c_1
     else:
         has_large_patch = True
         if i_lane == 0:
@@ -1930,7 +1929,7 @@ def func_clamp_prune_contacts(
                                     offset = qd.abs(delta.dot(mean_normal))
                                     if offset > offset_max:
                                         offset_max = offset
-                                    radius_sq = delta.norm_sqr() - offset * offset
+                                    radius_sq = delta.norm_sqr() - offset**2
                                     if radius_sq > radius_sq_max:
                                         radius_sq_max = radius_sq
 
@@ -2404,7 +2403,7 @@ def func_clamp_prune_contacts_coop(
                                                         offset = qd.abs(delta.dot(mean_normal))
                                                         if offset > offset_max_lane:
                                                             offset_max_lane = offset
-                                                        radius_sq = delta.norm_sqr() - offset * offset
+                                                        radius_sq = delta.norm_sqr() - offset**2
                                                         if radius_sq > radius_sq_max_lane:
                                                             radius_sq_max_lane = radius_sq
 

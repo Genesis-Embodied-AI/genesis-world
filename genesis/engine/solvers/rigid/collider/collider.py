@@ -548,6 +548,7 @@ class Collider:
                 torsional_friction=not config.enable_torsional_friction,
                 # The cooperative kernel alone runs the cooperative sort (see func_clamp_prune_contacts_coop)
                 coop_sort=not self._is_coop_prune,
+                nonconvex=not self.collider_config.has_nonconvex_nonterrain,
             ),
             requires_grad=config.requires_grad,
         )

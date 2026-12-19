@@ -250,10 +250,8 @@ def _func_map_hit_to_cone(
 
 
 @qd.func
-def _func_tri_cover_radius_sq(
-    v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.types.vector(3), eps: float
-) -> float:
-    """Return the squared maximum distance from any point in triangle (v0, v1, v2) to its nearest vertex."""
+def _func_tri_cover_radius_sq(v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.types.vector(3)) -> float:
+    """Return a conservative squared upper bound on the max distance from any triangle point to its nearest vertex."""
     e0_sq = (v1 - v0).norm_sqr()
     e1_sq = (v2 - v1).norm_sqr()
     e2_sq = (v0 - v2).norm_sqr()
@@ -264,17 +262,23 @@ def _func_tri_cover_radius_sq(
         side_max_sq, side_1_sq, side_2_sq = e1_sq, e0_sq, e2_sq
     elif e2_sq >= e0_sq:
         side_max_sq, side_1_sq, side_2_sq = e2_sq, e0_sq, e1_sq
-    r_sq = 0.0
+    # Every point in the triangle lies within side_max of all vertices, so side_max_sq is a safe fallback on degeneracy
+    r_sq = side_max_sq
     if side_1_sq + side_2_sq <= side_max_sq:
-        denom_1 = side_2_sq + side_max_sq - side_1_sq
-        denom_2 = side_1_sq + side_max_sq - side_2_sq
-        r_sq = qd.max(
-            side_max_sq * side_2_sq * side_2_sq / (denom_1 * denom_1 + eps * eps),
-            side_max_sq * side_1_sq * side_1_sq / (denom_2 * denom_2 + eps * eps),
-        )
+        denom_1_sq = (side_2_sq + side_max_sq - side_1_sq) ** 2
+        denom_2_sq = (side_1_sq + side_max_sq - side_2_sq) ** 2
+        if denom_1_sq > 0.0 and denom_2_sq > 0.0:
+            r_sq = qd.min(
+                qd.max(
+                    side_max_sq * side_2_sq**2 / denom_1_sq,
+                    side_max_sq * side_1_sq**2 / denom_2_sq,
+                ),
+                side_max_sq,
+            )
     else:
         area2_sq = (v1 - v0).cross(v2 - v0).norm_sqr()
-        r_sq = (side_1_sq * side_2_sq * side_max_sq) / (4.0 * area2_sq + eps * eps)
+        if area2_sq > 0.0:
+            r_sq = qd.min((side_1_sq * side_2_sq * side_max_sq) / (4.0 * area2_sq), side_max_sq)
     return r_sq
 
 
@@ -413,11 +417,11 @@ def _func_fw_triangle_vs_sdf(
                         vb = v1 if i_long == 0 else (v2 if i_long == 1 else v0)
                         vc = v2 if i_long == 0 else (v0 if i_long == 1 else v1)
                         r_cov_sq = qd.max(
-                            _func_tri_cover_radius_sq(va, tri_center, vc, EPS),
-                            _func_tri_cover_radius_sq(tri_center, vb, vc, EPS),
+                            _func_tri_cover_radius_sq(va, tri_center, vc),
+                            _func_tri_cover_radius_sq(tri_center, vb, vc),
                         )
                         sd_margin = sd_best - accept_margin
-                        if sd_margin * sd_margin >= r_cov_sq:
+                        if sd_margin**2 >= r_cov_sq:
                             break
                     if i_seed < n_seeds:
                         if i_seed == 1:
@@ -459,7 +463,7 @@ def _func_fw_triangle_vs_sdf(
                         if state == 2:
                             denom = 2.0 * (sd_eval - sd_best - grad_dot_dir * alpha_try)
                             if denom > EPS * geom_scale:
-                                alpha_quad = qd.math.clamp(-grad_dot_dir * alpha_try * alpha_try / denom, 0.0, 1.0)
+                                alpha_quad = qd.math.clamp(-grad_dot_dir * alpha_try**2 / denom, 0.0, 1.0)
                                 if qd.abs(alpha_quad - alpha_try) > 0.05:
                                     pos_eval = pos_min + alpha_quad * step_dir
                                     alpha_try = alpha_quad
@@ -1071,7 +1075,7 @@ def _func_emit_slot_contacts(
             n_valid = sh_emit_meta[1]
 
         if n_valid > 0:
-            tol_sq = tol * tol
+            tol_sq = tol**2
             is_truncating = n_valid > (MAX_CONTACTS - n_initial_emitted)
             if qd.static(is_coop):
                 # Warp 0 runs parallel argmax + parallel duplicate check across all 32 lanes (4 slots/lane),
@@ -1392,7 +1396,7 @@ def _func_curved_verts_pair_loop(
                                 i_vchunk = i_vchunk_start + i_vchunk_
                                 chunk_center_a = collider_info.mesh_pseudonormals.vert_chunks_center[i_vchunk]
                                 chunk_radius = collider_info.mesh_pseudonormals.vert_chunks_radius[i_vchunk]
-                                if chunk_center_a.dot(plane_n_in_a) + plane_d0 < chunk_radius:
+                                if chunk_center_a.dot(plane_n_in_a) + plane_d0 <= chunk_radius:
                                     i_v_chunk_base = i_vchunk_ * CHUNK_SIZE
                                     for i_lane_ in range(n_lane_iters):
                                         i_v_local = i_v_chunk_base + (i_lane if qd.static(is_coop) else i_lane_)
@@ -1424,7 +1428,7 @@ def _func_curved_verts_pair_loop(
                                 chunk_center_a = collider_info.mesh_pseudonormals.vert_chunks_center[i_vchunk]
                                 chunk_radius = collider_info.mesh_pseudonormals.vert_chunks_radius[i_vchunk]
                                 chunk_center_b = R_ab @ chunk_center_a + trans_ab
-                                if (qd.abs(chunk_center_b) < box_half_ext + chunk_radius).all():
+                                if (qd.abs(chunk_center_b) <= box_half_ext + chunk_radius).all():
                                     i_v_chunk_base = i_vchunk_ * CHUNK_SIZE
                                     for i_lane_ in range(n_lane_iters):
                                         i_v_local = i_v_chunk_base + (i_lane if qd.static(is_coop) else i_lane_)
@@ -1487,7 +1491,7 @@ def _func_curved_verts_pair_loop(
                                     qd.max(aabb_min_sdf - chunk_center_sdf, 0.0)
                                     + qd.max(chunk_center_sdf - aabb_max_sdf, 0.0)
                                 ) * sdf_info.geoms_info.sdf_cell_size[j_gb]
-                                is_chunk_active = d_aabb_b.norm_sqr() < chunk_radius * chunk_radius
+                                is_chunk_active = d_aabb_b.norm_sqr() <= chunk_radius**2
                                 # Sparse grids carry tile_min bounds; dense grids are compact and skip coarse-grid cull
                                 if is_chunk_active and i_tile_idx_start_b >= 0:
                                     if (chunk_center_sdf > 0.0).all() and (
@@ -1689,7 +1693,7 @@ def _func_merge_existing_slot_contact(
     w_slot = sh_slots[i_slot_ex, CONTACT_SLOT.W]
     if w_slot > 0.0:
         pen_slot = sh_slots[i_slot_ex, CONTACT_SLOT.PEN]
-        w_ex = c_pen * c_pen
+        w_ex = c_pen**2
         w_tot = w_ex + w_slot
         inv_w = 1.0 / w_tot
         c_pos_rel = c_pos_w - pos_a
@@ -1904,7 +1908,7 @@ def _func_curved_faces_pair_loop(
                     # Collect contacts already emitted for this pair by the vertex pass, merge any colliding cone slots
                     # in place, and seed the deduplication buffer so vertex + large-face passes match a single pass.
                     n_contacts_hib = collider_state.n_contacts_hibernated[i_b]
-                    n_contacts = qd.min(collider_state.n_contacts[i_b], collider_info.max_raw_contacts[None])
+                    n_contacts = collider_state.n_contacts_curved_verts[i_b]
                     n_live = qd.max(n_contacts - n_contacts_hib, 0)
                     n_existing = 0
                     ex_cone_mask = 0
@@ -1976,36 +1980,85 @@ def _func_curved_faces_pair_loop(
                     if qd.static(is_coop):
                         qd.simt.block.sync()
 
-                    _func_emit_slot_contacts(
-                        i_ga,
-                        i_gb,
-                        i_b,
-                        i_pair_,
-                        tid,
-                        n_existing,
-                        tol,
-                        pos_a,
-                        quat_a,
-                        center_a_local,
-                        sh_slots,
-                        sh_emit_pos,
-                        sh_emit_idx,
-                        sh_emit_meta,
-                        dyn_state,
-                        collider_state,
-                        dyn_info,
-                        rigid_info,
-                        collider_info,
-                        rigid_config,
-                        collider_config,
-                        is_local_a_frame=False,
-                        is_coop=is_coop,
-                        BLOCK_DIM=BLOCK_DIM,
-                        is_weighted=True,
-                        errno=errno,
-                    )
-                    if qd.static(is_coop):
-                        qd.simt.block.sync()
+                    if qd.static(MAX_CONTACTS == 1):
+                        if n_existing == 1:
+                            # With a single contact allowed per pair, replace the vertex-pass contact in place if a
+                            # non-colliding large-face slot is strictly deeper.
+                            is_owner = True
+                            if qd.static(is_coop):
+                                is_owner = tid == 0
+                            if is_owner:
+                                MIN_MEAN_NORMAL_NORM = qd.static(0.1)
+                                i_c_0 = sh_emit_idx[0]
+                                pen_best = collider_state.contact_data.penetration[i_c_0, i_b]
+                                i_slot_best = -1
+                                normal_best = qd.Vector.zero(gs.qd_float, 3)
+                                pos_best = qd.Vector.zero(gs.qd_float, 3)
+                                for i_slot in range(N_SLOTS):
+                                    w_slot = sh_slots[i_slot, CONTACT_SLOT.W]
+                                    pen_slot = sh_slots[i_slot, CONTACT_SLOT.PEN]
+                                    if w_slot > 0.0 and pen_slot > pen_best:
+                                        inv_w = 1.0 / w_slot
+                                        normal_mean = qd.Vector(
+                                            [
+                                                sh_slots[i_slot, CONTACT_SLOT.NORMAL + j] * inv_w
+                                                for j in qd.static(range(3))
+                                            ],
+                                            dt=gs.qd_float,
+                                        )
+                                        normal_norm = normal_mean.norm()
+                                        if normal_norm > MIN_MEAN_NORMAL_NORM:
+                                            pen_best = pen_slot
+                                            i_slot_best = i_slot
+                                            normal_best = normal_mean / normal_norm
+                                            pos_best = qd.Vector(
+                                                [
+                                                    pos_a[j] + sh_slots[i_slot, CONTACT_SLOT.POS + j] * inv_w
+                                                    for j in qd.static(range(3))
+                                                ],
+                                                dt=gs.qd_float,
+                                            )
+                                if i_slot_best >= 0:
+                                    sign_ex = (
+                                        1.0 if collider_state.contact_data.geom_a_idx[i_c_0, i_b] == i_ga else -1.0
+                                    )
+                                    collider_state.contact_data.pos[i_c_0, i_b] = pos_best
+                                    collider_state.contact_data.normal[i_c_0, i_b] = sign_ex * normal_best
+                                    collider_state.contact_data.penetration[i_c_0, i_b] = pen_best
+                            if qd.static(is_coop):
+                                qd.simt.block.sync()
+
+                    if n_existing < MAX_CONTACTS:
+                        _func_emit_slot_contacts(
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            i_pair_,
+                            tid,
+                            n_existing,
+                            tol,
+                            pos_a,
+                            quat_a,
+                            center_a_local,
+                            sh_slots,
+                            sh_emit_pos,
+                            sh_emit_idx,
+                            sh_emit_meta,
+                            dyn_state,
+                            collider_state,
+                            dyn_info,
+                            rigid_info,
+                            collider_info,
+                            rigid_config,
+                            collider_config,
+                            is_local_a_frame=False,
+                            is_coop=is_coop,
+                            BLOCK_DIM=BLOCK_DIM,
+                            is_weighted=True,
+                            errno=errno,
+                        )
+                        if qd.static(is_coop):
+                            qd.simt.block.sync()
 
 
 @qd.func
@@ -2111,6 +2164,19 @@ def _func_narrowphase_nonconvex_curved(
                     BLOCK_DIM=BLOCK_DIM,
                     errno=errno,
                 )
+
+    qd.loop_config(
+        name="snapshot_curved_verts_n_contacts",
+        serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL,
+    )
+    for i_b in range(B):
+        is_active = True
+        if qd.static(is_masked):
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
+        if is_active:
+            collider_state.n_contacts_curved_verts[i_b] = qd.min(
+                collider_state.n_contacts[i_b], collider_info.max_raw_contacts[None]
+            )
 
     qd.loop_config(
         name="narrowphase_nonconvex_curved_faces",

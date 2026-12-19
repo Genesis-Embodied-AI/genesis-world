@@ -147,6 +147,14 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     n_pairs_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
 
 
+# The pseudonormals, Morton-sorted vertex chunks, large-face index table, and pair flags of the non-convex narrowphase
+NONCONVEX = "nonconvex"
+NONCONVEX_VERTS = Size("nonconvex_verts")
+NONCONVEX_FACES = Size("nonconvex_faces")
+LARGE_FACES = Size("large_faces")
+VERT_CHUNKS = Size("vert_chunks")
+
+
 class ColliderState(Data, kind=DataKind.SCRATCH):
     """The collision detection state of each environment: broadphase buffers, contacts and their scratch."""
 
@@ -204,14 +212,8 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # The position of each contact in the input of the cooperative contact sort, which orders the contacts the sort ties
     # (see func_sort_contacts_coop_per_env)
     contact_sort_input_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=COOP_SORT)
-
-
-# The pseudonormals, Morton-sorted vertex chunks, large-face index table, and pair flags of the non-convex narrowphase
-NONCONVEX = "nonconvex"
-NONCONVEX_VERTS = Size("nonconvex_verts")
-NONCONVEX_FACES = Size("nonconvex_faces")
-LARGE_FACES = Size("large_faces")
-VERT_CHUNKS = Size("vert_chunks")
+    # Snapshot of n_contacts after the curved vertex pass so multi-split GPU face passes only scan completed contacts
+    n_contacts_curved_verts: qd.Tensor = field(int, shape=(ENVS,), labels=NONCONVEX)
 
 
 class MeshPseudonormals(Data, kind=DataKind.CONSTANT):
