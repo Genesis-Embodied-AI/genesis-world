@@ -356,27 +356,27 @@ def qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value):
 
 
 @qd.func
-def qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_acc):
-    """Add the segmented sum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of the
+def qd_segment_add(tid: int, i_slot: int, i_slot_prev: int, i_slot_next: int, i_row: int, value, sh_acc: qd.template()):
+    """Add the segmented sum of value into entry [i_row, i_slot] of the shared array, from the tail lane of the
     segment.
 
     See qd_segmented_sum for the segments.
     """
     total, is_tail = qd_segmented_sum(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
-        sh_acc[i_slot_start + i_slot] = sh_acc[i_slot_start + i_slot] + total
+        sh_acc[i_row, i_slot] = sh_acc[i_row, i_slot] + total
 
 
 @qd.func
-def qd_segment_min(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_min):
-    """Fold the segmented minimum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of
-    the segment.
+def qd_segment_min(tid: int, i_slot: int, i_slot_prev: int, i_slot_next: int, i_row: int, value, sh_min: qd.template()):
+    """Fold the segmented minimum of value into entry [i_row, i_slot] of the shared array, from the tail lane of the
+    segment.
 
     See qd_segmented_min for the segments.
     """
     value_min, is_tail = qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
-        sh_min[i_slot_start + i_slot] = qd.min(sh_min[i_slot_start + i_slot], value_min)
+        sh_min[i_row, i_slot] = qd.min(sh_min[i_row, i_slot], value_min)
 
 
 # The values summed exactly whatever the order of their terms, and the bins each of them is cut into (see ExactSums)
