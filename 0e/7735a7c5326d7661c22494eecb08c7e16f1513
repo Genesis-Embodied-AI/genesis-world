@@ -1,0 +1,48 @@
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_a10dc280710cc6 2497
+  s_3bcc784db186a4::t_1263fe5e3f92fb 2421,2430-2442,2485-2486,2488,2491,2498
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_69283934f725a9 643-646
+genesis/options/vis.py
+  s_3bcc784db186a4::t_69283934f725a9 720-722
+genesis/ext/pyrender/shaders/mesh_depth.vert
+  s_3bcc784db186a4::t_31582d2d241718 8-9,25-28,39,42
+  s_3bcc784db186a4::t_0be7981c47453d 43-53
+genesis/ext/pyrender/shaders/point_shadow.vert
+  s_3bcc784db186a4::t_3e99bfd2039295 4-6,26-27
+genesis/ext/pyrender/shaders/point_shadow.geom
+  s_3bcc784db186a4::t_3e99bfd2039295 16,18-19,21,24-25,39-46
+genesis/ext/pyrender/texture.py
+  s_3bcc784db186a4::t_2d11fdb63d845b 386-447
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_09eaf5b634d371 277-280,290-292
+  s_3bcc784db186a4::t_4a8d7ec70796e0 12
+  s_3bcc784db186a4::t_325591c4f7ca6c 272-273,276,287,600,616,636
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_03df04e48b88cd 14,16,18,90,92-95,256-278,280-282,287-288,294-296,298,304-305,307-312,315-317,319-326,329-339,347,352,461-462,464,547-549,560,571-573
+  s_3bcc784db186a4::t_36431286ce88ee 463,465
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_31582d2d241718 159
+genesis/ext/pyrender/light.py
+  s_3bcc784db186a4::t_2d11fdb63d845b 19,50,61,136-138,141
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_c4584f70f16d31 458-459,471-473,483,539-542,557-559,683,687-689,700,716-718,745,752-753,771
+  s_3bcc784db186a4::t_5dfea246b559a8 1471,1506,1532,1540-1542,1813,1824-1826,1859
+  s_3bcc784db186a4::t_9277d6ad006649 33,142,204,208,227,248,253,273,275,1187,1244,1303,1685-1686,1690,1693,1699-1703,1801
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0e7735a7c5326d7661c22494eecb08c7e16f1513",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
