@@ -4677,7 +4677,7 @@ def func_narrowphase_any_vs_terrain(
             is_active = i_pair_ < collider_state.n_broad_pairs[i_b]
             if qd.static(is_masked):
                 if is_active:
-                    is_active = envs_mask[i_b]
+                    is_active = qd.cast(envs_mask[i_b], qd.u1)
             if is_active:
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]

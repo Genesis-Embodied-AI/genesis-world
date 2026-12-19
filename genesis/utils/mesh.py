@@ -79,6 +79,10 @@ WALL_THICKNESS_N_RAYS = 4096
 COLLISION_CAPSULE_COUNT = (16, 16)
 # Number of triangles per leaf of the bounding volume hierarchy used by 'cast_rays' and 'check_bvh_intersection'
 BVH_LEAF_SIZE = 4
+# Dihedral-angle norm bounds (||n1 + n2|| = 2 cos(theta / 2)) separating coplanar (<= 0.8 deg), smooth curved
+# (0.8 deg..46 deg), and sharp polyhedral (>= 46 deg) edges. Shared by curved-mesh SDF sizing and non-convex routing.
+CURVED_EDGE_NORM_LO = float(2.0 * np.cos(0.5 * np.radians(46.0)))
+CURVED_EDGE_NORM_HI = float(2.0 * np.cos(0.5 * np.radians(0.8)))
 
 
 def color_f32_to_u8(color) -> np.ndarray:
@@ -1126,6 +1130,69 @@ def get_wall_thickness(verts: np.ndarray, faces: np.ndarray, quantile: float, we
 
     cache.save(wall_thickness)
     return wall_thickness
+
+
+def get_curved_feature_radius(verts: np.ndarray, faces: np.ndarray, quantile: float = 0.25) -> float:
+    """Estimate the local radius of curvature of a curved triangle mesh as an area-weighted quantile over curved edges.
+
+    Meshes dominated by smooth curved edges (dihedral angle between 0.8 deg and 46 deg) return a finite radius, while
+    sharp polyhedral meshes return 'np.inf' since closest-triangle refinement handles their creases without a fine
+    signed distance field (SDF) grid. For each manifold curved edge of length 'e' shared by faces of areas 'A0' and
+    'A1' with dihedral angle 'theta', '((A0 + A1) / e) / theta' estimates the principal radius of curvature across the
+    edge, invariant to tessellation density and scaling linearly with the mesh.
+    """
+    n_verts = len(verts)
+    if n_verts == 0 or len(faces) == 0:
+        return np.inf
+
+    tri = verts[faces]
+    edges = np.roll(tri, -1, axis=1) - tri
+    cross = np.cross(edges[:, 0], -edges[:, 2])
+    area2 = np.linalg.norm(cross, axis=-1)
+    face_normals = np.divide(cross, area2[:, None], out=np.zeros_like(cross), where=area2[:, None] > 0.0)
+
+    faces_next = np.roll(faces, -1, axis=1)
+    edge_lo = np.minimum(faces, faces_next).reshape(-1)
+    edge_hi = np.maximum(faces, faces_next).reshape(-1)
+    edge_keys = edge_lo * np.int64(n_verts) + edge_hi
+    order = np.argsort(edge_keys)
+    keys_sorted = edge_keys[order]
+
+    # Isolate interior manifold edges (multiplicity == 2) without allocating a hash table
+    same_next = np.empty(len(keys_sorted), dtype=bool)
+    same_next[:-1] = keys_sorted[:-1] == keys_sorted[1:]
+    same_next[-1] = False
+    same_prev = np.empty(len(keys_sorted), dtype=bool)
+    same_prev[0] = False
+    same_prev[1:] = same_next[:-1]
+    next_same = np.empty(len(keys_sorted), dtype=bool)
+    next_same[:-1] = same_next[1:]
+    next_same[-1] = False
+    pair_starts = np.flatnonzero(same_next & ~same_prev & ~next_same)
+    if len(pair_starts) == 0:
+        return np.inf
+
+    i0 = order[pair_starts]
+    i1 = order[pair_starts + 1]
+    f0, f1 = i0 // 3, i1 // 3
+    ep_norm = np.linalg.norm(face_normals[f0] + face_normals[f1], axis=-1)
+    is_curved = (ep_norm > CURVED_EDGE_NORM_LO) & (ep_norm < CURVED_EDGE_NORM_HI)
+    is_sharp = ep_norm <= CURVED_EDGE_NORM_LO
+    if is_sharp.sum() > is_curved.sum() or not is_curved.any():
+        return np.inf
+
+    edge_len = np.linalg.norm(edges.reshape(-1, 3)[i0[is_curved]], axis=-1)
+    area_sum = 0.5 * (area2[f0[is_curved]] + area2[f1[is_curved]])
+    theta = 2.0 * np.arccos(np.clip(0.5 * ep_norm[is_curved], 0.0, 1.0))
+    is_valid = (edge_len > 0.0) & (area_sum > 0.0) & (theta > 0.0)
+    if not is_valid.any():
+        return np.inf
+
+    radii = (area_sum[is_valid] / edge_len[is_valid]) / theta[is_valid]
+    weights = area_sum[is_valid]
+    r_order = np.argsort(radii)
+    cdf = np.cumsum(weights[r_order]) / weights.sum()
+    return float(radii[r_order[min(int(np.searchsorted(cdf, quantile)), len(r_order) - 1)]])
 
 
 class AssetTextures(NamedTuple):
@@ -3148,7 +3215,8 @@ def pack_sparse_bspline_grid(
     Returns
     -------
     tile_idx : np.ndarray
-        Flat per-tile offset into ``tiles_coeff`` (in elements, multiple of ``SDF_TILE_VOL``), or -1 outside the band.
+        Flat per-tile offset into ``tiles_coeff`` (in elements, multiple of ``SDF_TILE_VOL``), -1 outside the narrow
+        band with positive SDF, or -2 outside the narrow band deep inside the solid (negative SDF).
     tiles_coeff : np.ndarray
         Flattened quadratic B-spline coefficients of all active narrow-band 8^3 tiles.
     tiles_min_coeff : np.ndarray
@@ -3255,12 +3323,16 @@ def pack_sparse_bspline_grid(
             for tz in range(tile_res[2]):
                 z_lo, z_hi = max(tz * SDF_TILE_INNER - 1, 0), min(tz * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[2])
                 is_active = False
+                has_neg = False
                 for gx in range(x_lo, x_hi):
                     for gy in range(y_lo, y_hi):
                         for gz in range(z_lo, z_hi):
-                            if abs(values[gx, gy, gz]) <= band:
+                            val_g = values[gx, gy, gz]
+                            if abs(val_g) <= band:
                                 is_active = True
                                 break
+                            if val_g < 0.0:
+                                has_neg = True
                         if is_active:
                             break
                     if is_active:
@@ -3268,6 +3340,19 @@ def pack_sparse_bspline_grid(
                 if is_active:
                     tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz] = n_active * SDF_TILE_VOL
                     n_active += 1
+                elif has_neg:
+                    tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz] = -2
+
+    # When the dense B-spline coefficient grid is no larger than the active 8^3 tiles (typical for <= 48^3 grids,
+    # where tile halos and 6-voxel padding bloat storage ~3x), store it directly so queries skip tile indirection and
+    # stay L1-resident. An empty tile_idx array signals dense layout to SDF.__init__.
+    if int(np.prod(res)) <= n_active * SDF_TILE_VOL:
+        return (
+            np.empty(0, dtype=np.int32),
+            coeff.astype(values.dtype).ravel(),
+            np.empty(0, dtype=values.dtype),
+            coarse_val,
+        )
 
     tiles_coeff = np.empty(n_active * SDF_TILE_VOL, dtype=values.dtype)
     tiles_min_coeff = np.empty(n_active, dtype=values.dtype)

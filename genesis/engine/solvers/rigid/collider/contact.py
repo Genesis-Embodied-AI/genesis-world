@@ -1487,6 +1487,73 @@ def func_contact_group_by_normal(i_b: int, i_c_start: int, i_c_end: int, collide
 
 
 @qd.func
+def func_contact_group_by_normal_coop(
+    i_lane: int, i_b: int, i_c_start: int, i_c_end: int, collider_state: ColliderState, cos_tol: float
+) -> bool:
+    """Warp-parallel counterpart of func_contact_group_by_normal for buckets up to 64 contacts.
+
+    Returns whether any resulting patch holds at least 3 contacts (only those patches can prune contacts in phase 2).
+    Always writes the grouped permutation back to contact_sort_idx so non-transitive normal agreement cannot expose a
+    spurious 3-contact run when another bucket triggers phase 2. Falls back to lane 0 for buckets exceeding 64 contacts.
+    """
+    N_LANES = qd.static(32)
+    n_bucket = i_c_end - i_c_start
+    has_large_patch = False
+    if n_bucket <= 2 * N_LANES:
+        is_rem_0 = i_lane < n_bucket
+        is_rem_1 = (i_lane + N_LANES) < n_bucket
+        i_c_0 = 0
+        i_c_1 = 0
+        normal_0 = qd.Vector.zero(gs.qd_float, 3)
+        normal_1 = qd.Vector.zero(gs.qd_float, 3)
+        if is_rem_0:
+            i_c_0 = collider_state.contact_sort_idx[i_c_start + i_lane, i_b]
+            normal_0 = collider_state.contact_data.normal[i_c_0, i_b]
+        if is_rem_1:
+            i_c_1 = collider_state.contact_sort_idx[i_c_start + i_lane + N_LANES, i_b]
+            normal_1 = collider_state.contact_data.normal[i_c_1, i_b]
+        i_c_out_0_ = 0
+        i_c_out_1_ = 0
+        i_c_out_ = i_c_start
+        for _ in range(n_bucket):
+            if i_c_out_ >= i_c_end:
+                break
+            i_lane_head_0 = su.qd_block_min(i_lane if is_rem_0 else N_LANES)
+            normal_head = qd.Vector.zero(gs.qd_float, 3)
+            if i_lane_head_0 < N_LANES:
+                for j in qd.static(range(3)):
+                    normal_head[j] = su.qd_block_shuffle(normal_0[j], i_lane_head_0)
+            else:
+                i_lane_head_1 = su.qd_block_min(i_lane if is_rem_1 else N_LANES)
+                for j in qd.static(range(3)):
+                    normal_head[j] = su.qd_block_shuffle(normal_1[j], i_lane_head_1)
+            is_hit_0 = is_rem_0 and (qd.abs(normal_0.dot(normal_head)) >= cos_tol)
+            is_hit_1 = is_rem_1 and (qd.abs(normal_1.dot(normal_head)) >= cos_tol)
+            n_hit_incl_0, n_hit_0 = su.qd_block_scan(1 if is_hit_0 else 0)
+            if is_hit_0:
+                i_c_out_0_ = i_c_out_ + n_hit_incl_0 - 1
+                is_rem_0 = False
+            i_c_out_ = i_c_out_ + n_hit_0
+            n_hit_incl_1, n_hit_1 = su.qd_block_scan(1 if is_hit_1 else 0)
+            if is_hit_1:
+                i_c_out_1_ = i_c_out_ + n_hit_incl_1 - 1
+                is_rem_1 = False
+            i_c_out_ = i_c_out_ + n_hit_1
+            if n_hit_0 + n_hit_1 >= 3:
+                has_large_patch = True
+        if i_lane < n_bucket:
+            collider_state.contact_sort_idx[i_c_out_0_, i_b] = i_c_0
+        if (i_lane + N_LANES) < n_bucket:
+            collider_state.contact_sort_idx[i_c_out_1_, i_b] = i_c_1
+    else:
+        has_large_patch = True
+        if i_lane == 0:
+            func_contact_group_by_normal(i_b, i_c_start, i_c_end, collider_state, cos_tol)
+    qd.simt.subgroup.sync()
+    return has_large_patch
+
+
+@qd.func
 def func_contact_hull_vertex_pos(
     i_b: int, i_c_start: int, j_c_: int, n_contacts_hull: int, collider_state: ColliderState
 ):
@@ -1766,7 +1833,7 @@ def func_clamp_prune_contacts(
     for i_b in range(B):
         is_active = True
         if qd.static(is_masked):
-            is_active = envs_mask[i_b]
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
             collider_state.n_contacts[i_b] = n_contacts
@@ -1862,7 +1929,7 @@ def func_clamp_prune_contacts(
                                     offset = qd.abs(delta.dot(mean_normal))
                                     if offset > offset_max:
                                         offset_max = offset
-                                    radius_sq = delta.norm_sqr() - offset * offset
+                                    radius_sq = delta.norm_sqr() - offset**2
                                     if radius_sq > radius_sq_max:
                                         radius_sq_max = radius_sq
 
@@ -2039,7 +2106,7 @@ def func_clamp_prune_contacts_coop(
         is_active = i_b < B
         if qd.static(is_masked):
             if is_active:
-                is_active = envs_mask[i_b]
+                is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
             i_c_start = collider_state.n_contacts_hibernated[i_b]
@@ -2201,11 +2268,10 @@ def func_clamp_prune_contacts_coop(
                                     ]
                             su.qd_warps_sync(n_warps)
 
-                        # Group the contacts of each link pair into patches (see func_contact_group_by_normal). The
-                        # lanes of the first warp find the end of the first patch of a bucket together, which ends
-                        # the bucket unless a contact of the same link pair follows, and lane 0 groups the rare
-                        # bucket of several patches.
+                        # Group the contacts of each link pair into patches (see func_contact_group_by_normal). Skip
+                        # phase 2, phase 3, and pass-1 key recomputation altogether when no patch reaches 3 contacts.
                         if i_warp == 0:
+                            has_prunable_patch = False
                             j_c_start = i_c_start
                             for i_bucket in range(n_contacts - i_c_start):
                                 if j_c_start >= n_contacts:
@@ -2214,6 +2280,7 @@ def func_clamp_prune_contacts_coop(
                                     i_lane, i_b, j_c_start, n_contacts, collider_state, cos_tol, is_patch=True
                                 )
                                 j_c_end = j_c_patch_end
+                                is_multi_patch_bucket = False
                                 if j_c_patch_end < n_contacts:
                                     i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
                                     i_c_after = collider_state.contact_sort_idx[j_c_patch_end, i_b]
@@ -2224,6 +2291,7 @@ def func_clamp_prune_contacts_coop(
                                     if qd.min(i_la_after, i_lb_after) == qd.min(i_la_head, i_lb_head) and qd.max(
                                         i_la_after, i_lb_after
                                     ) == qd.max(i_la_head, i_lb_head):
+                                        is_multi_patch_bucket = True
                                         j_c_end = func_contact_patch_end_coop(
                                             i_lane,
                                             i_b,
@@ -2233,248 +2301,256 @@ def func_clamp_prune_contacts_coop(
                                             cos_tol,
                                             is_patch=False,
                                         )
-                                        if i_lane == 0:
-                                            func_contact_group_by_normal(
-                                                i_b, j_c_start, j_c_end, collider_state, cos_tol
-                                            )
-                                        qd.simt.subgroup.sync()
+                                        if func_contact_group_by_normal_coop(
+                                            i_lane, i_b, j_c_start, j_c_end, collider_state, cos_tol
+                                        ):
+                                            has_prunable_patch = True
+                                if not is_multi_patch_bucket and j_c_end - j_c_start >= 3:
+                                    has_prunable_patch = True
                                 j_c_start = j_c_end
+                            if i_lane == 0:
+                                sh_n_patches_round[i_region] = 1 if has_prunable_patch else 0
                         su.qd_warps_sync(n_warps)
-
-                        # Phase 2: the patches are taken in rounds of up to one per thread. The first warp finds the
-                        # patches of a round, each warp computes the mean normal, the centroid, the coplanarity
-                        # check, the projections and the lexicographic ranks of its share of them with its own
-                        # lanes, then each thread builds the support polygon of one patch and restores its deep
-                        # contacts, a serial chain of reads that the patches of a round run side by side. Each patch
-                        # writes the scratch of its own range of contacts alone.
-                        j_c_next = i_c_start
-                        for i_round in range(n_contacts - i_c_start):
-                            if j_c_next >= n_contacts:
-                                break
-                            if i_warp == 0:
-                                j_c_start = j_c_next
-                                n_patches_round = 0
-                                for i_patch in range(n_threads):
-                                    if j_c_start >= n_contacts:
-                                        break
-                                    j_c_end = func_contact_patch_end_coop(
-                                        i_lane, i_b, j_c_start, n_contacts, collider_state, cos_tol, is_patch=True
-                                    )
+                        if sh_n_patches_round[i_region] == 0:
+                            is_pruned = False
+                        if is_pruned:
+                            # Phase 2: the patches are taken in rounds of up to one per thread. The first warp finds the
+                            # patches of a round, each warp computes the mean normal, the centroid, the coplanarity
+                            # check, the projections and the lexicographic ranks of its share of them with its own
+                            # lanes, then each thread builds the support polygon of one patch and restores its deep
+                            # contacts, a serial chain of reads that the patches of a round run side by side. Each patch
+                            # writes the scratch of its own range of contacts alone.
+                            j_c_next = i_c_start
+                            for i_round in range(n_contacts - i_c_start):
+                                if j_c_next >= n_contacts:
+                                    break
+                                if i_warp == 0:
+                                    j_c_start = j_c_next
+                                    n_patches_round = 0
+                                    for i_patch in range(n_threads):
+                                        if j_c_start >= n_contacts:
+                                            break
+                                        j_c_end = func_contact_patch_end_coop(
+                                            i_lane, i_b, j_c_start, n_contacts, collider_state, cos_tol, is_patch=True
+                                        )
+                                        if i_lane == 0:
+                                            sh_patch_start[i_sh_patch + n_patches_round] = j_c_start
+                                            sh_patch_end[i_sh_patch + n_patches_round] = j_c_end
+                                        n_patches_round += 1
+                                        j_c_start = j_c_end
                                     if i_lane == 0:
-                                        sh_patch_start[i_sh_patch + n_patches_round] = j_c_start
-                                        sh_patch_end[i_sh_patch + n_patches_round] = j_c_end
-                                    n_patches_round += 1
-                                    j_c_start = j_c_end
-                                if i_lane == 0:
-                                    sh_n_patches_round[i_region] = n_patches_round
-                                    sh_round_end[i_region] = j_c_start
-                            su.qd_warps_sync(n_warps)
-                            n_patches_round = sh_n_patches_round[i_region]
-                            j_c_next = sh_round_end[i_region]
+                                        sh_n_patches_round[i_region] = n_patches_round
+                                        sh_round_end[i_region] = j_c_start
+                                su.qd_warps_sync(n_warps)
+                                n_patches_round = sh_n_patches_round[i_region]
+                                j_c_next = sh_round_end[i_region]
 
-                            for i_chunk_ in range((n_patches_round + n_warps - 1) // n_warps):
-                                i_patch = i_chunk_ * n_warps + i_warp
-                                if i_patch < n_patches_round:
-                                    j_c_start = sh_patch_start[i_sh_patch + i_patch]
-                                    j_c_end = sh_patch_end[i_sh_patch + i_patch]
-                                    n_contacts_patch = j_c_end - j_c_start
-                                    is_hull = False
-                                    radius_sq_max = gs.qd_float(0.0)
+                                for i_chunk_ in range((n_patches_round + n_warps - 1) // n_warps):
+                                    i_patch = i_chunk_ * n_warps + i_warp
+                                    if i_patch < n_patches_round:
+                                        j_c_start = sh_patch_start[i_sh_patch + i_patch]
+                                        j_c_end = sh_patch_end[i_sh_patch + i_patch]
+                                        n_contacts_patch = j_c_end - j_c_start
+                                        is_hull = False
+                                        radius_sq_max = gs.qd_float(0.0)
 
-                                    if n_contacts_patch >= 3:
-                                        i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
-                                        normal_ref = collider_state.contact_data.normal[i_c_head, i_b]
-                                        mean_normal_lane = qd.Vector.zero(gs.qd_float, 3)
-                                        centroid_lane = qd.Vector.zero(gs.qd_float, 3)
-                                        for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
-                                            j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
-                                            if j_c_ < j_c_end:
-                                                i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                                normal_c = collider_state.contact_data.normal[i_c, i_b]
-                                                sign = gs.qd_float(1.0)
-                                                if normal_ref.dot(normal_c) < 0.0:
-                                                    sign = -1.0
-                                                mean_normal_lane += sign * normal_c
-                                                centroid_lane += collider_state.contact_data.pos[i_c, i_b]
-
-                                        mean_normal = qd.Vector.zero(gs.qd_float, 3)
-                                        centroid = qd.Vector.zero(gs.qd_float, 3)
-                                        for i in qd.static(range(3)):
-                                            mean_normal[i] = su.qd_block_sum(mean_normal_lane[i])
-                                            centroid[i] = su.qd_block_sum(centroid_lane[i])
-
-                                        # Every lane holds the sums lane 0 does (see qd_block_sum in utils/simt.py),
-                                        # so the post-reduce math runs on all 32 lanes and agrees bit for bit across
-                                        # them.
-                                        centroid *= 1.0 / n_contacts_patch
-                                        mean_normal_norm = mean_normal.norm()
-
-                                        is_coplanar = mean_normal_norm > EPS
-                                        if is_coplanar:
-                                            mean_normal /= mean_normal_norm
-
-                                            # COOP coplanarity check (stage 3). Each lane strides [j_c_start +
-                                            # i_lane, j_c_end) by N_LANES, locally tracking offset_max /
-                                            # radius_sq_max. Wasted work per warp is at most
-                                            # n_contacts_patch/N_LANES. The upstream algo no longer checks
-                                            # per-contact normals (a contact with a diagonal normal at the corner of
-                                            # a patch still participates in the 2D hull because its position is a
-                                            # vertex), so we only do the coplanarity gate here.
-                                            offset_max_lane = gs.qd_float(0.0)
-                                            radius_sq_max_lane = gs.qd_float(0.0)
+                                        if n_contacts_patch >= 3:
+                                            i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
+                                            normal_ref = collider_state.contact_data.normal[i_c_head, i_b]
+                                            mean_normal_lane = qd.Vector.zero(gs.qd_float, 3)
+                                            centroid_lane = qd.Vector.zero(gs.qd_float, 3)
                                             for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
                                                 j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
                                                 if j_c_ < j_c_end:
                                                     i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
-                                                    offset = qd.abs(delta.dot(mean_normal))
-                                                    if offset > offset_max_lane:
-                                                        offset_max_lane = offset
-                                                    radius_sq = delta.norm_sqr() - offset * offset
-                                                    if radius_sq > radius_sq_max_lane:
-                                                        radius_sq_max_lane = radius_sq
+                                                    normal_c = collider_state.contact_data.normal[i_c, i_b]
+                                                    sign = gs.qd_float(1.0)
+                                                    if normal_ref.dot(normal_c) < 0.0:
+                                                        sign = -1.0
+                                                    mean_normal_lane += sign * normal_c
+                                                    centroid_lane += collider_state.contact_data.pos[i_c, i_b]
 
-                                            offset_max = su.qd_block_max(offset_max_lane)
-                                            radius_sq_max = su.qd_block_max(radius_sq_max_lane)
+                                            mean_normal = qd.Vector.zero(gs.qd_float, 3)
+                                            centroid = qd.Vector.zero(gs.qd_float, 3)
+                                            for i in qd.static(range(3)):
+                                                mean_normal[i] = su.qd_block_sum(mean_normal_lane[i])
+                                                centroid[i] = su.qd_block_sum(centroid_lane[i])
 
-                                            if offset_max > tol * qd.sqrt(radius_sq_max):
-                                                is_coplanar = False
-
-                                        if is_coplanar:
-                                            # Every lane computes the same basis from the mean normal the reduce
-                                            # broadcast to it
-                                            axis_u, axis_v = func_contact_patch_basis(mean_normal)
-
-                                            # COOP projection relative to the centroid (see
-                                            # func_clamp_prune_contacts): 32 lanes stride writes to contact_sort_key
-                                            # + contact_proj_v.
-                                            for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
-                                                j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
-                                                if j_c_ < j_c_end:
-                                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
-                                                    collider_state.contact_sort_key[j_c_, i_b] = delta.dot(axis_u)
-                                                    collider_state.contact_proj_v[j_c_, i_b] = delta.dot(axis_v)
-
-                                            # COOP mark-drop: stride writes to contact_is_kept[i_c].
-                                            for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
-                                                j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
-                                                if j_c_ < j_c_end:
-                                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                                    collider_state.contact_is_kept[i_c, i_b] = 0
-
-                                            # COOP lexicographic order of the projections (see
-                                            # func_contact_support_hull): each lane ranks its contacts among those
-                                            # of the bucket
-                                            qd.simt.subgroup.sync()
-                                            for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
-                                                j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
-                                                if j_c_ < j_c_end:
-                                                    j_c_rank_ = j_c_start
-                                                    pos_u = collider_state.contact_sort_key[j_c_, i_b]
-                                                    pos_v = collider_state.contact_proj_v[j_c_, i_b]
-                                                    for k_c_ in range(j_c_start, j_c_end):
-                                                        pos_u_k = collider_state.contact_sort_key[k_c_, i_b]
-                                                        pos_v_k = collider_state.contact_proj_v[k_c_, i_b]
-                                                        if pos_u_k < pos_u or (
-                                                            pos_u_k <= pos_u
-                                                            and (pos_v_k < pos_v or (pos_v_k <= pos_v and k_c_ < j_c_))
-                                                        ):
-                                                            j_c_rank_ += 1
-                                                    collider_state.contact_lex_idx[j_c_rank_, i_b] = j_c_
-
-                                            # SYNC between coop writes (contact_sort_key, contact_proj_v,
-                                            # contact_lex_idx, contact_is_kept[i_c]) and the hull build that reads
+                                            # Every lane holds the sums lane 0 does (see qd_block_sum in utils/simt.py),
+                                            # so the post-reduce math runs on all 32 lanes and agrees bit for bit across
                                             # them.
-                                            qd.simt.subgroup.sync()
+                                            centroid *= 1.0 / n_contacts_patch
+                                            mean_normal_norm = mean_normal.norm()
 
-                                        is_hull = is_coplanar
+                                            is_coplanar = mean_normal_norm > EPS
+                                            if is_coplanar:
+                                                mean_normal /= mean_normal_norm
 
-                                    if i_lane == 0:
-                                        sh_is_hull[i_sh_patch + i_patch] = 1 if is_hull else 0
-                                        sh_radius_sq_max[i_sh_patch + i_patch] = radius_sq_max
-                            su.qd_warps_sync(n_warps)
+                                                # COOP coplanarity check (stage 3). Each lane strides [j_c_start +
+                                                # i_lane, j_c_end) by N_LANES, locally tracking offset_max /
+                                                # radius_sq_max. Wasted work per warp is at most
+                                                # n_contacts_patch/N_LANES. The upstream algo no longer checks
+                                                # per-contact normals (a contact with a diagonal normal at the corner of
+                                                # a patch still participates in the 2D hull because its position is a
+                                                # vertex), so we only do the coplanarity gate here.
+                                                offset_max_lane = gs.qd_float(0.0)
+                                                radius_sq_max_lane = gs.qd_float(0.0)
+                                                for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
+                                                    j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
+                                                    if j_c_ < j_c_end:
+                                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                                        delta = collider_state.contact_data.pos[i_c, i_b] - centroid
+                                                        offset = qd.abs(delta.dot(mean_normal))
+                                                        if offset > offset_max_lane:
+                                                            offset_max_lane = offset
+                                                        radius_sq = delta.norm_sqr() - offset**2
+                                                        if radius_sq > radius_sq_max_lane:
+                                                            radius_sq_max_lane = radius_sq
 
-                            # Consecutive patches go to different warps, which step through their diverging hull
-                            # builds independently, whereas the lanes of one warp step through them in turn
-                            i_patch_hull = i_lane * n_warps + i_warp
-                            j_c_start_lane = 0
-                            j_c_end_lane = 0
-                            is_hull_lane = False
-                            radius_sq_max_patch = gs.qd_float(0.0)
-                            if i_patch_hull < n_patches_round:
-                                j_c_start_lane = sh_patch_start[i_sh_patch + i_patch_hull]
-                                j_c_end_lane = sh_patch_end[i_sh_patch + i_patch_hull]
-                                is_hull_lane = sh_is_hull[i_sh_patch + i_patch_hull] != 0
-                                radius_sq_max_patch = sh_radius_sq_max[i_sh_patch + i_patch_hull]
-                            if is_hull_lane:
-                                n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
-                                    i_b,
-                                    j_c_start_lane,
-                                    j_c_end_lane,
-                                    collider_state,
-                                    tol,
-                                    rounding=qd.sqrt(EPS * radius_sq_max_patch),
-                                    eps=EPS,
-                                    sort_positions=False,
-                                )
+                                                offset_max = su.qd_block_max(offset_max_lane)
+                                                radius_sq_max = su.qd_block_max(radius_sq_max_lane)
 
-                                for k_c_ in range(n_contacts_hull):
-                                    j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
-                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                    collider_state.contact_is_kept[i_c, i_b] = 1
+                                                if offset_max > tol * qd.sqrt(radius_sq_max):
+                                                    is_coplanar = False
 
-                                # Deep-penetration restore. See func_clamp_prune_contacts for the rationale.
-                                # contact_is_kept is indexed by contact here (see phase 3), so the hull and bucket
-                                # positions translate through contact_sort_idx.
-                                hull_penetration_max = gs.qd_float(0.0)
-                                for k_c_ in range(n_contacts_hull):
-                                    j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
-                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                    penetration = collider_state.contact_data.penetration[i_c, i_b]
-                                    if penetration > hull_penetration_max:
-                                        hull_penetration_max = penetration
-                                # See the rounding of the penetration in func_clamp_prune_contacts
-                                if j_c_deepest_ >= 0:
-                                    i_c_deepest = collider_state.contact_sort_idx[j_c_deepest_, i_b]
-                                    penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
-                                    penetration_rounding = EPS * (
-                                        2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
-                                        + penetration_max
-                                        + 2.0 * qd.sqrt(radius_sq_max_patch)
+                                            if is_coplanar:
+                                                # Every lane computes the same basis from the mean normal the reduce
+                                                # broadcast to it
+                                                axis_u, axis_v = func_contact_patch_basis(mean_normal)
+
+                                                # COOP projection relative to the centroid (see
+                                                # func_clamp_prune_contacts): 32 lanes stride writes to contact_sort_key
+                                                # + contact_proj_v.
+                                                for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
+                                                    j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
+                                                    if j_c_ < j_c_end:
+                                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                                        delta = collider_state.contact_data.pos[i_c, i_b] - centroid
+                                                        collider_state.contact_sort_key[j_c_, i_b] = delta.dot(axis_u)
+                                                        collider_state.contact_proj_v[j_c_, i_b] = delta.dot(axis_v)
+
+                                                # COOP mark-drop: stride writes to contact_is_kept[i_c].
+                                                for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
+                                                    j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
+                                                    if j_c_ < j_c_end:
+                                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                                        collider_state.contact_is_kept[i_c, i_b] = 0
+
+                                                # COOP lexicographic order of the projections (see
+                                                # func_contact_support_hull): each lane ranks its contacts among those
+                                                # of the bucket
+                                                qd.simt.subgroup.sync()
+                                                for j_chunk_ in range((n_contacts_patch + N_LANES - 1) // N_LANES):
+                                                    j_c_ = j_c_start + j_chunk_ * N_LANES + i_lane
+                                                    if j_c_ < j_c_end:
+                                                        j_c_rank_ = j_c_start
+                                                        pos_u = collider_state.contact_sort_key[j_c_, i_b]
+                                                        pos_v = collider_state.contact_proj_v[j_c_, i_b]
+                                                        for k_c_ in range(j_c_start, j_c_end):
+                                                            pos_u_k = collider_state.contact_sort_key[k_c_, i_b]
+                                                            pos_v_k = collider_state.contact_proj_v[k_c_, i_b]
+                                                            if pos_u_k < pos_u or (
+                                                                pos_u_k <= pos_u
+                                                                and (
+                                                                    pos_v_k < pos_v
+                                                                    or (pos_v_k <= pos_v and k_c_ < j_c_)
+                                                                )
+                                                            ):
+                                                                j_c_rank_ += 1
+                                                        collider_state.contact_lex_idx[j_c_rank_, i_b] = j_c_
+
+                                                # SYNC between coop writes (contact_sort_key, contact_proj_v,
+                                                # contact_lex_idx, contact_is_kept[i_c]) and the hull build that reads
+                                                # them.
+                                                qd.simt.subgroup.sync()
+
+                                            is_hull = is_coplanar
+
+                                        if i_lane == 0:
+                                            sh_is_hull[i_sh_patch + i_patch] = 1 if is_hull else 0
+                                            sh_radius_sq_max[i_sh_patch + i_patch] = radius_sq_max
+                                su.qd_warps_sync(n_warps)
+
+                                # Consecutive patches go to different warps, which step through their diverging hull
+                                # builds independently, whereas the lanes of one warp step through them in turn
+                                i_patch_hull = i_lane * n_warps + i_warp
+                                j_c_start_lane = 0
+                                j_c_end_lane = 0
+                                is_hull_lane = False
+                                radius_sq_max_patch = gs.qd_float(0.0)
+                                if i_patch_hull < n_patches_round:
+                                    j_c_start_lane = sh_patch_start[i_sh_patch + i_patch_hull]
+                                    j_c_end_lane = sh_patch_end[i_sh_patch + i_patch_hull]
+                                    is_hull_lane = sh_is_hull[i_sh_patch + i_patch_hull] != 0
+                                    radius_sq_max_patch = sh_radius_sq_max[i_sh_patch + i_patch_hull]
+                                if is_hull_lane:
+                                    n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
+                                        i_b,
+                                        j_c_start_lane,
+                                        j_c_end_lane,
+                                        collider_state,
+                                        tol,
+                                        rounding=qd.sqrt(EPS * radius_sq_max_patch),
+                                        eps=EPS,
+                                        sort_positions=False,
                                     )
-                                    if penetration_max > hull_penetration_max + penetration_rounding:
-                                        collider_state.contact_is_kept[i_c_deepest, i_b] = 1
-                                deep_keep_threshold = PRUNE_DEEP_PENETRATION_RATIO * hull_penetration_max
-                                for j_c_ in range(j_c_start_lane, j_c_end_lane):
-                                    i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                    if collider_state.contact_is_kept[i_c, i_b] == 0:
-                                        if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
-                                            collider_state.contact_is_kept[i_c, i_b] = 1
-                            su.qd_warps_sync(n_warps)
 
-                        # Phase 3 (compact): squeeze dropped slots out of contact_sort_idx and update n_contacts.
-                        # The survivors keep the order phase 1 and the per-bucket sort leave them in, which is what
-                        # holds a scene and a rotated copy of it to the same reported contacts. contact_is_kept is
-                        # indexed physically, so the read indirects through the permutation while the write compacts
-                        # it in place. The lanes take 32 slots at a time, each survivor writing at its rank among
-                        # them, which trails every slot not read yet. Fewer contacts than a patch prunes keep their
-                        # identity permutation, which needs no compaction. The last round of phase 2 already synced.
-                        if i_warp == 0:
-                            i_c_next_ = i_c_start
-                            for i_chunk_ in range((n_contacts - i_c_start + N_LANES - 1) // N_LANES):
-                                i_c_ = i_chunk_ * N_LANES + i_lane
-                                i_c = 0
-                                is_kept = 0
-                                if i_c_ < n_contacts - i_c_start:
-                                    i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-                                    if collider_state.contact_is_kept[i_c, i_b] != 0:
-                                        is_kept = 1
-                                n_kept_incl, n_kept_chunk = su.qd_block_scan(is_kept)
-                                if is_kept != 0:
-                                    collider_state.contact_sort_idx[i_c_next_ + n_kept_incl - 1, i_b] = i_c
-                                i_c_next_ += n_kept_chunk
-                            i_c_end = i_c_next_
+                                    for k_c_ in range(n_contacts_hull):
+                                        j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
+                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                        collider_state.contact_is_kept[i_c, i_b] = 1
+
+                                    # Deep-penetration restore. See func_clamp_prune_contacts for the rationale.
+                                    # contact_is_kept is indexed by contact here (see phase 3), so the hull and bucket
+                                    # positions translate through contact_sort_idx.
+                                    hull_penetration_max = gs.qd_float(0.0)
+                                    for k_c_ in range(n_contacts_hull):
+                                        j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
+                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                        penetration = collider_state.contact_data.penetration[i_c, i_b]
+                                        if penetration > hull_penetration_max:
+                                            hull_penetration_max = penetration
+                                    # See the rounding of the penetration in func_clamp_prune_contacts
+                                    if j_c_deepest_ >= 0:
+                                        i_c_deepest = collider_state.contact_sort_idx[j_c_deepest_, i_b]
+                                        penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
+                                        penetration_rounding = EPS * (
+                                            2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
+                                            + penetration_max
+                                            + 2.0 * qd.sqrt(radius_sq_max_patch)
+                                        )
+                                        if penetration_max > hull_penetration_max + penetration_rounding:
+                                            collider_state.contact_is_kept[i_c_deepest, i_b] = 1
+                                    deep_keep_threshold = PRUNE_DEEP_PENETRATION_RATIO * hull_penetration_max
+                                    for j_c_ in range(j_c_start_lane, j_c_end_lane):
+                                        i_c = collider_state.contact_sort_idx[j_c_, i_b]
+                                        if collider_state.contact_is_kept[i_c, i_b] == 0:
+                                            if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
+                                                collider_state.contact_is_kept[i_c, i_b] = 1
+                                su.qd_warps_sync(n_warps)
+
+                            # Phase 3 (compact): squeeze dropped slots out of contact_sort_idx and update n_contacts.
+                            # The survivors keep the order phase 1 and the per-bucket sort leave them in, which is what
+                            # holds a scene and a rotated copy of it to the same reported contacts. contact_is_kept is
+                            # indexed physically, so the read indirects through the permutation while the write compacts
+                            # it in place. The lanes take 32 slots at a time, each survivor writing at its rank among
+                            # them, which trails every slot not read yet. Fewer contacts than a patch prunes keep their
+                            # identity permutation, which needs no compaction. The last round of phase 2 already synced.
+                            if i_warp == 0:
+                                i_c_next_ = i_c_start
+                                for i_chunk_ in range((n_contacts - i_c_start + N_LANES - 1) // N_LANES):
+                                    i_c_ = i_chunk_ * N_LANES + i_lane
+                                    i_c = 0
+                                    is_kept = 0
+                                    if i_c_ < n_contacts - i_c_start:
+                                        i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
+                                        if collider_state.contact_is_kept[i_c, i_b] != 0:
+                                            is_kept = 1
+                                    n_kept_incl, n_kept_chunk = su.qd_block_scan(is_kept)
+                                    if is_kept != 0:
+                                        collider_state.contact_sort_idx[i_c_next_ + n_kept_incl - 1, i_b] = i_c
+                                    i_c_next_ += n_kept_chunk
+                                i_c_end = i_c_next_
 
             # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that
             # budget would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a

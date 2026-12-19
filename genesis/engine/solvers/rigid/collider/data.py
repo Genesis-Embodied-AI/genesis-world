@@ -147,6 +147,14 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     n_pairs_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
 
 
+# The pseudonormals, Morton-sorted vertex chunks, large-face index table, and pair flags of the non-convex narrowphase
+NONCONVEX = "nonconvex"
+NONCONVEX_VERTS = Size("nonconvex_verts")
+NONCONVEX_FACES = Size("nonconvex_faces")
+LARGE_FACES = Size("large_faces")
+VERT_CHUNKS = Size("vert_chunks")
+
+
 class ColliderState(Data, kind=DataKind.SCRATCH):
     """The collision detection state of each environment: broadphase buffers, contacts and their scratch."""
 
@@ -204,17 +212,12 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # The position of each contact in the input of the cooperative contact sort, which orders the contacts the sort ties
     # (see func_sort_contacts_coop_per_env)
     contact_sort_input_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=COOP_SORT)
-
-
-# The pseudonormals, large-face index table, and pair flags of the non-convex narrowphase
-NONCONVEX = "nonconvex"
-NONCONVEX_VERTS = Size("nonconvex_verts")
-NONCONVEX_FACES = Size("nonconvex_faces")
-LARGE_FACES = Size("large_faces")
+    # Snapshot of n_contacts after the curved vertex pass so multi-split GPU face passes only scan completed contacts
+    n_contacts_curved_verts: qd.Tensor = field(int, shape=(ENVS,), labels=NONCONVEX)
 
 
 class MeshPseudonormals(Data, kind=DataKind.CONSTANT):
-    """Precomputed vertex and edge pseudonormals plus large-face indices for geoms in valid non-convex pairs."""
+    """Precomputed pseudonormals, Morton-sorted vertex chunks, and large-face indices for non-convex pairs."""
 
     verts_pnormal: qd.Tensor = field((float, 3), shape=(NONCONVEX_VERTS,))
     edges_pnormal: qd.Tensor = field((float, 3), shape=(NONCONVEX_FACES, 3))
@@ -228,6 +231,14 @@ class MeshPseudonormals(Data, kind=DataKind.CONSTANT):
     geoms_large_face_start: qd.Tensor = field(int, shape=(GEOMS,))
     geoms_large_face_end: qd.Tensor = field(int, shape=(GEOMS,))
     large_faces_idx: qd.Tensor = field(int, shape=(LARGE_FACES,))
+    # Morton-sorted vertex positions and pseudonormals stored as structure-of-arrays (3, NONCONVEX_VERTS) and grouped
+    # into 32-vertex spatial chunks for coalesced, culled curved vertex scanning (indexed by geoms_vert_pnormal_start).
+    curved_verts_pos: qd.Tensor = field(float, shape=(3, NONCONVEX_VERTS))
+    curved_verts_pnormal: qd.Tensor = field(float, shape=(3, NONCONVEX_VERTS))
+    vert_chunks_center: qd.Tensor = field((float, 3), shape=(VERT_CHUNKS,))
+    vert_chunks_radius: qd.Tensor = field(float, shape=(VERT_CHUNKS,))
+    geoms_vert_chunk_start: qd.Tensor = field(int, shape=(GEOMS,))
+    geoms_vert_chunk_end: qd.Tensor = field(int, shape=(GEOMS,))
 
 
 class ColliderConfig(Config):

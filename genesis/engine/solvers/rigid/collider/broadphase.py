@@ -94,7 +94,7 @@ def func_collision_clear(
     for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.links_aabb_min))):
         is_active = True
         if qd.static(is_masked):
-            is_active = envs_mask[i_b]
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             if i_split == 0:
                 func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
@@ -177,7 +177,7 @@ def _func_broad_phase_links_sap(
     for i_b in range(B):
         is_active = True
         if qd.static(is_masked):
-            is_active = envs_mask[i_b]
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             # See func_collision_clear
             collider_state.n_broad_pairs[i_b] = 0
@@ -256,7 +256,7 @@ def _func_broad_phase_links_all_vs_all(
     for i_lp, i_b in qd.ndrange(n_valid_link_pairs, B, axes=qd.static(eoa(dyn_state.geoms.pos))):
         is_active = True
         if qd.static(is_masked):
-            is_active = envs_mask[i_b]
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             # See func_collision_clear. No geom pair is ever a broad pair when no link pair is valid.
             if i_lp == 0:
@@ -300,7 +300,7 @@ def func_broad_phase_geoms(
     for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         is_active = True
         if qd.static(is_masked):
-            is_active = envs_mask[i_b]
+            is_active = qd.cast(envs_mask[i_b], qd.u1)
         if is_active:
             n_lp = collider_state.n_broad_link_pairs[i_b]
             if n_lp > 0:

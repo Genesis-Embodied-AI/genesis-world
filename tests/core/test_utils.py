@@ -22,6 +22,7 @@ from scipy.spatial.transform import Rotation, Slerp
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
+from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -728,6 +729,51 @@ def test_mesh_wall_thickness():
     wrap_large = trimesh.Trimesh(*watertighten_mesh(16.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
     assert_allclose(4096.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+def test_mesh_curved_feature_radius(tol):
+    MINOR_RADIUS = 8e-3
+    MAJOR_RADIUS = 8e-2
+
+    # Curvature radius of a smooth curved surface is tessellation-independent and scales linearly with mesh scale.
+    # Polygonal chord/facet discretization on a 24-section (resp. 48-section) torus gives 3.5e-3 (resp. 1.3e-3)
+    # relative error; linear scale invariance holds to machine precision (tol).
+    for minor_sections, max_rel_err in ((24, 5e-3), (48, 2e-3)):
+        torus = trimesh.creation.torus(
+            major_radius=MAJOR_RADIUS,
+            minor_radius=MINOR_RADIUS,
+            major_sections=64,
+            minor_sections=minor_sections,
+        )
+        radius_ref = mu.get_curved_feature_radius(torus.vertices, torus.faces, quantile=0.25)
+        assert_allclose(radius_ref, MINOR_RADIUS, rtol=max_rel_err)
+        for scale in (1e-3, 1e3):
+            radius = mu.get_curved_feature_radius(scale * torus.vertices, torus.faces, quantile=0.25)
+            assert_allclose(radius, scale * radius_ref, tol=tol)
+
+    # Flat / sharp polyhedra return inf so their SDF grids stay coarse (exact LBVH refinement handles their creases)
+    box = trimesh.creation.box(extents=(0.2, 0.2, 0.2))
+    assert np.isinf(mu.get_curved_feature_radius(box.vertices, box.faces))
+    hollow_inner = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
+    hollow_inner.invert()
+    hollow_box = trimesh.util.concatenate((box, hollow_inner))
+    assert np.isinf(mu.get_curved_feature_radius(hollow_box.vertices, hollow_box.faces))
+
+    # Automatic SDF sizing refines a curved mesh with fine curvature (minor radius = 4 mm -> target 4 mm < default
+    # 5 mm) while keeping a same-size flat hollow box at the default 5 mm cell size.
+    FINE_RADIUS = 4e-3
+    torus_mesh = gs.Mesh.from_trimesh(
+        trimesh.creation.torus(
+            major_radius=MAJOR_RADIUS, minor_radius=FINE_RADIUS, major_sections=64, minor_sections=24
+        )
+    )
+    hollow_mesh = gs.Mesh.from_trimesh(hollow_box)
+    material = gs.materials.Rigid(sdf_cell_size=0.005, sdf_min_res=32, sdf_max_res=128)
+    sdf_torus = SignedDistanceFieldDescription.from_geometry(torus_mesh, gs.GEOM_TYPE.MESH, material, max_res=128)
+    sdf_hollow = SignedDistanceFieldDescription.from_geometry(hollow_mesh, gs.GEOM_TYPE.MESH, material, max_res=128)
+    assert max(sdf_torus.cell_size) <= FINE_RADIUS + 1e-4
+    assert_allclose(sdf_hollow.cell_size, 0.005, rtol=1e-3)
 
 
 @pytest.mark.required

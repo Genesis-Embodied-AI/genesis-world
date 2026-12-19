@@ -2157,7 +2157,7 @@ def func_segment_corners(
         if i_sg >= n_fem_segments:
             i_sg_ = i_sg - n_fem_segments
             i_g = sph_boundaries.rigid_segments_geom_idx[i_sg_]
-            is_active = sph_boundaries.geoms_is_active[i_g, i_b]
+            is_active = qd.cast(sph_boundaries.geoms_is_active[i_g, i_b], qd.u1)
             geom_pos, geom_quat = geoms_state.pos[i_g, i_b], geoms_state.quat[i_g, i_b]
             corners_local = sph_boundaries.rigid_segments_corners[i_sg_]
             for i_corner in qd.static(range(3)):
@@ -2888,7 +2888,7 @@ def kernel_sph_boundaries_impulse(
         is_wet = False
         if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
             i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
-            is_wet = sph_boundaries.segments_is_wet[i_sg, i_b]
+            is_wet = qd.cast(sph_boundaries.segments_is_wet[i_sg, i_b], qd.u1)
         # Only the wet segments take an impulse (see func_task_sum_boundaries)
         if is_wet:
             corners = qd.Matrix.zero(gs.qd_float, 3, 3)
