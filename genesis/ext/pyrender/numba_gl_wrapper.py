@@ -52,6 +52,8 @@ class GLWrapper:
             ("glBindTexture", (GLvoid, GLenum, GLuint)),
             ("glEnable", (GLvoid, GLenum)),
             ("glDisable", (GLvoid, GLenum)),
+            ("glDepthMask", (GLvoid, GLboolean)),
+            ("glColorMask", (GLvoid, GLboolean, GLboolean, GLboolean, GLboolean)),
             ("glBlendFunc", (GLvoid, GLenum, GLenum)),
             ("glBlendFuncSeparate", (GLvoid, GLenum, GLenum, GLenum, GLenum)),
             ("glPolygonMode", (GLvoid, GLenum, GLenum)),

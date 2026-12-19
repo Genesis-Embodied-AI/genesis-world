@@ -74,6 +74,7 @@ def load_const(const_name):
 
 
 GL_TRUE = load_const("GL_TRUE")
+GL_FALSE = load_const("GL_FALSE")
 GL_TEXTURE0 = load_const("GL_TEXTURE0")
 GL_TEXTURE_2D = load_const("GL_TEXTURE_2D")
 GL_TEXTURE_2D_ARRAY = load_const("GL_TEXTURE_2D_ARRAY")
@@ -100,6 +101,7 @@ GL_ARRAY_BUFFER = load_const("GL_ARRAY_BUFFER")
 GL_STREAM_DRAW = load_const("GL_STREAM_DRAW")
 
 RenderFlags_DEPTH_ONLY = RenderFlags.DEPTH_ONLY
+RenderFlags_RET_DEPTH = RenderFlags.RET_DEPTH
 RenderFlags_SEG = RenderFlags.SEG
 RenderFlags_FLIP_WIREFRAME = RenderFlags.FLIP_WIREFRAME
 RenderFlags_ALL_WIREFRAME = RenderFlags.ALL_WIREFRAME
@@ -1085,6 +1087,7 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.boolean[:, :],
+                nb.int32,
                 nb.int32[:],
                 nb.float32,
                 nb.int32,
@@ -1145,6 +1148,7 @@ class JITRenderer:
             inst_tint_buffer_id,
             inst_attr_start,
             env_active,
+            n_transparent,
             draw_order,
             env_offset_scale,
             debug_view,
@@ -1171,7 +1175,20 @@ class JITRenderer:
             last_pid = -1
             lighting_texture = 0
 
-            for i_p in draw_order:
+            # The centre of a transparent mesh can lie behind another mesh while part of its surface lies
+            # in front, as for water pouring between glasses. Test all layers against the opaque depth alone.
+            # When depth or marker occlusion is needed, draw the transparent geometry into depth after blending.
+            if not is_shaded or n_transparent < 2:
+                n_transparent = 0
+            n_color = len(draw_order)
+            n_depth = n_transparent if flags & RenderFlags_RET_DEPTH or debug_view else 0
+            for i_draw in range(n_color + n_depth):
+                if i_draw == n_color - n_transparent:
+                    gl.glDepthMask(GL_FALSE)
+                if i_draw == n_color:
+                    gl.glDepthMask(GL_TRUE)
+                    gl.glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)
+                i_p = draw_order[i_draw if i_draw < n_color else i_draw - n_depth]
                 # Only render markers on the main graphical window, while skipping plane-reflection. A primitive this
                 # pass hides has no index to draw, and its state setup costs the driver as much as a draw.
                 if (
@@ -1350,6 +1367,10 @@ class JITRenderer:
                         )
 
                 gl.glBindVertexArray(0)
+            if n_depth:
+                gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
+            elif n_transparent:
+                gl.glDepthMask(GL_TRUE)
             gl.glUseProgram(0)
             gl.glFlush()
 
@@ -1693,6 +1714,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
+                0 if markers_only else np.count_nonzero(self.is_transparent),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),
