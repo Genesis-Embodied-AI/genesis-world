@@ -454,7 +454,7 @@ class KinematicSolver(Solver):
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from iter_data(self, "rigid_config")
-        yield from iter_data(self.data_manager, "errno", DataKind.STATE)
+        yield from iter_data(self.data_manager, "errno", DataKind.STATE, envs_axis=0)
         for name in ("rigid_info", "dyn_info", "dyn_state"):
             yield from iter_data(self.data_manager, name)
 

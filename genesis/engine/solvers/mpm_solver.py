@@ -623,7 +623,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         yield from iter_data(self.data_manager, "mpm_info")
         yield from iter_data(self, "particle_constraints")
         yield from iter_data(self.data_manager, "mpm_state")
-        yield from iter_data(self.data_manager, "errno", DataKind.STATE)
+        yield from iter_data(self.data_manager, "errno", DataKind.STATE, envs_axis=0)
 
     # ------------------------------------------------------------------------------------
     # --------------------------------------- io -----------------------------------------

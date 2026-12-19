@@ -1077,7 +1077,6 @@ def func_proxy_collision_cost_or_grad(
                                             dyn_info,
                                             rigid_info,
                                             sdf_info,
-                                            collider_config,
                                             planner_config,
                                         )
                                         i_l_s = func_sphere_link(i_s, planner_info)

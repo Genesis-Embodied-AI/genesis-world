@@ -449,7 +449,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         The items of the simulator are named under 'Simulator', those of a solver or the coupler under its class name,
         and those of a sensor array under the class name of the sensor type it owns.
         """
-        for item in iter_data(self, "steps", DataKind.STATE):
+        for item in iter_data(self, "steps", DataKind.STATE, envs_axis=0):
             if item.kind in kinds:
                 yield item._replace(name=f"Simulator.{item.name}")
         for prefix, system in self.checkpoint_systems.items():

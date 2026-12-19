@@ -1275,7 +1275,7 @@ class Planner:
             if geom.idx not in attached_geoms
         ]
         has_sdf_obstacles = any(geom.type not in _ANALYTIC_GEOM_TYPES for geom in obstacle_geoms)
-        if has_sdf_obstacles and not self._sdf_info.cells_val.shape:
+        if has_sdf_obstacles and self._sdf_info.tile_idx is None:
             with namespace("planner_sdf", root=True):
                 opt_in(SDFInfo)
                 self._owned_sdf = SDF(solver)

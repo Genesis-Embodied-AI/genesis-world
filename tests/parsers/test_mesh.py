@@ -1101,9 +1101,9 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
         torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
         torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
         tet = (mjcf, "tet") if os.path.isfile(mjcf) else None
-        # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
-        # which comes from both, while the cap and inline tetrahedron differ in friction and stay apart. Later entities
-        # reuse what the post-processing of the first gives, and their geoms still come from their own files.
+        # The overlapping tori share their values, so post-processing merges them before decomposing the union into
+        # pieces coming from both, while the cap and inline tetrahedron differ in friction and stay apart. Later
+        # entities reuse the first entity's post-processing, and their geoms still come from their own files.
         geoms_assets = [
             tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
             for geom in entity.geoms

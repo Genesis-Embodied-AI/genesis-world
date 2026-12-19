@@ -314,13 +314,14 @@ def _func_fw_triangle_vs_sdf(
                 is_passed_fast = False
 
         if is_passed_fast:
-            # Evaluate centroid, vertices, and optional interior hint through a single SDF call site
+            # Evaluate centroid, vertices, and on large faces the edge midpoints and interior hint through a single SDF
+            # call site so a long edge bridging a narrow rim or valley cannot miss its minimum.
             sd_best = 1e30
             is_cull_passed = True
-            n_seeds = 5
+            n_seeds = 8
             if qd.static(not is_curved_only):
-                n_seeds = 5 if tri_radius > hint_min_radius else 4
-            for i_seed in range(5):
+                n_seeds = 8 if tri_radius > hint_min_radius else 4
+            for i_seed in range(8):
                 if is_cull_passed and i_seed < n_seeds:
                     pos_seed = tri_center
                     if i_seed == 1:
@@ -330,6 +331,12 @@ def _func_fw_triangle_vs_sdf(
                     elif i_seed == 3:
                         pos_seed = v2
                     elif i_seed == 4:
+                        pos_seed = 0.5 * (v0 + v1)
+                    elif i_seed == 5:
+                        pos_seed = 0.5 * (v1 + v2)
+                    elif i_seed == 6:
+                        pos_seed = 0.5 * (v2 + v0)
+                    elif i_seed == 7:
                         pos_seed = closest_point_on_triangle(seed_hint_b, v0, v1, v2)
                     sd_seed = sdf.func_sdf_val_local(j_gb, pos_seed, geoms_info, sdf_info)
                     if i_seed == 0:
@@ -957,6 +964,7 @@ def _func_emit_slot_contacts(
                             sh_slot_pen[i_slot_1] = 0.0
 
         # Normalize surviving weighted slots in place and count valid candidates
+        pos_a = dyn_state.geoms.pos[i_ga, i_b]
         n_valid = 0
         for i_slot in range(N_SLOTS):
             if is_weighted:
@@ -970,7 +978,7 @@ def _func_emit_slot_contacts(
                     if normal_norm > MIN_MEAN_NORMAL_NORM:
                         normal_unit = normal_mean / normal_norm
                         for j in qd.static(range(3)):
-                            sh_slot_pos[i_slot, j] = sh_slot_pos[i_slot, j] * inv_w
+                            sh_slot_pos[i_slot, j] = pos_a[j] + sh_slot_pos[i_slot, j] * inv_w
                             sh_slot_normal[i_slot, j] = normal_unit[j]
                         n_valid += 1
                     else:
@@ -1039,6 +1047,7 @@ def _func_accumulate_curved_slot(
     i_slot_hit: int,
     hit_pen: float,
     hit_pos_w: qd.types.vector(3),
+    pos_a: qd.types.vector(3),
     hit_normal_w: qd.types.vector(3),
     sh_slot_w: qd.template(),
     sh_slot_pen: qd.template(),
@@ -1047,18 +1056,21 @@ def _func_accumulate_curved_slot(
     is_coop: qd.template(),
 ):
     w_hit = hit_pen * hit_pen
+    # Accumulate offsets from pos_a so fp32 weighted sums stay translation-invariant and avoid biasing the mean
+    # contact position toward the world origin across many witnesses.
+    pos_rel = hit_pos_w - pos_a
     if qd.static(is_coop):
         qd.atomic_add(sh_slot_w[i_slot_hit], w_hit)
         qd.atomic_max(sh_slot_pen[i_slot_hit], hit_pen)
         for j in qd.static(range(3)):
-            qd.atomic_add(sh_slot_pos[i_slot_hit, j], w_hit * hit_pos_w[j])
+            qd.atomic_add(sh_slot_pos[i_slot_hit, j], w_hit * pos_rel[j])
             qd.atomic_add(sh_slot_normal[i_slot_hit, j], w_hit * hit_normal_w[j])
     else:
         sh_slot_w[i_slot_hit] = sh_slot_w[i_slot_hit] + w_hit
         if hit_pen > sh_slot_pen[i_slot_hit]:
             sh_slot_pen[i_slot_hit] = hit_pen
         for j in qd.static(range(3)):
-            sh_slot_pos[i_slot_hit, j] = sh_slot_pos[i_slot_hit, j] + w_hit * hit_pos_w[j]
+            sh_slot_pos[i_slot_hit, j] = sh_slot_pos[i_slot_hit, j] + w_hit * pos_rel[j]
             sh_slot_normal[i_slot_hit, j] = sh_slot_normal[i_slot_hit, j] + w_hit * hit_normal_w[j]
 
 
@@ -1206,6 +1218,7 @@ def _func_curved_pair_loop(
                                     i_slot_hit,
                                     hit_pen,
                                     hit_pos_w,
+                                    pos_a,
                                     hit_normal_w,
                                     sh_slot_w,
                                     sh_slot_pen,
@@ -1270,6 +1283,7 @@ def _func_curved_pair_loop(
                                                     i_cone * 4 + i_quad,
                                                     hit_pen,
                                                     hit_pos_w,
+                                                    pos_a,
                                                     hit_normal_w,
                                                     sh_slot_w,
                                                     sh_slot_pen,
@@ -1413,6 +1427,7 @@ def _func_accumulate_refined_slot(
     proj_u: float,
     proj_v: float,
     pos_w: qd.types.vector(3),
+    pos_a: qd.types.vector(3),
     normal_w: qd.types.vector(3),
     sh_slot_w: qd.template(),
     sh_slot_score: qd.template(),
@@ -1439,11 +1454,13 @@ def _func_accumulate_refined_slot(
         i_quad = (1 if proj_u >= 0.0 else 0) * 2 + (1 if proj_v >= 0.0 else 0)
         i_slot = i_cone * 4 + i_quad
         w_hit = pen * pen
+        # Center weighted sums on pos_a (see _func_accumulate_curved_slot)
+        pos_rel = pos_w - pos_a
         sh_slot_w[i_slot] = sh_slot_w[i_slot] + w_hit
         if pen > sh_slot_pen[i_slot]:
             sh_slot_pen[i_slot] = pen
         for j in qd.static(range(3)):
-            sh_slot_pos[i_slot, j] = sh_slot_pos[i_slot, j] + w_hit * pos_w[j]
+            sh_slot_pos[i_slot, j] = sh_slot_pos[i_slot, j] + w_hit * pos_rel[j]
             sh_slot_normal[i_slot, j] = sh_slot_normal[i_slot, j] + w_hit * normal_w[j]
 
 
@@ -1734,6 +1751,7 @@ def _func_refined_pair_loop(
                                                 sh_hit_data[i_hit, 1],
                                                 sh_hit_data[i_hit, 2],
                                                 pos_h,
+                                                pos_a,
                                                 normal_h,
                                                 sh_slot_w,
                                                 sh_slot_score,
@@ -1837,6 +1855,7 @@ def _func_refined_pair_loop(
                                                             hit_pu,
                                                             hit_pv,
                                                             hit_pos_w,
+                                                            pos_a,
                                                             hit_normal_w,
                                                             sh_slot_w,
                                                             sh_slot_score,

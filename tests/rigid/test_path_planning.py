@@ -33,10 +33,11 @@ def test_qpos_goal_avoidance(n_envs, batch_dofs_info, show_viewer, max_true_pene
         gs.morphs.Plane(),
     )
     pillar = scene.add_entity(
-        gs.morphs.Box(
+        gs.morphs.Mesh(
             pos=(0.45, 0.0, 0.6),
+            file="meshes/sphere.obj",
+            scale=(0.06, 0.06, 0.6),
             fixed=True,
-            size=(0.1, 0.1, 1.2),
         ),
     )
     franka = scene.add_entity(
