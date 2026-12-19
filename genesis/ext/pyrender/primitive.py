@@ -261,8 +261,8 @@ class Primitive:
     def _add_to_context(self, env_offset_buffer=None):
         """Upload the primitive to the GL context.
 
-        'env_offset_buffer' is the buffer of environment offsets to read the instance offset attribute from. Left
-        unbound, the attribute holds the zero offset.
+        'env_offset_buffer' is the buffer of environment offsets to read the instance offset attribute from (see
+        'JITRenderer.env_offset_buffer').
         """
         if self._vaid is not None:
             return
@@ -313,13 +313,15 @@ class Primitive:
             glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
             glEnableVertexAttribArray(location + 4)
             if self.is_env_instanced:
-                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, ctypes.c_void_p(0))
+                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, ctypes.c_void_p(FLOAT_SZ * 4))
                 glVertexAttribDivisor(location + 4, 1)
             else:
-                # Every instance is in one environment: the attribute starts at its row and advances past the last
-                # instance only, so every instance reads that row
+                # Every instance is in one environment, or in none for a primitive drawn as is in every environment:
+                # the attribute starts at its row and advances past the last instance only, so every instance reads
+                # that row
                 n_instances = 1 if self.poses is None else len(self.poses)
-                env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * self.env_idx)
+                env_row = 0 if self.env_idx is None else self.env_idx + 1
+                env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * env_row)
                 glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, env_offset)
                 glVertexAttribDivisor(location + 4, max(n_instances, 1))
 

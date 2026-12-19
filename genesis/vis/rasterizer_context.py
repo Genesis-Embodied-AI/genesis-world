@@ -236,7 +236,7 @@ class RasterizerContext(BuildableMixin):
             ambient_light=self.ambient_light, bg_color=self.background_color, n_envs=len(self.rendered_envs_idx)
         )
 
-        self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx])
+        self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], self.scene.env_spacing)
 
         self.on_lights()
 

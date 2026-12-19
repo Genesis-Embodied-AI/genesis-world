@@ -394,6 +394,17 @@ void main()
     vec3 sky = ambient_light;
     int n_lights = int(texelFetch(lights, 0).x);
     int row = env_offset_scale > 0.5 ? env_row : lights_row;
+    // A primitive drawn as is in every environment, such as a floor that all of them share, takes the environment of
+    // the cell of the lattice each fragment falls in, the first one for a cell holding none (see 'envs_lattice_texels'
+    // in jit_render.py)
+    if (row < 0) {
+        int lattice_texel = int(texelFetch(lights, 0).y);
+        vec4 lattice_start_scale = texelFetch(lights, lattice_texel);
+        ivec2 n_cells = ivec2(texelFetch(lights, lattice_texel + 1).xy);
+        vec2 cell_coords = round((frag_position.xy - lattice_start_scale.xy) * lattice_start_scale.zw);
+        ivec2 cell = clamp(ivec2(cell_coords), ivec2(0), n_cells - 1);
+        row = max(int(texelFetch(lights, lattice_texel + 2 + cell.y * n_cells.x + cell.x).x), 0);
+    }
     int env_texel = 1 + 5 * n_lights + row * (n_lights + 1);
     vec3 grid_offset = env_offset_scale * texelFetch(lights, env_texel).xyz;
     for (int i = 0; i < n_lights; i++) {

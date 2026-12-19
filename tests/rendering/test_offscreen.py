@@ -2388,7 +2388,7 @@ def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
     RES = 64
     # Above one environment, or above the centre of the grid of all of them. A camera of the grid stands in the frame of
     # the first environment, which sits at (-0.6, -0.6) of the grid centred on the origin.
-    CAM_HEIGHT = 2.0 if split_envs else 4.0
+    CAM_HEIGHT = 4.0
     CAM_XY = 0.0 if split_envs else 0.6
 
     scene = gs.Scene(
@@ -2405,13 +2405,11 @@ def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
         renderer=renderer,
         show_viewer=show_viewer,
     )
-    # A slab wholly in view of every camera: software rendering backends misrasterize geometry straddling the edge of
-    # the view
+    # A ground wider than the spacing of the environments, which all of them share, wholly in view of every camera:
+    # software rendering backends misrasterize geometry straddling the edge of the view
     scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(1.0, 1.0, 0.02),
-            pos=(0.0, 0.0, -0.01),
-            fixed=True,
+        morph=gs.morphs.Plane(
+            plane_size=(2.6, 2.6),
         ),
         surface=gs.surfaces.Rough(
             color=(0.5, 0.5, 0.5),

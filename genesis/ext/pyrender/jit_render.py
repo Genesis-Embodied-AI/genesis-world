@@ -415,7 +415,7 @@ def is_env_pass(flags):
 
 
 class JITRenderer:
-    def __init__(self, scene, envs_offset):
+    def __init__(self, scene, envs_offset, env_spacing):
         self.gl = None
         self._forward_pass = None
         self._shadow_mapping_pass = None
@@ -433,6 +433,22 @@ class JITRenderer:
         # leaves the offsets out by scaling the attribute to zero.
         self.envs_offset = np.ascontiguousarray(envs_offset, dtype=np.float32)
         self.env_offset_buffer = None
+        # The rendered environments over the cells of the lattice their offsets lie on, which a primitive drawn as is
+        # in every environment reads to find the environment of each fragment (see 'lights' in mesh.frag): the first
+        # cell and the inverse of the spacing, the number of cells along each axis, then the row of each cell, -1 for
+        # a cell holding no rendered environment
+        spacing = np.array(env_spacing, dtype=np.float32)
+        inv_spacing = np.divide(1.0, spacing, out=np.zeros(2, np.float32), where=spacing > gs.EPS)
+        envs_cell = np.rint((self.envs_offset[:, :2] - self.envs_offset[0, :2]) * inv_spacing).astype(np.int32)
+        cell_start = envs_cell.min(axis=0)
+        n_cells = envs_cell.max(axis=0) - cell_start + 1
+        cells_row = np.full((n_cells[1], n_cells[0]), -1.0, np.float32)
+        cells_row[envs_cell[:, 1] - cell_start[1], envs_cell[:, 0] - cell_start[0]] = np.arange(len(envs_cell))
+        self.envs_lattice_texels = np.zeros((2 + cells_row.size, 4), np.float32)
+        self.envs_lattice_texels[0, :2] = self.envs_offset[0, :2] + cell_start * spacing
+        self.envs_lattice_texels[0, 2:] = inv_spacing
+        self.envs_lattice_texels[1, :2] = n_cells
+        self.envs_lattice_texels[2:, 0] = cells_row.reshape(-1)
         # The GL buffer of the transforms of the instances of every primitive (see 'instances_pose')
         self.instances_buffer = None
         # Scene revision the node poses and the bounds were last gathered at, and nodes revision the node poses were
@@ -535,15 +551,14 @@ class JITRenderer:
         return self._is_lighting_ready
 
     def _add_primitive_to_context(self, primitive):
-        """Upload a primitive to the GL context, one instanced per environment or placed in one reading the offsets."""
-        if not (primitive.is_env_instanced or primitive.env_idx is not None):
-            primitive._add_to_context()
-            return
+        """Upload a primitive to the GL context, reading the offset and the row of the environments it stands in."""
         if self.env_offset_buffer is None:
-            # The offset of each environment, then its row plus one, so that a primitive drawn outside the environments,
-            # whose attribute keeps its default w of 1, reads the lights of the first one (see 'mesh.vert')
+            # The offset of each environment, then its row plus one, after a row of zeros that a primitive drawn as is
+            # in every environment reads (see 'mesh.vert')
             n_envs = len(self.envs_offset)
-            envs_offset_row = np.column_stack((self.envs_offset, np.arange(1, n_envs + 1, dtype=np.float32)))
+            envs_offset_row = np.zeros((1 + n_envs, 4), np.float32)
+            envs_offset_row[1:, :3] = self.envs_offset
+            envs_offset_row[1:, 3] = np.arange(1, n_envs + 1)
             self.env_offset_buffer = GL.glGenBuffers(1)
             GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.env_offset_buffer)
             GL.glBufferData(GL.GL_ARRAY_BUFFER, envs_offset_row.nbytes, envs_offset_row, GL.GL_STATIC_DRAW)
@@ -776,15 +791,18 @@ class JITRenderer:
             )
             self._is_grid_shadows_logged = True
 
-        # A header holding the number of lights, the texels of each light, then for each environment its offset in the
-        # grid followed by the radiance of each light there
+        # A header holding the number of lights and the first texel of the lattice of the environments, the texels of
+        # each light, then for each environment its offset in the grid followed by the radiance of each light there,
+        # then the lattice (see 'envs_lattice_texels')
         if is_texels_stale:
-            header = np.array(((n, 0.0, 0.0, 0.0),), np.float32)
+            header = np.array(((n, 1 + 5 * n + n_envs * (1 + n), 0.0, 0.0),), np.float32)
             envs_texels = np.zeros((n_envs, 1 + n, 4), np.float32)
             envs_texels[:, 0, :3] = self.envs_offset
             for i, node in enumerate(light_nodes):
                 envs_texels[:, 1 + i, :3] = node.light.intensity[:, None] * node.light.color
-            self.lights_texels = np.concatenate((header, lights_texels.reshape((-1, 4)), envs_texels.reshape((-1, 4))))
+            self.lights_texels = np.concatenate(
+                (header, lights_texels.reshape((-1, 4)), envs_texels.reshape((-1, 4)), self.envs_lattice_texels)
+            )
             self._lights_texels_revision = scene.lights_revision
             self._is_lights_uploaded = False
 
@@ -1090,7 +1108,9 @@ class JITRenderer:
                         gl.glVertexAttribPointer(inst_attr_start + j, 4, GL_FLOAT, 0, 64, address_to_ptr(offset))
                     if is_env_instanced:
                         gl.glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
-                        gl.glVertexAttribPointer(inst_attr_start + 4, 4, GL_FLOAT, 0, 16, address_to_ptr(k_attr * 16))
+                        gl.glVertexAttribPointer(
+                            inst_attr_start + 4, 4, GL_FLOAT, 0, 16, address_to_ptr((1 + k_attr) * 16)
+                        )
                     if inst_tint_buffer_id:
                         gl.glBindBuffer(GL_ARRAY_BUFFER, inst_tint_buffer_id)
                         gl.glVertexAttribPointer(inst_attr_start + 5, 4, GL_FLOAT, 0, 16, address_to_ptr(k_attr * 16))
