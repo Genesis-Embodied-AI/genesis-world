@@ -648,6 +648,38 @@ def test_contact_energy_dissipation(xml_path, integrator, show_viewer):
 
 
 @pytest.mark.required
+def test_signorini_impact_energy(show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, 0.0)),
+        rigid_options=gs.options.RigidOptions(
+            integrator=gs.integrator.Euler,
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=gs.contact_resolution.signorini,
+            iterations=2,
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    cube = scene.add_entity(
+        gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 0.0493)),
+        material=gs.materials.Rigid(rho=1000.0, friction=1.0),
+    )
+    scene.build(n_envs=2)
+
+    # A spinning cube hits the plane on its face. The four friction discs can change together,
+    # so extrapolating across contact modes can lower the residual while adding kinetic energy.
+    cube.set_dofs_velocity(
+        [
+            [-1.03, -0.636, -0.239, 6.85, 20.03, 3.25],
+            [0.78, -0.806, -0.189, 11.83, -19.4, 10.1],
+        ]
+    )
+    initial = cube.get_kinetic_energy()
+    scene.step()
+    assert (cube.get_kinetic_energy() < initial).all()
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("model_name", ["resting_light_stick"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
 def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):

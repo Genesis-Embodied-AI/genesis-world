@@ -6257,6 +6257,7 @@ def _func_evaluate_extrapolation(
                 constraint_state.trial_active[i_row, i_b] = is_active
     if qd.static(block_dim > 1):
         qd.simt.block.sync()
+    power = gs.qd_float(0.0)
     max_imbalance = gs.qd_float(0.0)
     residual_sq = gs.qd_float(0.0)
     force_sq = gs.qd_float(0.0)
@@ -6278,6 +6279,12 @@ def _func_evaluate_extrapolation(
             imbalance = r
             if i_eval == 0:
                 imbalance = Ma - load - constraint_state.qfrc_constraint[i_d, i_b]
+            # With the step mass matrix, dt times this power is the change in kinetic energy
+            # from the unconstrained velocity to the trial velocity at the same configuration.
+            mid_vel = dyn_state.dofs.vel[i_d, i_b] + 0.5 * rigid_info.substep_dt[None] * (
+                dyn_state.dofs.acc_smooth[i_d, i_b] + constraint_state.trial_acc[i_d, i_b]
+            )
+            power = power + mid_vel * (Ma - load)
             max_imbalance = qd.max(max_imbalance, qd.abs(imbalance))
             if i_eval < 2:
                 constraint_state.extrapolation_residual[i_eval, i_d, i_b] = r
@@ -6291,8 +6298,9 @@ def _func_evaluate_extrapolation(
         residual_sq = su.qd_block_sum(residual_sq)
         force_sq = su.qd_block_sum(force_sq)
         load_sq = su.qd_block_sum(load_sq)
+        power = su.qd_block_sum(power)
         max_imbalance = su.qd_block_max(max_imbalance)
-    return residual_sq, qd.max(force_sq, load_sq), max_imbalance
+    return residual_sq, qd.max(force_sq, load_sq), max_imbalance, power
 
 
 @qd.func
@@ -6412,6 +6420,7 @@ def func_extrapolate(
                     n_row_chunks = (n_rows + BLOCK_DIM - 1) // BLOCK_DIM
                     c0 = gs.qd_float(0.0)
                     c1 = gs.qd_float(0.0)
+                    best_power = gs.qd_float(0.0)
                     best_imbalance = gs.qd_float(0.0)
                     best_sq = gs.qd_float(0.0)
                     scale_sq = gs.qd_float(0.0)
@@ -6419,7 +6428,7 @@ def func_extrapolate(
                     n_evals = 3 + rigid_info.signorini_extrapolations[None]
                     for i_eval in range(n_evals):
                         if evaluate:
-                            residual_sq, trial_scale_sq, max_imbalance = _func_evaluate_extrapolation(
+                            residual_sq, trial_scale_sq, max_imbalance, power = _func_evaluate_extrapolation(
                                 i_b,
                                 i_island,
                                 tid,
@@ -6435,19 +6444,30 @@ def func_extrapolate(
                             )
                             accept = False
                             if not (
-                                qd_isfinite(residual_sq) and qd_isfinite(trial_scale_sq) and qd_isfinite(max_imbalance)
+                                qd_isfinite(residual_sq)
+                                and qd_isfinite(trial_scale_sq)
+                                and qd_isfinite(max_imbalance)
+                                and qd_isfinite(power)
                             ):
                                 if tid == 0:
                                     errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_FORCE_NAN
                                 evaluate = False
                             elif i_eval == 0 or i_eval >= 3:
                                 if i_eval >= 3:
+                                    # A resolved contact can legitimately do positive work, e.g. to separate
+                                    # overlapping bodies. An unfinished fit must not increase positive work.
                                     accept = (
                                         max_imbalance <= best_imbalance
+                                        and (
+                                            power <= qd.max(0.0, best_power)
+                                            or residual_sq
+                                            <= rigid_info.extrapolation_tolerance_sq[None] * trial_scale_sq
+                                        )
                                         and residual_sq < best_sq
                                         and residual_sq / best_sq * scale_sq < trial_scale_sq
                                     )
                                 if i_eval == 0 or accept:
+                                    best_power = power
                                     best_imbalance = max_imbalance
                                     best_sq = residual_sq
                                     scale_sq = trial_scale_sq
