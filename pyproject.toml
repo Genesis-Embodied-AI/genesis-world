@@ -1,7 +1,7 @@
 [build-system]
-requires = ["setuptools", "wheel", "cython>=3.0.0", "numpy>=1.26.4"]
-build-backend = "setuptools.build_meta"
-
+requires = []
+build-backend = "_build_backend"
+backend-path = ["."]
 [project]
 name = "genesis-world"
 version = "1.7.0"
