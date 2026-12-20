@@ -718,9 +718,9 @@ def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
     [
         (gs.contact_resolution.convex, 25, 2e-4),
         (gs.contact_resolution.signorini, 25, 2e-4),
-        # At 16 steps the correction brings the cube's imbalance down from 0.020 to 0.003. At 10 a trial
-        # improves the exact contact residual but more than doubles the imbalance of the reported forces
-        # from 0.069 to 0.146. The guard must reject it.
+        # At 16 Newton iterations the correction reduces the cube's force imbalance from 0.020 to 0.003.
+        # At 10 iterations the guard must reject a trial that improves the exact contact residual but
+        # increases the reported force imbalance from 0.069 to 0.146.
         (gs.contact_resolution.signorini, 16, 5e-3),
         (gs.contact_resolution.signorini, 10, 9e-2),
     ],
