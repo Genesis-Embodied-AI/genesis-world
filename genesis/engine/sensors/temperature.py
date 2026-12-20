@@ -51,13 +51,14 @@ class TemperatureGridInfo(Data, kind=DataKind.CONSTANT):
     max_temp: qd.Tensor = field(float, shape=())
     sensors_voxel_start: qd.Tensor = field(int, shape=(SENSORS,))
     voxels_sensor_idx: qd.Tensor = field(int, shape=(VOXELS,))
-    voxels_is_surface: qd.Tensor = field(bool, shape=(VOXELS,))
+    voxels_surface_area: qd.Tensor = field(float, shape=(VOXELS,))
     links_material_idx: qd.Tensor = field(int, shape=(LINKS,))
     materials_base_temp: qd.Tensor = field(float, shape=(MATERIALS,))
     materials_conductivity: qd.Tensor = field(float, shape=(MATERIALS,))
     materials_emissivity: qd.Tensor = field(float, shape=(MATERIALS,))
     materials_rho_cp: qd.Tensor = field(float, shape=(MATERIALS,))
     links_volume: qd.Tensor = field(float, shape=(LINKS,))
+    links_surface_area: qd.Tensor = field(float, shape=(LINKS,))
     aabb_min: qd.Tensor = field((float, 3), shape=(SENSORS,))
     grid_size: qd.Tensor = field((int, 3), shape=(SENSORS,))
     voxel_size: qd.Tensor = field((float, 3), shape=(SENSORS,))
@@ -96,14 +97,6 @@ def _compute_K2_rfft3(
     K2[0, 0, 0] = max(K2[0, 0, 0], eps)
     # MPS silently ignores the device arg on fftfreq/rfftfreq and creates on CPU, so move explicitly.
     return K2.to(device=device)
-
-
-def _compute_surface_mask(nx: int, ny: int, nz: int, device: torch.device) -> torch.Tensor:
-    """Boolean mask of boundary voxels (at least one face on grid boundary). Shape (nx, ny, nz)."""
-    ix, iy, iz = torch.meshgrid(
-        torch.arange(nx, device=device), torch.arange(ny, device=device), torch.arange(nz, device=device), indexing="ij"
-    )
-    return (ix == 0) | (ix == nx - 1) | (iy == 0) | (iy == ny - 1) | (iz == 0) | (iz == nz - 1)
 
 
 def _apply_diffusion_and_heat_generation(
@@ -363,6 +356,7 @@ def _func_radiation_convection_delta_T(
     emissivity: float,
     convection_coeff: float,
     ambient_temp: float,
+    surface_area: float,
     rho_cp_vol: float,
     dt: float,
     stefan_boltzmann: float,
@@ -375,7 +369,7 @@ def _func_radiation_convection_delta_T(
     T_amb_K2 = T_amb_K * T_amb_K
     q_rad = emissivity * stefan_boltzmann * (T_K2 * T_K2 - T_amb_K2 * T_amb_K2)
     q_conv = convection_coeff * (T - ambient_temp)
-    return dt * (q_rad + q_conv) / (rho_cp_vol + eps)
+    return dt * surface_area * (q_rad + q_conv) / (rho_cp_vol + eps)
 
 
 @qd.func
@@ -397,7 +391,8 @@ def _func_radiation_convection(
     ):
         max_temp = temperature_info.max_temp[None]
         T = qd.min(qd.max(temperature_state.grid_temp[i_v, i_b], -max_temp), max_temp)
-        if temperature_info.voxels_is_surface[i_v]:
+        surface_area = temperature_info.voxels_surface_area[i_v]
+        if surface_area > 0.0:
             i_s = temperature_info.voxels_sensor_idx[i_v]
             i_l = attachment_info.links_idx[i_s]
             i_mat = temperature_info.links_material_idx[i_l]
@@ -409,6 +404,7 @@ def _func_radiation_convection(
                     emissivity,
                     convection_coeff,
                     ambient_temp,
+                    surface_area,
                     rho_cp_vol,
                     dt,
                     temperature_info.stefan_boltzmann[None],
@@ -423,20 +419,23 @@ def _func_radiation_convection(
         ):
             i_mat = temperature_info.links_material_idx[i_l]
             if i_mat >= 0:
-                T_l = temperature_state.links_temp[i_l, i_b]
-                emissivity = temperature_info.materials_emissivity[i_mat]
-                rho_cp_vol = temperature_info.materials_rho_cp[i_mat] * temperature_info.links_volume[i_l]
-                temperature_state.links_temp[i_l, i_b] = T_l - _func_radiation_convection_delta_T(
-                    T_l,
-                    emissivity,
-                    convection_coeff,
-                    ambient_temp,
-                    rho_cp_vol,
-                    dt,
-                    temperature_info.stefan_boltzmann[None],
-                    temperature_info.kelvin_offset[None],
-                    eps,
-                )
+                surface_area = temperature_info.links_surface_area[i_l]
+                if surface_area > 0.0:
+                    T_l = temperature_state.links_temp[i_l, i_b]
+                    emissivity = temperature_info.materials_emissivity[i_mat]
+                    rho_cp_vol = temperature_info.materials_rho_cp[i_mat] * temperature_info.links_volume[i_l]
+                    temperature_state.links_temp[i_l, i_b] = T_l - _func_radiation_convection_delta_T(
+                        T_l,
+                        emissivity,
+                        convection_coeff,
+                        ambient_temp,
+                        surface_area,
+                        rho_cp_vol,
+                        dt,
+                        temperature_info.stefan_boltzmann[None],
+                        temperature_info.kelvin_offset[None],
+                        eps,
+                    )
 
 
 @qd.kernel(fastcache=True)
@@ -617,15 +616,28 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             if prop_idx >= 0:
                 link_to_mat_np[prop_idx] = i
 
+        # Link-local bounding boxes are built from the link-frame vertices of the collision geoms so that voxel
+        # dimensions, volumes, and surface areas are independent of the link orientation at build.
+        measured_links = (
+            [link for entity in solver._entities for link in entity.links if link.n_geoms > 0]
+            if self.simulate_all_link_temps
+            else list({sensor.link for sensor in self._sensors if sensor.link.n_geoms > 0})
+        )
+        local_aabb_by_link: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        for link in measured_links:
+            verts_local = np.concatenate(
+                [gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat) for geom in link.geoms],
+                axis=0,
+            )
+            local_aabb_by_link[link.idx] = (verts_local.min(axis=0), verts_local.max(axis=0))
+
         link_volume_np = np.zeros((solver.n_links,), dtype=gs.np_float)
+        link_surface_area_np = np.zeros((solver.n_links,), dtype=gs.np_float)
         if self.simulate_all_link_temps:
-            for entity in solver._entities:
-                for link in entity.links:
-                    if link.n_geoms > 0:
-                        aabb = link.get_AABB()
-                        if aabb.ndim == 3:
-                            aabb = aabb[0]
-                        link_volume_np[link.idx] = (aabb[1] - aabb[0]).prod().clamp(min=gs.EPS).item()
+            for link_idx, (aabb_min_np, aabb_max_np) in local_aabb_by_link.items():
+                ext = aabb_max_np - aabb_min_np
+                link_volume_np[link_idx] = max(float(ext.prod()), gs.EPS)
+                link_surface_area_np[link_idx] = 2.0 * (ext[0] * ext[1] + ext[0] * ext[2] + ext[1] * ext[2])
 
         # Per-sensor geometry and spectral tables
         aabb_min_list: list[torch.Tensor] = []
@@ -633,21 +645,16 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         voxel_size_list: list[torch.Tensor] = []
         voxel_volume_list: list[torch.Tensor] = []
         self.K2_spectral: list[torch.Tensor] = []
-        sensors_surface_mask: list[torch.Tensor] = []
+        sensors_surface_area: list[torch.Tensor] = []
         self.heat_generation: list[torch.Tensor | None] = []
         for sensor in self._sensors:
             opts = sensor.options
             link = sensor.link
-            aabb_world = link.get_AABB()
-            if aabb_world.ndim == 2:
-                aabb_world = aabb_world.unsqueeze(0)
-            aabb_min_w, aabb_max_w = aabb_world[0, 0], aabb_world[0, 1]
-            link_pos, link_quat = link.get_pos(relative=False), link.get_quat(relative=False)
-            if link_pos.ndim == 2:
-                link_pos, link_quat = link_pos[0], link_quat[0]
-            aabb_min_local = gu.inv_transform_by_trans_quat(aabb_min_w, link_pos, link_quat)
-            aabb_max_local = gu.inv_transform_by_trans_quat(aabb_max_w, link_pos, link_quat)
-            aabb_extent = (aabb_max_local - aabb_min_local).reshape(3)
+            if link.n_geoms == 0:
+                gs.raise_exception("Link has no collision geometries.")
+            aabb_min_np, aabb_max_np = local_aabb_by_link[link.idx]
+            aabb_min_local = torch.tensor(aabb_min_np, dtype=gs.tc_float, device=gs.device)
+            aabb_extent = torch.tensor(aabb_max_np - aabb_min_np, dtype=gs.tc_float, device=gs.device)
             grid_size = torch.tensor(opts.grid_size, dtype=gs.tc_int, device=gs.device)
             voxel_size = aabb_extent / grid_size
 
@@ -661,7 +668,16 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             self.K2_spectral.append(
                 _compute_K2_rfft3(nx * 2, ny * 2, nz * 2, dx, dy, dz, gs.device, gs.tc_float, gs.EPS)
             )
-            sensors_surface_mask.append(_compute_surface_mask(nx, ny, nz, gs.device).to(gs.tc_float))
+            area_x = torch.zeros((nx, 1, 1), dtype=gs.tc_float, device=gs.device)
+            area_y = torch.zeros((1, ny, 1), dtype=gs.tc_float, device=gs.device)
+            area_z = torch.zeros((1, 1, nz), dtype=gs.tc_float, device=gs.device)
+            area_x[0] += dy * dz
+            area_x[-1] += dy * dz
+            area_y[:, 0] += dx * dz
+            area_y[:, -1] += dx * dz
+            area_z[:, :, 0] += dx * dy
+            area_z[:, :, -1] += dx * dy
+            sensors_surface_area.append(area_x + area_y + area_z)
             if opts.heat_generation is not None:
                 q = torch.tensor(opts.heat_generation, dtype=gs.tc_float, device=gs.device)
                 if q.shape != (nx, ny, nz):
@@ -675,7 +691,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         voxel_layout = self._return_layouts[0]
         self._voxel_counts = voxel_layout.sensor_counts
         voxel_starts_np = np.array([sl.start for sl in voxel_layout.sensor_slices], dtype=gs.np_int)
-        voxels_is_surface = torch.cat([mask.reshape(-1) for mask in sensors_surface_mask]).to(dtype=gs.tc_bool)
+        voxels_surface_area = torch.cat([area.reshape(-1) for area in sensors_surface_area])
         self.temperature_info = TemperatureGridInfo(
             sizes={
                 "sensors": self.n_sensors,
@@ -688,11 +704,14 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
                 "kelvin_offset": KELVIN_OFFSET,
                 "max_temp": MAX_TEMP,
             },
-            unused={TemperatureGridInfo.links_volume: not self.simulate_all_link_temps},
+            unused={
+                TemperatureGridInfo.links_volume: not self.simulate_all_link_temps,
+                TemperatureGridInfo.links_surface_area: not self.simulate_all_link_temps,
+            },
         )
         self.temperature_info.sensors_voxel_start.from_numpy(voxel_starts_np)
         qd_from_torch(self.temperature_info.voxels_sensor_idx, voxel_layout.elem_sensor_idx)
-        qd_from_torch(self.temperature_info.voxels_is_surface, voxels_is_surface)
+        qd_from_torch(self.temperature_info.voxels_surface_area, voxels_surface_area)
         self.temperature_info.links_material_idx.from_numpy(link_to_mat_np)
         self.temperature_info.materials_base_temp.from_numpy(base_temp_np)
         self.temperature_info.materials_conductivity.from_numpy(conductivity_np)
@@ -700,6 +719,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         self.temperature_info.materials_rho_cp.from_numpy(rho_cp_np)
         if self.simulate_all_link_temps:
             self.temperature_info.links_volume.from_numpy(link_volume_np)
+            self.temperature_info.links_surface_area.from_numpy(link_surface_area_np)
         qd_from_torch(self.temperature_info.aabb_min, torch.stack(aabb_min_list))
         qd_from_torch(self.temperature_info.grid_size, torch.stack(grid_size_list))
         qd_from_torch(self.temperature_info.voxel_size, torch.stack(voxel_size_list))

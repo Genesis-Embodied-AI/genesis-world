@@ -44,7 +44,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     sensor = platform.add_sensor(
         gs.sensors.TemperatureGrid(
             ambient_temperature=BASE_TEMP,
-            convection_coefficient=0.0,
+            convection_coefficient=200.0,
             simulate_all_link_temperatures=False,
             draw_debug=True,
             grid_size=GRID_SIZE,
@@ -199,3 +199,167 @@ def test_grid_link_heat_exchange(show_viewer, tol, n_envs):
     assert_equal(link_temps_reset[..., cold_box.base_link_idx], COLD_BASE)
     assert_equal(sensor1.read(), HOT_BASE)
     assert_equal(sensor2.read(), COLD_BASE)
+
+
+@pytest.mark.required
+def test_grid_cooling_and_link_rotation(show_viewer, tol):
+    DT = 0.01
+    N_STEPS = 20
+    BOX_SIZE = (0.04, 0.02, 0.01)
+    T_BASE = 80.0
+    T_HOT = 120.0
+    T_AMB = 21.0
+    H_CONV = 1.0
+    CONDUCTIVITY = 200.0
+    RHO = 2700.0
+    CP = 900.0
+    EMISSIVITY = 0.9
+    STEFAN_BOLTZMANN = 5.670374419e-8
+    KELVIN_OFFSET = 273.15
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        show_viewer=show_viewer,
+    )
+    props = gs.sensors.TemperatureProperties(
+        base_temperature=T_BASE,
+        conductivity=CONDUCTIVITY,
+        density=RHO,
+        specific_heat=CP,
+        emissivity=EMISSIVITY,
+    )
+    hot_props = gs.sensors.TemperatureProperties(
+        base_temperature=T_HOT,
+        conductivity=CONDUCTIVITY,
+        density=RHO,
+        specific_heat=CP,
+        emissivity=EMISSIVITY,
+    )
+
+    box_aligned = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5),
+            fixed=True,
+            size=BOX_SIZE,
+        ),
+    )
+    box_yaw90 = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.2, 0.0, 0.5),
+            euler=(0.0, 0.0, 90.0),
+            fixed=True,
+            size=BOX_SIZE,
+        ),
+    )
+    box_tilted_multi = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.4, 0.0, 0.5),
+            euler=(35.0, -25.0, 90.0),
+            fixed=True,
+            size=BOX_SIZE,
+        ),
+    )
+
+    pad_aligned = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.8, 0.0, 0.005),
+            fixed=True,
+            size=BOX_SIZE,
+        ),
+    )
+    weight_aligned = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.8, 0.0, 0.015),
+            size=(0.01, 0.01, 0.01),
+        ),
+        name="weight_aligned",
+    )
+    pad_yaw90 = scene.add_entity(
+        gs.morphs.Box(
+            pos=(1.0, 0.0, 0.005),
+            euler=(0.0, 0.0, 90.0),
+            fixed=True,
+            size=BOX_SIZE,
+        ),
+    )
+    weight_yaw90 = scene.add_entity(
+        gs.morphs.Box(
+            pos=(1.0, 0.0, 0.015),
+            euler=(0.0, 0.0, 90.0),
+            size=(0.01, 0.01, 0.01),
+        ),
+        name="weight_yaw90",
+    )
+
+    contact_props_dict = {
+        gs.indices.Entity.named("weight_aligned"): hot_props,
+        gs.indices.Entity.named("weight_yaw90"): hot_props,
+    }
+    sensor_aligned = box_aligned.add_sensor(
+        gs.sensors.TemperatureGrid(
+            properties_dict=contact_props_dict,
+            default_properties=props,
+            ambient_temperature=T_AMB,
+            convection_coefficient=H_CONV,
+            simulate_all_link_temperatures=True,
+            grid_size=(1, 1, 1),
+        ),
+    )
+    sensor_yaw90 = box_yaw90.add_sensor(
+        gs.sensors.TemperatureGrid(
+            default_properties=props,
+            ambient_temperature=T_AMB,
+            convection_coefficient=H_CONV,
+            grid_size=(1, 1, 1),
+        ),
+    )
+    sensor_tilted_multi = box_tilted_multi.add_sensor(
+        gs.sensors.TemperatureGrid(
+            default_properties=props,
+            ambient_temperature=T_AMB,
+            convection_coefficient=H_CONV,
+            grid_size=(2, 2, 2),
+        ),
+    )
+    sensor_pad_aligned = pad_aligned.add_sensor(
+        gs.sensors.TemperatureGrid(
+            default_properties=props,
+            ambient_temperature=T_AMB,
+            convection_coefficient=H_CONV,
+            grid_size=(2, 2, 1),
+        ),
+    )
+    sensor_pad_yaw90 = pad_yaw90.add_sensor(
+        gs.sensors.TemperatureGrid(
+            default_properties=props,
+            ambient_temperature=T_AMB,
+            convection_coefficient=H_CONV,
+            grid_size=(2, 2, 1),
+        ),
+    )
+
+    scene.build(n_envs=2)
+    for _ in range(N_STEPS):
+        scene.step()
+
+    vol = BOX_SIZE[0] * BOX_SIZE[1] * BOX_SIZE[2]
+    area = 2.0 * (BOX_SIZE[0] * BOX_SIZE[1] + BOX_SIZE[0] * BOX_SIZE[2] + BOX_SIZE[1] * BOX_SIZE[2])
+    t_expected = T_BASE
+    for _ in range(N_STEPS):
+        q_rad = EMISSIVITY * STEFAN_BOLTZMANN * ((t_expected + KELVIN_OFFSET) ** 4 - (T_AMB + KELVIN_OFFSET) ** 4)
+        q_conv = H_CONV * (t_expected - T_AMB)
+        t_expected -= DT * area * (q_rad + q_conv) / (RHO * CP * vol)
+
+    assert_allclose(sensor_aligned.read_ground_truth(), t_expected, tol=tol)
+    assert_allclose(sensor_yaw90.read_ground_truth(), sensor_aligned.read_ground_truth(), tol=tol)
+    assert_allclose(sensor_tilted_multi.read_ground_truth().mean(dim=(-3, -2, -1)), t_expected, atol=1e-4)
+    link_temps = sensor_aligned.link_temperatures
+    assert_allclose(link_temps[..., box_aligned.base_link_idx], t_expected, tol=tol)
+    assert_allclose(link_temps[..., box_yaw90.base_link_idx], t_expected, tol=tol)
+
+    pad_aligned_t = sensor_pad_aligned.read_ground_truth()
+    pad_yaw90_t = sensor_pad_yaw90.read_ground_truth()
+    assert ((pad_yaw90_t > T_BASE) & (pad_yaw90_t < T_HOT)).all()
+    assert_allclose(pad_yaw90_t, pad_aligned_t, atol=1e-3)
