@@ -29,6 +29,7 @@ import numba as nb
 import zstandard
 
 import quadrants as qd
+from quadrants.lang.field import _DLPACK_SUPPORTED_DTYPES
 
 import genesis as gs
 from genesis.engine.state_change import StateChange, TrackableMixin, Tracker
@@ -274,6 +275,15 @@ def _frame_arrays(frame: np.ndarray, fields: list[FrameField], kinds: frozenset[
     return arrays
 
 
+def _has_zerocopy_view(array: "qd.Tensor | torch.Tensor") -> bool:
+    # FIXME: quadrants#970 - a 0-d field has no zero-copy view
+    if not gs.use_zerocopy or not array.shape:
+        return False
+    # FIXME: quadrants exports some dtypes alone through DLPack (not the uint64 sort keys of the SAP coupler), so an array
+    # of any other one has no zero-copy view, and a frame holding one is read whole at every step (see '_read_frame').
+    return isinstance(array, torch.Tensor) or array.dtype in _DLPACK_SUPPORTED_DTYPES
+
+
 def _arrays_fields(items: list[DataItem], kinds: frozenset[DataKind]) -> list[FrameField]:
     """Lay out the arrays of the given kinds back to back, from the start of a frame.
 
@@ -286,7 +296,7 @@ def _arrays_fields(items: list[DataItem], kinds: frozenset[DataKind]) -> list[Fr
         if isinstance(item, ArrayItem) and item.kind in kinds:
             # The memory order of the view, so that a frame is copied from the views as they lie, layout-tagged arrays
             # included (see 'TrajectoryFileWriter.build')
-            if gs.use_zerocopy and item.array.shape:
+            if _has_zerocopy_view(item.array):
                 view = data_to_array(item.array, to_torch=True, copy=False)
                 # Sorting is stable, so the axes of equal strides, which only a size-1 axis can share, keep their order
                 axes = tuple(sorted(range(view.ndim), key=view.stride, reverse=True))
@@ -589,10 +599,7 @@ class _InfoRecorder:
             if not field.nbytes:
                 continue
             item = self._arrays[field.name]
-            # FIXME: quadrants#970 - a 0-d field has no zero-copy view
-            view = (
-                data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy and item.array.shape else None
-            )
+            view = data_to_array(item.array, to_torch=True, copy=False) if _has_zerocopy_view(item.array) else None
             owner_name = field.name.split(".", 1)[0]
             owner = owners.get(owner_name)
             if owner is not None and isinstance(owner, TrackableMixin):
@@ -858,8 +865,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         # whole (see '_read_frame').
         self._frame_views: list[np.ndarray | torch.Tensor] | None = None
         self._staging: torch.Tensor | None = None
-        # FIXME: quadrants#970 - a 0-d field has no zero-copy view
-        has_frame_views = gs.use_zerocopy and all(field.shape for field in self._fields[: len(arrays)])
+        has_frame_views = all(_has_zerocopy_view(arrays[field.name]) for field in self._fields[: len(arrays)])
         # See DEVICE_ENCODED_FRAME_BYTES
         self._is_device_encoded = (
             has_frame_views and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES

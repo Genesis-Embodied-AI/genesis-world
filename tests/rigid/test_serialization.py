@@ -1207,7 +1207,9 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
             mode="minimal",
         ),
     )
-    deformable_scene.build(n_envs=n_envs)
+    # Built without zero-copy views, so its frames are read whole at every step
+    with gs.use_zerocopy.disabled():
+        deformable_scene.build(n_envs=n_envs)
     deformables_pos = []
     for i_step in range(N_STEPS):
         # Particles attached halfway are recorded with the frames from there on
@@ -1226,6 +1228,54 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     # A step from the last frame holds the particles attached as the recorded run did
     deformable_trajectory.scene.step()
     assert_equal(replay_mpm_cube.get_particles_pos(), final_mpm_pos)
+
+    # The SAP coupler logs the contacts of its last solve, whose normal impulses scale the friction of the next one. A
+    # scene holds one coupler, so it falls in a scene of its own.
+    sap_scene = gs.Scene(
+        coupler_options=gs.options.SAPCouplerOptions(),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.6, -0.6, 0.4),
+            camera_lookat=(0.2, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    sap_scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    sap_box = sap_scene.add_entity(
+        gs.morphs.Box(
+            size=(0.05, 0.05, 0.05),
+            pos=(0.0, 0.0, 0.025),
+        ),
+        material=gs.materials.Rigid(
+            friction=0.1,
+        ),
+    )
+    sap_path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
+    sap_scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(sap_path),
+        ),
+    )
+    sap_scene.build(n_envs=n_envs)
+    # Sliding all along, so that friction acts at every step
+    sap_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    sap_states = []
+    for _ in range(N_STEPS):
+        sap_states.append((sap_box.get_qpos(), sap_box.get_dofs_velocity()))
+        sap_scene.step()
+    final_sap_state = (sap_box.get_qpos(), sap_box.get_dofs_velocity())
+    sap_scene.stop_recording()
+    sap_trajectory = gs.Scene.load_trajectory(sap_path, show_viewer=show_viewer)
+    replay_sap_box = sap_trajectory.scene.entities[1]
+    for index, (qpos, dofs_vel) in enumerate(sap_states):
+        sap_trajectory.seek(index)
+        assert_equal(replay_sap_box.get_qpos(), qpos)
+        assert_equal(replay_sap_box.get_dofs_velocity(), dofs_vel)
+    # A step from the last frame scales its friction by the normal impulses the recorded run left
+    sap_trajectory.scene.step()
+    assert_equal(replay_sap_box.get_qpos(), final_sap_state[0])
+    assert_equal(replay_sap_box.get_dofs_velocity(), final_sap_state[1])
 
 
 @pytest.mark.required
