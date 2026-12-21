@@ -2867,7 +2867,8 @@ def test_glass_tint(renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_double_sided_opacity(renderer, show_viewer):
+@pytest.mark.parametrize("transmission", [False, True])
+def test_double_sided_opacity(transmission, renderer, show_viewer):
     OPACITY = 128 / 255
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
@@ -2883,14 +2884,26 @@ def test_double_sided_opacity(renderer, show_viewer):
         gs.morphs.Box(size=(0.5, 0.5, 0.5), fixed=True),
         surface=gs.surfaces.Default(color=(1.0, 1.0, 1.0), opacity=OPACITY, double_sided=True),
     )
+    # The inner box is closer to one camera and farther from the other, while staying inside the white box.
+    blue = (0.0, 0.0, 1.0)
+    scene.add_entity(
+        gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.05, 0.0, 0.0), fixed=True, collision=False),
+        surface=gs.surfaces.Water(color=blue) if transmission else gs.surfaces.Default(color=blue, opacity=OPACITY),
+    )
     # Opposite views exchange the near and far faces without changing the order of the mesh triangles.
-    cameras = [scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0)) for x in (-2.0, 2.0)]
+    cameras = [scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30) for x in (-2.0, 2.0)]
     scene.build()
 
-    # Each wall lets the same fraction of the background through. Each blend rounds to the nearest 8-bit value.
     for camera in cameras:
-        rgb, *_ = camera.render()
-        assert_allclose(tensor_to_array(rgb)[30:34, 30:34], 255 * (1 - (1 - OPACITY) ** 2), atol=1)
+        rgb, depth, *_ = camera.render(depth=True)
+        assert_equal(rgb, camera.render()[0])
+        pixels = tensor_to_array(rgb)
+        # Each wall lets the same fraction of the background through. Each blend rounds to the nearest 8-bit value.
+        assert_allclose(pixels[30:34, 20:24], 255 * (1 - (1 - OPACITY) ** 2), atol=1)
+        # The blue box must show through the white walls without changing the depth of the planar front face.
+        centre = pixels[30:34, 30:34]
+        assert (centre[..., 2] > centre[..., 0]).all()
+        assert_equal(depth[30:34, 30:34], depth[30:34, 20:24])
 
 
 @pytest.mark.required
