@@ -1689,10 +1689,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         self.changelog.commit()
 
-    def flush_external_wrenches(self):
+    def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
         # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
         if self._is_external_wrench_exact:
-            kernel_flush_external_wrenches(self.dyn_state.links)
+            if n_envs is None:
+                n_envs = self.n_envs_ - i_b_start
+            kernel_flush_external_wrenches(i_b_start, n_envs, self.dyn_state.links)
 
     # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
     # in the selected environments (while Collider tracks detected contact points for get_contacts).

@@ -70,30 +70,26 @@ DFSPH_SERIAL = "dfsph_serial"
 
 
 class SPHParticles(ParticlesState):
-    """State of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
-
-    The divergence-free SPH (DFSPH) density solve carries the pressure `p` from one substep to the next.
-    """
+    """Particle state, including the pressure carried over from the previous density solve."""
 
     p: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
 
 
-class SPHSortedParticles(ParticlesState, kind=DataKind.SCRATCH):
-    """Particles in hash cell order for the current substep.
+class SPHSortedParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, WORKERS)):
+    """Liquid in hash cell order for the environments currently being solved.
 
-    The divergence and density solves share the diagonal factor `dfsph_factor`. Their source `dfsph_source` is the
-    positive rate of change of the relative density for divergence and the predicted relative density at the end of
-    the substep for density.
+    The divergence and density solves share the same diagonal factor. Their source is the positive rate of change of
+    relative density for divergence and the predicted relative density at the end of the substep for density.
     """
 
-    # The substep computes these at the positions it starts from, which it moves afterward
-    acc: qd.Tensor = field((float, 3))
-    rho: qd.Tensor = field(float)
+    pos: qd.Tensor = field((float, 3))
+    vel: qd.Tensor = field((float, 3))
     p: qd.Tensor = field(float)
+    is_active: qd.Tensor = field(bool)
+    rho: qd.Tensor = field(float)
     dfsph_factor: qd.Tensor = field(float)
     dfsph_source: qd.Tensor = field(float)
-    is_active: qd.Tensor = field(bool)
 
 
 class SPHParticlesInfo(ParticlesInfo):
@@ -188,8 +184,8 @@ class SPHState(Data, kind=DataKind.STATE):
     """
     Runtime state of the smoothed particle hydrodynamics (SPH) solver.
 
-    The substep runs on the copy of the particles sorted by hash grid cell, `particles_reordered`, which the particles
-    take back at its end.
+    Each group of environments uses the same sorted particle buffers for pressure and contact. Scatter the results
+    back to particle order before the next group starts, so subsequent coupling and advection see the whole batch.
     """
 
     particles: SPHParticles
@@ -360,13 +356,7 @@ class SPHSolver(ParticleSolver):
             values=dict(hash_grid=hash_grid_values),
             # The units of the bins of the exact sums and the loop of the solves span no environment
             env_first={None: False, (SPHState.envs_solve.sums.bins_unit, SPHState.solve_loop): None},
-            unused=(
-                {
-                    DFSPH_SERIAL: use_exact_sums,
-                }
-                if self.is_active
-                else True
-            ),
+            unused={DFSPH_SERIAL: use_exact_sums} if self.is_active else True,
         )
         wall_radius = 0.8572396575970038 * self._support_radius
         # The pressure quadrature uses the wall radius. Normalize its projection onto the first liquid layer so the
@@ -585,7 +575,9 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
             kernel_reorder_particles(self.sph_state)
             n_workers = self.sph_state.wall_grad.shape[1]
             for i_b_start in range(0, self.n_envs_, n_workers):
-                self.advance_velocity(i_b_start, min(n_workers, self.n_envs_ - i_b_start))
+                n_envs = min(n_workers, self.n_envs_ - i_b_start)
+                self.advance_velocity(i_b_start, n_envs)
+                kernel_copy_from_reordered(i_b_start, n_envs, self.sph_state)
 
     def advance_velocity(self, i_b_start: int, n_envs: int) -> None:
         """Advance the sorted liquid with the boundary geometry and velocities at the start of the substep."""
@@ -600,7 +592,6 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     def substep_post_coupling(self):
         if self.is_active:
             kernel_advect_position(self.sph_state, self.sph_info)
-            kernel_copy_from_reordered(self.sph_state)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -897,7 +888,7 @@ def func_boundary_volume(
     Return the kernel-weighted volume of the walls and the moving boundaries around a sorted particle, with its gradient
     and its first moment applied to the gravity (see func_wall_volume and SPHBoundaryParticles).
     """
-    pos = sph_state.particles_reordered.pos[i_p_, i_b]
+    pos = sph_state.particles_reordered.pos[i_p_, i_w]
     gravity = sph_info.gravity[i_b]
     volume, volume_grad, moment_gravity = func_wall_volume(
         i_lane, pos, gravity, sph_info, sph_config, log2_n_lanes=log2_n_lanes, is_needed=is_needed
@@ -928,9 +919,9 @@ def func_join_pressure_groups(i_hi: int, i_lo: int, i_b: int, sph_state: SPHStat
 
 
 @qd.func
-def func_pressure_group_idx(i_p_: int, i_b: int, sph_state: SPHState, sph_info: SPHInfo):
+def func_pressure_group_idx(i_p_: int, i_b: int, i_w: int, sph_state: SPHState, sph_info: SPHInfo):
     i_g = 0
-    if sph_state.envs_solve.group_idx.shape[0] > 1 and sph_state.particles_reordered.is_active[i_p_, i_b]:
+    if sph_state.envs_solve.group_idx.shape[0] > 1 and sph_state.particles_reordered.is_active[i_p_, i_w]:
         i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
         i_e = sph_info.particles.entity_idx[i_p]
         i_g = sph_state.envs_solve.group_idx[i_e, i_b]
@@ -962,7 +953,7 @@ def func_for_all_neighbors(
         if sph_state.envs_solve.parent_idx.shape[0] > 1:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             i_e = sph_info.particles.entity_idx[i_p]
-    pos_i = sph_state.particles_reordered.pos[i_p_, i_b]
+    pos_i = sph_state.particles_reordered.pos[i_p_, i_w]
     cell_i = func_hash_pos_to_cell(pos_i, sph_state.hash_grid)
     base = func_hash_wrap_cell(cell_i - 1, sph_state.hash_grid)
     mask = 0
@@ -998,7 +989,7 @@ def func_for_all_neighbors(
             for i_chunk_ in range((n_particles_slot + n_lanes - 1) // n_lanes):
                 j_p_ = j_p_start + i_chunk_ * n_lanes + i_lane
                 if j_p_ < j_p_start + n_particles_slot:
-                    offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_b]
+                    offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_w]
                     if i_p_ != j_p_ and offset_ij.norm() < support_radius:
                         if qd.static(find_contacts):
                             ret.cells = ret.cells | (1 << (offset[0] * 9 + offset[1] * 3 + offset[2]))
@@ -1013,45 +1004,26 @@ def func_for_all_neighbors(
 
 @qd.kernel(fastcache=True)
 def kernel_reorder_particles(sph_state: SPHState):
-    func_reorder_particles(sph_state)
-
-
-@qd.func
-def func_reorder_particles(sph_state: SPHState):
-    """Sort the particles by the cell of the hash grid they lie in, into the copies the substep runs on."""
     func_hash_sort_particles(sph_state.particles.pos, sph_state.particles.is_active, sph_state.hash_grid)
-
-    # The active particles take the first sorted indices (see func_hash_sort_particles)
-    for i_p_, i_b in qd.ndrange(
-        *sph_state.particles.pos.shape, axes=qd.static(eoa(sph_state.particles_reordered.is_active))
-    ):
-        is_active = i_p_ < sph_state.hash_grid.n_particles[i_b]
-        sph_state.particles_reordered.is_active[i_p_, i_b] = is_active
-        if is_active:
-            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            sph_state.particles_reordered.pos[i_p_, i_b] = sph_state.particles.pos[i_p, i_b]
-            sph_state.particles_reordered.vel[i_p_, i_b] = sph_state.particles.vel[i_p, i_b]
-            sph_state.particles_reordered.p[i_p_, i_b] = sph_state.particles.p[i_p, i_b]
 
 
 @qd.kernel(fastcache=True)
-def kernel_copy_from_reordered(sph_state: SPHState):
-    """Give the active particles back the state of their sorted copy."""
-    for i_p_, i_b in qd.ndrange(
-        *sph_state.particles.pos.shape, axes=qd.static(eoa(sph_state.particles_reordered.is_active))
-    ):
-        if sph_state.particles_reordered.is_active[i_p_, i_b]:
+def kernel_copy_from_reordered(i_b_start: int, n_envs: int, sph_state: SPHState):
+    """Return contact displacements, velocities and pressure to the original particle order."""
+    for i_p_, i_w in qd.ndrange(sph_state.particles.pos.shape[0], n_envs):
+        i_b = i_b_start + i_w
+        if sph_state.particles_reordered.is_active[i_p_, i_w]:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            sph_state.particles.pos[i_p, i_b] = sph_state.particles_reordered.pos[i_p_, i_b]
-            sph_state.particles.vel[i_p, i_b] = sph_state.particles_reordered.vel[i_p_, i_b]
-            sph_state.particles.p[i_p, i_b] = sph_state.particles_reordered.p[i_p_, i_b]
+            sph_state.particles.pos[i_p, i_b] = sph_state.particles_reordered.pos[i_p_, i_w]
+            sph_state.particles.vel[i_p, i_b] = sph_state.particles_reordered.vel[i_p_, i_w]
+            sph_state.particles.p[i_p, i_b] = sph_state.particles_reordered.p[i_p_, i_w]
 
 
 @qd.func
 def func_task_compute_non_pressure_forces(
     i_p_: int, j_p_: int, i_b: int, i_w: int, ret: qd.template(), sph_state: SPHState, sph_info: SPHInfo
 ):
-    offset_ij = sph_state.particles_reordered.pos[i_p_, i_b] - sph_state.particles_reordered.pos[j_p_, i_b]
+    offset_ij = sph_state.particles_reordered.pos[i_p_, i_w] - sph_state.particles_reordered.pos[j_p_, i_w]
     dist_ij = offset_ij.norm()
     j_p = sph_state.hash_grid.particles_idx[j_p_, i_b]
     mass_j = sph_info.particles.mass[j_p]
@@ -1062,7 +1034,7 @@ def func_task_compute_non_pressure_forces(
     normal_j = sph_state.particles_normal_reordered[j_p_, i_w]
     normal_min = sph_info.surface_normal_min[None]
     if normal_i.norm() > normal_min and normal_j.norm() > normal_min:
-        vol_j = mass_j / sph_state.particles_reordered.rho[j_p_, i_b]
+        vol_j = mass_j / sph_state.particles_reordered.rho[j_p_, i_w]
         w_grad_ij = func_cubic_kernel_derivative(
             offset_ij, sph_info.support_radius[None], sph_info.w_norm[None], sph_info.W_DIST_MIN[None]
         )
@@ -1072,7 +1044,7 @@ def func_task_compute_non_pressure_forces(
         projected_area = qd.max(unit_i.dot(unit_j), 0.0)
         curvature_ij = -vol_j * projected_area * (unit_j - unit_i).dot(w_grad_ij)
         ret.acc = (
-            ret.acc + ret.surface_tension_i * curvature_ij / sph_state.particles_reordered.rho[i_p_, i_b] * normal_i
+            ret.acc + ret.surface_tension_i * curvature_ij / sph_state.particles_reordered.rho[i_p_, i_w] * normal_i
         )
 
         # On opposite faces of a sheet there is no shared tangent sample for curvature. Transmit the interfacial stress
@@ -1092,11 +1064,11 @@ def func_task_compute_non_pressure_forces(
     # Viscosity, normalized by twice the dimension plus two. The pair takes the mean of the viscosities and of the
     # densities of both particles, so that the forces between them cancel and the viscosity conserves momentum.
     viscosity_coef = 2 * (3 + 2)
-    vel_offset_ij = (sph_state.particles_reordered.vel[i_p_, i_b] - sph_state.particles_reordered.vel[j_p_, i_b]).dot(
+    vel_offset_ij = (sph_state.particles_reordered.vel[i_p_, i_w] - sph_state.particles_reordered.vel[j_p_, i_w]).dot(
         offset_ij
     )
     mu_ij = 0.5 * (ret.mu_i + sph_info.particles.mu[j_p])
-    rho_ij = 0.5 * (ret.rho_i + sph_state.particles_reordered.rho[j_p_, i_b])
+    rho_ij = 0.5 * (ret.rho_i + sph_state.particles_reordered.rho[j_p_, i_w])
     ret.acc += (
         viscosity_coef
         * mu_ij
@@ -1126,7 +1098,7 @@ def kernel_compute_non_pressure_forces(
     # The environments run fastest, as the arrays keep them innermost
     for i_p_, i_w, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         i_b = i_b_start + i_w
-        is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
+        is_active = sph_state.particles_reordered.is_active[i_p_, i_w]
         # The parameters of the particle, read once for all its neighbors
         i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
         ret = qd.Struct(
@@ -1134,7 +1106,7 @@ def kernel_compute_non_pressure_forces(
             mass_i=sph_info.particles.mass[i_p],
             surface_tension_i=sph_info.particles.surface_tension[i_p],
             mu_i=sph_info.particles.mu[i_p],
-            rho_i=sph_state.particles_reordered.rho[i_p_, i_b],
+            rho_i=sph_state.particles_reordered.rho[i_p_, i_w],
         )
         if is_active:
             func_for_all_neighbors(
@@ -1146,37 +1118,35 @@ def kernel_compute_non_pressure_forces(
         if is_active and i_lane == 0:
             acc = force_fields.func_add_acc(
                 sph_info.gravity[i_b] + ret.acc,
-                sph_state.particles_reordered.pos[i_p_, i_b],
-                sph_state.particles_reordered.vel[i_p_, i_b],
+                sph_state.particles_reordered.pos[i_p_, i_w],
+                sph_state.particles_reordered.vel[i_p_, i_w],
                 sim_state.t[i_b],
                 i_p_,
             )
             # Neighbors still read the sorted velocities. Stage the prediction in the original order.
             sph_state.particles.vel[i_p, i_b] = (
-                sph_state.particles_reordered.vel[i_p_, i_b] + sph_info.substep_dt[None] * acc
+                sph_state.particles_reordered.vel[i_p_, i_w] + sph_info.substep_dt[None] * acc
             )
 
 
 @qd.kernel(fastcache=True)
 def kernel_advect_position(sph_state: SPHState, sph_info: SPHInfo):
-    """Advance the position of the sorted particles by their velocity, inside the boundary."""
-    for i_p_, i_b in qd.ndrange(
-        *sph_state.particles_reordered.pos.shape, axes=qd.static(eoa(sph_state.particles_reordered.pos))
-    ):
-        if sph_state.particles_reordered.is_active[i_p_, i_b]:
-            pos = sph_state.particles_reordered.pos[i_p_, i_b]
+    """Advance the position of the particles by their velocity, inside the boundary."""
+    for i_p, i_b in qd.ndrange(*sph_state.particles.pos.shape, axes=qd.static(eoa(sph_state.particles.pos))):
+        if sph_state.particles.is_active[i_p, i_b]:
+            pos = sph_state.particles.pos[i_p, i_b]
             # A particle reaching a wall stops approaching it, as it does the moving boundaries (see
             # kernel_sph_boundary_contacts). The density solve holds the liquid off the wall only where the particle has
             # enough neighbors, which a particle carried ahead of the liquid lacks.
             approach_dist = 0.25 * sph_info.particle_size[None]
             is_near_lower = pos - sph_info.boundary.lower[None] < approach_dist
             is_near_upper = sph_info.boundary.upper[None] - pos < approach_dist
-            vel = sph_state.particles_reordered.vel[i_p_, i_b]
+            vel = sph_state.particles.vel[i_p, i_b]
             vel_clamped = qd.select(is_near_lower, qd.max(vel, 0.0), qd.select(is_near_upper, qd.min(vel, 0.0), vel))
             pos_advected = pos + sph_info.substep_dt[None] * vel_clamped
             pos_next, vel_next = func_impose_cube_boundary(pos_advected, vel_clamped, sph_info.boundary)
-            sph_state.particles_reordered.pos[i_p_, i_b] = pos_next
-            sph_state.particles_reordered.vel[i_p_, i_b] = vel_next
+            sph_state.particles.pos[i_p, i_b] = pos_next
+            sph_state.particles.vel[i_p, i_b] = vel_next
 
 
 # ------------------------------------------------------------------------------------
@@ -1198,13 +1168,13 @@ def func_liquid_thickness(inv_weight: float, sph_info: SPHInfo):
 def func_task_compute_rho(
     i_p_: int, j_p_: int, i_b: int, i_w: int, ret: qd.template(), sph_state: SPHState, sph_info: SPHInfo
 ):
-    offset_ij = sph_state.particles_reordered.pos[i_p_, i_b] - sph_state.particles_reordered.pos[j_p_, i_b]
+    offset_ij = sph_state.particles_reordered.pos[i_p_, i_w] - sph_state.particles_reordered.pos[j_p_, i_w]
     support_radius, w_norm = sph_info.support_radius[None], sph_info.w_norm[None]
     particle_volume = sph_info.particle_volume[None]
     w_grad_ij = func_cubic_kernel_derivative(offset_ij, support_radius, w_norm, sph_info.W_DIST_MIN[None])
     weight = func_cubic_kernel(offset_ij.norm(), support_radius, w_norm)
     ret.volume = ret.volume + particle_volume * weight
-    ret.pos_sum = ret.pos_sum + weight * sph_state.particles_reordered.pos[j_p_, i_b]
+    ret.pos_sum = ret.pos_sum + weight * sph_state.particles_reordered.pos[j_p_, i_w]
     ret.normal = ret.normal + particle_volume * w_grad_ij
 
 
@@ -1212,8 +1182,8 @@ def func_task_compute_rho(
 def func_task_pressure_diagonal(
     i_p_: int, j_p_: int, i_b: int, i_w: int, ret: qd.template(), sph_state: SPHState, sph_info: SPHInfo
 ):
-    offset = sph_state.particles_reordered.pos[i_p_, i_b] - sph_state.particles_reordered.pos[j_p_, i_b]
-    vel = sph_state.particles_reordered.vel[i_p_, i_b] - sph_state.particles_reordered.vel[j_p_, i_b]
+    offset = sph_state.particles_reordered.pos[i_p_, i_w] - sph_state.particles_reordered.pos[j_p_, i_w]
+    vel = sph_state.particles_reordered.vel[i_p_, i_w] - sph_state.particles_reordered.vel[j_p_, i_w]
     grad = sph_info.particle_volume[None] * func_cubic_kernel_derivative(
         offset, sph_info.support_radius[None], sph_info.w_norm[None], sph_info.W_DIST_MIN[None]
     )
@@ -1236,6 +1206,17 @@ def kernel_compute_rho_and_dfsph_factor(
     All particles need their kernel normalizers before the second pass builds the diagonal of the pressure system and
     measures the initial divergence.
     """
+    # The hash grid packs the active particles first. Each worker gathers one environment in that order.
+    for i_p_, i_w in qd.ndrange(sph_state.particles.pos.shape[0], n_envs):
+        i_b = i_b_start + i_w
+        is_active = i_p_ < sph_state.hash_grid.n_particles[i_b]
+        sph_state.particles_reordered.is_active[i_p_, i_w] = is_active
+        if is_active:
+            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+            sph_state.particles_reordered.pos[i_p_, i_w] = sph_state.particles.pos[i_p, i_b]
+            sph_state.particles_reordered.vel[i_p_, i_w] = sph_state.particles.vel[i_p, i_b]
+            sph_state.particles_reordered.p[i_p_, i_w] = sph_state.particles.p[i_p, i_b]
+
     for i_g, i_w in qd.ndrange(sph_state.envs_solve.is_solving.shape[0], n_envs):
         i_b = i_b_start + i_w
         sph_state.envs_solve.is_solving[i_g, i_b] = True
@@ -1248,7 +1229,7 @@ def kernel_compute_rho_and_dfsph_factor(
     # The environments run fastest, as the arrays keep them innermost
     for i_p_, i_w, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         i_b = i_b_start + i_w
-        is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
+        is_active = sph_state.particles_reordered.is_active[i_p_, i_w]
         # The color gradient is the sum of the kernel gradients that the DFSPH factor takes
         ret = qd.Struct(
             volume=gs.qd_float(0.0),
@@ -1286,12 +1267,12 @@ def kernel_compute_rho_and_dfsph_factor(
             w_self = func_cubic_kernel(0.0, sph_info.support_radius[None], sph_info.w_norm[None])
             rho0 = sph_info.particles.rho0[i_p]
             rho = (sph_info.particle_volume[None] * w_self + wall_volume + ret.volume) * rho0
-            sph_state.particles_reordered.rho[i_p_, i_b] = rho
+            sph_state.particles_reordered.rho[i_p_, i_w] = rho
             # The walls weigh the stiffness of the neighbors through kernel gradients that are all zero beyond the
             # support radius of the particle (see func_wall_volume). The distance to the surface of the moving
             # boundaries takes a margin of one particle size, as their quadrature points lie on that surface. The
             # particles keep their positions over the solves of the substep.
-            pos = sph_state.particles_reordered.pos[i_p_, i_b]
+            pos = sph_state.particles_reordered.pos[i_p_, i_w]
             support_radius = sph_info.support_radius[None]
             wall_dist = qd.min((pos - sph_info.boundary.lower[None]).min(), (sph_info.boundary.upper[None] - pos).min())
             is_near_boundary = wall_dist < support_radius
@@ -1324,7 +1305,7 @@ def kernel_compute_rho_and_dfsph_factor(
             sph_state.wall_moment_gravity[i_p_, i_w] = wall_moment_gravity
             pos_sum = ret.pos_sum + w_self * pos
             sph_state.wall_head[i_p_, i_w] = sph_info.gravity[i_b].dot(pos - pos_sum * inv_weight)
-            rate = sph_state.particles_reordered.vel[i_p_, i_b].dot(wall_volume_grad)
+            rate = sph_state.particles_reordered.vel[i_p_, i_w].dot(wall_volume_grad)
             if qd.static(sph_config.has_boundary):
                 gradient = sph_state.boundary.film_gradient[i_p, i_w]
                 if gradient > 0.0:
@@ -1351,7 +1332,7 @@ def kernel_compute_rho_and_dfsph_factor(
 
     for i_p_, i_w, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         i_b = i_b_start + i_w
-        is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
+        is_active = sph_state.particles_reordered.is_active[i_p_, i_w]
         ret = qd.Struct(
             normal=qd.Vector.zero(gs.qd_float, 3),
             grad_sq_sum=gs.qd_float(0.0),
@@ -1375,7 +1356,7 @@ def kernel_compute_rho_and_dfsph_factor(
             w_self = func_cubic_kernel(0.0, sph_info.support_radius[None], sph_info.w_norm[None])
             support_radius = sph_info.support_radius[None]
             wall_volume_grad = sph_state.wall_grad[i_p_, i_w]
-            i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
+            i_g = func_pressure_group_idx(i_p_, i_b, i_w, sph_state, sph_info)
             qd.atomic_add(sph_state.envs_solve.n_active_particles[i_g, i_b], 1)
             share_self = w_self * sph_state.inv_weight[i_p_, i_w]
             grad_sum = ret.normal + (1.0 + share_self) * wall_volume_grad
@@ -1393,11 +1374,11 @@ def kernel_compute_rho_and_dfsph_factor(
             if has_support and factor_denom > sph_info.FACTOR_EPS[None]:
                 factor = -1.0 / factor_denom
             else:
-                sph_state.particles_reordered.p[i_p_, i_b] = 0.0
-            sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor
+                sph_state.particles_reordered.p[i_p_, i_w] = 0.0
+            sph_state.particles_reordered.dfsph_factor[i_p_, i_w] = factor
             if (
                 ret.n_neighbors < sph_info.MIN_NEIGHBORS[None]
-                and sph_state.particles_reordered.rho[i_p_, i_b] < sph_info.particles.rho0[i_p]
+                and sph_state.particles_reordered.rho[i_p_, i_w] < sph_info.particles.rho0[i_p]
             ):
                 sph_state.neighbor_mask[i_p_, i_w] = sph_state.neighbor_mask[i_p_, i_w] | (1 << 28)
             sph_state.divergence_kappa[i_p_, i_w] = 0.0
@@ -1420,8 +1401,8 @@ def kernel_compute_rho_and_dfsph_factor(
 def func_task_compute_density_rate(
     i_p_: int, j_p_: int, i_b: int, i_w: int, ret: qd.template(), sph_state: SPHState, sph_info: SPHInfo
 ):
-    vel_ij = sph_state.particles_reordered.vel[i_p_, i_b] - sph_state.particles_reordered.vel[j_p_, i_b]
-    offset_ij = sph_state.particles_reordered.pos[i_p_, i_b] - sph_state.particles_reordered.pos[j_p_, i_b]
+    vel_ij = sph_state.particles_reordered.vel[i_p_, i_w] - sph_state.particles_reordered.vel[j_p_, i_w]
+    offset_ij = sph_state.particles_reordered.pos[i_p_, i_w] - sph_state.particles_reordered.pos[j_p_, i_w]
     ret.rhodot += sph_info.particle_volume[None] * vel_ij.dot(
         func_cubic_kernel_derivative(
             offset_ij, sph_info.support_radius[None], sph_info.w_norm[None], sph_info.W_DIST_MIN[None]
@@ -1454,8 +1435,8 @@ def func_compute_density_rate(
         # The pass counter advances here, where no thread reads it (see func_update_convergence)
         if i_p_ == 0 and i_w == 0 and i_lane == 0:
             sph_state.solve_loop.n_passes[None] = sph_state.solve_loop.n_passes[None] + 1
-        i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
-        is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]
+        i_g = func_pressure_group_idx(i_p_, i_b, i_w, sph_state, sph_info)
+        is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_w]
         ret = qd.Struct(rhodot=gs.qd_float(0.0))
         if is_in_solve:
             func_for_all_neighbors(
@@ -1503,7 +1484,7 @@ def func_store_density_error(
     """
     # The walls are at rest, while the moving boundaries carry their own velocity
     i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-    rhodot = rhodot_neighbors + sph_state.particles_reordered.vel[i_p_, i_b].dot(wall_volume_grad)
+    rhodot = rhodot_neighbors + sph_state.particles_reordered.vel[i_p_, i_w].dot(wall_volume_grad)
     if qd.static(sph_config.has_boundary):
         rhodot = rhodot - sph_state.boundary.vel_flux[i_p, i_w]
     w_self = func_cubic_kernel(dist=0.0, support_radius=sph_info.support_radius[None], w_norm=sph_info.w_norm[None])
@@ -1511,16 +1492,16 @@ def func_store_density_error(
     rho0 = sph_info.particles.rho0[i_p]
     err = gs.qd_float(0.0)
     if qd.static(solve_density):
-        rho_rel_next = sph_state.particles_reordered.rho[i_p_, i_b] / rho0 + sph_info.substep_dt[None] * rhodot
-        sph_state.particles_reordered.dfsph_source[i_p_, i_b] = rho_rel_next
+        rho_rel_next = sph_state.particles_reordered.rho[i_p_, i_w] / rho0 + sph_info.substep_dt[None] * rhodot
+        sph_state.particles_reordered.dfsph_source[i_p_, i_w] = rho_rel_next
 
         # The stiffness accumulated by the density solve is carried over from one substep to the next, so the iterations
         # update it in both directions: they take back the part the liquid no longer needs, and clamp it so that the
         # pressure never pulls the liquid together. The update is relaxed (see JACOBI_RELAXATION in SPHInfo).
-        kappa = -sph_state.particles_reordered.p[i_p_, i_b] / rho0
+        kappa = -sph_state.particles_reordered.p[i_p_, i_w] / rho0
         # p = rho0 * c^2 * (rho_rel_next - 1) in the compressed liquid
         err_rel = rho_rel_next - 1.0 + kappa * sph_info.particles.inv_sound_speed_sq[i_p]
-        dkappa = sph_info.JACOBI_RELAXATION[None] * err_rel * sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
+        dkappa = sph_info.JACOBI_RELAXATION[None] * err_rel * sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
         # Momentum acts on the last projected pressure change. The warm start is an initial guess
         if sph_state.solve_loop.has_correction[None]:
             previous = sph_state.particles_kappa_reordered[i_p_, i_w]
@@ -1551,15 +1532,15 @@ def func_store_density_error(
                 compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
                 relaxation = sph_info.JACOBI_RELAXATION[None]
         rhodot = rhodot + compliance * kappa
-        sph_state.particles_reordered.dfsph_source[i_p_, i_b] = rhodot
-        factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
+        sph_state.particles_reordered.dfsph_source[i_p_, i_w] = rhodot
+        factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
         factor = factor / (1.0 - factor * compliance)
         change = relaxation * rhodot * factor
         sph_state.particles_kappa_reordered[i_p_, i_w] = qd.min(kappa + change, 0.0) - kappa
         if kappa >= 0.0:
             rhodot = qd.max(rhodot, 0.0)
         err = rho0 * qd.abs(rhodot)
-    if sph_state.particles_reordered.dfsph_factor[i_p_, i_b] != 0.0:
+    if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
         if qd.static(sph_config.use_exact_sums):
             func_exact_sum_add(i_s=3 * i_g, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
@@ -1586,30 +1567,30 @@ def kernel_predict_velocity(i_b_start: int, n_envs: int, sph_state: SPHState, sp
         sph_state.particles_reordered.pos.shape[0], n_envs, axes=qd.static(eoa(sph_state.particles_reordered.vel))
     ):
         i_b = i_b_start + i_w
-        if sph_state.particles_reordered.is_active[i_p_, i_b]:
+        if sph_state.particles_reordered.is_active[i_p_, i_w]:
             # The density solve corrects a density error over the substep, which turns the DFSPH factor of the
             # divergence solve, a velocity correction per density rate, into an acceleration per density error. The
             # linear equation of state adds the compliance to the pressure diagonal.
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            sph_state.particles_reordered.vel[i_p_, i_b] = sph_state.particles.vel[i_p, i_b]
+            sph_state.particles_reordered.vel[i_p_, i_w] = sph_state.particles.vel[i_p, i_b]
             inv_sound_speed_sq = sph_info.particles.inv_sound_speed_sq[i_p]
-            factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
-            sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor / (dt**2 - factor * inv_sound_speed_sq)
+            factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
+            sph_state.particles_reordered.dfsph_factor[i_p_, i_w] = factor / (dt**2 - factor * inv_sound_speed_sq)
 
             rho0 = sph_info.particles.rho0[i_p]
             # Only unload the previous pressure where the density no longer supports it. A new compression still needs
             # the velocity predictor before applying pressure, or the same correction can be counted twice.
-            pressure = sph_state.particles_reordered.p[i_p_, i_b]
-            strain = sph_state.particles_reordered.rho[i_p_, i_b] - rho0
+            pressure = sph_state.particles_reordered.p[i_p_, i_w]
+            strain = sph_state.particles_reordered.rho[i_p_, i_w] - rho0
             residual = strain - pressure * inv_sound_speed_sq
             p = qd.max(
                 0.0,
                 sph_info.WARM_START_SCALE[None] * pressure
                 - sph_info.JACOBI_RELAXATION[None]
-                * sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
+                * sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
                 * qd.min(residual, 0.0),
             )
-            sph_state.particles_reordered.p[i_p_, i_b] = p
+            sph_state.particles_reordered.p[i_p_, i_w] = p
             sph_state.particles_kappa_reordered[i_p_, i_w] = -p / rho0
 
 
@@ -1620,7 +1601,7 @@ def func_task_solver_iteration(
     # The stiffness already holds the inverse of the density, which is the same for every particle of a liquid
     kappa_j = sph_state.particles_kappa_reordered[j_p_, i_w]
     kappa_ij = ret.kappa_i + kappa_j
-    offset_ij = sph_state.particles_reordered.pos[i_p_, i_b] - sph_state.particles_reordered.pos[j_p_, i_b]
+    offset_ij = sph_state.particles_reordered.pos[i_p_, i_w] - sph_state.particles_reordered.pos[j_p_, i_w]
     if kappa_ij != 0.0:
         grad_j = -sph_info.particle_volume[None] * func_cubic_kernel_derivative(
             offset_ij, sph_info.support_radius[None], sph_info.w_norm[None], sph_info.W_DIST_MIN[None]
@@ -1665,8 +1646,8 @@ def func_solver_iteration(
         is_warm_start = False
         if qd.static(solve_density):
             is_warm_start = sph_state.solve_loop.n_passes[None] == 0
-        i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
-        is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]
+        i_g = func_pressure_group_idx(i_p_, i_b, i_w, sph_state, sph_info)
+        is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_w]
         dv_scale = gs.qd_float(1.0)
         if qd.static(solve_density):
             dv_scale = sph_info.substep_dt[None]
@@ -1700,13 +1681,13 @@ def func_solver_iteration(
             wall_dv = qd.Vector.zero(gs.qd_float, 3)
             # A drop without a pressure constraint has no hydrostatic column to extend into the wall. Extrapolating
             # gravity there would pull it back toward an overhead surface as it separates.
-            has_hydrostatic_load = is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_b] != 0.0
+            has_hydrostatic_load = is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0
             if has_hydrostatic_load:
                 kappa_wall = kappa_wall - sph_state.wall_head[i_p_, i_w]
                 wall_dv = -sph_state.wall_moment_gravity[i_p_, i_w]
             wall_volume_grad = sph_state.wall_grad[i_p_, i_w]
             wall_dv = wall_dv + (kappa_i + kappa_wall) * wall_volume_grad
-            vel = sph_state.particles_reordered.vel[i_p_, i_b]
+            vel = sph_state.particles_reordered.vel[i_p_, i_w]
             proposed = vel + ret.dv + dv_scale * wall_dv
             if qd.static(sph_config.has_boundary):
                 impulse_scale = dv_scale * sph_info.particles.mass[i_p]
@@ -1718,7 +1699,7 @@ def func_solver_iteration(
                 else:
                     sph_state.boundary.divergence_impulse_coef[i_p, i_w] = impulse_coef
             if qd.static(solve_density):
-                sph_state.particles_reordered.vel[i_p_, i_b] = proposed
+                sph_state.particles_reordered.vel[i_p_, i_w] = proposed
                 rate = proposed.dot(wall_volume_grad)
                 if qd.static(sph_config.has_boundary):
                     rate = rate - sph_state.boundary.vel_flux[i_p, i_w]
@@ -1729,8 +1710,8 @@ def func_solver_iteration(
                 # kernel_predict_velocity).
                 if not is_warm_start:
                     rho0 = sph_info.particles.rho0[i_p]
-                    sph_state.particles_reordered.p[i_p_, i_b] = (
-                        sph_state.particles_reordered.p[i_p_, i_b] - kappa_i * rho0
+                    sph_state.particles_reordered.p[i_p_, i_w] = (
+                        sph_state.particles_reordered.p[i_p_, i_w] - kappa_i * rho0
                     )
             else:
                 # The compression gradient is the negative adjoint of the velocity response in the bulk. Measure both
@@ -1740,7 +1721,7 @@ def func_solver_iteration(
                 # reduction determines the step length. Each active particle owns one slot in each ordering.
                 sph_state.particles.vel[i_p, i_b] = proposed
                 scale = 1.0 / sph_info.particle_size[None] ** 2
-                work = -kappa_i * sph_state.particles_reordered.dfsph_source[i_p_, i_b] * scale
+                work = -kappa_i * sph_state.particles_reordered.dfsph_source[i_p_, i_w] * scale
                 norm_sq = (ret.dv + wall_dv).norm_sqr() * scale
                 # The compliant constraints add their diagonal term to the pressure quadratic
                 if qd.static(sph_config.has_boundary):
@@ -1788,15 +1769,15 @@ def func_solver_iteration(
 
         for i_p_, i_w in qd.ndrange(n_particles, n_envs):
             i_b = i_b_start + i_w
-            i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
-            if sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]:
+            i_g = func_pressure_group_idx(i_p_, i_b, i_w, sph_state, sph_info)
+            if sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_w]:
                 step = sph_state.envs_solve.divergence_step[i_g, i_b]
                 i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
                 proposed = sph_state.particles.vel[i_p, i_b]
                 if step != 1.0:
-                    vel = sph_state.particles_reordered.vel[i_p_, i_b]
+                    vel = sph_state.particles_reordered.vel[i_p_, i_w]
                     proposed = vel + step * (proposed - vel)
-                sph_state.particles_reordered.vel[i_p_, i_b] = proposed
+                sph_state.particles_reordered.vel[i_p_, i_w] = proposed
                 kappa = sph_state.particles_kappa_reordered[i_p_, i_w]
                 sph_state.divergence_kappa[i_p_, i_w] = sph_state.divergence_kappa[i_p_, i_w] + step * kappa
                 rate = proposed.dot(sph_state.wall_grad[i_p_, i_w])

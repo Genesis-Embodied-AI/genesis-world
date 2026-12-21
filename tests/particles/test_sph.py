@@ -11,8 +11,9 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("particle_size", [0.01, 0.02])
-def test_regular_sampler_equilibrium(particle_size, show_viewer, tol):
+# Five 40³ lattices span more than one group of environments, with only the last lattice in the final group.
+@pytest.mark.parametrize("particle_size, n_envs", [(0.01, 5), (0.02, 2)])
+def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.0004,
@@ -41,14 +42,14 @@ def test_regular_sampler_equilibrium(particle_size, show_viewer, tol):
             surface_tension=0.0,
         ),
     )
-    scene.build(n_envs=2)
+    scene.build(n_envs=n_envs)
     pos = liquid.get_particles_pos()
     vel = liquid.get_particles_vel()
-    # Shear one quadrant in the second environment. Internal stresses must preserve the initial linear momentum.
-    vel[1, (pos[1, :, 0] < 0.0) & (pos[1, :, 2] > 0.0), 0] = 1.0
+    # Shear one quadrant in the last environment. Internal stresses must preserve the initial linear momentum.
+    vel[-1, (pos[-1, :, 0] < 0.0) & (pos[-1, :, 2] > 0.0), 0] = 1.0
     liquid.set_particles_vel(vel)
     gravity = -9.81
-    scene.sph_solver.set_gravity((0.0, 0.0, gravity), envs_idx=1)
+    scene.sph_solver.set_gravity((0.0, 0.0, gravity), envs_idx=n_envs - 1)
     scene.step()
 
     # There is no density getter. This first step samples the initial lattice before advection.
@@ -61,12 +62,12 @@ def test_regular_sampler_equilibrium(particle_size, show_viewer, tol):
     for _ in range(4):
         scene.step()
     final_vel = liquid.get_particles_vel()
-    assert_equal(liquid.get_particles_pos()[0], pos[0])
-    assert_equal(final_vel[0], 0.0)
-    expected_vel = vel[1].mean(dim=0)
+    assert_equal(liquid.get_particles_pos()[:-1], pos[:-1])
+    assert_equal(final_vel[:-1], 0.0)
+    expected_vel = vel[-1].mean(dim=0)
     expected_vel[2] += gravity * 5 * scene.dt
-    assert_allclose(final_vel[1].mean(dim=0), expected_vel, tol=tol)
-    assert final_vel[1].var(dim=0).sum() < vel[1].var(dim=0).sum()
+    assert_allclose(final_vel[-1].mean(dim=0), expected_vel, tol=tol)
+    assert final_vel[-1].var(dim=0).sum() < vel[-1].var(dim=0).sum()
 
 
 @pytest.mark.required

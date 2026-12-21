@@ -659,6 +659,7 @@ def func_get_particles_momentum(
     particles_info: ParticlesInfo,
     half_size: float,
     n_cells: int,
+    is_reordered: qd.template(),
 ):
     """
     Return the total momentum and mass of the selected particles within a cube around a position.
@@ -674,10 +675,11 @@ def func_get_particles_momentum(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
-                i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_state = i_p_ if qd.static(is_reordered) else i_p
+            if qd.abs(pos - particles.pos[i_state, i_b]).max() < half_size and particles_is_moved[i_state, i_b]:
                 mass_i = particles_info.mass[i_p]
-                momentum = momentum + mass_i * particles.vel[i_p_, i_b]
+                momentum = momentum + mass_i * particles.vel[i_state, i_b]
                 mass = mass + mass_i
     return momentum, mass
 
@@ -692,6 +694,7 @@ def func_add_particles_velocity(
     hash_grid: SpatialHashGrid,
     half_size: float,
     n_cells: int,
+    is_reordered: qd.template(),
 ):
     """
     Add a velocity to the selected particles in the cube of func_get_particles_momentum.
@@ -704,8 +707,10 @@ def func_add_particles_velocity(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
-                particles.vel[i_p_, i_b] = particles.vel[i_p_, i_b] + dv
+            i_p = hash_grid.particles_idx[i_p_, i_b]
+            i_state = i_p_ if qd.static(is_reordered) else i_p
+            if qd.abs(pos - particles.pos[i_state, i_b]).max() < half_size and particles_is_moved[i_state, i_b]:
+                particles.vel[i_state, i_b] = particles.vel[i_state, i_b] + dv
 
 
 @qd.kernel(fastcache=True)

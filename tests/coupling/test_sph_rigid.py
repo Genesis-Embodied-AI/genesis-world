@@ -1215,8 +1215,8 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
             )
         else:
             morph = gs.morphs.MeshSet(
-                pos=(x, 0.0, 0.0),
                 files=(trimesh.creation.box(size),),
+                pos=(x, 0.0, 0.0),
                 watertighten=None,
                 convexify=False,
                 align=False,
@@ -1300,8 +1300,8 @@ def test_mesh_seam_contact_continuity(layered, show_viewer, tol):
             plate = plate.subdivide()
         lower = plate.copy().apply_translation((0.0, 0.0, -0.024))
         floor = gs.morphs.MeshSet(
-            pos=(0.0, 0.0, -0.003),
             files=(trimesh.util.concatenate((lower, plate)),),
+            pos=(0.0, 0.0, -0.003),
             watertighten=None,
             convexify=False,
             align=False,
