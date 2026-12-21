@@ -541,7 +541,6 @@ class RasterizerContext(BuildableMixin):
                     mesh = trimesh.Trimesh(
                         verts,
                         tensor_to_array(geometry.faces),
-                        vertex_normals=tensor_to_array(geometry.normals),
                         process=False,
                     )
                     if geometry.visual is None:
@@ -573,6 +572,7 @@ class RasterizerContext(BuildableMixin):
                     materials = [material for material in keys_material if material is not None]
                     mesh_node = pyrender.Mesh.from_trimesh(
                         mesh=mesh,
+                        normals=tensor_to_array(geometry.normals),
                         poses=pose_T,
                         smooth=geometry.is_smooth if geometry.surface is None else geometry.surface.smooth,
                         double_sided=geometry.surface is not None and geometry.surface.double_sided,
