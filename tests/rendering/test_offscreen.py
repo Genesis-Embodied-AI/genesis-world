@@ -4,13 +4,14 @@ import sys
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import av
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.ext.pyrender import OffscreenRenderer, Primitive
-from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
@@ -203,7 +204,7 @@ def test_emissive_composites(base_plus_emissive_glb, show_viewer, renderer):
 
 
 @pytest.mark.required
-def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewer, png_snapshot):
+def test_dynamic_texture(base_plus_emissive_glb, translucent_box_mesh, show_viewer, png_snapshot):
     RED = (1.0, 0.0, 0.0)
     GREEN = (0.0, 1.0, 0.0)
     BLUE = (0.0, 0.0, 1.0)
@@ -283,8 +284,8 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
     )
     # An asset whose texture is translucent, out of view
     translucent_box = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(0.0, 40.0, 0.0),
             fixed=True,
         ),
@@ -370,7 +371,7 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_viewer):
+def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_viewer):
     RED = (1.0, 0.0, 0.0)
     GREEN = (0.0, 1.0, 0.0)
     BLUE = (0.0, 0.0, 1.0)
@@ -459,16 +460,16 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
         ),
     )
     block = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(5.0, 0.0, 0.3),
         ),
         material=gs.materials.FEM.Elastic(),
         surface=deformable_surface,
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(6.0, 0.0, 0.3),
         ),
         material=gs.materials.PBD.Elastic(),
@@ -534,7 +535,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
 
 
 @pytest.mark.required
-def test_surface_metallic_roughness(glossy_quad_obj, show_viewer):
+def test_surface_metallic_roughness(glossy_quad_mesh, show_viewer):
     GRAY = (0.3, 0.3, 0.3)
     HALF = (0.5, 0.5, 0.5)
     EMISSION = 0.02
@@ -591,8 +592,8 @@ def test_surface_metallic_roughness(glossy_quad_obj, show_viewer):
         show_viewer=show_viewer,
     )
     quad = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=glossy_quad_obj,
+        morph=gs.morphs.MeshSet(
+            files=(glossy_quad_mesh,),
             pos=(5.625, 0.0, 0.0),
             fixed=True,
         ),
@@ -2240,16 +2241,17 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_rasterizer_offset_mesh_rotation(renderer, n_envs, offset_box_obj):
+def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
     scene = gs.Scene(
         renderer=renderer,
         show_viewer=False,
     )
+    box = trimesh.creation.box(extents=(0.2, 0.2, 0.2)).apply_translation((1.0, 0.0, 0.0))
     # The box stands 1 m from the origin of its mesh, so a quarter turn about the vertical axis moves it onto the y
     # axis. The camera frames it there, far from where it would stand unturned.
     scene.add_entity(
-        gs.morphs.Mesh(
-            file=offset_box_obj,
+        gs.morphs.MeshSet(
+            files=(box,),
             euler=(0.0, 0.0, 90.0),
             fixed=True,
         ),
@@ -2386,7 +2388,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
 @pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
 def test_surface_opacity_and_transmission(
-    alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_obj, renderer, show_viewer
+    alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_mesh, renderer, show_viewer
 ):
     # Alphas that 8-bit texels store exactly, so that every source gives the same opacity
     RED = (1.0, 0.0, 0.0, red_alpha_u8 / 255)
@@ -2495,16 +2497,16 @@ def test_surface_opacity_and_transmission(
     )
     # Same size and lined up along the axis the camera sits on, so that the nearer one covers the farther one
     red = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(0.6, 0.0, 0.5),
             scale=0.5,
         ),
         surface=surfaces[0],
     )
     blue = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(-0.6, 0.0, 0.5),
             scale=0.5,
         ),
@@ -2531,8 +2533,8 @@ def test_surface_opacity_and_transmission(
         )
     )
     occluder = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=PARKED,
             scale=0.5,
         ),
