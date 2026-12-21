@@ -734,6 +734,16 @@ def test_fps_cache_round_trip():
 
 @pytest.mark.cache(False)
 @pytest.mark.required
+def test_mesh_particle_sampling_cache():
+    # A change smaller than the noise of a mesh re-export can round the fitted grid up by a whole layer.
+    for width, n_layers in ((0.10499998, 10), (0.10500002, 11), (0.10499998, 10)):
+        mesh = gs.Mesh.from_trimesh(trimesh.creation.box((width, 0.04, 0.03)))
+        particles = mesh.particlize(p_size=0.01, sampler="regular")
+        assert particles.shape == (n_layers * 4 * 3, 3)
+
+
+@pytest.mark.cache(False)
+@pytest.mark.required
 def test_gs_mesh_sample_point_cloud_wrapper():
     mesh = trimesh.creation.box((0.2, 0.4, 0.6))
     gmesh = gs.Mesh.from_trimesh(mesh)
