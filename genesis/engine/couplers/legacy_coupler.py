@@ -3317,21 +3317,17 @@ def kernel_sph_boundary_contacts(
                                     mass = sph_info.particles.mass[i_p]
                                     offset = pos - links_state.root_COM[i_bd, i_b] - links_state.inertial_pos[i_bd, i_b]
                                     invweight = links_info.invweight[I_l]
-                                    translation = invweight[0]
-                                    rotation = invweight[1] * offset.cross(normal).norm_sqr()
-                                    if sph_boundaries.n_local_segments[None] > 0:
-                                        if geoms_info.type[i_g] == gs.GEOM_TYPE.MESH:
-                                            translation, rotation = func_sph_point_response(
-                                                i_bd,
-                                                i_b,
-                                                pos,
-                                                normal,
-                                                links_state,
-                                                links_info,
-                                                entities_info,
-                                                legacy_coupler_config,
-                                                angular_response=1.0,
-                                            )
+                                    translation, rotation = func_sph_point_response(
+                                        i_bd,
+                                        i_b,
+                                        pos,
+                                        normal,
+                                        links_state,
+                                        links_info,
+                                        entities_info,
+                                        legacy_coupler_config,
+                                        angular_response=1.0,
+                                    )
                                     inv_mass = translation + rotation
                                     n_contacts = sph_boundaries.links_n_contacts[i_bd, i_b]
                                     if (

@@ -349,7 +349,7 @@ class SPHSolver(ParticleSolver):
                 # The residual, compression work and squared velocity correction each have one slot
                 sph_entities=len(self.entities),
                 exact_sum_slots=3 * len(self.entities),
-                exact_sum_bins=2,
+                exact_sum_bins=3,
                 **hash_grid_sizes(math.prod(self._hash_grid_res)),
             ),
             values=dict(hash_grid=hash_grid_values),
@@ -383,10 +383,11 @@ class SPHSolver(ParticleSolver):
             density_err_tol = self._max_density_error_percent * 0.01 * density0
             divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * density0
             if use_exact_sums:
-                # The lowest bin resolves 2^-20 of the lowest tolerance, the bins 2^32 apart (see ExactSums)
-                exp_min = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
+                # Resolve the residual to 20 bits below tolerance. Work and squared corrections scale quadratically
+                # with velocity, so retain another 32 bits below that unit for the divergence line search.
+                exp = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
                 self.sph_state.envs_solve.sums.bins_unit.from_numpy(
-                    2.0 ** np.array([exp_min, exp_min + 32.0], dtype=gs.np_float)
+                    2.0 ** (exp + 32 * np.arange(-1, 2, dtype=gs.np_float))
                 )
         info_values = {}
         # Regularize wall impulses at the grid scale. Use the same compliance for the density solve only when the
