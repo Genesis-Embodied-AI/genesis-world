@@ -276,12 +276,12 @@ def _extract_dual_contour_mesh(
     cell_id[cell[:, 0], cell[:, 1], cell[:, 2]] = np.arange(n_active, dtype=np.int32)
     # Global vertex owning each active cube edge of each cell (-1 for inactive edges, never read by face emission).
     cell_edge_vertex = cell_vertex_base[:, None] + _EDGE_COMPONENT[cell_config]
-    # Per-vertex owning cell, for the cell-centre regularisation and the AABB clamp below.
+    # Per-vertex owning cell, for the cell-centre regularisation and the bounds check below.
     vertex_cell = np.repeat(np.arange(n_active, dtype=np.int32), component_count)
 
     # Gather every active edge's iso-crossing (position + interpolated unit normal) along with the global vertex it
     # feeds, then accumulate the per-vertex QEF in one pass. `A` is the 3x3 outer-product sum, `b` is the (A . crossing)
-    # sum projected on the normal, `crossing_sum` is the unweighted crossing centroid (singular-system fallback) and
+    # sum projected on the normal, `crossing_sum` is the sum of the crossing positions and
     # `crossing_count` the active-edge count. Appending in cube-edge order keeps each vertex's accumulation order fixed.
     edge_vertex_parts = []
     edge_normal_parts = []
@@ -336,11 +336,15 @@ def _extract_dual_contour_mesh(
     A[:, 1, 1] += reg
     A[:, 2, 2] += reg
     b += reg * cell_center
-    fallback_center = crossing_sum / np.maximum(crossing_count[:, None], 1.0)
+    fallback_center = np.divide(
+        crossing_sum, crossing_count[:, None], out=cell_center.copy(), where=crossing_count[:, None] > 0
+    )
     pos = _batched_solve3x3(A, b, fallback_center)
-    # Clamp each vertex to its owning cell's AABB so the surface-nets-style quad emission below stays manifold.
+    # Clamping an out-of-cell solution can put vertices from adjacent cells on the same face and fold the
+    # surface during reprojection. The mean of the edge crossings lies inside the cell on a planar patch.
     cell_min = origin + cell[vertex_cell] * pitch
-    pos = np.clip(pos, cell_min, cell_min + pitch)
+    outside = ((pos < cell_min) | (pos > cell_min + pitch)).any(axis=1)
+    pos[outside] = fallback_center[outside]
     verts = np.ascontiguousarray(pos, dtype=np.float64)
 
     # Face emission. For each axis-aligned grid edge with a sign change, connect the four surrounding cells; in each
