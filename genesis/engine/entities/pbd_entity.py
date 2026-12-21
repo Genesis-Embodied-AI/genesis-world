@@ -10,13 +10,13 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.particle_entity import ParticleEntity, ParticleEntityDescription, load_morph_vmesh
 from genesis.engine.render_context import DynamicTextureMixin
 from genesis.options.surfaces import Surface
 from genesis.typing import IndexType
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.pbd_solver import PBDSolver
 
 
@@ -134,7 +134,7 @@ class PBDBaseEntity(ParticleEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDEntityDescription,
         particle_size: float,
@@ -142,7 +142,7 @@ class PBDBaseEntity(ParticleEntity):
         particle_start: int,
         need_skinning: bool = True,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, need_skinning)
 
     @gs.assert_built
     def fix_particles_to_link(self, link_idx, particles_idx_local=None, envs_idx=None):
@@ -220,8 +220,8 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene this entity is part of.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The PBD solver instance managing this entity.
     desc : PBDMeshDescription
@@ -238,7 +238,7 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDMeshDescription,
         particle_size: float,
@@ -246,7 +246,7 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
         particle_start: int,
         edge_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start)
         self._edge_start = edge_start
         self._mesh = desc.mesh
         self._mass = desc.mass
@@ -304,8 +304,8 @@ class PBD2DEntity(PBDTetEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene this entity is part of.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The PBD solver instance managing this entity.
     desc : PBDClothDescription
@@ -326,7 +326,7 @@ class PBD2DEntity(PBDTetEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDClothDescription,
         particle_size: float,
@@ -335,7 +335,7 @@ class PBD2DEntity(PBDTetEntity):
         edge_start: int,
         inner_edge_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, edge_start)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, edge_start)
         self._inner_edge_start = inner_edge_start
         self._inner_edges = desc.inner_edges
         self._inner_edges_len0 = desc.inner_edges_len0
@@ -365,8 +365,8 @@ class PBD3DEntity(PBDTetEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene this entity is part of.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The PBD solver instance managing this entity.
     desc : PBDElasticDescription
@@ -387,7 +387,7 @@ class PBD3DEntity(PBDTetEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDElasticDescription,
         particle_size: float,
@@ -396,7 +396,7 @@ class PBD3DEntity(PBDTetEntity):
         edge_start: int,
         elem_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, edge_start)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, edge_start)
         self._elem_start = elem_start
         self._elems = desc.elems
         self._elems_vol0 = desc.elems_vol0
@@ -436,8 +436,8 @@ class PBDParticleEntity(PBDBaseEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene this entity is part of.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The PBD solver instance managing this entity.
     desc : PBDEntityDescription
@@ -454,14 +454,14 @@ class PBDParticleEntity(PBDBaseEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDEntityDescription,
         particle_size: float,
         idx: int,
         particle_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning=False)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, need_skinning=False)
 
     def _add_particles_to_solver(self):
         self._solver.add_particles(
@@ -491,8 +491,8 @@ class PBDFreeParticleEntity(PBDBaseEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene this entity is part of.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The PBD solver instance managing this entity.
     desc : PBDEntityDescription
@@ -509,14 +509,14 @@ class PBDFreeParticleEntity(PBDBaseEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "PBDSolver",
         desc: PBDEntityDescription,
         particle_size: float,
         idx: int,
         particle_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning=False)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, need_skinning=False)
 
     def _add_particles_to_solver(self):
         self._solver.add_particles(

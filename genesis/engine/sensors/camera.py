@@ -40,12 +40,13 @@ from .base_sensor import (
     OptionsT,
     Sensor,
     SensorArray,
+    SensorHooks,
 )
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
     from genesis.engine.states.solvers import SystemCheckpoint
+    from genesis.vis.visualizer import Visualizer
 
     from .sensor_manager import SensorManager
 
@@ -75,14 +76,15 @@ class CameraView(NamedTuple):
 class MinimalVisualizerWrapper:
     """A stand-in for the visualizer that BatchRenderer reads its cameras and rasterizer context from."""
 
-    def __init__(self, scene: "Scene", cameras: list["BatchRendererCameraWrapper"], vis_options: VisOptions):
-        self.scene = scene
+    def __init__(self, visualizer: "Visualizer", cameras: list["BatchRendererCameraWrapper"], vis_options: VisOptions):
+        # The scene of the visualizer the camera sensors render through, which the batch renderer reads
+        self.scene = visualizer.scene
         self._cameras = cameras
 
         # Create a minimal rasterizer context for camera frustum visualization (required by BatchRenderer even though
         # cameras don't render frustums)
         self._context = RasterizerContext(vis_options)
-        self._context.build(scene)
+        self._context.build(self.scene)
         self._context.reset()
 
     def destroy(self) -> None:
@@ -164,8 +166,8 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
     # Whether the backend renders every camera of the type in one pass (see _render_current_state)
     has_batch_render: ClassVar[bool] = False
 
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
-        super().__init__(sim, manager)
+    def __init__(self, sim: "Simulator", manager: "SensorManager", hooks: SensorHooks):
+        super().__init__(sim, manager, hooks)
         # The frame of each camera, (B, h, w, 3) uint8, released by destroy
         self.images: list[torch.Tensor] = []
         self._geometry_trackers: list[Tracker] = []
@@ -593,8 +595,8 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
 
     is_checkpointable: bool = True
 
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
-        super().__init__(sim, manager)
+    def __init__(self, sim: "Simulator", manager: "SensorManager", hooks: SensorHooks):
+        super().__init__(sim, manager, hooks)
         self.renderer: Rasterizer | None = None
         self.context: RasterizerContext | None = None
         # Whether the renderer and the context are the array's own, those of the viewer staying with the viewer
@@ -603,14 +605,14 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        scene = self._sim.scene
-        if scene.viewer is not None:
-            self.context = scene.visualizer.context
-            self.renderer = scene.visualizer.rasterizer
+        visualizer = self._hooks.visualizer
+        if visualizer.viewer is not None:
+            self.context = visualizer.context
+            self.renderer = visualizer.rasterizer
         else:
-            if not scene.sim.rigid_only and scene.n_envs > 1:
+            if not self._sim.rigid_only and self.n_envs > 1:
                 gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
-            if scene.n_envs > 1:
+            if self.n_envs > 1:
                 gs.logger.warning(
                     "Rasterizer with n_envs > 1 is slow as it doesn't do batched rendering consider using "
                     "BatchRenderer instead."
@@ -621,7 +623,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
                 rendered_envs_idx=range(max(self.n_envs_, 1)),
             )
             self.context = RasterizerContext(vis_options)
-            self.context.build(scene)
+            self.context.build(visualizer.scene)
             self.context.reset()
             self.renderer = Rasterizer(viewer=None, context=self.context)
             self.renderer.build()
@@ -731,15 +733,14 @@ class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
 
     is_checkpointable: bool = True
 
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
-        super().__init__(sim, manager)
+    def __init__(self, sim: "Simulator", manager: "SensorManager", hooks: SensorHooks):
+        super().__init__(sim, manager, hooks)
         self._camera_objs: list = []
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        scene = self._sim.scene
-        visualizer = scene.visualizer
+        visualizer = self._hooks.visualizer
         if visualizer.raytracer is None:
             gs.raise_exception(
                 "RaytracerCameraSensor requires the scene to be created with `renderer=gs.renderers.RayTracer(...)`."
@@ -766,14 +767,11 @@ class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
                 light_key = (color, intensity, radius, light_pos, revert_dir, double_sided, cutoff)
                 if light_key not in lights_seen:
                     lights_seen.add(light_key)
-                    scene.add_mesh_light(
-                        morph=gs.morphs.Sphere(pos=light_pos, radius=radius),
-                        color=(*color, 1.0),
-                        intensity=intensity,
-                        revert_dir=revert_dir,
-                        double_sided=double_sided,
-                        cutoff=cutoff,
-                    )
+                    morph = gs.morphs.Sphere(pos=light_pos, radius=radius)
+                    for mesh in gs.Mesh.from_morph_surface(morph, gs.surfaces.Plastic(smooth=False)):
+                        visualizer.add_mesh_light(
+                            mesh, (*color, 1.0), intensity, morph.pos, morph.quat, revert_dir, double_sided, cutoff
+                        )
 
             pos_world, quat_world = self._get_world_pose(i_s)
             camera_T = trans_quat_to_T(pos_world, quat_world)
@@ -844,8 +842,8 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
     is_checkpointable: bool = True
     has_batch_render: ClassVar[bool] = True
 
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
-        super().__init__(sim, manager)
+    def __init__(self, sim: "Simulator", manager: "SensorManager", hooks: SensorHooks):
+        super().__init__(sim, manager, hooks)
         self.renderer: BatchRenderer | None = None
         self.visualizer_wrapper: MinimalVisualizerWrapper | None = None
 
@@ -869,7 +867,7 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
             show_cameras=False,
             rendered_envs_idx=range(max(self.n_envs_, 1)),
         )
-        self.visualizer_wrapper = MinimalVisualizerWrapper(self._sim.scene, self._camera_wrappers, vis_options)
+        self.visualizer_wrapper = MinimalVisualizerWrapper(self._hooks.visualizer, self._camera_wrappers, vis_options)
         self.renderer = BatchRenderer(self.visualizer_wrapper, br_options, vis_options)
 
         for sensor in self._sensors:

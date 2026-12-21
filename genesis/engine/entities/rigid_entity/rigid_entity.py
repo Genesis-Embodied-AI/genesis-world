@@ -13,7 +13,7 @@ from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
 
-from ..base_entity import Entity
+from ..base_entity import Entity, EntityHooks
 from .description import (
     KinematicAttachmentDescription,
     KinematicEntityDescription,
@@ -31,7 +31,6 @@ from .rigid_joint import RigidJoint
 from .rigid_link import KinematicLink, RigidLink
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
     from genesis.typing import IndexType
@@ -205,12 +204,12 @@ class KinematicEntity(DynamicTextureMixin, Entity):
 
     _description_cls = KinematicEntityDescription
 
-    def __init__(self, scene: "Scene", solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
+    def __init__(self, hooks: EntityHooks, solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
         # Set heterogeneous support before super().__init__() because _get_morph_identifier() needs it
         self._morph_heterogeneous = desc.spec.morphs[1:]
         self._is_heterogeneous = bool(self._morph_heterogeneous)
 
-        super().__init__(idx, scene, solver, desc)
+        super().__init__(idx, hooks, solver, desc)
 
         # Where this entity's links, joints and geoms begin in the solver: right after those of the entities it holds
         self._link_start: int = solver.n_links
@@ -1646,7 +1645,7 @@ class RigidEntity(KinematicEntity):
 
     _description_cls = RigidEntityDescription
 
-    def __init__(self, scene: "Scene", solver: "RigidSolver", idx: int, desc: RigidEntityDescription):
+    def __init__(self, hooks: EntityHooks, solver: "RigidSolver", idx: int, desc: RigidEntityDescription):
         self._geom_start = solver.n_geoms
         self._vert_start = solver.n_verts
         self._face_start = solver.n_faces
@@ -1660,7 +1659,7 @@ class RigidEntity(KinematicEntity):
 
         self._batch_fixed_verts: bool = desc.spec.morphs[0].batch_fixed_verts
 
-        super().__init__(scene, solver, idx, desc)
+        super().__init__(hooks, solver, idx, desc)
 
     def _add_heterogeneous_variant(self, link, v_link):
         # Add collision geometries

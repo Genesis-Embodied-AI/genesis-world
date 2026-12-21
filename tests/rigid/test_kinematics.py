@@ -24,15 +24,15 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 # Swept over compatibility, which decides whether every step recomputes the whole derived state or only what is owed.
 @pytest.mark.parametrize("mujoco_compatibility", [True, False])
-def test_link_velocity(gs_sim, tol):
+def test_link_velocity(gs_scene, tol):
     # Check the velocity for a few "easy" special cases
-    (gs_robot,) = gs_sim.entities
+    (gs_robot,) = gs_scene.entities
 
     gs_robot.set_dofs_velocity([0.0, 1.0])
-    assert_allclose(gs_sim.rigid_solver.dyn_state.links.cd_vel, 0, tol=tol)
+    assert_allclose(gs_scene.rigid_solver.dyn_state.links.cd_vel, 0, tol=tol)
 
     gs_robot.set_dofs_velocity([1.0, 0.0])
-    cvel_0, cvel_1 = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel)[:, 0]
+    cvel_0, cvel_1 = qd_to_numpy(gs_scene.rigid_solver.dyn_state.links.cd_vel)[:, 0]
     assert_allclose(cvel_0, np.array([0.0, 0.5, 0.0]), tol=tol)
     assert_allclose(cvel_1, np.array([0.0, 0.5, 0.0]), tol=tol)
 
@@ -42,7 +42,7 @@ def test_link_velocity(gs_sim, tol):
     assert_allclose(COM, np.array([0.375, 0.125, 0.0]), tol=tol)
     xanchor = gs_robot.joints[1].get_anchor_pos()
     assert_allclose(xanchor, np.array([0.5, 0.0, 0.0]), tol=tol)
-    cvel_0, cvel_1 = gs_sim.rigid_solver.dyn_state.links.cd_vel.to_numpy()[:, 0]
+    cvel_0, cvel_1 = gs_scene.rigid_solver.dyn_state.links.cd_vel.to_numpy()[:, 0]
     assert_allclose(cvel_0, 0, tol=tol)
     assert_allclose(cvel_1, np.array([-1.2 * (0.125 - 0.0), 1.2 * (0.375 - 0.5), 0.0]), tol=tol)
 
@@ -68,7 +68,7 @@ def test_link_velocity(gs_sim, tol):
     assert_allclose(link_COM1, COM_1, tol=tol)
     assert_allclose(COM, 0.5 * (COM_0 + COM_1), tol=tol)
 
-    cvel_0, cvel_1 = gs_sim.rigid_solver.dyn_state.links.cd_vel.to_numpy()[:, 0]
+    cvel_0, cvel_1 = gs_scene.rigid_solver.dyn_state.links.cd_vel.to_numpy()[:, 0]
     omega_0, omega_1 = tensor_to_array(gs_robot.get_links_ang())[:, 2]
     assert_allclose(omega_0, 3.0, tol=tol)
     assert_allclose(omega_1 - omega_0, 13.0, tol=tol)
@@ -122,9 +122,9 @@ def test_link_velocity(gs_sim, tol):
 @pytest.mark.parametrize("model_name", ["pendulum"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-def test_pendulum_links_acc(gs_sim, tol):
-    pendulum = gs_sim.entities[0]
-    g = gs_sim.rigid_solver._gravity[0][2]
+def test_pendulum_links_acc(gs_scene, tol):
+    pendulum = gs_scene.entities[0]
+    g = gs_scene.rigid_solver._gravity[0][2]
 
     # Make sure that the linear and angular acceleration matches expectation
     theta = np.random.rand()
@@ -137,7 +137,7 @@ def test_pendulum_links_acc(gs_sim, tol):
         theta_dot = tensor_to_array(pendulum.get_dofs_velocity())[0]
 
         # Run one simulation step
-        gs_sim.scene.step()
+        gs_scene.step()
 
         # Angular acceleration:
         # * acc_ang_x = - sin(theta) * g
@@ -157,7 +157,7 @@ def test_pendulum_links_acc(gs_sim, tol):
     pendulum.set_dofs_damping(5.0)
     theta = tensor_to_array(pendulum.get_qpos())[0]
     theta_dot = tensor_to_array(pendulum.get_dofs_velocity())[0]
-    gs_sim.scene.step()
+    gs_scene.step()
     theta_ddot = tensor_to_array(pendulum.get_dofs_acc())[0]
     assert_allclose(pendulum.get_links_acc_ang()[2], np.array([theta_ddot, 0.0, 0.0]), tol=tol)
     R = gu.rotvec_to_R(np.array([-theta, 0.0, 0.0]))
@@ -170,7 +170,7 @@ def test_pendulum_links_acc(gs_sim, tol):
     pendulum.set_dofs_kv([100.0])
     pendulum.control_dofs_position([0.5 * np.pi])
     for _ in range(400):
-        gs_sim.scene.step()
+        gs_scene.step()
     acc_classical_lin_world = pendulum.get_links_acc()
     assert_allclose(acc_classical_lin_world, 0, tol=tol)
 
@@ -180,8 +180,8 @@ def test_pendulum_links_acc(gs_sim, tol):
 @pytest.mark.parametrize("model_name", ["double_pendulum"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-def test_double_pendulum_links_acc(gs_sim, tol):
-    robot = gs_sim.entities[0]
+def test_double_pendulum_links_acc(gs_scene, tol):
+    robot = gs_scene.entities[0]
 
     # Make sure that the linear and angular acceleration matches expectation
     qpos = np.random.rand(2)
@@ -194,7 +194,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
         theta_dot = tensor_to_array(robot.get_dofs_velocity())
 
         # Run one simulation step
-        gs_sim.scene.step()
+        gs_scene.step()
 
         # Backup acceleration before integration
         theta_ddot = tensor_to_array(robot.get_dofs_acc())
@@ -229,7 +229,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
     robot.set_dofs_kv([200.0, 150.0])
     robot.control_dofs_position([0.5 * np.pi, 0.0])
     for _ in range(900):
-        gs_sim.scene.step()
+        gs_scene.step()
     acc_classical_lin_world = robot.get_links_acc()
     assert_allclose(acc_classical_lin_world, 0, tol=tol)
 
@@ -239,12 +239,12 @@ def test_double_pendulum_links_acc(gs_sim, tol):
 @pytest.mark.parametrize("model_name", ["pendulum"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-def test_jacobian(gs_sim, tol):
-    (pendulum,) = gs_sim.entities
+def test_jacobian(gs_scene, tol):
+    (pendulum,) = gs_scene.entities
 
     angle = 0.7
     pendulum.set_qpos(np.array([angle], dtype=gs.np_float))
-    gs_sim.scene.step()
+    gs_scene.step()
 
     link = pendulum.get_link("PendulumArm_0")
 

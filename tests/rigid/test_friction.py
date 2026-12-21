@@ -16,8 +16,8 @@ from ..utils.assets import get_hf_dataset
 @pytest.mark.parametrize("model_name", ["hinge_slide"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
-def test_set_dofs_frictionloss_physics(gs_sim, tol):
-    (robot,) = gs_sim.entities
+def test_set_dofs_frictionloss_physics(gs_scene, tol):
+    (robot,) = gs_scene.entities
 
     initial_velocity = np.array([1.0, 0.0])
     robot.set_dofs_velocity(initial_velocity)
@@ -26,7 +26,7 @@ def test_set_dofs_frictionloss_physics(gs_sim, tol):
     frictionloss = robot.get_dofs_frictionloss()
     assert_allclose(frictionloss, np.array([0.0, 0.0]), atol=tol)
     for _ in range(10):
-        gs_sim.step()
+        gs_scene.step()
     velocity_zero = tensor_to_array(robot.get_dofs_velocity())
 
     robot.set_dofs_velocity(initial_velocity)
@@ -34,7 +34,7 @@ def test_set_dofs_frictionloss_physics(gs_sim, tol):
     frictionloss = robot.get_dofs_frictionloss()
     assert_allclose(frictionloss, np.array([1.0, 0.0]), atol=tol)
     for _ in range(10):
-        gs_sim.step()
+        gs_scene.step()
     velocity_high = tensor_to_array(robot.get_dofs_velocity())
 
     np.testing.assert_array_less(velocity_high[0], velocity_zero[0])
@@ -45,7 +45,7 @@ def test_set_dofs_frictionloss_physics(gs_sim, tol):
     frictionloss = robot.get_dofs_frictionloss(dofs_idx_local=[0])
     assert_allclose(frictionloss, np.array([0.5]), atol=tol)
     for _ in range(10):
-        gs_sim.step()
+        gs_scene.step()
     velocity_medium = tensor_to_array(robot.get_dofs_velocity())
 
     np.testing.assert_array_less(velocity_high[0], velocity_medium[0])

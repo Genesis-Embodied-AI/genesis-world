@@ -268,7 +268,7 @@ with lazy_imports():
         mark_snapshots_pending,
         sync_snapshots,
     )
-    from .utils.simulators import build_genesis_sim, build_mujoco_sim
+    from .utils.simulators import build_genesis_scene, build_mujoco_sim
 
 
 def is_mem_monitoring_supported():
@@ -1237,7 +1237,7 @@ def mj_sim(
 
 
 @pytest.fixture
-def gs_sim(
+def gs_scene(
     xml_paths,
     gs_solver,
     gs_integrator,
@@ -1254,7 +1254,7 @@ def gs_sim(
     show_viewer,
     mj_sim,
 ):
-    return build_genesis_sim(
+    return build_genesis_scene(
         xml_paths,
         gs_solver,
         gs_integrator,

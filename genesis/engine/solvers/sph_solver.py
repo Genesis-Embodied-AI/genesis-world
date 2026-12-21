@@ -10,6 +10,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import SPHEntity
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.sph_entity import SPHEntityDescription
 from genesis.engine.materials import SPH
 from genesis.engine.state_change import StateChange
@@ -359,6 +360,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.SPH | None",
         desc: SPHEntityDescription | None = None,
@@ -369,7 +371,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
                 spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
             )
         entity = SPHEntity(
-            scene=self._sim.scene,
+            hooks=hooks,
             solver=self,
             desc=desc,
             particle_size=self._particle_size,

@@ -14,6 +14,7 @@ from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    DeprecationError,
     assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
@@ -27,7 +28,6 @@ from genesis.utils.warnings import warn_once
 from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
 from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
 from .entities import HybridEntity
-from .entities.hybrid_entity import HybridEntityDescription
 from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
@@ -44,10 +44,9 @@ from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_lau
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity, EntityDescription
+    from genesis.engine.entities.base_entity import Entity, EntityDescription, EntityHooks
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.scene import Scene
-    from genesis.engine.sensors.base_sensor import Sensor
+    from genesis.engine.sensors.base_sensor import Sensor, SensorHooks
     from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
@@ -68,16 +67,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     Parameters
     ----------
-    scene : gs.Scene
-        The scene object that the simulator is associated with.
     options : SceneOptions
         Every option the scene was created with. The simulator keeps the one that configures itself and hands each
-        solver, the coupler and the visualizer the one that configures it. All of them stay reachable as
-        ``sim.scene.options``.
+        solver and the coupler the one that configures it. All of them stay reachable as ``scene.options``.
+    entities : list[Entity]
+        The entities of the scene, in the order the scene adds them.
     """
 
-    def __init__(self, scene: "Scene", options: "SceneOptions"):
-        self._scene = scene
+    def __init__(self, options: "SceneOptions", entities: "list[Entity]"):
         self._step_timer = StepTimer()
 
         # options
@@ -162,7 +159,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             )
 
         # entities
-        self._entities: list["Entity"] = gs.List()
+        self._entities = entities
 
         # sensors
         self._sensor_manager = SensorManager(self)
@@ -172,37 +169,32 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def add_entity(
         self,
+        hooks: "EntityHooks",
         surface: "Surface | None" = None,
         spec: "gs.entities.Spec | None" = None,
         desc: "EntityDescription | None" = None,
     ) -> "Entity":
+        """Create an entity with the solver simulating it, from its description or else from its spec and surface.
+
+        The entity takes the next index among the entities of the scene, which lists it once created.
+        """
         if desc is not None:
             spec = desc.spec
-        # FIXME: Kill this please >:( need to rework how we define HybridEntity.
-        if isinstance(spec, gs.entities.Hybrid):
-            # A hybrid entity adds its parts to the scene as entities of their own, before itself
-            if desc is None:
-                desc = HybridEntityDescription.resolve(spec, surface, self.scene.add_entity)
-            entity = HybridEntity(self.n_entities, self.scene, desc, self.get_entity)
-        else:
-            solver = next(
-                (
-                    self._solvers_by_spec_cls[spec_cls]
-                    for spec_cls in type(spec).__mro__
-                    if spec_cls in self._solvers_by_spec_cls
-                ),
-                None,
-            )
-            assert solver is not None
-            entity = solver.add_entity(self.n_entities, surface, spec, desc)
-        self._entities.append(entity)
-        self.scene._desc.entities.append(entity.desc)
-        return entity
+        solver = next(
+            (
+                self._solvers_by_spec_cls[spec_cls]
+                for spec_cls in type(spec).__mro__
+                if spec_cls in self._solvers_by_spec_cls
+            ),
+            None,
+        )
+        assert solver is not None
+        return solver.add_entity(self.n_entities, hooks, surface, spec, desc)
 
-    def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
-        sensor = self._sensor_manager.create_sensor(sensor_options, anchor)
-        self.scene._desc.sensors.append(sensor.desc)
-        return sensor
+    def add_sensor(
+        self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None", hooks: "SensorHooks"
+    ) -> "Sensor":
+        return self._sensor_manager.create_sensor(sensor_options, anchor, hooks)
 
     def read_sensors(
         self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False
@@ -676,7 +668,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         solvers_state = {
             type(system).__name__: system.get_state() for system in self._active_systems if system.is_checkpointable
         }
-        return SimState(self.scene, self.cur_step_global, solvers_state)
+        return SimState(self.cur_step_global, solvers_state)
 
     def get_entity(self, name: str | None = None, *, uid: str | None = None) -> "Entity":
         """Return the entity of the given name or short UID (see 'Scene.get_entity')."""
@@ -746,8 +738,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     @property
     def scene(self):
-        """The scene object that the simulator is associated with."""
-        return self._scene
+        raise DeprecationError("This property has been removed. Please use the scene the simulator belongs to instead.")
 
     @property
     def requires_grad(self):

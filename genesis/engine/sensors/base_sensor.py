@@ -1,6 +1,6 @@
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SystemCheckpoint
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
+    from genesis.vis.visualizer import Visualizer
 
     from .sensor_manager import SensorManager
 
@@ -737,10 +738,20 @@ def func_finalize_float_field(
                 pipe_state.output[i_e, i_b] = v_m
 
 
+class SensorHooks(NamedTuple):
+    """The visualizer of a scene and the call adding a recorder to it, which the scene adding a sensor hands it."""
+
+    visualizer: "Visualizer"
+    """The visualizer of the scene, which the camera sensors render through."""
+    add_recorder: "Callable[[Callable, RecorderOptions], Recorder]"
+    """Add a recorder of the data a function returns to the scene (see 'Scene.add_recorder')."""
+
+
 class _SensorInitArgs(NamedTuple):
     manager: "SensorManager"
     anchor: "Entity | KinematicLink | None"
     array: "SensorArray"
+    hooks: SensorHooks
 
 
 _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_args", default=None)
@@ -751,8 +762,9 @@ def sensor_init_args(
     manager: "SensorManager",
     anchor: "Entity | KinematicLink | None",
     array: "SensorArray",
+    hooks: SensorHooks,
 ) -> Iterator[None]:
-    """Provide the constructor of the sensor created within the block with the arguments its manager owns.
+    """Provide the constructor of the sensor created within the block with the arguments its scene and manager give it.
 
     The constructor of a sensor takes its options alone, and the base constructor reads the rest from the block.
 
@@ -764,8 +776,10 @@ def sensor_init_args(
         The entity the sensor is attached to, or the link of an entity, None for a static sensor.
     array : SensorArray
         The array owning the tensors of every sensor of the class.
+    hooks : SensorHooks
+        The visualizer of the scene the sensor is added to, and the call adding a recorder to that scene.
     """
-    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, anchor, array))
+    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, anchor, array, hooks))
     try:
         yield
     finally:
@@ -911,6 +925,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         self._options: OptionsT = options
         self._manager: "SensorManager" = init_args.manager
         self._array: ArrayT = init_args.array
+        self._hooks: SensorHooks = init_args.hooks
         anchor = init_args.anchor
         entity = anchor if anchor is None or isinstance(anchor, Entity) else anchor.entity
         if not any(entity is None if cls is None else isinstance(entity, cls) for cls in self._anchor_entity_cls):
@@ -991,26 +1006,27 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
 
         To preprocess data before recording, call ``scene.add_recorder`` directly with a custom data function.
         """
-        return self._manager.sim.scene.add_recorder(self.read, rec_options)
+        return self._hooks.add_recorder(self.read, rec_options)
 
 
 class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
     """
     Array of every sensor of one type in the scene: it owns their per-field aggregate tensors and steps all of them.
 
-    It relates to its sensors as a solver to its entities. SensorManager constructs it with the sim when the first
-    sensor of the type is added, hands it every sensor handle through ``add_sensor``, then drives it like a solver:
-    ``build`` resolves each field's aggregate layout and allocates its buffers and rings from all sensors at once,
-    ``step`` computes one step of data for all of them, and ``reset`` and ``destroy`` follow the scene.
+    It relates to its sensors as a solver to its entities. SensorManager constructs it with the sim and the hooks of the
+    scene when the first sensor of the type is added, hands it every sensor handle through ``add_sensor``, then drives
+    it like a solver: ``build`` resolves each field's aggregate layout and allocates its buffers and rings from all
+    sensors at once, ``step`` computes one step of data for all of them, and ``reset`` and ``destroy`` follow the scene.
     """
 
     # Whether the sensors of this type go through the per-step ring pipeline (caches, delay sampling, transform
     # recurrence, history snapshots). On-read types (cameras) opt out, own their storage, and override `read`.
     has_ring_pipeline: ClassVar[bool] = True
 
-    def __init__(self, sim: "Simulator", manager: "SensorManager"):
+    def __init__(self, sim: "Simulator", manager: "SensorManager", hooks: SensorHooks):
         self._sim = sim
         self._manager = manager
+        self._hooks = hooks
         self._sensors: list[Sensor] = []
         self._reset_value: float | torch.Tensor = 0.0
         self._rng_seed: int = 0

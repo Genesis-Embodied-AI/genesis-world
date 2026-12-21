@@ -1,14 +1,11 @@
 import dataclasses
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 
 from genesis.repr_base import RBC
 from genesis.utils.data import DataKind
-
-if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
+from genesis.utils.misc import DeprecationError
 
 
 @dataclasses.dataclass
@@ -55,14 +52,13 @@ class SimState(RBC):
     It holds the state of each checkpointable solver and coupler under its class name, and the step count.
     """
 
-    def __init__(self, scene: "Scene", s_global: int, solvers: dict[str, SystemCheckpoint]) -> None:
-        self._scene = scene
+    def __init__(self, s_global: int, solvers: dict[str, SystemCheckpoint]) -> None:
         self._s_global = s_global
         self._solvers = solvers
 
     @property
-    def scene(self) -> "Scene":
-        return self._scene
+    def scene(self):
+        raise DeprecationError("This property has been removed. Please use the scene the state was taken from instead.")
 
     @property
     def s_global(self) -> int:

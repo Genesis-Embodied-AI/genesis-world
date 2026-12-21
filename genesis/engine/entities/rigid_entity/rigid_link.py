@@ -344,7 +344,7 @@ class KinematicLink(BuildableMixin, RBC):
         sensor : Sensor
             The sensor, which the ``sensors`` of the entity of the link list from then on.
         """
-        return self._entity.scene.add_sensor(self, options)
+        return self._entity._hooks.add_sensor(self, options)
 
     @property
     def is_fixed(self):

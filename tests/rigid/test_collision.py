@@ -26,11 +26,11 @@ from ..utils.assets import get_hf_dataset
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("gjk_collision", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_edge_cases(gs_sim, mode):
-    (gs_robot,) = gs_sim.entities
+def test_edge_cases(gs_scene, mode):
+    (gs_robot,) = gs_scene.entities
     qpos_0 = gs_robot.get_dofs_position()
     for _ in range(200):
-        gs_sim.scene.step()
+        gs_scene.step()
 
     qvel = gs_robot.get_dofs_velocity()
     assert_allclose(qvel, 0, atol=1e-2)
@@ -2695,19 +2695,19 @@ def test_contact_order_batch_parity(contact_pruning_tolerance, show_viewer):
 @pytest.mark.parametrize("model_name", ["collision_edge_cases"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-def test_nan_reset(gs_sim, mode):
-    (gs_robot,) = gs_sim.entities
+def test_nan_reset(gs_scene, mode):
+    (gs_robot,) = gs_scene.entities
     for _ in range(200):
-        gs_sim.scene.step()
+        gs_scene.step()
         qvel = gs_robot.get_dofs_velocity()
         if torch.isnan(qvel).any():
             break
     else:
         raise AssertionError
 
-    gs_sim.scene.reset()
+    gs_scene.reset()
     for _ in range(5):
-        gs_sim.scene.step()
+        gs_scene.step()
     qvel = gs_robot.get_dofs_velocity()
     assert not torch.isnan(qvel).any()
 

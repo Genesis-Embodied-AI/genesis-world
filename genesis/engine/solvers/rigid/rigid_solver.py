@@ -14,6 +14,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.constants import link_ref_frame
 from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.rigid_entity import RigidGeom
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
@@ -365,11 +366,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.Rigid | None",
         desc: RigidEntityDescription | None = None,
     ) -> RigidEntity:
-        entity = super().add_entity(idx, surface, spec, desc)
+        entity = super().add_entity(idx, hooks, surface, spec, desc)
         self._geoms.extend(entity.geoms)
         self._equalities.extend(entity.equalities)
         self._n_verts += entity.n_verts
@@ -3621,7 +3623,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @property
     def is_ipc_coupled(self) -> bool:
-        """Whether the incremental potential contact (IPC) coupler couples the scene, decided as the solver is created."""
+        """Whether the incremental potential contact (IPC) coupler couples the scene, known as the solver is created."""
         return self._is_ipc_coupled
 
     @property

@@ -11,6 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import PBD2DEntity, PBD3DEntity, PBDFreeParticleEntity, PBDParticleEntity
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.pbd_entity import (
     PBDClothDescription,
     PBDElasticDescription,
@@ -24,7 +25,6 @@ from genesis.options.solvers import PBDOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
 from genesis.utils.geom import (
-    PARTICLES,
     SpatialHashGrid,
     func_count_distinct_cells,
     func_hash_cell_to_slot,
@@ -353,6 +353,7 @@ class PBDSolver(ParticleSolver):
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.PBD | None",
         desc: PBDEntityDescription | None = None,
@@ -367,7 +368,7 @@ class PBDSolver(ParticleSolver):
             if desc is None:
                 desc = PBDClothDescription.resolve(spec, surface, self._particle_size)
             entity = PBD2DEntity(
-                scene=self._sim.scene,
+                hooks=hooks,
                 solver=self,
                 desc=desc,
                 particle_size=self._particle_size,
@@ -380,7 +381,7 @@ class PBDSolver(ParticleSolver):
             if desc is None:
                 desc = PBDElasticDescription.resolve(spec, surface, self._particle_size)
             entity = PBD3DEntity(
-                scene=self._sim.scene,
+                hooks=hooks,
                 solver=self,
                 desc=desc,
                 particle_size=self._particle_size,
@@ -396,7 +397,7 @@ class PBDSolver(ParticleSolver):
                 )
             entity_cls = PBDParticleEntity if isinstance(material, PBD.Liquid) else PBDFreeParticleEntity
             entity = entity_cls(
-                scene=self._sim.scene,
+                hooks=hooks,
                 solver=self,
                 desc=desc,
                 particle_size=self._particle_size,

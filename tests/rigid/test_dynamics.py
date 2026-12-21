@@ -122,8 +122,8 @@ def test_all_fixed(show_viewer):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_box_box_dynamics(gs_sim):
-    (gs_robot,) = gs_sim.entities
+def test_box_box_dynamics(gs_scene):
+    (gs_robot,) = gs_scene.entities
     for _ in range(20):
         cube1_pos = np.array([0.0, 0.0, 0.2])
         cube1_quat = np.array([1.0, 0.0, 0.0, 0.0])
@@ -133,7 +133,7 @@ def test_box_box_dynamics(gs_sim):
         )
         gs_robot.set_qpos(np.concatenate((cube1_pos, cube1_quat, cube2_pos, cube2_quat)))
         for i in range(110):
-            gs_sim.scene.step()
+            gs_scene.step()
             if i > 100:
                 qvel = gs_robot.get_dofs_velocity()
                 assert_allclose(qvel, 0, atol=1e-2)

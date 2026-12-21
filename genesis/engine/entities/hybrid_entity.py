@@ -2,7 +2,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, Self
+from typing import NamedTuple, Self
 
 import numpy as np
 import torch
@@ -25,10 +25,7 @@ from genesis.utils.hybrid import (
 )
 from genesis.utils.mesh import load_mesh
 
-from .base_entity import Entity, EntityDescription
-
-if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
+from .base_entity import Entity, EntityDescription, EntityHooks
 
 
 class MPMHybridPart(NamedTuple):
@@ -169,8 +166,8 @@ class HybridEntity(Entity):
     ----------
     idx : int
         The index of the entity within the scene.
-    scene : genesis.Scene
-        The simulation scene where the entity is added.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     desc : HybridEntityDescription
         The description the entity is created from, naming its parts and associating them.
     get_entity : Callable[[str], Entity]
@@ -180,9 +177,9 @@ class HybridEntity(Entity):
     _description_cls = HybridEntityDescription
 
     def __init__(
-        self, idx: int, scene: "Scene", desc: HybridEntityDescription, get_entity: Callable[[str], Entity]
+        self, idx: int, hooks: EntityHooks, desc: HybridEntityDescription, get_entity: Callable[[str], Entity]
     ) -> None:
-        super().__init__(idx, scene, None, desc)
+        super().__init__(idx, hooks, None, desc)
 
         self._part_rigid = get_entity(desc.part_rigid_name)
         self._part_soft = get_entity(desc.part_soft_name)

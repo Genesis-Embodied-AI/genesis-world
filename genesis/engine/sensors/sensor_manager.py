@@ -12,7 +12,7 @@ from genesis.options.sensors.options import SensorOptions
 from genesis.typing import IndexType
 from genesis.utils.misc import BatchedMixin, BuildableMixin
 
-from .base_sensor import Sensor, SensorArray, SharedSensorContext, sensor_init_args
+from .base_sensor import Sensor, SensorArray, SensorHooks, SharedSensorContext, sensor_init_args
 
 if TYPE_CHECKING:
     from genesis.engine.entities import Entity
@@ -45,7 +45,9 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # (see SharedSensorContext)
         self._shared_contexts: dict[type[SharedSensorContext], SharedSensorContext] = {}
 
-    def create_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
+    def create_sensor(
+        self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None", hooks: SensorHooks
+    ) -> "Sensor":
         # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
         # free to attach the same sensor to another entity. The copy is shallow: the sensor assigns whole fields, and
         # options of plugins may hold native objects that cannot be copied (the assets of a renderer).
@@ -56,8 +58,8 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # A type registers its array only once its first sensor constructs, since an empty array cannot build.
         array = self._arrays.get(sensor_cls)
         if array is None:
-            array = sensor_cls._array_cls(self._sim, self)
-        with sensor_init_args(self, anchor, array):
+            array = sensor_cls._array_cls(self._sim, self, hooks)
+        with sensor_init_args(self, anchor, array, hooks):
             sensor = sensor_cls(sensor_options)
         self._arrays[sensor_cls] = array
         array.add_sensor(sensor)

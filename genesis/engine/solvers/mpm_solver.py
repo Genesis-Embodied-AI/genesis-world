@@ -14,6 +14,7 @@ import genesis.utils.mesh as mu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import MPMEntity
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.materials import MPM
 from genesis.engine.render_context import (
@@ -503,6 +504,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.MPM | None",
         desc: MPMEntityDescription | None = None,
@@ -513,7 +515,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
                 spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
             )
         entity = MPMEntity(
-            scene=self._sim.scene,
+            hooks=hooks,
             solver=self,
             desc=desc,
             particle_size=self._particle_size,

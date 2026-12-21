@@ -3,6 +3,7 @@
 import functools
 import gc
 import itertools
+import uuid
 import weakref
 from types import SimpleNamespace
 
@@ -380,7 +381,7 @@ def test_entity_lookup_name():
 
 
 @pytest.mark.required
-def test_entity_lookup_uid():
+def test_entity_lookup_uid(monkeypatch):
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -391,6 +392,17 @@ def test_entity_lookup_uid():
 
     # Short UID lookup (7-character prefix shown in terminal)
     assert scene.get_entity(uid=box.uid.short()) is box
+
+    # The first identifier drawn for the next entity shares its short form with the box, so the scene draws another
+    uuid4 = uuid.uuid4
+    uuids_drawn = [uuid.UUID(hex=box.uid.short() + "0" * 25)]
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuids_drawn.pop() if uuids_drawn else uuid4())
+    sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.1,
+        )
+    )
+    assert scene.get_entity(uid=sphere.uid.short()) is sphere
 
     # Non-existent UID raises error
     with pytest.raises(Exception, match="not found"):

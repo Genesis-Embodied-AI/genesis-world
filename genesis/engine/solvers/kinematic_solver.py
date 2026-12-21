@@ -7,6 +7,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.rigid_entity import DroneEntity, KinematicEntity, RigidGeom, RigidJoint, RigidVisGeom
 from genesis.engine.entities.rigid_entity.description import KinematicEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import get_variants_kinematics
@@ -220,6 +221,7 @@ class KinematicSolver(Solver):
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.Kinematic | gs.entities.Rigid | None",
         desc: KinematicEntityDescription | None = None,
@@ -240,7 +242,7 @@ class KinematicSolver(Solver):
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
         self._has_heterogeneous_entities |= bool(desc.variants)
-        entity = entity_cls(self._sim.scene, self, idx, desc)
+        entity = entity_cls(hooks, self, idx, desc)
         self._entities.append(entity)
         self._links.extend(entity.links)
         self._joints.extend(entity.joints)
