@@ -1895,6 +1895,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     continue
                 if isinstance(selection, torch.Tensor) and selection.dtype == torch.bool:
                     continue
+                if isinstance(selection, (list, tuple, np.ndarray)):
+                    # Host selections can prove uniqueness without reading back the sanitized device indices.
+                    size = self.n_envs if axis == 0 else self.n_links
+                    if len(np.unique(np.mod(selection, size))) == len(selection):
+                        continue
                 has_groups = True
                 index, order = torch.sort(indices[axis], stable=True)
                 first = torch.ones_like(index, dtype=torch.bool)
@@ -1911,7 +1916,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     same = (index[:-stride] == index[stride:])[:, None, None]
                     moment = torques[stride:]
                     if pos is not None:
-                        moment = moment + torch.linalg.cross(points[stride:] - points[:-stride], forces[stride:])
+                        # The position gradient needs the forces before this level combines them in place.
+                        force_tail = forces[stride:].clone() if points.requires_grad else forces[stride:]
+                        moment = moment + torch.linalg.cross(points[stride:] - points[:-stride], force_tail)
                     torques[:-stride] = torques[:-stride] + torch.where(same, moment, 0.0)
                     forces[:-stride] = forces[:-stride] + torch.where(same, forces[stride:], 0.0)
                 force = forces.movedim(0, axis).contiguous()

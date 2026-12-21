@@ -235,11 +235,24 @@ def test_external_wrench_determinism(show_viewer, tol):
     OFFSET = 2.0**-20
     N_PAIRS = 1024
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)),
-        rigid_options=gs.options.RigidOptions(enable_collision=False),
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -0.3, 0.2),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
         show_viewer=show_viewer,
     )
-    box = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3), material=gs.materials.Rigid(rho=1000.0))
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(SIDE,) * 3,
+        ),
+        material=gs.materials.Rigid(rho=1000.0),
+    )
     scene.build(n_envs=3)
 
     # Opposite forces a distance OFFSET apart make a couple. The second environment receives each pair twice.
@@ -261,6 +274,7 @@ def test_external_wrench_determinism(show_viewer, tol):
         assert_equal(box.get_vel(), 0.0)
         angular_velocities.append(box.get_ang())
     assert_equal(*angular_velocities)
+    # An absolute fp32 tolerance would hide the 2.86e-5 rad/s error from cancellation on Metal.
     assert_allclose(angular_velocities[0][:, 2], [speed, 2 * speed, speed], rtol=tol)
 
 
