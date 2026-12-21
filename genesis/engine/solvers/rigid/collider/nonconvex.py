@@ -496,6 +496,9 @@ def _func_eval_sub_candidate(
     BACKFACE_COS_MAX = qd.static(0.5)
 
     EPS = rigid_info.EPS[None]
+    # Unit normals satisfy ||a - b||^2 = 2 (1 - a.b). Allow one epsilon in alignment since the face normal and
+    # edge pseudonormal are computed independently, with roundoff amplified on narrow triangles.
+    normal_tol_sq = 2.0 * EPS
     vert_dedup_sq = (1e-4 * phase.diag_ja) * (1e-4 * phase.diag_ja)
     hit = qd.Struct(
         i_cone=-1,
@@ -744,9 +747,9 @@ def _func_eval_sub_candidate(
                     if -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2:
                         edge_n = collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]
                         if is_flat_patch:
-                            # A shallow crease can be the only support. The normal difference resolves small
-                            # angles to first order, whereas the dot product can round to one.
-                            if (face_n_a - edge_n).norm_sqr() > EPS**2:
+                            # A shallow crease can be the only support. Compare the difference directly to avoid
+                            # losing the small angle when the dot product rounds to one.
+                            if (face_n_a - edge_n).norm_sqr() > normal_tol_sq:
                                 is_face = False
                         elif face_n_a.dot(edge_n) > COPLANAR_SEAM_COS:
                             if sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm():
@@ -754,7 +757,7 @@ def _func_eval_sub_candidate(
                 # A tilted face has no stationary point inside a planar patch.
                 # The reverse query checks the opposing vertices and edges.
                 if is_flat_patch and is_face:
-                    is_flat_seam_artifact = (tri.normal + sub_normal_b).norm_sqr() > EPS**2
+                    is_flat_seam_artifact = (tri.normal + sub_normal_b).norm_sqr() > normal_tol_sq
 
         if not is_flat_seam_artifact:
             hit = _func_map_hit_to_cone(sub_pos_b, sub_sd, sub_normal_b, phase)

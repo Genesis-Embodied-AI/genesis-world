@@ -249,6 +249,9 @@ def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
         [[0.0, -0.003], [0.04, -0.003], [0.04, 0.05], [0.037, 0.05], [0.037, 0.0], [0.0, 0.0]],
         sections=96,
     )
+    # Tilt the triangles in mesh coordinates to exercise roundoff at shared edges, then set the floor level in world.
+    tilt = gu.xyz_to_quat(np.array([20.0, -30.0, 10.0]), degrees=True)
+    basin.vertices = gu.transform_by_quat(basin.vertices, tilt)
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
@@ -265,6 +268,7 @@ def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
     floor = scene.add_entity(
         gs.morphs.MeshSet(
             files=(basin,),
+            quat=gu.inv_quat(tilt),
             decimate=False,
             convexify=False,
             fixed=True,
@@ -311,10 +315,11 @@ def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_mesh_vertex_plane_contact(show_viewer, tol):
+def test_mesh_vertex_plane_contact(show_viewer):
+    HEIGHT = 0.05
     # The pyramid's shallow faces meet at the only point that reaches the plane.
     mesh = trimesh.creation.revolve(
-        [[0.0, 0.0], [0.05, 0.001], [0.05, 0.05], [0.04, 0.05], [0.04, 0.01], [0.0, 0.01]],
+        [[0.0, 0.0], [0.05, 0.001], [0.05, HEIGHT], [0.04, HEIGHT], [0.04, 0.01], [0.0, 0.01]],
         sections=4,
     )
     scene = gs.Scene(
@@ -339,7 +344,8 @@ def test_mesh_vertex_plane_contact(show_viewer, tol):
     contacts = body.get_contacts(with_entity=floor, force_update=True)
     valid = contacts["valid_mask"]
     assert_equal(valid.any(dim=1), (True, False))
-    assert_allclose(contacts["penetration"][valid].max(), 0.0002, tol=tol)
+    # The vertex height subtracts coordinates on the scale of the mesh height.
+    assert_allclose(contacts["penetration"][valid].max(), 0.0002, atol=2 * HEIGHT * torch.finfo(gs.tc_float).eps)
 
 
 def test_smooth_primitive_rest_depth(show_viewer):
