@@ -9,6 +9,8 @@ import av
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.ext.pyrender import OffscreenRenderer, Primitive
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
@@ -2933,6 +2935,26 @@ def test_plane_reflection(roughness, renderer, show_viewer):
     reflectance = 0.04 * env_ab[0] + env_ab[1]
     radiance = AMBIENT * ((RED + 0.055) / 1.055) ** 2.4
     assert_allclose(floor_mirrored - floor_alone, (reflectance * radiance, 0.0, 0.0), atol=1e-4)
+
+
+@pytest.mark.required
+def test_vertex_normals():
+    # The geometry is flat, but the supplied shading normals describe a curved surface.
+    primitive = Primitive(
+        positions=[(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+        normals=[(0, 0, 1), (0.6, 0, 0.8), (0, 0.6, 0.8)],
+    )
+    context = OffscreenRenderer()
+    context.make_current()
+    try:
+        primitive._add_to_context()
+        glBindBuffer(GL_ARRAY_BUFFER, primitive.buffers_id["normal"])
+        data = glGetBufferSubData(GL_ARRAY_BUFFER, 0, primitive.normals.nbytes)
+        assert_equal(data.view(primitive.normals.dtype).reshape(primitive.normals.shape), primitive.normals)
+    finally:
+        primitive.delete()
+        context.make_uncurrent()
+        context.delete()
 
 
 @pytest.mark.required
