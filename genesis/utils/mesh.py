@@ -3413,8 +3413,8 @@ def get_cvx_cache(verts, faces, coacd_options):
     return MeshCache(get_cvx_cache_dir(), "cvx", verts, faces, coacd_options.__dict__, coacd_version)
 
 
-def get_ptc_cache(verts, faces, p_size, sampler, random_state):
-    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION)
+def get_ptc_cache(verts, faces, p_size, sampler, random_state, *, bounds=None):
+    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION, bounds)
 
 
 def get_tet_cache(verts, faces, tet_cfg):

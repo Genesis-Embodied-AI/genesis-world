@@ -21,7 +21,9 @@ def trimesh_to_particles_simple(mesh, p_size, sampler):
     # sampling advances. An entry is therefore keyed on the state the sampling starts from and holds the state it ends
     # at, which a hit restores, so that a run draws exactly what it would draw without the cache.
     random_state = np.random.get_state() if sampler == "random" else None
-    cache = get_ptc_cache(mesh.vertices, mesh.faces, p_size, sampler, random_state)
+    # A change within the mesh cache tolerance can add an entire layer to the fitted grid or change the number
+    # of random draws. Both depend on the exact sampling bounds.
+    cache = get_ptc_cache(mesh.vertices, mesh.faces, p_size, sampler, random_state, bounds=mesh.bounds)
 
     entry = cache.load()
     if entry is not None:
