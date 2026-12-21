@@ -2882,12 +2882,20 @@ def test_double_sided_opacity(transmission, renderer, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        gs.morphs.Box(size=(0.5, 0.5, 0.5), fixed=True),
-        surface=gs.surfaces.Default(color=(1.0, 1.0, 1.0), opacity=OPACITY, double_sided=True),
+        gs.morphs.Box(
+            fixed=True,
+            size=(0.5, 0.5, 0.5),
+        ),
+        surface=gs.surfaces.Default(color=(1.0, 1.0, 1.0), double_sided=True, opacity=OPACITY),
     )
     # The inner box is closer to one camera and farther from the other, while staying inside the white box.
     scene.add_entity(
-        gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(0.05, 0.0, 0.0), fixed=True, collision=False),
+        gs.morphs.Box(
+            pos=(0.05, 0.0, 0.0),
+            collision=False,
+            fixed=True,
+            size=(0.2, 0.2, 0.2),
+        ),
         surface=gs.surfaces.Water(color=BLUE) if transmission else gs.surfaces.Default(color=BLUE, opacity=OPACITY),
     )
     # Opposite views exchange the near and far faces without changing the order of the mesh triangles.
