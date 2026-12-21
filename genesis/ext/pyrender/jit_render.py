@@ -852,7 +852,7 @@ class JITRenderer:
             self.is_blended[i] = material.is_blended
             self.is_wireframe[i] = material.wireframe
             self.is_reflective_floor[i] = primitive.is_floor and not has_floor
-            self.is_transparent[i] = node_list[i].mesh.is_transparent
+            self.is_transparent[i] = primitive.is_transparent
             self.is_marker[i] = node_list[i].mesh.is_marker
             self.is_double_sided[i] = primitive.double_sided
             self.is_transmissive[i] = material.is_transmissive
@@ -1186,9 +1186,8 @@ class JITRenderer:
             last_pid = -1
             lighting_texture = 0
 
-            # A transmissive surface can enclose another mesh, as for water inside a glass. Defer its depth
-            # writes until after blending. Alpha coverage alone still needs the depth test between fragments
-            # of the same mesh, e.g. the two triangles drawing a shared wireframe edge.
+            # Centre depth cannot order nested surfaces. Test translucent faces against opaque depth and
+            # defer their own depth writes until all colours have blended.
             if not is_shaded or n_transparent < 2:
                 n_transparent = 0
             n_color = len(draw_order)
@@ -1210,9 +1209,15 @@ class JITRenderer:
                 ):
                     continue
 
+                is_wireframe_drawn = is_wireframe[i_p] and not flags & RenderFlags_ALL_SOLID
+                if flags & RenderFlags_FLIP_WIREFRAME:
+                    is_wireframe_drawn = not is_wireframe_drawn
+                is_wireframe_drawn = is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME
+
+                # Shared wireframe edges need depth writes so adjacent triangles blend each edge only once.
                 if n_color - n_transparent <= i_draw < n_color:
-                    gl.glDepthMask(GL_FALSE if is_transmissive[i_p] else GL_TRUE)
-                elif i_draw >= n_color and not is_transmissive[i_p]:
+                    gl.glDepthMask(GL_TRUE if is_wireframe_drawn else GL_FALSE)
+                elif i_draw >= n_color and is_wireframe_drawn:
                     continue
 
                 pid = program_id[i_p]
@@ -1303,10 +1308,7 @@ class JITRenderer:
                     else:
                         gl.glDisable(GL_BLEND)
 
-                    is_wireframe_drawn = is_wireframe[i_p] and not flags & RenderFlags_ALL_SOLID
-                    if flags & RenderFlags_FLIP_WIREFRAME:
-                        is_wireframe_drawn = not is_wireframe_drawn
-                    if is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME:
+                    if is_wireframe_drawn:
                         gl.glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                         # The edges are pulled toward the camera, so that edges drawn over the faces of the same mesh
                         # win the depth test against them rather than fighting it
@@ -1733,7 +1735,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
-                0 if markers_only or not self.is_transmissive.any() else np.count_nonzero(self.is_transparent),
+                0 if markers_only else np.count_nonzero(self.is_transparent),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),
@@ -1812,13 +1814,12 @@ class JITRenderer:
         primitives : iterable of Primitive
             The primitives whose layers changed. Those that this renderer does not draw are skipped.
         """
-        meshes = set()
         is_shadow_changed = False
         for primitive in primitives:
             i = self._primitive_index.get(primitive)
             if i is not None:
                 self.texture_layers[self.texture_layers_idx[i]] = primitive.texture_layers
-                meshes.add(self.node_list[i].mesh)
+                self.is_transparent[i] = primitive.is_transparent
                 if self.tex_flags[i] & (TexFlags.BASE_COLOR << 8):
                     is_shadow_changed = True
         # The shadow of a base color texture array follows the layers shown (see TRANSPARENT_SHADOW in renderer.py),
@@ -1826,14 +1827,6 @@ class JITRenderer:
         if is_shadow_changed:
             for light_node in self._scene.light_nodes:
                 light_node.light.shadow_map_revision = None
-        # The alpha of the layers shown decides whether a mesh is drawn with the transparent ones, a flag that every
-        # primitive of the mesh carries. It is evaluated once per mesh, since it reads every primitive of the mesh.
-        for mesh in meshes:
-            is_transparent = mesh.is_transparent
-            for mesh_primitive in mesh.primitives:
-                i_p = self._primitive_index.get(mesh_primitive)
-                if i_p is not None:
-                    self.is_transparent[i_p] = is_transparent
 
     def update_buffer(self, primitives, buffer_name, data):
         """Queue the update of one vertex buffer of several primitives, flushed during the next render pass.
