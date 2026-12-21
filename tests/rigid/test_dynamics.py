@@ -230,6 +230,38 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
 
 
 @pytest.mark.required
+def test_external_wrench_determinism(show_viewer, tol):
+    SIDE = 0.1
+    OFFSET = 2.0**-20
+    N_PAIRS = 1024
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)),
+        rigid_options=gs.options.RigidOptions(enable_collision=False),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3), material=gs.materials.Rigid(rho=1000.0))
+    scene.build(n_envs=2)
+
+    # Opposite forces a distance OFFSET apart make a couple. The second environment receives each pair twice.
+    force = torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], device=gs.device, dtype=gs.tc_float).repeat(N_PAIRS, 1)
+    pos = torch.tensor([[0.0, 1.0, 0.0], [0.0, 1.0 + OFFSET, 0.0]], device=gs.device, dtype=gs.tc_float).repeat(
+        N_PAIRS, 1
+    )
+    links_idx = torch.zeros(2 * N_PAIRS, device=gs.device, dtype=gs.tc_int)
+    inertia = box.material.rho * SIDE**5 / 6
+    speed = scene.dt * N_PAIRS * OFFSET / inertia
+    angular_velocities = []
+    for _ in range(2):
+        scene.reset()
+        box.apply_links_external_wrench(force=force, pos=pos, links_idx_local=links_idx, envs_idx=[0, 1, 1])
+        scene.step()
+        assert_equal(box.get_vel(), 0.0)
+        angular_velocities.append(box.get_ang())
+    assert_equal(*angular_velocities)
+    assert_allclose(angular_velocities[0][:, 2], [speed, 2 * speed], rtol=tol)
+
+
+@pytest.mark.required
 def test_free_body_rotation_scale_invariance(show_viewer, tol):
     SIDES = (0.001, 0.01, 0.1)
     ANGULAR_ACCELERATION = 0.3

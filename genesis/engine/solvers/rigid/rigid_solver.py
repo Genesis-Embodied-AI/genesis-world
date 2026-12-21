@@ -1867,6 +1867,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         force, _, _ = self._sanitize_io_variables(
             force, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True, accumulate=True
         )
+        selections = (envs_idx, links_idx)
         torque, links_idx, envs_idx = self._sanitize_io_variables(
             torque, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True, accumulate=True
         )
@@ -1875,11 +1876,41 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        # PyTorch rejects accumulating indexed writes on Metal in deterministic mode.
-        # Let the wrench kernels read the synchronized inputs in that case.
-        if gs.backend == gs.metal and torch.are_deterministic_algorithms_enabled():
-            torch.mps.synchronize()
-        elif gs.use_zerocopy:
+        # A repeated link or environment would race in the kernel and in an accumulating indexed write.
+        # Sum each run in a fixed order, keeping the first application point as the origin of its moment.
+        deterministic = gs.use_deterministic_algorithms or torch.are_deterministic_algorithms_enabled()
+        if deterministic:
+            indices = [envs_idx, links_idx]
+            for axis, selection in enumerate(selections):
+                if selection is None or isinstance(selection, slice) or len(indices[axis]) < 2:
+                    continue
+                if isinstance(selection, range) and selection.start >= 0 and selection.step > 0:
+                    continue
+                index, order = torch.sort(indices[axis], stable=True)
+                first = torch.ones_like(index, dtype=torch.bool)
+                first[1:] = index[1:] != index[:-1]
+                starts = first.nonzero()[:, 0]
+                if len(starts) == len(index):
+                    continue
+                indices[axis] = index[starts]
+                forces = force.movedim(axis, 0).index_select(0, order)
+                torques = torque.movedim(axis, 0).index_select(0, order)
+                if pos is not None:
+                    points = pos.movedim(axis, 0).index_select(0, order)
+                    pos = points.index_select(0, starts).movedim(0, axis).contiguous()
+                for level in range((len(index) - 1).bit_length()):
+                    stride = 1 << level
+                    same = (index[:-stride] == index[stride:])[:, None, None]
+                    moment = torques[stride:]
+                    if pos is not None:
+                        moment = moment + torch.linalg.cross(points[stride:] - points[:-stride], forces[stride:])
+                    torques[:-stride] = torques[:-stride] + torch.where(same, moment, 0.0)
+                    forces[:-stride] = forces[:-stride] + torch.where(same, forces[stride:], 0.0)
+                force = forces.index_select(0, starts).movedim(0, axis).contiguous()
+                torque = torques.index_select(0, starts).movedim(0, axis).contiguous()
+            envs_idx, links_idx = indices
+
+        if gs.use_zerocopy:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -1904,11 +1935,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 (links_state.cfrc_input_ang, world_torque + torch.linalg.cross(arm, world_force, dim=-1)),
             ):
                 wrench = qd_to_torch(tensor, transpose=True, copy=False)
-                wrench.index_put_(envs_links_idx, -value, accumulate=True)
+                if deterministic:
+                    wrench[envs_links_idx] = wrench[envs_links_idx] - value
+                else:
+                    wrench.index_put_(envs_links_idx, -value, accumulate=True)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
 
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
         if pos is None:
             kernel_apply_links_external_wrench(
                 links_idx, envs_idx, force, torque, self.dyn_state, self.rigid_config, ref_frame, local
