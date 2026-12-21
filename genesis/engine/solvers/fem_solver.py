@@ -2146,7 +2146,8 @@ def func_precondition_per_env(
                     i_v_ref = fem_info.clusters_vertices_idx[i_v_start]
                     offset = fem_state.vertices.pos[i_v, i_b] - fem_state.vertices.pos[i_v_ref, i_b]
                     sol = fem_state.coarse_solve.sol[i_c, i_b]
-                    z = z + sol[:3] + sol[3:].cross(offset)
+                    c_lin, c_ang = sol[:3], sol[3:]
+                    z = z + c_lin + c_ang.cross(offset)
                 fem_state.vertices_solve.z[i_v, i_b] = z
                 rTz = rTz + r.dot(z)
     return rTz

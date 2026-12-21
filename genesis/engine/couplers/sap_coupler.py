@@ -4226,7 +4226,8 @@ def func_compute_fem_vertex(
         z = sap_state.fem_vertices.z[i_v, i_b]
         if is_free:
             sol = sap_state.fem_coarse.sol[i_e, i_b]
-            z = z + sol[:3] + sol[3:].cross(offset)
+            c_lin, c_ang = sol[:3], sol[3:]
+            z = z + c_lin + c_ang.cross(offset)
         p = z + sap_state.envs.beta[i_b] * sap_state.fem_vertices.p[i_v, i_b]
         sap_state.fem_vertices.p[i_v, i_b] = p
         sap_state.fem_vertices.Ap[i_v, i_b] = inertia * p
