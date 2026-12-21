@@ -1175,16 +1175,14 @@ class JITRenderer:
             last_pid = -1
             lighting_texture = 0
 
-            # The centre of a transparent mesh can lie behind another mesh while part of its surface lies
-            # in front, as for water pouring between glasses. Test all layers against the opaque depth alone.
-            # When depth or marker occlusion is needed, draw the transparent geometry into depth after blending.
+            # A transmissive surface can enclose another mesh, as for water inside a glass. Defer its depth
+            # writes until after blending. Alpha coverage alone still needs the depth test between fragments
+            # of the same mesh, e.g. the two triangles drawing a shared wireframe edge.
             if not is_shaded or n_transparent < 2:
                 n_transparent = 0
             n_color = len(draw_order)
             n_depth = n_transparent if flags & RenderFlags_RET_DEPTH or debug_view else 0
             for i_draw in range(n_color + n_depth):
-                if i_draw == n_color - n_transparent:
-                    gl.glDepthMask(GL_FALSE)
                 if i_draw == n_color:
                     gl.glDepthMask(GL_TRUE)
                     gl.glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)
@@ -1199,6 +1197,11 @@ class JITRenderer:
                         and (not is_rgba or (flags & RenderFlags_OFFSCREEN and _DISABLE_OFFSCREEN_MARKERS))
                     )
                 ):
+                    continue
+
+                if n_color - n_transparent <= i_draw < n_color:
+                    gl.glDepthMask(GL_FALSE if is_transmissive[i_p] else GL_TRUE)
+                elif i_draw >= n_color and not is_transmissive[i_p]:
                     continue
 
                 pid = program_id[i_p]
@@ -1714,7 +1717,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
-                0 if markers_only else np.count_nonzero(self.is_transparent),
+                0 if markers_only or not self.is_transmissive.any() else np.count_nonzero(self.is_transparent),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),
