@@ -240,7 +240,7 @@ def test_external_wrench_determinism(show_viewer, tol):
         show_viewer=show_viewer,
     )
     box = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3), material=gs.materials.Rigid(rho=1000.0))
-    scene.build(n_envs=2)
+    scene.build(n_envs=3)
 
     # Opposite forces a distance OFFSET apart make a couple. The second environment receives each pair twice.
     force = torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], device=gs.device, dtype=gs.tc_float).repeat(N_PAIRS, 1)
@@ -250,15 +250,18 @@ def test_external_wrench_determinism(show_viewer, tol):
     links_idx = torch.zeros(2 * N_PAIRS, device=gs.device, dtype=gs.tc_int)
     inertia = box.material.rho * SIDE**5 / 6
     speed = scene.dt * N_PAIRS * OFFSET / inertia
+    # Apply the equivalent torque to the third environment alone through a mask.
+    mask = torch.tensor([False, False, True], device=gs.device)
     angular_velocities = []
     for _ in range(2):
         scene.reset()
         box.apply_links_external_wrench(force=force, pos=pos, links_idx_local=links_idx, envs_idx=[0, 1, 1])
+        box.apply_links_external_wrench(torque=(0.0, 0.0, N_PAIRS * OFFSET), envs_idx=mask)
         scene.step()
         assert_equal(box.get_vel(), 0.0)
         angular_velocities.append(box.get_ang())
     assert_equal(*angular_velocities)
-    assert_allclose(angular_velocities[0][:, 2], [speed, 2 * speed], rtol=tol)
+    assert_allclose(angular_velocities[0][:, 2], [speed, 2 * speed, speed], rtol=tol)
 
 
 @pytest.mark.required

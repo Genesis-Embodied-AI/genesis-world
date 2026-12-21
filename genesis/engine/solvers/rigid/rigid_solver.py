@@ -1950,7 +1950,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 torch.mps.synchronize()
             return
 
-        if (has_groups or has_local_offset) and gs.backend == gs.metal:
+        # Even a unique selection can have pending torch writes, e.g. indices computed from a boolean mask.
+        if gs.backend == gs.metal:
             torch.mps.synchronize()
         if pos is None:
             kernel_apply_links_external_wrench(
