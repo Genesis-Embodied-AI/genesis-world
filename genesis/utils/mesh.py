@@ -49,9 +49,9 @@ if TYPE_CHECKING:
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
-WT_CACHE_VERSION = 10
+WT_CACHE_VERSION = 11
 # Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
-FUSE_CACHE_VERSION = 2
+FUSE_CACHE_VERSION = 3
 # Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
