@@ -6,9 +6,13 @@ Moving forward while in violation of our guidelines is directly harming our comm
 
 ## Debugging simulations with trajectories and checkpoints
 
-Use Genesis trajectories and checkpoints for debugging. Both package the scene, its assets and the simulation
-state in one standalone `.gstraj` file. A teammate can investigate a CUDA failure on Metal or a Metal failure
-on CUDA without the original assets, training loop or hardware. Start here before writing a custom state dump.
+When a simulation step produces an unexpected result, such as a contact launching a resting body, capture
+the state with a Genesis checkpoint or trajectory. A standalone `.gstraj` file includes the resolved scene
+and its state. A teammate can inspect a CUDA run on Metal or vice versa without the original assets or
+training loop.
+
+Loading the resolved scene skips asset import and mesh preprocessing. To reproduce a failure in either
+stage, share the source asset and the scene construction code with the relevant options.
 
 - If you know where the problem occurs, call `scene.save_checkpoint("failure.gstraj")` there. The checkpoint
   includes solver scratch arrays, so you can inspect what the failing step computed even if it never fails again.

@@ -132,9 +132,9 @@ class NPZFile(BaseFileWriterOptions):
 
 class TrajectoryFile(BaseFileWriterOptions):
     """
-    Record a standalone '.gstraj' file for debugging. 'Scene.load_trajectory' lets you inspect a failure and
-    rerun a step on another backend without the original assets. Recording starts with the build and stops with
-    'Scene.stop_recording'.
+    Record a simulation in a standalone '.gstraj' file. 'Scene.load_trajectory' lets you inspect a recorded
+    state and rerun a step on another backend without the original assets. Recording starts with the build
+    and stops with 'Scene.stop_recording'.
 
     The file contains the scene as 'Scene.export' writes it, then one frame per sampled step, the last being the state
     the recording stopped at. Every frame is kept: the recorder runs on the stepping thread and compresses and writes

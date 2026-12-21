@@ -1,5 +1,4 @@
 import dataclasses
-import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -26,15 +25,6 @@ class SystemCheckpoint:
     arrays: dict[str, np.ndarray | torch.Tensor]
     configs: dict[str, object]
     kinds: frozenset[DataKind]
-
-
-def __getattr__(name: str):
-    if name == "SolverCheckpoint":
-        warnings.warn(
-            "SolverCheckpoint is deprecated. Import SystemCheckpoint instead.", DeprecationWarning, stacklevel=2
-        )
-        return SystemCheckpoint
-    raise AttributeError(name)
 
 
 @dataclasses.dataclass(frozen=True)
