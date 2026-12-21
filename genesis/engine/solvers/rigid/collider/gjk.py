@@ -84,9 +84,8 @@ class GJK:
                 # more false positives and thus not a perfect solution for the multi-contact detection.
                 CONTACT_FACE_TOL=math.cos(1.6e-3),
                 CONTACT_EDGE_TOL=math.sin(1.6e-3),
-                # The squared sine bounds the squared normal norm of a face, used as a denominator, relative to its
-                # squared edge lengths. It measures the shape of the face alone, while the rounding error of its
-                # vertices grows with the distance of the geometries from the world origin.
+                # The smallest squared corner sine measures face shape independently of size. Far from the world
+                # origin, subtracting world positions can already have lost precision in the Minkowski vertices.
                 DIFF_CONTACT_MIN_FACE_SINE_SQ=gs.EPS * 10.0,
             )
         )
