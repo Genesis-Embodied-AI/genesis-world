@@ -25,8 +25,8 @@ class Particle(Base["PBDFreeParticleEntity"]):
         The rest density. Default is 1000.0.
     sampler : str, optional
         Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' places them on a grid, which leaves
-        the surface stair-stepped. 'random' draws them uniformly, which leaves local density fluctuations.
+        cost of a slower first sampling of each shape, cached afterwards. 'regular' fits a grid to the bounds. 'regular-min-volume'
+        also keeps each cell at least one particle volume. 'random' draws particles uniformly.
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.AMORPHOUS

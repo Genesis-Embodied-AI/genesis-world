@@ -84,7 +84,6 @@ from genesis.utils.simt import (
     ExactSums,
     func_exact_sum_add,
     func_exact_sum_take,
-    requires_deterministic_accumulation,
     qd_block_max,
     qd_block_min,
     qd_block_scan,
@@ -433,7 +432,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         # Make the rigid reaction independent of the order in which wet segments reach the link
         opt_in(
             RigidData.dyn_state.links.cfrc_external_sums,
-            cond=lambda: bool(self.rigid_sph_geoms) and requires_deterministic_accumulation(force=True),
+            cond=lambda: bool(self.rigid_sph_geoms) and is_opted_in(SPHState.envs_solve.sums),
         )
 
     @property

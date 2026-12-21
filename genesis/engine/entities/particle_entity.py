@@ -53,8 +53,8 @@ def resolve_sampler(sampler: str) -> str:
     # The material validates its sampler on construction alone, which an assignment or a copy bypasses
     if not isinstance(sampler, str) or not SAMPLER_PATTERN.fullmatch(sampler):
         gs.raise_exception(
-            "The sampler should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', or 'regular'. "
-            f"Got: {sampler!r}."
+            "The sampler should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', 'regular' "
+            f"or 'regular-min-volume'. Got: {sampler!r}."
         )
     return "pbs-32" if sampler == "pbs" else sampler
 
@@ -119,10 +119,6 @@ class ParticleEntityDescription(EntityDescription):
         """
         morph = spec.morphs[0]
         sampler = resolve_sampler(spec.material.sampler)
-        if sampler == "regular" and isinstance(spec, gs.entities.SPH):
-            # Each SPH particle represents a full cube of liquid. The spacing constraint
-            # also distinguishes this lattice from fitted regular samples in the mesh cache.
-            sampler = "regular_sph_volume"
         mesh_set_group_ids = None
         if isinstance(morph, gs.options.morphs.MeshSet):
             vmeshes = gs.Mesh.from_morph_surface(morph, surface)

@@ -38,8 +38,8 @@ class Base(Material["MPMEntity"]):
         The second Lame's parameter. Default is None, computed from E and nu.
     sampler : str, optional
         Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' places them on a grid, which leaves
-        the surface stair-stepped. 'random' draws them uniformly, which leaves local density fluctuations.
+        cost of a slower first sampling of each shape, cached afterwards. 'regular' fits a grid to the bounds. 'regular-min-volume'
+        also keeps each cell at least one particle volume. 'random' draws particles uniformly.
     """
 
     # The kernel functions of a material are methods, which pydantic would otherwise take for fields

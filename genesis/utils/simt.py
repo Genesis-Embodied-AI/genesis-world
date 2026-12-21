@@ -8,13 +8,13 @@ from genesis.utils.misc import qd_isfinite
 BLOCK_LOG2_LANES = 5
 
 
-def requires_deterministic_accumulation(*, force: bool = False) -> bool:
+def requires_deterministic_accumulation() -> bool:
     """Return whether the accumulations of parallel threads must be independent of the order of the threads.
 
-    This holds with deterministic algorithms and for reductions that always require a fixed result (force=True),
+    These are the atomic adds, scatters and sums of terms from several threads. This holds with deterministic algorithms,
     except on a single thread of the CPU, which accumulates in a fixed order already.
     """
-    return (force or gs.use_deterministic_algorithms) and not (gs.backend == gs.cpu and qd.cfg.cpu_max_num_threads == 1)
+    return gs.use_deterministic_algorithms and not (gs.backend == gs.cpu and qd.cfg.cpu_max_num_threads == 1)
 
 
 @qd.func

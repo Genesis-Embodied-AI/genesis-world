@@ -29,6 +29,7 @@ from genesis.utils.data import (
     field,
     is_opted_in,
     iter_data,
+    opt_in,
 )
 from genesis.utils.geom import (
     PARTICLES,
@@ -47,7 +48,6 @@ from genesis.utils.simt import (
     func_exact_sum_add,
     func_exact_sum_take,
     qd_block_sum,
-    requires_deterministic_accumulation,
 )
 
 from .base_solver import ERROR_CODE, SimulatorState
@@ -66,8 +66,7 @@ SPH_ENTITIES = Size("sph_entities")
 MULTIPLE_LIQUIDS = "multiple_liquids"
 
 # The DFSPH reductions use exact sums for parallel execution and scalar sums for serial execution
-DFSPH_EXACT = "dfsph_exact"
-DFSPH_ATOMIC = "dfsph_atomic"
+DFSPH_SERIAL = "dfsph_serial"
 
 
 class SPHParticles(ParticlesState):
@@ -105,6 +104,8 @@ class SPHParticlesInfo(ParticlesInfo):
     """
 
     rho0: qd.Tensor = field(float)
+    # Density change per unit pressure, rho0 / bulk_modulus = 1 / c²
+    inv_sound_speed_sq: qd.Tensor = field(float)
     mu: qd.Tensor = field(float)
     surface_tension: qd.Tensor = field(float)
     # Reciprocal of the distance from the first layer centre to the no-slip plane. Zero for free slip
@@ -122,12 +123,12 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
     execution uses the scalar sums instead.
     """
 
-    sums: ExactSums = field(labels=DFSPH_EXACT)
-    err_sum: qd.Tensor = field(float, labels=DFSPH_ATOMIC)
+    sums: ExactSums = field(opt_in=True)
+    err_sum: qd.Tensor = field(float, labels=DFSPH_SERIAL)
     n_active_particles: qd.Tensor = field(int)
     is_solving: qd.Tensor = field(bool)
-    compression_work: qd.Tensor = field(float, labels=DFSPH_ATOMIC)
-    correction_norm_sq: qd.Tensor = field(float, labels=DFSPH_ATOMIC)
+    compression_work: qd.Tensor = field(float, labels=DFSPH_SERIAL)
+    correction_norm_sq: qd.Tensor = field(float, labels=DFSPH_SERIAL)
     divergence_step: qd.Tensor = field(float)
     parent_idx: qd.Tensor = field(int, labels=MULTIPLE_LIQUIDS)
     group_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS), labels=MULTIPLE_LIQUIDS)
@@ -256,7 +257,6 @@ class SPHInfo(Data, kind=DataKind.CONSTANT):
     shear_scale: qd.Tensor = field(float, shape=())
     wall_radius: qd.Tensor = field(float, shape=())
     wall_w_norm: qd.Tensor = field(float, shape=())
-    bulk_compliance: qd.Tensor = field(float, shape=())
     impulse_compliance: qd.Tensor = field(float, shape=())
     PRESSURE_MOMENTUM: qd.Tensor = field(float, shape=())
     JACOBI_RELAXATION: qd.Tensor = field(float, shape=())
@@ -277,7 +277,7 @@ class SPHConfig(Config):
     # Whether moving boundaries push on the particles (see SPHBoundaryParticles)
     has_boundary: bool
     # Sum DFSPH errors exactly whenever threads run in parallel. Rounding can change the stopping iteration
-    is_deterministic: bool
+    use_exact_sums: bool
     # Log2 of the lanes sharing each particle. Zero selects one thread per particle
     log2_n_neighbor_lanes: int
     has_multiple_liquids: bool
@@ -298,8 +298,11 @@ class SPHSolver(ParticleSolver):
 
         self._support_radius = options._support_radius
 
+        # A change in the reduction order can change the stopping iteration. A serial loop already has a fixed order.
+        if gs.backend != gs.cpu or qd.cfg.cpu_max_num_threads > 1:
+            opt_in(SPHState.envs_solve.sums, cond=lambda: self.is_active)
+
         # DFSPH parameters
-        self._speed_of_sound = options.speed_of_sound
         self._max_divergence_error = options.max_divergence_error
         self._max_density_error_percent = options.max_density_error_percent
         self._max_divergence_solver_iterations = options.max_divergence_solver_iterations
@@ -322,7 +325,7 @@ class SPHSolver(ParticleSolver):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        is_deterministic = requires_deterministic_accumulation(force=True)
+        use_exact_sums = is_opted_in(SPHState.envs_solve.sums)
         sizes = dict(envs=self.n_envs_, particles=self._n_particles)
         hash_grid_values = dict(cell_size=self._hash_grid_cell_size, grid_res=self._hash_grid_res)
         # A single environment keeps adjacent particles contiguous. More lanes hide the latency of the
@@ -333,7 +336,7 @@ class SPHSolver(ParticleSolver):
             is_domain_thin=self.is_active
             and bool(np.any(self.boundary_upper - self.boundary_lower < 2 * self._support_radius)),
             has_boundary=self.is_active and is_opted_in(SPHState.boundary),
-            is_deterministic=is_deterministic,
+            use_exact_sums=use_exact_sums,
             has_multiple_liquids=len(self.entities) > 1,
             # Share a cell across as many lanes as it holds particles at rest, up to one subgroup
             log2_n_neighbor_lanes=(
@@ -361,8 +364,7 @@ class SPHSolver(ParticleSolver):
             # The units of the bins of the exact sums and the loop of the solves span no environment
             env_first={None: False, (SPHState.envs_solve.sums.bins_unit, SPHState.solve_loop): None},
             unused={
-                DFSPH_EXACT: not is_deterministic,
-                DFSPH_ATOMIC: is_deterministic,
+                DFSPH_SERIAL: use_exact_sums,
                 MULTIPLE_LIQUIDS: not self.sph_config.has_multiple_liquids,
             }
             if self.is_active
@@ -388,17 +390,16 @@ class SPHSolver(ParticleSolver):
             density0 = float(gs.np_float(self._entities[0].material.rho))
             density_err_tol = self._max_density_error_percent * 0.01 * density0
             divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * density0
-            if is_deterministic:
+            if use_exact_sums:
                 # The lowest bin resolves 2^-20 of the lowest tolerance, the bins 2^32 apart (see ExactSums)
                 exp_min = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
                 self.sph_state.envs_solve.sums.bins_unit.from_numpy(
                     2.0 ** np.array([exp_min, exp_min + 32.0], dtype=gs.np_float)
                 )
         info_values = {}
-        # Pressure at rest depends on the bulk modulus. During refinement only the numerical
-        # compliance of the wall impulses should follow the shorter integration interval.
+        # Regularize wall impulses at the grid scale. Use the same compliance for the density solve
+        # only when the material leaves the bulk modulus unspecified.
         impulse_compliance = (self.substep_dt / (5.0 * self._particle_size)) ** 2
-        bulk_compliance = impulse_compliance if self._speed_of_sound is None else 1.0 / self._speed_of_sound**2
         viscosity_eps = 0.01 * self._support_radius**2
         if self.is_active:
             info_values = dict(
@@ -426,7 +427,6 @@ class SPHSolver(ParticleSolver):
                 surface_normal_min=0.2 / self._support_radius,
                 density_err_tol=density_err_tol,
                 divergence_err_tol=divergence_err_tol,
-                bulk_compliance=bulk_compliance,
                 impulse_compliance=impulse_compliance,
                 PRESSURE_MOMENTUM=0.5,
                 JACOBI_RELAXATION=0.5,
@@ -546,10 +546,12 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
 
     def add_particles(self, is_active: bool, particle_start: int, material: SPH.Base, pos: np.ndarray) -> None:
         """Add the particles of an entity at rest, with the parameters of its material."""
+        inv_sound_speed_sq = 0.0 if material.bulk_modulus is None else material.rho / material.bulk_modulus
         kernel_add_particles(
             particle_start,
             is_active,
             material.rho,
+            inv_sound_speed_sq,
             material.mu,
             material.surface_tension,
             0.0 if material.slip_length is None else 1.0 / (0.5 * self._particle_size + material.slip_length),
@@ -1485,7 +1487,7 @@ def func_store_density_error(
         # pressure never pulls the liquid together. The update is relaxed (see JACOBI_RELAXATION in SPHInfo).
         kappa = -sph_state.particles_reordered.p[i_p_, i_b] / rho0
         # p = rho0 * c^2 * (rho_rel_next - 1) in the compressed liquid
-        err_rel = rho_rel_next - 1.0 + kappa * sph_info.bulk_compliance[None]
+        err_rel = rho_rel_next - 1.0 + kappa * sph_info.particles.inv_sound_speed_sq[i_p]
         dkappa = sph_info.JACOBI_RELAXATION[None] * err_rel * sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
         # Momentum acts on the last projected pressure change. The warm start is an initial guess
         if sph_state.solve_loop.has_correction[None]:
@@ -1509,7 +1511,7 @@ def func_store_density_error(
             rhodot = 0.0
         # A moving surface contributes an externally imposed rate which the
         # particles cannot cancel when squeezed between opposing surfaces.
-        # Apply the same compliance as the density solve to these constraints.
+        # Regularize only the wall contribution to the divergence solve.
         # A free liquid constraint still cancels compression in one projection.
         compliance = gs.qd_float(0.0)
         relaxation = gs.qd_float(1.0)
@@ -1530,7 +1532,7 @@ def func_store_density_error(
         i_g = 0
         if qd.static(sph_config.has_multiple_liquids):
             i_g = sph_state.envs_solve.group_idx[i_p_, i_b]
-        if qd.static(sph_config.is_deterministic):
+        if qd.static(sph_config.use_exact_sums):
             func_exact_sum_add(i_s=3 * i_g, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
             qd.atomic_add(sph_state.envs_solve.err_sum[i_g, i_b], err)
@@ -1561,19 +1563,18 @@ def kernel_predict_velocity(sph_state: SPHState, sph_info: SPHInfo):
             # The density solve corrects a density error over the substep, which turns the DFSPH factor of the
             # divergence solve, a velocity correction per density rate, into an acceleration per density error.
             # The linear equation of state adds the compliance to the pressure diagonal.
-            factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
-            sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor / (
-                dt**2 - factor * sph_info.bulk_compliance[None]
-            )
-
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+            inv_sound_speed_sq = sph_info.particles.inv_sound_speed_sq[i_p]
+            factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
+            sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor / (dt**2 - factor * inv_sound_speed_sq)
+
             rho0 = sph_info.particles.rho0[i_p]
             # Only unload the previous pressure where the density no longer
             # supports it. A new compression still needs the velocity predictor
             # before applying pressure, or the same correction can be counted twice.
             pressure = sph_state.particles_reordered.p[i_p_, i_b]
             strain = sph_state.particles_reordered.rho[i_p_, i_b] - rho0
-            residual = strain - pressure * sph_info.bulk_compliance[None]
+            residual = strain - pressure * inv_sound_speed_sq
             p = qd.max(
                 0.0,
                 sph_info.WARM_START_SCALE[None] * pressure
@@ -1713,7 +1714,7 @@ def func_solver_iteration(
                     if sph_state.boundary.volume[i_p, i_b] > 0.0:
                         compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
                         norm_sq = norm_sq + compliance * kappa_i**2 * scale
-                if qd.static(sph_config.is_deterministic):
+                if qd.static(sph_config.use_exact_sums):
                     for i_sum in range(2):
                         value = qd.select(i_sum == 0, work, norm_sq)
                         func_exact_sum_add(
@@ -1728,7 +1729,7 @@ def func_solver_iteration(
             if sph_state.envs_solve.is_solving[i_g, i_b]:
                 work = gs.qd_float(0.0)
                 norm_sq = gs.qd_float(0.0)
-                if qd.static(sph_config.is_deterministic):
+                if qd.static(sph_config.use_exact_sums):
                     for i_sum in range(2):
                         value = func_exact_sum_take(
                             i_s=3 * i_g + i_sum + 1, i_b=i_b, exact_sums=sph_state.envs_solve.sums
@@ -1802,7 +1803,7 @@ def func_update_convergence(
             if qd.static(solve_density):
                 err_tol = sph_info.density_err_tol[None]
             err = gs.qd_float(0.0)
-            if qd.static(sph_config.is_deterministic):
+            if qd.static(sph_config.use_exact_sums):
                 err = func_exact_sum_take(i_s=3 * i_g, i_b=i_b, exact_sums=sph_state.envs_solve.sums)
             else:
                 err = sph_state.envs_solve.err_sum[i_g, i_b]
@@ -1856,6 +1857,7 @@ def kernel_add_particles(
     i_p_start: int,
     is_active: bool,
     rho: float,
+    inv_sound_speed_sq: float,
     mu: float,
     surface_tension: float,
     inv_wall_distance: float,
@@ -1881,6 +1883,9 @@ def kernel_add_particles(
     for i_p_ in range(pos.shape[0]):
         i_p = i_p_ + i_p_start
         sph_info.particles.rho0[i_p] = rho
+        sph_info.particles.inv_sound_speed_sq[i_p] = qd.select(
+            inv_sound_speed_sq == 0.0, sph_info.impulse_compliance[None], inv_sound_speed_sq
+        )
         sph_info.particles.mu[i_p] = mu
         sph_info.particles.surface_tension[i_p] = surface_tension
         sph_info.particles.inv_wall_distance[i_p] = inv_wall_distance

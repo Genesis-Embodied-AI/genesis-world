@@ -725,8 +725,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return gs.broadphase_traversal.ALL_VS_ALL
 
     def _build_config(self):
-        self._is_external_wrench_exact = is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)
-
         # The scene has sparse structure when it holds several independent dof-carrying entities or free joints
         # (multi-island block structure), or when a branched kinematic tree leaves more than half of the lower triangle
         # of its mass matrix structurally zero. In both cases the CPU sparse Jacobian and post-order skyline factor pay
@@ -1019,11 +1017,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # which one runs at a given step follows the machine rather than the scene. Pinning the arm is what
                 # makes a trajectory reproducible; the decomposed one takes whatever the static scene description
                 # leaves open, every case that description settles in the monolith's favor being pinned above already.
-                # A coupler that requests exact link reactions also needs a repeatable contact solve.
-                # Otherwise timing decides which rounding errors feed back into the liquid at contact.
-                if (gs.use_deterministic_algorithms or self._is_external_wrench_exact) and rigid_config.get(
-                    "prefer_decomposed_solver", -1
-                ) == -1:
+                if gs.use_deterministic_algorithms and rigid_config.get("prefer_decomposed_solver", -1) == -1:
                     rigid_config["prefer_decomposed_solver"] = 1
 
         # Jacobi equilibration of the Newton system (see nt_jacobi in constraint/data.py): every factor, incremental
@@ -1073,6 +1067,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # rigid_solver.dyn_state.links, etc. regardless of the solver is active or not.
         self.data_manager = RigidData(self, kinematic_only=False)
         self._errno = self.data_manager.errno
+        self._is_external_wrench_exact = is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)
 
         self.rigid_info = self.data_manager.rigid_info
         self.dyn_info = self.data_manager.dyn_info

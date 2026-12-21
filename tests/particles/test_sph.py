@@ -584,21 +584,36 @@ def test_regular_sampler_spacing(show_viewer):
             debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.05, -0.05, 0.04),
+            camera_pos=(0.04, -0.12, 0.07),
             camera_lookat=(0.0, 0.0, 0.0),
         ),
         show_viewer=show_viewer,
     )
+    # The fitted grid rounds all three counts up. The default grid fits whole cells without compression.
+    SIZE = (0.029, 0.029, 0.05)
+    fitted = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.02, 0.0, 0.0),
+            size=SIZE,
+        ),
+        material=gs.materials.SPH.Liquid(
+            surface_tension=0.0,
+            sampler="regular",
+        ),
+    )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.029, 0.029, 0.05),
+            pos=(0.02, 0.0, 0.0),
+            size=SIZE,
         ),
         material=gs.materials.SPH.Liquid(
             surface_tension=0.0,
         ),
     )
-    scene.build()
-    pos = tensor_to_array(liquid.get_particles_pos())
+    scene.build(n_envs=2)
+    assert fitted.n_particles == 10 * 10 * 17
+    assert liquid.n_particles == 9 * 9 * 16
+    pos = tensor_to_array(liquid.get_particles_pos())[0]
     pitch = [np.diff(np.unique(axis)).mean() for axis in pos.T]
     assert_allclose(np.prod(pitch), 0.003**3, rtol=1e-6, atol=0.0)
     scene.step()
@@ -939,6 +954,59 @@ def test_thin_sheet_cohesion(show_viewer, tol):
 
 
 @pytest.mark.required
+def test_bulk_modulus(show_viewer):
+    # The same small compression gives the same relative density error. Over a step much shorter than the
+    # acoustic crossing time of one particle, the outward acceleration scales as bulk modulus / rest density.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-8,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.01,
+            lower_bound=(-0.15, -0.06, -0.06),
+            upper_bound=(0.15, 0.06, 0.06),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.36, 0.12),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    liquids = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(x, 0.0, 0.0),
+                size=(0.05,) * 3,
+            ),
+            material=gs.materials.SPH.Liquid(
+                rho=rho,
+                bulk_modulus=modulus,
+                mu=0.0,
+                surface_tension=0.0,
+            ),
+        )
+        for x, rho, modulus in (
+            (-0.08, 1000.0, 2.19e9),
+            (0.0, 1000.0, 1.095e9),
+            (0.08, 2000.0, 2.19e9),
+        )
+    ]
+    scene.build(n_envs=2)
+    for liquid in liquids:
+        pos = liquid.get_particles_pos()
+        liquid.set_particles_pos(pos + 0.05 * (pos.mean(dim=1, keepdim=True) - pos))
+    scene.step()
+    speed, softer, denser = (torch.linalg.vector_norm(liquid.get_particles_vel(), dim=(1, 2)) for liquid in liquids)
+    assert (speed > 0.0).all()
+    assert_allclose(softer, 0.5 * speed, rtol=1e-3)
+    assert_allclose(denser, 0.5 * speed, rtol=1e-3)
+
+
+@pytest.mark.required
 def test_hydrostatic_refinement(show_viewer):
     # A resting column carries a small elastic compression. Refining the step must not release it as a pressure pulse
     scenes = []
@@ -952,7 +1020,6 @@ def test_hydrostatic_refinement(show_viewer):
                 particle_size=0.003,
                 lower_bound=(-0.009, -0.009, 0.0),
                 upper_bound=(0.009, 0.009, 0.09),
-                speed_of_sound=7.5,
             ),
             vis_options=gs.options.VisOptions(
                 debug=True,
@@ -969,6 +1036,7 @@ def test_hydrostatic_refinement(show_viewer):
                 size=(0.018, 0.018, 0.036),
             ),
             material=gs.materials.SPH.Liquid(
+                bulk_modulus=56250.0,
                 mu=1.0e-4,
                 surface_tension=0.0,
             ),
