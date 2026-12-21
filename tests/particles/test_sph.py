@@ -10,8 +10,10 @@ import pickle
 
 import numpy as np
 import pytest
+import torch
 
 import genesis as gs
+from genesis.engine.solvers.sph_solver import kernel_compute_rho_and_dfsph_factor, kernel_reorder_particles
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -83,8 +85,6 @@ def get_sph_density(scene, n_particles):
     densities : np.ndarray
         Array of density values for all particles.
     """
-    from genesis.engine.solvers.sph_solver import kernel_compute_rho_and_dfsph_factor, kernel_reorder_particles
-
     sph_solver = scene.sph_solver
 
     # Reorder particles into spatial grid cells for efficient neighbor queries,
@@ -95,6 +95,54 @@ def get_sph_density(scene, n_particles):
 
     # Get density values from reordered particles (where kernel_compute_rho_and_dfsph_factor stores results)
     return qd_to_numpy(sph_solver.sph_state.particles_reordered.rho)[:n_particles, 0]
+
+
+@pytest.mark.required
+def test_pressure_diagonal_dense_cells(show_viewer):
+    """The pressure pass must revisit every density neighbor exactly once, including later rows of a crowded cell."""
+    spacing = 0.01
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=spacing,
+            lower_bound=(-0.1, -0.1, -0.1),
+            upper_bound=(0.1, 0.1, 0.1),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.095, -0.095, 0.075),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        gs.morphs.Box(
+            size=(4 * spacing,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    scene.build(n_envs=2)
+
+    # Pack three sites per axis into the first cell and one into its neighbor. The four occupancy
+    # counts (27, 9, 3 and 1) exercise one, two and more than two rows of an eight-lane walk.
+    pos = tensor_to_array(liquid.get_particles_pos())
+    pos[0] = 0.003 + 0.58 * (pos[0] - pos[0].min(axis=0))
+    liquid.set_particles_pos(pos)
+    get_sph_density(scene, liquid.n_particles)
+
+    # With no walls in reach, the diagonal is the squared norm of the particle's constraint gradient
+    # plus those of its neighbors. Evaluate the cubic spline over all pairs without the hash grid.
+    particles = scene.sph_solver.sph_state.particles_reordered
+    ordered = qd_to_numpy(particles.pos, transpose=True)
+    offset = ordered[:, :, None] - ordered[:, None, :]
+    radius = 2 * spacing
+    q = np.linalg.norm(offset, axis=-1) / radius
+    outer = np.divide((1 - q) ** 2, q, out=np.zeros_like(q), where=(q > 0.5) & (q < 1))
+    grad = 6 / (np.pi * radius**2) * np.where(q <= 0.5, 3 * q - 2, -outer)[..., None] * offset
+    diagonal = np.square(grad).sum(axis=(-1, -2)) + np.square(grad.sum(axis=-2)).sum(axis=-1)
+    rtol = 2e-15 if gs.np_float == np.float64 else 1e-6
+    assert_allclose(qd_to_numpy(particles.dfsph_factor, transpose=True), -1 / diagonal, rtol=rtol)
 
 
 @pytest.mark.required
@@ -306,6 +354,255 @@ def test_pickle_resume(show_viewer):
     for entity, (pos, vel) in zip((sph_liquid, pbd_liquid), entities_state):
         assert_allclose(entity.get_particles_pos(), pos, tol=gs.EPS)
         assert_allclose(entity.get_particles_vel(), vel, tol=gs.EPS)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("max_iters", [1, 100])
+def test_divergence_pulse_energy(show_viewer, max_iters):
+    PARTICLE_SIZE = 0.02
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.1, -0.1, -0.1),
+            upper_bound=(0.1, 0.1, 0.1),
+            max_divergence_error=1e-6,
+            max_divergence_solver_iterations=max_iters,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.1045, -0.19, 0.0855),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(5 * PARTICLE_SIZE,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+            surface_tension=0.0,
+        ),
+    )
+    scene.build()
+
+    # Start slightly below rest density so only the divergence solve acts.
+    # Overlapping constraints on an inward pulse must not add kinetic energy.
+    pos = liquid.get_particles_pos() * 1.01
+    liquid.set_particles_pos(pos)
+    if max_iters == 1:
+        offset = pos - pos.mean(dim=-2, keepdim=True)
+        vel = -offset * (-0.5 * (offset / PARTICLE_SIZE).square().sum(dim=-1, keepdim=True)).exp()
+    else:
+        # Apply the negative of one central pressure impulse. All neighbors lie on
+        # the outer branch of the cubic spline, where its derivative scales as
+        # (2 - r / spacing)^2. The exact projection leaves the liquid at rest.
+        center = pos[(pos - pos.mean(dim=0)).square().sum(dim=-1).argmin()]
+        offset = pos - center
+        distance = offset.norm(dim=-1, keepdim=True)
+        direction = torch.nn.functional.normalize(offset, dim=-1)
+        vel = -PARTICLE_SIZE * direction * (2.0 - distance / PARTICLE_SIZE).clamp_min(0.0).square()
+    liquid.set_particles_vel(vel)
+    scene.step()
+    energy_ratio = liquid.get_particles_vel().square().sum() / vel.square().sum()
+    assert energy_ratio < (1.0 if max_iters == 1 else 1e-5)
+
+
+@pytest.mark.required
+def test_divergence_velocity_scaling(show_viewer, tol):
+    PARTICLE_SIZE = 0.02
+    SCALE = 1024
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.1, -0.1, -0.1),
+            upper_bound=(0.1, 0.1, 0.1),
+            max_divergence_error=1e-6,
+            max_divergence_solver_iterations=1,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -0.2, 0.1),
+            camera_lookat=(0.0, 0.0, 0.0),
+            camera_fov=30,
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(3 * PARTICLE_SIZE,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+            surface_tension=0.0,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Only the central particle has a full neighborhood. One divergence iteration projects out its compression,
+    # so scaling the incoming velocity scales the result by the same factor, even for small corrections.
+    pos = liquid.get_particles_pos()
+    vel = -pos
+    vel[1] /= SCALE
+    liquid.set_particles_vel(vel)
+    scene.step()
+    vel_next = liquid.get_particles_vel()
+    assert vel_next[0].norm() < vel[0].norm()
+    assert_allclose(vel_next[1] * SCALE, vel_next[0], atol=tol * PARTICLE_SIZE)
+
+    # Spread one lattice until even its centre has only the six axial neighbors.
+    # It now has room to compress. The other environment still needs projection.
+    # Swap the lattices to exercise both transitions in the sorted particle data.
+    for i_sparse in range(2):
+        i_dense = 1 - i_sparse
+        mixed_pos = pos.clone()
+        mixed_pos[i_sparse] *= 1.5
+        liquid.set_particles_pos(mixed_pos)
+        liquid.set_particles_vel(vel)
+        scene.step()
+        projected = liquid.get_particles_vel()
+        assert_allclose(projected[i_sparse], vel[i_sparse], atol=tol * PARTICLE_SIZE / SCALE**i_sparse)
+        assert_allclose(projected[i_dense], vel_next[i_dense], atol=tol * PARTICLE_SIZE / SCALE**i_dense)
+
+
+@pytest.mark.required
+def test_wall_pressure_work(show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=5e-4,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.003,
+            lower_bound=(-0.03, -0.03, 0.0),
+            upper_bound=(0.03, 0.03, 0.03),
+            max_divergence_error=100.0,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.04, -0.06, 0.03),
+            camera_lookat=(0.0, 0.0, 0.006),
+            camera_fov=32,
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.006),
+            size=(0.018, 0.018, 0.012),
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+            surface_tension=0.0,
+        ),
+    )
+    scene.build()
+    vel = liquid.get_particles_vel()
+    vel[..., 2] = -0.5
+    liquid.set_particles_vel(vel)
+    scene.step()
+    end = tensor_to_array(liquid.get_particles_vel())
+    state = scene.sph_solver.sph_state.particles_reordered
+    pressure = qd_to_numpy(state.p, transpose=True)[0]
+    rho = qd_to_numpy(state.rho, transpose=True)[0]
+    source = qd_to_numpy(state.dfsph_source, transpose=True)[0]
+    # The initial velocity divergence is below the divergence solver tolerance,
+    # leaving a single pressure solve. Its force and compression must be adjoints.
+    velocity_work = np.sum((end - tensor_to_array(vel)) * end)
+    rho0 = liquid.material.rho
+    pressure_work = np.sum(pressure * (source - rho / rho0)) / rho0
+    assert pressure.max() > 0
+    np.testing.assert_allclose(velocity_work, -pressure_work, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.required
+def test_flat_surface_tension(show_viewer):
+    # A flat interface meets the walls at right angles. Its curvature and capillary force vanish
+    # everywhere, including the contact line. With no gravity the liquid stays at rest.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=5e-4,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.003,
+            lower_bound=(-0.015, -0.015, 0.0),
+            upper_bound=(0.015, 0.015, 0.03),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.05, -0.05, 0.04),
+            camera_lookat=(0.0, 0.0, 0.01),
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.009),
+            size=(0.03, 0.03, 0.018),
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=1e-6,
+        ),
+    )
+    scene.build()
+    scene.step()
+    assert_allclose(liquid.get_particles_vel(), 0.0, atol=1e-6)
+
+
+@pytest.mark.required
+def test_regular_sampler_spacing(show_viewer):
+    # Rounding the layer counts up can compress the liquid. A uniform pressure error
+    # across the interior can accelerate a stationary free surface even before gravity acts.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=5e-4,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.003,
+            lower_bound=(-0.05, -0.05, -0.05),
+            upper_bound=(0.05, 0.05, 0.05),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.05, -0.05, 0.04),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.029, 0.029, 0.05),
+        ),
+        material=gs.materials.SPH.Liquid(
+            surface_tension=0.0,
+        ),
+    )
+    scene.build()
+    pos = tensor_to_array(liquid.get_particles_pos())
+    pitch = [np.diff(np.unique(axis)).mean() for axis in pos.T]
+    assert_allclose(np.prod(pitch), 0.003**3, rtol=1e-6, atol=0.0)
+    scene.step()
+    assert_equal(liquid.get_particles_vel(), 0.0)
 
 
 @pytest.mark.required
@@ -580,3 +877,184 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
     for _ in range(3):
         scene_pools.step()
         assert_allclose(wrapped_pool.get_particles_vel(), isolated_pool.get_particles_vel(), atol=1e-3)
+
+
+@pytest.mark.required
+def test_thin_sheet_cohesion(show_viewer, tol):
+    PARTICLE_SIZE = 0.003
+    DT = 0.0005
+    TENSION = 0.0728
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.03, -0.03, -0.03),
+            upper_bound=(0.03, 0.03, 0.03),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.04, -0.06, 0.02),
+            camera_lookat=(0.0, 0.0, 0.0),
+            camera_fov=22,
+        ),
+        show_viewer=show_viewer,
+    )
+    densities = (1000.0, 800.0)
+    drops = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, z),
+                size=(PARTICLE_SIZE,) * 3,
+            ),
+            material=gs.materials.SPH.Liquid(
+                rho=density,
+                mu=0.0,
+                surface_tension=TENSION,
+            ),
+        )
+        for density, z in zip(densities, (-0.01, 0.01))
+    ]
+    scene.build(n_envs=2)
+    # Opposite surface normals give zero curvature. In the first environment the
+    # pair shares an interface, in the second it is out of kernel range.
+    direction = np.array([0.6, 0.8, 0.0])
+    offset = PARTICLE_SIZE * np.array([0.5, 1.5])[:, None, None] * direction
+    for drop, sign in zip(drops, (-1, 1)):
+        drop.set_particles_pos(sign * offset)
+    scene.step()
+
+    # For a cubic kernel of radius R the missing half-space integral per area
+    # is 31 R / 280, and |grad W(R/2)| times the particle volume is 1.5 / (pi R).
+    radius = 2 * PARTICLE_SIZE
+    impulse_density = DT * 2 * TENSION * 280 / (31 * radius) * 1.5 / (np.pi * radius)
+    for drop, density, sign in zip(drops, densities, (1, -1)):
+        velocity = tensor_to_array(drop.get_particles_vel())[:, 0]
+        assert_allclose(velocity[0], sign * impulse_density / density * direction, tol=tol)
+        assert_allclose(velocity[1], 0.0, tol=tol)
+
+
+@pytest.mark.required
+def test_hydrostatic_refinement(show_viewer):
+    # A resting column carries a small elastic compression. Refining the step must not release it as a pressure pulse
+    scenes = []
+    for substeps in (1, 4):
+        scene = gs.Scene(
+            sim_options=gs.options.SimOptions(
+                dt=0.002,
+                substeps=substeps,
+            ),
+            sph_options=gs.options.SPHOptions(
+                particle_size=0.003,
+                lower_bound=(-0.009, -0.009, 0.0),
+                upper_bound=(0.009, 0.009, 0.09),
+                speed_of_sound=7.5,
+            ),
+            vis_options=gs.options.VisOptions(
+                debug=True,
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.033, -0.06, 0.045),
+                camera_lookat=(0.0, 0.0, 0.018),
+            ),
+            show_viewer=show_viewer,
+        )
+        liquid = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, 0.018),
+                size=(0.018, 0.018, 0.036),
+            ),
+            material=gs.materials.SPH.Liquid(
+                mu=1.0e-4,
+                surface_tension=0.0,
+            ),
+        )
+        scene.build()
+        scenes.append((scene, liquid))
+
+    (coarse, water), (fine, refined_water) = scenes
+    for _ in range(1000):
+        coarse.step()
+    assert torch.linalg.vector_norm(water.get_particles_vel(), dim=-1).mean() < 0.002
+    fine.reset(state=coarse.get_state())
+    fine.step()
+    assert torch.linalg.vector_norm(refined_water.get_particles_vel(), dim=-1).mean() < 0.002
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("paired", [False, True])
+def test_disconnected_pressure(show_viewer, paired):
+    # Compress only the distant pool. Interleave the indices in the paired case so the inner blocks
+    # must join two existing components when we later bring the pools together.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.001,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.01,
+            lower_bound=(-0.12, -0.06, -0.06),
+            upper_bound=(0.12, 0.06, 0.06),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.198, -0.36, 0.162),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    centers = (-0.085, 0.085, -0.035, 0.035) if paired else (-0.06, 0.06)
+    blocks = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(x, 0.0, 0.0),
+                size=(0.05,) * 3,
+            ),
+            material=gs.materials.SPH.Liquid(
+                mu=0.0,
+                surface_tension=0.0,
+            ),
+        )
+        for x in centers
+    ]
+    scene.build(n_envs=2)
+    left, right = blocks[::2], blocks[1::2]
+    pos = right[0].get_particles_pos()
+    pos[1] = pos[1] + 0.1 * (pos[1].mean(dim=0) - pos[1])
+    right[0].set_particles_pos(pos)
+    initial = left[0].get_particles_pos()
+    left[0].set_particles_vel((initial.mean(dim=1, keepdim=True) - initial) * 2.0)
+    scene.step()
+    for block in left:
+        vel = block.get_particles_vel()
+        assert vel[0].norm() > 0
+        assert torch.equal(vel[0], vel[1])
+    other_vel = right[0].get_particles_vel()
+    assert not torch.equal(other_vel[0], other_vel[1])
+
+    # Join the pools in just one environment, then separate them again
+    scene.reset()
+    rest = [block.get_particles_pos() for block in right]
+    for block, original in zip(right, rest):
+        joined = original.clone()
+        joined[1, :, 0] = joined[1, :, 0] - (0.023 if paired else 0.073)
+        block.set_particles_pos(joined)
+    state = scene.sph_solver.sph_state.envs_solve
+    n = sum(block.n_particles for block in left)
+    separate = [n, n, 0, 0] if paired else [n, n]
+    together = [2 * n, 0, 0, 0] if paired else [2 * n, 0]
+    for connected in (True, False):
+        scene.step()
+        counts = qd_to_numpy(state.n_active_particles, transpose=True)
+        assert_equal(counts[0], separate)
+        assert_equal(counts[1], together if connected else separate)
+        if connected:
+            assert left[-1].get_particles_vel()[1, :, 0].mean() < 0.0
+            for block, original in zip(right, rest):
+                block.set_particles_pos(original)

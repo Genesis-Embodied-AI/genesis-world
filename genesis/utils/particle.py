@@ -8,14 +8,14 @@ from skimage.measure import marching_cubes
 
 import genesis as gs
 
-from .mesh import get_ptc_cache
+from .mesh import MESH_CACHE_MATCH_RTOL, get_ptc_cache
 
 
 def trimesh_to_particles_simple(mesh, p_size, sampler):
     """
     Mesh to particles via `random` or `regular` sampler.
     """
-    assert sampler in ("random", "regular")
+    assert sampler in ("random", "regular", "regular_sph_volume")
 
     # The particles the random sampler draws follow the state of the global generator, which 'gs.init' seeds and the
     # sampling advances. An entry is therefore keyed on the state the sampling starts from and holds the state it ends
@@ -258,9 +258,24 @@ def _box_to_particles(p_size, pos, size, sampler):
         # The draws are scaled by separate numpy operations, each rounded exactly, so that every platform samples the
         # same positions. The compiled scaling of 'np.random.uniform' rounds differently from one platform to another.
         positions = lower + np.random.random((n_particles, 3)) * (upper - lower)
-    elif sampler == "regular":
+    elif sampler in ("regular", "regular_sph_volume"):
         p_lower = lower + 0.5 * p_size
         p_upper = upper - 0.5 * p_size
+        if sampler == "regular_sph_volume":
+            # SPH assigns a volume p_size**3 to each particle. Fitting a rounded layer count
+            # into a smaller cell compresses the bulk before the first pressure solve. Check
+            # the volume, since a wider interval on another axis can accommodate a short one.
+            single = n_particles_axes == 1
+            pitch = np.where(single, p_size, (size - p_size) / np.maximum(n_particles_axes - 1, 1))
+            # The cache treats meshes within this relative tolerance as the same geometry
+            min_pitch = p_size / (1.0 + MESH_CACHE_MATCH_RTOL)
+            compressed = (pitch < min_pitch) & (np.prod(pitch) < min_pitch**3)
+            n_particles_axes = n_particles_axes - compressed
+            # Center whole layers along the compressed axes, leaving the excess at both ends
+            half_span = (n_particles_axes - 1) * (0.5 * p_size)
+            centered = compressed | single
+            p_lower = np.where(centered, pos - half_span, p_lower)
+            p_upper = np.where(centered, pos + half_span, p_upper)
         x, y, z = (np.linspace(p_lower[i], p_upper[i], n_particles_axes[i]) for i in range(3))
         positions = np.stack(np.meshgrid(x, y, z, indexing="ij"), -1).reshape((-1, 3))
     else:

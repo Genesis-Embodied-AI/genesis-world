@@ -13,7 +13,12 @@ class Liquid(Base):
     rho : float, optional
         The rest density (kg/m³). Default is 1000.0.
     mu : float, optional
-        The viscosity of the liquid. Default is 0.005.
+        The kinematic viscosity of the liquid (m^2/s). Default is 0.005.
+    slip_length : float, optional
+        Navier slip length (m) at rigid surfaces. The default None gives free slip. Set 0 for a no-slip
+        wall, or a positive length for partial slip. Shear depends on the liquid viscosity and transfers
+        momentum to dynamic links. This condition applies to resolved layers of liquid in the legacy
+        coupler. Isolated drops and the limits of the SPH domain retain free slip.
     surface_tension : float, optional
         The surface tension of the liquid (N/m), which pulls a curved free surface toward its center of curvature, so
         that droplets round up and jets break into drops. A higher value holds the liquid together more firmly, at the
@@ -25,5 +30,6 @@ class Liquid(Base):
 
     rho: PositiveFloat = 1000.0
     mu: NonNegativeFloat = 0.005
+    slip_length: NonNegativeFloat | None = None
     surface_tension: NonNegativeFloat = 0.0728
     sampler: SamplerType = "regular"

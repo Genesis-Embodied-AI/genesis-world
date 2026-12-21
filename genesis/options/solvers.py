@@ -917,6 +917,10 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
         Size of the spatially-repetitive spatial hashing grid in meters. If none, it will be computed automatically. Defaults to None.
     hash_grid_cell_size : float, optional
         Size of the lattic cell of the spatial hashing grid in meters. This should be at least 2 * `particle_size`. If none, it will be computed automatically. Defaults to None.
+    speed_of_sound : float, optional
+        Numerical sound speed in m/s for the density solve. Its square times the rest density gives the bulk
+        modulus. Use the same value across changes of timestep to keep the hydrostatic compression constant.
+        By default the pressure wave travels five particle diameters per substep.
     max_divergence_error : float, optional
         Maximum divergence error for DFSPH. Defaults to 0.1.
     max_density_error_percent : float, optional
@@ -942,6 +946,7 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
     hash_grid_cell_size: PositiveFloat | None = None  # size of the cubic cell in meters
 
     # DFSPH parameters
+    speed_of_sound: PositiveFloat | None = None
     max_divergence_error: PositiveFloat = 0.1
     max_density_error_percent: PositiveFloat = 0.01
     max_divergence_solver_iterations: PositiveInt = 100

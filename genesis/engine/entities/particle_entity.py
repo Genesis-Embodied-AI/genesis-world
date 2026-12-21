@@ -119,6 +119,10 @@ class ParticleEntityDescription(EntityDescription):
         """
         morph = spec.morphs[0]
         sampler = resolve_sampler(spec.material.sampler)
+        if sampler == "regular" and isinstance(spec, gs.entities.SPH):
+            # Each SPH particle represents a full cube of liquid. The spacing constraint
+            # also distinguishes this lattice from fitted regular samples in the mesh cache.
+            sampler = "regular_sph_volume"
         mesh_set_group_ids = None
         if isinstance(morph, gs.options.morphs.MeshSet):
             vmeshes = gs.Mesh.from_morph_surface(morph, surface)
