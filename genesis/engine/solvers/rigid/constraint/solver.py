@@ -20,6 +20,7 @@ from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, IslandState, LinksState, RigidInfo
 from genesis.engine.state_change import untracked_launches
 from genesis.grad.bridge import no_grad, replayed_by
+from genesis.options.solvers import ConstraintSolverOptions
 from genesis.utils.data import DataItem, eoa, iter_data
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, qd_to_numpy, qd_to_torch
 
@@ -119,18 +120,13 @@ _ABOVE_CAP_WAVE_MAX = 32
 
 
 class ConstraintSolver:
-    def __init__(self, rigid_solver: "RigidSolver"):
+    def __init__(self, rigid_solver: "RigidSolver", options: ConstraintSolverOptions):
         self._solver = rigid_solver
         self._collider = rigid_solver.collider
+        self._options = options
         self._island_state = rigid_solver.island_state
 
-        self._solver_type = rigid_solver._options.constraint_solver
-        self._n_iterations = int(rigid_solver._options.iterations)
-        self.tolerance = rigid_solver._options.tolerance
-        self.ls_iterations = rigid_solver._options.ls_iterations
-        self.ls_tolerance = rigid_solver._options.ls_tolerance
-        # Effective (CPU-gated) sparsity flag, resolved in the static config; the raw option may differ on GPU.
-        self.sparse_solve = rigid_solver.rigid_config.sparse_solve
+        self._n_iterations = options.iterations
 
         # Note that it must be over-estimated because friction parameters and joint limits may be updated dynamically.
         # * rows_per_contact rows per contact, bounded by the post-pruning contact budget enforced by the
@@ -139,20 +135,20 @@ class ConstraintSolver:
         # * 1 row per dof frictionloss
         # * up to 6 rows per equality (weld)
         # * 1 more row per dynamic constraint (a screw adds a friction row and a limit row to its 5 equality rows)
-        # The collider resolves the option 'max_contacts' (see 'max_contacts' in 'Collider._init_collision_fields')
+        # The collider resolves the contact budget (see 'max_contacts' in 'Collider._init_collision_fields')
         rows_per_contact = rigid_solver.rigid_config.rows_per_contact
         self.max_constraint_rows = (
-            rows_per_contact * rigid_solver._options.max_contacts
+            rows_per_contact * self._collider.max_contacts
             + sum(joint.type in (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC) for joint in self._solver.joints)
             + self._solver.n_dofs
             + self._solver.max_equalities_ * 6
-            + self._solver._options.max_dynamic_constraints
+            + options.max_dynamic_constraints
         )
         self.max_constraint_rows_ = max(1, self.max_constraint_rows)
 
         solver, config = self._solver, rigid_solver.rigid_config
         # One update slot per fused update of the per-island factor, one for the whole-env factor of a single island
-        nt_vec_n_slots = config.hessian_rank_update_k if self.sparse_solve or not config.is_single_island else 1
+        nt_vec_n_slots = config.hessian_rank_update_k if config.sparse_solve or not config.is_single_island else 1
         n_tile_classes = len(island_tile_caps(config.island_tile_cap_first, config.island_tile_cap_last))
         # A CPU thread, like serialized execution, runs its environments one after the other
         is_env_by_env = config.backend == gs.cpu or config.para_level < gs.PARA_LEVEL.ALL
@@ -166,7 +162,7 @@ class ConstraintSolver:
                 dofs=solver.n_dofs_,
                 trees=solver.n_trees_,
                 rows=self.max_constraint_rows_,
-                contacts=rigid_solver._options.max_contacts,
+                contacts=self._collider.max_contacts,
                 rows_per_contact=rows_per_contact,
                 nt_vec_slots=nt_vec_n_slots,
                 jac_dofs=min(solver.n_dofs_, max(2, 2 * solver._links_chain_n_dofs.max(initial=0))),
@@ -187,13 +183,13 @@ class ConstraintSolver:
                 cone_incremental=not (config.enable_elliptic_friction and config.backend == gs.cpu),
                 signorini=not config.enable_signorini_contact,
                 cone_free_reuse=not config.enable_cone_free_hessian_reuse,
-                noslip=solver._options.noslip_iterations == 0,
+                noslip=options.noslip_iterations == 0,
                 noslip_cooperative=not config.enable_cooperative_noslip,
                 tiled_island_seed=not (config.enable_tiled_island_seed and not config.is_single_island),
                 multiblock_above_cap=not config.enable_multiblock_island_factor,
-                backward=not solver._requires_grad,
+                backward=not solver.rigid_config.requires_grad,
             ),
-            requires_grad=solver._requires_grad,
+            requires_grad=solver.rigid_config.requires_grad,
             # The Hessian is the largest array of the simulation, so it reuses the scratch of the register-tiled mass
             # factor when there is one, allocated with its exact shape: the factor only writes it before the constraint
             # solve repopulates it in the same step. Quadrants assumes distinct kernel arguments never alias, so no
@@ -233,10 +229,10 @@ class ConstraintSolver:
         self.cost = cs.cost
         self.mv = cs.mv
         self.jv = cs.jv
-        if self._solver_type == gs.constraint_solver.CG:
+        if config.solver_type == gs.constraint_solver.CG:
             self.cg_grad_prev = cs.cg_grad_prev
             self.cg_Mgrad_prev = cs.cg_Mgrad_prev
-        if self._solver_type == gs.constraint_solver.Newton:
+        if config.solver_type == gs.constraint_solver.Newton:
             self.nt_H = cs.nt_H
             self.nt_vec = cs.nt_vec
 
@@ -329,7 +325,7 @@ class ConstraintSolver:
             self.constraint_state,
             self._solver.rigid_info,
             self._solver.rigid_config,
-            self._solver._options.noslip_iterations > 0,
+            self._options.noslip_iterations > 0,
             self._solver._errno,
         )
 
@@ -432,11 +428,11 @@ class ConstraintSolver:
             )
         # Checked before any env is written, so a constraint is either added to every selected env or to none.
         n_dynamic_constraints = qd_to_torch(self._solver.dyn_info.equalities.n_dynamic_constraints, transpose=True)
-        if (n_dynamic_constraints[envs_idx] >= self._solver._options.max_dynamic_constraints).any():
+        if (n_dynamic_constraints[envs_idx] >= self._options.max_dynamic_constraints).any():
             gs.raise_exception(
                 "No room left for another dynamic constraint. Please increase the value of "
                 f"{type(self._solver).__name__}'s option 'max_dynamic_constraints' "
-                f"({self._solver._options.max_dynamic_constraints})."
+                f"({self._options.max_dynamic_constraints})."
             )
 
         # The anchor and the type-specific data, padded to its 8 entries, are given per selected env (see
@@ -478,7 +474,7 @@ class ConstraintSolver:
         The caller must pre-populate the upstream gradients `constraint_state.qacc_grad` and `dyn_state.dofs.force.grad`
         (see RigidSolver._constraint_force_grad).
         """
-        if not self._solver._requires_grad:
+        if not self._solver.rigid_config.requires_grad:
             gs.raise_exception("Please set `requires_grad` to True in SimOptions to enable differentiable mode.")
 
         # 1. We first need to find a solution to A^T * u = g system.

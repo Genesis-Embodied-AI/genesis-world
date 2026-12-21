@@ -4,8 +4,11 @@ from .profiling import ProfilingOptions
 from .scene import SceneOptions
 from .solvers import (
     BaseCouplerOptions,
+    ColliderOptions,
+    ConstraintSolverOptions,
     FEMOptions,
     FEMVisOptions,
+    GJKOptions,
     IPCCouplerOptions,
     KinematicOptions,
     KinematicVisOptions,
@@ -26,11 +29,14 @@ from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOpti
 __all__ = [
     "BaseCouplerOptions",
     "CoacdOptions",
+    "ColliderOptions",
+    "ConstraintSolverOptions",
     "EntityVisOptions",
     "FEMOptions",
     "FEMVisOptions",
     "FoamOptions",
     "Geom",
+    "GJKOptions",
     "IPCCouplerOptions",
     "KinematicOptions",
     "KinematicVisOptions",

@@ -1,10 +1,34 @@
-from typing import Any, Self
+from typing import Any, ClassVar, NamedTuple, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic.fields import FieldInfo
 
 import genesis as gs
 from genesis.repr_base import RBC, brief
 from genesis.styles import colors, formats
+
+
+class _BindingTarget(NamedTuple):
+    options_cls: type["Options"]
+    name: str | None
+
+
+def Bind(options_cls: type["Options"], name: str | None = None) -> Any:
+    """Declare an options field as an alias of a field of the options another field of its class holds.
+
+    The value given to the alias goes to the field it binds as the options are created, and reading the alias returns
+    the value of that field. The alias holds no value, default or documentation of its own, and serializes nowhere.
+
+    Parameters
+    ----------
+    options_cls : type[Options]
+        The options class holding the target field, e.g. ``ColliderOptions``.
+    name : str or None, optional
+        The name of the field on ``options_cls``, defaulting to the name of the alias itself. Defaults to None.
+    """
+    field_info = FieldInfo(default=None, exclude=True, repr=False, frozen=True, validate_default=False)
+    field_info.metadata.append(_BindingTarget(options_cls, name))
+    return field_info
 
 
 class Options(RBC, BaseModel):
@@ -25,12 +49,100 @@ class Options(RBC, BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
 
-    def __init__(self, /, **data: Any) -> None:
+    # Each field declared with 'Bind', with the field holding the options it binds into and the field it binds there
+    _bindings: ClassVar[dict[str, tuple[str, str]]] = {}
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        bindings = {}
+        for name, field_info in cls.model_fields.items():
+            for target in field_info.metadata:
+                if isinstance(target, _BindingTarget):
+                    target_name = name if target.name is None else target.name
+                    assert target_name in target.options_cls.model_fields, (
+                        f"'{target.options_cls.__name__}' has no field '{target_name}'."
+                    )
+                    (holder_name,) = (
+                        holder_name
+                        for holder_name, holder_info in cls.model_fields.items()
+                        if holder_info.annotation is target.options_cls
+                    )
+                    bindings[name] = (holder_name, target_name)
+        cls._bindings = bindings
+
+    def __init__(self, /, *members: "Options", **data: Any) -> None:
+        # An options object given positionally goes to the one field holding its class
+        for member in members:
+            holders_name = [
+                name
+                for name, info in type(self).model_fields.items()
+                if isinstance(info.annotation, type) and isinstance(member, info.annotation)
+            ]
+            if not holders_name:
+                gs.raise_exception(f"{RBC.__repr_name__(self)} holds no '{type(member).__name__}'.")
+            (holder_name,) = holders_name
+            if holder_name in data:
+                gs.raise_exception(f"'{type(member).__name__}' is given twice.")
+            data[holder_name] = member
         # format pydantic error message to be more informative yet concise
         try:
             super().__init__(**data)
         except ValidationError as e:
             self._validation_error(e)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bind_aliases(cls, data: Any) -> Any:
+        # The value of each alias goes to the options holding the field it binds, which are rebuilt with it
+        if not cls._bindings or not isinstance(data, dict):
+            return data
+        data = dict(data)
+        holders_values: dict[str, dict[str, Any]] = {}
+        for name, (holder_name, target_name) in cls._bindings.items():
+            if name in data:
+                holders_values.setdefault(holder_name, {})[target_name] = data.pop(name)
+        for holder_name, values in holders_values.items():
+            # The holder takes options or the dict of their fields, any other value being left for validation to refuse
+            holder = data.get(holder_name, {})
+            holder_cls = cls.model_fields[holder_name].annotation
+            if isinstance(holder, Options):
+                holder_cls = type(holder)
+                holder = {name: value for name, value in dict(holder).items() if name in holder.model_fields_set}
+            if isinstance(holder, dict):
+                names_both = sorted(holder.keys() & values.keys())
+                if names_both:
+                    gs.raise_exception(
+                        f"Options {names_both} are given both by keyword and through '{holder_cls.__name__}'."
+                    )
+                data[holder_name] = holder_cls(**holder, **values)
+        return data
+
+    def model_copy(self, *, update: dict[str, Any] | None = None, deep: bool = False) -> Self:
+        # Route updates naming a bound alias into the holder options so alias and holder never diverge
+        if update and self._bindings:
+            update = dict(update)
+            holders_updates: dict[str, dict[str, Any]] = {}
+            for name, (holder_name, target_name) in self._bindings.items():
+                if name in update:
+                    holders_updates.setdefault(holder_name, {})[target_name] = update.pop(name)
+            for holder_name, values in holders_updates.items():
+                holder = update.get(holder_name, self.__dict__[holder_name])
+                update[holder_name] = holder.model_copy(update=values, deep=deep)
+        return super().model_copy(update=update, deep=deep)
+
+    def model_post_init(self, context: Any) -> None:
+        # An alias holds no value: reading it returns the field it binds (see '__getattr__')
+        for name in self._bindings:
+            self.__dict__.pop(name, None)
+        super().model_post_init(context)
+
+    def __getattr__(self, name: str) -> Any:
+        binding = type(self)._bindings.get(name)
+        if binding is None:
+            return super().__getattr__(name)
+        holder_name, target_name = binding
+        return getattr(self.__dict__[holder_name], target_name)
 
     def __setattr__(self, name: str, value) -> None:
         try:
@@ -67,8 +179,8 @@ class Options(RBC, BaseModel):
                 continue
             if err_type == "extra_forbidden":
                 trace = f"Unrecognized attribute '{attr}'."
-            elif err_type in ("frozen_instance", "frozen_field"):
-                trace = f"{msg[0].lower()}{msg[1:]}."
+            elif err_type in ("frozen_field", "frozen_instance"):
+                trace = f"Attribute '{attr}' is frozen."
             elif err_type == "missing" and attr in err_too_short_lengths:
                 filtered_attrs.add(attr)
                 trace = (

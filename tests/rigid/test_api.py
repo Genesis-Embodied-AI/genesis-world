@@ -689,8 +689,6 @@ def test_getter_vs_state_post_step_consistency(enable_mujoco_compatibility):
         sim_options=gs.options.SimOptions(
             dt=DT,
             gravity=(0.0, 0.0, GRAVITY),
-        ),
-        rigid_options=gs.options.RigidOptions(
             enable_mujoco_compatibility=enable_mujoco_compatibility,
         ),
     )
@@ -1558,13 +1556,15 @@ def test_reset(
     BOOL_MASK = torch.tensor([True, False, True, False], dtype=torch.bool, device=gs.device)
 
     scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            enable_mujoco_compatibility=enable_mujoco_compatibility,
+        ),
         rigid_options=gs.options.RigidOptions(
             constraint_solver=constraint_solver,
             iterations=iterations,
             friction_cone=friction_cone,
             sparse_solve=sparse_solve,
             use_hibernation=use_hibernation,
-            enable_mujoco_compatibility=enable_mujoco_compatibility,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.0, -2.5, 1.2),

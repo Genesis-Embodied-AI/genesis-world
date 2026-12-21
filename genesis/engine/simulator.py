@@ -122,8 +122,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._is_forward_ready = True
 
         # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
-        self.kinematic_solver = KinematicSolver(self, options.kinematic)
+        self.rigid_solver = RigidSolver(self, options.rigid, sim_options=options.sim)
+        self.kinematic_solver = KinematicSolver(self, options.kinematic, sim_options=options.sim)
         self.mpm_solver = MPMSolver(self, options.mpm)
         self.sph_solver = SPHSolver(self, options.sph)
         self.pbd_solver = PBDSolver(self, options.pbd)
@@ -162,6 +162,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             gs.raise_exception(
                 f"Coupler options {options.coupler} not supported. Please use SAPCouplerOptions, "
                 "LegacyCouplerOptions, or IPCCouplerOptions."
+            )
+        if options.sim.enable_mujoco_compatibility and isinstance(self._coupler, (SAPCoupler, IPCCoupler)):
+            gs.raise_exception(
+                f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "
+                f"'{type(self._coupler).__name__}'."
             )
 
         # entities
@@ -243,6 +248,20 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         else:
             para_level = gs.PARA_LEVEL.ALL
         self._para_level = int(os.environ.get("GS_PARA_LEVEL", para_level))
+
+        # MuJoCo compatibility reproduces rigid dynamics alone. The kinematic entities stand beside it, being no
+        # physics.
+        if self.options.enable_mujoco_compatibility:
+            unsupported_names = [
+                type(solver).__name__
+                for solver in self._solvers
+                if solver.is_active and not isinstance(solver, KinematicSolver)
+            ]
+            if unsupported_names:
+                gs.raise_exception(
+                    f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "
+                    f"{unsupported_names}."
+                )
 
         # Settled before any solver builds: a solver fills its own buffers with the interval it holds, so a rate
         # settled afterwards would leave those buffers describing an interval the loop does not run at. Whether a

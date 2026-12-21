@@ -637,7 +637,7 @@ class RigidLink(KinematicLink):
             gs.logger.warning("Updating the mass of a link that is fixed wrt world has no effect, skipping.")
             return
 
-        if np.ndim(mass) > 0 and not self._solver.is_links_info_batched:
+        if np.ndim(mass) > 0 and not self._solver.rigid_config.batch_links_info:
             gs.raise_exception(
                 f"Impossible to set per-env mass of link '{self.name}'. Please specify "
                 "'RigidOptions.batch_links_info=True'."

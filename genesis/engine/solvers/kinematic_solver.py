@@ -38,7 +38,7 @@ from genesis.engine.solvers.rigid.abd.inverse_kinematics import (
 from genesis.engine.solvers.rigid.data import RigidConfig, RigidData
 from genesis.engine.state_change import StateChange, mutates
 from genesis.options.morphs import Morph
-from genesis.options.solvers import KinematicOptions
+from genesis.options.solvers import KinematicOptions, SimOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data
 from genesis.utils.misc import (
@@ -185,11 +185,10 @@ class KinematicSolver(Solver):
     # The kinds of entity this solver builds, each with the morph class it is built from, the most specific first
     _entity_classes = ((Morph, KinematicEntity),)
 
-    def __init__(self, sim: "Simulator", options: "KinematicOptions") -> None:
+    def __init__(self, sim: "Simulator", options: "KinematicOptions", *, sim_options: SimOptions) -> None:
         super().__init__(sim, options)
 
-        self._enable_collision = False
-        self._enable_mujoco_compatibility = False
+        self._sim_options = sim_options
         # See 'is_differentiable' above
         self._requires_grad = False
         self._has_heterogeneous_entities = False
@@ -231,7 +230,9 @@ class KinematicSolver(Solver):
         """
         if desc is None:
             entity_cls = next(cls for morph_cls, cls in self._entity_classes if isinstance(spec.morphs[0], morph_cls))
-            desc = entity_cls._description_cls.resolve(spec, surface, self._options, self._enable_mujoco_compatibility)
+            desc = entity_cls._description_cls.resolve(
+                spec, surface, self._options, self._sim_options.enable_mujoco_compatibility
+            )
         else:
             for _, entity_cls in self._entity_classes:
                 if entity_cls._description_cls is type(desc):
@@ -380,13 +381,8 @@ class KinematicSolver(Solver):
         self._links_root_level = links_depth - links_depth[self._links_root_idx]
         self._links_tree_level = np.where(links_tree_root_idx >= 0, links_depth - links_depth[links_tree_root_idx], -1)
 
-        # Heterogeneous simulation stores the link, joint and dof info per environment, every variant stating its own
-        # (see '_dispatch_heterogeneous_kinematics'). We must update options because the getters read from them.
-        if self._has_heterogeneous_entities:
-            self._options.batch_links_info = True
-            self._options.batch_joints_info = True
-            self._options.batch_dofs_info = True
-
+        # Heterogeneous simulation stores the model parameters of the links, joints and dofs per environment, every
+        # variant stating its own (see '_dispatch_heterogeneous_kinematics')
         self._build_config()
         self._create_data_manager()
 
@@ -428,9 +424,9 @@ class KinematicSolver(Solver):
             para_level=self.sim.para_level,
             requires_grad=False,
             use_hibernation=False,
-            batch_links_info=self._options.batch_links_info,
-            batch_dofs_info=self._options.batch_dofs_info,
-            batch_joints_info=self._options.batch_joints_info,
+            batch_links_info=self._options.batch_links_info or self._has_heterogeneous_entities,
+            batch_dofs_info=self._options.batch_dofs_info or self._has_heterogeneous_entities,
+            batch_joints_info=self._options.batch_joints_info or self._has_heterogeneous_entities,
             enable_mujoco_compatibility=False,
             enable_elliptic_friction=False,
             enable_signorini_contact=False,
@@ -1089,10 +1085,10 @@ class KinematicSolver(Solver):
         return pos[0] if self.n_envs == 0 else pos
 
     def get_dofs_limit(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._options.batch_dofs_info and envs_idx is not None:
+        if not self.rigid_config.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         limit = qd_to_torch(self.dyn_info.dofs.limit, envs_idx, dofs_idx, transpose=True, copy=copy)
-        if self.n_envs == 0 and self._options.batch_dofs_info:
+        if self.n_envs == 0 and self.rigid_config.batch_dofs_info:
             limit = limit[0]
         return limit[..., 0], limit[..., 1]
 
