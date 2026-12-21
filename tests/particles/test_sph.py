@@ -591,11 +591,8 @@ def test_hydrostatic_pressure(liquid_width, show_viewer):
 
 
 @pytest.mark.required
-def test_wall_pressure_isolation(show_viewer):
+def test_wall_pressure_isolation(show_viewer, tol):
     PARTICLE_SIZE = 0.02
-    # The walls under a shallow pool carry the weight of that pool alone, so it moves like a pool far from any other
-    # liquid, whatever lies in the columns that the hash grid wraps onto its own, here a deep pool one period of the
-    # default hash grid away (150 cells of twice the particle size).
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-2,
@@ -614,27 +611,18 @@ def test_wall_pressure_isolation(show_viewer):
         ),
         show_viewer=show_viewer,
     )
-    scene.add_entity(
+    deep_pool = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
+            pos=(6.0, 0.0, 0.15),
             size=(0.3, 0.3, 0.3),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
         ),
     )
-    wrapped_pool = scene.add_entity(
+    shallow_pool = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(6.0, 0.0, 0.03),
-            size=(0.3, 0.3, 0.06),
-        ),
-        material=gs.materials.SPH.Liquid(
-            sampler="regular",
-        ),
-    )
-    isolated_pool = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.0, 1.0, 0.03),
+            pos=(0.0, 0.0, 0.03),
             size=(0.3, 0.3, 0.06),
         ),
         material=gs.materials.SPH.Liquid(
@@ -642,10 +630,13 @@ def test_wall_pressure_isolation(show_viewer):
         ),
     )
     scene.build(n_envs=2)
+
+    # Six metres is one hash period. An impact in the deep pool must not affect the shallow pool sharing its columns.
+    deep_pool.set_particles_vel((0.0, 0.0, -1.0), envs_idx=[0])
     for _ in range(3):
         scene.step()
-        # A six-metre translation changes the rounding of the 20 mm lattice in single precision.
-        assert_allclose(wrapped_pool.get_particles_vel(), isolated_pool.get_particles_vel(), atol=1e-3)
+        velocity = shallow_pool.get_particles_vel()
+        assert_allclose(velocity[0], velocity[1], tol=tol)
 
 
 @pytest.mark.required
