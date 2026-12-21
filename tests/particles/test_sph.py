@@ -358,7 +358,7 @@ def test_pickle_resume(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("max_iters", [1, 100])
-def test_divergence_pulse_energy(show_viewer, max_iters):
+def test_divergence_projection_energy_dissipation(show_viewer, max_iters):
     PARTICLE_SIZE = 0.02
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -528,7 +528,7 @@ def test_wall_pressure_work(show_viewer):
 
 
 @pytest.mark.required
-def test_flat_surface_tension(show_viewer):
+def test_surface_tension_equilibrium(show_viewer):
     # A flat interface meets the walls at right angles. Its curvature and capillary force vanish everywhere, including
     # the contact line. With no gravity the liquid stays at rest.
     scene = gs.Scene(
@@ -952,7 +952,7 @@ def test_thin_sheet_cohesion(show_viewer, tol):
 
 
 @pytest.mark.required
-def test_bulk_modulus(show_viewer):
+def test_bulk_modulus_pressure_response(show_viewer):
     # The same small compression gives the same relative density error. Over a step much shorter than the acoustic
     # crossing time of one particle, the outward acceleration scales as bulk modulus / rest density.
     scene = gs.Scene(
@@ -1005,7 +1005,7 @@ def test_bulk_modulus(show_viewer):
 
 
 @pytest.mark.required
-def test_hydrostatic_refinement(show_viewer):
+def test_hydrostatic_equilibrium_timestep_refinement(show_viewer):
     # A resting column carries a small elastic compression. Refining the step must not release it as a pressure pulse
     scenes = []
     for substeps in (1, 4):
@@ -1053,7 +1053,7 @@ def test_hydrostatic_refinement(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("paired", [False, True])
-def test_disconnected_pressure(show_viewer, paired):
+def test_pressure_isolation(show_viewer, paired):
     # Compress only the distant pool. Interleave the indices in the paired case so the inner blocks must join two
     # existing components when we later bring the pools together.
     scene = gs.Scene(

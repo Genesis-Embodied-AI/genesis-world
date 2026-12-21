@@ -153,7 +153,7 @@ def test_liquid_removal_inside_entities(n_envs):
 
 
 @pytest.mark.required
-def test_impact_reaction(show_viewer):
+def test_contact_impulse_balance(show_viewer):
     PARTICLE_SIZE = 0.02
     SIDE = 4 * PARTICLE_SIZE
     GAP = 1.5 * PARTICLE_SIZE
@@ -300,7 +300,7 @@ def test_impact_reaction(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("slip_length", [None, 0.0, 0.01])
 @pytest.mark.parametrize("fixed", [False, True])
-def test_viscous_wall(slip_length, fixed, show_viewer, tol):
+def test_wall_slip_momentum_transfer(slip_length, fixed, show_viewer, tol):
     PARTICLE_SIZE = 0.02
     SIDE = 10 * PARTICLE_SIZE
     SPEED = 0.5
@@ -459,7 +459,7 @@ def test_drop_retention(fixed, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.approximate_implicitfast])
-def test_eccentric_drop_impact(integrator, show_viewer, tol):
+def test_contact_angular_momentum_conservation(integrator, show_viewer, tol):
     SIDE = 0.02
     SPACING = 0.003
     SPEED = 0.5
@@ -529,7 +529,7 @@ def test_eccentric_drop_impact(integrator, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_mesh", [False, True])
-def test_rotating_box_grazing_drop(show_viewer, tmp_path, use_mesh):
+def test_rotating_wall_contact_detection(show_viewer, tmp_path, use_mesh):
     SIDE = 0.02
     SPACING = 0.003
     scene = gs.Scene(
@@ -595,7 +595,7 @@ def test_rotating_box_grazing_drop(show_viewer, tmp_path, use_mesh):
 
 
 @pytest.mark.required
-def test_late_film_compression(show_viewer):
+def test_film_compression_onset(show_viewer):
     SPACING = 0.003
     SIDE = 0.02
     GAP = 0.0045
@@ -737,7 +737,7 @@ def test_pressure_moment_arm(show_viewer, with_floor):
 @pytest.mark.required
 @pytest.mark.parametrize("floor_first", [False, True])
 @pytest.mark.parametrize("gap", [0.0058, 0.0064])
-def test_box_impact_near_floor(show_viewer, floor_first, gap):
+def test_contact_impulse_isolation(show_viewer, floor_first, gap):
     SPACING = 0.003
     SIDE = 0.02
     SPEED = 1.05
@@ -805,7 +805,7 @@ def test_box_impact_near_floor(show_viewer, floor_first, gap):
 
 @pytest.mark.required
 @pytest.mark.parametrize("backing_first", [False, True])
-def test_squeeze_backing_plate(show_viewer, tol, backing_first):
+def test_film_pressure_boundary_selection(show_viewer, tol, backing_first):
     SPACING = 0.003
     SIDE = 0.02
     SPEED = 0.12
@@ -870,7 +870,7 @@ def test_squeeze_backing_plate(show_viewer, tol, backing_first):
 
 @pytest.mark.required
 @pytest.mark.parametrize("rho, n_drops", [(100.0, 1), (10000.0, 1), (100.0, 5), (917.0, 5)])
-def test_squeezed_drop_energy(show_viewer, rho, n_drops):
+def test_film_drainage_energy_balance(show_viewer, rho, n_drops):
     PARTICLE_SIZE = 0.003
     SIDE = 0.02
     GAP = 0.0035 if n_drops == 1 else 0.0042
@@ -940,7 +940,7 @@ def test_squeezed_drop_energy(show_viewer, rho, n_drops):
 
 @pytest.mark.required
 @pytest.mark.use_deterministic_algorithms(False)
-def test_repeatable_impact(show_viewer, tmp_path):
+def test_impact_reset_and_replay_determinism(show_viewer, tmp_path):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-3,
@@ -1032,7 +1032,7 @@ def test_repeatable_impact(show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("dt", [0.0005, 0.002])
-def test_confined_liquid_layers(dt, show_viewer, tol):
+def test_film_pressure_transmission(dt, show_viewer, tol):
     SPACING = 0.003
     SIDE = 0.02
     SPEED = 0.2
@@ -1112,7 +1112,7 @@ def test_confined_liquid_layers(dt, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_fixed_wall_pair(show_viewer, tol):
+def test_multiwall_contact_resolution(show_viewer, tol):
     PARTICLE_SIZE = 0.02
     GAP = 0.4 * PARTICLE_SIZE
     scene = gs.Scene(
@@ -1282,7 +1282,7 @@ def test_swept_mesh_contact(show_viewer, tmp_path, tol, n_drops, rho, offset, he
 
 @pytest.mark.required
 @pytest.mark.parametrize("layered", [False, True])
-def test_fixed_wall_seam(show_viewer, tol, tmp_path, layered):
+def test_mesh_seam_contact_continuity(show_viewer, tol, tmp_path, layered):
     PARTICLE_SIZE = 0.02
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -1354,7 +1354,7 @@ def test_fixed_wall_seam(show_viewer, tol, tmp_path, layered):
 
 
 @pytest.mark.required
-def test_plane_contacts(show_viewer, tol):
+def test_plane_contact_and_film_pressure(show_viewer, tol):
     PARTICLE_SIZE = 0.02
     SIDE = 4 * PARTICLE_SIZE
     GAP = 0.4 * PARTICLE_SIZE
