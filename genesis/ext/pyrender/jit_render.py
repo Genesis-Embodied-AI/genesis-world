@@ -89,6 +89,8 @@ GL_LINE = load_const("GL_LINE")
 GL_FILL = load_const("GL_FILL")
 GL_POLYGON_OFFSET_LINE = load_const("GL_POLYGON_OFFSET_LINE")
 GL_CULL_FACE = load_const("GL_CULL_FACE")
+GL_CW = load_const("GL_CW")
+GL_CCW = load_const("GL_CCW")
 GL_BACK = load_const("GL_BACK")
 GL_FRONT = load_const("GL_FRONT")
 GL_PROGRAM_POINT_SIZE = load_const("GL_PROGRAM_POINT_SIZE")
@@ -751,6 +753,7 @@ class JITRenderer:
         self.is_marker = np.zeros(n, np.bool_)
         # A heterogeneous variant, drawn in the environments it is active in alone (see 'env_active')
         self.is_env_filtered = np.zeros(n, np.bool_)
+        self.is_double_sided = np.zeros(n, np.bool_)
         self.is_transmissive = np.zeros(n, np.bool_)
         self.mode = np.zeros(n, np.int32)
         self.n_instances = np.zeros(n, np.int32)
@@ -851,6 +854,7 @@ class JITRenderer:
             self.is_reflective_floor[i] = primitive.is_floor and not has_floor
             self.is_transparent[i] = node_list[i].mesh.is_transparent
             self.is_marker[i] = node_list[i].mesh.is_marker
+            self.is_double_sided[i] = primitive.double_sided
             self.is_transmissive[i] = material.is_transmissive
             self.views[i] = node_list[i].mesh.views
             # A pass drawing one environment draws the instance of that environment of a per-environment instanced
@@ -1059,6 +1063,8 @@ class JITRenderer:
                 nb.boolean[:],
                 nb.boolean[:],
                 nb.boolean[:],
+                nb.boolean[:],
+                nb.boolean[:],
                 nb.int32[:],
                 nb.int32[:],
                 nb.int32[:],
@@ -1120,6 +1126,8 @@ class JITRenderer:
             is_marker,
             is_env_filtered,
             is_transmissive,
+            is_double_sided,
+            is_transparent,
             mode,
             n_instances,
             n_indices,
@@ -1171,20 +1179,21 @@ class JITRenderer:
             gl.glActiveTexture(GL_TEXTURE0)
             gl.glBindTexture(GL_TEXTURE_2D, placeholder_tex[0])
 
-            det_reflection = np.linalg.det(reflection_mat)
+            # A reflection reverses winding. Keep culling and gl_FrontFacing consistent in the mirror.
+            is_reflected = np.linalg.det(reflection_mat) < 0
+            if is_reflected:
+                gl.glFrontFace(GL_CW)
             last_pid = -1
             lighting_texture = 0
 
-            # The centre of a transparent mesh can lie behind another mesh while part of its surface lies
-            # in front, as for water pouring between glasses. Test all layers against the opaque depth alone.
-            # When depth or marker occlusion is needed, draw the transparent geometry into depth after blending.
+            # A transmissive surface can enclose another mesh, as for water inside a glass. Defer its depth
+            # writes until after blending. Alpha coverage alone still needs the depth test between fragments
+            # of the same mesh, e.g. the two triangles drawing a shared wireframe edge.
             if not is_shaded or n_transparent < 2:
                 n_transparent = 0
             n_color = len(draw_order)
             n_depth = n_transparent if flags & RenderFlags_RET_DEPTH or debug_view else 0
             for i_draw in range(n_color + n_depth):
-                if i_draw == n_color - n_transparent:
-                    gl.glDepthMask(GL_FALSE)
                 if i_draw == n_color:
                     gl.glDepthMask(GL_TRUE)
                     gl.glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)
@@ -1199,6 +1208,11 @@ class JITRenderer:
                         and (not is_rgba or (flags & RenderFlags_OFFSCREEN and _DISABLE_OFFSCREEN_MARKERS))
                     )
                 ):
+                    continue
+
+                if n_color - n_transparent <= i_draw < n_color:
+                    gl.glDepthMask(GL_FALSE if is_transmissive[i_p] else GL_TRUE)
+                elif i_draw >= n_color and not is_transmissive[i_p]:
                     continue
 
                 pid = program_id[i_p]
@@ -1305,8 +1319,6 @@ class JITRenderer:
                     gl.glDisable(GL_BLEND)
                     gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
                     gl.glDisable(GL_POLYGON_OFFSET_LINE)
-                gl.glEnable(GL_CULL_FACE)
-                gl.glCullFace(GL_BACK if det_reflection > 0 else GL_FRONT)
 
                 gl.glDisable(GL_PROGRAM_POINT_SIZE)
 
@@ -1322,13 +1334,16 @@ class JITRenderer:
                 if is_layer_set and env_idx >= 0:
                     set_texture_layers(uniforms_loc[i_p], tex_flags[i_p], texture_layers[i_layers, env_idx], gl)
 
-                # A single-sided transmissive surface is drawn twice, back faces first and front faces over them, so
-                # that the far side of a glass or of a body of water shows through its near side
-                n_face_passes = 2 if is_rgba and is_transmissive[i_p] else 1
-                for i_face_pass in range(n_face_passes):
-                    if n_face_passes == 2:
-                        is_front_culled = (i_face_pass == 0) == (det_reflection > 0)
-                        gl.glCullFace(GL_FRONT if is_front_culled else GL_BACK)
+                # Blend the far wall before the near one. Emitting both windings per triangle instead makes
+                # a translucent shell's color depend on which triangle the mesh happens to list first.
+                draw_both = is_double_sided[i_p] or (is_rgba and is_transmissive[i_p])
+                separate_faces = draw_both and is_shaded and is_transparent[i_p] and i_draw < n_color
+                if draw_both and not separate_faces:
+                    gl.glDisable(GL_CULL_FACE)
+                else:
+                    gl.glEnable(GL_CULL_FACE)
+                for i_face_pass in range(2 if separate_faces else 1):
+                    gl.glCullFace(GL_FRONT if separate_faces and i_face_pass == 0 else GL_BACK)
                     if (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:
                         # Combined draw-all of a heterogeneous variant: draw only the environments it is active in,
                         # otherwise the variant would be drawn in every environment's instance. A primitive sampling a
@@ -1367,6 +1382,8 @@ class JITRenderer:
                         )
 
                 gl.glBindVertexArray(0)
+            if is_reflected:
+                gl.glFrontFace(GL_CCW)
             if n_depth:
                 gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
             elif n_transparent:
@@ -1686,6 +1703,8 @@ class JITRenderer:
                 self.is_marker,
                 self.is_env_filtered,
                 self.is_transmissive,
+                self.is_double_sided,
+                self.is_transparent,
                 self.mode,
                 self.n_instances,
                 self.n_indices,
@@ -1714,7 +1733,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
-                0 if markers_only else np.count_nonzero(self.is_transparent),
+                0 if markers_only or not self.is_transmissive.any() else np.count_nonzero(self.is_transparent),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),

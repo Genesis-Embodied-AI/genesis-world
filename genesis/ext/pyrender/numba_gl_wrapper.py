@@ -58,6 +58,7 @@ class GLWrapper:
             ("glBlendFuncSeparate", (GLvoid, GLenum, GLenum, GLenum, GLenum)),
             ("glPolygonMode", (GLvoid, GLenum, GLenum)),
             ("glPolygonOffset", (GLvoid, GLfloat, GLfloat)),
+            ("glFrontFace", (GLvoid, GLenum)),
             ("glCullFace", (GLvoid, GLenum)),
             ("glDrawElementsInstanced", (GLvoid, GLenum, GLsizei, GLenum, GLvoidp, GLsizei)),
             ("glDrawArraysInstanced", (GLvoid, GLenum, GLint, GLsizei, GLsizei)),
