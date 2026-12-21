@@ -16,6 +16,7 @@ genesis/options/vis.py
   s_3bcc784db186a4::t_96ffe9e712d596 720-723
 genesis/ext/pyrender/shaders/mesh.vert
   s_3bcc784db186a4::t_7daacc7dff58a9 20-21,56-57,77
+  s_3bcc784db186a4::t_0c0d099c79b285 49-50
 genesis/engine/scene.py
   s_3bcc784db186a4::t_96ffe9e712d596 643
   s_3bcc784db186a4::t_86e5c041d1569a 644-646
