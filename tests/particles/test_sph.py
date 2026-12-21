@@ -638,6 +638,10 @@ def test_wall_pressure_isolation(show_viewer, tol):
         velocity = shallow_pool.get_particles_vel()
         assert_allclose(velocity[0], velocity[1], tol=tol)
 
+    # The impact must have changed the deep pool itself, or equal shallow pools would tell us nothing.
+    deep_velocity = deep_pool.get_particles_vel()
+    assert (deep_velocity[0] - deep_velocity[1]).abs().max() > tol
+
 
 @pytest.mark.required
 def test_thin_sheet_cohesion(show_viewer, tol):
