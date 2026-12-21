@@ -15,7 +15,7 @@ from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticM
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.sensors import BatchRendererCameraOptions, RasterizerCameraOptions, RaytracerCameraOptions
-from genesis.options.vis import Candela, DirectionalLight, FisheyeLens, PointLight, ThinLens, VisOptions
+from genesis.options.vis import FisheyeLens, ThinLens, VisOptions
 from genesis.typing import IndexType, LaxFArrayType
 from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, ScalarItem
 from genesis.utils.geom import (
@@ -671,11 +671,11 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
             intensity = light_config.get("intensity", 1.0)
             if light_config.get("type", "directional") == "point":
                 pos = light_config.get("pos", (0.0, 0.0, 5.0))
-                light = PointLight(pos=pos, color=color, intensity=Candela(intensity))
+                light = gs.lights.PointLight(intensity=intensity, pos=pos, color=color)
             else:
                 direction = light_config.get("dir", (0.0, 0.0, -1.0))
-                light = DirectionalLight(dir=direction, color=color, intensity=intensity)
-            self.context.add_light(light, light.emission(light.intensity), light.color)
+                light = gs.lights.DirectionalLight(intensity=intensity, dir=direction, color=color)
+            self.context.add_light(light, light.rgb, light.dimmer)
 
         camera_wrapper = self._camera_wrappers[i_s]
         self.renderer.add_camera(camera_wrapper)

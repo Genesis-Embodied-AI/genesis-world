@@ -9,42 +9,24 @@ from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
 if TYPE_CHECKING:
-    from genesis.options.vis import Kelvin, LightIntensity, LightOptions
+    from genesis.options.lights import Kelvin, LightOptions
     from genesis.typing import IndexType
 
 
 class Light(BuildableMixin, RBC):
-    """A light of the scene, in every environment, with an intensity and a color per environment."""
+    """A light of the scene, in every environment, with a color and a dimmer per environment."""
 
     def __init__(self, options: "LightOptions") -> None:
         self._options = options
-        # The emissions and the colors in linear RGB in the order they were set, the options first, each with the
+        # The colors in linear RGB and the dimmers in the order they were set, the options first, each with the
         # environments it selects, None for all
-        self._emission_writes: list[tuple[tuple[int, ...] | None, float]] = [
-            (None, options.emission(options.intensity))
-        ]
         self._color_writes: list[tuple[tuple[int, ...] | None, tuple[float, float, float]]] = [(None, options.rgb)]
+        self._dimmer_writes: list[tuple[tuple[int, ...] | None, float]] = [(None, options.dimmer)]
 
     @property
     def options(self) -> "LightOptions":
         """The options the light is declared with."""
         return self._options
-
-    @gs.assert_unbuilt
-    def set_intensity(self, intensity: "float | LightIntensity", envs_idx: "IndexType | None" = None) -> None:
-        """
-        Set the intensity of the light in some environments, before the scene builds.
-
-        Parameters
-        ----------
-        intensity : float | LightIntensity
-            The intensity, as the option ``intensity`` of the light takes it. An intensity of 0 turns the light off.
-        envs_idx : None | int | array_like, optional
-            The environments to set it in, every environment if None. A scene without parallel environments takes None
-            alone, which it checks as it builds. Defaults to None.
-        """
-        intensity = type(self._options)(intensity=intensity).intensity
-        self._emission_writes.append((_sanitize_envs_idx(envs_idx), self._options.emission(intensity)))
 
     @gs.assert_unbuilt
     def set_color(self, color: "tuple[float, float, float] | Kelvin", envs_idx: "IndexType | None" = None) -> None:
@@ -61,16 +43,31 @@ class Light(BuildableMixin, RBC):
         """
         self._color_writes.append((_sanitize_envs_idx(envs_idx), type(self._options)(color=color).rgb))
 
+    @gs.assert_unbuilt
+    def set_dimmer(self, dimmer: float, envs_idx: "IndexType | None" = None) -> None:
+        """
+        Set the dimmer of the light in some environments, before the scene builds.
+
+        Parameters
+        ----------
+        dimmer : float
+            The factor scaling the intensity of the options, 0 to turn the light off and above 1 to brighten it.
+        envs_idx : None | int | array_like, optional
+            The environments to set it in, every environment if None. A scene without parallel environments takes None
+            alone, which it checks as it builds. Defaults to None.
+        """
+        self._dimmer_writes.append((_sanitize_envs_idx(envs_idx), type(self._options)(dimmer=dimmer).dimmer))
+
     def build(self, n_envs: int) -> tuple[np.ndarray, np.ndarray]:
         """
-        Settle the intensity and the color of the light in each environment, 'n_envs' being their number.
+        Settle the color and the dimmer of the light in each environment, 'n_envs' being their number.
 
-        Returns the emission of the light in each environment, in the unit of its kind (see ``LightOptions.emission``),
-        then its color in linear RGB, each with one row per environment, a single row without parallel ones.
+        Returns the color of the light in linear RGB and its dimmer, each with one row per environment, a single row
+        without parallel ones.
         """
-        emission = np.empty(max(n_envs, 1))
         color = np.empty((max(n_envs, 1), 3))
-        for values, writes in ((emission, self._emission_writes), (color, self._color_writes)):
+        dimmer = np.empty(max(n_envs, 1))
+        for values, writes in ((color, self._color_writes), (dimmer, self._dimmer_writes)):
             for envs_idx, value in writes:
                 if envs_idx is not None:
                     if n_envs == 0:
@@ -79,7 +76,7 @@ class Light(BuildableMixin, RBC):
                         gs.raise_exception(f"'envs_idx' out of range: {envs_idx} for {n_envs} environments.")
                 values[slice(None) if envs_idx is None else list(envs_idx)] = value
         self._is_built = True
-        return emission, color
+        return color, dimmer
 
 
 def _sanitize_envs_idx(envs_idx: "IndexType | None") -> tuple[int, ...] | None:

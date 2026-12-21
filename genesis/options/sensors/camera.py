@@ -102,6 +102,11 @@ class RasterizerCameraOptions(BaseCameraOptions["RasterizerCameraSensor"]):
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
+        if self.lights:
+            gs.logger.warning(
+                "Option 'lights' of a rasterizer camera sensor is deprecated. Add each light to the scene with "
+                "'scene.add_light', such as 'gs.lights.PointLight'."
+            )
         if self.far <= self.near:
             gs.raise_exception(f"far must be greater than near, got near={self.near}, far={self.far}")
         if self.model is None:

@@ -2383,7 +2383,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("split_envs", [True, False])
-def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
+def test_light_per_env_color_and_dimmer(split_envs, renderer, show_viewer):
     N_ENVS = 4
     RES = 64
     # Above one environment, or above the centre of the grid of all of them. A camera of the grid stands in the frame of
@@ -2422,45 +2422,41 @@ def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
             fixed=True,
         ),
     )
-    # A sun, red in environment 1 and off in environments 2 and 3. The three lights off everywhere take the remaining
-    # shadow maps, so that the same sun declared fifth, on in environment 3 alone, casts no shadow.
+    # A sun, red in environment 1 and off in environments 2 and 3, and a sun without shadow, on in environment 3 alone
     sun = scene.add_light(
-        gs.options.vis.DirectionalLight(
-            dir=(1.0, 0.0, -1.0),
+        gs.lights.DirectionalLight(
             intensity=2.0,
+            dir=(1.0, 0.0, -1.0),
         ),
     )
     sun.set_color((1.0, 0.0, 0.0), envs_idx=1)
-    sun.set_intensity(0.0, envs_idx=[2, 3])
-    for _ in range(3):
-        scene.add_light(
-            gs.options.vis.DirectionalLight(
-                intensity=0.0,
-            ),
-        )
+    sun.set_dimmer(0.0, envs_idx=[2, 3])
     sun_unshadowed = scene.add_light(
-        gs.options.vis.DirectionalLight(
+        gs.lights.DirectionalLight(
+            dimmer=0.0,
+            enable_shadows=False,
+            intensity=gs.lights.Lux(2.0),
             dir=(1.0, 0.0, -1.0),
-            intensity=0.0,
         ),
     )
-    sun_unshadowed.set_intensity(gs.options.vis.Lux(2.0), envs_idx=[3])
+    sun_unshadowed.set_dimmer(1.0, envs_idx=[3])
     # A bulb over the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            dimmer=0.0,
+            intensity=0.02,
             pos=(0.0, 0.0, 0.3),
             range=0.4,
-            intensity=0.0,
         ),
     )
-    bulb.set_intensity(gs.options.vis.Candela(0.02), envs_idx=[2])
+    bulb.set_dimmer(1.0, envs_idx=[2])
     for envs_idx in ([], [1, 1], [-1]):
         with pytest.raises(gs.GenesisException):
-            sun.set_intensity(1.0, envs_idx=envs_idx)
-    with pytest.raises(gs.GenesisException):
-        sun.set_intensity(gs.options.vis.Candela(1.0))
+            sun.set_dimmer(1.0, envs_idx=envs_idx)
     with pytest.raises(gs.GenesisException):
         sun.set_color((2.0, 0.0, 0.0))
+    with pytest.raises(gs.GenesisException):
+        sun.set_dimmer(-1.0)
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
@@ -2471,7 +2467,7 @@ def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb = cam.render()[0]
     with pytest.raises(gs.GenesisException):
-        sun.set_intensity(0.0)
+        sun.set_dimmer(0.0)
     with pytest.raises(gs.GenesisException):
         sun.set_color((1.0, 1.0, 1.0))
 
@@ -2504,7 +2500,7 @@ def test_light_per_env_intensity_and_color(split_envs, renderer, show_viewer):
 
     for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS)):
         scene_invalid = gs.Scene(show_viewer=False)
-        scene_invalid.add_light(gs.options.vis.DirectionalLight()).set_intensity(1.0, envs_idx=envs_idx)
+        scene_invalid.add_light(gs.lights.DirectionalLight()).set_dimmer(1.0, envs_idx=envs_idx)
         with pytest.raises(gs.GenesisException):
             scene_invalid.build(n_envs=n_envs)
 
@@ -2517,10 +2513,17 @@ def test_light_intensity_units(renderer, show_viewer):
     CENTRE = RES // 2
     HEIGHT = 1.0
     ILLUMINANCE = 2.0
-    # The flux of a light shining in every direction that gives the illuminance at the given distance
-    FLUX = 4.0 * np.pi * HEIGHT**2 * ILLUMINANCE
+    # The luminous intensity of a light at the given height that gives the illuminance below it, and the flux it emits
+    # in every direction
+    CANDELA = HEIGHT**2 * ILLUMINANCE
+    FLUX = 4.0 * np.pi * CANDELA
+    # The solid angle a spot light of half-angles 30 and 60 degrees spreads a flux over: the inner cone and a third of
+    # the band of its falloff (see 'SpotLight.intensity')
+    SPOT_SOLID_ANGLE = 4.0 * np.pi * (2.0 * np.sin(np.deg2rad(15.0)) ** 2 + np.sin(np.deg2rad(30.0)) ** 2) / 3.0
     # The share of the light a range of 1.1 times the distance leaves (see 'PointLight.range')
-    RANGE_FALLOFF = (1.0 - (1.0 / 1.1) ** 4) ** 2
+    RANGE_FALLOFF = 1.0 - 1.0 / 1.1
+    # The angular diameter of a sun given by its luminance, which lights a surface with pi * L * sin(d / 2)^2
+    ANGULAR_DIAMETER = 10.0
     # The area lights hang low, so that the light they give falls off sharply past the edges of their shapes. A disc of
     # luminance L lights the point below its centre with pi * L * R^2 / (R^2 + H^2).
     AREA_HEIGHT = 0.2
@@ -2528,11 +2531,11 @@ def test_light_intensity_units(renderer, show_viewer):
     LUMINANCE = ILLUMINANCE * (RADIUS**2 + AREA_HEIGHT**2) / (np.pi * RADIUS**2)
     # The rasterizer lights the point below a shape with L * A / (d^2 + A / pi), A being the area of the shape seen from
     # the point and d its distance to the shape (see 'AreaLight')
-    RECTANGLE = gs.options.vis.Rectangle(width=0.4, height=0.2)
-    SPHERE = gs.options.vis.Sphere(radius=RADIUS)
-    TUBE = gs.options.vis.Tube(length=0.6, radius=0.05)
+    RECTANGLE = gs.lights.Rectangle(width=0.4, height=0.2)
+    SPHERE = gs.lights.Sphere(radii=RADIUS)
+    TUBE = gs.lights.Tube(length=0.6, radii=0.05)
     RECTANGLE_SEEN = RECTANGLE.width * RECTANGLE.height
-    TUBE_SEEN = 2.0 * TUBE.length * TUBE.radius
+    TUBE_SEEN = 2.0 * TUBE.length * TUBE.radii
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
@@ -2560,98 +2563,107 @@ def test_light_intensity_units(renderer, show_viewer):
     # Each light shines in one environment alone
     lights_options = (
         # The same illuminance below each light: a sun, a bulb, and a spot pointing down
-        gs.options.vis.DirectionalLight(
-            dir=(0.0, 0.0, -1.0),
+        gs.lights.DirectionalLight(
             intensity=ILLUMINANCE,
+            dir=(0.0, 0.0, -1.0),
         ),
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            intensity=gs.lights.Lumen(FLUX),
             pos=(0.0, 0.0, HEIGHT),
-            intensity=FLUX,
         ),
-        gs.options.vis.SpotLight(
-            pos=(0.0, 0.0, HEIGHT),
+        gs.lights.SpotLight(
+            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE),
             inner_angle=30.0,
             outer_angle=60.0,
-            intensity=gs.options.vis.Lumen(FLUX),
+            pos=(0.0, 0.0, HEIGHT),
         ),
         # A bulb whose range falls short of the ground, and a spot turned upwards
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            intensity=CANDELA,
             pos=(0.0, 0.0, HEIGHT),
             range=0.9 * HEIGHT,
-            intensity=FLUX,
         ),
-        gs.options.vis.SpotLight(
+        gs.lights.SpotLight(
+            intensity=CANDELA,
             pos=(0.0, 0.0, HEIGHT),
             quat=(0.0, 1.0, 0.0, 0.0),
-            intensity=FLUX,
         ),
         # A bulb whose range reaches the ground, and the bulb without range that gives the same illuminance
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            intensity=CANDELA,
             pos=(0.0, 0.0, HEIGHT),
             range=1.1 * HEIGHT,
-            intensity=FLUX,
         ),
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            intensity=RANGE_FALLOFF * CANDELA,
             pos=(0.0, 0.0, HEIGHT),
-            intensity=RANGE_FALLOFF * FLUX,
         ),
         # The same illuminance as the first lights, given in the other units: lux, candela, an exposure value of
         # 2**(EV100 - 3) cd, then the luminance of a disc in nit, and its flux leaving one side
-        gs.options.vis.DirectionalLight(
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Lux(ILLUMINANCE),
             dir=(0.0, 0.0, -1.0),
-            intensity=gs.options.vis.Lux(ILLUMINANCE),
         ),
-        gs.options.vis.PointLight(
+        gs.lights.PointLight(
+            intensity=gs.lights.Candela(CANDELA),
             pos=(0.0, 0.0, HEIGHT),
-            intensity=gs.options.vis.Candela(HEIGHT**2 * ILLUMINANCE),
         ),
-        gs.options.vis.SpotLight(
-            pos=(0.0, 0.0, HEIGHT),
+        gs.lights.SpotLight(
+            intensity=gs.lights.EV100(3.0 + np.log2(CANDELA)),
             inner_angle=30.0,
             outer_angle=60.0,
-            intensity=gs.options.vis.EV100(3.0 + np.log2(HEIGHT**2 * ILLUMINANCE)),
+            pos=(0.0, 0.0, HEIGHT),
         ),
-        gs.options.vis.AreaLight(
+        gs.lights.AreaLight(
+            intensity=gs.lights.Nit(LUMINANCE),
+            shape=gs.lights.Disc(radii=RADIUS),
             pos=(0.0, 0.0, AREA_HEIGHT),
-            shape=gs.options.vis.Disc(radius=RADIUS),
-            intensity=gs.options.vis.Nit(LUMINANCE),
         ),
-        gs.options.vis.AreaLight(
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(np.pi * LUMINANCE * np.pi * RADIUS**2),
+            shape=gs.lights.Disc(radii=RADIUS),
             pos=(0.0, 0.0, AREA_HEIGHT),
-            shape=gs.options.vis.Disc(radius=RADIUS),
-            intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * np.pi * RADIUS**2),
         ),
         # The other shapes: a rectangle, then a sphere and a tube along x whose lowest point stands at the height, the
         # sphere lighting the point as the disc does, all three emitting pi * L * A lumen from their whole surface
-        gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, AREA_HEIGHT),
+        gs.lights.AreaLight(
+            intensity=gs.lights.Nit(ILLUMINANCE * (AREA_HEIGHT**2 + RECTANGLE_SEEN / np.pi) / RECTANGLE_SEEN),
             shape=RECTANGLE,
-            intensity=gs.options.vis.Nit(ILLUMINANCE * (AREA_HEIGHT**2 + RECTANGLE_SEEN / np.pi) / RECTANGLE_SEEN),
+            pos=(0.0, 0.0, AREA_HEIGHT),
         ),
-        gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, AREA_HEIGHT + RADIUS),
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(np.pi * LUMINANCE * SPHERE.area),
             shape=SPHERE,
-            intensity=gs.options.vis.Lumen(np.pi * LUMINANCE * SPHERE.area),
+            pos=(0.0, 0.0, AREA_HEIGHT + RADIUS),
         ),
-        gs.options.vis.AreaLight(
-            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radius),
-            shape=TUBE,
-            intensity=gs.options.vis.Lumen(
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(
                 np.pi * ILLUMINANCE * (AREA_HEIGHT**2 + TUBE_SEEN / np.pi) / TUBE_SEEN * TUBE.area
             ),
+            shape=TUBE,
+            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii),
         ),
-        # A spot pointing down, declared through the deprecated 'dir' and 'cutoff'
-        gs.options.vis.SpotLight(
-            pos=(0.0, 0.0, HEIGHT),
+        # A sun given by the luminance of its disc, then by an exposure value of 2.5 * 2**EV100 lux, and a bulb of twice
+        # the intensity at half its dimmer
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(0.5 * ANGULAR_DIAMETER)) ** 2)),
             dir=(0.0, 0.0, -1.0),
-            cutoff=60.0,
-            intensity=gs.options.vis.Lumen(FLUX),
+            angular_diameter=ANGULAR_DIAMETER,
+        ),
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5)),
+            dir=(0.0, 0.0, -1.0),
+        ),
+        gs.lights.PointLight(
+            dimmer=0.5,
+            intensity=2.0 * CANDELA,
+            pos=(0.0, 0.0, HEIGHT),
         ),
     )
     n_envs = len(lights_options)
     for i_light, options in enumerate(lights_options):
         light = scene.add_light(options)
-        light.set_intensity(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, 2.0 * HEIGHT),
@@ -2685,93 +2697,32 @@ def test_light_intensity_units(renderer, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_light_exposure(renderer, show_viewer):
-    # One stop of exposure less halves the light that reaches the camera, which twice the intensity restores
-    rgbs = []
-    for exposure, intensity in ((0.0, 2.0), (-1.0, 4.0)):
-        scene = gs.Scene(
-            vis_options=gs.options.VisOptions(
-                exposure=exposure,
-            ),
-            viewer_options=gs.options.ViewerOptions(
-                camera_pos=(0.0, -3.0, 3.0),
-                camera_lookat=(0.0, 0.0, 0.0),
-            ),
-            renderer=renderer,
-            show_viewer=show_viewer,
-        )
-        scene.add_light(
-            gs.options.vis.DirectionalLight(
-                dir=(-1.0, -1.0, -1.0),
-                intensity=intensity,
-            ),
-        )
-        scene.add_light(
-            gs.options.vis.PointLight(
-                pos=(0.5, -0.5, 1.0),
-                intensity=4.0 * np.pi * intensity,
-            ),
-        )
-        scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(1.0, 1.0, 0.02),
-                pos=(0.0, 0.0, -0.01),
-                fixed=True,
-            ),
-        )
-        scene.add_entity(
-            morph=gs.morphs.Box(
-                size=(0.2, 0.2, 0.2),
-                pos=(0.0, 0.0, 0.1),
-                fixed=True,
-            ),
-        )
-        cam = scene.add_camera(
-            res=(64, 64),
-            pos=(1.0, -1.0, 1.5),
-            lookat=(0.0, 0.0, 0.0),
-            fov=40.0,
-        )
-        scene.build()
-        rgbs.append(cam.render()[0])
-    assert_equal(rgbs[1], rgbs[0])
-
-
-@pytest.mark.required
 def test_light_options_validation():
-    gs.options.vis.AreaLight(shape={"type": "disc", "radius": (1.0, 0.5)})
-    gs.options.vis.PointLight(intensity={"unit": "candela", "value": 1.0})
     for options_cls, options_kwargs in (
-        (gs.options.vis.SpotLight, {"inner_angle": 30.0, "outer_angle": 30.0}),
-        (gs.options.vis.SpotLight, {"dir": (0.0, 0.0, -1.0), "quat": (1.0, 0.0, 0.0, 0.0)}),
-        (gs.options.vis.DirectionalLight, {"dir": (0.0, 0.0, 0.0)}),
-        (gs.options.vis.PointLight, {"intensity": -1.0}),
-        (gs.options.vis.DirectionalLight, {"intensity": gs.options.vis.Lumen(1.0)}),
-        (gs.options.vis.PointLight, {"intensity": gs.options.vis.Nit(1.0)}),
-        (gs.options.vis.AreaLight, {"intensity": gs.options.vis.Candela(1.0)}),
-        (gs.options.vis.PointLight, {"range": 0.0}),
-        (gs.options.vis.DirectionalLight, {"angular_diameter": 181.0}),
-        (gs.options.VisOptions, {"exposure": 65.0}),
-        (gs.options.vis.Kelvin, {"value": 1000.0}),
-        (gs.options.vis.AreaLight, {"shape": {"type": "sphere", "radius": (1.0, 1.0, 0.0)}}),
-        (
-            gs.options.vis.AreaLight,
-            {
-                "shape": gs.options.vis.Rectangle(barn_doors=gs.options.vis.BarnDoors(angle=45.0, length=0.1)),
-                "spread": gs.options.vis.Spread(angle=60.0),
-            },
-        ),
+        (gs.lights.SpotLight, {"inner_angle": 30.0, "outer_angle": 30.0}),
+        (gs.lights.DirectionalLight, {"dir": (0.0, 0.0, 0.0)}),
+        (gs.lights.PointLight, {"intensity": -1.0}),
+        (gs.lights.PointLight, {"dimmer": -1.0}),
+        (gs.lights.DirectionalLight, {"intensity": gs.lights.Lumen(1.0)}),
+        (gs.lights.PointLight, {"intensity": gs.lights.Nit(1.0)}),
+        (gs.lights.AreaLight, {"intensity": gs.lights.Candela(1.0)}),
+        (gs.lights.PointLight, {"range": 0.0}),
+        (gs.lights.DirectionalLight, {"angular_diameter": 181.0}),
+        (gs.lights.DirectionalLight, {"intensity": gs.lights.Nit(1.0)}),
+        (gs.lights.Sphere, {"radii": (1.0, 1.0, 0.0)}),
+        (gs.lights.AreaLight, {"shape": gs.lights.Disc(), "beam": gs.lights.BarnDoors()}),
     ):
         with pytest.raises(gs.GenesisException):
             options_cls(**options_kwargs)
+    with pytest.raises(gs.GenesisException):
+        gs.lights.Kelvin(1000.0)
 
 
 @pytest.mark.required
 def test_light_color_temperature():
     # The black-body colors in linear sRGB that the CIE color matching functions give, decoded from their sRGB values
     for kelvin, color in ((2700.0, (1.0, 0.396, 0.095)), (6500.0, (1.0, 0.947, 0.984)), (10000.0, (0.604, 0.708, 1.0))):
-        rgb = gs.options.vis.Kelvin(kelvin).rgb
+        rgb = gs.lights.Kelvin(kelvin).rgb
         assert_allclose(rgb, color, atol=0.05)
         assert_equal(max(rgb), 1.0)
 
@@ -2805,25 +2756,21 @@ def test_surface_opacity_and_transmission(
     # the shadow of each box falls clear of the other box. The point and spot lights stand along the same direction from
     # the red box, the spot aiming at it, as bright on the slab below it.
     if light_type == "directional":
-        light = gs.options.vis.DirectionalLight(
-            dir=(-1.0, -1.0, -2.0),
-            color=(1.0, 1.0, 1.0),
+        light = gs.lights.DirectionalLight(
             intensity=5.0,
+            dir=(-1.0, -1.0, -2.0),
         )
     elif light_type == "point":
-        light = gs.options.vis.PointLight(
+        light = gs.lights.PointLight(
+            intensity=255.0,
             pos=(3.3, 2.7, 5.9),
-            color=(1.0, 1.0, 1.0),
-            intensity=4.0 * np.pi * 255.0,
         )
     else:
-        light = gs.options.vis.SpotLight(
+        light = gs.lights.SpotLight(
+            intensity=255.0,
+            outer_angle=30.0,
             pos=(3.3, 2.7, 5.9),
             quat=gu.R_to_quat(gu.z_up_to_R(np.array((1.0, 1.0, 2.0)))),
-            inner_angle=0.0,
-            outer_angle=30.0,
-            color=(1.0, 1.0, 1.0),
-            intensity=4.0 * np.pi * 255.0,
         )
 
     scene = gs.Scene(
@@ -3122,10 +3069,9 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_light(
-        gs.options.vis.DirectionalLight(
-            dir=(-1.0, 0.0, -1.0),
-            color=(1.0, 1.0, 1.0),
+        gs.lights.DirectionalLight(
             intensity=5.0,
+            dir=(-1.0, 0.0, -1.0),
         ),
     )
     # A slab receiving the shadows, wholly in view of the cameras: software rendering backends misrasterize geometry
@@ -3492,10 +3438,9 @@ def test_normal_map(renderer, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_light(
-        gs.options.vis.DirectionalLight(
-            dir=(-0.3, 0.5, -1.0),
-            color=(1.0, 1.0, 1.0),
+        gs.lights.DirectionalLight(
             intensity=3.0,
+            dir=(-0.3, 0.5, -1.0),
         ),
     )
     # A floor whose normal map holds a normal tilted by TILT towards its texture axes u and v, which run along x and y,
@@ -3559,10 +3504,9 @@ def test_occlusion_map(renderer, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_light(
-        gs.options.vis.DirectionalLight(
-            dir=(0.0, 0.0, -1.0),
-            color=(1.0, 1.0, 1.0),
+        gs.lights.DirectionalLight(
             intensity=1.0,
+            dir=(0.0, 0.0, -1.0),
         ),
     )
     # A white floor whose occlusion map hides it from the ambient light, and the same floor without it

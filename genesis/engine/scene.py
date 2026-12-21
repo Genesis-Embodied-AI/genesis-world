@@ -59,12 +59,12 @@ from genesis.options import (
     VisOptions,
 )
 from genesis.options.entities import EntityT, get_default_surface, get_entity_spec
+from genesis.options.lights import DEFAULT_LIGHT, LightOptions
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
 from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
 from genesis.options.surfaces import Surface
-from genesis.options.vis import DEFAULT_LIGHT, LightOptions
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
 from genesis.repr_base import RBC
@@ -276,7 +276,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights: list[Light] = [Light(options) for options in self.options.vis.lights or ()]
+        self._lights: list[Light] = [Light(options.to_light()) for options in self.options.vis.lights or ()]
 
         # visualizer
         self._visualizer = Visualizer(
@@ -637,29 +637,31 @@ class Scene(BuildableMixin, RBC):
         """
         Add a light to every environment of the scene, which the rasterizer draws.
 
-        The light stands at the same pose in every environment, and its handle sets its intensity and its color per
+        The light stands at the same pose in every environment, and its handle sets its color and its dimmer per
         environment before the scene builds. The rasterizer draws the lights in the interactive viewer, the cameras of
-        the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments side
-        by side draw the shadows of point, spot and area lights in the first rendered environment alone (see
-        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch renderer
-        takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional, castshadow, cutoff,
-        attenuation)`` adds without returning a handle.
+        the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments
+        side by side draw the shadows of point, spot and area lights in the first rendered environment alone (see
+        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch
+        renderer takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional, castshadow,
+        cutoff, attenuation)`` adds without returning a handle.
 
         Parameters
         ----------
-        options : gs.options.vis.LightOptions
-            The options of the light, its pose given in the frame of each environment.
+        options : gs.lights.LightOptions
+            The options of the light, such as ``gs.lights.PointLight``, its pose in the frame of each environment.
 
         Returns
         -------
         light : Light
             The handle of the light.
         """
+        if isinstance(options, (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)):
+            options = options.to_light()
         if not isinstance(options, LightOptions):
             if not isinstance(self.options.renderer, gs.renderers.BatchRenderer):
                 gs.raise_exception(
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
-                    "with the options of a light, such as 'gs.options.vis.DirectionalLight'."
+                    "with the options of a light, such as 'gs.lights.DirectionalLight'."
                 )
             # The first positional argument of the legacy call is 'pos', which may be None
             self.visualizer.add_light(*(() if "pos" in kwargs else (options, *args)), **kwargs)
@@ -669,9 +671,9 @@ class Scene(BuildableMixin, RBC):
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
         if not isinstance(self.options.renderer, gs.renderers.Rasterizer):
             gs.logger.warning(
-                "The interactive viewer and the rasterizer camera sensors draw the lights of 'scene.add_light(options)', "
-                "and the cameras of the scene ignore them. Use 'scene.add_mesh_light' with RayTracer, and "
-                "'scene.add_light(pos, dir, ...)' with BatchRenderer."
+                "The interactive viewer and the rasterizer camera sensors draw the lights of "
+                "'scene.add_light(options)', and the cameras of the scene ignore them. Use 'scene.add_mesh_light' with "
+                "RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
         light = Light(options)
         self._lights.append(light)
@@ -1076,13 +1078,22 @@ class Scene(BuildableMixin, RBC):
             lights = self._lights
             if not lights and self.options.vis.lights is None:
                 lights = [Light(DEFAULT_LIGHT)]
-            emissions = np.empty((n_envs_, len(lights)), gs.np_float)
-            colors = np.empty((n_envs_, len(lights), 3), gs.np_float)
+            color = np.empty((n_envs_, len(lights), 3), gs.np_float)
+            dimmer = np.empty((n_envs_, len(lights)), gs.np_float)
+            pos = np.zeros((n_envs_, len(lights), 3), gs.np_float)
+            quat = np.empty((n_envs_, len(lights), 4), gs.np_float)
+            dimensions = np.zeros((len(lights), 3), gs.np_float)
             for i, light in enumerate(lights):
-                emissions[:, i], colors[:, i] = light.build(n_envs)
-            lights_record = Lights(
-                tuple(light.options for light in lights), emissions, colors, self.options.vis.exposure
-            )
+                color[:, i], dimmer[:, i] = light.build(n_envs)
+                options = light.options
+                if isinstance(options, gs.lights.DirectionalLight):
+                    quat[:, i] = gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir)))
+                else:
+                    pos[:, i], quat[:, i] = options.pos, options.quat
+                if isinstance(options, gs.lights.AreaLight):
+                    dimensions[i] = options.shape.dimensions
+            lights_options = tuple(light.options for light in lights)
+            lights_record = Lights(lights_options, dimensions, color, dimmer, pos, quat)
 
             # The scoped context registers before the simulator builds, so that the camera sensors building with it
             # read its lights

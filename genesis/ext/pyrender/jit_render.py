@@ -615,9 +615,9 @@ class JITRenderer:
 
         self._mesh_textures = mesh_textures.copy()
 
-        # The first lights alone get shadow maps (see 'lights_shadow_slot' in 'set_light')
+        # The first lights casting shadows alone get shadow maps (see 'lights_shadow_slot' in 'set_light')
         shadow_textures = set()
-        for node in tuple(scene.light_nodes)[:MAX_N_LIGHTS]:
+        for node in [node for node in scene.light_nodes if node.light.enable_shadows][:MAX_N_LIGHTS]:
             light = node.light
             if flags & light.shadow_flag and light.shadow_texture is None:
                 light.generate_shadow_texture()
@@ -765,23 +765,25 @@ class JITRenderer:
 
         # The slot of the shadow maps of each light in the array of its kind, -1 for none, and the number of slots of
         # each kind. The arrays share the texture units of every driver with the material textures, so the first
-        # 'MAX_N_LIGHTS' lights that the scene declares get shadow maps, and the others light it without shadows.
-        n_shadowed = min(n, MAX_N_LIGHTS)
-        if n > n_shadowed and not self._is_shadows_cap_logged:
+        # 'MAX_N_LIGHTS' lights casting shadows that the scene declares get shadow maps, and the others light it
+        # without shadows.
+        shadowed_idx = [i for i, node in enumerate(light_nodes) if node.light.enable_shadows]
+        if len(shadowed_idx) > MAX_N_LIGHTS and not self._is_shadows_cap_logged:
             gs.logger.warning(
-                f"The rasterizer draws the shadows of the first {MAX_N_LIGHTS} lights of a scene. The {n - n_shadowed} "
-                "lights declared after them light it without shadows."
+                f"The rasterizer draws the shadows of the first {MAX_N_LIGHTS} lights of a scene casting shadows. The "
+                f"{len(shadowed_idx) - MAX_N_LIGHTS} lights declared after them light it without shadows."
             )
             self._is_shadows_cap_logged = True
         self.lights_shadow_slot = np.full(n, -1, np.int32)
         self.lights_shadow_max = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
-        for i in range(n_shadowed):
+        for i in shadowed_idx[:MAX_N_LIGHTS]:
             self.lights_shadow_slot[i] = self.lights_shadow_max[self.lights_type[i]]
             self.lights_shadow_max[self.lights_type[i]] += 1
         lights_texels[:, 3, 1] = self.lights_shadow_slot
         is_positioned_shadowed = any(
             node.light.shadow_texture is not None and not isinstance(node.light, DirectionalLight)
-            for node in tuple(light_nodes)[:n_shadowed]
+            for i, node in enumerate(light_nodes)
+            if self.lights_shadow_slot[i] >= 0
         )
         if is_grid and n_envs > 1 and is_positioned_shadowed and not self._is_grid_shadows_logged:
             gs.logger.warning(

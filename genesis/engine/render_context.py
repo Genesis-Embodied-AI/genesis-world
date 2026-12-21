@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.surfaces import Surface
-    from genesis.options.vis import LightOptions
+    from genesis.options.lights import LightOptions
     from genesis.typing import IndexType
 
 
@@ -862,16 +862,23 @@ def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | 
 
 
 class Lights(NamedTuple):
-    """The lights of a scene, in every environment, which the rasterizer draws."""
+    """The lights of a scene, in every environment, which each renderer converts into what it draws."""
 
     options: "tuple[LightOptions, ...]"
     """The options of each light, in the order the scene declares them."""
-    emissions: np.ndarray
-    """The emission of each light in each environment (see ``LightOptions.emission``), one row per environment."""
-    colors: np.ndarray
-    """The color of each light in each environment in linear RGB, one row per environment."""
-    exposure: float
-    """The exposure the lights are seen with, in stops (see ``VisOptions.exposure``)."""
+    dimensions: np.ndarray
+    """The size of the shape of each area light along the x, y and z axes of its frame in meters, zeros otherwise."""
+    color: np.ndarray
+    """The color of each light in each environment, in linear RGB."""
+    dimmer: np.ndarray
+    """The factor scaling the intensity of each light in each environment."""
+    pos: np.ndarray
+    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
+    quat: np.ndarray
+    """
+    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
+    of the light, or onto the direction a directional light travels in.
+    """
 
 
 class _TextureRecord(NamedTuple):

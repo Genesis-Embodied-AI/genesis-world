@@ -39,6 +39,8 @@ class Light(ABC):
     def __init__(self, color, intensity):
         self.color = color
         self.intensity = intensity
+        # Whether the light may take one of the shadow slots (see 'lights_shadow_slot' in 'JITRenderer.set_light')
+        self.enable_shadows = True
         self._shadow_texture = None
         self._transmittance_texture = None
         # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
@@ -201,8 +203,8 @@ class AreaLight(PointLight):
     shape : int
         The shape of the surface (see AreaShape in constants.py).
     dimensions : (3,) float
-        The half-extents of a rectangle along x and y, the radii of a disc along x and y or of a sphere along x, y and z,
-        or the half-length of a tube along x and its radii along y and z, in meters.
+        The half-extents of a rectangle along x and y, the radii of a disc along x and y, the radii of a sphere along x,
+        y and z, or the half-length of a tube along x and its radii along y and z, in meters.
     area : float
         The area of the emitting surface, in square meters.
     range : float | None, optional

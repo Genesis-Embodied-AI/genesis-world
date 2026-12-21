@@ -186,8 +186,6 @@ class RasterizerContext(BuildableMixin):
         self.split_envs = options.split_envs
         # The step of the latest sync (see 'update')
         self._t = -1
-        # The exposure the lights are seen with, which the lights of the scene set (see 'on_lights')
-        self._exposure = 0.0
 
         # nodes
         self.world_frame_node = None
@@ -1013,10 +1011,10 @@ class RasterizerContext(BuildableMixin):
 
     def on_lights(self):
         for lights in self.sim.render_context.get_lights():
-            self._exposure = lights.exposure
-            emissions, colors = lights.emissions[self.rendered_envs_idx], lights.colors[self.rendered_envs_idx]
+            envs_idx = self.rendered_envs_idx
+            color, dimmer = lights.color[envs_idx], lights.dimmer[envs_idx]
             for i_light, options in enumerate(lights.options):
-                self.add_light(options, emissions[:, i_light], colors[:, i_light])
+                self.add_light(options, color[:, i_light], dimmer[:, i_light])
 
     def update(self):
         """
@@ -1045,41 +1043,45 @@ class RasterizerContext(BuildableMixin):
             for camera in self.visualizer.cameras:
                 self.update_camera_frustum(camera)
 
-    def add_light(self, light, emissions, colors):
-        """Draw a light with its emission and its color, one for all or one per rendered environment (see ``Lights``)."""
-        if isinstance(light, gs.options.vis.PositionedLight) and light.texture is not None:
+    def add_light(self, light, color, dimmer):
+        """Draw a light with its color and its dimmer, one for all or one per rendered environment (see ``Lights``)."""
+        if isinstance(light, gs.lights.PositionedLight) and light.texture is not None:
             gs.raise_exception("The rasterizer draws no light 'texture'.")
         n_envs = len(self.rendered_envs_idx)
-        intensity = np.broadcast_to(emissions * 2.0**self._exposure, (n_envs,)).astype(np.float32)
-        colors = np.broadcast_to(colors, (n_envs, 3)).astype(np.float32)
-        if not np.isfinite(intensity).all():
+        radiance = np.broadcast_to(light.emission * dimmer, (n_envs,)).astype(np.float32)
+        color = np.broadcast_to(color, (n_envs, 3)).astype(np.float32)
+        if not np.isfinite(radiance).all():
             gs.raise_exception(
-                f"The intensity of a light times 2**exposure exceeds the largest value the rasterizer stores: "
-                f"{np.max(emissions)} times 2**{self._exposure}."
+                "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
+                f"{light.emission} * {np.max(dimmer)}."
             )
-        if isinstance(light, gs.options.vis.DirectionalLight):
+        if isinstance(light, gs.lights.DirectionalLight):
             # The light shines along the -z axis of its node
             pose = np.eye(4, dtype=np.float32)
             gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            pyrender_light = pyrender.DirectionalLight(colors, intensity)
+            pyrender_light = pyrender.DirectionalLight(color, radiance)
         else:
             pose = gu.trans_quat_to_T(np.array(light.pos, dtype=np.float32), np.array(light.quat, dtype=np.float32))
-            if isinstance(light, gs.options.vis.PointLight):
-                pyrender_light = pyrender.PointLight(colors, intensity, light.range)
-            elif isinstance(light, gs.options.vis.SpotLight):
+            if isinstance(light, gs.lights.PointLight):
+                pyrender_light = pyrender.PointLight(color, radiance, light.range)
+            elif isinstance(light, gs.lights.SpotLight):
                 inner_cone_angle, outer_cone_angle = np.deg2rad(light.inner_angle), np.deg2rad(light.outer_angle)
-                pyrender_light = pyrender.SpotLight(colors, intensity, inner_cone_angle, outer_cone_angle, light.range)
+                pyrender_light = pyrender.SpotLight(color, radiance, inner_cone_angle, outer_cone_angle, light.range)
             else:
+                # The shader takes the half-extents of a rectangle and the half-length of a tube, and the radii of the
+                # other shapes (see 'AreaLight' in pyrender/light.py)
                 shape = light.shape
-                if isinstance(shape, gs.options.vis.Rectangle):
-                    shape_type, dimensions = AreaShape.RECTANGLE, (0.5 * shape.width, 0.5 * shape.height, 0.0)
-                elif isinstance(shape, gs.options.vis.Disc):
-                    shape_type, dimensions = AreaShape.DISC, (*np.broadcast_to(shape.radius, 2), 0.0)
-                elif isinstance(shape, gs.options.vis.Sphere):
-                    shape_type, dimensions = AreaShape.SPHERE, np.broadcast_to(shape.radius, 3)
+                if isinstance(shape, gs.lights.Rectangle):
+                    shape_type, scale = AreaShape.RECTANGLE, (0.5, 0.5, 0.0)
+                elif isinstance(shape, gs.lights.Disc):
+                    shape_type, scale = AreaShape.DISC, (1.0, 1.0, 0.0)
+                elif isinstance(shape, gs.lights.Sphere):
+                    shape_type, scale = AreaShape.SPHERE, (1.0, 1.0, 1.0)
                 else:
-                    shape_type, dimensions = AreaShape.TUBE, (0.5 * shape.length, *np.broadcast_to(shape.radius, 2))
-                pyrender_light = pyrender.AreaLight(colors, intensity, shape_type, dimensions, shape.area, light.range)
+                    shape_type, scale = AreaShape.TUBE, (0.5, 1.0, 1.0)
+                dimensions = np.multiply(scale, shape.dimensions)
+                pyrender_light = pyrender.AreaLight(color, radiance, shape_type, dimensions, shape.area, light.range)
+        pyrender_light.enable_shadows = light.enable_shadows
         self.add_node(pyrender_light, pose=pose)
 
     def create_node_seg(self, seg_key, seg_node):

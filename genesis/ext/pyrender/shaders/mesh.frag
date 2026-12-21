@@ -473,10 +473,8 @@ void main()
         }
         if (kind != 0) {
             if (range > 0.0) {
-                // The inverse square falloff, brought smoothly to zero at the range of the light, as glTF defines it
-                float range_ratio = dist / range;
-                float range_falloff = clamp(1.0 - range_ratio * range_ratio * range_ratio * range_ratio, 0.0, 1.0);
-                radiance *= range_falloff * range_falloff;
+                // The inverse square falloff, brought linearly to zero at the range of the light
+                radiance *= clamp(1.0 - dist / range, 0.0, 1.0);
             }
             if (kind == 2) {
                 // The falloff across the cone, as glTF defines it

@@ -626,7 +626,6 @@ from .constants import (
     contact_resolution,
     broadphase_traversal,
     link_ref_frame,
-    light_unit,
     METAL_TYPE,
     OPACITY_MODE,
     TEXTURE_MAP_TYPE,
@@ -638,6 +637,7 @@ from .utils.geom import *
 from .utils.misc import assert_built, assert_unbuilt, assert_initialized, raise_exception, raise_exception_from
 
 from .options import entities, indices
+from .options import lights
 from .options import morphs
 from .options import sensors
 from .options import renderers
