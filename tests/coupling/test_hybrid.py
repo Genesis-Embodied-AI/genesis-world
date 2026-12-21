@@ -102,10 +102,7 @@ def test_rigid_mpm_muscle(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("substeps", [1, 10])
-def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
-    # This test is aimining at two things:
-    # 1) When substep = 1, the rigid object should be affected by the MPM particles
-    # 2) Regardless of substeps, as far as the substep dt is the same, they should give consistent results
+def test_rigid_mpm_legacy_coupling(substeps, show_viewer):
     substep_dt = 4e-4
     horizon_substeps = 100
 
@@ -148,7 +145,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
         ),
     )
 
-    obj_sand = scene.add_entity(
+    liquid = scene.add_entity(
         material=gs.materials.MPM.Liquid(),
         morph=gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
@@ -165,20 +162,23 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     for i in range(horizon):
         scene.step()
 
-    # Check that the sand moved the box along the negative Y direction
-    pos = obj_rigid.get_pos()
-    assert (pos[..., 1] + 0.25 < 0.0).all()
+    # The liquid pushes the box along the negative Y direction.
+    qpos = obj_rigid.get_qpos()
+    velocity = obj_rigid.get_dofs_velocity()
+    particles_pos = liquid.get_particles_pos()
+    assert (qpos[:, 1] < -0.25).all()
 
-    # Resetting one environment leaves the other one as it was
-    sand_pos = obj_sand.get_particles_pos()
+    # Resetting one environment leaves the other one as it was.
     scene.reset(envs_idx=[1])
-    assert_equal(obj_rigid.get_pos()[0], pos[0])
-    assert_equal(obj_sand.get_particles_pos()[0], sand_pos[0])
+    assert_equal(obj_rigid.get_qpos()[0], qpos[0])
+    assert_equal(liquid.get_particles_pos()[0], particles_pos[0])
 
-    # A rollout after a reset starts free of the coupling wrench the previous one left
+    # The liquid and the box must repeat the same motion even while the other environment keeps advancing.
     for i in range(horizon):
         scene.step()
-    assert_allclose(obj_rigid.get_pos()[1], pos[1], tol=tol)
+    assert_equal(obj_rigid.get_qpos()[1], qpos[1])
+    assert_equal(obj_rigid.get_dofs_velocity()[1], velocity[1])
+    assert_equal(liquid.get_particles_pos()[1], particles_pos[1])
 
 
 @pytest.mark.required

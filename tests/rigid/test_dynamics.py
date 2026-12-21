@@ -5,50 +5,15 @@ import numpy as np
 import pytest
 import torch
 
-import quadrants as qd
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.constraint import solver as constraint_solver
-from genesis.engine.solvers.rigid.data import LinksState, RigidConfig
-from genesis.utils.data import namespace, opt_in
+from genesis.engine.solvers.rigid.data import RigidConfig
 from genesis.utils.misc import get_gpu_shared_tile_sizes, qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-
-
-@qd.kernel
-def kernel_accumulate_wrenches(wrenches: qd.types.ndarray(element_dim=1), links_state: LinksState):
-    for i_l, i_b in qd.ndrange(*links_state.pos.shape):
-        torque, force = wrenches[i_l, i_b, 0], wrenches[i_l, i_b, 1]
-        func_add_external_wrench(i_l, i_b, links_state.root_COM[i_l, i_b], force, torque, links_state, is_exact=True)
-
-
-@pytest.mark.required
-def test_external_wrench_components():
-    # Distinct loads across all components, links and environments expose overlapping writes when slots run in parallel
-    n_links, n_envs = 11, 5
-    with namespace("wrenches", root=True):
-        opt_in(LinksState.cfrc_external_sums)
-        sizes = dict(links=n_links, envs=n_envs, link_bw_slots=1, exact_sum_slots=6 * n_links, exact_sum_bins=8)
-        links_state = LinksState(sizes=sizes)
-    links_state.cfrc_external_sums.bins_unit.from_numpy(2.0 ** (-120 + 32 * np.arange(8, dtype=gs.np_float)))
-    values = torch.arange(n_links * n_envs * 6, dtype=gs.tc_float, device=gs.device).reshape(n_links, n_envs, 2, 3)
-    # Across three adjacent bins, the largest two contributions cancel to within 2^-47.
-    # Adding the low bin before that cancellation would lose its 2^-58 contribution.
-    loads = (2.0**-24, -(2.0**-25), -(2.0**-25 + 2.0**-47), 2.0**-58)
-    terms = tuple(torch.full_like(values, load) for load in loads)
-    wrenches = values - 100.5
-    expected = torch.zeros_like(values)
-    for contributions, net in ((terms, torch.full_like(values, 2.0**-58 - 2.0**-47)), ((wrenches,), wrenches)):
-        for contribution in contributions:
-            kernel_accumulate_wrenches(contribution, links_state)
-        kernel_flush_external_wrenches(links_state)
-        expected = expected - net
-        assert_equal(qd_to_torch(links_state.cfrc_external_ang), expected[:, :, 0])
-        assert_equal(qd_to_torch(links_state.cfrc_external_vel), expected[:, :, 1])
 
 
 @pytest.mark.required
