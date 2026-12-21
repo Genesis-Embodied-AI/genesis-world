@@ -627,9 +627,13 @@ def func_add_diff_contact_input(
     # (a) Check if the face is degenerate.
     normal = func_plane_normal(mink_1, mink_2, mink_3)
     normal_norm = normal.norm()
-    # Degeneracy is the sine of the angle between the edges, so that small faces of fine meshes stay valid.
-    edges_norm_prod = (mink_2 - mink_1).norm() * (mink_3 - mink_1).norm()
-    is_face_degenerate = normal_norm <= gjk_info.DIFF_CONTACT_MIN_NORMAL_NORM[None] * edges_norm_prod
+    # Degeneracy is the smallest sine of the corner angles, so that small faces of fine meshes stay valid. It is the
+    # normal norm over the product of the two longest edges.
+    len_12 = (mink_2 - mink_1).norm()
+    len_13 = (mink_3 - mink_1).norm()
+    len_23 = (mink_3 - mink_2).norm()
+    edges_norm_prod = qd.max(len_12 * len_13, len_12 * len_23, len_13 * len_23)
+    is_face_degenerate = normal_norm <= gjk_info.DIFF_CONTACT_MIN_FACE_SINE[None] * edges_norm_prod
 
     # (b) Check if the projection of the origin falls within the face. Outside of it, its affine coordinates extrapolate
     # the witness points beyond both geometries.
@@ -951,11 +955,12 @@ def func_triangle_affine_coords(
     """
     Compute the affine coordinates of the point with respect to the triangle.
 
-    @ normal: The face normal computed as (v2 - v1) x (v3 - v1). Its length should be guaranteed to be larger than the
-    minimum normal norm in [gjk_info], but we do not check it here.
+    @ normal: The face normal computed as (v2 - v1) x (v3 - v1). The smallest sine of the corner angles of the face
+    should be guaranteed to be larger than the minimum face sine in [gjk_info], but we do not check it here.
     @ point: The point on the plane that we want to compute the affine coordinates of.
     """
-    # Since the normal norm is guaranteed to be larger than sqrt(10 * EPS), [normal_sq] is larger than 10 * EPS.
+    # The numerators and [normal_sq] both scale with the fourth power of the face size, so the ratios do not depend on
+    # it, and the minimum face sine bounds the relative rounding error of [normal_sq].
     normal_sq = normal.norm_sqr()
     normal_sq_inv = 1.0 / normal_sq
 
