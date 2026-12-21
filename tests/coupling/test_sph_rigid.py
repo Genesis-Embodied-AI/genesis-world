@@ -549,7 +549,7 @@ def test_contact_angular_momentum_conservation(integrator, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_mesh", [False, True])
-def test_rotating_wall_contact_detection(use_mesh, asset_tmp_path, show_viewer):
+def test_rotating_wall_contact_detection(use_mesh, show_viewer):
     SIDE = 0.02
     SPACING = 0.003
     scene = gs.Scene(
@@ -572,10 +572,8 @@ def test_rotating_wall_contact_detection(use_mesh, asset_tmp_path, show_viewer):
         show_viewer=show_viewer,
     )
     if use_mesh:
-        mesh = asset_tmp_path / "rotating_cube.obj"
-        trimesh.creation.box((SIDE,) * 3).export(mesh)
-        morph = gs.morphs.Mesh(
-            file=str(mesh),
+        morph = gs.morphs.MeshSet(
+            files=(trimesh.creation.box((SIDE,) * 3),),
             watertighten=None,
             convexify=False,
             align=False,
@@ -1184,7 +1182,7 @@ def test_multiwall_contact_resolution(show_viewer, tol):
         (1, 250.0, 0.14, 0.04, 0.0085, 0.5),
     ],
 )
-def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, asset_tmp_path, show_viewer, tol):
+def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_viewer, tol):
     SPACING = 0.01
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -1216,11 +1214,9 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, asset_t
                 size=size,
             )
         else:
-            mesh = asset_tmp_path / "plate.obj"
-            trimesh.creation.box(size).export(mesh)
-            morph = gs.morphs.Mesh(
+            morph = gs.morphs.MeshSet(
                 pos=(x, 0.0, 0.0),
-                file=str(mesh),
+                files=(trimesh.creation.box(size),),
                 watertighten=None,
                 convexify=False,
                 align=False,
@@ -1275,7 +1271,7 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, asset_t
 
 @pytest.mark.required
 @pytest.mark.parametrize("layered", [False, True])
-def test_mesh_seam_contact_continuity(layered, asset_tmp_path, show_viewer, tol):
+def test_mesh_seam_contact_continuity(layered, show_viewer, tol):
     PARTICLE_SIZE = 0.02
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -1303,11 +1299,9 @@ def test_mesh_seam_contact_continuity(layered, asset_tmp_path, show_viewer, tol)
         for _ in range(3):
             plate = plate.subdivide()
         lower = plate.copy().apply_translation((0.0, 0.0, -0.024))
-        mesh = asset_tmp_path / "layered_plates.obj"
-        trimesh.util.concatenate((lower, plate)).export(mesh)
-        floor = gs.morphs.Mesh(
+        floor = gs.morphs.MeshSet(
             pos=(0.0, 0.0, -0.003),
-            file=str(mesh),
+            files=(trimesh.util.concatenate((lower, plate)),),
             watertighten=None,
             convexify=False,
             align=False,
