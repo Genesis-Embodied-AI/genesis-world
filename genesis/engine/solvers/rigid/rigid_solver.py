@@ -1876,6 +1876,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
+        # Combine moments in the frame in which they were supplied. Rotating the arm and force separately before
+        # subtracting an opposing torque would leave a spurious moment even when the local wrench balances exactly.
+        has_local_offset = local and pos is not None
+        if has_local_offset:
+            torque = torque + torch.linalg.cross(pos, force)
+            pos = None
+
         # A repeated link or environment would race in the kernel and in an accumulating indexed write.
         # Sum each run in a fixed order, keeping the first application point as the origin of its moment.
         deterministic = gs.use_deterministic_algorithms or torch.are_deterministic_algorithms_enabled()
@@ -1925,9 +1932,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             world_force = gu.transform_by_quat(force, frame_quat) if local else force
             world_torque = gu.transform_by_quat(torque, frame_quat) if local else torque
             if pos is not None:
-                # A local point is an offset from the origin of the reference frame, while a world point locates the
-                # application point on its own
-                arm = arm + gu.transform_by_quat(pos, frame_quat) if local else pos - root_COM
+                arm = pos - root_COM
             # The same link may come several times in one call, the wrenches then adding up
             envs_links_idx = (envs_idx[:, None], links_idx[None, :])
             for tensor, value in (
@@ -1943,7 +1948,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 torch.mps.synchronize()
             return
 
-        if deterministic and gs.backend == gs.metal:
+        if (deterministic or has_local_offset) and gs.backend == gs.metal:
             torch.mps.synchronize()
         if pos is None:
             kernel_apply_links_external_wrench(
@@ -1951,7 +1956,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         else:
             kernel_apply_links_external_wrench_at_pos(
-                links_idx, envs_idx, pos, force, torque, self.dyn_state, self.rigid_config, ref_frame, local
+                links_idx, envs_idx, pos, force, torque, self.dyn_state, self.rigid_config, ref_frame
             )
 
     def substep_pre_coupling(self):

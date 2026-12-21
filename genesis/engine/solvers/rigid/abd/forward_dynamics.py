@@ -2073,6 +2073,7 @@ def func_midpoint_free_link(
 
     force = qd.Vector.zero(gs.qd_float, 3)
     com = qd.Vector.zero(gs.qd_float, 3)
+    torque_scale = tau_origin.norm()
     tau_com = tau_origin
     if not is_aligned:
         force_world = qd.Vector.zero(gs.qd_float, 3)
@@ -2082,7 +2083,11 @@ def func_midpoint_free_link(
             force_world[i] = dyn_state.dofs.force[i_d, i_b] + dyn_state.dofs.qf_bias[i_d, i_b] - qf_ext
         force = gu.qd_transform_by_quat(force_world, quat_x2i)
         com = gu.qd_transform_by_quat(inertial_pos, inertial_quat_inv)
-        tau_com = tau_origin - com.cross(force)
+        # Bound roundoff by the two actual moments before they cancel. A force through an aligned origin contributes
+        # no moment and leaves the angular tolerance unchanged.
+        moment = com.cross(force)
+        tau_com = tau_origin - moment
+        torque_scale = torque_scale + moment.norm()
 
     # A linear augmentation on a link whose center of mass is off the joint origin couples the rotation to the
     # translation (see the residual below). Diagonal along the world axes, it is expressed in the inertial frame.
@@ -2124,8 +2129,6 @@ def func_midpoint_free_link(
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
     r_norm = gs.qd_float(-1.0)
-    # A force through the center of mass contributes no torque and must not relax the angular tolerance.
-    torque_scale = tau_com.norm()
     n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):

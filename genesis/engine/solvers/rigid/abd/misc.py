@@ -949,7 +949,6 @@ def kernel_apply_links_external_wrench_at_pos(
     dyn_state: DynState,
     rigid_config: qd.template(),
     ref: qd.template(),
-    local: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_l_, i_b_ in qd.ndrange(
@@ -959,7 +958,7 @@ def kernel_apply_links_external_wrench_at_pos(
         force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
         torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
         func_apply_link_external_wrench(
-            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, local, has_pos=True
+            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, local=False, has_pos=True
         )
 
 
@@ -1054,30 +1053,18 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     force_world = force
     torque_world = torque
-    offset_world = pos
-    if qd.static(ref == gs.link_ref_frame.link_COM):
-        if qd.static(local):
-            inertial_quat = dyn_state.links.inertial_quat[i_l, i_b]
-            force_world = gu.qd_transform_by_quat(force, inertial_quat)
-            torque_world = gu.qd_transform_by_quat(torque, inertial_quat)
-            if qd.static(has_pos):
-                offset_world = gu.qd_transform_by_quat(pos, inertial_quat)
-        arm = dyn_state.links.inertial_pos[i_l, i_b]
-    if qd.static(ref == gs.link_ref_frame.link_origin):
-        if qd.static(local):
-            quat = dyn_state.links.quat[i_l, i_b]
-            force_world = gu.qd_transform_by_quat(force, quat)
-            torque_world = gu.qd_transform_by_quat(torque, quat)
-            if qd.static(has_pos):
-                offset_world = gu.qd_transform_by_quat(pos, quat)
-        arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+    if qd.static(local):
+        quat = dyn_state.links.quat[i_l, i_b]
+        if qd.static(ref == gs.link_ref_frame.link_COM):
+            quat = dyn_state.links.inertial_quat[i_l, i_b]
+        force_world = gu.qd_transform_by_quat(force, quat)
+        torque_world = gu.qd_transform_by_quat(torque, quat)
     if qd.static(has_pos):
-        # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
-        # world point already locates the application point and makes the reference frame irrelevant.
-        if qd.static(local):
-            arm = arm + offset_world
-        else:
-            arm = pos - dyn_state.links.root_COM[i_l, i_b]
+        arm = pos - dyn_state.links.root_COM[i_l, i_b]
+    elif qd.static(ref == gs.link_ref_frame.link_COM):
+        arm = dyn_state.links.inertial_pos[i_l, i_b]
+    elif qd.static(ref == gs.link_ref_frame.link_origin):
+        arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
 
     # The same link may come several times in one call, the wrenches then adding up
     qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, i_b], force_world)

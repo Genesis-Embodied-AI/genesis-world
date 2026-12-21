@@ -408,7 +408,8 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx], 0, tol=gs.EPS)
     assert_allclose(
         qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, duck_link_idx],
-        -duck_init_link_R[..., :, 1],
+        # The local torque uses the current orientation, including any drift within the pose bounds above.
+        -gu.quat_to_R(duck.base_link.get_quat())[..., :, 1],
         tol=gs.EPS,
     )
 
