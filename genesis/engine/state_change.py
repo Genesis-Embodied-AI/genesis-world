@@ -1057,7 +1057,7 @@ class ChangeLog:
                 state_refresh.is_marked = True
                 self._n_state_refreshes_marked += 1
 
-    def is_stale(self, *items: StateChange | Any) -> bool:
+    def is_stale(self, *items: StateChange | Any, warm_starts_only: bool = False) -> bool:
         """Whether some arrays a refresh of the state writes are stale, to be put back before their next read or write.
 
         Parameters
@@ -1065,8 +1065,14 @@ class ChangeLog:
         *items : StateChange | qd.Tensor
             The arrays, and the categories of the arrays recording their changes in them, every array a refresh of the
             state writes if none.
+        warm_starts_only : bool
+            Check only warm starts, independently of inputs marked stale at the end of a step.
         """
-        return any([state_refresh.is_stale(self) for state_refresh in self._state_refreshes_of(items)])
+        return any(
+            refresh.is_stale(self)
+            for refresh in self._state_refreshes_of(items)
+            if not warm_starts_only or not refresh.is_marked_only
+        )
 
     def _state_refreshes_of(self, items: tuple[StateChange | Any, ...]) -> tuple[_StateRefresh, ...]:
         """Return the refreshes of the arrays of the state and of the categories given, of every one for none."""
@@ -1473,14 +1479,6 @@ class ChangeLog:
             for entry in entries:
                 log._entries_owner[entry] = production
                 log._entries_owner_commit[entry] = n_commits
-
-    def warm_starts_fresh(self) -> bool:
-        """Whether every warm start can be consumed without a refresh in every environment."""
-        return self._warm_starts_fresh_clock == self._clock or not any(
-            refresh.is_stale(self)
-            for refresh in self._state_refreshes
-            if refresh.tracker is None and not refresh.is_marked_only
-        )
 
     def restore(self, is_modified: bool, *, warm_starts_fresh: bool = False) -> None:
         """Record the restore of a state, with the derived arrays a commit delivers as they were recorded.

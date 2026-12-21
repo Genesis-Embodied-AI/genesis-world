@@ -1830,7 +1830,10 @@ class Scene(BuildableMixin, RBC):
                 report(f"A scene holding {listing} {ending}")
 
     def export(self, path: str | os.PathLike) -> None:
-        """Write a portable copy of this scene to a file that anyone can open.
+        """Write a self-contained scene description.
+
+        Genesis exports are disposable. The '.gscene' format has no backward compatibility guarantee.
+        Keep the script and assets so you can regenerate the file after updating Genesis.
 
         What is written is what the scene was authored from and what its build resolved, so the file stands on its
         own: opening it reads no mesh, no model file and no texture from disk, and creates only the options,
@@ -1873,6 +1876,9 @@ class Scene(BuildableMixin, RBC):
         renderer: RendererOptions | None = None,
     ) -> "Scene":
         """Create the scene a file holds, as written by 'Scene.export'.
+
+        Use the Genesis revision that wrote the file. A successful load on another revision does not guarantee
+        that the scene behaves the same way.
 
         The file names what it holds rather than carrying code to run, and Genesis creates only the options,
         descriptions and meshes it declares, so a scene from a stranger is safe to open. The geometry travels in the
@@ -1944,6 +1950,8 @@ class Scene(BuildableMixin, RBC):
     def __getstate__(self) -> SceneCheckpoint:
         """Return the SceneCheckpoint of this built scene, for '__setstate__' to restore.
 
+        Checkpoints and pickled scenes are disposable. Genesis does not support backward compatibility for them.
+
         The description travels by reference and the arrays as copies made where they live (see 'Solver.__getstate__'),
         so a save and a restore within one process cost one copy on the device. Pickling a scene reads this record,
         and unpickling creates and builds the scene, then restores the record, preserving sensors as well as solvers.
@@ -1965,6 +1973,8 @@ class Scene(BuildableMixin, RBC):
     @gs.assert_built
     def save_checkpoint(self, path: str | os.PathLike) -> None:
         """Write the whole state of this scene to a file, for 'load_checkpoint' to open a copy standing where it stands.
+
+        Checkpoints are disposable and have no backward compatibility guarantee. Regenerate them after updating Genesis.
 
         The file holds the scene as 'export' writes it and every array of the simulation, scratch included, so the
         exact state of a failing run is kept for inspection. It is a trajectory file of one frame (see
@@ -1988,6 +1998,8 @@ class Scene(BuildableMixin, RBC):
         renderer: RendererOptions | None = None,
     ) -> "Scene":
         """Create and build the scene a checkpoint file holds, standing in the final state the file records.
+
+        Use the same Genesis revision that wrote the checkpoint. Older formats are unsupported.
 
         The file is one written by 'save_checkpoint' or by recording a 'TrajectoryFile' to its end. The viewer and
         visualizer options may be overridden and the renderer replaced (see 'load').
@@ -2024,6 +2036,8 @@ class Scene(BuildableMixin, RBC):
         renderer: RendererOptions | None = None,
     ) -> Trajectory:
         """Open a recorded trajectory in the scene it was recorded from, created and built here, to seek and replay.
+
+        Trajectories are disposable. Use the same Genesis revision for recording and replay.
 
         The file is one written by recording a 'TrajectoryFile'. The viewer and visualizer options may be overridden
         and the renderer replaced (see 'load').

@@ -814,7 +814,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     read_box_pos = box.get_pos()
     read_arm_qpos = arm.get_qpos()
     if requires_grad:
-        qpos_grad = checkpoint.sim.solvers["RigidSolver"].arrays["rigid_info.qpos.grad"]
+        qpos_grad = checkpoint.sim.systems["RigidSolver"].arrays["rigid_info.qpos.grad"]
         assert_equal((qpos_grad != 0.0).any(), True)
         scene.__setstate__(checkpoint)
     for _ in range(10):
@@ -831,9 +831,10 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     assert_equal(twin_scene.entities[2].get_qpos(), read_arm_qpos)
     twin_checkpoint = twin_scene.__getstate__()
     assert_equal(twin_checkpoint.sim.steps, checkpoint.sim.steps)
-    for name, record in checkpoint.sim.solvers.items():
+    assert twin_checkpoint.sim.logs == checkpoint.sim.logs
+    for name, record in checkpoint.sim.systems.items():
         for array_name, array in record.arrays.items():
-            assert_equal(twin_checkpoint.sim.solvers[name].arrays[array_name], array)
+            assert_equal(twin_checkpoint.sim.systems[name].arrays[array_name], array)
     for _ in range(10):
         twin_scene.step()
     resumed_state = twin_scene.rigid_solver.get_state()
@@ -873,12 +874,15 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
 
     # A record names every array, so a restore raises on a missing or extra array and names the difference. A restore
     # of a record with another 'n_envs' raises and names both counts.
-    rigid = checkpoint.sim.solvers["RigidSolver"]
+    without_logs = dataclasses.replace(checkpoint.sim, logs={})
+    with pytest.raises(gs.GenesisException, match="change logs"):
+        scene.__setstate__(dataclasses.replace(checkpoint, sim=without_logs))
+    rigid = checkpoint.sim.systems["RigidSolver"]
     dropped_name, *_ = rigid.arrays
     arrays = {name: array for name, array in rigid.arrays.items() if name != dropped_name}
-    solvers = {**checkpoint.sim.solvers, "RigidSolver": dataclasses.replace(rigid, arrays=arrays)}
+    systems = {**checkpoint.sim.systems, "RigidSolver": dataclasses.replace(rigid, arrays=arrays)}
     with pytest.raises(gs.GenesisException, match=f"do not share \\['{dropped_name}'\\]"):
-        scene.__setstate__(dataclasses.replace(checkpoint, sim=dataclasses.replace(checkpoint.sim, solvers=solvers)))
+        scene.__setstate__(dataclasses.replace(checkpoint, sim=dataclasses.replace(checkpoint.sim, systems=systems)))
     with pytest.raises(gs.GenesisException, match="built with EnvironmentLayout\\(n_envs=3"):
         scene.__setstate__(dataclasses.replace(checkpoint, layout=dataclasses.replace(checkpoint.layout, n_envs=3)))
 
@@ -1433,6 +1437,10 @@ def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer, tol):
     for _ in range(4):
         scene.step()
     checkpoint = scene.__getstate__()
+    for sensor in (imu, probe, temp):
+        name = type(sensor).__name__
+        assert name in checkpoint.sim.systems
+        assert name not in checkpoint.sim.logs
     scene_bytes = pickle.dumps(scene)
     checkpoint_path = tmp_path / f"sensors{TRAJECTORY_FORMAT}"
     scene.save_checkpoint(checkpoint_path)
@@ -1722,6 +1730,15 @@ def test_trajectory_restored_warm_start(tmp_path, show_viewer):
     assert not rigid.changelog.is_stale(rigid.constraint_solver.constraint_state.qacc_ws)
     scene.step()
     scene.stop_recording()
+
+    # An exact frame with a missing flag must fail before replay alters the scene.
+    data = path.read_bytes()
+    field = b"Simulator.RigidSolver.warm_starts_fresh"
+    assert field in data
+    damaged = tmp_path / f"damaged{TRAJECTORY_FORMAT}"
+    damaged.write_bytes(data.replace(field, field[:-1] + b"_", 1))
+    with pytest.raises(gs.GenesisException, match="warm_starts_fresh"):
+        Trajectory(damaged, scene=scene).seek(-2)
 
     trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
     trajectory.seek(-2)

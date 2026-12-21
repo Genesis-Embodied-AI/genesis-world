@@ -44,8 +44,8 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import StateChange, Subscriber, untracked_launches
-from .states.solvers import SimState, SimulatorCheckpoint, SolverCheckpoint
+from .state_change import ChangeLog, StateChange, Subscriber, untracked_launches
+from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SolverCheckpoint
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
@@ -443,6 +443,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             **self._sensor_manager.arrays,
         }
 
+    @property
+    def checkpoint_logs(self) -> dict[str, ChangeLog]:
+        """Change logs saved alongside the arrays of their owners."""
+        return {type(solver).__name__: solver.changelog for solver in self._active_solvers}
+
     def data(self, kinds: frozenset[DataKind]) -> Iterator[DataItem]:
         """Yield every item of the requested kinds that the simulator, its active systems and its sensors hold.
 
@@ -456,43 +461,32 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             for item in system.data:
                 if isinstance(item, DataItem) and item.kind in kinds:
                     yield item._replace(name=f"{prefix}.{item.name}")
-        if DataKind.DERIVED in kinds:
-            for solver in self._active_solvers:
+        for name, log in self.checkpoint_logs.items():
+            if DataKind.DERIVED in kinds:
+                yield ScalarItem(f"Simulator.{name}.is_modified", DataKind.DERIVED, log, ChangeLog.is_modified)
                 yield ScalarItem(
-                    f"Simulator.{type(solver).__name__}.is_modified",
+                    f"Simulator.{name}.warm_starts_fresh",
                     DataKind.DERIVED,
-                    solver,
-                    lambda solver: solver.changelog.is_modified(),
+                    log,
+                    lambda log: not log.is_stale(warm_starts_only=True),
                 )
+            if DataKind.STATE in kinds:
                 yield ScalarItem(
-                    f"Simulator.{type(solver).__name__}.warm_starts_fresh",
-                    DataKind.DERIVED,
-                    solver,
-                    lambda solver: solver.changelog.warm_starts_fresh(),
-                )
-        # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_stale')
-        if DataKind.STATE in kinds:
-            for solver in self._active_solvers:
-                yield ScalarItem(
-                    f"Simulator.{type(solver).__name__}.is_input_stale",
-                    DataKind.STATE,
-                    solver,
-                    lambda solver: solver.changelog.is_stale(StateChange.INPUT),
+                    f"Simulator.{name}.is_input_stale", DataKind.STATE, log, lambda log: log.is_stale(StateChange.INPUT)
                 )
 
     def __getstate__(self) -> SimulatorCheckpoint:
         """Return a SimulatorCheckpoint of the simulation, for '__setstate__' to restore."""
         return SimulatorCheckpoint(
             steps=self._steps.clone(),
-            solvers={name: system.__getstate__() for name, system in self.checkpoint_systems.items()},
-            solvers_is_modified={
-                type(solver).__name__: solver.changelog.is_modified() for solver in self._active_solvers
-            },
-            solvers_warm_starts_fresh={
-                type(solver).__name__: solver.changelog.warm_starts_fresh() for solver in self._active_solvers
-            },
-            solvers_is_input_stale={
-                type(solver).__name__: solver.changelog.is_stale(StateChange.INPUT) for solver in self._active_solvers
+            systems={name: system.__getstate__() for name, system in self.checkpoint_systems.items()},
+            logs={
+                name: ChangeLogCheckpoint(
+                    is_modified=log.is_modified(),
+                    is_input_stale=log.is_stale(StateChange.INPUT),
+                    warm_starts_fresh=not log.is_stale(warm_starts_only=True),
+                )
+                for name, log in self.checkpoint_logs.items()
             },
         )
 
@@ -503,12 +497,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         simulation as it was.
         """
         systems = self.checkpoint_systems
-        if set(state.solvers) != set(systems):
+        if state.systems.keys() != systems.keys():
             gs.raise_exception(
-                f"The checkpoint holds {sorted(state.solvers)} where this scene simulates {sorted(systems)}."
+                f"The checkpoint holds {sorted(state.systems)} where this scene simulates {sorted(systems)}."
             )
+        logs = self.checkpoint_logs
+        if state.logs.keys() != logs.keys():
+            gs.raise_exception(f"The checkpoint holds change logs for {sorted(state.logs)}, expected {sorted(logs)}.")
         for name, system in systems.items():
-            record = state.solvers[name]
+            record = state.systems[name]
             items = (item for item in system.data if isinstance(item, DataItem) and item.kind in record.kinds)
             check_data(items, record.arrays)
 
@@ -523,15 +520,13 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # the state, whose gradients it would zero otherwise.
         self._restart()
         for name, system in self.checkpoint_systems.items():
-            system.__setstate__(state.solvers[name])
+            system.__setstate__(state.systems[name])
         self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
-        for solver in self._active_solvers:
-            name = type(solver).__name__
-            solver.changelog.restore(
-                state.solvers_is_modified[name], warm_starts_fresh=state.solvers_warm_starts_fresh.get(name, False)
-            )
-            if state.solvers_is_input_stale.get(name, False):
-                solver.changelog.mark_stale(StateChange.INPUT)
+        for name, log in self.checkpoint_logs.items():
+            saved = state.logs[name]
+            log.restore(saved.is_modified, warm_starts_fresh=saved.warm_starts_fresh)
+            if saved.is_input_stale:
+                log.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()

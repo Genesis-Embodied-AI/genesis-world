@@ -1,5 +1,8 @@
 """Log the state of a scene as it steps, one frame per step, and read the log back to seek and replay it.
 
+Trajectories and checkpoints are disposable Genesis exports. No backward compatibility is promised.
+Use the same Genesis revision to record and replay. Exact mode describes the data saved at each step.
+
 A trajectory file holds the scene as 'Scene.export' writes it, then its frames in compressed chunks. Every part carries
 its own length and checksum, so a run that crashes leaves every chunk written before readable, and a reader stops at the
 first part it cannot trust. A checkpoint file (see 'Scene.save_checkpoint') is a trajectory file of one frame holding
@@ -32,7 +35,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.state_change import StateChange, TrackableMixin, Tracker
-from genesis.engine.states.solvers import SimulatorCheckpoint, SolverCheckpoint
+from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SolverCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
 from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
@@ -51,7 +54,9 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 TRAJECTORY_FORMAT = ".gstraj"
-MAGIC = b"GSTRAJ5\n"
+# Genesis exports are disposable. Bump the format for incompatible layouts and regenerate fixtures.
+# Never add a reader for an older format or guess the value of a missing field.
+MAGIC = b"GSTRAJ6\n"
 # The magic of any version of the format, which a file from another version shares up to its version number
 MAGIC_PREFIX = b"GSTRAJ"
 # The fastest level of zstd, so that the compression thread keeps pace with the fastest stepping scene. The levels
@@ -1338,7 +1343,8 @@ class Trajectory:
                 if magic.startswith(MAGIC_PREFIX):
                     gs.raise_exception(
                         f"'{path}' was written in version {magic[len(MAGIC_PREFIX) : -1].decode()} of the trajectory "
-                        f"format, and this Genesis reads version {MAGIC[len(MAGIC_PREFIX) : -1].decode()} only."
+                        f"format. This build reads version {MAGIC[len(MAGIC_PREFIX) : -1].decode()} only. "
+                        "Regenerate the trajectory or checkpoint with this build."
                     )
                 gs.raise_exception(f"'{path}' is not a Genesis trajectory.")
             (length,) = LENGTH.unpack(file.read(LENGTH.size))
@@ -1535,23 +1541,21 @@ class Trajectory:
                 owner_name, array_name = name.split(".", 1)
                 arrays.setdefault(owner_name, {})[array_name] = value
         sim_values = arrays.pop("Simulator")
-        solvers = {
-            solver_name: SolverCheckpoint(solver_arrays, {}, kinds) for solver_name, solver_arrays in arrays.items()
-        }
-        # A minimal frame holds no results of the step (see 'Simulator.data')
-        solvers_is_modified = {
-            solver_name: sim_values.get(f"{solver_name}.is_modified", True) for solver_name in solvers
-        }
-        # A frame without the flag holds inputs written since the last step (see 'Simulator.data')
-        solvers_is_input_stale = {
-            solver_name: sim_values.get(f"{solver_name}.is_input_stale", False) for solver_name in solvers
-        }
-        solvers_warm_starts_fresh = {
-            solver_name: sim_values.get(f"{solver_name}.warm_starts_fresh", False) for solver_name in solvers
-        }
-        sim = SimulatorCheckpoint(
-            sim_values["steps"], solvers, solvers_is_modified, solvers_is_input_stale, solvers_warm_starts_fresh
-        )
+        systems = {name: SolverCheckpoint(data, {}, kinds) for name, data in arrays.items()}
+        # Minimal frames omit derived data by design. Exact frames must provide every flag.
+        exact = DataKind.DERIVED in kinds
+        try:
+            logs = {
+                name: ChangeLogCheckpoint(
+                    is_modified=sim_values[f"{name}.is_modified"] if exact else True,
+                    is_input_stale=sim_values[f"{name}.is_input_stale"],
+                    warm_starts_fresh=sim_values[f"{name}.warm_starts_fresh"] if exact else False,
+                )
+                for name in self._scene.sim.checkpoint_logs
+            }
+        except KeyError as e:
+            gs.raise_exception_from(f"'{self._path}' is missing change log field {e}. Regenerate the recording.", e)
+        sim = SimulatorCheckpoint(steps=sim_values["steps"], systems=systems, logs=logs)
         self._scene.__setstate__(
             self._checkpoint_class(scene=self._scene.desc, digest=self._digest, layout=self._layout, sim=sim)
         )
