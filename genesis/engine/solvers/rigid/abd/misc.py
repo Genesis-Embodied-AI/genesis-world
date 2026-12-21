@@ -5,9 +5,9 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidConfig, RigidInfo
-from genesis.grad.bridge import no_grad
+from genesis.grad.bridge import no_grad, reversed_with
 from genesis.utils.data import eoa
-from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
+from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take, func_count_equal_keys
 
 
 @qd.func
@@ -909,63 +909,62 @@ def kernel_init_equality_fields(
 # --------------------------------------------------------------------------------------
 
 
-# In both kernels, -1 marks a repeated link or environment whose wrench RigidSolver.apply_links_external_wrench
-# already added to the first occurrence in deterministic mode. Skip it so each sum reaches the link exactly once.
+# Differentiating a sum gives each term the same adjoint. Reverse the individual contributions directly so the
+# backward pass needs no stack for the variable-length runs.
+@reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_apply_links_external_wrench(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    force: qd.types.ndarray(),
-    torque: qd.types.ndarray(),
+    links_order: qd.types.ndarray(),
+    envs_order: qd.types.ndarray(),
+    pos: qd.types.ndarray(element_dim=1),
+    force: qd.types.ndarray(element_dim=1),
+    torque: qd.types.ndarray(element_dim=1),
     dyn_state: DynState,
     rigid_config: qd.template(),
     ref: qd.template(),
     local: qd.template(),
+    has_pos: qd.template(),
+    is_backward: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_l_, i_b_ in qd.ndrange(
         links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
     ):
         i_l, i_b = links_idx[i_l_], envs_idx[i_b_]
-        if i_l >= 0 and i_b >= 0:
-            force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-            torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-            func_apply_link_external_wrench(
-                i_l,
-                i_b,
-                qd.Vector.zero(gs.qd_float, 3),
-                force_i,
-                torque_i,
-                dyn_state,
-                ref,
-                local,
-                has_pos=False,
-            )
-
-
-@qd.kernel(fastcache=True)
-def kernel_apply_links_external_wrench_at_pos(
-    links_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    pos: qd.types.ndarray(),
-    force: qd.types.ndarray(),
-    torque: qd.types.ndarray(),
-    dyn_state: DynState,
-    rigid_config: qd.template(),
-    ref: qd.template(),
-):
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l_, i_b_ in qd.ndrange(
-        links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
-    ):
-        i_l, i_b = links_idx[i_l_], envs_idx[i_b_]
-        if i_l >= 0 and i_b >= 0:
-            pos_i = qd.Vector([pos[i_b_, i_l_, 0], pos[i_b_, i_l_, 1], pos[i_b_, i_l_, 2]], dt=gs.qd_float)
-            force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-            torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-            func_apply_link_external_wrench(
-                i_l, i_b, pos_i, force_i, torque_i, dyn_state, ref, local=False, has_pos=True
-            )
+        # An empty permutation keeps the input order and gives each entry its own writer.
+        j_l_, j_b_ = i_l_, i_b_
+        n_links, n_envs = 1, 1
+        if links_order.shape[0] > 0:
+            j_l_ = links_order[i_l_]
+            if qd.static(not is_backward):
+                n_links = func_count_equal_keys(i_l_, links_idx)
+        if envs_order.shape[0] > 0:
+            j_b_ = envs_order[i_b_]
+            if qd.static(not is_backward):
+                n_envs = func_count_equal_keys(i_b_, envs_idx)
+        if n_links > 0 and n_envs > 0:
+            point = qd.Vector.zero(gs.qd_float, 3)
+            if qd.static(has_pos):
+                point = pos[j_b_, j_l_]
+            force_sum = force[j_b_, j_l_]
+            torque_sum = torque[j_b_, j_l_]
+            if qd.static(not is_backward):
+                # One writer per (link, environment). Sum about the first application point so that opposing forces
+                # retain their small moment even far from the center of mass.
+                for i_entry in range(1, n_links * n_envs):
+                    if links_order.shape[0] > 0:
+                        j_l_ = links_order[i_l_ + i_entry % n_links]
+                    if envs_order.shape[0] > 0:
+                        j_b_ = envs_order[i_b_ + i_entry // n_links]
+                    force_j = force[j_b_, j_l_]
+                    torque_j = torque[j_b_, j_l_]
+                    if qd.static(has_pos):
+                        torque_j = torque_j + (pos[j_b_, j_l_] - point).cross(force_j)
+                    force_sum = force_sum + force_j
+                    torque_sum = torque_sum + torque_j
+            func_apply_link_external_wrench(i_l, i_b, point, force_sum, torque_sum, dyn_state, ref, local, has_pos)
 
 
 @qd.func

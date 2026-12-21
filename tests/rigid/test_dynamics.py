@@ -268,7 +268,7 @@ def test_external_wrench_determinism(show_viewer, tol):
     angular_velocities = []
     for _ in range(2):
         scene.reset()
-        box.apply_links_external_wrench(force=force, pos=pos, links_idx_local=links_idx, envs_idx=[0, 1, 1])
+        box.apply_links_external_wrench(force=force, pos=pos, links_idx_local=links_idx, envs_idx=[1, 0, -2])
         box.apply_links_external_wrench(torque=(0.0, 0.0, N_PAIRS * OFFSET), envs_idx=mask)
         scene.step()
         assert_equal(box.get_vel(), 0.0)

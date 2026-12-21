@@ -239,6 +239,8 @@ class RolloutGraph:
 # The backward reversing the launches of a kernel, None for a kernel whose launches carry no gradient, by the Python
 # function of the kernel (see 'no_grad' and 'register_custom_backward')
 _KERNELS_BACKWARD: dict[Callable, Callable[..., None] | None] = {}
+# Argument overrides still use autodiff, including its collection of gradients for torch inputs.
+_REVERSE_ARGUMENTS: dict[Callable, dict[int, bool | int | float]] = {}
 
 
 def no_grad(kernel: Callable) -> Callable:
@@ -306,12 +308,7 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
 
     def decorator(kernel: Callable) -> Callable:
         names = list(inspect.signature(kernel.fn).parameters)
-        overwrites_by_position = {names.index(name): value for name, value in overwrites.items()}
-
-        def backward(*args):
-            kernel.grad(*[overwrites_by_position.get(i, arg) for i, arg in enumerate(args)])
-
-        _KERNELS_BACKWARD[kernel.fn] = backward
+        _REVERSE_ARGUMENTS[kernel.fn] = {names.index(name): value for name, value in overwrites.items()}
         return kernel
 
     return decorator
@@ -428,7 +425,7 @@ class LaunchRecorder:
             paths_used, paths_written = access.paths_used, access.paths_written
             # A kernel with a custom or overwritten backward (see 'reversed_with') may access differentiable arrays
             # in a static branch the forward compilation omitted from `used_argument_paths`.
-            is_custom = kernel.func in _KERNELS_BACKWARD
+            is_custom = kernel.func in _KERNELS_BACKWARD or kernel.func in _REVERSE_ARGUMENTS
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
@@ -544,6 +541,9 @@ class LaunchRecorder:
                             for arg in args
                             if isinstance(arg, torch.Tensor) and arg.requires_grad
                         }
+                        if kernel.func in _REVERSE_ARGUMENTS:
+                            overrides = _REVERSE_ARGUMENTS[kernel.func]
+                            args = tuple(overrides.get(i, arg) for i, arg in enumerate(args))
                         kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
                         for tensor_id, leaf in leaves.items():
                             if tensor_id in tensors_grad:

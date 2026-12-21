@@ -151,7 +151,6 @@ from .abd.misc import (
     func_hibernate_island_if_settled,
     get_mass_mat_assembly,
     kernel_apply_links_external_wrench,
-    kernel_apply_links_external_wrench_at_pos,
     kernel_clear_external_force,
     kernel_clear_hibernated_mass_mat_updated,
     kernel_flush_external_wrenches,
@@ -1878,14 +1877,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # Combine moments in the frame in which they were supplied. Rotating the arm and force separately before
         # subtracting an opposing torque would leave a spurious moment even when the local wrench balances exactly.
-        has_local_offset = local and pos is not None
-        if has_local_offset:
+        if local and pos is not None:
             torque = torque + torch.linalg.cross(pos, force)
             pos = None
 
-        # Sum repeated indices in a fixed order about the first application point. A kernel loop over a run
-        # of data-dependent length prevents Quadrants from bounding the stack for the backward pass.
-        has_groups = False
+        # Only the integer keys are sorted. The kernel reads each wrench directly from the original tensors.
+        orders = [None, None]
         if gs.use_deterministic_algorithms:
             indices = [envs_idx, links_idx]
             for axis, selection in enumerate(selections):
@@ -1900,39 +1897,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     size = self.n_envs if axis == 0 else self.n_links
                     if len(np.unique(np.mod(selection, size))) == len(selection):
                         continue
-                has_groups = True
-                index, order = torch.sort(indices[axis], stable=True)
-                first = torch.ones_like(index, dtype=torch.bool)
-                first[1:] = index[1:] != index[:-1]
-                # Mask later entries instead of compacting on the host. Only the first in each run writes its sum.
-                indices[axis] = torch.where(first, index, -1)
-                forces = force.movedim(axis, 0).index_select(0, order)
-                torques = torque.movedim(axis, 0).index_select(0, order)
-                if pos is not None:
-                    points = pos.movedim(axis, 0).index_select(0, order)
-                    pos = points.movedim(0, axis).contiguous()
-                for level in range((len(index) - 1).bit_length()):
-                    stride = 1 << level
-                    same = (index[:-stride] == index[stride:])[:, None, None]
-                    moment = torques[stride:]
-                    if pos is not None:
-                        # The position gradient needs the forces before this level combines them in place.
-                        force_tail = forces[stride:].clone() if points.requires_grad else forces[stride:]
-                        moment = moment + torch.linalg.cross(points[stride:] - points[:-stride], force_tail)
-                    torques[:-stride] = torques[:-stride] + torch.where(same, moment, 0.0)
-                    forces[:-stride] = forces[:-stride] + torch.where(same, forces[stride:], 0.0)
-                force = forces.movedim(0, axis).contiguous()
-                torque = torques.movedim(0, axis).contiguous()
+                indices[axis], orders[axis] = torch.sort(indices[axis], stable=True)
             envs_idx, links_idx = indices
 
+        envs_order, links_order = orders
         # Debug mode enables deterministic PyTorch operations independently of Genesis. Metal then rejects
         # index_put_ with accumulate=True, so use the wrench kernel for that write.
-        use_kernel = has_groups or (
+        is_kernel_required = (
             gs.backend == gs.metal
             and not gs.use_deterministic_algorithms
             and torch.are_deterministic_algorithms_enabled()
         )
-        if gs.use_zerocopy and not use_kernel:
+        if gs.use_zerocopy and envs_order is None and links_order is None and not is_kernel_required:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -1966,14 +1942,31 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Even a unique selection can have pending torch writes, e.g. indices computed from a boolean mask.
         if gs.backend == gs.metal:
             torch.mps.synchronize()
-        if pos is None:
-            kernel_apply_links_external_wrench(
-                links_idx, envs_idx, force, torque, self.dyn_state, self.rigid_config, ref_frame, local
-            )
-        else:
-            kernel_apply_links_external_wrench_at_pos(
-                links_idx, envs_idx, pos, force, torque, self.dyn_state, self.rigid_config, ref_frame
-            )
+        # Match the index dtype returned by torch.sort so all selections share the same kernel.
+        if links_order is None or envs_order is None:
+            empty_order = torch.empty(0, dtype=torch.int64, device=gs.device)
+            if links_order is None:
+                links_order = empty_order
+            if envs_order is None:
+                envs_order = empty_order
+        has_pos = pos is not None
+        if not has_pos:
+            pos = force.new_empty((0, 0, 3))
+        kernel_apply_links_external_wrench(
+            links_idx,
+            envs_idx,
+            links_order,
+            envs_order,
+            pos,
+            force,
+            torque,
+            self.dyn_state,
+            self.rigid_config,
+            ref_frame,
+            local,
+            has_pos,
+            is_backward=False,
+        )
 
     def substep_pre_coupling(self):
         if self.is_active:
