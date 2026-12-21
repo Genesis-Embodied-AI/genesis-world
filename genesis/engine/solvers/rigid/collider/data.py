@@ -427,8 +427,8 @@ class GJKInfo(Data, kind=DataKind.CONSTANT, shape=()):
     # Alignment tolerances of the normals of a face-face and an edge-face parallel contact
     CONTACT_FACE_TOL: qd.Tensor = field(float)
     CONTACT_EDGE_TOL: qd.Tensor = field(float)
-    # Minimum norm of a valid normal of the differentiable contact
-    DIFF_CONTACT_MIN_NORMAL_NORM: qd.Tensor = field(float)
+    # Minimum squared sine of the corner angles of a valid face of the differentiable contact
+    DIFF_CONTACT_MIN_FACE_SINE_SQ: qd.Tensor = field(float)
 
 
 # The states GJK runs on: one per env for the single-kernel narrowphase, and those of the passes of the split

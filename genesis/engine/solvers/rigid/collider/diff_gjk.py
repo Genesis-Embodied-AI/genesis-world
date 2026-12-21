@@ -626,57 +626,69 @@ def func_add_diff_contact_input(
     # stable way in both the forward and backward pass.
     # (a) Check if the face is degenerate.
     normal = func_plane_normal(mink_1, mink_2, mink_3)
-    normal_norm = normal.norm()
-    is_face_degenerate = normal_norm < gjk_info.DIFF_CONTACT_MIN_NORMAL_NORM[None]
+    normal_sq = normal.norm_sqr()
+    # The measure is the smallest sine of the corner angles, the normal norm over the product of the two longest edges,
+    # so that small faces of fine meshes stay valid. It is compared squared, which spares the square roots.
+    edge_12_sq = (mink_2 - mink_1).norm_sqr()
+    edge_13_sq = (mink_3 - mink_1).norm_sqr()
+    edge_23_sq = (mink_3 - mink_2).norm_sqr()
+    edges_sq_prod = qd.max(edge_12_sq * edge_13_sq, edge_12_sq * edge_23_sq, edge_13_sq * edge_23_sq)
+    is_face_degenerate = (
+        normal_sq <= gjk_info.DIFF_CONTACT_MIN_FACE_SINE_SQ[None] * edges_sq_prod
+        or normal_sq <= gjk_info.FLOAT_MIN_SQ[None]
+    )
 
     # (b) Check if the projection of the origin falls within the face. Outside of it, its affine coordinates extrapolate
     # the witness points beyond both geometries.
     is_origin_outside_face = False
+    unit_normal = gs.qd_vec3(0.0, 0.0, 0.0)
     if not is_face_degenerate:
-        proj_origin = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
-        affine_coords = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_origin)
+        normal_norm = qd.sqrt(normal_sq)
+        unit_normal = normal / normal_norm
+        proj_origin = unit_normal * unit_normal.dot(mink_1)
+        affine_coords = func_triangle_affine_coords(mink_1, mink_2, mink_3, unit_normal, normal_norm, proj_origin)
         is_origin_outside_face = affine_coords.min() < -collider_info.DIFF_CONTACT_EPS_AFFINE[None]
 
-    # The face is wound so that its normal points outward, as EPA oriented it from the whole polytope, the face plane
-    # holding the origin at zero penetration and leaving its center no side to tell. The differentiable contact reads
-    # the orientation from the winding of the vertices stored below.
-    if normal.dot(gjk_state.polytope_faces.normal[i_f, i_wk]) < 0.0:
-        i_v_swap = i_v2
-        i_v2 = i_v3
-        i_v3 = i_v_swap
-        normal = -normal
-    if normal_norm > gjk_info.FLOAT_MIN[None]:
-        normal = normal.normalized()
+    is_valid = not (is_face_degenerate or is_origin_outside_face)
+    if is_valid:
+        # The face is wound so that its normal points outward, as EPA oriented it from the whole polytope, the face
+        # plane holding the origin at zero penetration and leaving its center no side to tell. The differentiable
+        # contact reads the orientation from the winding of the vertices stored below.
+        if unit_normal.dot(gjk_state.polytope_faces.normal[i_f, i_wk]) < 0.0:
+            i_v_swap = i_v2
+            i_v2 = i_v3
+            i_v3 = i_v_swap
+            unit_normal = -unit_normal
 
-    # Compute the support point along the face normal.
-    vert = GJK.func_support(
-        i_ga,
-        i_gb,
-        i_wk,
-        normal,
-        pos_a,
-        quat_a,
-        pos_b,
-        quat_b,
-        collider_state,
-        gjk_state,
-        dyn_info,
-        gjk_info,
-        support_field_info,
-        rigid_config,
-        collider_config,
-        shrink_sphere=False,
-    )
+        # Compute the support point along the face normal.
+        vert = GJK.func_support(
+            i_ga,
+            i_gb,
+            i_wk,
+            unit_normal,
+            pos_a,
+            quat_a,
+            pos_b,
+            quat_b,
+            collider_state,
+            gjk_state,
+            dyn_info,
+            gjk_info,
+            support_field_info,
+            rigid_config,
+            collider_config,
+            shrink_sphere=False,
+        )
 
-    gjk_state.diff_contact_input.v1_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v1, i_wk]
-    gjk_state.diff_contact_input.v2_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v2, i_wk]
-    gjk_state.diff_contact_input.v3_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v3, i_wk]
-    gjk_state.diff_contact_input.v1_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v1, i_wk]
-    gjk_state.diff_contact_input.v2_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v2, i_wk]
-    gjk_state.diff_contact_input.v3_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v3, i_wk]
-    gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = vert.local_pos_a
-    gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = vert.local_pos_b
-    gjk_state.diff_contact_input.is_valid[i_c, i_wk] = not (is_face_degenerate or is_origin_outside_face)
+        gjk_state.diff_contact_input.v1_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v1, i_wk]
+        gjk_state.diff_contact_input.v2_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v2, i_wk]
+        gjk_state.diff_contact_input.v3_a_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v3, i_wk]
+        gjk_state.diff_contact_input.v1_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v1, i_wk]
+        gjk_state.diff_contact_input.v2_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v2, i_wk]
+        gjk_state.diff_contact_input.v3_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v3, i_wk]
+        gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = vert.local_pos_a
+        gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = vert.local_pos_b
+    gjk_state.diff_contact_input.is_valid[i_c, i_wk] = is_valid
     gjk_state.n_diff_contact_inputs[i_wk] += 1
 
 
@@ -797,18 +809,14 @@ def func_differentiable_contact(
     mink_3 = v3_a - v3_b
     face_center = (mink_1 + mink_2 + mink_3) / 3.0
 
-    # Compute the witness points on the two geometries.
-    # Compute the normal of the face
+    # Compute the witness points on the two geometries. The winding of the stored vertices makes the normal point
+    # outward (see func_add_diff_contact_input).
     normal = func_plane_normal(mink_1, mink_2, mink_3)
+    normal_norm = normal.norm()
+    face_normal = normal / normal_norm
 
-    # Project the origin onto the affine plane of the face: This operation is guaranteed to be numerically stable, as
-    # the normal length is guaranteed to be larger than the minimum normal norm in [gjk_info].
-    proj_origin = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
-
-    # Compute the affine coordinates of the origin's projection on the face: This operation is also guaranteed to be
-    # numerically stable, as the normal length is guaranteed to be larger than the minimum normal norm in
-    # [gjk_info].
-    lambda_ = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_origin)
+    proj_origin = face_normal * face_normal.dot(mink_1)
+    lambda_ = func_triangle_affine_coords(mink_1, mink_2, mink_3, face_normal, normal_norm, proj_origin)
 
     # Point on geom a
     witness_a = v1_a * lambda_[0] + v2_a * lambda_[1] + v3_a * lambda_[2]
@@ -816,10 +824,7 @@ def func_differentiable_contact(
     witness_b = v1_b * lambda_[0] + v2_b * lambda_[1] + v3_b * lambda_[2]
 
     # The normal and the depth come from the face plane: the difference of the witness points, which is the projection
-    # of the origin onto the face, vanishes with the depth and cannot be normalized. The winding of the stored vertices
-    # makes the normal point outward (see func_add_diff_contact_input).
-    face_normal = normal.normalized()
-
+    # of the origin onto the face, vanishes with the depth and cannot be normalized.
     contact_pos = 0.5 * (witness_a + witness_b)
     contact_normal = -face_normal
     penetration = qd.max(face_normal.dot(face_center), 0.0)
@@ -923,42 +928,27 @@ def func_plane_normal(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.typ
 
 
 @qd.func
-def func_project_origin_to_plane(
-    v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.types.vector(3), normal: qd.types.vector(3)
-):
-    """
-    Project the origin onto the plane defined by a point on the plane and its normal.
-
-    @ normal: The face normal computed as (v2 - v1) x (v3 - v1). Its length should be guaranteed to be larger than the
-    minimum normal norm in [gjk_info], but we do not check it here.
-    """
-    # Since the normal norm is guaranteed to be larger than sqrt(10 * EPS), [normal_sq] is larger than 10 * EPS.
-    dot = normal.dot(v1)
-    normal_sq = normal.norm_sqr()
-    return normal * (dot / normal_sq)
-
-
-@qd.func
 def func_triangle_affine_coords(
     v1: qd.types.vector(3),
     v2: qd.types.vector(3),
     v3: qd.types.vector(3),
-    normal: qd.types.vector(3),
+    unit_normal: qd.types.vector(3),
+    normal_norm: float,
     point: qd.types.vector(3),
 ):
     """
-    Compute the affine coordinates of the point with respect to the triangle.
+    Compute the affine coordinates of a point on the plane of a triangle.
 
-    @ normal: The face normal computed as (v2 - v1) x (v3 - v1). Its length should be guaranteed to be larger than the
-    minimum normal norm in [gjk_info], but we do not check it here.
-    @ point: The point on the plane that we want to compute the affine coordinates of.
+    The caller checks that the face is nondegenerate. For n = (v2 - v1) x (v3 - v1), pass n / |n| as unit_normal
+    and |n| (twice the triangle area) as normal_norm. Each coordinate is a signed subtriangle area divided by the
+    triangle area, so uniform scaling cancels out.
     """
-    # Since the normal norm is guaranteed to be larger than sqrt(10 * EPS), [normal_sq] is larger than 10 * EPS.
-    normal_sq = normal.norm_sqr()
-    normal_sq_inv = 1.0 / normal_sq
+    # Dividing by normal_norm instead of normal_sq keeps the backward reciprocal quadratic rather than quartic in
+    # normal_norm, avoiding fp32 overflow on sub-millimeter faces.
+    normal_norm_inv = 1.0 / normal_norm
 
     return gs.qd_vec3(
-        (v2 - point).cross(v3 - point).dot(normal) * normal_sq_inv,
-        (v3 - point).cross(v1 - point).dot(normal) * normal_sq_inv,
-        (v1 - point).cross(v2 - point).dot(normal) * normal_sq_inv,
+        (v2 - point).cross(v3 - point).dot(unit_normal) * normal_norm_inv,
+        (v3 - point).cross(v1 - point).dot(unit_normal) * normal_norm_inv,
+        (v1 - point).cross(v2 - point).dot(unit_normal) * normal_norm_inv,
     )
