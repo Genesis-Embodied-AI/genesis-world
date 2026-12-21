@@ -2149,7 +2149,7 @@ def func_midpoint_free_link(
             if qd.static(not is_backward):
                 r_norm_sq = r_try_norm_sq
                 threshold = tol * (tau_com_norm + half_dt_inv * momentum.norm())
-                is_converged = r_norm_sq <= threshold * threshold
+                is_converged = r_norm_sq <= threshold**2
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
