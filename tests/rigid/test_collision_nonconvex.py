@@ -240,7 +240,7 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_mesh", [False, True])
-def test_planar_mesh_contact_normals(show_viewer, use_mesh):
+def test_planar_mesh_contact_normals(show_viewer, use_mesh, tol):
     DT = 0.0005
     HALF_SIZE = 0.01
     # The radial triangles of the base share a plane. No edge in the contact patch can
@@ -294,8 +294,9 @@ def test_planar_mesh_contact_normals(show_viewer, use_mesh):
         contacts = box.get_contacts(with_entity=floor, force_update=True)
         assert len(contacts["normal"]) > 0
         sign = torch.where(contacts["link_a"] == box.links[0].idx, 1, -1)
-        assert_allclose(sign * contacts["normal"][:, 2], 1.0, atol=1e-6)
-        assert_allclose(contacts["penetration"].max(), depth, atol=1e-7)
+        assert_allclose(sign[:, None] * contacts["normal"], (0.0, 0.0, 1.0), tol=tol)
+        # Depth subtracts heights on the scale of the box. CUDA fp32 loses up to 2.9 nm on the 50 µm overlap.
+        assert_allclose(contacts["penetration"].max(), depth, atol=2 * size[2] * torch.finfo(gs.tc_float).eps)
 
     # Even a fast approach leaves separated bodies contact-free until they touch.
     box.set_qpos((0.0, 0.0, HALF_SIZE + 13e-6, 1.0, 0.0, 0.0, 0.0))
