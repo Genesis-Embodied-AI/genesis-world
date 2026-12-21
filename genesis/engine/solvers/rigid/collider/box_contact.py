@@ -68,7 +68,7 @@ def func_sphere_box_contact(
     contact_pos = qd.Vector.zero(gs.qd_float, 3)
     penetration = gs.qd_float(0.0)
 
-    if dist_sq < sphere_radius * sphere_radius:
+    if dist_sq < sphere_radius**2:
         is_col = True
         normal_local = qd.Vector([1.0, 0.0, 0.0], dt=gs.qd_float)
         if dist_sq > EPS:

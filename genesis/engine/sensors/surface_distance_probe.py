@@ -199,7 +199,7 @@ def _func_surface_distance_probe_bvh(
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
-        dist_sq = radius * radius
+        dist_sq = radius**2
         for i_tree in range(bvh.sensors_tree_start[i_s], bvh.sensors_tree_start[i_s] + bvh.sensors_n_trees[i_s]):
             i_l_track = bvh.trees_link_idx[i_tree]
             track_pos = dyn_state.links.pos[i_l_track, i_b]
@@ -225,13 +225,13 @@ def _func_surface_distance_probe_bvh(
                 point = gu.qd_transform_by_trans_quat(closest_query.points.point[i_p, i_b], track_pos, track_quat)
 
         point_gt = probe_pos
-        if dist_sq < radius_gt * radius_gt:
+        if dist_sq < radius_gt**2:
             point_gt = point
         point_m = probe_pos
-        if dist_sq < radius_m * radius_m:
+        if dist_sq < radius_m**2:
             point_m = point
-        surface_state.ground_truth_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
-        surface_state.measured_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
+        surface_state.ground_truth_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt**2))
+        surface_state.measured_timeline[i_slot, i_p, i_b] = qd.sqrt(qd.min(dist_sq, radius_m**2))
         surface_state.nearest_positions_gt[i_p, i_b] = point_gt
         surface_state.nearest_positions_measured[i_p, i_b] = point_m
 

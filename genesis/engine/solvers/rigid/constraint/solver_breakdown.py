@@ -446,7 +446,7 @@ def _func_above_cap_potrf(
                             for c in range(k_blk_lo):
                                 j_d = func_list_item(island_state.dofs_idx, c, i_d_start, i_d_range_start, i_b)
                                 L_kc = constraint_state.nt_H[i_b, k_d, j_d]
-                                H_ii += L_kc * L_kc
+                                H_ii += L_kc**2
                     pivot_tol = EPS * qd.max(H_ii, EPS)
                     L_kk.cholesky_(gs.qd_float(0.0))
                     is_lane_indefinite = False
@@ -458,7 +458,7 @@ def _func_above_cap_potrf(
                                 )
                                 constraint_state.nt_H[i_b, k_d, j_d] = L_kk.r[c]
                         L_diag = constraint_state.nt_H[i_b, k_d, k_d]
-                        if not (L_diag > 0.0 and L_diag * L_diag > pivot_tol):
+                        if not (L_diag > 0.0 and L_diag**2 > pivot_tol):
                             is_lane_indefinite = True
                     if qd.simt.subgroup.any_true_tiled(is_lane_indefinite, LOG2_TILE_DIM) != 0:
                         if tid == 0:

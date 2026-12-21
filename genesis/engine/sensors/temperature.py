@@ -371,9 +371,7 @@ def _func_radiation_convection_delta_T(
 ) -> float:
     T_K = T + kelvin_offset
     T_amb_K = ambient_temp + kelvin_offset
-    T_K2 = T_K * T_K
-    T_amb_K2 = T_amb_K * T_amb_K
-    q_rad = emissivity * stefan_boltzmann * (T_K2 * T_K2 - T_amb_K2 * T_amb_K2)
+    q_rad = emissivity * stefan_boltzmann * (T_K**4 - T_amb_K**4)
     q_conv = convection_coeff * (T - ambient_temp)
     return dt * (q_rad + q_conv) / (rho_cp_vol + eps)
 

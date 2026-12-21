@@ -661,12 +661,9 @@ def func_compute_geom_rbound(i_g: int, dyn_info: DynInfo, rigid_info: RigidInfo)
         # Genesis stores data as [radius, full_length], so half_length = 0.5 * data[1]
         rbound = dyn_info.geoms.data[i_g][0] + 0.5 * dyn_info.geoms.data[i_g][1]
     elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-        rbound = qd.max(dyn_info.geoms.data[i_g][0], qd.max(dyn_info.geoms.data[i_g][1], dyn_info.geoms.data[i_g][2]))
+        rbound = dyn_info.geoms.data[i_g][:3].max()
     elif geom_type == gs.GEOM_TYPE.BOX:
-        size_x = dyn_info.geoms.data[i_g][0]
-        size_y = dyn_info.geoms.data[i_g][1]
-        size_z = dyn_info.geoms.data[i_g][2]
-        rbound = qd.sqrt(size_x * size_x + size_y * size_y + size_z * size_z)
+        rbound = dyn_info.geoms.data[i_g][:3].norm()
     else:
         # For mesh and other types, approximate as half AABB diagonal
         rbound = 0.5 * (rigid_info.geoms_AABB0[i_g, 7] - rigid_info.geoms_AABB0[i_g, 0]).norm()
@@ -849,12 +846,12 @@ def func_reduce_contacts_by_wrench(
     depth_max = length_tol
     for i_c in range(n_contacts):
         contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
-        origin = origin + qd.Vector([contact[0], contact[1], contact[2]]) / n_contacts
+        origin = origin + contact[:3] / n_contacts
         depth_max = qd.max(depth_max, contact[6])
     moment = length_tol**2 * qd.Matrix.identity(gs.qd_float, 3)
     for i_c in range(n_contacts):
         contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
-        arm = qd.Vector([contact[0], contact[1], contact[2]]) - origin
+        arm = contact[:3] - origin
         moment = moment + arm.outer_product(arm) / n_contacts
     metric = moment.inverse()
     metric_torque = (moment.trace() * qd.Matrix.identity(gs.qd_float, 3) - moment).inverse()
@@ -878,14 +875,14 @@ def func_reduce_contacts_by_wrench(
             for i_chunk_ in range(n_live_rows):
                 i_c = i_chunk_ * block_dim + tid
                 contact = su.qd_lane_local_get(contacts, i_chunk_, block_dim)
-                pos = qd.Vector([contact[0], contact[1], contact[2]])
-                normal = qd.Vector([contact[3], contact[4], contact[5]])
+                pos = contact[:3]
+                normal = contact[3:6]
                 donors = qd.Vector([0] * N_DONORS, dt=gs.qd_int)
                 distances = qd.Vector([1e30] * N_DONORS, dt=gs.qd_float)
                 for j_c in range(n_contacts):
                     row_j = su.qd_lane_slot_read(contacts, j_c, block_dim)
-                    gap = qd.Vector([row_j[0], row_j[1], row_j[2]]) - pos
-                    distance = gap.dot(metric @ gap) + (qd.Vector([row_j[3], row_j[4], row_j[5]]) - normal).norm_sqr()
+                    gap = row_j[:3] - pos
+                    distance = gap.dot(metric @ gap) + (row_j[3:6] - normal).norm_sqr()
                     k_c = j_c
                     if j_c != i_c:
                         for i in qd.static(range(N_DONORS)):
@@ -904,10 +901,10 @@ def func_reduce_contacts_by_wrench(
                             weight, force_error, torque_error = func_wrench_transfer(
                                 pos,
                                 normal,
-                                qd.Vector([row_1[0], row_1[1], row_1[2]]),
-                                qd.Vector([row_1[3], row_1[4], row_1[5]]),
-                                qd.Vector([row_2[0], row_2[1], row_2[2]]),
-                                qd.Vector([row_2[3], row_2[4], row_2[5]]),
+                                row_1[:3],
+                                row_1[3:6],
+                                row_2[:3],
+                                row_2[3:6],
                                 origin,
                                 metric,
                             )
@@ -943,8 +940,8 @@ def func_reduce_contacts_by_wrench(
             is_reducing = i_c_min < n_contacts
             if is_reducing:
                 change = su.qd_lane_slot_read(changes, i_c_min, block_dim)
-                force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
-                torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
+                force_removed = force_removed + change[:3]
+                torque_removed = torque_removed + change[3:6]
                 for i_c in range(i_c_min, n_contacts - 1):
                     row = su.qd_lane_slot_read(contacts, i_c + 1, block_dim)
                     su.qd_lane_slot_write(contacts, i_c, row, tid, block_dim)
@@ -1825,7 +1822,7 @@ def func_clamp_prune_contacts(
     tol = collider_info.contact_pruning_tolerance[None]
     # The normals of a patch lie along the axis of its first contact within the angle 'tol' (see
     # func_contact_group_by_normal)
-    cos_tol = 1.0 - 0.5 * tol * tol
+    cos_tol = 1.0 - 0.5 * tol**2
     PRUNE_DEEP_PENETRATION_RATIO = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
 
@@ -2061,7 +2058,7 @@ def func_clamp_prune_contacts_coop(
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
     # See func_clamp_prune_contacts
-    cos_tol = 1.0 - 0.5 * tol * tol
+    cos_tol = 1.0 - 0.5 * tol**2
     PRUNE_DEEP_PENETRATION_RATIO = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
     # The prune runs under the gates of func_clamp_prune_contacts

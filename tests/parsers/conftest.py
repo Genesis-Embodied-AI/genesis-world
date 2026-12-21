@@ -1826,7 +1826,7 @@ def usdz_packaged_texture_usd(asset_tmp_path):
 
     Returns the stage file path and the expected texture pixels.
     """
-    texture_image = np.arange(4 * 4 * 3, dtype=np.uint8).reshape((4, 4, 3))
+    texture_image = np.arange(4**2 * 3, dtype=np.uint8).reshape((4, 4, 3))
     Image.fromarray(texture_image).save(str(asset_tmp_path / "usdz_texture.png"))
 
     packaged_file = str(asset_tmp_path / "packaged_mesh.usda")

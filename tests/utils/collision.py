@@ -61,7 +61,7 @@ def _get_close_pairs(points, radius):
                             dist2 = 0.0
                             for k in range(3):
                                 dist2 += (points[j, k] - points[i, k]) ** 2
-                            if j != i and dist2 <= radius * radius:
+                            if j != i and dist2 <= radius**2:
                                 if i_pass == 1:
                                     pairs[n_pairs, 0] = i
                                     pairs[n_pairs, 1] = j
@@ -178,7 +178,7 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
     golden = 0.5 * (1.0 + 5.0**0.5)
     i_dir = np.arange(n_dir)
     z_dir = 1.0 - 2.0 * (i_dir + 0.5) / n_dir
-    r_dir = np.sqrt(1.0 - z_dir * z_dir)
+    r_dir = np.sqrt(1.0 - z_dir**2)
     azimuth = 2.0 * np.pi * i_dir / golden
     dirs = np.stack([r_dir * np.cos(azimuth), r_dir * np.sin(azimuth), z_dir], axis=1)
     probe = np.array([1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 4e-2, 8e-2, 1.2e-1])

@@ -92,7 +92,7 @@ def test_build_tree(bvh):
 def test_query(bvh):
     bvh_state, bvh_config = bvh
     n_trees, n_leaves = bvh_state.leaves.aabbs_min.shape
-    box_query = BoxQuery(BVHQueryResults(sizes=dict(query_results=n_trees * n_leaves * n_leaves, bvh_trees=n_trees)))
+    box_query = BoxQuery(BVHQueryResults(sizes=dict(query_results=n_trees * n_leaves**2, bvh_trees=n_trees)))
 
     @qd.kernel
     def query_leaves(leaves: BVHLeaves, tree: BVHTreeState, visitor: qd.template()):

@@ -3253,14 +3253,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         cinr_inertial = qd_to_torch(self.dyn_state.links.cinr_inertial, envs_idx, links_idx, transpose=True)
         cinr_pos = qd_to_torch(self.dyn_state.links.cinr_pos, envs_idx, links_idx, transpose=True)
         cinr_mass = qd_to_torch(self.dyn_state.links.cinr_mass, envs_idx, links_idx, transpose=True)
-        translational_term = cinr_mass * torch.sum(cd_vel * cd_vel, dim=-1)
+        translational_term = cinr_mass * torch.sum(cd_vel**2, dim=-1)
         coupling_term = torch.sum(cd_vel * torch.cross(cd_ang, cinr_pos, dim=-1), dim=-1)
         rotational_term = torch.sum(cd_ang * torch.matmul(cinr_inertial, cd_ang.unsqueeze(-1)).squeeze(-1), dim=-1)
         kinetic_energy = torch.sum(0.5 * (translational_term + rotational_term) + coupling_term, dim=-1)
 
         dofs_vel = qd_to_torch(self.dyn_state.dofs.vel, envs_idx, dofs_idx, transpose=True)
         armature = self.get_dofs_armature(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        kinetic_energy += 0.5 * torch.sum(armature * dofs_vel * dofs_vel, dim=-1)
+        kinetic_energy += 0.5 * torch.sum(armature * dofs_vel**2, dim=-1)
 
         return kinetic_energy[0] if self.n_envs == 0 else kinetic_energy
 
@@ -3307,7 +3307,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # energy integrates directly against it whatever the neutral configuration.
         dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
         stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos * dofs_pos, dim=-1)
+        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos**2, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]
 
@@ -4167,10 +4167,10 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
             torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
             torque_origin = torque - torch.cross(links_pos - links_root_COM, force, dim=-1)
-            force_sq = (force * force).sum(dim=-1, keepdim=True)
+            force_sq = (force**2).sum(dim=-1, keepdim=True)
             arm = torch.cross(force, torque_origin, dim=-1) / torch.clamp(force_sq, min=gs.EPS)
             torque_free = torque_origin - torch.cross(arm, force, dim=-1)
-            torque_free_sq = (torque_free * torque_free).sum(dim=-1, keepdim=True)
+            torque_free_sq = (torque_free**2).sum(dim=-1, keepdim=True)
             is_force_active = force_sq[..., 0] > gs.EPS
             is_torque_active = torque_free_sq[..., 0] > gs.EPS
             axis_pos = links_pos + arm
@@ -4325,9 +4325,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     torques_marker.up[:] = torch.cat((ups_a, -ups_a), dim=1)
                     torques_marker.radius[:] = radius.repeat(1, 4)
                     is_shown = torch.cat((is_shown_a, is_shown_a, is_shown_b, is_shown_b), dim=1)
-                    torques_marker.is_active[:] = is_shown & (
-                        (torques_marker.vec * torques_marker.vec).sum(dim=-1) > gs.EPS * gs.EPS
-                    )
+                    torques_marker.is_active[:] = is_shown & ((torques_marker.vec**2).sum(dim=-1) > gs.EPS**2)
         if torques_marker is not None:
             return (*markers, normals_marker, forces_marker, torques_marker)
         return (*markers, normals_marker, forces_marker)

@@ -680,7 +680,7 @@ def func_factor_mass_tree_tiled(
                     if i_d_ < n_dofs_block:
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (denom * denom)
+                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / denom**2
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()
 
@@ -2198,7 +2198,7 @@ def func_midpoint_free_link(
             a_rel = alpha.cross(com) + w_mid.cross(w_mid.cross(com))
             a_com = mass_inv_mat @ (force + mass * gravity + aug_vel_mat @ a_rel)
         rhs = a_com + half_dt_inv * v_com
-        denom = half_dt_inv * half_dt_inv + w_mid.dot(w_mid)
+        denom = half_dt_inv**2 + w_mid.dot(w_mid)
         v_com_mid = (half_dt_inv * rhs + (w_mid.dot(rhs) / half_dt_inv) * w_mid - w_mid.cross(rhs)) / denom
         v_mid = v_com_mid - w_mid.cross(com)
         v_next = 2.0 * v_mid - v

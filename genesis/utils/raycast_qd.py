@@ -214,7 +214,7 @@ def ray_aabb_intersection(
     # magnitude far below any meaningful direction component: flooring at a comparable magnitude instead would
     # overstate how fast the ray leaves the slab of a near-parallel axis, cutting the interval short of a real hit.
     sign = qd.select(ray_dir >= 0.0, 1.0, -1.0)
-    inv_dir = sign / qd.max(qd.abs(ray_dir), eps * eps)
+    inv_dir = sign / qd.max(qd.abs(ray_dir), eps**2)
 
     t1 = (aabb_min - ray_start) * inv_dir
     t2 = (aabb_max - ray_start) * inv_dir
@@ -744,7 +744,7 @@ class ClosestQuery:
             leaf_offset=self.bvh_state.tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
             query=self.instances_query.Query(point=point),
-            bound=radius * radius,
+            bound=radius**2,
             tree=self.bvh_state.tree,
             visitor=self.instances_query,
         )

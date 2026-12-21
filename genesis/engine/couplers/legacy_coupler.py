@@ -2677,7 +2677,7 @@ def func_project_on_bounds(
                 if weights_raw.min() >= 0.0 and weights_sum > 0.0:
                     weights = weights_raw / weights_sum
                     normals_mean = normals_aug @ weights
-                    normals_mean_norm = qd.Vector([normals_mean[0], normals_mean[1], normals_mean[2]]).norm()
+                    normals_mean_norm = normals_mean[:3].norm()
                     slack = qd.max(slack, weights.dot(bounds) - speed_max * normals_mean_norm)
     bounds_relaxed = bounds - slack * qd.Vector([1.0, 1.0, 1.0, 1.0], dt=gs.qd_float)
 
