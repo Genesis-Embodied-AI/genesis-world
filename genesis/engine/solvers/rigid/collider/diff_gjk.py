@@ -626,14 +626,14 @@ def func_add_diff_contact_input(
     # stable way in both the forward and backward pass.
     # (a) Check if the face is degenerate.
     normal = func_plane_normal(mink_1, mink_2, mink_3)
-    normal_norm = normal.norm()
-    # Degeneracy is the smallest sine of the corner angles, so that small faces of fine meshes stay valid. It is the
-    # normal norm over the product of the two longest edges.
-    len_12 = (mink_2 - mink_1).norm()
-    len_13 = (mink_3 - mink_1).norm()
-    len_23 = (mink_3 - mink_2).norm()
-    edges_norm_prod = qd.max(len_12 * len_13, len_12 * len_23, len_13 * len_23)
-    is_face_degenerate = normal_norm <= gjk_info.DIFF_CONTACT_MIN_FACE_SINE[None] * edges_norm_prod
+    normal_sq = normal.norm_sqr()
+    # The measure is the smallest sine of the corner angles, the normal norm over the product of the two longest edges,
+    # so that small faces of fine meshes stay valid. It is compared squared, which spares the square roots.
+    edge_12_sq = (mink_2 - mink_1).norm_sqr()
+    edge_13_sq = (mink_3 - mink_1).norm_sqr()
+    edge_23_sq = (mink_3 - mink_2).norm_sqr()
+    edges_sq_prod = qd.max(edge_12_sq * edge_13_sq, edge_12_sq * edge_23_sq, edge_13_sq * edge_23_sq)
+    is_face_degenerate = normal_sq <= gjk_info.DIFF_CONTACT_MIN_FACE_SINE_SQ[None] * edges_sq_prod
 
     # (b) Check if the projection of the origin falls within the face. Outside of it, its affine coordinates extrapolate
     # the witness points beyond both geometries.
@@ -651,7 +651,7 @@ def func_add_diff_contact_input(
         i_v2 = i_v3
         i_v3 = i_v_swap
         normal = -normal
-    if normal_norm > gjk_info.FLOAT_MIN[None]:
+    if normal_sq > gjk_info.FLOAT_MIN_SQ[None]:
         normal = normal.normalized()
 
     # Compute the support point along the face normal.
@@ -959,8 +959,7 @@ def func_triangle_affine_coords(
     should be guaranteed to be larger than the minimum face sine in [gjk_info], but we do not check it here.
     @ point: The point on the plane that we want to compute the affine coordinates of.
     """
-    # The numerators and [normal_sq] both scale with the fourth power of the face size, so the ratios do not depend on
-    # it, and the minimum face sine bounds the relative rounding error of [normal_sq].
+    # The numerators and [normal_sq] both scale with the fourth power of the face size, which cancels out in the ratios
     normal_sq = normal.norm_sqr()
     normal_sq_inv = 1.0 / normal_sq
 

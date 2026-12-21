@@ -84,9 +84,10 @@ class GJK:
                 # more false positives and thus not a perfect solution for the multi-contact detection.
                 CONTACT_FACE_TOL=math.cos(1.6e-3),
                 CONTACT_EDGE_TOL=math.sin(1.6e-3),
-                # The face normal, a cross product of edges, carries a rounding error of about EPS times the product
-                # of their lengths, so a sine above sqrt(10 * EPS) bounds its relative error by sqrt(EPS / 10).
-                DIFF_CONTACT_MIN_FACE_SINE=math.sqrt(gs.EPS * 10.0),
+                # The squared sine bounds the squared normal norm of a face, used as a denominator, relative to its
+                # squared edge lengths. It measures the shape of the face alone, while the rounding error of its
+                # vertices grows with the distance of the geometries from the world origin.
+                DIFF_CONTACT_MIN_FACE_SINE_SQ=gs.EPS * 10.0,
             )
         )
 

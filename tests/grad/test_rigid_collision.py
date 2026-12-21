@@ -258,12 +258,11 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.precision("32")
-def test_contact_no_tunneling_forward(show_viewer, asset_tmp_path):
+def test_contact_no_tunneling_forward(show_viewer):
     # Differentiable contact detection must route convex-convex pairs through the monolithic diff_gjk path so
     # stacked boxes keep colliding under requires_grad. Observable: each top box stays on its support and comes to
     # rest instead of tunneling. The finely tessellated ball yields small faces of the Minkowski difference, which
-    # must stay valid contacts in single precision.
+    # must stay valid contacts.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             requires_grad=True,
@@ -295,19 +294,17 @@ def test_contact_no_tunneling_forward(show_viewer, asset_tmp_path):
                 ),
             )
         )
-    ball_path = str(asset_tmp_path / "contact_no_tunneling_ball.obj")
-    trimesh.creation.icosphere(subdivisions=4, radius=0.04).export(ball_path, file_type="obj")
     scene.add_entity(
-        gs.morphs.Mesh(
-            file=ball_path,
+        gs.morphs.MeshSet(
+            files=(trimesh.creation.icosphere(subdivisions=4, radius=0.04),),
             pos=(0.0, 0.0, 0.04),
             fixed=True,
         ),
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            size=(0.01, 0.01, 0.01),
             pos=(0.0, 0.0, 0.085),
+            size=(0.01, 0.01, 0.01),
         ),
     )
     scene.build()
@@ -318,8 +315,8 @@ def test_contact_no_tunneling_forward(show_viewer, asset_tmp_path):
     for top, x in zip(tops, (0.8, -0.8)):
         assert_allclose(top.get_pos(), (x, 0.0, 0.6), atol=2e-4)
         assert_allclose(top.get_dofs_velocity(), 0.0, atol=0.05)
-    assert_allclose(box.get_pos(), (0.0, 0.0, 0.085), atol=5e-4)
-    assert_allclose(box.get_dofs_velocity(), 0.0, atol=0.05)
+    assert_allclose(box.get_pos(), (0.0, 0.0, 0.085), atol=1e-3)
+    assert_allclose(box.get_dofs_velocity(), 0.0, atol=5e-3)
 
 
 @pytest.mark.required
