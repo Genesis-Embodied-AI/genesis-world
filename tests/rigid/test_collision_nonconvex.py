@@ -239,55 +239,74 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("use_mesh", [False, True])
-def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
-    DT = 0.0005
+def test_polyhedral_contact_detection(show_viewer, tol):
     HALF_SIZE = 0.01
-    # The radial triangles of the base share a plane. No edge in the contact patch can
-    # support a lateral force, even when the box corner straddles several triangles.
-    basin = trimesh.creation.revolve(
-        [[0.0, -0.003], [0.04, -0.003], [0.04, 0.05], [0.037, 0.05], [0.037, 0.0], [0.0, 0.0]],
-        sections=96,
-    )
-    # Tilt the triangles in mesh coordinates to exercise roundoff at shared edges, then set the floor level in world.
-    tilt = gu.xyz_to_quat(np.array([20.0, -30.0, 10.0]), degrees=True)
-    basin.vertices = gu.transform_by_quat(basin.vertices, tilt)
+    PLANE_Z = -0.01
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=DT,
-        ),
         vis_options=gs.options.VisOptions(
             debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.05, -0.06, 0.14),
-            camera_lookat=(0.0, 0.0, 0.01),
+            camera_pos=(0.12, -0.35, 0.3),
+            camera_lookat=(0.0, -0.06, 0.0),
         ),
         show_viewer=show_viewer,
     )
-    floor = scene.add_entity(
-        gs.morphs.MeshSet(
-            files=(basin,),
-            quat=gu.inv_quat(tilt),
-            decimate=False,
-            convexify=False,
-            fixed=True,
+    # A flat floor remains flat across triangle seams, even when tilted in mesh coordinates.
+    basin = trimesh.creation.revolve(
+        [[0.0, -0.003], [0.04, -0.003], [0.04, 0.05], [0.037, 0.05], [0.037, 0.0], [0.0, 0.0]],
+        sections=96,
+    )
+    tilt = gu.xyz_to_quat(np.array([20.0, -30.0, 10.0]), degrees=True)
+    basin.vertices = gu.transform_by_quat(basin.vertices, tilt)
+    size = (2 * HALF_SIZE,) * 3
+    primitive = gs.morphs.Box(
+        size=size,
+    )
+    mesh_box = gs.morphs.MeshSet(
+        files=(trimesh.creation.box(extents=size),),
+        decimate=False,
+        convexify=False,
+    )
+    boxes = []
+    for x, morph in ((-0.06, primitive), (0.06, mesh_box)):
+        floor = scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(basin,),
+                pos=(x, 0.0, 0.0),
+                quat=gu.inv_quat(tilt),
+                decimate=False,
+                convexify=False,
+                fixed=True,
+            ),
+        )
+        box = scene.add_entity(
+            morph,
+        )
+        boxes.append((box, floor, x))
+
+    # A real crease can be the only support, even when adjacent faces are nearly coplanar.
+    plane = scene.add_entity(
+        gs.morphs.Plane(
+            pos=(0.0, 0.0, PLANE_Z),
         ),
     )
-    size = (2 * HALF_SIZE,) * 3
-    if use_mesh:
-        morph = gs.morphs.MeshSet(
-            files=(trimesh.creation.box(extents=size),),
-            decimate=False,
-            convexify=False,
+    tips = []
+    for x, rise, overlap in ((-0.06, 0.001, 0.0002), (0.06, 20e-6, 5e-6)):
+        mesh = trimesh.creation.revolve(
+            [[0.0, 0.0], [0.05, rise], [0.05, 0.05], [0.04, 0.05], [0.04, 0.01], [0.0, 0.01]],
+            sections=4,
         )
-    else:
-        morph = gs.morphs.Box(
-            size=size,
+        tip = scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(mesh,),
+                pos=(x, -0.12, PLANE_Z - overlap),
+                decimate=False,
+                convexify=False,
+            ),
         )
-    box = scene.add_entity(
-        morph,
-    )
+        tips.append((tip, x, overlap))
+
     # The last box approaches the floor at speed but remains separated.
     poses = np.array(
         [
@@ -302,49 +321,27 @@ def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
     depth = poses[:, 2]
     quat = gu.xyz_to_quat(np.column_stack((poses[:, 3:], np.zeros(len(poses)))), degrees=True)
     extent = HALF_SIZE * np.abs(gu.quat_to_R(quat)[:, 2]).sum(axis=1)
-    box.set_qpos(np.column_stack((poses[:, :2], extent - depth, quat)))
-    box.set_dofs_velocity((0.0, 0.0, -0.08, 0.0, 0.0, 0.0), envs_idx=-1)
-    contacts = box.get_contacts(with_entity=floor, force_update=True)
-    valid = contacts["valid_mask"]
-    assert_equal(valid.any(dim=1), depth > 0.0)
-    sign = torch.where(contacts["link_a"][valid] == box.links[0].idx, 1, -1)
-    assert_allclose(sign[:, None] * contacts["normal"][valid], (0.0, 0.0, 1.0), tol=tol)
-    penetration = contacts["penetration"].masked_fill(~valid, 0.0).amax(dim=1)
-    # Depth subtracts heights on the scale of the box. CUDA fp32 loses up to 2.9 nm on the 50 um overlap.
-    assert_allclose(penetration[:-1], depth[:-1], atol=2 * size[2] * torch.finfo(gs.tc_float).eps)
+    for box, floor, x in boxes:
+        box.set_qpos(np.column_stack((x + poses[:, 0], poses[:, 1], extent - depth, quat)))
+        box.set_dofs_velocity((0.0, 0.0, -0.08, 0.0, 0.0, 0.0), envs_idx=-1)
+    for tip, x, overlap in tips:
+        tip.set_pos((x, -0.12, PLANE_Z + overlap), envs_idx=(0, 2))
 
-
-@pytest.mark.required
-@pytest.mark.parametrize("rise, depth", [(0.001, 0.0002), (20e-6, 5e-6)])
-def test_mesh_vertex_plane_contact(rise, depth, show_viewer):
-    # The pyramid's shallow faces meet at the only point that reaches the plane.
-    mesh = trimesh.creation.revolve(
-        [[0.0, 0.0], [0.05, rise], [0.05, 0.05], [0.04, 0.05], [0.04, 0.01], [0.0, 0.01]],
-        sections=4,
-    )
-    scene = gs.Scene(
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.12, -0.18, 0.09),
-            camera_lookat=(0.0, 0.0, 0.02),
-        ),
-        show_viewer=show_viewer,
-    )
-    floor = scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    body = scene.add_entity(
-        gs.morphs.MeshSet(
-            files=(mesh,),
-            decimate=False,
-            convexify=False,
-        ),
-    )
-    scene.build(n_envs=2)
-    body.set_pos([[0.0, 0.0, -depth], [0.0, 0.0, depth]])
-    contacts = body.get_contacts(with_entity=floor, force_update=True)
-    valid = contacts["valid_mask"]
-    assert_equal(valid.any(dim=1), (True, False))
-    assert (contacts["penetration"][valid] > 0.0).any()
+    scene.rigid_solver.detect_collision()
+    for box, floor, x in boxes:
+        contacts = box.get_contacts(with_entity=floor)
+        valid = contacts["valid_mask"]
+        assert_equal(valid.any(dim=1), depth > 0.0)
+        sign = torch.where(contacts["link_a"][valid] == box.links[0].idx, 1, -1)
+        assert_allclose(sign[:, None] * contacts["normal"][valid], (0.0, 0.0, 1.0), tol=tol)
+        penetration = contacts["penetration"].masked_fill(~valid, 0.0).amax(dim=1)
+        # Depth subtracts heights on the scale of the box. CUDA fp32 loses up to 2.9 nm on the 50 um overlap.
+        assert_allclose(penetration[:-1], depth[:-1], atol=2 * size[2] * torch.finfo(gs.tc_float).eps)
+    for tip, x, overlap in tips:
+        contacts = tip.get_contacts(with_entity=plane)
+        valid = contacts["valid_mask"]
+        assert_equal(valid.any(dim=1), (False, True, False, True, True))
+        assert (contacts["penetration"][valid] > 0.0).all()
 
 
 def test_smooth_primitive_rest_depth(show_viewer):
