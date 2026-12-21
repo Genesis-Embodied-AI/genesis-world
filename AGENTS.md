@@ -6,22 +6,21 @@ Moving forward while in violation of our guidelines is directly harming our comm
 
 ## Debugging simulations with trajectories and checkpoints
 
-When a simulation step produces an unexpected result, such as a contact launching a resting body, capture
-the state with a Genesis checkpoint or trajectory. A standalone `.gstraj` file includes the resolved scene
-and its state. A teammate can inspect a CUDA run on Metal or vice versa without the original assets or
-training loop.
+When a simulation step produces an unexpected result, such as a contact launching a resting body, capture the state with
+a Genesis checkpoint or trajectory. A standalone `.gstraj` file includes the resolved scene and its state. A teammate
+can inspect a CUDA run on Metal or vice versa without the original assets or training loop.
 
-Loading the resolved scene skips asset import and mesh preprocessing. To reproduce a failure in either
-stage, share the source asset and the scene construction code with the relevant options.
+Loading the resolved scene skips asset import and mesh preprocessing. To reproduce a failure in either stage, share the
+source asset and the scene construction code with the relevant options.
 
-- If you know where the problem occurs, call `scene.save_checkpoint("failure.gstraj")` there. The checkpoint
-  includes solver scratch arrays, so you can inspect what the failing step computed even if it never fails again.
-- If the first bad step is unknown, register a trajectory before `scene.build()` and call `scene.stop_recording()`
-  after the run. Use `mode="exact"` and record every step to investigate a single transition. Minimal mode saves
-  space when inspecting motion and recomputes derived quantities.
+- If you know where the problem occurs, call `scene.save_checkpoint("failure.gstraj")` there. The checkpoint includes
+  solver scratch arrays, so you can inspect what the failing step computed even if it never fails again.
+- If the first bad step is unknown, register a trajectory before `scene.build()` and call `scene.stop_recording()` after
+  the run. Use `mode="exact"` and record every step to investigate a single transition. Minimal mode saves space when
+  inspecting motion and recomputes derived quantities.
 
-For example, if the first bad frame is 501, share the file, the Genesis revision, the frame and the environment
-index. On the receiving machine, inspect the recorded result, then rerun the preceding step under the debugger.
+For example, if the first bad frame is 501, share the file, the Genesis revision, the frame and the environment index.
+On the receiving machine, inspect the recorded result, then rerun the preceding step under the debugger.
 
 ```python
 # On the recording machine, before building the scene
@@ -36,9 +35,9 @@ traj.scene.step()
 print(traj.scene.entities[1].get_pos() - recorded)
 ```
 
-Choose the entity and quantity involved in the failure. Seeking restores recorded values. Stepping recomputes
-on the local backend, so allow for floating-point differences and any intervening application writes. Keep the
-reproducer and inputs to regenerate disposable exports (see `CODING_GUIDELINES.md`).
+Choose the entity and quantity involved in the failure. Seeking restores recorded values. Stepping recomputes on the
+local backend, so allow for floating-point differences and any intervening application writes. Keep the reproducer and
+inputs to regenerate disposable exports (see `CODING_GUIDELINES.md`).
 
 ## Miscellaneous
 

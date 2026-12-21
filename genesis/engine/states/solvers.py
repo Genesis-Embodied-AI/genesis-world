@@ -17,9 +17,9 @@ class SystemCheckpoint:
 
     A checkpoint '__getstate__' reads holds every kind a step reads from one step to the next (see 'CHECKPOINT_KINDS'),
     so stepping on from it lands where the original went. A trajectory frame may hold the state alone, and writing it
-    back recomputes what it leaves out. Each array stands under the name the system gives it, copied where it lives:
-    on the device as a torch tensor when zero-copy views exist, as a numpy array otherwise. The static configs come
-    along as provenance and are never written back.
+    back recomputes what it leaves out. Each array stands under the name the system gives it, copied where it lives: on
+    the device as a torch tensor when zero-copy views exist, as a numpy array otherwise. The static configs come along
+    as provenance and are never written back.
     """
 
     arrays: dict[str, np.ndarray | torch.Tensor]
@@ -39,8 +39,8 @@ class ChangeLogCheckpoint:
 class SimulatorCheckpoint:
     """The step counters, arrays and change logs needed to resume a simulation.
 
-    'systems' maps each active solver, the coupler and each sensor type to its checkpoint, keyed by class name.
-    'logs' holds the flags for the active solvers. Sensor arrays restore their own state.
+    'systems' maps each active solver, the coupler and each sensor type to its checkpoint, keyed by class name. 'logs'
+    holds the flags for the active solvers. Sensor arrays restore their own state.
     """
 
     steps: np.ndarray | torch.Tensor

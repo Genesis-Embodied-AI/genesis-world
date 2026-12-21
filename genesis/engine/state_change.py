@@ -1100,8 +1100,8 @@ class ChangeLog:
     def refresh_states(self, *, warm_starts_only: bool = False) -> None:
         """Refresh every array of the state where it is stale, for a reader whose launches go untracked.
 
-        With 'warm_starts_only', apply the per-environment invalidations before copying a checkpoint. Leave
-        expired inputs and tracked writes for the next step.
+        With 'warm_starts_only', apply the per-environment invalidations before copying a checkpoint. Leave expired
+        inputs and tracked writes for the next step.
         """
         # A change log whose warm starts were found fresh at this clock, with no array marked stale nor items to
         # refresh, has nothing to refresh (see '_refresh_state')
@@ -1507,8 +1507,8 @@ class ChangeLog:
             self._commit_production = None
         else:
             self._mark_committed()
-        # A reset can restore valid warm starts without committing the derived arrays.
-        # Mark their sources at the restored state, independently of the last commit.
+        # A reset can restore valid warm starts without committing the derived arrays. Mark their sources at the
+        # restored state, independently of the last commit.
         for meta in self._entries_meta:
             if meta is not None and meta.warm_start is not None:
                 if is_modified and warm_starts_fresh:
