@@ -13,7 +13,7 @@ import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.force_fields import ForceField, ForceFields
 from genesis.engine.state_change import ChangeLog, TrackableMixin, mutates, no_read_guard, untracked_launches
-from genesis.engine.states import SolverCheckpoint
+from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
 from genesis.repr_base import RBC
 from genesis.utils.cache import OwnedCache
@@ -312,7 +312,7 @@ class CheckpointMixin:
         """
         gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
 
-    def save_checkpoint(self, *, boundary_only: bool = False) -> SolverCheckpoint:
+    def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
         """
         Return a checkpoint of the arrays this component holds, for 'load_checkpoint' to restore.
 
@@ -390,11 +390,11 @@ class CheckpointMixin:
         configs = {}
         if not boundary_only:
             configs = {item.name: item.config for item in self.data if isinstance(item, ConfigItem)}
-        return SolverCheckpoint(arrays=arrays, configs=configs, kinds=kinds)
+        return SystemCheckpoint(arrays=arrays, configs=configs, kinds=kinds)
 
     def load_checkpoint(
         self,
-        checkpoint: SolverCheckpoint,
+        checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
@@ -407,7 +407,7 @@ class CheckpointMixin:
 
         Parameters
         ----------
-        checkpoint : SolverCheckpoint
+        checkpoint : SystemCheckpoint
             The checkpoint to write back.
         boundary_only : bool, optional
             Whether 'save_checkpoint' saved a boundary checkpoint. Defaults to False.
@@ -466,12 +466,12 @@ class CheckpointMixin:
         fill_data(items, arrays)
         return self._boundary_items.items if boundary_only else items
 
-    def get_state(self) -> SolverCheckpoint:
+    def get_state(self) -> SystemCheckpoint:
         """Return the state the component holds between two steps, for 'set_state' to restore (see 'DataKind.STATE')."""
         return self.save_checkpoint(boundary_only=True)
 
     def set_state(
-        self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """
         Write back the state 'get_state' returned, for the given environments, all of them if None.
@@ -488,11 +488,11 @@ class CheckpointMixin:
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def __getstate__(self) -> SolverCheckpoint:
-        """Return a SolverCheckpoint of this component, for '__setstate__' to restore (see 'CHECKPOINT_KINDS')."""
+    def __getstate__(self) -> SystemCheckpoint:
+        """Return a SystemCheckpoint of this component, for '__setstate__' to restore (see 'CHECKPOINT_KINDS')."""
         return self.save_checkpoint()
 
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         """Write back the arrays of the kinds a record holds, rejecting a record read from another build."""
         self.load_checkpoint(state)
 
@@ -599,7 +599,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
     def load_checkpoint(
         self,
-        checkpoint: SolverCheckpoint,
+        checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
@@ -915,13 +915,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
     @mutates
     def set_state(
-        self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
         super().set_state(state, envs_idx)
 
     @mutates
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         """Write back a checkpoint record, notifying the subscribers (see 'CheckpointMixin.__setstate__')."""
         super().__setstate__(state)
 

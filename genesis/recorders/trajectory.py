@@ -1,4 +1,4 @@
-"""Log the state of a scene as it steps, one frame per step, and read the log back to seek and replay it.
+"""Capture standalone debugging reproductions that can be inspected and stepped on another backend.
 
 A trajectory file holds the scene as 'Scene.export' writes it, then its frames in compressed chunks. Every part carries
 its own length and checksum, so a run that crashes leaves every chunk written before readable, and a reader stops at the
@@ -31,8 +31,8 @@ import zstandard
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.state_change import StateChange, TrackableMixin, Tracker
-from genesis.engine.states.solvers import SimulatorCheckpoint, SolverCheckpoint
+from genesis.engine.state_change import REFRESH_POLICY, StateChange, TrackableMixin, Tracker
+from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SystemCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
 from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
@@ -51,7 +51,8 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 TRAJECTORY_FORMAT = ".gstraj"
-MAGIC = b"GSTRAJ5\n"
+# Genesis exports are disposable. Bump the format for incompatible layouts and regenerate fixtures.
+MAGIC = b"GSTRAJ6\n"
 # The magic of any version of the format, which a file from another version shares up to its version number
 MAGIC_PREFIX = b"GSTRAJ"
 # The fastest level of zstd, so that the compression thread keeps pace with the fastest stepping scene. The levels
@@ -396,6 +397,9 @@ def _read_frame(sim: "Simulator", kinds: frozenset[DataKind], fields: list[Frame
 
     See '_frame_fields'.
     """
+    if DataKind.DERIVED in kinds:
+        for solver in sim.active_solvers:
+            solver.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
     items = list(sim.data(kinds))
     arrays = {item.name: item for item in items if isinstance(item, ArrayItem)}
     scalars = [item for item in items if isinstance(item, ScalarItem)]
@@ -1037,9 +1041,13 @@ class TrajectoryFileWriter(BaseFileWriter):
             self._n_slot_filled = 0
         i_slot = self._i_slot
         slot = self._slots[i_slot, self._n_slot_filled]
-        # On Metal, the arrays are written by a queue torch does not wait for
-        if self._frame_views is not None and gs.backend == gs.metal:
-            qd.sync()
+        if self._frame_views is not None:
+            # Cached views bypass the reads in '_read_frame'.
+            if DataKind.DERIVED in self._kinds:
+                for solver in sim.active_solvers:
+                    solver.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+            if gs.backend == gs.metal:
+                qd.sync()
         if (info_item := self._info.capture(self._i_frame)) is not None:
             self._frames.put(info_item)
         if self._frame_views is not None and gs.backend == gs.cpu:
@@ -1338,7 +1346,8 @@ class Trajectory:
                 if magic.startswith(MAGIC_PREFIX):
                     gs.raise_exception(
                         f"'{path}' was written in version {magic[len(MAGIC_PREFIX) : -1].decode()} of the trajectory "
-                        f"format, and this Genesis reads version {MAGIC[len(MAGIC_PREFIX) : -1].decode()} only."
+                        f"format. This build reads version {MAGIC[len(MAGIC_PREFIX) : -1].decode()} only. "
+                        "Regenerate the trajectory or checkpoint with this build."
                     )
                 gs.raise_exception(f"'{path}' is not a Genesis trajectory.")
             (length,) = LENGTH.unpack(file.read(LENGTH.size))
@@ -1535,18 +1544,20 @@ class Trajectory:
                 owner_name, array_name = name.split(".", 1)
                 arrays.setdefault(owner_name, {})[array_name] = value
         sim_values = arrays.pop("Simulator")
-        solvers = {
-            solver_name: SolverCheckpoint(solver_arrays, {}, kinds) for solver_name, solver_arrays in arrays.items()
-        }
-        # A minimal frame holds no results of the step (see 'Simulator.data')
-        solvers_is_modified = {
-            solver_name: sim_values.get(f"{solver_name}.is_modified", True) for solver_name in solvers
-        }
-        # A frame without the flag holds inputs written since the last step (see 'Simulator.data')
-        solvers_is_input_stale = {
-            solver_name: sim_values.get(f"{solver_name}.is_input_stale", False) for solver_name in solvers
-        }
-        sim = SimulatorCheckpoint(sim_values["steps"], solvers, solvers_is_modified, solvers_is_input_stale)
+        systems = {name: SystemCheckpoint(data, {}, kinds) for name, data in arrays.items()}
+        # Minimal frames omit derived data by design. Exact frames must provide every flag.
+        exact = DataKind.DERIVED in kinds
+        logs = {}
+        try:
+            for solver in self._scene.sim.active_solvers:
+                name = type(solver).__name__
+                logs[name] = ChangeLogCheckpoint(
+                    is_modified=sim_values[f"{name}.is_modified"] if exact else True,
+                    is_input_stale=sim_values[f"{name}.is_input_stale"],
+                )
+        except KeyError as e:
+            gs.raise_exception_from(f"'{self._path}' is missing change log field {e}. Regenerate the recording.", e)
+        sim = SimulatorCheckpoint(steps=sim_values["steps"], systems=systems, logs=logs)
         self._scene.__setstate__(
             self._checkpoint_class(scene=self._scene.desc, digest=self._digest, layout=self._layout, sim=sim)
         )

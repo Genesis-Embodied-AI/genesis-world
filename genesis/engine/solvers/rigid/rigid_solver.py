@@ -57,7 +57,7 @@ from genesis.engine.state_change import (
     scoped_kind,
     untracked_launches,
 )
-from genesis.engine.states import SolverCheckpoint
+from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
@@ -1950,7 +1950,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_state(
-        self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """
         Write back the state 'get_state' returned, in some environments.
@@ -1961,7 +1961,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         Parameters
         ----------
-        state : SolverCheckpoint
+        state : SystemCheckpoint
             The state 'get_state' returned.
         envs_idx : None | int | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
@@ -2039,7 +2039,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 entity._last_rpm_step = -1
 
     @mutates
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         super().__setstate__(state)
         self._restart()
 

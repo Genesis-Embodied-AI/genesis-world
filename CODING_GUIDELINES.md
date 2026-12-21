@@ -13,6 +13,7 @@ Two things to keep in mind throughout:
 - **Build/initialization time: maintainability first.** Scene construction and model loading run once, so clarity beats micro-optimization there, as long as performance stays reasonable. Use public APIs.
 - **Runtime hot paths: efficiency first.** Anything executed every simulation step must minimize GPU-CPU transfers and use bulk, vectorized operations.
 - **No legacy code.** Experimental subsystems carry no deprecation or backward-compatibility burden. Dead code, unused helpers, and commented-out experiments must be removed, not kept "just in case". Do not implement private helpers proactively because they "might be useful later". Add them when they are actually needed. This applies to internal code. An interface introduced for users or for external extensions (sensor and solver plugins, renderer plugins such as Nyx) is different: its consumers live outside Genesis, so parts of it are expected to be unused inside the repository on the day it lands. Such an interface is designed complete from the start, since adding a missing piece later breaks every extension written against it, while an internal helper costs nothing to add when its first caller appears. For the same reason, a change to the public API, plugin interfaces included, keeps the previous usage working through a deprecated path that warns how to migrate, unless this is structurally impossible (see the rule on deprecated code paths).
+- **Genesis exports are disposable.** Scene files, trajectories, checkpoints and other serialized data have no backward compatibility guarantee. Update readers, writers and test fixtures together. Never add a migration or a fallback for older exports. Only omit fields as specified by the current format, such as derived state in a minimal trajectory.
 
 ### 1.1 When a contribution earns its place
 
@@ -366,6 +367,51 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 - **Validate the math, not scale.** One constraint proves the theory (if it works for one it works for a thousand), so no large or high-DOF scene is needed to establish correctness. A real multi-body scene (for example the bowl tower) earns its steps only when it validates something a single constraint cannot, such as end-to-end stability.
 - **Prefer floating-point-robust checks.** A single constraint-solve comparison (one step from a fixed state) is robust. A multi-step trajectory comparison *across numerically-distinct codepaths* (different solver arms or factor paths) is not: fp32 error compounds and even correct paths diverge, so cross-codepath trajectory matching is meaningless. Compare a single solve, or an analytical physical property, instead.
 - **Cross-engine consistency is the real-world-system check, and analytical closed-form checks validate the math.** Add targeted regression tests reactively, when a specific bug surfaces, never speculatively.
+
+### 12.7 Reproducing simulation failures
+
+To investigate unexpected motion, share the smallest standalone file that captures the problem. A teammate can inspect a
+CUDA run on Metal or vice versa without the original assets. Include the Genesis revision, backend, precision and the
+affected environment and frame. Keep the script and inputs to regenerate the file after format changes (see section 1).
+
+- **Scene setup** — Use `scene.export("impact.gscene")` to share the resolved geometry and configuration. Call
+  `scene = gs.Scene.load("impact.gscene")`, then `scene.build()` to start from the initial configuration. The file omits
+  the running simulation state.
+- **One failing step** — Immediately after the step, call `scene.save_checkpoint("impact.checkpoint.gstraj")`. Open it
+  with `scene = gs.Scene.load_checkpoint("impact.checkpoint.gstraj")` to inspect the result, including solver scratch
+  arrays, before stepping again. A checkpoint is a one-frame trajectory. The word `checkpoint` in the filename helps
+  distinguish it from a longer recording.
+- **A sequence of steps** — Record a trajectory to find the first bad frame or rerun the step that produced it. Use
+  `mode="exact"` and leave `hz` unset to inspect every step. Minimal mode saves space by recomputing derived quantities.
+
+All three files skip asset import and mesh preprocessing on load. To reproduce a failure in either stage, share the
+source asset and the scene construction code with the relevant options.
+
+For example, to investigate a body that jumps on impact, register the recorder before building the scene.
+
+```python
+scene.start_recording(gs.recorders.TrajectoryFile(filename="impact.gstraj", mode="exact"))
+scene.build()
+for _ in range(40):
+    scene.step()
+scene.stop_recording()
+```
+
+Suppose the second entity jumps at frame 20. After `gs.init()` on the receiving machine, compare its recorded velocity
+with the result of stepping once from frame 19 under the debugger.
+
+```python
+traj = gs.Scene.load_trajectory("impact.gstraj")
+body = traj.scene.entities[1]
+traj.seek(20)
+recorded_velocity = body.get_dofs_velocity()
+traj.seek(19)
+traj.scene.step()
+print(body.get_dofs_velocity() - recorded_velocity)
+```
+
+Seeking restores the recorded state. Stepping runs the local solver, so expect small rounding differences across
+backends. Reapply any inputs the application supplied between frames. The file does not run the original policy.
 
 ## 13. Git and pull requests
 
