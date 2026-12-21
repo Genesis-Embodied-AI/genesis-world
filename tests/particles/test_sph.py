@@ -47,6 +47,8 @@ def test_regular_sampler_equilibrium(particle_size, show_viewer, tol):
     # Shear one quadrant in the second environment. Internal stresses must preserve the initial linear momentum.
     vel[1, (pos[1, :, 0] < 0.0) & (pos[1, :, 2] > 0.0), 0] = 1.0
     liquid.set_particles_vel(vel)
+    gravity = -9.81
+    scene.sph_solver.set_gravity((0.0, 0.0, gravity), envs_idx=1)
     scene.step()
 
     # There is no density getter. This first step samples the initial lattice before advection.
@@ -55,9 +57,16 @@ def test_regular_sampler_equilibrium(particle_size, show_viewer, tol):
     assert density.std() < 0.1
     assert density.min() > 0.3
     assert density.max() <= 1.0
+    # In free fall, viscosity dissipates shear energy while gravity alone changes the mean velocity.
+    for _ in range(4):
+        scene.step()
+    final_vel = liquid.get_particles_vel()
     assert_equal(liquid.get_particles_pos()[0], pos[0])
-    assert_equal(liquid.get_particles_vel()[0], 0.0)
-    assert_allclose(liquid.get_particles_vel()[1].mean(dim=0), vel[1].mean(dim=0), tol=tol)
+    assert_equal(final_vel[0], 0.0)
+    expected_vel = vel[1].mean(dim=0)
+    expected_vel[2] += gravity * 5 * scene.dt
+    assert_allclose(final_vel[1].mean(dim=0), expected_vel, tol=tol)
+    assert final_vel[1].var(dim=0).sum() < vel[1].var(dim=0).sum()
 
 
 @pytest.mark.required
