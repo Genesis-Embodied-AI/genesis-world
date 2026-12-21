@@ -17,40 +17,6 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_small_external_torque(show_viewer, tol):
-    SIDE = 0.02
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=0.001,
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        vis_options=gs.options.VisOptions(
-            debug=True,
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.04, -0.06, 0.03),
-            camera_lookat=(0.0, 0.0, 0.0),
-            camera_fov=32,
-        ),
-        show_viewer=show_viewer,
-    )
-    box = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(SIDE,) * 3,
-        ),
-    )
-    scene.build(n_envs=4)
-
-    # A cube at rest responds linearly even below the midpoint solver's former absolute torque tolerance
-    torque = torch.tensor([0.0, 1e-14, -3e-7, 2e-6], device=gs.device, dtype=gs.tc_float)
-    axis = torch.tensor([0.0, 1.0, 0.0], device=gs.device, dtype=gs.tc_float)
-    box.base_link.apply_external_wrench(torque=torque[:, None] * axis)
-    scene.step()
-    inertia = box.get_mass() * SIDE**2 / 6
-    assert_allclose(box.get_ang()[:, 1], torque * scene.dt / inertia, rtol=tol)
-
-
-@pytest.mark.required
 def test_gravity(show_viewer, tol):
     scene = gs.Scene(show_viewer=show_viewer)
 
@@ -432,18 +398,18 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     with pytest.raises(gs.GenesisException, match="'pos' requires 'force'"):
         duck.base_link.apply_external_wrench(torque=(0, 0, 0), pos=lever_arm)
 
-    # Armature on a free joint adds to the inertia the solver turns the body with. A torque from rest spins the body up
-    # by that augmented inertia under the implicit integrators too. The torque is given in the inertial frame, which
-    # holds the inertia tensor, and the angular velocity is read in the link frame.
-    ARMATURE, TORQUE = 0.002, (0.02, -0.01, 0.015)
+    # From rest, the angular impulse equals the change in angular momentum at either torque scale. The inertia
+    # includes the free joint's armature. Torque is in the inertial frame and angular velocity in the link frame.
+    scene.reset()
+    ARMATURE = 0.002
+    duck.set_dofs_armature(ARMATURE, dofs_idx_local=[3, 4, 5])
+    torque = np.array(((0.02, -0.01, 0.015), (2e-14, -1e-14, 1.5e-14)))
+    duck.base_link.apply_external_torque(torque, ref=gs.link_ref_frame.link_COM, local=True)
+    scene.step()
     duck_inertia = duck.base_link.desc.inertia + ARMATURE * np.eye(3)
     duck_inertial_R = gu.quat_to_R(duck.base_link.desc.inertial_quat)
-    duck_ang = duck.get_dofs_velocity()[..., 3:]
-    duck.set_dofs_armature(ARMATURE, dofs_idx_local=[3, 4, 5])
-    duck.base_link.apply_external_torque(TORQUE, ref=gs.link_ref_frame.link_COM, local=True)
-    scene.step()
-    duck_spin = duck_inertial_R @ np.linalg.solve(duck_inertia, np.array(TORQUE) * scene.dt)
-    assert_allclose(duck.get_dofs_velocity()[..., 3:] - duck_ang, duck_spin, tol=1e-4)
+    duck_spin = duck_inertial_R @ np.linalg.solve(duck_inertia, torque.T * scene.dt)
+    assert_allclose(duck.get_dofs_velocity()[..., 3:], duck_spin.T, rtol=1e-4)
 
 
 @pytest.mark.required
