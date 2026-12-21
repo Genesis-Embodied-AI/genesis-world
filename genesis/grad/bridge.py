@@ -454,14 +454,19 @@ class LaunchRecorder:
         arrays_used, arrays_written, grad_arrays_used, grad_arrays_written, paths_written = launch_arrays
         entry.grad_arrays_used.update(grad_arrays_used)
         entry.grad_arrays_written.update(grad_arrays_written)
-        # Bare array arguments (such as 'data' in kernel_set_values) vary across launches sharing a compiled key, so
-        # their differentiable identities are tracked directly rather than cached under struct identities.
+        # A bare array argument may change on every launch with the same compiled key. Track it here without
+        # modifying the cached lists of struct members.
         for arg_meta, arg in zip(kernel.arg_metas, args):
-            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)) and arg.has_grad():
+            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 array_id = id(arg._unwrap() if isinstance(arg, qd.Tensor) else arg)
-                entry.grad_arrays_used.add(array_id)
-                if (arg_meta.name,) in paths_written:
-                    entry.grad_arrays_written.add(array_id)
+                self._arrays_used_by_entry.add(array_id)
+                is_written = (arg_meta.name,) in paths_written
+                if is_written:
+                    arrays_written = [*arrays_written, arg]
+                if arg.has_grad():
+                    entry.grad_arrays_used.add(array_id)
+                    if is_written:
+                        entry.grad_arrays_written.add(array_id)
         # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
         with self.paused(), no_read_guard():
             for array in arrays_written:
