@@ -58,10 +58,10 @@ class Rigid(Kinematic["RigidEntity"]):
         Restitution coefficient in collision coupling. Should be between 0 and 1. Default is 0.0. The coupling with SPH
         liquids depends on none of these three parameters.
     sph_drop_retention : float, optional
-        Dimensionless resistance to sliding for isolated SPH droplets on this surface in the legacy coupler.
-        The tangential force limit is this coefficient times surface tension times the diameter of a sphere
-        of the particle's volume. It approximates contact angle hysteresis and depends on both materials.
-        The default 0 disables retention. Resolved layers use the liquid's slip length instead.
+        Dimensionless resistance to sliding for isolated SPH droplets on this surface in the legacy coupler. The
+        tangential force limit is this coefficient times surface tension times the diameter of a sphere of the
+        particle's volume. It approximates contact angle hysteresis and depends on both materials. The default 0
+        disables retention. Resolved layers use the liquid's slip length instead.
     sdf_cell_size : float, optional
         Cell size in SDF grid in meters. Defines grid resolution. Default is 0.005.
     sdf_min_res : int, optional

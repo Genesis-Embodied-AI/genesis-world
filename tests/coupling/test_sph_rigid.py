@@ -101,8 +101,8 @@ def test_liquid_removal_inside_entities(n_envs):
         ),
         material=gs.materials.SPH.Liquid(),
     )
-    # The bottom layer rests exactly half a spacing above this floor. Only the ball and tilted box
-    # should displace any liquid, even when storing the resting height rounds it down.
+    # The bottom layer rests exactly half a spacing above this floor. Only the ball and tilted box should displace any
+    # liquid, even when storing the resting height rounds it down.
     scene.add_entity(
         gs.morphs.Box(
             pos=(0.0, 0.0, -0.5 * PARTICLE_SIZE),
@@ -144,8 +144,8 @@ def test_liquid_removal_inside_entities(n_envs):
     is_removed = ~liquid.get_particles_active().bool()
     assert_equal(is_removed[is_far], ((ball_gaps < 0.0) | (box_gaps < 0.0))[is_far])
 
-    # The liquid grid must include every active particle and skip the ones removed at build,
-    # even when the moving surface grid is prepared concurrently.
+    # The liquid grid must include every active particle and skip the ones removed at build, even when the moving
+    # surface grid is prepared concurrently.
     scene.step()
     grid = scene.sph_solver.sph_state.hash_grid
     slots = qd_to_torch(grid.particles_slot_idx, transpose=True).reshape(is_removed.shape)
@@ -195,9 +195,9 @@ def test_impact_reaction(show_viewer):
     )
     scene.build(n_envs=5)
 
-    # The pair has room to approach either surface. A single particle touches the descending box from either
-    # side of its bottom face. In the last two gaps the walls alone bring a drop above rest density,
-    # whether it has a distant neighbor inside its support or none at all.
+    # The pair has room to approach either surface. A single particle touches the descending box from either side of its
+    # bottom face. In the last two gaps the walls alone bring a drop above rest density, whether it has a distant
+    # neighbor inside its support or none at all.
     narrow_gap = 0.25 * PARTICLE_SIZE
     offset = 0.2 * PARTICLE_SIZE
     box.set_pos((0.0, 0.0, narrow_gap + 0.5 * SIDE), envs_idx=[3, 4])
@@ -230,8 +230,8 @@ def test_impact_reaction(show_viewer):
     # The pressure solve must not eject the pair sideways with more energy than the incoming box
     assert (box_vel[4].square().sum() + ratio[4] * drop_vel[4].square().sum() <= SPEED**2).all()
 
-    # A plate traveling more than a spacing reaches the nearer drop in this
-    # step. It must exchange momentum before it crosses the drop's center.
+    # A plate traveling more than a spacing reaches the nearer drop in this step. It must exchange momentum before it
+    # crosses the drop's center.
     scene.reset()
     speed = 1.25 * PARTICLE_SIZE / scene.dt
     box.set_pos((0.0, 0.0, 3 * GAP + 0.5 * SIDE))
@@ -251,8 +251,8 @@ def test_impact_reaction(show_viewer):
     assert_equal(vz[3:], 0.0)
     assert_allclose(box.get_vel()[:, 2] + ratio * vz, -speed, atol=1e-5)
 
-    # Off-center impact transfers angular momentum about the center of the box.
-    # The velocity of the contact point includes the resulting rotation.
+    # Off-center impact transfers angular momentum about the center of the box. The velocity of the contact point
+    # includes the resulting rotation.
     scene.reset()
     arm = 0.5 * PARTICLE_SIZE
     speed = 1.75 * PARTICLE_SIZE / scene.dt
@@ -267,8 +267,8 @@ def test_impact_reaction(show_viewer):
     assert_allclose(vz, box.get_vel()[:, 2] - arm * spin, atol=1e-5)
     assert_allclose(spin, 6 * arm * ratio * vz / SIDE**2, atol=1e-5)
 
-    # Symmetric drops strike opposite faces. The box has no net recoil, so neither
-    # particle can keep moving through its face by borrowing the other's inertia.
+    # Symmetric drops strike opposite faces. The box has no net recoil, so neither particle can keep moving through its
+    # face by borrowing the other's inertia.
     scene.reset()
     height = 3 * GAP + 0.5 * SIDE
     box.set_pos((0.0, 0.0, height))
@@ -282,8 +282,8 @@ def test_impact_reaction(show_viewer):
     assert (z[:, 1] >= 0.5 * SIDE).all()
     assert_allclose(box.get_vel()[:, 2], 0.0, atol=1e-5)
 
-    # A drop leaving the underside of a sliding box has no wall pressure to extrapolate.
-    # It must accelerate freely, without taking any tangential motion from the box.
+    # A drop leaving the underside of a sliding box has no wall pressure to extrapolate. It must accelerate freely,
+    # without taking any tangential motion from the box.
     scene.reset()
     scene.sph_solver.set_gravity((0.0, 0.0, -9.81))
     drop.set_particles_active([[True, False]] * 5)
@@ -347,8 +347,8 @@ def test_viscous_wall(slip_length, fixed, show_viewer, tol):
     pos = liquid.get_particles_pos()
     near = pos[..., 2] < PARTICLE_SIZE
     if fixed:
-        # At half a spacing the plane integral of the cubic kernel is 0.4875 / d. With
-        # no plate recoil the tangential velocity follows the implicit diffusion step.
+        # At half a spacing the plane integral of the cubic kernel is 0.4875 / d. With no plate recoil the tangential
+        # velocity follows the implicit diffusion step.
         liquid.set_velocity((SPEED, 0.0, 0.0))
         scene.step()
         speed = liquid.get_particles_vel()[:, 0]
@@ -360,8 +360,8 @@ def test_viscous_wall(slip_length, fixed, show_viewer, tol):
         assert_allclose(speed[~near], SPEED, atol=tol)
         return
 
-    # A translating plate accelerates the first layer and takes the opposite impulse. A liquid
-    # already moving with the plate has no shear. A spinning plate transfers angular momentum.
+    # A translating plate accelerates the first layer and takes the opposite impulse. A liquid already moving with the
+    # plate has no shear. A spinning plate transfers angular momentum.
     plate.set_dofs_velocity([SPEED, 0.0, 0.0, 0.0, 0.0, 0.0], envs_idx=[0, 1])
     plate.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 1.0], envs_idx=2)
     liquid.set_velocity((SPEED, 0.0, 0.0), envs_idx=1)
@@ -503,8 +503,8 @@ def test_eccentric_drop_impact(integrator, show_viewer, tol):
     )
     scene.build(n_envs=2)
 
-    # A single drop turns the near edge away. The pair strikes opposite
-    # faces at the same offset, so their reactions cancel on the box.
+    # A single drop turns the near edge away. The pair strikes opposite faces at the same offset, so their reactions
+    # cancel on the box.
     x = SIDE / 2 + 1e-8
     drops.set_particles_active([[True, False]], envs_idx=0)
     drops.set_particles_pos([[[x, OFFSET, 0.0], [-x, OFFSET, 0.0]]] * 2)
@@ -578,8 +578,8 @@ def test_rotating_box_grazing_drop(show_viewer, tmp_path, use_mesh):
         ),
     )
     scene.build(n_envs=2)
-    # Both drops start with zero normal speed. The face turns into the first
-    # path during the step and away from the second.
+    # Both drops start with zero normal speed. The face turns into the first path during the step and away from the
+    # second.
     box.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 20.0])
     drop.set_particles_pos([[[SIDE / 2 + 0.00002, 0.0, 0.0]]] * 2)
     drop.set_particles_vel([[[0.0, speed, 0.0]] for speed in (-1.0, 1.0)])
@@ -644,9 +644,8 @@ def test_late_film_compression(show_viewer):
     scene.build(n_envs=2)
     offsets = (-0.00145, 0.00145)
     water.set_particles_pos([[[x, y, 0.0018] for x in offsets for y in offsets]] * 2)
-    # This layer has an unloaded width of 3.722 mm. Both gaps exceed it at midstep.
-    # Only the second plate compresses the layer before the end of the step. The
-    # particles stay clear of both faces, so only the film can slow that plate.
+    # This layer has an unloaded width of 3.722 mm. Both gaps exceed it at midstep. Only the second plate compresses the
+    # layer before the end of the step. The particles stay clear of both faces, so only the film can slow that plate.
     box.set_dofs_velocity([[0.0, 0.0, speed, 0.0, 0.0, 0.0] for speed in (-0.25, -0.5)])
     scene.step()
 
@@ -791,9 +790,9 @@ def test_box_impact_near_floor(show_viewer, floor_first, gap):
         ),
     )
     scene.build(n_envs=2)
-    # Below two spacings the pair is a film candidate, but a single drop cannot span this gap.
-    # Both paths reach the box and travel less than their initial distance to the floor.
-    # Only the drop and the free box exchange momentum as the drop reaches its underside.
+    # Below two spacings the pair is a film candidate, but a single drop cannot span this gap. Both paths reach the box
+    # and travel less than their initial distance to the floor. Only the drop and the free box exchange momentum as the
+    # drop reaches its underside.
     drop.set_particles_pos([[[0.0, 0.0, gap - 0.0019]]] * 2)
     drop.set_particles_vel([[[speed, 0.0, SPEED]] for speed in (0.0, 1.6)])
     scene.step()
@@ -863,8 +862,8 @@ def test_squeeze_backing_plate(show_viewer, tol, backing_first):
     drop.set_particles_pos([[0.0, 0.0, 0.0014]])
     scene.step()
 
-    # With parallel faces the two squeeze impulses cancel on the centered drop. The moving
-    # plate alone recoils, losing the impulse carried by the drop's compression mode.
+    # With parallel faces the two squeeze impulses cancel on the centered drop. The moving plate alone recoils, losing
+    # the impulse carried by the drop's compression mode.
     expected = -SPEED / (1.0 + drop.get_mass() / box.get_mass())
     assert_allclose(box.get_vel()[2], expected, atol=tol)
 
@@ -921,11 +920,9 @@ def test_squeezed_drop_energy(show_viewer, rho, n_drops):
             surface_tension=0.0,
         ),
     )
-    # A drop near the edge of the descending box can flow out of the gap.
-    # There is no external work and the drop starts unloaded. The light box
-    # also checks that the solver does not give a lone drop added liquid mass.
-    # On a line of drops, the two end particles drain first. Their neighbors
-    # then lose pressure support while still sampling both walls.
+    # A drop near the edge of the descending box can drain out of the gap. It starts unloaded and no external work is
+    # done. A light box exposes any added liquid mass assigned to a lone drop. In a row of drops, the ends drain first
+    # and their neighbors lose pressure support while still sampling both walls.
     offsets = (0.0009, 0.0015, 0.0018) if n_drops == 1 else (0.001,)
     scene.build(n_envs=len(offsets))
     y = (np.arange(n_drops) - n_drops // 2) * PARTICLE_SIZE
@@ -969,8 +966,8 @@ def test_repeatable_impact(show_viewer, tmp_path):
             size=(0.08, 0.08, 0.04),
         ),
     )
-    # The box meets the stop after entering the liquid. Both the pressure reaction and the
-    # rigid contact solve then feed the next step of the liquid.
+    # The box meets the stop after entering the liquid. Both the pressure reaction and the rigid contact solve then feed
+    # the next step of the liquid.
     stop = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0554, 0.0, 0.09),
@@ -1018,8 +1015,8 @@ def test_repeatable_impact(show_viewer, tmp_path):
             for values, reference in zip(state, previous, strict=True):
                 assert_equal(values, reference)
 
-    # Resume in the middle of the impact, across a recording chunk boundary.
-    # The pressure history and the reaction on the box must survive the seek.
+    # Resume in the middle of the impact, across a recording chunk boundary. The pressure history and the reaction on
+    # the box must survive the seek.
     trajectory = gs.Scene.load_trajectory(path)
     # Reset records the state it leaves behind, then the run has 12 steps and a final frame
     assert len(trajectory) == 14
@@ -1087,8 +1084,8 @@ def test_confined_liquid_layers(dt, show_viewer, tol):
     )
     scene.build(n_envs=3)
 
-    # Fill the slit in the last two environments. Move the top layer aside in
-    # the first one, leaving an air gap wider than the entire lid travel.
+    # Fill the slit in the last two environments. Move the top layer aside in the first one, leaving an air gap wider
+    # than the entire lid travel.
     pos = liquid.get_particles_pos()
     pos[:, :, 2] -= 0.04 - GAP / 2
     upper = pos[0, :, 2] > GAP / 2
@@ -1099,9 +1096,8 @@ def test_confined_liquid_layers(dt, show_viewer, tol):
     lid.set_dofs_velocity([[0.0, 0.0, -speed, 0.0, 0.0, 0.0] for speed in speeds])
     scene.step()
 
-    # With no initial compression the first acoustic impulse in a filled slit is
-    # proportional to the closing speed. A spherical contact patch instead
-    # shrinks with the speed and loses the linear response at first touch.
+    # With no initial compression the first acoustic impulse in a filled slit is proportional to the closing speed. A
+    # spherical contact patch instead shrinks with the speed and loses the linear response at first touch.
     vel = lid.get_vel()
     assert_allclose(vel[1, 2] + SPEED, 2.0 * vel[2, 2] + SPEED, rtol=0.01)
 
@@ -1161,8 +1157,8 @@ def test_fixed_wall_pair(show_viewer, tol):
     )
     scene.build()
 
-    # Each wall stops only the incoming component. Swap the particles to exercise the transition
-    # between one and two surfaces without carrying contact geometry over to the next step.
+    # Each wall stops only the incoming component. Swap the particles to exercise the transition between one and two
+    # surfaces without carrying contact geometry over to the next step.
     positions = torch.tensor([[GAP, -0.06, GAP], [0.08, 0.06, GAP]], device=gs.device, dtype=gs.tc_float)
     velocity = torch.tensor([[-0.3, 0.2, -0.5], [-0.3, 0.2, -0.5]], device=gs.device, dtype=gs.tc_float)
     expected = torch.tensor([[0.0, 0.2, 0.0], [-0.3, 0.2, 0.0]], device=gs.device, dtype=gs.tc_float)
@@ -1174,8 +1170,8 @@ def test_fixed_wall_pair(show_viewer, tol):
         positions = positions.flip(0)
         expected = expected.flip(0)
 
-    # A drop can start outside the contact layer and still cross a face in one step.
-    # Only the first drop reaches the floor. Keep the tangential displacement of both.
+    # A drop can start outside the contact layer and still cross a face in one step. Only the first drop reaches the
+    # floor. Keep the tangential displacement of both.
     drops.set_particles_pos([[0.08, -0.06, 0.012], [0.08, 0.06, 0.012]])
     drops.set_particles_vel([[0.0, 0.2, -16.0], [0.0, 0.2, -8.0]])
     scene.step()
@@ -1184,8 +1180,8 @@ def test_fixed_wall_pair(show_viewer, tol):
     scene.step()
     assert (drops.get_particles_pos()[:, 2] >= -tol * PARTICLE_SIZE).all()
 
-    # Start beyond both walls' kernel support. The first path crosses the corner
-    # and the full wall thickness. The other passes just beyond the floor edge.
+    # Start beyond both walls' kernel support. The first path crosses the corner and the full wall thickness. The other
+    # passes just beyond the floor edge.
     drops.set_particles_pos([[0.08, -0.06, 0.06], [0.08, 0.19, 0.06]])
     drops.set_particles_vel([[-140.0, 0.2, -120.0], [0.0, -0.2, -120.0]])
     scene.step()
@@ -1205,8 +1201,8 @@ def test_fixed_wall_pair(show_viewer, tol):
     ],
 )
 def test_swept_mesh_contact(show_viewer, tmp_path, tol, n_drops, rho, offset, height, speed, use_mesh):
-    # Check the same point response in the contact layer and on a long sweep
-    # crossing the whole plate in one step from outside the pressure kernel.
+    # Check the same point response in the contact layer and on a long sweep crossing the whole plate in one step from
+    # outside the pressure kernel.
     spacing = 0.01
     dt = 0.003
     size = (0.14 if height < spacing else 0.06, 0.06, 0.008)
@@ -1308,8 +1304,8 @@ def test_fixed_wall_seam(show_viewer, tol, tmp_path, layered):
         show_viewer=show_viewer,
     )
     if layered:
-        # The lower plate comes first in the mesh. The sweep crosses both plates,
-        # with more than a subgroup of candidate triangles in a single cell.
+        # The lower plate comes first in the mesh. The sweep crosses both plates, with more than a subgroup of candidate
+        # triangles in a single cell.
         plate = trimesh.creation.box(extents=(0.36, 0.36, 0.006))
         for _ in range(3):
             plate = plate.subdivide()
@@ -1342,8 +1338,8 @@ def test_fixed_wall_seam(show_viewer, tol, tmp_path, layered):
     )
     scene.build(n_envs=32)
 
-    # Sweep through the whole plate along its triangulation seams. Both adjacent
-    # triangles can reject the same point if each rounds a separate intersection.
+    # Sweep through the whole plate along its triangulation seams. Both adjacent triangles can reject the same point if
+    # each rounds a separate intersection.
     x = torch.linspace(0.005, 0.16, 32, dtype=gs.tc_float, device=gs.device)
     for sign in (-1, 1):
         pos = torch.stack((x, sign * x, torch.full_like(x, 0.06)), dim=-1)[:, None, :]
@@ -1413,13 +1409,13 @@ def test_plane_contacts(show_viewer, tol):
     # Clipping the half-space to the liquid domain must leave the plane's contact normal vertical
     assert_allclose(drop.get_particles_vel()[0], 0.0, atol=tol)
     assert_allclose(drop.get_particles_pos()[0], pos[0], atol=tol * PARTICLE_SIZE)
-    # The second drop is squeezed between nearly parallel faces. The reaction must slow the box
-    # without launching it as the two normals approach opposite directions.
+    # The second drop is squeezed between nearly parallel faces. The reaction must slow the box without launching it as
+    # the two normals approach opposite directions.
     assert -SPEED < box.get_vel()[2] < 0.0
     assert drop.get_particles_vel()[1, 1] > 0.0
 
-    # A film already in a narrow gap starts unloaded. Closing the gap stores compression, which
-    # unloads when the box stops. Moving the sample to another gap must discard that history.
+    # A film already in a narrow gap starts unloaded. Closing the gap stores compression, which unloads when the box
+    # stops. Moving the sample to another gap must discard that history.
     scene.reset()
     box.set_quat((1.0, 0.0, 0.0, 0.0))
     drop.set_particles_pos(pos)

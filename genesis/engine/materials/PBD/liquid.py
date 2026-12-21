@@ -20,8 +20,8 @@ class Liquid(Base["PBDParticleEntity"]):
         The rest density of the fluid in kg/m³. Default is 1000.0.
     sampler : str, optional
         Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' fits a grid to the bounds. 'regular-min-volume'
-        also keeps each cell at least one particle volume. 'random' draws particles uniformly.
+        cost of a slower first sampling of each shape, cached afterwards. 'regular' fits a grid to the bounds.
+        'regular-min-volume' also keeps each cell at least one particle volume. 'random' draws particles uniformly.
     density_relaxation : float, optional
         Relaxation factor for solving the density constraint. Default is 0.2.
     viscosity_relaxation : float, optional

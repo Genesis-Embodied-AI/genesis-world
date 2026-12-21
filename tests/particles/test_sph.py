@@ -124,15 +124,15 @@ def test_pressure_diagonal_dense_cells(show_viewer):
     )
     scene.build(n_envs=2)
 
-    # Pack three sites per axis into the first cell and one into its neighbor. The four occupancy
-    # counts (27, 9, 3 and 1) exercise one, two and more than two rows of an eight-lane walk.
+    # Pack three sites per axis into the first cell and one into its neighbor. The four occupancy counts (27, 9, 3 and
+    # 1) exercise one, two and more than two rows of an eight-lane walk.
     pos = tensor_to_array(liquid.get_particles_pos())
     pos[0] = 0.003 + 0.58 * (pos[0] - pos[0].min(axis=0))
     liquid.set_particles_pos(pos)
     get_sph_density(scene, liquid.n_particles)
 
-    # With no walls in reach, the diagonal is the squared norm of the particle's constraint gradient
-    # plus those of its neighbors. Evaluate the cubic spline over all pairs without the hash grid.
+    # With no walls in reach, the diagonal is the squared norm of the particle's constraint gradient plus those of its
+    # neighbors. Evaluate the cubic spline over all pairs without the hash grid.
     particles = scene.sph_solver.sph_state.particles_reordered
     ordered = qd_to_numpy(particles.pos, transpose=True)
     offset = ordered[:, :, None] - ordered[:, None, :]
@@ -392,17 +392,16 @@ def test_divergence_pulse_energy(show_viewer, max_iters):
     )
     scene.build()
 
-    # Start slightly below rest density so only the divergence solve acts.
-    # Overlapping constraints on an inward pulse must not add kinetic energy.
+    # Start slightly below rest density so only the divergence solve acts. Overlapping constraints on an inward pulse
+    # must not add kinetic energy.
     pos = liquid.get_particles_pos() * 1.01
     liquid.set_particles_pos(pos)
     if max_iters == 1:
         offset = pos - pos.mean(dim=-2, keepdim=True)
         vel = -offset * (-0.5 * (offset / PARTICLE_SIZE).square().sum(dim=-1, keepdim=True)).exp()
     else:
-        # Apply the negative of one central pressure impulse. All neighbors lie on
-        # the outer branch of the cubic spline, where its derivative scales as
-        # (2 - r / spacing)^2. The exact projection leaves the liquid at rest.
+        # Apply the negative of one central pressure impulse. All neighbors lie on the outer branch of the cubic spline,
+        # where its derivative scales as (2 - r / spacing)^2. The exact projection leaves the liquid at rest.
         center = pos[(pos - pos.mean(dim=0)).square().sum(dim=-1).argmin()]
         offset = pos - center
         distance = offset.norm(dim=-1, keepdim=True)
@@ -451,8 +450,8 @@ def test_divergence_velocity_scaling(show_viewer, tol):
     )
     scene.build(n_envs=2)
 
-    # Only the central particle has a full neighborhood. One divergence iteration projects out its compression,
-    # so scaling the incoming velocity scales the result by the same factor, even for small corrections.
+    # Only the central particle has a full neighborhood. One divergence iteration projects out its compression, so
+    # scaling the incoming velocity scales the result by the same factor, even for small corrections.
     pos = liquid.get_particles_pos()
     vel = -pos
     vel[1] /= SCALE
@@ -462,9 +461,8 @@ def test_divergence_velocity_scaling(show_viewer, tol):
     assert vel_next[0].norm() < vel[0].norm()
     assert_allclose(vel_next[1] * SCALE, vel_next[0], atol=tol * PARTICLE_SIZE)
 
-    # Spread one lattice until even its centre has only the six axial neighbors.
-    # It now has room to compress. The other environment still needs projection.
-    # Swap the lattices to exercise both transitions in the sorted particle data.
+    # Spread one lattice until even its centre has only the six axial neighbors. It now has room to compress. The other
+    # environment still needs projection. Swap the lattices to exercise both transitions in the sorted particle data.
     for i_sparse in range(2):
         i_dense = 1 - i_sparse
         mixed_pos = pos.clone()
@@ -520,8 +518,8 @@ def test_wall_pressure_work(show_viewer):
     pressure = qd_to_numpy(state.p, transpose=True)[0]
     rho = qd_to_numpy(state.rho, transpose=True)[0]
     source = qd_to_numpy(state.dfsph_source, transpose=True)[0]
-    # The initial velocity divergence is below the divergence solver tolerance,
-    # leaving a single pressure solve. Its force and compression must be adjoints.
+    # The initial velocity divergence is below the divergence solver tolerance, leaving a single pressure solve. Its
+    # force and compression must be adjoints.
     velocity_work = np.sum((end - tensor_to_array(vel)) * end)
     rho0 = liquid.material.rho
     pressure_work = np.sum(pressure * (source - rho / rho0)) / rho0
@@ -531,8 +529,8 @@ def test_wall_pressure_work(show_viewer):
 
 @pytest.mark.required
 def test_flat_surface_tension(show_viewer):
-    # A flat interface meets the walls at right angles. Its curvature and capillary force vanish
-    # everywhere, including the contact line. With no gravity the liquid stays at rest.
+    # A flat interface meets the walls at right angles. Its curvature and capillary force vanish everywhere, including
+    # the contact line. With no gravity the liquid stays at rest.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=5e-4,
@@ -568,8 +566,8 @@ def test_flat_surface_tension(show_viewer):
 
 @pytest.mark.required
 def test_regular_sampler_spacing(show_viewer):
-    # Rounding the layer counts up can compress the liquid. A uniform pressure error
-    # across the interior can accelerate a stationary free surface even before gravity acts.
+    # Rounding the layer counts up can compress the liquid. A uniform pressure error across the interior can accelerate
+    # a stationary free surface even before gravity acts.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=5e-4,
@@ -935,16 +933,16 @@ def test_thin_sheet_cohesion(show_viewer, tol):
         for density, z in zip(densities, (-0.01, 0.01))
     ]
     scene.build(n_envs=2)
-    # Opposite surface normals give zero curvature. In the first environment the
-    # pair shares an interface, in the second it is out of kernel range.
+    # Opposite surface normals give zero curvature. In the first environment the pair shares an interface, in the second
+    # it is out of kernel range.
     direction = np.array([0.6, 0.8, 0.0])
     offset = PARTICLE_SIZE * np.array([0.5, 1.5])[:, None, None] * direction
     for drop, sign in zip(drops, (-1, 1)):
         drop.set_particles_pos(sign * offset)
     scene.step()
 
-    # For a cubic kernel of radius R the missing half-space integral per area
-    # is 31 R / 280, and |grad W(R/2)| times the particle volume is 1.5 / (pi R).
+    # For a cubic kernel of radius R the missing half-space integral per area is 31 R / 280, and |grad W(R/2)| times the
+    # particle volume is 1.5 / (pi R).
     radius = 2 * PARTICLE_SIZE
     impulse_density = DT * 2 * TENSION * 280 / (31 * radius) * 1.5 / (np.pi * radius)
     for drop, density, sign in zip(drops, densities, (1, -1)):
@@ -955,8 +953,8 @@ def test_thin_sheet_cohesion(show_viewer, tol):
 
 @pytest.mark.required
 def test_bulk_modulus(show_viewer):
-    # The same small compression gives the same relative density error. Over a step much shorter than the
-    # acoustic crossing time of one particle, the outward acceleration scales as bulk modulus / rest density.
+    # The same small compression gives the same relative density error. Over a step much shorter than the acoustic
+    # crossing time of one particle, the outward acceleration scales as bulk modulus / rest density.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-8,
@@ -1056,8 +1054,8 @@ def test_hydrostatic_refinement(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("paired", [False, True])
 def test_disconnected_pressure(show_viewer, paired):
-    # Compress only the distant pool. Interleave the indices in the paired case so the inner blocks
-    # must join two existing components when we later bring the pools together.
+    # Compress only the distant pool. Interleave the indices in the paired case so the inner blocks must join two
+    # existing components when we later bring the pools together.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.001,

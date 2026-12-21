@@ -262,8 +262,8 @@ def _box_to_particles(p_size, pos, size, sampler):
         p_lower = lower + 0.5 * p_size
         p_upper = upper - 0.5 * p_size
         if sampler == "regular-min-volume":
-            # A wider interval on one axis can compensate for a shorter one on another.
-            # A single layer occupies one particle diameter and belongs at the center.
+            # A wider interval on one axis can compensate for a shorter one on another. A single layer occupies one
+            # particle diameter and belongs at the center.
             single = n_particles_axes == 1
             pitch = np.where(single, p_size, (size - p_size) / np.maximum(n_particles_axes - 1, 1))
             # The cache treats meshes within this relative tolerance as the same geometry
@@ -314,9 +314,9 @@ def box_to_particles(p_size=0.01, pos=(0.0, 0.0, 0.0), size=(1.0, 1.0, 1.0), sam
     size : array_like, shape (3,), optional
         The extents of the box along each axis. Defaults to (1.0, 1.0, 1.0).
     sampler : str, optional
-        'regular' fits a grid to the bounds. 'regular-min-volume' removes layers where necessary to keep
-        the cell volume at least p_size**3. 'pbs-<res>' relaxes a grid using a signed distance field of
-        resolution <res>. The default 'random' draws points uniformly.
+        'regular' fits a grid to the bounds. 'regular-min-volume' removes layers where necessary to keep the cell volume
+        at least p_size**3. 'pbs-<res>' relaxes a grid using a signed distance field of resolution <res>. The default
+        'random' draws points uniformly.
 
     Returns
     -------

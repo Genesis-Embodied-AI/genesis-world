@@ -117,10 +117,9 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
     """
     DFSPH convergence and divergence line search per pressure group and environment.
 
-    Neighboring liquid entities form connected components. Each component takes one pressure step, independently
-    of the other components. Its smallest entity index identifies the group throughout both solves.
-    The exact sums store residual, compression work and squared correction in three slots per group. Serial
-    execution uses the scalar sums instead.
+    Each connected component of neighboring liquid entities takes an independent pressure step. Its smallest entity
+    index identifies it in both solves. Each component has three exact sums for residual, compression work and squared
+    correction. Serial execution uses scalar sums.
     """
 
     sums: ExactSums = field(opt_in=True)
@@ -176,8 +175,8 @@ class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS))
     film_boundaries_idx: qd.Tensor = field((int, 2), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     # Compression of a liquid film or isolated drop in units of speed, with elastic energy m v^2 / 2
     drop_compression_speed: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
-    # Defer the split between normal compression and bulk flow until the
-    # liquid volume is known, after the neighbor reduction.
+    # Defer the split between normal compression and bulk flow until the liquid volume is known, after the neighbor
+    # reduction.
     film_gradient: qd.Tensor = field(float)
     film_gap: qd.Tensor = field(float)
     film_speed: qd.Tensor = field(float)
@@ -211,8 +210,8 @@ class SPHState(Data, kind=DataKind.STATE):
     particles_is_near_boundary_reordered: qd.Tensor = field(bool, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
     # Each lane remembers the cells in which it found a neighbor at the start of the substep
     neighbor_cells: qd.Tensor = field(int, shape=(PARTICLES, NEIGHBOR_LANES, ENVS), kind=DataKind.SCRATCH)
-    # The wall extension maps particle pressures to walls by normalized kernel weights.
-    # Its transpose distributes the normal velocity back to the same constraints.
+    # The wall extension maps particle pressures to walls by normalized kernel weights. Its transpose distributes the
+    # normal velocity back to the same constraints.
     wall_grad: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
     inv_weight: qd.Tensor = field(float, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
     wall_rate: qd.Tensor = field(float, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
@@ -328,9 +327,9 @@ class SPHSolver(ParticleSolver):
         use_exact_sums = is_opted_in(SPHState.envs_solve.sums)
         sizes = dict(envs=self.n_envs_, particles=self._n_particles)
         hash_grid_values = dict(cell_size=self._hash_grid_cell_size, grid_res=self._hash_grid_res)
-        # A single environment keeps adjacent particles contiguous. More lanes hide the latency of the
-        # neighbor and boundary walks even beyond one particle per core. Keep the existing reduction order
-        # for batches, where the environment index runs fastest.
+        # A single environment keeps adjacent particles contiguous. More lanes hide the latency of the neighbor and
+        # boundary walks even beyond one particle per core. Keep the existing reduction order for batches, where the
+        # environment index runs fastest.
         cooperative_limit = get_gpu_core_count() * (4 if self.n_envs_ == 1 else 1)
         self.sph_config = SPHConfig(
             is_domain_thin=self.is_active
@@ -371,9 +370,8 @@ class SPHSolver(ParticleSolver):
             else True,
         )
         wall_radius = 0.8572396575970038 * self._support_radius
-        # The pressure quadrature uses the wall radius. Normalize its projection
-        # onto the first liquid layer so the Navier shear retains the original
-        # liquid kernel's planar weight at half a spacing.
+        # The pressure quadrature uses the wall radius. Normalize its projection onto the first liquid layer so the
+        # Navier shear retains the original liquid kernel's planar weight at half a spacing.
         q = 0.5 * self._particle_size / wall_radius
         wall_weight = (1.4 - 8.0 * q**2 + 24.0 * q**4 - 19.2 * q**5) / wall_radius
         self.register_errors(
@@ -397,8 +395,8 @@ class SPHSolver(ParticleSolver):
                     2.0 ** np.array([exp_min, exp_min + 32.0], dtype=gs.np_float)
                 )
         info_values = {}
-        # Regularize wall impulses at the grid scale. Use the same compliance for the density solve
-        # only when the material leaves the bulk modulus unspecified.
+        # Regularize wall impulses at the grid scale. Use the same compliance for the density solve only when the
+        # material leaves the bulk modulus unspecified.
         impulse_compliance = (self.substep_dt / (5.0 * self._particle_size)) ** 2
         viscosity_eps = 0.01 * self._support_radius**2
         if self.is_active:
@@ -409,9 +407,8 @@ class SPHSolver(ParticleSolver):
                 particle_volume=self._particle_volume,
                 drop_diameter=(6.0 * self._particle_volume / math.pi) ** (1.0 / 3.0),
                 sheet_volume=(2.0 + 8.0 * (1.0 - math.sqrt(0.5)) ** 3) / math.pi,
-                # A square lattice of one layer contributes 0.700603283
-                # at its centre. At half a spacing to each wall, each cubic
-                # half-space must supply half the remaining volume.
+                # A square lattice of one layer contributes 0.700603283 at its centre. At half a spacing to each wall,
+                # each cubic half-space must supply half the remaining volume.
                 shear_scale=0.4875 / (self._particle_size * wall_weight),
                 wall_radius=wall_radius,
                 wall_w_norm=8.0 / np.pi / wall_radius**3,
@@ -420,9 +417,8 @@ class SPHSolver(ParticleSolver):
                 W_DIST_MIN=1e-5,
                 viscosity_eps=viscosity_eps,
                 # The color gradient of the particles deeper than the first two layers below the free surface is noise,
-                # whose direction would corrupt the curvature (see func_task_compute_non_pressure_forces)
-                # Integrating the missing half-space of the cubic kernel over
-                # depth gives pi times its third moment, 31 R / 280.
+                # whose direction would corrupt the curvature (see func_task_compute_non_pressure_forces) Integrating
+                # the missing half-space of the cubic kernel over depth gives pi times its third moment, 31 R / 280.
                 inv_cohesion_length=280.0 / (31.0 * self._support_radius),
                 surface_normal_min=0.2 / self._support_radius,
                 density_err_tol=density_err_tol,
@@ -917,8 +913,8 @@ def func_join_pressure_groups(i_hi: int, i_lo: int, i_b: int, sph_state: SPHStat
     for _ in range(i_hi):
         if upper > lower:
             previous = qd.atomic_min(sph_state.envs_solve.parent_idx[upper, i_b], lower)
-            # If another edge already linked this entity, preserve both links by joining the previous
-            # parent to the new one. The larger endpoint strictly decreases on every retry.
+            # If another edge already linked this entity, preserve both links by joining the previous parent to the new
+            # one. The larger endpoint strictly decreases on every retry.
             if previous == upper:
                 upper = lower
             else:
@@ -953,9 +949,9 @@ def func_for_all_neighbors(
     pos_i = sph_state.particles_reordered.pos[i_p_, i_b]
     cell_i = func_hash_pos_to_cell(pos_i, sph_state.hash_grid)
     base = func_hash_wrap_cell(cell_i - 1, sph_state.hash_grid)
-    # The density pass records one bit per cell of the 3 x 3 x 3 stencil in which this lane found
-    # a neighbor. Positions and cell ordering stay fixed through both solves. Visiting the set bits
-    # in order preserves the accumulation order, even when a slot contains several rows of particles.
+    # The density pass records one bit per cell of the 3 x 3 x 3 stencil in which this lane found a neighbor. Positions
+    # and cell ordering stay fixed through both solves. Visiting the set bits in order preserves the accumulation order,
+    # even when a slot contains several rows of particles.
     mask = 0
     n_cells = func_count_distinct_cells(3, sph_state.hash_grid)
     cell_size = sph_state.hash_grid.cell_size[None]
@@ -1059,8 +1055,8 @@ def func_task_compute_non_pressure_forces(
         w_grad_ij = func_cubic_kernel_derivative(
             offset_ij, sph_info.support_radius[None], sph_info.w_norm[None], sph_info.W_DIST_MIN[None]
         )
-        # Weight the neighboring interface area by its projection onto the local tangent plane.
-        # An opposite face of a thin sheet does not sample the curvature of this face.
+        # Weight the neighboring interface area by its projection onto the local tangent plane. An opposite face of a
+        # thin sheet does not sample the curvature of this face.
         unit_i, unit_j = normal_i.normalized(), normal_j.normalized()
         projected_area = qd.max(unit_i.dot(unit_j), 0.0)
         curvature_ij = -vol_j * projected_area * (unit_j - unit_i).dot(w_grad_ij)
@@ -1068,9 +1064,8 @@ def func_task_compute_non_pressure_forces(
             ret.acc + ret.surface_tension_i * curvature_ij / sph_state.particles_reordered.rho[i_p_, i_b] * normal_i
         )
 
-        # On opposite faces of a sheet there is no shared tangent sample
-        # for curvature. Transmit the interfacial stress along the bond
-        # through liquid. The inward normals must point toward each other.
+        # On opposite faces of a sheet there is no shared tangent sample for curvature. Transmit the interfacial stress
+        # along the bond through liquid. The inward normals must point toward each other.
         if (
             sph_state.free_surface[i_p_, i_b]
             and sph_state.free_surface[j_p_, i_b]
@@ -1173,8 +1168,8 @@ def kernel_advect_position(sph_state: SPHState, sph_info: SPHInfo):
 
 @qd.func
 def func_liquid_thickness(inv_weight: float, sph_info: SPHInfo):
-    # A second layer of liquid fills half the missing support of a single
-    # sheet. Only the liquid kernel sum counts toward the layer thickness.
+    # A second layer of liquid fills half the missing support of a single sheet. Only the liquid kernel sum counts
+    # toward the layer thickness.
     coverage = sph_info.particle_volume[None] / inv_weight
     extra = (coverage - sph_info.sheet_volume[None]) / (1.0 - sph_info.sheet_volume[None])
     diameter = sph_info.drop_diameter[None]
@@ -1216,8 +1211,8 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
     """
     Compute the density, the color gradient and the factor of the divergence and density solves of the sorted particles.
 
-    All particles need their kernel normalizers before the second pass builds the
-    diagonal of the pressure system and measures the initial divergence.
+    All particles need their kernel normalizers before the second pass builds the diagonal of the pressure system and
+    measures the initial divergence.
     """
     for i_g, i_b in qd.ndrange(*sph_state.envs_solve.is_solving.shape):
         sph_state.envs_solve.is_solving[i_g, i_b] = True
@@ -1273,10 +1268,9 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             support_radius = sph_info.support_radius[None]
             wall_dist = qd.min((pos - sph_info.boundary.lower[None]).min(), (sph_info.boundary.upper[None] - pos).min())
             is_near_boundary = wall_dist < support_radius
-            # The ghost lattice extends beyond the free surface. Its full volume belongs in
-            # pressure, but filling every ghost with liquid color bends even a flat interface.
-            # At each domain face, extend just enough color to give a right contact angle.
-            # Each face can contribute anywhere between its empty and fully wet gradient.
+            # The ghost lattice extends beyond the free surface. Its full volume belongs in pressure, but filling every
+            # ghost with liquid color bends even a flat interface. At each domain face, extend just enough color to give
+            # a right contact angle. Each face can contribute anywhere between its empty and fully wet gradient.
             surface_normal = wall_volume_grad + ret.normal
             if is_near_boundary:
                 interior_normal = ret.normal
@@ -1298,8 +1292,8 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             inv_weight = sph_info.particle_volume[None] / (sph_info.particle_volume[None] * w_self + ret.volume)
             sph_state.inv_weight[i_p_, i_b] = inv_weight
             sph_state.wall_grad[i_p_, i_b] = wall_volume_grad
-            # Positions stay fixed through both solves. Extrapolate the body force once from the
-            # same weighted centroid that supplies the wall pressure, including the particle itself.
+            # Positions stay fixed through both solves. Extrapolate the body force once from the same weighted centroid
+            # that supplies the wall pressure, including the particle itself.
             sph_state.wall_moment_gravity[i_p_, i_b] = wall_moment_gravity
             pos_sum = ret.pos_sum + w_self * pos
             sph_state.wall_head[i_p_, i_b] = sph_info.gravity[i_b].dot(pos - pos_sum * inv_weight)
@@ -1360,9 +1354,9 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             grad_sum = ret.normal + (1.0 + share_self) * wall_volume_grad
             factor_denom = ret.grad_sq_sum + grad_sum.norm_sqr()
             factor = gs.qd_float(0.0)
-            # A single line of liquid on the sampling lattice has one neighbor on each side. Below
-            # that support, a moving wall can compress a drop against an opposing wall whose gradient
-            # cancels its own. Resolve the individual contacts in that case.
+            # A single line of liquid on the sampling lattice has one neighbor on each side. Below that support, a
+            # moving wall can compress a drop against an opposing wall whose gradient cancels its own. Resolve the
+            # individual contacts in that case.
             has_support = ret.n_neighbors > 0
             if qd.static(sph_config.has_boundary):
                 boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_b]
@@ -1463,11 +1457,11 @@ def func_store_density_error(
     """
     Store what a solve of divergence-free smoothed particle hydrodynamics (DFSPH) cancels for a sorted particle.
 
-    `rhodot_neighbors` is the rate of change of the density due to the neighbors of the particle,
-    and `wall_volume_grad` is the gradient of the kernel volume of the boundaries around it. The
-    divergence solve cancels the positive rate of change of the density, and the density solve the predicted relative
-    density at the end of the substep. The particle gets the stiffness that the next Jacobi iteration applies to cancel
-    it, and adds its error to that of its pressure group, summed for func_update_convergence.
+    `rhodot_neighbors` is the rate of change of the density due to the neighbors of the particle, and `wall_volume_grad`
+    is the gradient of the kernel volume of the boundaries around it. The divergence solve cancels the positive rate of
+    change of the density, and the density solve the predicted relative density at the end of the substep. The particle
+    gets the stiffness that the next Jacobi iteration applies to cancel it, and adds its error to that of its pressure
+    group, summed for func_update_convergence.
     """
     # The walls are at rest, while the moving boundaries carry their own velocity
     i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
@@ -1502,17 +1496,16 @@ def func_store_density_error(
             err_rel = qd.max(err_rel, 0.0)
         err = rho0 * qd.abs(err_rel)
     else:
-        # An underfilled surface particle can approach a wall until its support fills. The density solve accounts
-        # for that remaining space, even when two approaching walls cancel each other's gradients.
-        # Project the total impulse. A compressed sample can expand on the next
-        # pass as its neighbors also react. Release excess pressure in that case.
+        # An underfilled surface particle can approach a wall until its support fills. The density solve accounts for
+        # that remaining space, even when two approaching walls cancel each other's gradients. Project the total
+        # impulse. A compressed sample can expand on the next pass as its neighbors also react. Release excess pressure
+        # in that case.
         kappa = sph_state.divergence_kappa[i_p_, i_b]
         if sph_state.free_surface[i_p_, i_b]:
             rhodot = 0.0
-        # A moving surface contributes an externally imposed rate which the
-        # particles cannot cancel when squeezed between opposing surfaces.
-        # Regularize only the wall contribution to the divergence solve.
-        # A free liquid constraint still cancels compression in one projection.
+        # A moving surface contributes an externally imposed rate which the particles cannot cancel when squeezed
+        # between opposing surfaces. Regularize only the wall contribution to the divergence solve. A free liquid
+        # constraint still cancels compression in one projection.
         compliance = gs.qd_float(0.0)
         relaxation = gs.qd_float(1.0)
         if qd.static(sph_config.has_boundary):
@@ -1561,17 +1554,16 @@ def kernel_predict_velocity(sph_state: SPHState, sph_info: SPHInfo):
                 sph_state.particles_reordered.vel[i_p_, i_b] + dt * sph_state.particles_reordered.acc[i_p_, i_b]
             )
             # The density solve corrects a density error over the substep, which turns the DFSPH factor of the
-            # divergence solve, a velocity correction per density rate, into an acceleration per density error.
-            # The linear equation of state adds the compliance to the pressure diagonal.
+            # divergence solve, a velocity correction per density rate, into an acceleration per density error. The
+            # linear equation of state adds the compliance to the pressure diagonal.
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             inv_sound_speed_sq = sph_info.particles.inv_sound_speed_sq[i_p]
             factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
             sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor / (dt**2 - factor * inv_sound_speed_sq)
 
             rho0 = sph_info.particles.rho0[i_p]
-            # Only unload the previous pressure where the density no longer
-            # supports it. A new compression still needs the velocity predictor
-            # before applying pressure, or the same correction can be counted twice.
+            # Only unload the previous pressure where the density no longer supports it. A new compression still needs
+            # the velocity predictor before applying pressure, or the same correction can be counted twice.
             pressure = sph_state.particles_reordered.p[i_p_, i_b]
             strain = sph_state.particles_reordered.rho[i_p_, i_b] - rho0
             residual = strain - pressure * inv_sound_speed_sq
@@ -1667,8 +1659,8 @@ def func_solver_iteration(
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             kappa_wall = ret.kappa_sum * sph_state.inv_weight[i_p_, i_b]
             wall_dv = qd.Vector.zero(gs.qd_float, 3)
-            # A drop without a pressure constraint has no hydrostatic column to extend into the wall.
-            # Extrapolating gravity there would pull it back toward an overhead surface as it separates.
+            # A drop without a pressure constraint has no hydrostatic column to extend into the wall. Extrapolating
+            # gravity there would pull it back toward an overhead surface as it separates.
             has_hydrostatic_load = is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_b] != 0.0
             if has_hydrostatic_load:
                 kappa_wall = kappa_wall - sph_state.wall_head[i_p_, i_b]
@@ -1702,9 +1694,9 @@ def func_solver_iteration(
                         sph_state.particles_reordered.p[i_p_, i_b] - kappa_i * rho0
                     )
             else:
-                # The compression gradient is the negative adjoint of the velocity response
-                # in the bulk. Measure both terms in particle spacings per second so the
-                # reduction resolves small impulses independently of the world scale.
+                # The compression gradient is the negative adjoint of the velocity response in the bulk. Measure both
+                # terms in particle spacings per second so the reduction resolves small impulses independently of the
+                # world scale.
                 sph_state.divergence_vel[i_p_, i_b] = proposed
                 scale = 1.0 / sph_info.particle_size[None] ** 2
                 work = -kappa_i * sph_state.particles_reordered.dfsph_source[i_p_, i_b] * scale
@@ -1743,9 +1735,8 @@ def func_solver_iteration(
                     norm_sq = sph_state.envs_solve.correction_norm_sq[i_g, i_b]
                     sph_state.envs_solve.compression_work[i_g, i_b] = 0.0
                     sph_state.envs_solve.correction_norm_sq[i_g, i_b] = 0.0
-                # The change in the pressure objective along this direction is
-                # 0.5 * step^2 * norm_sq - step * work. Take its minimizer if a full
-                # Jacobi pass would raise the objective.
+                # The change in the pressure objective along this direction is 0.5 * step^2 * norm_sq - step * work.
+                # Take its minimizer if a full Jacobi pass would raise the objective.
                 step = gs.qd_float(1.0)
                 if not qd_isfinite(work) or not qd_isfinite(norm_sq):
                     qd.atomic_or(sph_state.errno[i_b], SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE)
@@ -1784,11 +1775,10 @@ def func_update_convergence(
     """
     Stop the solve of divergence-free smoothed particle hydrodynamics (DFSPH) of the groups that converged.
 
-    Pressure groups stop independently once their mean density error meets the tolerance.
-    The density solve must first complete its warm start.
-    The error summed by the density rate pass is reset once read, for the next pass. The loop runs on as long as an
-    environment iterates on, for `max_iters` iterations at most. The pass counter already counts the current pass, and
-    the loop flag starts the pass cleared (see func_solver_iteration).
+    Pressure groups stop independently once their mean density error meets the tolerance. The density solve must first
+    complete its warm start. The error summed by the density rate pass is reset once read, for the next pass. The loop
+    runs on as long as an environment iterates on, for `max_iters` iterations at most. The pass counter already counts
+    the current pass, and the loop flag starts the pass cleared (see func_solver_iteration).
     """
     for i_g, i_b in qd.ndrange(*sph_state.envs_solve.is_solving.shape):
         # The density solve counts its warm start among its passes
