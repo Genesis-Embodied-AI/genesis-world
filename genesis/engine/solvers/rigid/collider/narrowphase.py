@@ -2357,10 +2357,11 @@ def func_contact_overlap_axes(
             inward_normal = slope
             offset = depth_origin
             if i_edge < n_verts_clip:
-                corner_clip = polygons[8 + i_edge, :2]
-                edge_clip = polygons[8 + (i_edge + 1) % n_verts_clip, :2] - corner_clip
-                inward_normal = orientation * qd.Vector([-edge_clip[1], edge_clip[0]])
-                offset = -inward_normal.dot(corner_clip)
+                corner_x, corner_y = polygons[8 + i_edge, 0], polygons[8 + i_edge, 1]
+                edge_x = polygons[8 + (i_edge + 1) % n_verts_clip, 0] - corner_x
+                edge_y = polygons[8 + (i_edge + 1) % n_verts_clip, 1] - corner_y
+                inward_normal = orientation * qd.Vector([-edge_y, edge_x])
+                offset = -(inward_normal[0] * corner_x + inward_normal[1] * corner_y)
             n_verts_out = 0
             for i_v in range(n_verts_overlap):
                 x1, y1 = overlap[i_v, 0], overlap[i_v, 1]
