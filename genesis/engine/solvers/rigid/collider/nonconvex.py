@@ -743,10 +743,14 @@ def _func_eval_sub_candidate(
                     out_in_plane = edge_v.cross(tri.normal)
                     if -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2:
                         edge_n = collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]
-                        if face_n_a.dot(edge_n) <= COPLANAR_SEAM_COS:
-                            is_face = False
-                        elif not is_flat_patch and sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm():
-                            is_flat_seam_artifact = True
+                        if is_flat_patch:
+                            # A shallow crease can be the only support. The normal difference resolves small
+                            # angles to first order, whereas the dot product can round to one.
+                            if (face_n_a - edge_n).norm_sqr() > EPS**2:
+                                is_face = False
+                        elif face_n_a.dot(edge_n) > COPLANAR_SEAM_COS:
+                            if sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm():
+                                is_flat_seam_artifact = True
                 # A tilted face has no stationary point inside a planar patch.
                 # The reverse query checks the opposing vertices and edges.
                 if is_flat_patch and is_face:

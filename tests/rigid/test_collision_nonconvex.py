@@ -16,7 +16,7 @@ from genesis.utils import sdf
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.sdf import SDFInfo
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
@@ -240,7 +240,7 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_mesh", [False, True])
-def test_planar_mesh_contact_normals(show_viewer, use_mesh, tol):
+def test_planar_mesh_contact_normals(use_mesh, show_viewer, tol):
     DT = 0.0005
     HALF_SIZE = 0.01
     # The radial triangles of the base share a plane. No edge in the contact patch can
@@ -264,10 +264,10 @@ def test_planar_mesh_contact_normals(show_viewer, use_mesh, tol):
     )
     floor = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(basin,),
             decimate=False,
             convexify=False,
             fixed=True,
-            files=(basin,),
         ),
     )
     size = (2 * HALF_SIZE,) * 3
@@ -278,30 +278,68 @@ def test_planar_mesh_contact_normals(show_viewer, use_mesh, tol):
             convexify=False,
         )
     else:
-        morph = gs.morphs.Box(size=size)
-    box = scene.add_entity(morph)
-    scene.build()
+        morph = gs.morphs.Box(
+            size=size,
+        )
+    box = scene.add_entity(
+        morph,
+    )
+    # The last box approaches the floor at speed but remains separated.
+    poses = np.array(
+        [
+            [0.0, 0.0, 0.00035, 30.0, -15.0],
+            [0.005, 0.0, 0.00005, 30.0, -15.0],
+            [0.005, 0.0, 0.00035, 30.0, -15.0],
+            [0.010, 0.0015, 0.00021, -2.0, -1.0],
+            [0.0, 0.0, -13e-6, 0.0, 0.0],
+        ]
+    )
+    scene.build(n_envs=len(poses))
+    depth = poses[:, 2]
+    quat = gu.xyz_to_quat(np.column_stack((poses[:, 3:], np.zeros(len(poses)))), degrees=True)
+    extent = HALF_SIZE * np.abs(gu.quat_to_R(quat)[:, 2]).sum(axis=1)
+    box.set_qpos(np.column_stack((poses[:, :2], extent - depth, quat)))
+    box.set_dofs_velocity((0.0, 0.0, -0.08, 0.0, 0.0, 0.0), envs_idx=-1)
+    contacts = box.get_contacts(with_entity=floor, force_update=True)
+    valid = contacts["valid_mask"]
+    assert_equal(valid.any(dim=1), depth > 0.0)
+    sign = torch.where(contacts["link_a"][valid] == box.links[0].idx, 1, -1)
+    assert_allclose(sign[:, None] * contacts["normal"][valid], (0.0, 0.0, 1.0), tol=tol)
+    penetration = contacts["penetration"].masked_fill(~valid, 0.0).amax(dim=1)
+    # Depth subtracts heights on the scale of the box. CUDA fp32 loses up to 2.9 nm on the 50 um overlap.
+    assert_allclose(penetration[:-1], depth[:-1], atol=2 * size[2] * torch.finfo(gs.tc_float).eps)
 
-    for x, y, depth, roll, pitch in (
-        (0.0, 0.0, 0.00035, 30.0, -15.0),
-        (0.005, 0.0, 0.00005, 30.0, -15.0),
-        (0.005, 0.0, 0.00035, 30.0, -15.0),
-        (0.010, 0.0015, 0.00021, -2.0, -1.0),
-    ):
-        quat = gu.xyz_to_quat(np.array([roll, pitch, 0.0]), degrees=True)
-        extent = HALF_SIZE * np.abs(gu.quat_to_R(quat)[2]).sum()
-        box.set_qpos((x, y, extent - depth, *quat))
-        contacts = box.get_contacts(with_entity=floor, force_update=True)
-        assert len(contacts["normal"]) > 0
-        sign = torch.where(contacts["link_a"] == box.links[0].idx, 1, -1)
-        assert_allclose(sign[:, None] * contacts["normal"], (0.0, 0.0, 1.0), tol=tol)
-        # Depth subtracts heights on the scale of the box. CUDA fp32 loses up to 2.9 nm on the 50 µm overlap.
-        assert_allclose(contacts["penetration"].max(), depth, atol=2 * size[2] * torch.finfo(gs.tc_float).eps)
 
-    # Even a fast approach leaves separated bodies contact-free until they touch.
-    box.set_qpos((0.0, 0.0, HALF_SIZE + 13e-6, 1.0, 0.0, 0.0, 0.0))
-    box.set_dofs_velocity((0.0, 0.0, -0.08, 0.0, 0.0, 0.0))
-    assert len(box.get_contacts(with_entity=floor, force_update=True)["normal"]) == 0
+@pytest.mark.required
+def test_mesh_vertex_plane_contact(show_viewer, tol):
+    # The pyramid's shallow faces meet at the only point that reaches the plane.
+    mesh = trimesh.creation.revolve(
+        [[0.0, 0.0], [0.05, 0.001], [0.05, 0.05], [0.04, 0.05], [0.04, 0.01], [0.0, 0.01]],
+        sections=4,
+    )
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.12, -0.18, 0.09),
+            camera_lookat=(0.0, 0.0, 0.02),
+        ),
+        show_viewer=show_viewer,
+    )
+    floor = scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    body = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(mesh,),
+            decimate=False,
+            convexify=False,
+        ),
+    )
+    scene.build(n_envs=2)
+    body.set_pos([[0.0, 0.0, -0.0002], [0.0, 0.0, 0.0002]])
+    contacts = body.get_contacts(with_entity=floor, force_update=True)
+    valid = contacts["valid_mask"]
+    assert_equal(valid.any(dim=1), (True, False))
+    assert_allclose(contacts["penetration"][valid].max(), 0.0002, tol=tol)
 
 
 def test_smooth_primitive_rest_depth(show_viewer):
