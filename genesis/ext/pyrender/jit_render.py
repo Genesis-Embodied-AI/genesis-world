@@ -852,7 +852,7 @@ class JITRenderer:
             self.is_blended[i] = material.is_blended
             self.is_wireframe[i] = material.wireframe
             self.is_reflective_floor[i] = primitive.is_floor and not has_floor
-            self.is_transparent[i] = node_list[i].mesh.is_transparent
+            self.is_transparent[i] = primitive.is_transparent
             self.is_marker[i] = node_list[i].mesh.is_marker
             self.is_double_sided[i] = primitive.double_sided
             self.is_transmissive[i] = material.is_transmissive
@@ -1814,13 +1814,12 @@ class JITRenderer:
         primitives : iterable of Primitive
             The primitives whose layers changed. Those that this renderer does not draw are skipped.
         """
-        meshes = set()
         is_shadow_changed = False
         for primitive in primitives:
             i = self._primitive_index.get(primitive)
             if i is not None:
                 self.texture_layers[self.texture_layers_idx[i]] = primitive.texture_layers
-                meshes.add(self.node_list[i].mesh)
+                self.is_transparent[i] = primitive.is_transparent
                 if self.tex_flags[i] & (TexFlags.BASE_COLOR << 8):
                     is_shadow_changed = True
         # The shadow of a base color texture array follows the layers shown (see TRANSPARENT_SHADOW in renderer.py),
@@ -1828,14 +1827,6 @@ class JITRenderer:
         if is_shadow_changed:
             for light_node in self._scene.light_nodes:
                 light_node.light.shadow_map_revision = None
-        # The alpha of the layers shown decides whether a mesh is drawn with the transparent ones, a flag that every
-        # primitive of the mesh carries. It is evaluated once per mesh, since it reads every primitive of the mesh.
-        for mesh in meshes:
-            is_transparent = mesh.is_transparent
-            for mesh_primitive in mesh.primitives:
-                i_p = self._primitive_index.get(mesh_primitive)
-                if i_p is not None:
-                    self.is_transparent[i_p] = is_transparent
 
     def update_buffer(self, primitives, buffer_name, data):
         """Queue the update of one vertex buffer of several primitives, flushed during the next render pass.
