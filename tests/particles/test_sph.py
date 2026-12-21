@@ -346,8 +346,8 @@ def test_regular_sampler_volume(show_viewer, tol):
         ),
     )
     scene.build(n_envs=2)
-    assert fitted.n_particles == 10 * 10 * 17
-    assert liquid.n_particles == 9 * 9 * 16
+    assert fitted.n_particles == 10**2 * 17
+    assert liquid.n_particles == 9**2 * 16
     pos = tensor_to_array(liquid.get_particles_pos())[0]
     pitch = [np.diff(np.unique(axis)).mean() for axis in pos.T]
     # The cell volume is only 27 µL. Allow one part per million for rounding the three pitches and their product.
