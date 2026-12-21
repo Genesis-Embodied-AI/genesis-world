@@ -1057,7 +1057,7 @@ class ChangeLog:
                 state_refresh.is_marked = True
                 self._n_state_refreshes_marked += 1
 
-    def is_stale(self, *items: StateChange | Any, warm_starts_only: bool = False) -> bool:
+    def is_stale(self, *items: StateChange | Any) -> bool:
         """Whether some arrays a refresh of the state writes are stale, to be put back before their next read or write.
 
         Parameters
@@ -1065,14 +1065,8 @@ class ChangeLog:
         *items : StateChange | qd.Tensor
             The arrays, and the categories of the arrays recording their changes in them, every array a refresh of the
             state writes if none.
-        warm_starts_only : bool
-            Check only warm starts, independently of inputs marked stale at the end of a step.
         """
-        return any(
-            refresh.is_stale(self)
-            for refresh in self._state_refreshes_of(items)
-            if not warm_starts_only or not refresh.is_marked_only
-        )
+        return any([state_refresh.is_stale(self) for state_refresh in self._state_refreshes_of(items)])
 
     def _state_refreshes_of(self, items: tuple[StateChange | Any, ...]) -> tuple[_StateRefresh, ...]:
         """Return the refreshes of the arrays of the state and of the categories given, of every one for none."""
@@ -1103,8 +1097,12 @@ class ChangeLog:
             self._state_refreshes_by_changes[items] = state_refreshes
         return state_refreshes
 
-    def refresh_states(self) -> None:
-        """Refresh every array of the state where it is stale, for a reader whose launches go untracked."""
+    def refresh_states(self, *, warm_starts_only: bool = False) -> None:
+        """Refresh every array of the state where it is stale, for a reader whose launches go untracked.
+
+        With 'warm_starts_only', apply the per-environment invalidations before copying a checkpoint. Leave
+        expired inputs and tracked writes for the next step.
+        """
         # A change log whose warm starts were found fresh at this clock, with no array marked stale nor items to
         # refresh, has nothing to refresh (see '_refresh_state')
         if (
@@ -1114,7 +1112,8 @@ class ChangeLog:
         ):
             return
         for state_refresh in self._state_refreshes:
-            self._refresh_state(state_refresh)
+            if not warm_starts_only or (state_refresh.tracker is None and not state_refresh.is_marked_only):
+                self._refresh_state(state_refresh)
         # Every warm start is fresh now, until any change is recorded or a partial write leaves some stale (see
         # '_refresh_state')
         self._warm_starts_fresh_clock = self._clock

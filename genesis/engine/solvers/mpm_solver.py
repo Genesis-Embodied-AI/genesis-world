@@ -28,7 +28,7 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
@@ -766,7 +766,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def load_checkpoint(
         self,
-        checkpoint: SolverCheckpoint,
+        checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,

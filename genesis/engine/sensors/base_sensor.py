@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
-    from genesis.engine.states.solvers import SolverCheckpoint
+    from genesis.engine.states.solvers import SystemCheckpoint
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
     from .sensor_manager import SensorManager
@@ -1592,7 +1592,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
 
     def load_checkpoint(
         self,
-        checkpoint: "SolverCheckpoint",
+        checkpoint: "SystemCheckpoint",
         *,
         boundary_only: bool = False,
         envs_idx: IndexType | None = None,

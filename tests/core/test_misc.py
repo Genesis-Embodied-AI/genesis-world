@@ -983,18 +983,9 @@ def test_changelog_refresh():
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
 
-    # Restored warm starts can be fresh even when the derived arrays are stale.
-    write_array(data.warm_start, sentinel)
-    changelog.restore(is_modified=True, warm_starts_fresh=True)
-    assert changelog.is_modified()
-    assert not changelog.is_stale(warm_starts_only=True)
-    changelog.refresh_states()
-    assert_equal(qd_to_torch(data.warm_start), sentinel)
-
-    # A modified checkpoint without valid warm starts invalidates them in every environment.
+    # Restoring a modified checkpoint invalidates warm starts in every env, while an unmodified restore keeps them fresh
     write_array(data.warm_start, sentinel)
     changelog.restore(is_modified=True)
-    assert changelog.is_stale(warm_starts_only=True)
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 0.0, 0.0])
 

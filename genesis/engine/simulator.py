@@ -44,8 +44,8 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import ChangeLog, StateChange, Subscriber, untracked_launches
-from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SolverCheckpoint
+from .state_change import StateChange, Subscriber, untracked_launches
+from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from genesis.options.surfaces import Surface
 
 
-def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SolverCheckpoint]]) -> None:
+def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
     """Write back the boundary checkpoint of every given solver, then flush the zero-copy writes of the restore on
     Metal."""
     for solver, checkpoint in solvers_checkpoints:
@@ -443,11 +443,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             **self._sensor_manager.arrays,
         }
 
-    @property
-    def checkpoint_logs(self) -> dict[str, ChangeLog]:
-        """Change logs saved alongside the arrays of their owners."""
-        return {type(solver).__name__: solver.changelog for solver in self._active_solvers}
-
     def data(self, kinds: frozenset[DataKind]) -> Iterator[DataItem]:
         """Yield every item of the requested kinds that the simulator, its active systems and its sensors hold.
 
@@ -461,33 +456,38 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             for item in system.data:
                 if isinstance(item, DataItem) and item.kind in kinds:
                     yield item._replace(name=f"{prefix}.{item.name}")
-        for name, log in self.checkpoint_logs.items():
-            if DataKind.DERIVED in kinds:
-                yield ScalarItem(f"Simulator.{name}.is_modified", DataKind.DERIVED, log, ChangeLog.is_modified)
+        if DataKind.DERIVED in kinds:
+            for solver in self._active_solvers:
                 yield ScalarItem(
-                    f"Simulator.{name}.warm_starts_fresh",
+                    f"Simulator.{type(solver).__name__}.is_modified",
                     DataKind.DERIVED,
-                    log,
-                    lambda log: not log.is_stale(warm_starts_only=True),
+                    solver,
+                    lambda solver: solver.changelog.is_modified(),
                 )
-            if DataKind.STATE in kinds:
+        # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_stale')
+        if DataKind.STATE in kinds:
+            for solver in self._active_solvers:
                 yield ScalarItem(
-                    f"Simulator.{name}.is_input_stale", DataKind.STATE, log, lambda log: log.is_stale(StateChange.INPUT)
+                    f"Simulator.{type(solver).__name__}.is_input_stale",
+                    DataKind.STATE,
+                    solver,
+                    lambda solver: solver.changelog.is_stale(StateChange.INPUT),
                 )
 
     def __getstate__(self) -> SimulatorCheckpoint:
         """Return a SimulatorCheckpoint of the simulation, for '__setstate__' to restore."""
+        logs = {}
+        for solver in self._active_solvers:
+            log = solver.changelog
+            log.refresh_states(warm_starts_only=True)
+            logs[type(solver).__name__] = ChangeLogCheckpoint(
+                is_modified=log.is_modified(),
+                is_input_stale=log.is_stale(StateChange.INPUT),
+            )
         return SimulatorCheckpoint(
             steps=self._steps.clone(),
             systems={name: system.__getstate__() for name, system in self.checkpoint_systems.items()},
-            logs={
-                name: ChangeLogCheckpoint(
-                    is_modified=log.is_modified(),
-                    is_input_stale=log.is_stale(StateChange.INPUT),
-                    warm_starts_fresh=not log.is_stale(warm_starts_only=True),
-                )
-                for name, log in self.checkpoint_logs.items()
-            },
+            logs=logs,
         )
 
     def check_checkpoint(self, state: SimulatorCheckpoint) -> None:
@@ -501,8 +501,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             gs.raise_exception(
                 f"The checkpoint holds {sorted(state.systems)} where this scene simulates {sorted(systems)}."
             )
-        logs = self.checkpoint_logs
-        if state.logs.keys() != logs.keys():
+        logs = {type(solver).__name__ for solver in self._active_solvers}
+        if state.logs.keys() != logs:
             gs.raise_exception(f"The checkpoint holds change logs for {sorted(state.logs)}, expected {sorted(logs)}.")
         for name, system in systems.items():
             record = state.systems[name]
@@ -522,11 +522,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for name, system in self.checkpoint_systems.items():
             system.__setstate__(state.systems[name])
         self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
-        for name, log in self.checkpoint_logs.items():
+        for solver in self._active_solvers:
+            name = type(solver).__name__
             saved = state.logs[name]
-            log.restore(saved.is_modified, warm_starts_fresh=saved.warm_starts_fresh)
+            solver.changelog.restore(saved.is_modified, warm_starts_fresh=DataKind.DERIVED in state.systems[name].kinds)
             if saved.is_input_stale:
-                log.mark_stale(StateChange.INPUT)
+                solver.changelog.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -604,7 +605,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver.changelog.mark_stale(StateChange.INPUT)
 
     def _reverse(
-        self, substep_start: int, steps_start: torch.Tensor, checkpoints: list[SolverCheckpoint], record: ReplayRecord
+        self, substep_start: int, steps_start: torch.Tensor, checkpoints: list[SystemCheckpoint], record: ReplayRecord
     ) -> None:
         """
         Run the backward pass of the step starting at the given global substep, from the boundary checkpoints of the

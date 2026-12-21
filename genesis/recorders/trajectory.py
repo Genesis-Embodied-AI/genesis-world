@@ -1,7 +1,4 @@
-"""Log the state of a scene as it steps, one frame per step, and read the log back to seek and replay it.
-
-Trajectories and checkpoints are disposable Genesis exports. No backward compatibility is promised.
-Use the same Genesis revision to record and replay. Exact mode describes the data saved at each step.
+"""Capture standalone debugging reproductions that can be inspected and stepped on another backend.
 
 A trajectory file holds the scene as 'Scene.export' writes it, then its frames in compressed chunks. Every part carries
 its own length and checksum, so a run that crashes leaves every chunk written before readable, and a reader stops at the
@@ -35,7 +32,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.state_change import StateChange, TrackableMixin, Tracker
-from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SolverCheckpoint
+from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SystemCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
 from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
@@ -55,7 +52,6 @@ LOGGER = logging.getLogger(__name__)
 
 TRAJECTORY_FORMAT = ".gstraj"
 # Genesis exports are disposable. Bump the format for incompatible layouts and regenerate fixtures.
-# Never add a reader for an older format or guess the value of a missing field.
 MAGIC = b"GSTRAJ6\n"
 # The magic of any version of the format, which a file from another version shares up to its version number
 MAGIC_PREFIX = b"GSTRAJ"
@@ -401,6 +397,9 @@ def _read_frame(sim: "Simulator", kinds: frozenset[DataKind], fields: list[Frame
 
     See '_frame_fields'.
     """
+    if DataKind.DERIVED in kinds:
+        for solver in sim.active_solvers:
+            solver.changelog.refresh_states(warm_starts_only=True)
     items = list(sim.data(kinds))
     arrays = {item.name: item for item in items if isinstance(item, ArrayItem)}
     scalars = [item for item in items if isinstance(item, ScalarItem)]
@@ -1042,9 +1041,13 @@ class TrajectoryFileWriter(BaseFileWriter):
             self._n_slot_filled = 0
         i_slot = self._i_slot
         slot = self._slots[i_slot, self._n_slot_filled]
-        # On Metal, the arrays are written by a queue torch does not wait for
-        if self._frame_views is not None and gs.backend == gs.metal:
-            qd.sync()
+        if self._frame_views is not None:
+            # Cached views bypass the reads in '_read_frame'.
+            if DataKind.DERIVED in self._kinds:
+                for solver in sim.active_solvers:
+                    solver.changelog.refresh_states(warm_starts_only=True)
+            if gs.backend == gs.metal:
+                qd.sync()
         if (info_item := self._info.capture(self._i_frame)) is not None:
             self._frames.put(info_item)
         if self._frame_views is not None and gs.backend == gs.cpu:
@@ -1541,18 +1544,17 @@ class Trajectory:
                 owner_name, array_name = name.split(".", 1)
                 arrays.setdefault(owner_name, {})[array_name] = value
         sim_values = arrays.pop("Simulator")
-        systems = {name: SolverCheckpoint(data, {}, kinds) for name, data in arrays.items()}
+        systems = {name: SystemCheckpoint(data, {}, kinds) for name, data in arrays.items()}
         # Minimal frames omit derived data by design. Exact frames must provide every flag.
         exact = DataKind.DERIVED in kinds
+        logs = {}
         try:
-            logs = {
-                name: ChangeLogCheckpoint(
+            for solver in self._scene.sim.active_solvers:
+                name = type(solver).__name__
+                logs[name] = ChangeLogCheckpoint(
                     is_modified=sim_values[f"{name}.is_modified"] if exact else True,
                     is_input_stale=sim_values[f"{name}.is_input_stale"],
-                    warm_starts_fresh=sim_values[f"{name}.warm_starts_fresh"] if exact else False,
                 )
-                for name in self._scene.sim.checkpoint_logs
-            }
         except KeyError as e:
             gs.raise_exception_from(f"'{self._path}' is missing change log field {e}. Regenerate the recording.", e)
         sim = SimulatorCheckpoint(steps=sim_values["steps"], systems=systems, logs=logs)

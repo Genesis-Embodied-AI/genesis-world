@@ -1,9 +1,5 @@
 """Write and read Genesis exports.
 
-All Genesis exports are disposable. There is no backward compatibility guarantee for scenes, trajectories,
-checkpoints, pickles or other serialized state. Keep the inputs and regenerate exports with the consuming build.
-When a layout changes, update the writer, reader and fixtures together. Never migrate an older layout on load.
-
 A file holds JavaScript Object Notation (JSON) and arrays, and what each value in it is comes from the type the
 loader expects: the caller says what it exported and what it is loading, and the declared types of the descriptions
 and options take it from there. So a file holds no module path, no import, and no code, and a class name appears only
@@ -741,8 +737,7 @@ def load(path: str | os.PathLike, expect: dict) -> dict:
     if manifest.get("source") != source_digest():
         gs.logger.warning(
             f"'{path}' was exported by Genesis {manifest.get('genesis')} ({manifest.get('source')}) and is being "
-            f"loaded by {gs.__version__} ({source_digest()}). Genesis exports are disposable and may be incompatible "
-            "across revisions. Regenerate the export with this build."
+            f"loaded by {gs.__version__} ({source_digest()}). Regenerate the export with this build."
         )
     missing = sorted(set(expect) - set(manifest["held"]))
     if missing:

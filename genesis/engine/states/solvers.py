@@ -1,4 +1,5 @@
 import dataclasses
+import warnings
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
 
 
 @dataclasses.dataclass
-class SolverCheckpoint:
+class SystemCheckpoint:
     """The arrays of one checkpointable system (a solver, the coupler or a sensor array).
 
     A checkpoint '__getstate__' reads holds every kind a step reads from one step to the next (see 'CHECKPOINT_KINDS'),
@@ -27,17 +28,21 @@ class SolverCheckpoint:
     kinds: frozenset[DataKind]
 
 
+def __getattr__(name: str):
+    if name == "SolverCheckpoint":
+        warnings.warn(
+            "SolverCheckpoint is deprecated. Import SystemCheckpoint instead.", DeprecationWarning, stacklevel=2
+        )
+        return SystemCheckpoint
+    raise AttributeError(name)
+
+
 @dataclasses.dataclass(frozen=True)
 class ChangeLogCheckpoint:
-    """What a change log needs to resume from the recorded arrays.
-
-    A reset can restore valid warm starts while leaving other derived arrays stale.
-    Inputs expire independently at the end of a step.
-    """
+    """Solver-wide flags for derived arrays and inputs. Exact checkpoints hold refreshed warm starts."""
 
     is_modified: bool
     is_input_stale: bool
-    warm_starts_fresh: bool
 
 
 @dataclasses.dataclass
@@ -49,7 +54,7 @@ class SimulatorCheckpoint:
     """
 
     steps: np.ndarray | torch.Tensor
-    systems: dict[str, SolverCheckpoint]
+    systems: dict[str, SystemCheckpoint]
     logs: dict[str, ChangeLogCheckpoint]
 
 
@@ -57,11 +62,10 @@ class SimState(RBC):
     """
     The state a simulation stands in between two steps, which 'Scene.reset' restores.
 
-    It holds the state of every active solver under the name of its class (see 'Solver.get_state'), and the number of
-    steps the scene ran when it was taken.
+    It holds the state of each checkpointable solver and coupler under its class name, and the step count.
     """
 
-    def __init__(self, scene: "Scene", s_global: int, solvers: dict[str, SolverCheckpoint]) -> None:
+    def __init__(self, scene: "Scene", s_global: int, solvers: dict[str, SystemCheckpoint]) -> None:
         self._scene = scene
         self._s_global = s_global
         self._solvers = solvers
@@ -75,6 +79,6 @@ class SimState(RBC):
         return self._s_global
 
     @property
-    def solvers(self) -> dict[str, SolverCheckpoint]:
-        """The state of every active solver, under the name of its class."""
+    def solvers(self) -> dict[str, SystemCheckpoint]:
+        """Each checkpointable solver and coupler keyed by class name."""
         return self._solvers
