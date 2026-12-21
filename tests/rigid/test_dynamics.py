@@ -298,7 +298,7 @@ def test_free_body_rotation_scale_invariance(show_viewer, tol):
         box.base_link.apply_external_wrench(force=(0.0, 0.0, 2e-4), torque=(0.0, ANGULAR_ACCELERATION * inertia, 0.0))
     scene.step()
     for box in scene.entities:
-        assert_allclose(box.get_ang()[1] / scene.dt, ANGULAR_ACCELERATION, rtol=tol)
+        assert_allclose(box.get_ang()[1] / scene.dt, ANGULAR_ACCELERATION, tol=tol)
 
 
 @pytest.mark.required

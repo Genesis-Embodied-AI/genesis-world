@@ -2123,7 +2123,10 @@ def func_midpoint_free_link(
     r_mid = qd.Vector.zero(gs.qd_float, 3)
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
-    r_norm = gs.qd_float(-1.0)
+    r_norm_sq = gs.qd_float(-1.0)
+    tau_com_norm = gs.qd_float(0.0)
+    if qd.static(not is_backward):
+        tau_com_norm = tau_com.norm()
     n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
@@ -2136,14 +2139,17 @@ def func_midpoint_free_link(
             r = r - com.cross(aug_vel_mat @ a_origin)
         is_accepted = True
         is_converged = False
+        r_try_norm_sq = gs.qd_float(0.0)
         if qd.static(not is_backward):
-            is_accepted = r_norm < 0.0 or r.norm() < r_norm
+            r_try_norm_sq = r.norm_sqr()
+            is_accepted = r_norm_sq < 0.0 or r_try_norm_sq < r_norm_sq
         if is_accepted:
             w_mid = w_try
             r_mid = r
             if qd.static(not is_backward):
-                r_norm = r.norm()
-                is_converged = r_norm <= tol * (tau_com.norm() + half_dt_inv * momentum.norm())
+                r_norm_sq = r_try_norm_sq
+                threshold = tol * (tau_com_norm + half_dt_inv * momentum.norm())
+                is_converged = r_norm_sq <= threshold * threshold
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
