@@ -1883,11 +1883,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             torque = torque + torch.linalg.cross(pos, force)
             pos = None
 
-        # A repeated link or environment would race in the kernel and in an accumulating indexed write.
-        # Sum each run in a fixed order, keeping the first application point as the origin of its moment.
-        deterministic = gs.use_deterministic_algorithms or torch.are_deterministic_algorithms_enabled()
+        # Sum repeated indices in a fixed order about the first application point. A kernel loop over a run
+        # of data-dependent length prevents Quadrants from bounding the stack for the backward pass.
         has_groups = False
-        if deterministic:
+        if gs.use_deterministic_algorithms:
             indices = [envs_idx, links_idx]
             for axis, selection in enumerate(selections):
                 if selection is None or isinstance(selection, (int, slice)) or len(indices[axis]) < 2:
@@ -1919,7 +1918,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 torque = torques.movedim(0, axis).contiguous()
             envs_idx, links_idx = indices
 
-        if gs.use_zerocopy and not has_groups:
+        # Debug mode enables deterministic PyTorch operations independently of Genesis. Metal then rejects
+        # index_put_ with accumulate=True, so use the wrench kernel for that write.
+        use_kernel = has_groups or (
+            gs.backend == gs.metal
+            and not gs.use_deterministic_algorithms
+            and torch.are_deterministic_algorithms_enabled()
+        )
+        if gs.use_zerocopy and not use_kernel:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -1942,7 +1948,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 (links_state.cfrc_input_ang, world_torque + torch.linalg.cross(arm, world_force, dim=-1)),
             ):
                 wrench = qd_to_torch(tensor, transpose=True, copy=False)
-                if deterministic:
+                if gs.use_deterministic_algorithms:
                     wrench[envs_links_idx] = wrench[envs_links_idx] - value
                 else:
                     wrench.index_put_(envs_links_idx, -value, accumulate=True)

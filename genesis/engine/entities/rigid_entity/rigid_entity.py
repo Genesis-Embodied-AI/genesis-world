@@ -2191,6 +2191,9 @@ class RigidEntity(KinematicEntity):
         """
         Apply an external wrench over one simulation step on a set of the entity's links.
 
+        If a link or environment appears more than once, its forces and torques add up. Each force contributes the
+        moment about the center of mass from its own application point.
+
         Parameters
         ----------
         force : None | array_like, optional

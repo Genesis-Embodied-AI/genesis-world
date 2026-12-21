@@ -909,6 +909,8 @@ def kernel_init_equality_fields(
 # --------------------------------------------------------------------------------------
 
 
+# In both kernels, -1 marks a repeated link or environment whose wrench RigidSolver.apply_links_external_wrench
+# already added to the first occurrence in deterministic mode. Skip it so each sum reaches the link exactly once.
 @qd.kernel(fastcache=True)
 def kernel_apply_links_external_wrench(
     links_idx: qd.types.ndarray(),
