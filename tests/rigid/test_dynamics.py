@@ -289,10 +289,10 @@ def test_free_body_rotation_scale_invariance(show_viewer, tol):
         )
     scene.build()
 
-    # Scaling the torque with the cube's moment of inertia must preserve its angular acceleration.
+    # Scaling torque with inertia must preserve angular acceleration even under a force through the center of mass.
     for box, side in zip(scene.entities, SIDES, strict=True):
         inertia = box.material.rho * side**5 / 6
-        box.base_link.apply_external_torque((0.0, ANGULAR_ACCELERATION * inertia, 0.0))
+        box.base_link.apply_external_wrench(force=(0.0, 0.0, 2e-4), torque=(0.0, ANGULAR_ACCELERATION * inertia, 0.0))
     scene.step()
     for box in scene.entities:
         assert_allclose(box.get_ang()[1] / scene.dt, ANGULAR_ACCELERATION, rtol=tol)
