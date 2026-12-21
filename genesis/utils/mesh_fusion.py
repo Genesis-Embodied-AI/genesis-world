@@ -116,7 +116,7 @@ class _LocalSurfaceCleaner:
 
     def _is_close(self, points: np.ndarray) -> bool:
         d2, _, _ = self.tree.squared_distance(self.verts_ref, self.faces_ref, points)
-        return float(d2.max()) <= self.tol**2
+        return d2.max() <= self.tol**2
 
     def _accepts(self, faces_idx, verts_pos: dict[int, np.ndarray], faces_new=None) -> bool:
         faces_idx = list(faces_idx)
@@ -216,11 +216,11 @@ class _LocalSurfaceCleaner:
         face = self.faces[i_f]
         i_v, i_v0, i_v1 = face[k], face[(k + 1) % 3], face[(k + 2) % 3]
         edge = self.verts[i_v1] - self.verts[i_v0]
-        edge_len2 = float(np.dot(edge, edge))
+        edge_len2 = np.dot(edge, edge)
         across = self._get_across(i_f, i_v0, i_v1)
         if edge_len2 <= 0.0 or across is None:
             return False
-        ratio = float(np.dot(self.verts[i_v] - self.verts[i_v0], edge)) / edge_len2
+        ratio = np.dot(self.verts[i_v] - self.verts[i_v0], edge) / edge_len2
         if not 0.0 < ratio < 1.0 or across[1] == i_v or across[1] in self._get_ring(i_v):
             return False
         j_f, j_v = across
@@ -236,7 +236,7 @@ class _LocalSurfaceCleaner:
         na2_2 = np.dot(na2, na2)
         if nj2 <= 1e-24 or na1_2 < 1e-12 * nj2 or na2_2 < 1e-12 * nj2:
             return False
-        if float(np.dot(na1, nj)) <= 0.0 or float(np.dot(na2, nj)) <= 0.0:
+        if np.dot(na1, nj) <= 0.0 or np.dot(na2, nj) <= 0.0:
             return False
         if not self._accepts(self.verts_faces[i_v] - {i_f}, {i_v: pos}):
             return False
@@ -326,14 +326,14 @@ class _LocalSurfaceCleaner:
                     if key in seen_e:
                         continue
                     seen_e.add(key)
-                    d = float(np.linalg.norm(self.verts[u] - self.verts[v]))
+                    d = np.linalg.norm(self.verts[u] - self.verts[v])
                     if d < self.tol:
                         short_edges.append((d, u, v))
             short_edges.sort()
             for _, u, v in short_edges:
                 if (
                     (self.verts_faces[u] & self.verts_faces[v])
-                    and float(np.linalg.norm(self.verts[u] - self.verts[v])) < self.tol
+                    and np.linalg.norm(self.verts[u] - self.verts[v]) < self.tol
                     and not self._merge(u, v, 0.5 * (self.verts[u] + self.verts[v]), touched)
                     and not self._merge(u, v, self.verts[u].copy(), touched)
                 ):
@@ -348,7 +348,7 @@ class _LocalSurfaceCleaner:
                 for i_f in alive_reg:
                     tri = self.verts[self.faces[i_f]]
                     n = np.cross(tri[1] - tri[0], tri[2] - tri[0])
-                    nl = float(np.linalg.norm(n))
+                    nl = np.linalg.norm(n)
                     reg_normals[i_f] = n / nl if nl > 0.0 else np.zeros(3)
                 seen_pair: set[tuple[int, int]] = set()
                 fold_merges: list[tuple[int, int]] = []
@@ -368,10 +368,10 @@ class _LocalSurfaceCleaner:
                         if pkey in seen_pair:
                             continue
                         seen_pair.add(pkey)
-                        if float(np.dot(reg_normals[i_f], reg_normals[j_f])) < COS_FOLD:
+                        if np.dot(reg_normals[i_f], reg_normals[j_f]) < COS_FOLD:
                             k_v = face[(k + 2) % 3]
                             for m_f, n_f, m_v in ((i_f, j_f, k_v), (j_f, i_f, l_v)):
-                                if abs(float(np.dot(reg_normals[n_f], self.verts[m_v] - self.verts[u]))) < self.tol:
+                                if abs(np.dot(reg_normals[n_f], self.verts[m_v] - self.verts[u])) < self.tol:
                                     fold_faces.add(m_f)
                                     fold_merges.append((k_v, l_v))
                 for k_v, l_v in fold_merges:
@@ -379,7 +379,7 @@ class _LocalSurfaceCleaner:
                         k_v != l_v
                         and self.verts_faces[k_v]
                         and self.verts_faces[l_v]
-                        and float(np.linalg.norm(self.verts[k_v] - self.verts[l_v])) < self.tol
+                        and np.linalg.norm(self.verts[k_v] - self.verts[l_v]) < self.tol
                     ):
                         self._merge(k_v, l_v, 0.5 * (self.verts[k_v] + self.verts[l_v]), touched)
 
@@ -405,8 +405,8 @@ class _LocalSurfaceCleaner:
                 if not done_f:
                     for k in order_k:
                         i_v, i_v0, i_v1 = face[k], face[(k + 1) % 3], face[(k + 2) % 3]
-                        d0 = float(np.linalg.norm(self.verts[i_v0] - self.verts[i_v]))
-                        d1 = float(np.linalg.norm(self.verts[i_v1] - self.verts[i_v]))
+                        d0 = np.linalg.norm(self.verts[i_v0] - self.verts[i_v])
+                        d1 = np.linalg.norm(self.verts[i_v1] - self.verts[i_v])
                         i_end = i_v0 if d0 < d1 else i_v1
                         if self._merge(i_end, i_v, self.verts[i_end].copy(), touched):
                             done_f = True
@@ -717,7 +717,7 @@ def _frame_for_face(tri: np.ndarray, n_a: np.ndarray) -> tuple[np.ndarray, np.nd
         u_a = r1 / u_len
     else:
         u_a = np.array([1.0, 0.0, 0.0]) if abs(n_a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        u_a = u_a - float(np.dot(u_a, n_a)) * n_a
+        u_a = u_a - np.dot(u_a, n_a) * n_a
         u_a /= np.linalg.norm(u_a)
     v_a = _cross3(n_a, u_a)
     r2 = tri[2] - tri[0]
@@ -726,11 +726,8 @@ def _frame_for_face(tri: np.ndarray, n_a: np.ndarray) -> tuple[np.ndarray, np.nd
         v_a,
         (
             (0.0, 0.0),
-            (u_len if u_len > 1e-15 else float(np.dot(r1, u_a)), 0.0 if u_len > 1e-15 else float(np.dot(r1, v_a))),
-            (
-                float(np.dot(r2, u_a)),
-                float(np.dot(r2, v_a)),
-            ),
+            (u_len if u_len > 1e-15 else np.dot(r1, u_a), 0.0 if u_len > 1e-15 else np.dot(r1, v_a)),
+            (np.dot(r2, u_a), np.dot(r2, v_a)),
         ),
     )
 
@@ -784,12 +781,10 @@ def _clip_nonconvex_voronoi(
         k_worst = int(np.argmax(np.where(away_viol, diff, -1.0)))
         qf, qa = q_feat[k_worst], q_act[k_worst]
         delta = qa - qf
-        if float(np.dot(delta, delta)) < 1e-24:
+        if np.dot(delta, delta) < 1e-24:
             return poly_2d
         mid = 0.5 * (qf + qa)
-        poly_2d = _clip_poly_halfplane(
-            poly_2d, float(np.dot(delta, u_a)), float(np.dot(delta, v_a)), float(np.dot(delta, mid - a0))
-        )
+        poly_2d = _clip_poly_halfplane(poly_2d, np.dot(delta, u_a), np.dot(delta, v_a), np.dot(delta, mid - a0))
     return poly_2d
 
 
@@ -925,24 +920,22 @@ def _build_pair_analytic_bridges(
 
     # A face of the other mesh projects its triangle onto the face along its normal, cut to the slab of the gap
     for ka, kf in zip(f_pairs_a.tolist(), f_pairs_b.tolist()):
-        a0, n_a, d_a = ca_tris[ka, 0], ca_n[ka], float(ca_d[ka])
+        a0, n_a, d_a = ca_tris[ka, 0], ca_n[ka], ca_d[ka]
         u_a, v_a, tri_2d = frames[ka]
         tb, nb = fb_tris[kf], fb_n[kf]
         h_b = tb @ n_a - d_a
-        dot_ab = float(np.dot(nb, n_a))
+        dot_ab = np.dot(nb, n_a)
         p_proj = tb + (-h_b / dot_ab)[:, None] * nb[None, :]
         rel = p_proj - a0
         px, py = rel @ u_a, rel @ v_a
-        poly = [(float(px[0]), float(py[0])), (float(px[1]), float(py[1])), (float(px[2]), float(py[2]))]
-        if (poly[1][0] - poly[0][0]) * (poly[2][1] - poly[0][1]) - (poly[1][1] - poly[0][1]) * (
-            poly[2][0] - poly[0][0]
-        ) < 0.0:
+        poly = list(zip(px, py))
+        if (px[1] - px[0]) * (py[2] - py[0]) - (py[1] - py[0]) * (px[2] - px[0]) < 0.0:
             poly.reverse()
         poly = _clip_poly_triangle(poly, tri_2d)
         if len(poly) < 3:
             continue
         b0 = tb[0]
-        un, vn, base_d = float(np.dot(u_a, nb)), float(np.dot(v_a, nb)), float(np.dot(a0 - b0, nb))
+        un, vn, base_d = np.dot(u_a, nb), np.dot(v_a, nb), np.dot(a0 - b0, nb)
         poly = _clip_poly_halfplane(poly, -un, -vn, base_d)
         poly = _clip_poly_halfplane(poly, un, vn, max_gap - base_d)
         if len(poly) < 3:
@@ -955,11 +948,11 @@ def _build_pair_analytic_bridges(
         a0, n_a = ca_tris[ka, 0], ca_n[ka]
         u_a, v_a, tri_2d = frames[ka]
         ed = eb_dir[ke]
-        c_ang = float(np.dot(ed, n_a))
+        c_ang = np.dot(ed, n_a)
         s_ang = math.sqrt(max(1.0 - c_ang**2, 1e-30))
-        e0, L = eb_e0[ke], float(eb_len[ke])
+        e0, L = eb_e0[ke], eb_len[ke]
         e0_rel = e0 - a0
-        h0 = float(np.dot(e0_rel, n_a))
+        h0 = np.dot(e0_rel, n_a)
         h_max_valid = max_gap * s_ang
         if abs(c_ang) < 1e-12:
             if h0 <= 0.0 or h0 >= h_max_valid:
@@ -991,12 +984,12 @@ def _build_pair_analytic_bridges(
 
         i_fa_g = int(cand_a[ka])
         c_over_s = c_ang / s_ang
-        w1_u, w1_v, w1_c = -float(np.dot(u_a, w1)), -float(np.dot(v_a, w1)), -float(np.dot(e0_rel, w1))
-        w2_u, w2_v, w2_c = -float(np.dot(u_a, w2)), -float(np.dot(v_a, w2)), -float(np.dot(e0_rel, w2))
-        e0_u, e0_v = float(np.dot(e0_rel, u_a)), float(np.dot(e0_rel, v_a))
-        ed_u, ed_v = float(np.dot(ed, u_a)), float(np.dot(ed, v_a))
-        m_u, m_v = float(np.dot(m_dir, u_a)), float(np.dot(m_dir, v_a))
-        s_u, s_v = float(np.dot(s_dir, u_a)), float(np.dot(s_dir, v_a))
+        w1_u, w1_v, w1_c = -np.dot(u_a, w1), -np.dot(v_a, w1), -np.dot(e0_rel, w1)
+        w2_u, w2_v, w2_c = -np.dot(u_a, w2), -np.dot(v_a, w2), -np.dot(e0_rel, w2)
+        e0_u, e0_v = np.dot(e0_rel, u_a), np.dot(e0_rel, v_a)
+        ed_u, ed_v = np.dot(ed, u_a), np.dot(ed, v_a)
+        m_u, m_v = np.dot(m_dir, u_a), np.dot(m_dir, v_a)
+        s_u, s_v = np.dot(s_dir, u_a), np.dot(s_dir, v_a)
 
         for ta, tb_i, is_arc in sub_intervals:
             if not is_arc:
@@ -1066,14 +1059,14 @@ def _build_pair_analytic_bridges(
         a0, n_a = ca_tris[ka, 0], ca_n[ka]
         u_a, v_a, tri_2d = frames[ka]
         v_pos = vb_near_pos[kv]
-        h = float(np.dot(v_pos - a0, n_a))
+        h = np.dot(v_pos - a0, n_a)
         r_cap = min(max_gap, h / COS_GAP_CONE)
         rad_sq = r_cap**2 - h**2
         if rad_sq <= (0.1 * res) ** 2:
             continue
         rad = math.sqrt(rad_sq)
         rel_c = (v_pos - h * n_a) - a0
-        cx, cy = float(np.dot(rel_c, u_a)), float(np.dot(rel_c, v_a))
+        cx, cy = np.dot(rel_c, u_a), np.dot(rel_c, v_a)
         tx0, ty0 = tri_2d[0]
         tx1, ty1 = tri_2d[1]
         tx2, ty2 = tri_2d[2]
@@ -1096,9 +1089,7 @@ def _build_pair_analytic_bridges(
             continue
         v_minus_a = v_pos - a0
         for d_nb in info_b.vert_nbr_dirs[int(near_vb[kv])]:
-            poly = _clip_poly_halfplane(
-                poly, float(np.dot(d_nb, u_a)), float(np.dot(d_nb, v_a)), float(np.dot(d_nb, v_minus_a))
-            )
+            poly = _clip_poly_halfplane(poly, np.dot(d_nb, u_a), np.dot(d_nb, v_a), np.dot(d_nb, v_minus_a))
             if len(poly) < 3:
                 break
         if len(poly) < 3:
@@ -1248,7 +1239,7 @@ def _filter_shells(verts: np.ndarray, faces: np.ndarray, max_gap: float, res: fl
     # A shell thinner on average than a thousandth of the resolution is a sliver the union left, thin plates being kept
     is_kept = 2.0 * np.abs(vols) >= 1e-3 * res * areas
     for i_s in np.flatnonzero(is_kept & (vols < 0.0)):
-        is_kept[i_s] = _cavity_holds_ball(verts, faces[faces_shell == i_s], max_gap, float(-vols[i_s]))
+        is_kept[i_s] = _cavity_holds_ball(verts, faces[faces_shell == i_s], max_gap, -vols[i_s])
 
     # A solid inside another kept one, such as an island whose surrounding cavity was filled, is dropped. The probe
     # steps inward from the largest face of the shell, so that a narrow gap outside it cannot land it in a neighbor.
@@ -1267,13 +1258,13 @@ def _filter_shells(verts: np.ndarray, faces: np.ndarray, max_gap: float, res: fl
                     n_s = np.cross(t_s[:, 1] - t_s[:, 0], t_s[:, 2] - t_s[:, 0])
                     a2_s = np.linalg.norm(n_s, axis=1)
                     k_big = int(np.argmax(a2_s))
-                    a2_big = float(a2_s[k_big])
+                    a2_big = a2_s[k_big]
                     if a2_big <= 0.0:
                         continue
-                    probe_step = min(1e-3 * math.sqrt(0.5 * a2_big), 0.25 * float(vols[i_s]) / float(areas[i_s]), res)
+                    probe_step = min(1e-3 * math.sqrt(0.5 * a2_big), 0.25 * vols[i_s] / areas[i_s], res)
                     probe = t_s[k_big].mean(axis=0) - (probe_step / a2_big) * n_s[k_big]
                     other_mask = is_kept[faces_shell] & (faces_shell != i_s)
-                    if other_mask.any() and float(igl.winding_number(verts, faces[other_mask], probe[None])[0]) > 0.5:
+                    if other_mask.any() and igl.winding_number(verts, faces[other_mask], probe[None])[0] > 0.5:
                         is_kept[i_s] = False
                         is_changed = True
 
