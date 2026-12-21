@@ -61,9 +61,8 @@ class SPH_ERROR_CODE(ERROR_CODE):
     INVALID_PRESSURE_SOLVE = auto()
 
 
-NEIGHBOR_LANES = Size("neighbor_lanes")
 SPH_ENTITIES = Size("sph_entities")
-MULTIPLE_LIQUIDS = "multiple_liquids"
+GROUP_PARTICLES = Size("group_particles")
 
 # The DFSPH reductions use exact sums for parallel execution and scalar sums for serial execution
 DFSPH_SERIAL = "dfsph_serial"
@@ -110,7 +109,7 @@ class SPHParticlesInfo(ParticlesInfo):
     surface_tension: qd.Tensor = field(float)
     # Reciprocal of the distance from the first layer centre to the no-slip plane. Zero for free slip
     inv_wall_distance: qd.Tensor = field(float)
-    entity_idx: qd.Tensor = field(int, labels=MULTIPLE_LIQUIDS)
+    entity_idx: qd.Tensor = field(int, shape=(GROUP_PARTICLES,))
 
 
 class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
@@ -129,8 +128,8 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
     compression_work: qd.Tensor = field(float, labels=DFSPH_SERIAL)
     correction_norm_sq: qd.Tensor = field(float, labels=DFSPH_SERIAL)
     divergence_step: qd.Tensor = field(float)
-    parent_idx: qd.Tensor = field(int, labels=MULTIPLE_LIQUIDS)
-    group_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS), labels=MULTIPLE_LIQUIDS)
+    parent_idx: qd.Tensor = field(int)
+    group_idx: qd.Tensor = field(int)
 
 
 class SPHSolveLoop(Data, kind=DataKind.SCRATCH, shape=()):
@@ -178,6 +177,7 @@ class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS))
     # Defer the split between normal compression and bulk flow until the liquid volume is known, after the neighbor
     # reduction.
     film_gradient: qd.Tensor = field(float)
+    # A zero gap is a closed film. A negative gap means there is no candidate pair.
     film_gap: qd.Tensor = field(float)
     film_speed: qd.Tensor = field(float)
     divergence_impulse_coef: qd.Tensor = field(float)
@@ -205,11 +205,6 @@ class SPHState(Data, kind=DataKind.STATE):
     hash_grid: SpatialHashGrid
     # Sticky error flags per environment (see ErrnoMixin.register_errors)
     errno: qd.Tensor = field(int, shape=(ENVS,))
-    # Whether each sorted particle lies within the reach of the walls or of the moving boundaries over the substep, which
-    # weigh the stiffness of its neighbors (see func_solver_iteration)
-    particles_is_near_boundary_reordered: qd.Tensor = field(bool, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
-    # Each lane remembers the cells in which it found a neighbor at the start of the substep
-    neighbor_cells: qd.Tensor = field(int, shape=(PARTICLES, NEIGHBOR_LANES, ENVS), kind=DataKind.SCRATCH)
     # The wall extension maps particle pressures to walls by normalized kernel weights. Its transpose distributes the
     # normal velocity back to the same constraints.
     wall_grad: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
@@ -220,8 +215,9 @@ class SPHState(Data, kind=DataKind.STATE):
     # Substep geometry shared by all pressure iterations on the sorted particles
     wall_moment_gravity: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
     wall_head: qd.Tensor = field(float, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
-    free_surface: qd.Tensor = field(bool, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
-    divergence_vel: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
+    # Bits 0..26 select cells of the 3 x 3 x 3 stencil with a neighbor. Bit 27 marks wall support and bit 28
+    # a free surface. The sorted particles keep the same neighbors throughout both pressure solves.
+    neighbor_mask: qd.Tensor = field(int, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
 
 
 class SPHInfo(Data, kind=DataKind.CONSTANT):
@@ -279,7 +275,6 @@ class SPHConfig(Config):
     use_exact_sums: bool
     # Log2 of the lanes sharing each particle. Zero selects one thread per particle
     log2_n_neighbor_lanes: int
-    has_multiple_liquids: bool
 
 
 class SPHSolver(ParticleSolver):
@@ -336,7 +331,6 @@ class SPHSolver(ParticleSolver):
             and bool(np.any(self.boundary_upper - self.boundary_lower < 2 * self._support_radius)),
             has_boundary=self.is_active and is_opted_in(SPHState.boundary),
             use_exact_sums=use_exact_sums,
-            has_multiple_liquids=len(self.entities) > 1,
             # Share a cell across as many lanes as it holds particles at rest, up to one subgroup
             log2_n_neighbor_lanes=(
                 max(
@@ -352,7 +346,6 @@ class SPHSolver(ParticleSolver):
         self.sph_state = SPHState(
             sizes=dict(
                 sizes,
-                neighbor_lanes=2**self.sph_config.log2_n_neighbor_lanes,
                 # The residual, compression work and squared velocity correction each have one slot
                 sph_entities=len(self.entities),
                 exact_sum_slots=3 * len(self.entities),
@@ -362,12 +355,13 @@ class SPHSolver(ParticleSolver):
             values=dict(hash_grid=hash_grid_values),
             # The units of the bins of the exact sums and the loop of the solves span no environment
             env_first={None: False, (SPHState.envs_solve.sums.bins_unit, SPHState.solve_loop): None},
-            unused={
-                DFSPH_SERIAL: use_exact_sums,
-                MULTIPLE_LIQUIDS: not self.sph_config.has_multiple_liquids,
-            }
-            if self.is_active
-            else True,
+            unused=(
+                {
+                    DFSPH_SERIAL: use_exact_sums,
+                }
+                if self.is_active
+                else True
+            ),
         )
         wall_radius = 0.8572396575970038 * self._support_radius
         # The pressure quadrature uses the wall radius. Normalize its projection onto the first liquid layer so the
@@ -433,11 +427,11 @@ class SPHSolver(ParticleSolver):
                 MIN_NEIGHBORS=20,
             )
         self.sph_info = SPHInfo(
-            sizes=sizes,
+            sizes=dict(sizes, group_particles=self._n_particles if len(self.entities) > 1 else 0),
             values=info_values,
-            unused={MULTIPLE_LIQUIDS: not self.sph_config.has_multiple_liquids} if self.is_active else True,
+            unused=not self.is_active,
         )
-        if self.sph_config.has_multiple_liquids:
+        if len(self.entities) > 1:
             entity_idx = np.repeat(
                 np.arange(len(self.entities), dtype=gs.np_int), [e.n_particles for e in self.entities]
             )
@@ -923,6 +917,16 @@ def func_join_pressure_groups(i_hi: int, i_lo: int, i_b: int, sph_state: SPHStat
 
 
 @qd.func
+def func_pressure_group_idx(i_p_: int, i_b: int, sph_state: SPHState, sph_info: SPHInfo):
+    i_g = 0
+    if sph_state.envs_solve.group_idx.shape[0] > 1 and sph_state.particles_reordered.is_active[i_p_, i_b]:
+        i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+        i_e = sph_info.particles.entity_idx[i_p]
+        i_g = sph_state.envs_solve.group_idx[i_e, i_b]
+    return i_g
+
+
+@qd.func
 def func_for_all_neighbors(
     i_p_: int,
     i_b: int,
@@ -932,7 +936,6 @@ def func_for_all_neighbors(
     sph_info: SPHInfo,
     func_task: qd.template(),
     n_lanes: qd.template(),
-    build_mask: qd.template() = False,
     find_contacts: qd.template() = False,
 ):
     """
@@ -944,14 +947,12 @@ def func_for_all_neighbors(
     """
     i_e = 0
     if qd.static(find_contacts):
-        i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-        i_e = sph_info.particles.entity_idx[i_p]
+        if sph_state.envs_solve.parent_idx.shape[0] > 1:
+            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+            i_e = sph_info.particles.entity_idx[i_p]
     pos_i = sph_state.particles_reordered.pos[i_p_, i_b]
     cell_i = func_hash_pos_to_cell(pos_i, sph_state.hash_grid)
     base = func_hash_wrap_cell(cell_i - 1, sph_state.hash_grid)
-    # The density pass records one bit per cell of the 3 x 3 x 3 stencil in which this lane found a neighbor. Positions
-    # and cell ordering stay fixed through both solves. Visiting the set bits in order preserves the accumulation order,
-    # even when a slot contains several rows of particles.
     mask = 0
     n_cells = func_count_distinct_cells(3, sph_state.hash_grid)
     cell_size = sph_state.hash_grid.cell_size[None]
@@ -959,13 +960,13 @@ def func_for_all_neighbors(
     dist_upper = cell_size - dist_lower
     support_radius = sph_info.support_radius[None]
     n_slots = n_cells[0] * n_cells[1] * n_cells[2]
-    if qd.static(not build_mask):
-        mask = sph_state.neighbor_cells[i_p_, i_lane, i_b]
+    if qd.static(not find_contacts):
+        mask = sph_state.neighbor_mask[i_p_, i_b] & ((1 << 27) - 1)
         n_slots = qd.cast(qd.math.popcnt(mask), gs.qd_int)
     for i_slot in range(n_slots):
         offset = qd.Vector.zero(gs.qd_int, 3)
         visit = True
-        if qd.static(build_mask):
+        if qd.static(find_contacts):
             offset = qd.Vector(
                 [i_slot // (n_cells[1] * n_cells[2]), i_slot // n_cells[2] % n_cells[1], i_slot % n_cells[2]]
             )
@@ -987,17 +988,15 @@ def func_for_all_neighbors(
                 if j_p_ < j_p_start + n_particles_slot:
                     offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_b]
                     if i_p_ != j_p_ and offset_ij.norm() < support_radius:
-                        if qd.static(build_mask):
-                            mask = mask | (1 << (offset[0] * 9 + offset[1] * 3 + offset[2]))
                         if qd.static(find_contacts):
-                            j_p = sph_state.hash_grid.particles_idx[j_p_, i_b]
-                            j_e = sph_info.particles.entity_idx[j_p]
-                            # Each pair is visited in both directions. Only one endpoint needs to join the groups
-                            if i_e > j_e:
-                                func_join_pressure_groups(i_e, j_e, i_b, sph_state)
+                            ret.cells = ret.cells | (1 << (offset[0] * 9 + offset[1] * 3 + offset[2]))
+                            # Each pair is visited in both directions. Only the higher endpoint joins the groups.
+                            if i_e > 0:
+                                j_p = sph_state.hash_grid.particles_idx[j_p_, i_b]
+                                j_e = sph_info.particles.entity_idx[j_p]
+                                if i_e > j_e:
+                                    func_join_pressure_groups(i_e, j_e, i_b, sph_state)
                         func_task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
-    if qd.static(build_mask):
-        sph_state.neighbor_cells[i_p_, i_lane, i_b] = mask
 
 
 @qd.kernel(fastcache=True)
@@ -1067,8 +1066,8 @@ def func_task_compute_non_pressure_forces(
         # On opposite faces of a sheet there is no shared tangent sample for curvature. Transmit the interfacial stress
         # along the bond through liquid. The inward normals must point toward each other.
         if (
-            sph_state.free_surface[i_p_, i_b]
-            and sph_state.free_surface[j_p_, i_b]
+            sph_state.neighbor_mask[i_p_, i_b] & (1 << 28) != 0
+            and sph_state.neighbor_mask[j_p_, i_b] & (1 << 28) != 0
             and unit_i.dot(offset_ij) < 0.0
             and unit_j.dot(offset_ij) > 0.0
         ):
@@ -1106,7 +1105,7 @@ def kernel_compute_non_pressure_forces(
     sph_config: qd.template(),
     force_fields: qd.template(),
 ):
-    """Compute the acceleration of the sorted particles from gravity, surface tension, viscosity and force fields."""
+    """Predict velocity from gravity, surface tension, viscosity and force fields in the original particle order."""
     # On GPU, the lanes of a subgroup tile take a particle together (see func_for_all_neighbors)
     N_LANES = qd.static(2**sph_config.log2_n_neighbor_lanes)
     n_particles, n_envs = sph_state.particles_reordered.pos.shape
@@ -1130,12 +1129,16 @@ def kernel_compute_non_pressure_forces(
             for i in qd.static(range(3)):
                 ret.acc[i] = qd_block_sum(ret.acc[i], sph_config.log2_n_neighbor_lanes)
         if is_active and i_lane == 0:
-            sph_state.particles_reordered.acc[i_p_, i_b] = force_fields.func_add_acc(
+            acc = force_fields.func_add_acc(
                 sph_info.gravity[i_b] + ret.acc,
                 sph_state.particles_reordered.pos[i_p_, i_b],
                 sph_state.particles_reordered.vel[i_p_, i_b],
                 sim_state.t[i_b],
                 i_p_,
+            )
+            # Neighbors still read the sorted velocities. Stage the prediction in the original order.
+            sph_state.particles.vel[i_p, i_b] = (
+                sph_state.particles_reordered.vel[i_p_, i_b] + sph_info.substep_dt[None] * acc
             )
 
 
@@ -1217,8 +1220,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
     for i_g, i_b in qd.ndrange(*sph_state.envs_solve.is_solving.shape):
         sph_state.envs_solve.is_solving[i_g, i_b] = True
         sph_state.envs_solve.n_active_particles[i_g, i_b] = 0
-        if qd.static(sph_config.has_multiple_liquids):
-            sph_state.envs_solve.parent_idx[i_g, i_b] = i_g
+        sph_state.envs_solve.parent_idx[i_g, i_b] = i_g
 
     # On GPU, the lanes of a subgroup tile take a particle together (see func_for_all_neighbors)
     N_LANES = qd.static(2**sph_config.log2_n_neighbor_lanes)
@@ -1229,6 +1231,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
         # The color gradient is the sum of the kernel gradients that the DFSPH factor takes
         ret = qd.Struct(
             volume=gs.qd_float(0.0),
+            cells=0,
             pos_sum=qd.Vector.zero(gs.qd_float, 3),
             normal=qd.Vector.zero(gs.qd_float, 3),
         )
@@ -1242,10 +1245,12 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
                 sph_info,
                 func_task_compute_rho,
                 n_lanes=N_LANES,
-                build_mask=True,
-                find_contacts=sph_config.has_multiple_liquids,
+                find_contacts=True,
             )
         if qd.static(N_LANES > 1):
+            # Merge the lanes' cell sets before any lane leaves the subgroup.
+            for i_bit in qd.static(range(sph_config.log2_n_neighbor_lanes)):
+                ret.cells = ret.cells | qd.simt.subgroup.shuffle_xor(ret.cells, qd.u32(1 << i_bit))
             ret.volume = qd_block_sum(ret.volume, sph_config.log2_n_neighbor_lanes)
             for i in qd.static(range(3)):
                 ret.normal[i] = qd_block_sum(ret.normal[i], sph_config.log2_n_neighbor_lanes)
@@ -1287,7 +1292,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             if qd.static(sph_config.has_boundary):
                 if sph_state.boundary.surface_dist[i_p, i_b] < support_radius + sph_info.particle_size[None]:
                     is_near_boundary = True
-            sph_state.particles_is_near_boundary_reordered[i_p_, i_b] = is_near_boundary
+            sph_state.neighbor_mask[i_p_, i_b] = ret.cells | qd.select(is_near_boundary, 1 << 27, 0)
 
             inv_weight = sph_info.particle_volume[None] / (sph_info.particle_volume[None] * w_self + ret.volume)
             sph_state.inv_weight[i_p_, i_b] = inv_weight
@@ -1312,6 +1317,15 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
                 rate = rate - sph_state.boundary.vel_flux[i_p, i_b]
             sph_state.wall_rate[i_p_, i_b] = inv_weight * rate
 
+    # Resolve each connected component once per entity. Other threads still follow the parent links.
+    for i_e, i_b in qd.ndrange(*sph_state.envs_solve.parent_idx.shape):
+        i_g = sph_state.envs_solve.parent_idx[i_e, i_b]
+        if i_g < i_e:
+            # Parents have smaller indices, so at most i_g edges remain.
+            for _ in range(i_g):
+                i_g = sph_state.envs_solve.parent_idx[i_g, i_b]
+        sph_state.envs_solve.group_idx[i_e, i_b] = i_g
+
     for i_p_, i_b, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
         ret = qd.Struct(
@@ -1332,23 +1346,12 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             ret.n_neighbors = qd_block_sum(ret.n_neighbors, sph_config.log2_n_neighbor_lanes)
             for i in qd.static(range(3)):
                 ret.normal[i] = qd_block_sum(ret.normal[i], sph_config.log2_n_neighbor_lanes)
-        if qd.static(sph_config.has_multiple_liquids):
-            if not is_active and i_lane == 0:
-                sph_state.envs_solve.group_idx[i_p_, i_b] = 0
         if is_active and i_lane == 0:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             w_self = func_cubic_kernel(0.0, sph_info.support_radius[None], sph_info.w_norm[None])
             support_radius = sph_info.support_radius[None]
             wall_volume_grad = sph_state.wall_grad[i_p_, i_b]
-            i_g = 0
-            if qd.static(sph_config.has_multiple_liquids):
-                i_e = sph_info.particles.entity_idx[i_p]
-                i_g = sph_state.envs_solve.parent_idx[i_e, i_b]
-                if i_g < i_e:
-                    # All links point down, so a chain from i_g has at most i_g remaining edges
-                    for _ in range(i_g):
-                        i_g = sph_state.envs_solve.parent_idx[i_g, i_b]
-                sph_state.envs_solve.group_idx[i_p_, i_b] = i_g
+            i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
             qd.atomic_add(sph_state.envs_solve.n_active_particles[i_g, i_b], 1)
             share_self = w_self * sph_state.inv_weight[i_p_, i_b]
             grad_sum = ret.normal + (1.0 + share_self) * wall_volume_grad
@@ -1368,14 +1371,16 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             else:
                 sph_state.particles_reordered.p[i_p_, i_b] = 0.0
             sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor
-            sph_state.free_surface[i_p_, i_b] = (
+            if (
                 ret.n_neighbors < sph_info.MIN_NEIGHBORS[None]
                 and sph_state.particles_reordered.rho[i_p_, i_b] < sph_info.particles.rho0[i_p]
-            )
+            ):
+                sph_state.neighbor_mask[i_p_, i_b] = sph_state.neighbor_mask[i_p_, i_b] | (1 << 28)
             sph_state.divergence_kappa[i_p_, i_b] = 0.0
 
             func_store_density_error(
                 i_p_,
+                i_g,
                 i_b,
                 ret.rhodot,
                 wall_volume_grad,
@@ -1418,9 +1423,7 @@ def func_compute_density_rate(
         # The pass counter advances here, where no thread reads it (see func_update_convergence)
         if i_p_ == 0 and i_b == 0 and i_lane == 0:
             sph_state.solve_loop.n_passes[None] = sph_state.solve_loop.n_passes[None] + 1
-        i_g = 0
-        if qd.static(sph_config.has_multiple_liquids):
-            i_g = sph_state.envs_solve.group_idx[i_p_, i_b]
+        i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
         is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]
         ret = qd.Struct(rhodot=gs.qd_float(0.0))
         if is_in_solve:
@@ -1433,6 +1436,7 @@ def func_compute_density_rate(
             wall_volume_grad = sph_state.wall_grad[i_p_, i_b]
             func_store_density_error(
                 i_p_,
+                i_g,
                 i_b,
                 ret.rhodot,
                 wall_volume_grad,
@@ -1446,6 +1450,7 @@ def func_compute_density_rate(
 @qd.func
 def func_store_density_error(
     i_p_: int,
+    i_g: int,
     i_b: int,
     rhodot_neighbors: float,
     wall_volume_grad: qd.types.vector(3),
@@ -1501,7 +1506,7 @@ def func_store_density_error(
         # impulse. A compressed sample can expand on the next pass as its neighbors also react. Release excess pressure
         # in that case.
         kappa = sph_state.divergence_kappa[i_p_, i_b]
-        if sph_state.free_surface[i_p_, i_b]:
+        if sph_state.neighbor_mask[i_p_, i_b] & (1 << 28) != 0:
             rhodot = 0.0
         # A moving surface contributes an externally imposed rate which the particles cannot cancel when squeezed
         # between opposing surfaces. Regularize only the wall contribution to the divergence solve. A free liquid
@@ -1522,9 +1527,6 @@ def func_store_density_error(
             rhodot = qd.max(rhodot, 0.0)
         err = rho0 * qd.abs(rhodot)
     if sph_state.particles_reordered.dfsph_factor[i_p_, i_b] != 0.0:
-        i_g = 0
-        if qd.static(sph_config.has_multiple_liquids):
-            i_g = sph_state.envs_solve.group_idx[i_p_, i_b]
         if qd.static(sph_config.use_exact_sums):
             func_exact_sum_add(i_s=3 * i_g, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
@@ -1534,7 +1536,7 @@ def func_store_density_error(
 @qd.kernel(fastcache=True)
 def kernel_predict_velocity(sph_state: SPHState, sph_info: SPHInfo):
     """
-    Advance the velocity of the sorted particles by their non-pressure acceleration, ahead of the density solve.
+    Copy the predicted velocities into neighbor order and initialize the density solve.
 
     Every environment takes part in the density solve that follows (see func_update_convergence). The warm start of
     that solve applies part of the pressure carried over from the previous substep to every particle (see
@@ -1550,13 +1552,11 @@ def kernel_predict_velocity(sph_state: SPHState, sph_info: SPHInfo):
         *sph_state.particles_reordered.pos.shape, axes=qd.static(eoa(sph_state.particles_reordered.vel))
     ):
         if sph_state.particles_reordered.is_active[i_p_, i_b]:
-            sph_state.particles_reordered.vel[i_p_, i_b] = (
-                sph_state.particles_reordered.vel[i_p_, i_b] + dt * sph_state.particles_reordered.acc[i_p_, i_b]
-            )
             # The density solve corrects a density error over the substep, which turns the DFSPH factor of the
             # divergence solve, a velocity correction per density rate, into an acceleration per density error. The
             # linear equation of state adds the compliance to the pressure diagonal.
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+            sph_state.particles_reordered.vel[i_p_, i_b] = sph_state.particles.vel[i_p, i_b]
             inv_sound_speed_sq = sph_info.particles.inv_sound_speed_sq[i_p]
             factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_b]
             sph_state.particles_reordered.dfsph_factor[i_p_, i_b] = factor / (dt**2 - factor * inv_sound_speed_sq)
@@ -1624,16 +1624,14 @@ def func_solver_iteration(
         is_warm_start = False
         if qd.static(solve_density):
             is_warm_start = sph_state.solve_loop.n_passes[None] == 0
-        i_g = 0
-        if qd.static(sph_config.has_multiple_liquids):
-            i_g = sph_state.envs_solve.group_idx[i_p_, i_b]
+        i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
         is_in_solve = sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]
         dv_scale = gs.qd_float(1.0)
         if qd.static(solve_density):
             dv_scale = sph_info.substep_dt[None]
         kappa_i = sph_state.particles_kappa_reordered[i_p_, i_b]
-        # The neighbors weigh the stiffness of the walls near them alone (see 'particles_is_near_boundary_reordered')
-        is_near_boundary = sph_state.particles_is_near_boundary_reordered[i_p_, i_b]
+        # The neighbors weigh the stiffness of the walls near them alone (see 'neighbor_mask')
+        is_near_boundary = sph_state.neighbor_mask[i_p_, i_b] & (1 << 27) != 0
         ret = qd.Struct(
             dv=qd.Vector.zero(gs.qd_float, 3),
             kappa_i=kappa_i,
@@ -1697,7 +1695,9 @@ def func_solver_iteration(
                 # The compression gradient is the negative adjoint of the velocity response in the bulk. Measure both
                 # terms in particle spacings per second so the reduction resolves small impulses independently of the
                 # world scale.
-                sph_state.divergence_vel[i_p_, i_b] = proposed
+                # Keep the trial velocity in particle order and the accepted velocity in cell order until the
+                # reduction determines the step length. Each active particle owns one slot in each ordering.
+                sph_state.particles.vel[i_p, i_b] = proposed
                 scale = 1.0 / sph_info.particle_size[None] ** 2
                 work = -kappa_i * sph_state.particles_reordered.dfsph_source[i_p_, i_b] * scale
                 norm_sq = (ret.dv + wall_dv).norm_sqr() * scale
@@ -1745,12 +1745,11 @@ def func_solver_iteration(
                 sph_state.envs_solve.divergence_step[i_g, i_b] = step
 
         for i_p_, i_b in qd.ndrange(n_particles, n_envs):
-            i_g = 0
-            if qd.static(sph_config.has_multiple_liquids):
-                i_g = sph_state.envs_solve.group_idx[i_p_, i_b]
+            i_g = func_pressure_group_idx(i_p_, i_b, sph_state, sph_info)
             if sph_state.envs_solve.is_solving[i_g, i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]:
                 step = sph_state.envs_solve.divergence_step[i_g, i_b]
-                proposed = sph_state.divergence_vel[i_p_, i_b]
+                i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+                proposed = sph_state.particles.vel[i_p, i_b]
                 if step != 1.0:
                     vel = sph_state.particles_reordered.vel[i_p_, i_b]
                     proposed = vel + step * (proposed - vel)
@@ -1759,7 +1758,6 @@ def func_solver_iteration(
                 sph_state.divergence_kappa[i_p_, i_b] = sph_state.divergence_kappa[i_p_, i_b] + step * kappa
                 rate = proposed.dot(sph_state.wall_grad[i_p_, i_b])
                 if qd.static(sph_config.has_boundary):
-                    i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
                     rate = rate - sph_state.boundary.vel_flux[i_p, i_b]
                     impulse_coef = sph_state.boundary.divergence_impulse_coef[i_p, i_b]
                     sph_state.boundary.impulse_coef[i_p, i_b] = (
