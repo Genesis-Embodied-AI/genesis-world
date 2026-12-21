@@ -215,16 +215,16 @@ def test_mesh_mpm_build(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "liquid_material, particle_size, fix_particles",
+    "liquid_solver, particle_size, fix_particles",
     [
-        (gs.materials.SPH.Liquid(), 0.02, False),
-        (gs.materials.SPH.Liquid(), 0.01, False),  # Several liquid particles in one MPM cell
-        (gs.materials.PBD.Liquid(), 0.01, False),
-        # Isolate the grid exchange from the reaction of the fixed particles to liquid constraints.
-        (gs.materials.PBD.Liquid(density_relaxation=0.0, viscosity_relaxation=0.0), 0.01, True),
+        ("sph", 0.02, False),
+        # Several liquid particles share one MPM cell.
+        ("sph", 0.01, False),
+        ("pbd", 0.01, False),
+        ("pbd", 0.01, True),
     ],
 )
-def test_mpm_particle_momentum_exchange(liquid_material, particle_size, fix_particles, tol, show_viewer):
+def test_mpm_particle_momentum_exchange(liquid_solver, particle_size, fix_particles, show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-4,
@@ -252,6 +252,16 @@ def test_mpm_particle_momentum_exchange(liquid_material, particle_size, fix_part
         ),
         material=gs.materials.MPM.Elastic(),
     )
+    if liquid_solver == "sph":
+        liquid_material = gs.materials.SPH.Liquid()
+    elif fix_particles:
+        # Isolate the grid exchange from the reaction of the fixed particles to liquid constraints.
+        liquid_material = gs.materials.PBD.Liquid(
+            density_relaxation=0.0,
+            viscosity_relaxation=0.0,
+        )
+    else:
+        liquid_material = gs.materials.PBD.Liquid()
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.06, 0.06, 0.06),
