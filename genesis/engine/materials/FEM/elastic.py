@@ -135,7 +135,7 @@ def func_linear_corotated_rotation(F: qd.types.matrix(3, 3), ROTATION_ATOL: floa
     if qd.static(gs.qd_float == qd.f64):
         for _ in qd.static(range(N_NEWTON_ITERATIONS)):
             Y = X.inverse().transpose()
-            z = qd.sqrt(qd.sqrt((Y * Y).sum() / (X * X).sum()))
+            z = qd.sqrt(qd.sqrt((Y**2).sum() / (X**2).sum()))
             X = 0.5 * (z * X + Y / z)
         error = qd.abs(X.transpose() @ X - qd.Matrix.identity(gs.qd_float, 3)).max()
         is_rotation = F.determinant() > 0.0 and error < ROTATION_ATOL

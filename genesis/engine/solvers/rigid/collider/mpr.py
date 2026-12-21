@@ -100,7 +100,7 @@ def func_mpr_point_tri_depth(
     diff_d2 = diff.dot(d2)
     d1_d2 = d1.dot(d2)
 
-    det = d2_sq * d1_sq - d1_d2 * d1_d2
+    det = d2_sq * d1_sq - d1_d2**2
     dist_sq = s = t = gs.qd_float(0.0)
     proj = gs.qd_vec3([0.0, 0.0, 0.0])
     # det = |d1|^2 * |d2|^2 - (d1 . d2)^2 = |d1 x d2|^2 is the Gram determinant of the triangle edges (length^4);
@@ -448,7 +448,7 @@ def func_mpr_contact_from_centers(
 ):
     EPS = rigid_info.EPS[None]
     # Floor for normalizing cross products (units of length^2) and small rays without biasing cm-scale portals
-    NORM_EPS = EPS * EPS
+    NORM_EPS = EPS**2
     ccd_tol = mpr_info.CCD_TOLERANCE[None]
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         ccd_tol = mpr_info.CCD_TOLERANCE[None] * func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)

@@ -639,8 +639,8 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     s_row, s_col = (spacing, spacing) if isinstance(spacing, numbers.Number) else spacing
     rows = (np.arange(n_rows, dtype=float) - n_rows // 2) * s_row
     cols = (np.arange(n_cols, dtype=float) - n_cols // 2) * s_col
-    g_row = np.exp(-(rows**2) / (2.0 * sigma * sigma))
-    g_col = np.exp(-(cols**2) / (2.0 * sigma * sigma))
+    g_row = np.exp(-(rows**2) / (2.0 * sigma**2))
+    g_col = np.exp(-(cols**2) / (2.0 * sigma**2))
     kernel = np.outer(g_row, g_col)
     return kernel / kernel.sum()
 

@@ -104,7 +104,7 @@ def gaussian_blur_3d(field: np.ndarray, sigma: float, active_mask: np.ndarray) -
         return
     radius = max(1, int(4.0 * sigma + 0.5))
     x = np.arange(-radius, radius + 1, dtype=field.dtype)
-    kernel = np.exp(-(x * x) / (2.0 * sigma * sigma))
+    kernel = np.exp(-(x**2) / (2.0 * sigma**2))
     kernel /= kernel.sum()
     for axis in range(3):
         # Lines padded by one more cell than the radius, so that the passes along the next axes and the central
@@ -424,14 +424,14 @@ def _emit_quads(
 def _quadric_cost(q: np.ndarray, vertex: np.ndarray) -> float:
     """Quadric cost `[vertex; 1]^T Q [vertex; 1]` for the packed 10-element upper-triangular `q`."""
     return (
-        q[0] * vertex[0] * vertex[0]
+        q[0] * vertex[0] ** 2
         + 2.0 * q[1] * vertex[0] * vertex[1]
         + 2.0 * q[2] * vertex[0] * vertex[2]
         + 2.0 * q[3] * vertex[0]
-        + q[4] * vertex[1] * vertex[1]
+        + q[4] * vertex[1] ** 2
         + 2.0 * q[5] * vertex[1] * vertex[2]
         + 2.0 * q[6] * vertex[1]
-        + q[7] * vertex[2] * vertex[2]
+        + q[7] * vertex[2] ** 2
         + 2.0 * q[8] * vertex[2]
         + q[9]
     )
@@ -442,15 +442,15 @@ def _quadric_optimal_vertex(q: np.ndarray, vertex: np.ndarray) -> None:
     """Overwrite a vertex by the minimiser of a packed-10 quadric, leaving it as it is on a singular 3x3 block."""
     # Cofactor expansion in registers: the decimation loop runs millions of single solves, for which an LU
     # factorization and any array allocation cost more than the solve itself.
-    cof0 = q[4] * q[7] - q[5] * q[5]
+    cof0 = q[4] * q[7] - q[5] ** 2
     cof1 = q[2] * q[5] - q[1] * q[7]
     cof2 = q[1] * q[5] - q[2] * q[4]
     det = q[0] * cof0 + q[1] * cof1 + q[2] * cof2
     if abs(det) < 1e-12:
         return
     inv_det = 1.0 / det
-    diag_aa = q[0] * q[7] - q[2] * q[2]
-    diag_bb = q[0] * q[4] - q[1] * q[1]
+    diag_aa = q[0] * q[7] - q[2] ** 2
+    diag_bb = q[0] * q[4] - q[1] ** 2
     cross = q[1] * q[2] - q[0] * q[5]
     b0, b1, b2 = -q[3], -q[6], -q[8]
     vertex[0] = (cof0 * b0 + cof1 * b1 + cof2 * b2) * inv_det

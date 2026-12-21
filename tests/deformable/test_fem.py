@@ -70,7 +70,7 @@ def test_interior_tetrahedralized_vertex(cube_verts_and_faces, box_obj_path, sho
                 dot02 = np.dot(v0v2, v0p)
                 dot11 = np.dot(v0v1, v0v1)
                 dot12 = np.dot(v0v1, v0p)
-                denom = dot00 * dot11 - dot01 * dot01
+                denom = dot00 * dot11 - dot01**2
                 if abs(denom) < tol:
                     continue
                 u = (dot11 * dot02 - dot01 * dot12) / denom

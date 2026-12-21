@@ -1884,7 +1884,7 @@ def func_boundary_source_window(
                 edge_1, edge_2, offset = corner_2 - corner_1, corner_3 - corner_1, pos - corner_1
                 g_11, g_12, g_22 = edge_1.dot(edge_1), edge_1.dot(edge_2), edge_2.dot(edge_2)
                 # A triangle too thin for its coordinates to resolve the point takes its whole grid
-                det = g_11 * g_22 - g_12 * g_12
+                det = g_11 * g_22 - g_12**2
                 is_degenerate = det <= sph_boundaries.FIXED_TRI_DET_RTOL[None] * g_11 * g_22
                 det = qd.select(is_degenerate, 1.0, det)
                 u = (g_22 * offset.dot(edge_1) - g_12 * offset.dot(edge_2)) / det
@@ -1920,7 +1920,7 @@ def func_boundary_source_window(
                         window.g_11 = g_11
                         window.g_12 = g_12
                         window.g_22 = g_22
-                        window.reach_sq = reach * reach
+                        window.reach_sq = reach**2
                         window.split = -split
     return tri_corners
 
@@ -1940,7 +1940,7 @@ def func_boundary_window_across(i_along: int, window: qd.template()):
     if window.split < 0:
         n_along = -window.split // 256 % 256
         u, v, g_11, g_12, g_22, reach_sq = window.u, window.v, window.g_11, window.g_12, window.g_22, window.reach_sq
-        det = g_11 * g_22 - g_12 * g_12
+        det = g_11 * g_22 - g_12**2
         # The offsets of the index along on the first coordinate, within the extent of the ellipse along it
         du_max = qd.sqrt(reach_sq * g_22 / det)
         du_lo = qd.math.clamp(i_along / n_along - u, -du_max, du_max)
@@ -1950,8 +1950,8 @@ def func_boundary_window_across(i_along: int, window: qd.template()):
         du_ext = g_12 * qd.sqrt(reach_sq / (det * g_11))
         du_top = qd.math.clamp(-du_ext, du_lo, du_hi)
         du_bottom = qd.math.clamp(du_ext, du_lo, du_hi)
-        dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sq - det * du_top * du_top, 0.0))) / g_22
-        dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sq - det * du_bottom * du_bottom, 0.0))) / g_22
+        dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sq - det * du_top**2, 0.0))) / g_22
+        dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sq - det * du_bottom**2, 0.0))) / g_22
         i_across_lo = qd.max(qd.floor((v + dv_bottom) * n_along, qd.i32), 0)
         i_across_hi = qd.min(qd.floor((v + dv_top) * n_along, qd.i32) + 1, n_along - i_along)
         n_across_window = qd.max(i_across_hi - i_across_lo, 0)

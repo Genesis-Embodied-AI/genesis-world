@@ -1260,7 +1260,7 @@ def test_box_stacks_stability(detection, show_viewer, tol):
                 com_moment += levels_volume[i_l, :, None] * levels_xy[i_l]
                 mass += levels_volume[i_l]
                 com_xy = com_moment / mass[:, None]
-            base_half = np.maximum(0.5 * 0.5 * scale * BASE_SIZE[:2] - TILT * (pile_top - pile_pos[2])[:, None], 0.0)
+            base_half = np.maximum(0.5**2 * scale * BASE_SIZE[:2] - TILT * (pile_top - pile_pos[2])[:, None], 0.0)
             levels_xy += pile_pos[:2] + np.random.uniform(low=-1.0, high=1.0, size=(N_ENVS, 2)) * base_half - com_xy
 
             # Lower every box onto the one below until they touch, then by the depth at which its contact rests under

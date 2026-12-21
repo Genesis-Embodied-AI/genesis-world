@@ -77,11 +77,11 @@ def kernel_solve_adjoint_u(
             g_i = constraint_state.qacc_grad[i_d, i_b]
             constraint_state.bw_r[i_d, i_b] = g_i
             constraint_state.bw_p[i_d, i_b] = g_i
-            r_sq = r_sq + g_i * g_i
+            r_sq = r_sq + g_i**2
 
         # Relative stopping target |g|^2 * EPS^2 prevents early exit on tiny upstream gradients and avoids clamped
         # denominators once CG or proximal-point refinement reaches roundoff.
-        r_sq_target = r_sq * rigid_info.EPS[None] * rigid_info.EPS[None]
+        r_sq_target = r_sq * rigid_info.EPS[None] ** 2
         max_iters = rigid_info.iterations[None]
         if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
             if is_cholesky:
@@ -141,7 +141,7 @@ def kernel_solve_adjoint_u(
                 for i_d in range(n_dofs):
                     r_i = constraint_state.qacc_grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
                     constraint_state.bw_r[i_d, i_b] = r_i
-                    r_sq_next = r_sq_next + r_i * r_i
+                    r_sq_next = r_sq_next + r_i**2
                 if r_sq_next <= r_sq_target:
                     break
             else:
@@ -159,7 +159,7 @@ def kernel_solve_adjoint_u(
                     )
                     r_i = constraint_state.bw_r[i_d, i_b] - alpha * constraint_state.bw_Ap[i_d, i_b]
                     constraint_state.bw_r[i_d, i_b] = r_i
-                    r_sq_next = r_sq_next + r_i * r_i
+                    r_sq_next = r_sq_next + r_i**2
                 beta = r_sq_next / r_sq
                 r_sq = r_sq_next
                 for i_d in range(n_dofs):
@@ -409,8 +409,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
                         # diag = max(diag_raw, EPS) and efc_D = 1/diag, with zero derivative when clamped at EPS.
                         d_diag_d_imp = gs.qd_float(0.0)
                         if diag_raw > EPS:
-                            d_diag_d_imp = -invweight / (imp * imp)
-                        d_efc_D_d_imp = -d_diag_d_imp / (diag * diag)
+                            d_diag_d_imp = -invweight / (imp**2)
+                        d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
 
                         # d(imp_x)/d(pos_delta) = sign(pos_delta)/width, and pos_delta < 0 here
                         d_imp_d_pos_delta = d_imp_d_imp_x * (-1.0 / width)
@@ -490,9 +490,9 @@ def kernel_manual_add_contact_constraints_bw(
             is_normal_y_small = qd.abs(normal_y) < 0.5
             d2_raw = gs.qd_vec3(0.0, 0.0, 0.0)
             if is_normal_y_small:
-                d2_raw = gs.qd_vec3(-normal_x * normal_y, 1.0 - normal_y * normal_y, -normal_z * normal_y)
+                d2_raw = gs.qd_vec3(-normal_x * normal_y, 1.0 - normal_y**2, -normal_z * normal_y)
             else:
-                d2_raw = gs.qd_vec3(-normal_x * normal_z, -normal_y * normal_z, 1.0 - normal_z * normal_z)
+                d2_raw = gs.qd_vec3(-normal_x * normal_z, -normal_y * normal_z, 1.0 - normal_z**2)
             d2_raw_norm = d2_raw.norm()
             d2 = d2_raw / d2_raw_norm
             d1 = d2.cross(normal)
@@ -507,15 +507,15 @@ def kernel_manual_add_contact_constraints_bw(
             # friction_sq_reg = friction^2 / impratio (see func_add_contact_constraints in solver.py).
             diag_scale = invweight
             if friction > 0.0:
-                friction_sq_reg = friction * friction / rigid_info.impratio[None]
+                friction_sq_reg = friction**2 / rigid_info.impratio[None]
                 diag_scale = (invweight + friction_sq_reg * invweight) * 2.0 * friction_sq_reg
             diag_raw = diag_scale * (1.0 - imp) / imp
             diag = qd.max(diag_raw, EPS)
 
             d_diag_d_imp = gs.qd_float(0.0)
             if diag_raw > EPS:
-                d_diag_d_imp = -diag_scale / (imp * imp)
-            d_efc_D_d_imp = -d_diag_d_imp / (diag * diag)
+                d_diag_d_imp = -diag_scale / (imp**2)
+            d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
 
             # Accumulators for this contact's differentiable inputs.
             pos_grad = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -847,7 +847,7 @@ def kernel_manual_add_equality_constraints_bw(
                 coef_3 = dyn_info.equalities.eq_data[i_eq, i_b][3]
                 coef_4 = dyn_info.equalities.eq_data[i_eq, i_b][4]
 
-                pos2_delta_sq = pos2_delta * pos2_delta
+                pos2_delta_sq = pos2_delta**2
                 pos2_delta_cube = pos2_delta_sq * pos2_delta
                 pos2_delta_quart = pos2_delta_cube * pos2_delta
                 error = (
@@ -901,8 +901,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # diag = max(diag_raw, EPS); efc_D = 1/diag
                 d_diag_d_imp = gs.qd_float(0.0)
                 if diag_raw > EPS:
-                    d_diag_d_imp = -invweight / (imp * imp)
-                d_efc_D_d_imp = -d_diag_d_imp / (diag * diag)
+                    d_diag_d_imp = -invweight / (imp**2)
+                d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
 
                 # imp_x = |error|/width  =>  d_imp_x/d_error = sign(error) / width
                 sign_error = gs.qd_float(1.0)
@@ -985,8 +985,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # only differ in which axis pos_error[i_axis] is used as ref_arg.
                 d_diag_d_imp = gs.qd_float(0.0)
                 if diag_raw > EPS:
-                    d_diag_d_imp = -invweight / (imp * imp)
-                d_efc_D_d_imp = -d_diag_d_imp / (diag * diag)
+                    d_diag_d_imp = -invweight / (imp**2)
+                d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
 
                 # The point gradients accumulate over the 3 rows, propagated to dyn_state.links once per point
                 point1_grad = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -1150,12 +1150,12 @@ def kernel_manual_add_equality_constraints_bw(
 
                 # errors = (pos_error, rot_error) ; error_norm = ||errors||
                 error_norm = qd.sqrt(
-                    pos_error[0] * pos_error[0]
-                    + pos_error[1] * pos_error[1]
-                    + pos_error[2] * pos_error[2]
-                    + rot_error[0] * rot_error[0]
-                    + rot_error[1] * rot_error[1]
-                    + rot_error[2] * rot_error[2]
+                    pos_error[0] ** 2
+                    + pos_error[1] ** 2
+                    + pos_error[2] ** 2
+                    + rot_error[0] ** 2
+                    + rot_error[1] ** 2
+                    + rot_error[2] ** 2
                 )
 
                 invweight_pos = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
@@ -1170,15 +1170,15 @@ def kernel_manual_add_equality_constraints_bw(
                 diag_pos = qd.max(diag_raw_pos, EPS)
                 d_diag_d_imp_pos = gs.qd_float(0.0)
                 if diag_raw_pos > EPS:
-                    d_diag_d_imp_pos = -invweight_pos / (imp * imp)
-                d_efc_D_d_imp_pos = -d_diag_d_imp_pos / (diag_pos * diag_pos)
+                    d_diag_d_imp_pos = -invweight_pos / (imp**2)
+                d_efc_D_d_imp_pos = -d_diag_d_imp_pos / (diag_pos**2)
 
                 diag_raw_rot = invweight_rot * (1.0 - imp) / imp
                 diag_rot = qd.max(diag_raw_rot, EPS)
                 d_diag_d_imp_rot = gs.qd_float(0.0)
                 if diag_raw_rot > EPS:
-                    d_diag_d_imp_rot = -invweight_rot / (imp * imp)
-                d_efc_D_d_imp_rot = -d_diag_d_imp_rot / (diag_rot * diag_rot)
+                    d_diag_d_imp_rot = -invweight_rot / (imp**2)
+                d_efc_D_d_imp_rot = -d_diag_d_imp_rot / (diag_rot**2)
 
                 # Accumulators across all 6 rows.
                 point1_grad = gs.qd_vec3(0.0, 0.0, 0.0)

@@ -1180,7 +1180,7 @@ def func_inverse_psd6(A: qd.types.matrix(6, 6), pivot_rtol: float):
     for j in qd.static(range(6)):
         pivot = A[j, j]
         for k in qd.static(range(j)):
-            pivot = pivot - L[j, k] * L[j, k]
+            pivot = pivot - L[j, k] ** 2
         if pivot > pivot_rtol * A[j, j]:
             L[j, j] = qd.sqrt(pivot)
             for i in qd.static(range(j + 1, 6)):
@@ -4331,7 +4331,7 @@ def func_invert_rigid_hessian(
                 for k_d in range(i_d_start, j_d):
                     i_inv_k = sap_info.dofs_hessian_inv_start[k_d]
                     L_jk = sap_state.rigid_hessian[i_inv_k + j_d, i_b]
-                    pivot = pivot - L_jk * L_jk * sap_state.rigid_hessian[i_inv_k + k_d, i_b]
+                    pivot = pivot - L_jk**2 * sap_state.rigid_hessian[i_inv_k + k_d, i_b]
                 sap_state.rigid_hessian[i_inv_j + j_d, i_b] = pivot
                 for i_d in range(j_d + 1, i_d_end):
                     L_ij = sap_state.rigid_hessian[i_inv_j + i_d, i_b]

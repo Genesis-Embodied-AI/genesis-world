@@ -486,7 +486,7 @@ class PerlinNoiseField:
     @qd.func
     def _fade(self, t):
         """Fade function for smoothing the interpolation."""
-        return t * t * t * (t * (t * 6 - 15) + 10)
+        return t**3 * (t * (t * 6 - 15) + 10)
 
     @qd.func
     def _lerp(self, t, a, b):

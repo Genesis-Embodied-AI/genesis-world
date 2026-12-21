@@ -785,7 +785,7 @@ class Mesh(RBC, serialization.SerializationMixin):
         faces_rolled = np.roll(self.faces, 1, axis=1)
         edges_key = np.minimum(self.faces, faces_rolled) * n_verts + np.maximum(self.faces, faces_rolled)
         edges_key = np.sort(edges_key, axis=None)
-        is_edge_start = np.diff(edges_key, prepend=-1, append=n_verts * n_verts) != 0
+        is_edge_start = np.diff(edges_key, prepend=-1, append=n_verts**2) != 0
         return (np.diff(np.flatnonzero(is_edge_start)) == 2).all()
 
     @property

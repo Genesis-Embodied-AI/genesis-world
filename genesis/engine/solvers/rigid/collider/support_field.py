@@ -358,14 +358,10 @@ def _func_support_ellipsoid(
     d_local = gu.qd_inv_transform_by_quat(d, quat)
 
     # Support point in local frame: diag(radius^2) * d_local / |diag(radius) * d_local|
-    x = radius_x * radius_x * d_local[0]
-    y = radius_y * radius_y * d_local[1]
-    z = radius_z * radius_z * d_local[2]
-    norm = qd.sqrt(
-        radius_x * radius_x * d_local[0] ** 2
-        + radius_y * radius_y * d_local[1] ** 2
-        + radius_z * radius_z * d_local[2] ** 2
-    )
+    x = radius_x**2 * d_local[0]
+    y = radius_y**2 * d_local[1]
+    z = radius_z**2 * d_local[2]
+    norm = qd.sqrt(radius_x**2 * d_local[0] ** 2 + radius_y**2 * d_local[1] ** 2 + radius_z**2 * d_local[2] ** 2)
     v_local = qd.Vector([x / norm, y / norm, z / norm], dt=gs.qd_float)
 
     return pos + gu.qd_transform_by_quat(v_local, quat)

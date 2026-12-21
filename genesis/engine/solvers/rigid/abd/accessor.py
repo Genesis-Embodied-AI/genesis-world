@@ -901,7 +901,7 @@ def kernel_get_terrain_height(
 ):
     # For a normalized quaternion, qx^2 + qy^2 equals sin(tilt / 2)^2, independent of yaw
     tilt_sin_half = qd.sin(0.5 * tilt_tol)
-    tilt_sin_half_sq = tilt_sin_half * tilt_sin_half
+    tilt_sin_half_sq = tilt_sin_half**2
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_b_, i_p in qd.ndrange(*heights.shape):
         i_b = envs_idx[i_b_]
@@ -916,7 +916,7 @@ def kernel_get_terrain_height(
         i_hf_y_last = height_field.shape[1] - 1
 
         is_valid = (
-            link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
+            link_quat[1] ** 2 + link_quat[2] ** 2 <= tilt_sin_half_sq
             and hf_x >= -1.0
             and hf_x <= i_hf_x_last + 1
             and hf_y >= -1.0

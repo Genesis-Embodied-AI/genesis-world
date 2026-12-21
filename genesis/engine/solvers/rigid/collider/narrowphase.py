@@ -312,7 +312,7 @@ def func_convex_polygon_select(
                     moment = moment + arm.outer_product(arm)
                 trace = moment[0, 0] + moment[1, 1]
                 determinant = moment[0, 0] * moment[1, 1] - moment[0, 1] * moment[1, 0]
-                spread = 0.5 * (trace - qd.sqrt(qd.max(trace * trace - 4.0 * determinant, 0.0)))
+                spread = 0.5 * (trace - qd.sqrt(qd.max(trace**2 - 4.0 * determinant, 0.0)))
                 is_tied = margin >= margin_max - TIE_BAND * qd.abs(margin_max)
                 if is_valid and is_tied and spread > spread_lane:
                     spread_lane = spread
@@ -574,7 +574,7 @@ def func_contact_mpr_terrain(
         # along the plane from the contact of the face, as the pruning groups contacts into one patch (see
         # func_clamp_prune_contacts), and never less than the rounding of a depth
         pruning_tol = qd.max(collider_info.contact_pruning_tolerance[None], qd.sqrt(EPS))
-        normal_cos_tol = 1.0 - 0.5 * pruning_tol * pruning_tol
+        normal_cos_tol = 1.0 - 0.5 * pruning_tol**2
         # The rounding of the positions and depths of the pair, as the pruning estimates it
         depth_rounding = EPS * (2.0 * pos_a_terrain_frame.norm() + 2.0 * geom_pair_scale)
         n_contacts = 0
@@ -972,7 +972,7 @@ def func_contact_mpr_terrain(
                                 slope = 0.0 if is_deepest else slope_narrow
                             elif i_iter == 1 and has_sample_narrow == 1:
                                 slope = slope_wide
-                            direction = (slope * direction_tangent - normal_0) / qd.sqrt(1.0 + slope * slope)
+                            direction = (slope * direction_tangent - normal_0) / qd.sqrt(1.0 + slope**2)
                             v = mpr.func_support_driver(
                                 i_ga,
                                 i_wk,

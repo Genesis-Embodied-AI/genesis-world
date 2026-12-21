@@ -623,7 +623,7 @@ def func_cost_change(
     change = gs.qd_float(0.0)
     if dim == 1:
         force_delta = force[i_row_start, i_b] - force_orig[0]
-        change = 0.5 * A_block[0, 0] * force_delta * force_delta + force_delta * res[0]
+        change = 0.5 * A_block[0, 0] * force_delta**2 + force_delta * res[0]
     else:
         force_delta = qd.Vector.zero(gs.qd_float, 2)
         for i in range(dim):

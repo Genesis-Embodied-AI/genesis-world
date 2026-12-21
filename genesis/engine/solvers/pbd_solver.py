@@ -537,7 +537,7 @@ def func_poly6(dist: float, pbd_info: PBDInfo):
     """Return the poly6 smoothing kernel at a distance divided by the scale of the distances (see PBDInfo)."""
     result = gs.qd_float(0.0)
     if 0 < dist < 1.0:
-        falloff = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
+        falloff = (1.0 - dist**2) ** 3
         result = pbd_info.POLY6_COEF[None] * falloff
     return result
 
@@ -549,7 +549,7 @@ def func_spiky_grad(offset: qd.types.vector(3), pbd_info: PBDInfo):
     dist_scale = pbd_info.dist_scale[None]
     dist = offset.norm() / dist_scale
     if 0 < dist < 1.0:
-        falloff = (1.0 - dist) * (1.0 - dist)
+        falloff = (1.0 - dist) ** 2
         result = (pbd_info.SPIKY_COEF[None] * falloff / dist) * offset / dist_scale
     return result
 
@@ -562,7 +562,7 @@ def func_s_corr(offset: qd.types.vector(3), poly6_ref: float, pbd_info: PBDInfo)
     `poly6_ref` is the poly6 smoothing kernel at the reference distance of the artificial pressure (see PBDInfo).
     """
     ratio = func_poly6(offset.norm() / pbd_info.dist_scale[None], pbd_info) / poly6_ref
-    return -1.0 * pbd_info.S_CORR_K[None] * ratio * ratio * ratio * ratio
+    return -1.0 * pbd_info.S_CORR_K[None] * ratio**4
 
 
 @qd.func

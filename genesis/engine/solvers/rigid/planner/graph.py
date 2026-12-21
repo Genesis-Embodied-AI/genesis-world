@@ -45,7 +45,7 @@ def func_rrt_nearest(
                 diff = (
                     planner_state.fk.eval_qpos[i_q, i_wk_target] - planner_state.rrt.qpos[i_q, i_tree, i_slot, i_node]
                 )
-                d_sq = d_sq + diff * diff
+                d_sq = d_sq + diff**2
             if d_sq < d_best:
                 d_best = d_sq
                 i_best = i_n

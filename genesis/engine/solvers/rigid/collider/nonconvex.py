@@ -59,7 +59,7 @@ def _func_exact_mesh_sd_and_normal(
 
     i_tree = meshes_trees.instances_tree_idx[i_gb]
     if i_tree >= 0 and collider_info.mesh_pseudonormals.geoms_refine_mode[i_gb] != int(MESH_REFINE_MODE.NONE):
-        best_dist_sq = radius_max * radius_max
+        best_dist_sq = radius_max**2
         i_f_best = -1
         best_region = int(TRI_REGION.FACE)
         best_closest = qd.Vector.zero(gs.qd_float, 3)
@@ -496,7 +496,7 @@ def _func_eval_sub_candidate(
     BACKFACE_COS_MAX = qd.static(0.5)
 
     EPS = rigid_info.EPS[None]
-    vert_dedup_sq = (1e-4 * phase.diag_ja) * (1e-4 * phase.diag_ja)
+    vert_dedup_sq = (1e-4 * phase.diag_ja) ** 2
     hit = qd.Struct(
         i_cone=-1,
         pen=gs.qd_float(0.0),
@@ -2450,7 +2450,7 @@ def _func_accumulate_refined_slot(
     else:
         i_quad = (1 if hit.proj_u >= 0.0 else 0) * 2 + (1 if hit.proj_v >= 0.0 else 0)
         i_slot = hit.i_cone * 4 + i_quad
-        w_hit = hit.pen * hit.pen
+        w_hit = hit.pen**2
         # Center weighted sums on pos_a so fp32 sums stay translation-invariant
         pos_rel = hit.pos - pos_a
         slots.data[i_slot, CONTACT_SLOT.W] = slots.data[i_slot, CONTACT_SLOT.W] + w_hit

@@ -76,8 +76,8 @@ def _any_tris_cross(tris_a: np.ndarray, ids_a: np.ndarray, tris_b: np.ndarray, i
 def _is_orientation_kept(tris_old: np.ndarray, tris: np.ndarray) -> bool:
     no = np.cross(tris_old[:, 1] - tris_old[:, 0], tris_old[:, 2] - tris_old[:, 0])
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    no2 = (no * no).sum(axis=1)
-    n2 = (n * n).sum(axis=1)
+    no2 = (no**2).sum(axis=1)
+    n2 = (n**2).sum(axis=1)
     # A face of zero area has no orientation to keep
     nondeg = no2 > 1e-24
     if nondeg.any():
@@ -228,12 +228,12 @@ class _LocalSurfaceCleaner:
         # A snap flipping or collapsing either face replacing the face across would let snaps cycle forever
         tri_j = self.verts[self.faces[j_f]]
         nj = _cross3(tri_j[1] - tri_j[0], tri_j[2] - tri_j[0])
-        nj2 = float(nj[0] * nj[0] + nj[1] * nj[1] + nj[2] * nj[2])
+        nj2 = float(nj[0] ** 2 + nj[1] ** 2 + nj[2] ** 2)
         pv0, pv1, pjv = self.verts[i_v0], self.verts[i_v1], self.verts[j_v]
         na1 = _cross3(pos - pv1, pjv - pv1)
         na2 = _cross3(pv0 - pos, pjv - pos)
-        na1_2 = float(na1[0] * na1[0] + na1[1] * na1[1] + na1[2] * na1[2])
-        na2_2 = float(na2[0] * na2[0] + na2[1] * na2[1] + na2[2] * na2[2])
+        na1_2 = float(na1[0] ** 2 + na1[1] ** 2 + na1[2] ** 2)
+        na2_2 = float(na2[0] ** 2 + na2[1] ** 2 + na2[2] ** 2)
         if nj2 <= 1e-24 or na1_2 < 1e-12 * nj2 or na2_2 < 1e-12 * nj2:
             return False
         if float(na1 @ nj) <= 0.0 or float(na2 @ nj) <= 0.0:
@@ -607,7 +607,7 @@ def _pseudonormal_on_mesh(info: _MeshInfo, points: np.ndarray, face_idx: np.ndar
     d11 = np.einsum("ij,ij->i", e1, e1)
     d20 = np.einsum("ij,ij->i", vp, e0)
     d21 = np.einsum("ij,ij->i", vp, e1)
-    denom = d00 * d11 - d01 * d01
+    denom = d00 * d11 - d01**2
     inv = np.where(np.abs(denom) > 1e-30, 1.0 / np.where(np.abs(denom) > 1e-30, denom, 1.0), 0.0)
     b1 = (d11 * d20 - d01 * d21) * inv
     b2 = (d00 * d21 - d01 * d20) * inv
@@ -712,13 +712,13 @@ def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def _frame_for_face(tri: np.ndarray, n_a: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[tuple[float, float], ...]]:
     r1 = tri[1] - tri[0]
-    u_len = math.sqrt(float(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]))
+    u_len = math.sqrt(float(r1[0] ** 2 + r1[1] ** 2 + r1[2] ** 2))
     if u_len > 1e-15:
         u_a = r1 / u_len
     else:
         u_a = np.array([1.0, 0.0, 0.0]) if abs(n_a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
         u_a = u_a - float(u_a @ n_a) * n_a
-        u_a /= math.sqrt(float(u_a[0] * u_a[0] + u_a[1] * u_a[1] + u_a[2] * u_a[2]))
+        u_a /= math.sqrt(float(u_a[0] ** 2 + u_a[1] ** 2 + u_a[2] ** 2))
     v_a = _cross3(n_a, u_a)
     r2 = tri[2] - tri[0]
     return (
@@ -887,7 +887,7 @@ def _build_pair_analytic_bridges(
         ia_e, ib_e = pairs_a[pairs_kind == 1], pairs_b[pairs_kind == 1]
         if len(ia_e):
             c_e = np.einsum("ij,ij->i", ca_n[ia_e], eb_dir[ib_e])
-            s_sq_e = 1.0 - c_e * c_e
+            s_sq_e = 1.0 - c_e**2
             is_cone = s_sq_e >= COS_GAP_CONE**2 - 1e-9
             ia_e, ib_e, s_sq_e = ia_e[is_cone], ib_e[is_cone], s_sq_e[is_cone]
         if len(ia_e):
@@ -954,7 +954,7 @@ def _build_pair_analytic_bridges(
         u_a, v_a, tri_2d = frames[ka]
         ed = eb_dir[ke]
         c_ang = float(ed[0] * n_a[0] + ed[1] * n_a[1] + ed[2] * n_a[2])
-        s_ang = math.sqrt(max(1.0 - c_ang * c_ang, 1e-30))
+        s_ang = math.sqrt(max(1.0 - c_ang**2, 1e-30))
         e0, L = eb_e0[ke], float(eb_len[ke])
         e0_rel = e0 - a0
         h0 = float(e0_rel[0] * n_a[0] + e0_rel[1] * n_a[1] + e0_rel[2] * n_a[2])
@@ -1001,8 +1001,8 @@ def _build_pair_analytic_bridges(
                 ha, hb = h0 + ta * c_ang, h0 + tb_i * c_ang
                 dma, dmb = ha / s_ang, hb / s_ang
                 rca, rcb = min(max_gap, ha / COS_GAP_CONE), min(max_gap, hb / COS_GAP_CONE)
-                sra = math.sqrt(max(0.0, rca * rca - dma * dma))
-                srb = math.sqrt(max(0.0, rcb * rcb - dmb * dmb))
+                sra = math.sqrt(max(0.0, rca**2 - dma**2))
+                srb = math.sqrt(max(0.0, rcb**2 - dmb**2))
                 p0a_u = e0_u + ta * ed_u + ha * c_over_s * m_u
                 p0a_v = e0_v + ta * ed_v + ha * c_over_s * m_v
                 p0b_u = e0_u + tb_i * ed_u + hb * c_over_s * m_u
@@ -1066,7 +1066,7 @@ def _build_pair_analytic_bridges(
         v_pos = vb_near_pos[kv]
         h = float((v_pos - a0) @ n_a)
         r_cap = min(max_gap, h / COS_GAP_CONE)
-        rad_sq = r_cap * r_cap - h * h
+        rad_sq = r_cap**2 - h**2
         if rad_sq <= (0.1 * res) ** 2:
             continue
         rad = math.sqrt(rad_sq)

@@ -785,7 +785,7 @@ def _func_write_contact_row_params(
             # (mu_reg^2 = mu^2 / impratio), stiffening the friction-mixed rows. Because every pyramid row mixes the
             # normal direction, a high ratio also stiffens the normal response - the reason to raise impratio with
             # the elliptic cone instead.
-            friction_sq_reg = contact.friction * contact.friction / rigid_info.impratio[None]
+            friction_sq_reg = contact.friction**2 / rigid_info.impratio[None]
             diag = invweight + friction_sq_reg * invweight
             diag = diag * 2 * friction_sq_reg * (1 - imp) / imp
         else:
@@ -2237,7 +2237,7 @@ def func_add_cone_hessian_block_coop_per_env(
         if zone == 2:
             _rows_force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
             n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
-            n_pairs = n_dofs_row * n_dofs_row
+            n_pairs = n_dofs_row**2
             for i_chunk_ in range((n_pairs + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_flat = i_chunk_ * BLOCK_DIM + tid
                 i_d1_ = i_flat // n_dofs_row
@@ -2782,7 +2782,7 @@ def func_assemble_factor_solve_tiled_per_island(
             H_ii = sh_diag[i_d_]
             i_tile_row, i_tile_col = func_packed_tile_pos(i_d_, i_d_, TILE_DIM, max_dofs)
             L_diag = sh_L[i_tile_row, i_tile_col]
-            if not (L_diag > 0.0 and L_diag * L_diag > EPS * qd.max(H_ii, EPS)):
+            if not (L_diag > 0.0 and L_diag**2 > EPS * qd.max(H_ii, EPS)):
                 is_lane_indefinite = True
             x[i] = constraint_state.grad[i_d, i_b]
             # L factors the scaled block, so the solve wraps with nt_jacobi (see constraint/data.py).
@@ -4635,7 +4635,7 @@ def _func_cone_head_is_middle(
 def _func_cone_efc_D_mid(efc_D_normal: float, mu: float):
     """Middle-zone impedance efc_D_normal / (mu^2 * (1 + mu^2)), folding the normal impedance and the regularized
     coefficient of one elliptic contact."""
-    return efc_D_normal / (mu * mu * (1.0 + mu * mu))
+    return efc_D_normal / (mu**2 * (1.0 + mu**2))
 
 
 @qd.func
@@ -5371,7 +5371,7 @@ def _func_update_cost_coop(
         while i_row < n_rows:
             Jaref = constraint_state.Jaref[i_row, i_b]
             cost_sum = cost_sum + 0.5 * (
-                Jaref * Jaref * constraint_state.efc_D[i_row, i_b] * constraint_state.is_active[i_row, i_b]
+                Jaref**2 * constraint_state.efc_D[i_row, i_b] * constraint_state.is_active[i_row, i_b]
             )
             if ne <= i_row and i_row < nef:
                 floss = constraint_state.efc_frictionloss[i_row, i_b]

@@ -246,7 +246,7 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
     # proves nothing that the holding phase does not. The rest force of a contact is f(d) = k * imp(d)^2 * d / ((1 -
     # imp(d)) * inv_w) with the translation-only inverse weight, and friction still bootstraps at the first step.
     timeconst, dampratio, dmin, dmax, width, mid, power = tensor_to_array(floating_boxes[0].geoms[0].get_sol_params())
-    k_stiff = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    k_stiff = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
     push = -SAFETY_FACTOR * force_x
     inv_mass = [1.0 / masses[k] + (1.0 / masses[k - 1] if k > 0 else 0.0) for k in range(n_boxes)]
     corner_z = [0.5 * scale * (1 + TAPER * (1 - j)) for j in range(n_boxes)]
@@ -271,7 +271,7 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
 
     x_off, theta = [0.0], [0.0]
     for j in range(n_boxes):
-        hi = width + 0.5 * push * (1.0 - dmax) * inv_mass[j] / (k_stiff * dmax * dmax)
+        hi = width + 0.5 * push * (1.0 - dmax) * inv_mass[j] / (k_stiff * dmax**2)
         pens = [
             brentq(rest_force_error, 0.0, hi, args=(inv_mass[j], target))
             for target in (0.5 * (push - corner_diff[j]), 0.5 * (push + corner_diff[j]))

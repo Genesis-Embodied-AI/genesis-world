@@ -64,7 +64,7 @@ def func_is_outside_world_aabb(
     aabb_min = planner_world.geoms_aabb_min[i_gw, i_b]
     aabb_max = planner_world.geoms_aabb_max[i_gw, i_b]
     delta = qd.max(qd.max(aabb_min - x, x - aabb_max), 0.0)
-    return delta.norm_sqr() > band * band
+    return delta.norm_sqr() > band**2
 
 
 @qd.func

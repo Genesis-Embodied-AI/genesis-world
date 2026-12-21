@@ -666,7 +666,7 @@ def func_compute_geom_rbound(i_g: int, dyn_info: DynInfo, rigid_info: RigidInfo)
         size_x = dyn_info.geoms.data[i_g][0]
         size_y = dyn_info.geoms.data[i_g][1]
         size_z = dyn_info.geoms.data[i_g][2]
-        rbound = qd.sqrt(size_x * size_x + size_y * size_y + size_z * size_z)
+        rbound = qd.sqrt(size_x**2 + size_y**2 + size_z**2)
     else:
         # For mesh and other types, approximate as half AABB diagonal
         rbound = 0.5 * (rigid_info.geoms_AABB0[i_g, 7] - rigid_info.geoms_AABB0[i_g, 0]).norm()
@@ -1825,7 +1825,7 @@ def func_clamp_prune_contacts(
     tol = collider_info.contact_pruning_tolerance[None]
     # The normals of a patch lie along the axis of its first contact within the angle 'tol' (see
     # func_contact_group_by_normal)
-    cos_tol = 1.0 - 0.5 * tol * tol
+    cos_tol = 1.0 - 0.5 * tol**2
     PRUNE_DEEP_PENETRATION_RATIO = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
 
@@ -2061,7 +2061,7 @@ def func_clamp_prune_contacts_coop(
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
     # See func_clamp_prune_contacts
-    cos_tol = 1.0 - 0.5 * tol * tol
+    cos_tol = 1.0 - 0.5 * tol**2
     PRUNE_DEEP_PENETRATION_RATIO = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
     # The prune runs under the gates of func_clamp_prune_contacts

@@ -876,7 +876,7 @@ def _func_elastomer_direct_dilate_contribution(
     normal_bulge = target_normal * qd.pow(depth, normal_exponent) * gaussian
     w = depth * gaussian  # compressibility >= 1: pure local Gaussian
     if compressibility < 1.0:
-        r_sq_inv = gs.qd_float(1.0) / (r_sq + eps * eps)
+        r_sq_inv = gs.qd_float(1.0) / (r_sq + eps**2)
         if compressibility <= 0.0:  # pure incompressible r_hat / r
             w = depth * r_sq_inv
         else:  # blend, each kernel peak-normalized (see the FFT builder for the closed-form peaks)
@@ -904,7 +904,7 @@ def _func_elastomer_direct_shear_contribution(
     shear_disp = point_sensor - entry_sensor
     shear_tangent = _func_elastomer_tangent(shear_disp, probe_normal)
     contribution = qd.Vector.zero(gs.qd_float, 3)
-    if shear_tangent.dot(shear_tangent) > eps * eps:
+    if shear_tangent.dot(shear_tangent) > eps**2:
         diff = probe_pos - point_sensor
         planar_diff = _func_elastomer_tangent(diff, probe_normal)
         contribution = shear_tangent * (depth * qd.exp(-lam * planar_diff.dot(planar_diff)) * scale)
@@ -943,7 +943,7 @@ def _bonded_layer_transfer(q: torch.Tensor, q_min: float = _LAYER_Q_MIN, q_max: 
     """
     q = q.clamp(min=q_min, max=q_max)
     two_q = 2.0 * q
-    two_q_sq = two_q * two_q
+    two_q_sq = two_q**2
     # sinh(2q) - 2q cancels for small q: sum its Taylor series (2q)^(2n+1)/(2n+1)! by recurrence, direct otherwise.
     term = two_q * two_q_sq / 6.0  # first term, (2q)^3 / 3!
     series = term
@@ -951,7 +951,7 @@ def _bonded_layer_transfer(q: torch.Tensor, q_min: float = _LAYER_Q_MIN, q_max: 
         term = term * two_q_sq / ((2 * n) * (2 * n + 1))
         series = series + term
     denom = torch.where(two_q < 1.0, series, torch.sinh(two_q) - two_q)
-    return 2.0 * q * q / denom
+    return 2.0 * q**2 / denom
 
 
 def _precompute_hydroshear_dilate_kernel_fft(
@@ -983,7 +983,7 @@ def _precompute_hydroshear_dilate_kernel_fft(
     vv, uu = torch.meshgrid(
         (iv - fft_n[0] // 2) * grid_spacing[1], (iu - fft_n[1] // 2) * grid_spacing[0], indexing="ij"
     )
-    r2 = uu * uu + vv * vv
+    r2 = uu**2 + vv**2
     g = torch.exp(torch.tensor(-lambda_d, dtype=dtype, device=device) * r2)
     if compressibility >= 1.0:
         k = torch.stack((uu * g, vv * g, g), dim=0)
@@ -993,7 +993,7 @@ def _precompute_hydroshear_dilate_kernel_fft(
         kv1 = 2.0 * math.pi * torch.fft.fftfreq(fft_n[0], d=grid_spacing[1], dtype=dtype, device=device)
         ku1 = 2.0 * math.pi * torch.fft.rfftfreq(fft_n[1], d=grid_spacing[0], dtype=dtype, device=device)
         kvv, kuu = torch.meshgrid(kv1, ku1, indexing="ij")
-        kmag = torch.sqrt(kvv * kvv + kuu * kuu)
+        kmag = torch.sqrt(kvv**2 + kuu**2)
         s_tf = torch.where(kmag > 0.0, _bonded_layer_transfer(kmag * elastomer_thickness), torch.zeros_like(kmag))
         kmag_safe = kmag.clamp(min=eps)
         gu_hat = (-1j) * (kuu / kmag_safe) * s_tf
@@ -1007,7 +1007,7 @@ def _precompute_hydroshear_dilate_kernel_fft(
         gv_hat = gv_hat.to(cdtype)
     else:
         eps_reg = dilation_reg if dilation_reg > 0.0 else 0.5 * (grid_spacing[0] + grid_spacing[1])
-        inv = 1.0 / (r2 + eps_reg * eps_reg)
+        inv = 1.0 / (r2 + eps_reg**2)
         sp = torch.fft.rfft2(torch.fft.ifftshift(torch.stack((uu * inv, vv * inv), dim=0), dim=(-2, -1)))
         gu_hat, gv_hat = sp[0], sp[1]
         norm_i = 1.0 / (2.0 * eps_reg)  # peak of r/(r^2+eps^2) at r=eps_reg
@@ -1560,7 +1560,7 @@ class ElastomerTaxelSensorArray(
             else:
                 pos = np.asarray(opts.probe_local_pos, dtype=gs.np_float).reshape(-1, 3)
                 ext = np.sort(pos.max(axis=0) - pos.min(axis=0))[::-1]
-                area = float(ext[0] * ext[1]) if ext[1] > gs.EPS else float(ext[0] * ext[0])
+                area = float(ext[0] * ext[1]) if ext[1] > gs.EPS else float(ext[0] ** 2)
                 dilation_reg = float(np.sqrt(max(area, gs.EPS) / max(pos.shape[0], 1)))
             compressibility_list.append(compressibility)
             dilation_reg_list.append(dilation_reg)

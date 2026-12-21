@@ -235,7 +235,7 @@ def qd_rotvec_to_R(rotvec):
     """
     cos_half, sinc_half, _ = qd_half_angle_terms(rotvec.norm_sqr())
     K = qd_vec_to_skew(rotvec)
-    return qd.Matrix.identity(gs.qd_float, 3) + 2.0 * sinc_half * cos_half * K + 2.0 * sinc_half * sinc_half * K @ K
+    return qd.Matrix.identity(gs.qd_float, 3) + 2.0 * sinc_half * cos_half * K + 2.0 * sinc_half**2 * K @ K
 
 
 @qd.func
@@ -330,25 +330,25 @@ def qd_quat_to_xyz_grad_quat(quat, eps, out_grad):
 
         # u = s * P with dP/dq per quadratic form; du/dq folds the ds/dq = -2 s q / |quat|^2 term
         p_siny = q_w * q_z - q_x * q_y
-        p_cosy = q_y * q_y + q_z * q_z
+        p_cosy = q_y**2 + q_z**2
         p_pitch = q_x * q_z + q_w * q_y
         p_roll_num = q_w * q_x - q_y * q_z
-        p_roll_den = q_x * q_x + q_y * q_y
+        p_roll_den = q_x**2 + q_y**2
         p_gimbal_num = q_w * q_z + q_x * q_y
-        p_gimbal_den = q_x * q_x + q_z * q_z
+        p_gimbal_den = q_x**2 + q_z**2
         u_siny = s * p_siny
         u_cosy = 1.0 - s * p_cosy
         u_pitch = s * p_pitch
         u_roll_num = s * p_roll_num
         u_roll_den = 1.0 - s * p_roll_den
-        cosp = qd.sqrt(u_cosy * u_cosy + u_siny * u_siny)
+        cosp = qd.sqrt(u_cosy**2 + u_siny**2)
 
         g_roll = out_grad[0]
         g_pitch = out_grad[1]
         g_yaw = out_grad[2]
 
         # pitch = atan2(u_pitch, cosp) with cosp = |(u_siny, u_cosy)|
-        denom_pitch = u_pitch * u_pitch + cosp * cosp
+        denom_pitch = u_pitch**2 + cosp**2
         g_u_pitch = g_pitch * cosp / denom_pitch
         g_cosp = -g_pitch * u_pitch / denom_pitch
         g_u_siny = gs.qd_float(0.0)
@@ -363,17 +363,17 @@ def qd_quat_to_xyz_grad_quat(quat, eps, out_grad):
         g_u_gimbal_den = gs.qd_float(0.0)
         if cosp > eps:
             # roll = atan2(u_roll_num, u_roll_den); yaw = atan2(u_siny, u_cosy)
-            denom_roll = u_roll_num * u_roll_num + u_roll_den * u_roll_den
+            denom_roll = u_roll_num**2 + u_roll_den**2
             g_u_roll_num = g_roll * u_roll_den / denom_roll
             g_u_roll_den = -g_roll * u_roll_num / denom_roll
-            denom_yaw = u_siny * u_siny + u_cosy * u_cosy
+            denom_yaw = u_siny**2 + u_cosy**2
             g_u_siny = g_u_siny + g_yaw * u_cosy / denom_yaw
             g_u_cosy = g_u_cosy - g_yaw * u_siny / denom_yaw
         else:
             # Gimbal lock: roll = 0 and yaw = atan2(s * (wz + xy), 1 - s * (xx + zz))
             u_gimbal_num = s * p_gimbal_num
             u_gimbal_den = 1.0 - s * p_gimbal_den
-            denom_gimbal = u_gimbal_num * u_gimbal_num + u_gimbal_den * u_gimbal_den
+            denom_gimbal = u_gimbal_num**2 + u_gimbal_den**2
             g_u_gimbal_num = g_yaw * u_gimbal_den / denom_gimbal
             g_u_gimbal_den = -g_yaw * u_gimbal_num / denom_gimbal
 
@@ -410,7 +410,7 @@ def qd_quat_to_rotvec(quat):
     q_w = quat[0]
     q_vec = gs.qd_vec3(quat[1], quat[2], quat[3])
     s_sq = q_vec.norm_sqr()
-    w_sq = q_w * q_w
+    w_sq = q_w**2
     inv_sinc = 0.0
     if s_sq < 1e-2 * w_sq:
         ratio_sq = s_sq / w_sq
@@ -513,10 +513,10 @@ def qd_transform_quat_by_quat(v, u):
 @qd.func
 def qd_transform_by_quat(v, quat):
     q_w, q_x, q_y, q_z = quat
-    q_xx, q_xy, q_xz, q_wx = q_x * q_x, q_x * q_y, q_x * q_z, q_x * q_w
-    q_yy, q_yz, q_wy = q_y * q_y, q_y * q_z, q_y * q_w
-    q_zz, q_wz = q_z * q_z, q_z * q_w
-    q_ww = q_w * q_w
+    q_xx, q_xy, q_xz, q_wx = q_x**2, q_x * q_y, q_x * q_z, q_x * q_w
+    q_yy, q_yz, q_wy = q_y**2, q_y * q_z, q_y * q_w
+    q_zz, q_wz = q_z**2, q_z * q_w
+    q_ww = q_w**2
 
     return qd.Vector(
         [
@@ -570,7 +570,7 @@ def qd_transform_by_quat_grad_quat(v, quat, out_grad):
     d_num_d_quat = out_grad[0] * d_out0_d_quat + out_grad[1] * d_out1_d_quat + out_grad[2] * d_out2_d_quat
 
     # Quotient-rule denominator term: out = num / D with D = |q|^2, so d(out)/dq = dnum/dq / D - out * (2 q) / D.
-    D = q_w * q_w + q_x * q_x + q_y * q_y + q_z * q_z
+    D = q_w**2 + q_x**2 + q_y**2 + q_z**2
     out = qd_transform_by_quat(v, quat)
     return d_num_d_quat / D - (2.0 / D) * out_grad.dot(out) * quat
 
@@ -640,7 +640,7 @@ def qd_transform_pos_quat_by_trans_quat(pos, quat, t_trans, t_quat):
 @qd.func
 def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     x, y, z = trans.x, trans.y, trans.z
-    xx, xy, xz, yy, yz, zz = x * x, x * y, x * z, y * y, y * z, z * z
+    xx, xy, xz, yy, yz, zz = x**2, x * y, x * z, y**2, y * z, z**2
     hhT = qd.Matrix(
         [
             [yy + zz, -xy, -xz],
@@ -672,7 +672,7 @@ def qd_atan2_fast(y, x):
     )
     abs_x, abs_y = qd.abs(x), qd.abs(y)
     ratio = qd.min(abs_x, abs_y) / qd.max(qd.max(abs_x, abs_y), 1e-30)
-    ratio_sqr = ratio * ratio
+    ratio_sqr = ratio**2
     # Odd minimax polynomial of degree 15 of the arctangent on [0, 1], evaluated by Horner's rule from its highest term
     angle = -0.0040545664
     for coef in qd.static((0.0218629568, -0.0559123287, 0.0964219782, -0.1390862994, 0.1994656579, -0.3332986081)):
@@ -841,7 +841,7 @@ def func_imp_aref(params, neg_penetration, vel, pos):
     imp = dmax if imp_x > 1.0 else imp
 
     damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
 
     aref = -damping * vel - stiffness * imp * pos
 
@@ -870,7 +870,7 @@ def func_imp_aref_grad(params, neg_penetration):
     imp = dmax if imp_x > 1.0 else imp
 
     damping = 2.0 / (dmax * timeconst)
-    stiffness = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    stiffness = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
 
     d_imp_y_d_x = power * imp_a_coef * imp_x ** (power - 1.0)
     if imp_x >= mid:
@@ -1466,7 +1466,7 @@ def _np_transform_by_quat(v, quat, out=None):
     q_ww, q_wx, q_wy, q_wz = quat_T[0] * quat_T
     q_xx, q_xy, q_xz = quat_T[1] * quat_T[1:]
     q_yy, q_yz = quat_T[2] * quat_T[2:]
-    q_zz = quat_T[3] * quat_T[3]
+    q_zz = quat_T[3] ** 2
 
     out_T[0] = v_x * (q_xx + q_ww - q_yy - q_zz) + v_y * (2.0 * q_xy - 2.0 * q_wz) + v_z * (2.0 * q_xz + 2.0 * q_wy)
     out_T[1] = v_x * (2.0 * q_wz + 2.0 * q_xy) + v_y * (q_ww - q_xx + q_yy - q_zz) + v_z * (2.0 * q_yz - 2.0 * q_wx)
@@ -2238,9 +2238,9 @@ def rotvec_to_quat(rotvec: np.ndarray, out: np.ndarray | None = None) -> np.ndar
 def _np_unit_axis_cos_sin_to_R(x: float, y: float, z: float, c: float, s: float, R: np.ndarray) -> None:
     t = 1.0 - c
     t_xy, t_xz, t_yz = t * x * y, t * x * z, t * y * z
-    R[0, 0], R[0, 1], R[0, 2] = t * x * x + c, t_xy - s * z, t_xz + s * y
-    R[1, 0], R[1, 1], R[1, 2] = t_xy + s * z, t * y * y + c, t_yz - s * x
-    R[2, 0], R[2, 1], R[2, 2] = t_xz - s * y, t_yz + s * x, t * z * z + c
+    R[0, 0], R[0, 1], R[0, 2] = t * x**2 + c, t_xy - s * z, t_xz + s * y
+    R[1, 0], R[1, 1], R[1, 2] = t_xy + s * z, t * y**2 + c, t_yz - s * x
+    R[2, 0], R[2, 1], R[2, 2] = t_xz - s * y, t_yz + s * x, t * z**2 + c
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2256,7 +2256,7 @@ def axis_angle_to_R(axis: np.ndarray, theta: np.ndarray) -> np.ndarray:
     out = np.empty((*axis.shape[:-1], 3, 3), dtype=axis.dtype)
     for i in np.ndindex(axis.shape[:-1]):
         x, y, z = axis[i]
-        axis_norm_inv = 1.0 / np.sqrt(x * x + y * y + z * z)
+        axis_norm_inv = 1.0 / np.sqrt(x**2 + y**2 + z**2)
         c, s = np.cos(theta[i]), np.sin(theta[i])
         _np_unit_axis_cos_sin_to_R(x * axis_norm_inv, y * axis_norm_inv, z * axis_norm_inv, c, s, out[i])
 
@@ -2269,7 +2269,7 @@ def rotvec_to_R(rotvec: np.ndarray) -> np.ndarray:
     out = np.empty((*rotvec.shape[:-1], 3, 3), dtype=rotvec.dtype)
     for i in np.ndindex(rotvec.shape[:-1]):
         x, y, z = rotvec[i]
-        theta = np.sqrt(x * x + y * y + z * z)
+        theta = np.sqrt(x**2 + y**2 + z**2)
         if theta < gs.EPS:
             _np_unit_axis_cos_sin_to_R(0.0, 0.0, 1.0, 1.0, 0.0, out[i])
         else:
@@ -2306,7 +2306,7 @@ def z_to_R(v_a: np.ndarray) -> np.ndarray:
         v_x, v_y, v_z = v_a[i]
         R = out[i]
 
-        v_norm = np.sqrt(v_x * v_x + v_y * v_y + v_z * v_z)
+        v_norm = np.sqrt(v_x**2 + v_y**2 + v_z**2)
         if not np.isfinite(v_norm):
             R[:] = np.nan
         elif v_norm < gs.EPS:
@@ -2314,13 +2314,13 @@ def z_to_R(v_a: np.ndarray) -> np.ndarray:
         else:
             v_norm_inv = 1.0 / v_norm
             v_x, v_y, v_z = v_x * v_norm_inv, v_y * v_norm_inv, v_z * v_norm_inv
-            transverse_sq = v_x * v_x + v_y * v_y
+            transverse_sq = v_x**2 + v_y**2
             if v_z >= 0.0 or transverse_sq > 0.0:
                 # Near -z, 1 + v_z loses its digits to cancellation, so use the equal (1 - v_z) / (v_x^2 + v_y^2)
                 f = 1.0 / (1.0 + v_z) if v_z >= 0.0 else (1.0 - v_z) / transverse_sq
                 f_xy = -f * v_x * v_y
-                R[0, 0], R[0, 1], R[0, 2] = 1.0 - f * v_x * v_x, f_xy, v_x
-                R[1, 0], R[1, 1], R[1, 2] = f_xy, 1.0 - f * v_y * v_y, v_y
+                R[0, 0], R[0, 1], R[0, 2] = 1.0 - f * v_x**2, f_xy, v_x
+                R[1, 0], R[1, 1], R[1, 2] = f_xy, 1.0 - f * v_y**2, v_y
                 R[2, 0], R[2, 1], R[2, 2] = -v_x, -v_y, v_z
             else:
                 _np_unit_axis_cos_sin_to_R(0.0, 1.0, 0.0, -1.0, 0.0, R)
@@ -2342,7 +2342,7 @@ def z_to_quat(v_a: np.ndarray) -> np.ndarray:
         v_x, v_y, v_z = v_a[i]
         quat = out[i]
 
-        v_norm = np.sqrt(v_x * v_x + v_y * v_y + v_z * v_z)
+        v_norm = np.sqrt(v_x**2 + v_y**2 + v_z**2)
         if not np.isfinite(v_norm):
             quat[:] = np.nan
         elif v_norm < gs.EPS:
@@ -2356,7 +2356,7 @@ def z_to_quat(v_a: np.ndarray) -> np.ndarray:
                 quat[:] = 0.5 * s, -v_y * s_inv, v_x * s_inv, 0.0
             else:
                 # Near -z, 1 + v_z loses cos(theta/2) to cancellation. Recover it from the transverse norm instead.
-                transverse_norm = np.sqrt(v_x * v_x + v_y * v_y)
+                transverse_norm = np.sqrt(v_x**2 + v_y**2)
                 if transverse_norm > 0.0:
                     sin_half_angle = np.sqrt(0.5 * (1.0 - v_z))
                     axis_scale = sin_half_angle / transverse_norm
@@ -2978,7 +2978,7 @@ def fisheye_angle_range(distortion):
     slope_roots = np.roots((9.0 * k4, 7.0 * k3, 5.0 * k2, 3.0 * k1, 1.0))
     slope_roots = slope_roots[(np.abs(slope_roots.imag) < 1e-12) & (slope_roots.real > 0.0)].real
     max_angle = np.sqrt(slope_roots).min(initial=np.pi)
-    theta2 = max_angle * max_angle
+    theta2 = max_angle**2
     max_distance = max_angle * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4))))
     return max_angle, max_distance
 
@@ -3017,7 +3017,7 @@ def fisheye_pixels_to_rays(pixels, intrinsics, distortion):
     max_angle, max_distance = fisheye_angle_range(distortion)
     theta = np.minimum(theta_d, max_angle)
     for _ in range(10):
-        theta2 = theta * theta
+        theta2 = theta**2
         residual = theta * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4)))) - theta_d
         slope = 1.0 + theta2 * (3.0 * k1 + theta2 * (5.0 * k2 + theta2 * (7.0 * k3 + theta2 * 9.0 * k4)))
         theta = np.clip(theta - residual / np.maximum(slope, 1e-6), 0.0, max_angle)
