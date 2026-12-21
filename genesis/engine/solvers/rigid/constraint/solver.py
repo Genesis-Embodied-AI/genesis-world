@@ -638,7 +638,6 @@ def _func_contact_load(
     i_c: int,
     i_b: int,
     collider_state: ColliderState,
-    dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
     """Load the per-contact geometry and solver parameters into a register struct."""
@@ -648,29 +647,12 @@ def _func_contact_load(
     friction_rolling = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_rolling_friction):
         friction_rolling = collider_state.contact_data.friction_rolling[i_c, i_b]
-    penetration = collider_state.contact_data.penetration[i_c, i_b]
-    speculative = False
-    if qd.static(rigid_config.enable_speculative_box_mesh_contact):
-        # Exact touch belongs to the corner query. Keep other shapes on
-        # their usual contact law, including contacts at zero depth.
-        if penetration <= 0.0:
-            i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
-            if i_ga >= 0 and i_gb >= 0:
-                type_a = dyn_info.geoms.type[i_ga]
-                type_b = dyn_info.geoms.type[i_gb]
-                speculative = (type_a == gs.GEOM_TYPE.BOX and type_b == gs.GEOM_TYPE.MESH) or (
-                    type_b == gs.GEOM_TYPE.BOX and type_a == gs.GEOM_TYPE.MESH
-                )
     return qd.Struct(
-        speculative=speculative,
-        link_a_idx=collider_state.contact_data.link_a_idx[i_c, i_b],
-        link_b_idx=collider_state.contact_data.link_b_idx[i_c, i_b],
         pos=collider_state.contact_data.pos[i_c, i_b],
         normal=collider_state.contact_data.normal[i_c, i_b],
         friction=collider_state.contact_data.friction[i_c, i_b],
         sol_params=collider_state.contact_data.sol_params[i_c, i_b],
-        penetration=penetration,
+        penetration=collider_state.contact_data.penetration[i_c, i_b],
         friction_torsional=friction_torsional,
         friction_rolling=friction_rolling,
     )
@@ -750,7 +732,6 @@ def _func_write_contact_row_params(
     invweight: float,
     jac_qvel: float,
     contact: qd.template(),
-    dyn_state: DynState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -832,51 +813,6 @@ def _func_write_contact_row_params(
             # A zeroed rolling pair drops its positional reference like the torsional pair.
             if i_row_ >= 6 and contact.friction_rolling <= 0.0:
                 aref = gs.qd_float(0.0)
-    if qd.static(rigid_config.enable_speculative_box_mesh_contact):
-        carries_normal = i_row_ == 0
-        if qd.static(not rigid_config.enable_elliptic_friction):
-            if i_row_ < 4 and contact.friction > 0.0:
-                carries_normal = True
-            if qd.static(rigid_config.enable_torsional_friction):
-                if 4 <= i_row_ < 6 and contact.friction_torsional > 0.0:
-                    carries_normal = True
-            if qd.static(rigid_config.enable_rolling_friction):
-                if i_row_ >= 6 and contact.friction_rolling > 0.0:
-                    carries_normal = True
-        if contact.speculative and carries_normal:
-            dt = rigid_info.substep_dt[None]
-            # Semi-implicit Euler needs gap + dt * (v + dt * a) >= 0. Scale the regularization by
-            # inverse mass so the residual still resolves the impulse at simulation precision.
-            target_vel = contact.penetration / dt - jac_qvel
-            # With regularization R the active row gives J a = aref - R f.
-            # Estimate the impulse scale before the translational and rotational
-            # terms cancel. A corner with zero net speed can still carry load
-            # when the opposite edge lands in the same step.
-            scale = gs.qd_float(0.0)
-            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                free_vel = dyn_state.dofs.vel[i_d, i_b] + dt * dyn_state.dofs.acc_smooth[i_d, i_b]
-                scale = scale + qd.abs(constraint_state.jac[i_row, i_d, i_b] * free_vel)
-            if qd.static(not rigid_config.enable_elliptic_friction):
-                if contact.friction > 0.0 and i_row_ < 4:
-                    # Each pyramid edge mixes the normal with a sliding direction.
-                    # Requesting the entire slip speed as a correction makes fast
-                    # sliding generate lift. A normal speed change dv supports
-                    # at most mu * dv in the tangent, projected with mu again.
-                    normal_vel = gs.qd_float(0.0)
-                    for i_side in range(2):
-                        i_l = contact.link_a_idx if i_side == 0 else contact.link_b_idx
-                        vel = func_vel_at_point(i_l, i_b, contact.pos, dyn_state.links)
-                        normal_vel = normal_vel + (1 - 2 * i_side) * contact.normal.dot(vel)
-                    fall = dt * qd.abs(contact.normal.dot(rigid_info.gravity[i_b]))
-                    closing = qd.max(0.0, contact.penetration / dt - normal_vel + fall)
-                    slip = qd.abs(jac_qvel - normal_vel)
-                    target_vel = target_vel - qd.max(0.0, slip - contact.friction**2 * closing)
-                    # Tangential translation does not raise the normal load
-                    scale = qd.max(closing, scale - slip)
-            aref = target_vel / dt
-            diag = invweight * qd.sqrt(EPS)
-            aref = aref + qd.sqrt(EPS) * scale / dt
     diag = qd.max(diag, EPS)
     constraint_state.diag[i_row, i_b] = diag
     constraint_state.aref[i_row, i_b] = aref
@@ -907,9 +843,10 @@ def _func_add_contact_row(
 
     i_c_start = collider_state.n_contacts_hibernated[i_b]
     i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-    contact = _func_contact_load(i_c, i_b, collider_state, dyn_info, rigid_config)
-    i_la = contact.link_a_idx
-    i_lb = contact.link_b_idx
+    i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+    i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
+
+    contact = _func_contact_load(i_c, i_b, collider_state, rigid_config)
 
     I_la = [i_la, i_b] if qd.static(rigid_config.batch_links_info) else i_la
     I_lb = [i_lb, i_b] if qd.static(rigid_config.batch_links_info) else i_lb
@@ -978,7 +915,7 @@ def _func_add_contact_row(
     _func_sort_relevant_dofs_descending(i_row, i_b, n_dofs_row, constraint_state, rigid_config)
 
     _func_write_contact_row_params(
-        i_row, i_row_, i_b, invweight, jac_qvel, contact, dyn_state, constraint_state, rigid_info, rigid_config
+        i_row, i_row_, i_b, invweight, jac_qvel, contact, constraint_state, rigid_info, rigid_config
     )
 
 
@@ -1044,9 +981,10 @@ def _func_add_contact_constraints_per_contact(
             nef = constraint_state.n_rows[i_b]
 
             i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-            contact = _func_contact_load(i_c, i_b, collider_state, dyn_info, rigid_config)
-            i_la = contact.link_a_idx
-            i_lb = contact.link_b_idx
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
+
+            contact = _func_contact_load(i_c, i_b, collider_state, rigid_config)
 
             I_la = [i_la, i_b] if qd.static(rigid_config.batch_links_info) else i_la
             I_lb = [i_lb, i_b] if qd.static(rigid_config.batch_links_info) else i_lb
@@ -1118,16 +1056,7 @@ def _func_add_contact_constraints_per_contact(
                     i_d = constraint_state.jac_dofs_idx[i_row_start, i_d_, i_b]
                     jac_qvel = jac_qvel + constraint_state.jac[i_row, i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
                 _func_write_contact_row_params(
-                    i_row,
-                    i_row_,
-                    i_b,
-                    invweight,
-                    jac_qvel,
-                    contact,
-                    dyn_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
+                    i_row, i_row_, i_b, invweight, jac_qvel, contact, constraint_state, rigid_info, rigid_config
                 )
 
 

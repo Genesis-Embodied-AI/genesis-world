@@ -583,13 +583,6 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     ----------
     enable_collision : bool, optional
         Whether to enable collision detection. Defaults to True.
-    enable_speculative_box_mesh_contact : bool, optional
-        Predict corner impacts with refined nonconvex triangle meshes when the current bounding boxes overlap.
-        The search includes corners that another corner's impact can rotate toward the mesh. Separated corners
-        produce unilateral constraints with negative penetration. Sliding friction acts at touch and within the
-        numerical resolution of a supporting contact. The speed estimate assumes a free, uniform box and a fixed
-        mesh. This does not detect swept edges or expand the broad phase.
-        Defaults to False.
     enable_joint_limit : bool, optional
         Whether to enable joint limit. Defaults to True.
     enable_self_collision : bool, optional
@@ -786,7 +779,6 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     sparse_solve: StrictBool | None = None
     constraint_timeconst: PositiveFloat | None = 0.01
     box_box_detection: StrictBool = False
-    enable_speculative_box_mesh_contact: StrictBool = False
 
     # hibernation threshold
     use_hibernation: StrictBool = False

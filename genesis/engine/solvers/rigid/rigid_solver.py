@@ -298,8 +298,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         if options.friction_cone == gs.friction_cone.elliptic and self._requires_grad:
             gs.raise_exception("The elliptic friction cone is not supported yet when 'requires_grad' is True.")
-        if options.enable_speculative_box_mesh_contact and self._requires_grad:
-            gs.raise_exception("Speculative box-mesh contact is not supported when 'requires_grad' is True.")
         if options.box_box_detection and self._requires_grad:
             gs.raise_exception("Box-box contact detection is not supported yet when 'requires_grad' is True.")
 
@@ -853,7 +851,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_collision=self._enable_collision,
             enable_joint_limit=self._enable_joint_limit,
             box_box_detection=self._box_box_detection,
-            enable_speculative_box_mesh_contact=self._options.enable_speculative_box_mesh_contact,
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse,
             integrator=self._integrator,

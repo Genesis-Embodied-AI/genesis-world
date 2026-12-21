@@ -239,8 +239,8 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("speculative", [False, True])
-def test_box_corner_planar_mesh(show_viewer, speculative):
+@pytest.mark.parametrize("use_mesh", [False, True])
+def test_planar_mesh_contact_normals(show_viewer, use_mesh):
     DT = 0.0005
     HALF_SIZE = 0.01
     # The radial triangles of the base share a plane. No edge in the contact patch can
@@ -252,9 +252,6 @@ def test_box_corner_planar_mesh(show_viewer, speculative):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=DT,
-        ),
-        rigid_options=gs.options.RigidOptions(
-            enable_speculative_box_mesh_contact=speculative,
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -273,11 +270,16 @@ def test_box_corner_planar_mesh(show_viewer, speculative):
             files=(basin,),
         ),
     )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(2 * HALF_SIZE,) * 3,
-        ),
-    )
+    size = (2 * HALF_SIZE,) * 3
+    if use_mesh:
+        morph = gs.morphs.MeshSet(
+            files=(trimesh.creation.box(extents=size),),
+            decimate=False,
+            convexify=False,
+        )
+    else:
+        morph = gs.morphs.Box(size=size)
+    box = scene.add_entity(morph)
     scene.build()
 
     for x, y, depth, roll, pitch in (
@@ -295,65 +297,10 @@ def test_box_corner_planar_mesh(show_viewer, speculative):
         assert_allclose(sign * contacts["normal"][:, 2], 1.0, atol=1e-6)
         assert_allclose(contacts["penetration"].max(), depth, atol=1e-7)
 
-    # Resolve a crossing in the first step, including free fall from rest. A separated corner
-    # moving away or too far to reach the plane must receive no impulse.
-    for angle in ((0.0, 0.0, 0.0), (29.0, 17.0, 0.0)):
-        quat = gu.xyz_to_quat(np.array(angle), degrees=True)
-        extent = HALF_SIZE * np.abs(gu.quat_to_R(quat)[2]).sum()
-        for gap, speed in ((13e-6, -0.08), (60e-6, -0.08), (13e-6, 0.08), (1e-6, 0.0)):
-            scene.reset()
-            box.set_qpos((0.0, 0.0, extent + gap, *quat))
-            box.set_dofs_velocity((0.0, 0.0, speed, 0.0, 0.0, 0.0))
-            scene.step()
-            pose = tensor_to_array(box.get_qpos())
-            clearance = pose[2] - HALF_SIZE * np.abs(gu.quat_to_R(pose[3:])[2]).sum()
-            free_speed = speed - 9.81 * DT
-            free_gap = gap + DT * free_speed
-            force = box.get_links_net_contact_force()[0, 2]
-            if speculative and free_gap < 0:
-                assert abs(clearance) < 1e-7
-                assert force > 0
-                impulse = box.get_mass() * (box.get_dofs_velocity()[2] - free_speed)
-                assert_allclose(force * DT, impulse, rtol=0.005, atol=1e-9)
-            else:
-                assert abs(clearance - free_gap) < 1e-7
-                assert force == 0
-
-    if speculative:
-        # A first step just inside the plane switches to compliant contact and
-        # lets gravity drive the corners farther into the floor on later steps.
-        scene.reset()
-        box.set_qpos((0.0, 0.0, HALF_SIZE + 13e-6, 1.0, 0.0, 0.0, 0.0))
-        box.set_dofs_velocity((0.0, 0.0, -0.12, 0.0, 0.0, 0.0))
-        for _ in range(6):
-            scene.step()
-            pose = tensor_to_array(box.get_qpos())
-            clearance = pose[2] - HALF_SIZE * np.abs(gu.quat_to_R(pose[3:])[2]).sum()
-            assert abs(clearance) < 1e-7
-
-        # The near edge strikes first. Its impulse can rotate the opposite
-        # edge into the plane even though its free trajectory would clear it.
-        scene.reset()
-        quat = gu.xyz_to_quat(np.array([0.5, 0.0, 0.0]), degrees=True)
-        extent = HALF_SIZE * np.abs(gu.quat_to_R(quat)[2]).sum()
-        box.set_qpos((0.0, 0.0, extent + 130e-6, *quat))
-        box.set_dofs_velocity((0.0, 0.0, -0.572, 0.0, 0.0, 0.0))
-        scene.step()
-        pose = tensor_to_array(box.get_qpos())
-        clearance = pose[2] - HALF_SIZE * np.abs(gu.quat_to_R(pose[3:])[2]).sum()
-        assert 0.0 <= clearance < 1e-6
-
-        # A loaded face must resist sliding without converting slip into lift.
-        # The first step crosses the gap and only exerts a normal impulse.
-        scene.reset()
-        box.set_qpos((0.0, 0.0, HALF_SIZE + 13e-6, 1.0, 0.0, 0.0, 0.0))
-        box.set_dofs_velocity((0.4, 0.0, -0.12, 0.0, 0.0, 0.0))
-        scene.step()
-        assert_allclose(box.get_dofs_velocity()[0], 0.4, atol=1e-6)
-        for _ in range(16):
-            scene.step()
-            assert abs(box.get_pos()[2].item() - HALF_SIZE) < 1e-6
-        assert 0.3 < box.get_dofs_velocity()[0].item() < 0.36
+    # Even a fast approach leaves separated bodies contact-free until they touch.
+    box.set_qpos((0.0, 0.0, HALF_SIZE + 13e-6, 1.0, 0.0, 0.0, 0.0))
+    box.set_dofs_velocity((0.0, 0.0, -0.08, 0.0, 0.0, 0.0))
+    assert len(box.get_contacts(with_entity=floor, force_update=True)["normal"]) == 0
 
 
 def test_smooth_primitive_rest_depth(show_viewer):
