@@ -2019,9 +2019,9 @@ def func_boundary_source_cell(
 @qd.func
 def func_panel_primitives(q: float):
     """Return H(1)-H(q) and H(1)-A(q) for H'=qW, F'=q^2W, A=H-F/q in units of support radius."""
-    qq = q * q
-    h = 0.0875 - qq * (0.5 + qq * (1.2 * q - 1.5))
-    a = 0.0875 - qq * (1.0 / 6.0 + qq * (0.2 * q - 0.3))
+    q_sq = q**2
+    h = 0.0875 - q_sq * (0.5 + q_sq * (1.2 * q - 1.5))
+    a = 0.0875 - q_sq * (1.0 / 6.0 + q_sq * (0.2 * q - 0.3))
     if q > 0.5:
         u = 1.0 - q
         h = u**4 * (0.5 - 0.4 * u)
@@ -2062,7 +2062,7 @@ def func_integrate_panel(
         area_weight = gs.qd_float(0.0)
         first = gs.qd_float(0.0)
         sign = qd.select(d < 0.0, -1.0, 1.0)
-        radius_sq = 1.0 - d * d
+        radius_sq = 1.0 - d**2
         nearest_sq = radius_sq
         inside = True
         for i in range(3):
@@ -2074,23 +2074,23 @@ def func_integrate_panel(
             low = start.dot(tangent)
             high = end.dot(tangent)
             inside = inside and b >= 0.0
-            nearest_sq = qd.min(nearest_sq, b * b + qd.max(low, -high, 0.0) ** 2)
-            limit = qd.sqrt(qd.max(radius_sq - b * b, 0.0))
+            nearest_sq = qd.min(nearest_sq, b**2 + qd.max(low, -high, 0.0) ** 2)
+            limit = qd.sqrt(qd.max(radius_sq - b**2, 0.0))
             left = qd.math.clamp(low, -limit, limit)
             right = qd.math.clamp(high, -limit, limit)
             angle = gs.qd_float(0.0)
             if b != 0.0:
-                angle = qd.atan2(b * (high - low), b * b + low * high)
+                angle = qd.atan2(b * (high - low), b**2 + low * high)
             if right > left:
                 if b != 0.0:
-                    angle = angle - qd.atan2(b * (right - left), b * b + left * right)
+                    angle = angle - qd.atan2(b * (right - left), b**2 + left * right)
                 # The solid angle of the part of the wedge inside the support
-                sl = qd.sqrt(height * height + b * b + left * left)
-                sr = qd.sqrt(height * height + b * b + right * right)
+                sl = qd.sqrt(height**2 + b**2 + left**2)
+                sr = qd.sqrt(height**2 + b**2 + right**2)
                 solid = gs.qd_float(0.0)
                 if b != 0.0:
                     solid = (
-                        2.0 * sign * qd.atan2(b * (right - left), (sl + height) * (sr + height) + b * b + left * right)
+                        2.0 * sign * qd.atan2(b * (right - left), (sl + height) * (sr + height) + b**2 + left * right)
                     )
                 vol_sum = gs.qd_float(0.0)
                 grad_sum = gs.qd_float(0.0)
@@ -2100,8 +2100,8 @@ def func_integrate_panel(
                 for i_q in range(sph_boundaries.edge_weights.shape[0]):
                     y = mid + half * sph_boundaries.edge_nodes[i_q]
                     w = sph_boundaries.edge_weights[i_q]
-                    r_sq = b * b + y * y
-                    h, a = func_panel_primitives(qd.sqrt(d * d + r_sq))
+                    r_sq = b**2 + y**2
+                    h, a = func_panel_primitives(qd.sqrt(d**2 + r_sq))
                     if r_sq > 0.0:
                         vol_sum = vol_sum + (ad - a) * w / r_sq
                         grad_sum = grad_sum + (hd - h) * w / r_sq
@@ -2118,7 +2118,7 @@ def func_integrate_panel(
             volume = volume * scale
             grad = -normal * (scale * area_weight / support_radius)
             moment = volume * gravity - scale * normal * (first + d * area_weight * normal.dot(gravity))
-            dist = qd.sqrt(nearest_sq + d * d) * support_radius
+            dist = qd.sqrt(nearest_sq + d**2) * support_radius
         else:
             volume = 0.0
     return volume, grad, moment, dist
@@ -3533,7 +3533,7 @@ def kernel_sph_boundary_contacts(
                                 compression_rate = compression_rate * section
                                 a = 0.5 * scale * response
                                 b = scale * u + 0.5 * section * response
-                                root = qd.sqrt(b * b + 4.0 * a * compression_rate)
+                                root = qd.sqrt(b**2 + 4.0 * a * compression_rate)
                                 # Evaluate the positive root without subtractive cancellation
                                 if b >= 0.0:
                                     impulse = 2.0 * compression_rate / (root + b)
