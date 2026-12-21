@@ -12,6 +12,7 @@ import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 import genesis.utils.simt as su
 from genesis.engine.bvh import PackedInstances, func_aabb_intersects_aabb
+from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, GeomsInfo, RigidInfo
 from genesis.utils.raycast_qd import (
     TRI_REGION,
@@ -713,13 +714,15 @@ def _func_eval_sub_candidate(
         is_valid = True
 
     if is_valid and sub_sd < 0.0 and tri.normal.dot(sub_normal_b) < BACKFACE_COS_MAX:
-        # Reject candidates on flat internal tessellation seams against smooth primitives whose descent points into
-        # the coplanar neighbor triangle, preventing internal-edge normal tilt.
+        # The interior of a planar patch includes the seams between its coplanar triangles.
+        # Only a true edge or vertex can support a normal tilted away from the face.
         is_flat_seam_artifact = False
+        refine_mode = collider_info.mesh_pseudonormals.geoms_refine_mode[phase.j_ga]
+        is_box = dyn_info.geoms.type[phase.j_gb] == gs.GEOM_TYPE.BOX and refine_mode == int(MESH_REFINE_MODE.FLAT)
         if (
             not phase.is_smooth_ja
-            and _func_is_smooth_primitive(dyn_info.geoms.type[phase.j_gb])
-            and collider_info.mesh_pseudonormals.geoms_refine_mode[phase.j_ga] != int(MESH_REFINE_MODE.NONE)
+            and refine_mode != int(MESH_REFINE_MODE.NONE)
+            and (is_box or _func_is_smooth_primitive(dyn_info.geoms.type[phase.j_gb]))
         ):
             fv_a = dyn_info.faces.verts_idx[i_f]
             face_n_a = triangle_face_normal(
@@ -735,17 +738,22 @@ def _func_eval_sub_candidate(
             )
             area2 = -(tri.v2 - tri.v0).dot((tri.v1 - tri.v0).cross(tri.normal))
             if area2 > EPS:
+                is_face = True
                 for i_edge in range(3):
                     va_e = tri.v0 if i_edge == 0 else (tri.v1 if i_edge == 1 else tri.v2)
                     vb_e = tri.v1 if i_edge == 0 else (tri.v2 if i_edge == 1 else tri.v0)
                     edge_v = vb_e - va_e
                     out_in_plane = edge_v.cross(tri.normal)
-                    if (
-                        face_n_a.dot(collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]) > COPLANAR_SEAM_COS
-                        and -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2
-                        and sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm()
-                    ):
-                        is_flat_seam_artifact = True
+                    if -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2:
+                        edge_n = collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]
+                        if face_n_a.dot(edge_n) <= COPLANAR_SEAM_COS:
+                            is_face = False
+                        elif not is_box and sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm():
+                            is_flat_seam_artifact = True
+                # A tilted box face has no stationary point on this patch. The reverse
+                # query tests its supporting corner or edge against the mesh.
+                if is_box and is_face:
+                    is_flat_seam_artifact = (tri.normal + sub_normal_b).norm_sqr() > EPS**2
 
         if not is_flat_seam_artifact:
             hit = _func_map_hit_to_cone(sub_pos_b, sub_sd, sub_normal_b, phase)
@@ -989,6 +997,7 @@ def _func_emit_slot_contacts(
         qd.simt.block.sync()
         n_active_cones = emit.meta[0]
 
+    n_written = 0
     if n_active_cones > 0 and n_initial_emitted < MAX_CONTACTS:
         # Merge adjacent quadrant pairs in place when many cones are active (multi-contact weighted pairs)
         if qd.static(MAX_CONTACTS > 1):
@@ -1164,6 +1173,7 @@ def _func_emit_slot_contacts(
                 qd.simt.block.sync()
 
             n_added = emit.meta[0]
+            n_written = n_added
             i_c_start = emit.meta[1]
             if n_added > 0:
                 max_raw_contacts = collider_info.max_raw_contacts[None]
@@ -1200,6 +1210,7 @@ def _func_emit_slot_contacts(
                             rigid_info,
                             errno,
                         )
+    return n_written
 
 
 @qd.func
@@ -2844,7 +2855,7 @@ def _func_refined_pair_loop(
                                     ]
                 if qd.static(is_coop):
                     qd.simt.block.sync()
-            _func_emit_slot_contacts(
+            n_actual = _func_emit_slot_contacts(
                 i_ga,
                 i_gb,
                 i_b,
@@ -2870,6 +2881,114 @@ def _func_refined_pair_loop(
                 is_weighted=not is_polyhedral_pair,
                 errno=errno,
             )
+            if qd.static(rigid_config.enable_speculative_box_mesh_contact):
+                max_contacts = qd.static(
+                    collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
+                )
+                i_box, i_mesh = i_ga, i_gb
+                if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.MESH:
+                    i_box, i_mesh = i_gb, i_ga
+                if (
+                    n_actual < max_contacts
+                    and dyn_info.geoms.type[i_box] == gs.GEOM_TYPE.BOX
+                    and dyn_info.geoms.type[i_mesh] == gs.GEOM_TYPE.MESH
+                ):
+                    # A near corner's reaction can turn the opposite edge into
+                    # the mesh. Search all corners using the same speed bound.
+                    # For a uniform box, |omega x r|^2 <= 6 omega.I.omega / m at
+                    # a vertex r. Adding translation gives |v_corner|^2 <= 7 (2K/m).
+                    dt = rigid_info.substep_dt[None]
+                    pos_mesh = dyn_state.geoms.pos[i_mesh, i_b]
+                    quat_mesh = dyn_state.geoms.quat[i_mesh, i_b]
+                    center = dyn_state.geoms.pos[i_box, i_b]
+                    vel = qd.Vector.zero(gs.qd_float, 3)
+                    ang = qd.Vector.zero(gs.qd_float, 3)
+                    for i_side in range(2):
+                        i_g = i_box if i_side == 0 else i_mesh
+                        i_l = dyn_info.geoms.link_idx[i_g]
+                        vel = vel + (1 - 2 * i_side) * func_vel_at_point(i_l, i_b, center, dyn_state.links)
+                        ang = ang + (1 - 2 * i_side) * dyn_state.links.cd_ang[i_l, i_b]
+                    half_ext = 0.5 * dyn_info.geoms.data[i_box][:3]
+                    speed = vel.norm() + dt * rigid_info.gravity[i_b].norm()
+                    radius = dt * qd.sqrt(7.0 * (speed**2 + ang.norm_sqr() * half_ext.norm_sqr() / 3.0))
+                    remaining = max_contacts - n_actual
+                    for i_chunk_ in range((8 + BLOCK_DIM - 1) // BLOCK_DIM):
+                        i_corner = i_chunk_ * BLOCK_DIM + tid
+                        candidate = False
+                        corner = qd.Vector.zero(gs.qd_float, 3)
+                        normal = qd.Vector.zero(gs.qd_float, 3)
+                        gap = 0.0
+                        if i_corner < 8:
+                            corner = gu.qd_transform_by_trans_quat(
+                                rigid_info.geoms_AABB0[i_box, i_corner],
+                                dyn_state.geoms.pos[i_box, i_b],
+                                dyn_state.geoms.quat[i_box, i_b],
+                            )
+                            local = gu.qd_inv_transform_by_trans_quat(corner, pos_mesh, quat_mesh)
+                            found, gap, normal_local = _func_exact_mesh_sd_and_normal(
+                                i_mesh, local, radius, dyn_info, rigid_info, collider_info, meshes_trees
+                            )
+                            normal = gu.qd_transform_by_quat(normal_local, quat_mesh)
+                            # Geometric contacts require strict overlap. A corner
+                            # rounded to exact touch still needs support.
+                            candidate = found and gap >= 0.0
+                            if i_box == i_gb:
+                                normal = -normal
+
+                        # Geometric contacts have priority. Reserve the rest once per block in corner order
+                        rank, count = su.qd_block_scan(1 if candidate else 0, log2_size=qd.static(5 if is_coop else 0))
+                        n_new = qd.min(count, remaining)
+                        if n_new > 0:
+                            start = 0
+                            if tid == 0:
+                                start = func_reserve_contacts(
+                                    i_b,
+                                    n_new,
+                                    collider_state,
+                                    collider_info,
+                                    use_atomic=qd.static(rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL),
+                                    errno=errno,
+                                )
+                            if qd.static(is_coop):
+                                start = su.qd_block_shuffle(start, i_lane=0)
+                            i_c = start + rank - 1
+                            if candidate and rank <= n_new and i_c < collider_info.max_raw_contacts[None]:
+                                penetration = -gap
+                                func_set_contact(
+                                    i_ga,
+                                    i_gb,
+                                    i_b,
+                                    i_c,
+                                    i_pair_,
+                                    normal,
+                                    corner,
+                                    penetration,
+                                    dyn_state,
+                                    collider_state,
+                                    dyn_info,
+                                    rigid_info,
+                                    errno,
+                                )
+                                # A supporting row leaves a gap at the scale of its
+                                # regularization. Restore friction within that residual
+                                # only for an approaching corner.
+                                point_vel = vel + ang.cross(corner - center)
+                                normal_speed = point_vel.dot(normal)
+                                if i_box == i_ga:
+                                    normal_speed = -normal_speed
+                                fall = qd.abs(rigid_info.gravity[i_b].dot(normal)) * dt
+                                closing = normal_speed + fall
+                                # Transforming a corner to the mesh frame loses
+                                # precision at the scale of its offset from the center.
+                                # The largest diagonal contribution to a sliding edge
+                                # includes both normal and tangential effective inverse mass.
+                                mu = collider_state.contact_data.friction[i_c, i_b]
+                                resolution = EPS * half_ext.norm()
+                                if closing <= 0.0 or gap > qd.sqrt(EPS) * dt * closing * (1.0 + mu**2) + resolution:
+                                    collider_state.contact_data.friction[i_c, i_b] = 0.0
+                                    collider_state.contact_data.friction_torsional[i_c, i_b] = 0.0
+                                    collider_state.contact_data.friction_rolling[i_c, i_b] = 0.0
+                            remaining = remaining - n_new
             if qd.static(is_coop):
                 qd.simt.block.sync()
 

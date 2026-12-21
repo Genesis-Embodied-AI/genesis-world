@@ -438,6 +438,7 @@ class KinematicSolver(Solver):
             enable_collision=False,
             enable_joint_limit=False,
             box_box_detection=False,
+            enable_speculative_box_mesh_contact=False,
             sparse_solve=False,
             integrator=gs.integrator.approximate_implicitfast,
             solver_type=gs.constraint_solver.CG,

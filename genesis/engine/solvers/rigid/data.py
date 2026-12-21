@@ -586,6 +586,7 @@ class RigidConfig(Config):
     enable_multi_contact: bool
     enable_joint_limit: bool
     box_box_detection: bool
+    enable_speculative_box_mesh_contact: bool
     sparse_solve: bool
     integrator: gs.integrator
     solver_type: gs.constraint_solver
