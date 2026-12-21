@@ -101,12 +101,12 @@ def func_convex_hull_insert(
     """
     N_ROWS = qd.static(hull.n)
     n_verts_result = n_verts_hull
-    point_offset = qd.Vector([point[0], point[1], point[2]]) - origin
+    point_offset = point[:3] - origin
     point_2d = qd.Vector([axis_0.dot(point_offset), axis_1.dot(point_offset)])
     row_a = su.qd_lane_slot_read(hull, 0, block_dim)
     row_b = su.qd_lane_slot_read(hull, 1, block_dim)
-    a = qd.Vector([row_a[0], row_a[1], row_a[2]]) - origin
-    b = qd.Vector([row_b[0], row_b[1], row_b[2]]) - origin
+    a = row_a[:3] - origin
+    b = row_b[:3] - origin
     a_2d = qd.Vector([axis_0.dot(a), axis_1.dot(a)])
     b_2d = qd.Vector([axis_0.dot(b), axis_1.dot(b)])
     if n_verts_hull == 0:
@@ -118,13 +118,16 @@ def func_convex_hull_insert(
             n_verts_result = 2
     elif n_verts_hull == 2:
         edge = b_2d - a_2d
-        cross = edge[0] * (point_2d[1] - a_2d[1]) - edge[1] * (point_2d[0] - a_2d[0])
-        if qd.abs(cross) <= length_tol * edge.norm():
+        offset = point_2d - a_2d
+        cross = edge.cross(offset)
+        edge_length_sq = edge.norm_sqr()
+        area_tol = length_tol * qd.sqrt(edge_length_sq)
+        if qd.abs(cross) <= area_tol:
             # Along the segment, the point replaces the end it lies past
-            dist_along_edge = (point_2d - a_2d).dot(edge)
-            if dist_along_edge < -length_tol * edge.norm():
+            dist_along_edge = offset.dot(edge)
+            if dist_along_edge < -area_tol:
                 su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
-            elif dist_along_edge > edge.norm_sqr() + length_tol * edge.norm():
+            elif dist_along_edge > edge_length_sq + area_tol:
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
         else:
             if cross < 0.0:
@@ -149,11 +152,11 @@ def func_convex_hull_insert(
             row_v_next = su.qd_lane_slot_gather(hull, (i_edge + 1) % n_verts_hull, block_dim)
             is_seen = False
             if i_edge < n_verts_hull:
-                v = qd.Vector([row_v[0], row_v[1], row_v[2]]) - origin
-                v_next = qd.Vector([row_v_next[0], row_v_next[1], row_v_next[2]]) - origin
+                v = row_v[:3] - origin
+                v_next = row_v_next[:3] - origin
                 v_2d = qd.Vector([axis_0.dot(v), axis_1.dot(v)])
                 edge = qd.Vector([axis_0.dot(v_next), axis_1.dot(v_next)]) - v_2d
-                dist = (edge[0] * (point_2d[1] - v_2d[1]) - edge[1] * (point_2d[0] - v_2d[0])) / edge.norm()
+                dist = edge.cross(point_2d - v_2d) / edge.norm()
                 is_seen = dist < length_tol
                 if dist < dist_farthest:
                     dist_farthest = dist
@@ -203,11 +206,11 @@ def func_convex_hull_insert(
                     row = su.qd_lane_local_get(hull, i_row, block_dim)
                     v_prev = point_offset
                     if i_v > 0:
-                        v_prev = qd.Vector([row_prev[0], row_prev[1], row_prev[2]]) - origin
+                        v_prev = row_prev[:3] - origin
                     v_next = point_offset
                     if i_v + 1 < n_kept:
-                        v_next = qd.Vector([row_next[0], row_next[1], row_next[2]]) - origin
-                    v = qd.Vector([row[0], row[1], row[2]]) - origin
+                        v_next = row_next[:3] - origin
+                    v = row[:3] - origin
                     area = qd.abs((v - v_prev).cross(v_next - v_prev).dot(axis_0.cross(axis_1)))
                     if i_v < n_kept and area < area_min:
                         area_min = area
@@ -358,13 +361,13 @@ def func_is_terrain_contact_redundant(
     # prisms around it find edge contacts and contacts on faces a few degrees off, as deep as the patch. These contacts
     # would flicker in and out from one step to the next as the geom moves over the cells, so a contact lying in the
     # plane of a kept face and in its region is redundant unless it presses on a face far from it, such as a wall.
-    top_normal = qd.Vector([top_plane[0], top_plane[1], top_plane[2]])
-    face_normal = qd.Vector([face_plane[0], face_plane[1], face_plane[2]])
+    top_normal = top_plane[:3]
+    face_normal = face_plane[:3]
     is_redundant = False
     for i_c_ in range(n_contacts_tested, n_contacts):
         plane = su.qd_lane_slot_read(contacts_plane, i_c_, block_dim)
         contact_pos_kept = su.qd_lane_slot_read(contacts_pos, i_c_, block_dim)
-        normal_kept = qd.Vector([plane[0], plane[1], plane[2]])
+        normal_kept = plane[:3]
         # The contact lies in the region of contact of the kept one when geom A pressed as deep as the kept contact
         # still presses the terrain halfway between them, rather than clearing a dip between two separate bumps. The
         # kept contact lies half its depth under the plane of its face.
@@ -644,7 +647,7 @@ def func_contact_mpr_terrain(
                         depth_rounding,
                         FACE_COS_MIN,
                         block_dim,
-                        is_edge=held_plane_c.norm() < 0.5,
+                        is_edge=held_plane_c.norm_sqr() < 0.25,
                     )
                     for i in qd.static(range(N_HELD)):
                         if i == i_c_:
@@ -842,6 +845,7 @@ def func_contact_mpr_terrain(
                             normal = face_normal
                             face_plane = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
 
+                    is_edge = face_plane.norm_sqr() < 0.25
                     is_redundant = func_is_terrain_contact_redundant(
                         0,
                         n_contacts,
@@ -857,12 +861,12 @@ def func_contact_mpr_terrain(
                         depth_rounding,
                         FACE_COS_MIN,
                         block_dim,
-                        is_edge=face_plane.norm() < 0.5,
+                        is_edge=is_edge,
                     )
 
                     # The prisms of a lane come in increasing order, so that a tie keeps the first of them
                     rank = penetration
-                    if face_plane.norm() < 0.5:
+                    if is_edge:
                         rank = penetration - edge_rank_offset
                     if is_col and not is_redundant and is_scanning:
                         n_prisms_found = n_prisms_found + 1
@@ -899,17 +903,18 @@ def func_contact_mpr_terrain(
                         [su.qd_block_shuffle(contact_pos_lane[i], i_lane) for i in qd.static(range(3))]
                     )
                     plane_best = qd.Vector([su.qd_block_shuffle(plane_lane[i], i_lane) for i in qd.static(range(4))])
+                normal_0 = plane_best[:3]
+                normal_0_sq = normal_0.norm_sqr()
                 penetration_best = rank_best
-                if plane_best[0] ** 2 + plane_best[1] ** 2 + plane_best[2] ** 2 < 0.25:
+                if normal_0_sq < 0.25:
                     penetration_best = rank_best + edge_rank_offset
 
                 # The first contact on a face spans the patch of that face, the part of geom A under its plane over the
                 # prism tops in that plane, its corners standing for it. The samples follow directions fixed to geom A.
-                normal_0 = qd.Vector([plane_best[0], plane_best[1], plane_best[2]])
                 n_dirs = 0
                 axis_1 = qd.Vector.zero(gs.qd_float, 3)
                 axis_2 = qd.Vector.zero(gs.qd_float, 3)
-                if is_multi_contact and normal_0.norm() > 0.5:
+                if is_multi_contact and normal_0_sq > 0.25:
                     n_dirs = N_DIRECTIONS
                     normal_0_world = gu.qd_transform_by_quat(normal_0, quat_b)
                     axis_1_world, axis_2_world = func_contact_orthogonals(
@@ -1310,7 +1315,7 @@ def func_contact_mpr_terrain(
                     for i_chunk_ in range(N_HULL_ROWS):
                         i_v = i_chunk_ * block_dim + tid
                         hull_row = su.qd_lane_local_get(hull, i_chunk_, block_dim)
-                        hull_offset = qd.Vector([hull_row[0], hull_row[1], hull_row[2]]) - contact_pos_best
+                        hull_offset = hull_row[:3] - contact_pos_best
                         hull_2d = qd.Vector([hull_offset.dot(axis_1), hull_offset.dot(axis_2)])
                         su.qd_lane_local_set(hull_plane, i_chunk_, hull_2d, block_dim)
                         su.qd_lane_local_set(hull_depths, i_chunk_, hull_row[3], block_dim)
@@ -1362,7 +1367,7 @@ def func_contact_mpr_terrain(
                         if i_v >= 1 and i_v < n_verts_hull - 1:
                             edge_1 = corner_2 - corner_1
                             edge_2 = corner_3 - corner_1
-                            triangle_area = 0.5 * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
+                            triangle_area = 0.5 * edge_1.cross(edge_2)
                             depth_2 = qd.max(su.qd_lane_local_get(hull_depths, i_chunk_, block_dim), 0.0)
                             depth_3 = qd.max(depth_3, 0.0)
                             depths_sum = depth_1 + depth_2 + depth_3
@@ -1385,7 +1390,7 @@ def func_contact_mpr_terrain(
                     selection = func_convex_polygon_select(tid, n_verts_hull, pressure_center, hull_plane, block_dim)
                 for i_v in range(n_verts_hull + 1):
                     hull_row = su.qd_lane_slot_read(hull, qd.min(i_v, MAX_VERTS_PER_HULL - 1), block_dim)
-                    point = qd.Vector([hull_row[0], hull_row[1], hull_row[2]])
+                    point = hull_row[:3]
                     normal = normal_0
                     depth = hull_row[3]
                     is_selected = (
@@ -1447,12 +1452,8 @@ def func_contact_mpr_terrain(
             if i_c_ < n_raw_contacts and i_c < collider_info.max_raw_contacts[None]:
                 # The raw contacts stand in the frame of the terrain
                 raw_contact = su.qd_lane_local_get(raw_contacts, i_chunk_, block_dim)
-                normal_world = gu.qd_transform_by_quat(
-                    qd.Vector([raw_contact[3], raw_contact[4], raw_contact[5]]), quat_b
-                )
-                contact_pos_world = (
-                    gu.qd_transform_by_quat(qd.Vector([raw_contact[0], raw_contact[1], raw_contact[2]]), quat_b) + pos_b
-                )
+                normal_world = gu.qd_transform_by_quat(raw_contact[3:6], quat_b)
+                contact_pos_world = gu.qd_transform_by_quat(raw_contact[:3], quat_b) + pos_b
                 contact_pos_world, penetration_world = func_apply_smooth_refinement(
                     i_ga,
                     i_gb,
@@ -1866,7 +1867,7 @@ def func_prefer_gjk_refinement(
                         has_point = True
                 elif not is_portal_non_minimal:
                     i_dir = i_point - 4
-                    direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
+                    direction = directions[i_dir, :]
                     if depths_lower[i_dir] < depth_max:
                         point, _, _ = mpr.func_compute_support(
                             i_ga,
@@ -1893,7 +1894,7 @@ def func_prefer_gjk_refinement(
                 # (-normal): while future depth stays within this bound, none of those axes can become shallower.
                 depth_bound_new = gs.qd_float(1e20)
                 for i_dir in qd.static(range(12)):
-                    direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
+                    direction = directions[i_dir, :]
                     if direction.dot(-normal) < 0.95:
                         depth_bound_new = qd.min(depth_bound_new, depths_lower[i_dir])
                 depth_bound = depth_bound_new
@@ -1927,9 +1928,9 @@ def func_max_area_corners(
         area_polygon = gs.qd_float(0.0)
         centroid = qd.Vector.zero(gs.qd_float, 2)
         for i_v in range(n_corners):
-            corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
-            corner_next = qd.Vector([corners[(i_v + 1) % n_corners, 0], corners[(i_v + 1) % n_corners, 1]])
-            cross = corner[0] * corner_next[1] - corner[1] * corner_next[0]
+            corner = corners[i_v, :]
+            corner_next = corners[(i_v + 1) % n_corners, :]
+            cross = corner.cross(corner_next)
             extent_sqr = qd.max(extent_sqr, corner.norm_sqr())
             area_polygon = area_polygon + cross
             centroid = centroid + cross * (corner + corner_next)
@@ -1939,7 +1940,7 @@ def func_max_area_corners(
         else:
             centroid = qd.Vector.zero(gs.qd_float, 2)
             for i_v in range(n_corners):
-                centroid = centroid + qd.Vector([corners[i_v, 0], corners[i_v, 1]]) / n_corners
+                centroid = centroid + corners[i_v, :] / n_corners
         # A diagonal splits a convex quadrilateral into independently maximal triangles. With the anchor fixed,
         # rotate the corner order past it and split the pentagon into three triangles, two independently maximal.
         # The first pass finds the largest area, the second picks the tied candidate.
@@ -1950,21 +1951,21 @@ def func_max_area_corners(
         for i_pass in range(2):
             for i_v0_ in range(n_corners_search - 3):
                 i_v0 = (i_v_start + i_v0_) % n_corners
-                corner_0 = qd.Vector([corners[i_v0, 0], corners[i_v0, 1]])
+                corner_0 = corners[i_v0, :]
                 corner_anchor = corner_0
                 if i_v_anchor >= 0:
-                    corner_anchor = qd.Vector([corners[i_v_anchor, 0], corners[i_v_anchor, 1]])
+                    corner_anchor = corners[i_v_anchor, :]
                 # Convexity makes each maximizing endpoint advance as the diagonal rotates. Each endpoint traverses
                 # its corner interval once for a fixed first corner, bounding the total search quadratically.
                 i_v1_best_ = i_v0_ + 1
                 i_v3_best_ = i_v0_ + 3
                 for i_v2_ in range(i_v0_ + 2, n_corners_search - 1):
                     i_v2 = (i_v_start + i_v2_) % n_corners
-                    corner_2 = qd.Vector([corners[i_v2, 0], corners[i_v2, 1]])
+                    corner_2 = corners[i_v2, :]
                     area_origin = gs.qd_float(0.0)
                     if i_v_anchor >= 0:
                         edge_0, edge_2 = corner_0 - corner_anchor, corner_2 - corner_anchor
-                        area_origin = orientation * (edge_0[0] * edge_2[1] - edge_0[1] * edge_2[0])
+                        area_origin = orientation * edge_0.cross(edge_2)
                     i_v3_best_ = qd.max(i_v3_best_, i_v2_ + 1)
                     area_mid_best = gs.qd_float(0.0)
                     area_last_best = gs.qd_float(0.0)
@@ -1977,11 +1978,11 @@ def func_max_area_corners(
                         area_triangle_best = gs.qd_float(-1.0)
                         for i_v_ in range(i_v_best_, i_v_end):
                             i_v = (i_v_start + i_v_) % n_corners
-                            corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
+                            corner = corners[i_v, :]
                             edge_1, edge_2 = corner - corner_0, corner_2 - corner_0
                             if i_side == 1:
                                 edge_1, edge_2 = corner_2 - corner_anchor, corner - corner_anchor
-                            area = orientation * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
+                            area = orientation * edge_1.cross(edge_2)
                             if area <= area_triangle_best + area_tol:
                                 break
                             area_triangle_best = area
@@ -1998,8 +1999,8 @@ def func_max_area_corners(
                     elif area >= area_max - area_tol:
                         i_v1_best = (i_v_start + i_v1_best_) % n_corners
                         i_v3_best = (i_v_start + i_v3_best_) % n_corners
-                        corner_1 = qd.Vector([corners[i_v1_best, 0], corners[i_v1_best, 1]])
-                        corner_3 = qd.Vector([corners[i_v3_best, 0], corners[i_v3_best, 1]])
+                        corner_1 = corners[i_v1_best, :]
+                        corner_3 = corners[i_v3_best, :]
                         corners_mean = 0.25 * (corner_0 + corner_1 + corner_2 + corner_3)
                         if i_v_anchor >= 0:
                             corners_mean = 0.2 * (corner_0 + corner_1 + corner_2 + corner_3 + corner_anchor)
@@ -2100,13 +2101,11 @@ def func_contact_overlap_axes(
                         if settled_edges_mask[i_side_refine] & (1 << j_edge) == 0:
                             j_v1 = 8 * i_side_refine + j_edge
                             j_v2 = 8 * i_side_refine + (j_edge + 1) % polygons_n_verts[i_side_refine]
-                            edge_x = polygons[j_v2, 0] - polygons[j_v1, 0]
-                            edge_y = polygons[j_v2, 1] - polygons[j_v1, 1]
-                            edge_length_sq = edge_x**2 + edge_y**2
-                            edge_proj = -(polygons[j_v1, 0] * edge_x + polygons[j_v1, 1] * edge_y)
-                            edge_fraction = qd.math.clamp(edge_proj / qd.max(edge_length_sq, EPS**2), 0.0, 1.0)
-                            distance_sq = (polygons[j_v1, 0] + edge_fraction * edge_x) ** 2
-                            distance_sq += (polygons[j_v1, 1] + edge_fraction * edge_y) ** 2
+                            start = polygons[j_v1, :2]
+                            edge = polygons[j_v2, :2] - start
+                            edge_length_sq = edge.norm_sqr()
+                            edge_fraction = qd.math.clamp(-start.dot(edge) / qd.max(edge_length_sq, EPS**2), 0.0, 1.0)
+                            distance_sq = (start + edge_fraction * edge).norm_sqr()
                             span = edge_length_sq / qd.max(distance_sq, EPS**2)
                             if span > span_max:
                                 span_max = span
@@ -2114,18 +2113,16 @@ def func_contact_overlap_axes(
                     # Both directed seed edges span the same segment. Contact 0 selects the side to refine first
                     if polygons_n_verts[i_side_refine] == 2 and settled_edges_mask[i_side_refine] == 0:
                         i_v1 = 8 * i_side_refine
-                        edge_x = polygons[i_v1 + 1, 0] - polygons[i_v1, 0]
-                        edge_y = polygons[i_v1 + 1, 1] - polygons[i_v1, 1]
-                        side = edge_y * polygons[i_v1, 0] - edge_x * polygons[i_v1, 1]
+                        start = polygons[i_v1, :2]
+                        side = start.cross(polygons[i_v1 + 1, :2] - start)
                         i_edge_refine = 0 if side <= 0.0 else 1
                     i_side, i_edge = i_side_refine, i_edge_refine
                     n_verts = polygons_n_verts[i_side]
                     i_v1 = 8 * i_side + i_edge
                     i_v2 = 8 * i_side + (i_edge + 1) % n_verts
-                    edge_x = polygons[i_v2, 0] - polygons[i_v1, 0]
-                    edge_y = polygons[i_v2, 1] - polygons[i_v1, 1]
-                    edge_norm = qd.sqrt(edge_x**2 + edge_y**2)
-                    direction_x, direction_y = edge_y / edge_norm, -edge_x / edge_norm
+                    edge = polygons[i_v2, :2] - polygons[i_v1, :2]
+                    edge_norm = edge.norm()
+                    direction_x, direction_y = edge[1] / edge_norm, -edge[0] / edge_norm
                     is_query = True
             if is_query:
                 is_b = i_side == 1
@@ -2155,39 +2152,34 @@ def func_contact_overlap_axes(
                     is_distinct = n_verts == 0
                     if n_verts > 0:
                         i_v_last = 8 * i_side + n_verts - 1
-                        gap_x, gap_y = corner[0] - polygons[i_v_last, 0], corner[1] - polygons[i_v_last, 1]
-                        is_distinct = gap_x**2 + gap_y**2 > coincidence_tol**2
+                        gap = corner[:2] - polygons[i_v_last, :2]
+                        is_distinct = gap.norm_sqr() > coincidence_tol**2
                         if i_query % 2 == 1 and n_verts > 1:
-                            gap_x, gap_y = corner[0] - polygons[8 * i_side, 0], corner[1] - polygons[8 * i_side, 1]
-                            is_distinct = is_distinct and gap_x**2 + gap_y**2 > coincidence_tol**2
+                            gap = corner[:2] - polygons[8 * i_side, :2]
+                            is_distinct = is_distinct and gap.norm_sqr() > coincidence_tol**2
                     if is_distinct:
-                        for i in qd.static(range(3)):
-                            polygons[8 * i_side + n_verts, i] = corner[i]
+                        polygons[8 * i_side + n_verts, :] = corner
                         polygons_n_verts[i_side] = n_verts + 1
                 else:
                     i_v1 = 8 * i_side + i_edge
                     i_v2 = 8 * i_side + (i_edge + 1) % n_verts
-                    edge_x, edge_y = polygons[i_v2, 0] - polygons[i_v1, 0], polygons[i_v2, 1] - polygons[i_v1, 1]
-                    side = edge_x * (corner[1] - polygons[i_v1, 1]) - edge_y * (corner[0] - polygons[i_v1, 0])
-                    if side < -coincidence_tol * qd.sqrt(edge_x**2 + edge_y**2):
+                    start = polygons[i_v1, :2]
+                    edge = polygons[i_v2, :2] - start
+                    if edge.cross(corner[:2] - start) < -coincidence_tol * edge.norm():
                         is_local = True
                         for j_edge_ in range(2):
                             j_edge = (i_edge + n_verts - 1 + 2 * j_edge_) % n_verts
                             j_v1 = 8 * i_side + j_edge
                             j_v2 = 8 * i_side + (j_edge + 1) % n_verts
-                            neighbor_x = polygons[j_v2, 0] - polygons[j_v1, 0]
-                            neighbor_y = polygons[j_v2, 1] - polygons[j_v1, 1]
-                            neighbor_side = neighbor_x * (corner[1] - polygons[j_v1, 1])
-                            neighbor_side -= neighbor_y * (corner[0] - polygons[j_v1, 0])
-                            if neighbor_side < 0.0:
+                            start_j = polygons[j_v1, :2]
+                            edge_j = polygons[j_v2, :2] - start_j
+                            if edge_j.cross(corner[:2] - start_j) < 0.0:
                                 is_local = False
                         if is_local:
                             for i_v_ in range(n_verts - i_edge - 1):
                                 i_v = 8 * i_side + n_verts - i_v_
-                                for i in qd.static(range(3)):
-                                    polygons[i_v, i] = polygons[i_v - 1, i]
-                            for i in qd.static(range(3)):
-                                polygons[8 * i_side + i_edge + 1, i] = corner[i]
+                                polygons[i_v, :] = polygons[i_v - 1, :]
+                            polygons[8 * i_side + i_edge + 1, :] = corner
                             polygons_n_verts[i_side] = n_verts + 1
                             settled_edges_mask_lower = settled_edges_mask[i_side] & ((1 << i_edge) - 1)
                             settled_edges_mask_upper = (settled_edges_mask[i_side] >> (i_edge + 1)) << (i_edge + 2)
@@ -2197,11 +2189,9 @@ def func_contact_overlap_axes(
                             for j_edge in range(n_verts):
                                 j_v1 = 8 * i_side + j_edge
                                 j_v2 = 8 * i_side + (j_edge + 1) % n_verts
-                                edge_x_j = polygons[j_v2, 0] - polygons[j_v1, 0]
-                                edge_y_j = polygons[j_v2, 1] - polygons[j_v1, 1]
-                                side_j = edge_x_j * (corner[1] - polygons[j_v1, 1])
-                                side_j -= edge_y_j * (corner[0] - polygons[j_v1, 0])
-                                if side_j < 0.0:
+                                start_j = polygons[j_v1, :2]
+                                edge_j = polygons[j_v2, :2] - start_j
+                                if edge_j.cross(corner[:2] - start_j) < 0.0:
                                     visible_edges_mask |= 1 << j_edge
                             i_v_kept_start = 0
                             i_v_kept_last = 0
@@ -2233,9 +2223,7 @@ def func_contact_overlap_axes(
                                             n_remainder = n_next
                                     for i_v_cycle_ in range(n_cycles):
                                         i_v_cycle = 8 * i_side + i_v_cycle_
-                                        corner_cycle = qd.Vector(
-                                            [polygons[i_v_cycle, 0], polygons[i_v_cycle, 1], polygons[i_v_cycle, 2]]
-                                        )
+                                        corner_cycle = polygons[i_v_cycle, :]
                                         i_v_ = i_v_cycle_
                                         for _ in range(n_verts // n_cycles - 1):
                                             i_v_next_ = (i_v_ + i_v_kept_start) % n_verts
@@ -2322,11 +2310,10 @@ def func_contact_overlap_axes(
                 plane_normal[0] += (polygons[i_v1, 1] - polygons[i_v2, 1]) * (polygons[i_v1, 2] + polygons[i_v2, 2])
                 plane_normal[1] += (polygons[i_v1, 2] - polygons[i_v2, 2]) * (polygons[i_v1, 0] + polygons[i_v2, 0])
                 plane_normal[2] += (polygons[i_v1, 0] - polygons[i_v2, 0]) * (polygons[i_v1, 1] + polygons[i_v2, 1])
-                for i in qd.static(range(3)):
-                    centroid[i] += polygons[i_v1, i] / n_verts
+                centroid = centroid + polygons[i_v1, :] / n_verts
             height_grad = qd.Vector.zero(gs.qd_float, 2)
             if qd.abs(plane_normal[2]) > EPS * plane_normal.norm():
-                height_grad = -qd.Vector([plane_normal[0], plane_normal[1]]) / plane_normal[2]
+                height_grad = -plane_normal[:2] / plane_normal[2]
             height_origin = centroid[2] - height_grad[0] * centroid[0] - height_grad[1] * centroid[1]
             if qd.static(i_side == 1):
                 slope += height_grad
@@ -2340,8 +2327,7 @@ def func_contact_overlap_axes(
         # depth bounds. A polygon of fewer than three points bounds no patch.
         n_verts_overlap = polygons_n_verts[0]
         for i_v in range(n_verts_overlap):
-            overlap[i_v, 0] = polygons[i_v, 0]
-            overlap[i_v, 1] = polygons[i_v, 1]
+            overlap[i_v, :] = polygons[i_v, :2]
         n_verts_clip = polygons_n_verts[1]
         if n_verts_clip < 3:
             n_verts_overlap = 0
@@ -2363,10 +2349,7 @@ def func_contact_overlap_axes(
         clip_area = gs.qd_float(0.0)
         for i_edge in range(n_verts_clip):
             i_edge_next = (i_edge + 1) % n_verts_clip
-            clip_area += (
-                polygons[8 + i_edge, 0] * polygons[8 + i_edge_next, 1]
-                - polygons[8 + i_edge, 1] * polygons[8 + i_edge_next, 0]
-            )
+            clip_area += polygons[8 + i_edge, :2].cross(polygons[8 + i_edge_next, :2])
         orientation = 1.0 if clip_area >= 0.0 else -1.0
         overlap_out = qd.Matrix.zero(gs.qd_float, 17, 2)
         for i_edge in range(n_verts_clip + 1):
@@ -2374,11 +2357,10 @@ def func_contact_overlap_axes(
             inward_normal = slope
             offset = depth_origin
             if i_edge < n_verts_clip:
-                corner_x, corner_y = polygons[8 + i_edge, 0], polygons[8 + i_edge, 1]
-                edge_x = polygons[8 + (i_edge + 1) % n_verts_clip, 0] - corner_x
-                edge_y = polygons[8 + (i_edge + 1) % n_verts_clip, 1] - corner_y
-                inward_normal = orientation * qd.Vector([-edge_y, edge_x])
-                offset = -(inward_normal[0] * corner_x + inward_normal[1] * corner_y)
+                corner_clip = polygons[8 + i_edge, :2]
+                edge_clip = polygons[8 + (i_edge + 1) % n_verts_clip, :2] - corner_clip
+                inward_normal = orientation * qd.Vector([-edge_clip[1], edge_clip[0]])
+                offset = -inward_normal.dot(corner_clip)
             n_verts_out = 0
             for i_v in range(n_verts_overlap):
                 x1, y1 = overlap[i_v, 0], overlap[i_v, 1]
@@ -2394,7 +2376,7 @@ def func_contact_overlap_axes(
                     overlap_out[n_verts_out, 1] = y1 + crossing_fraction * (y2 - y1)
                     n_verts_out += 1
             for i_v in range(n_verts_out):
-                overlap[i_v, 0], overlap[i_v, 1] = overlap_out[i_v, 0], overlap_out[i_v, 1]
+                overlap[i_v, :] = overlap_out[i_v, :]
             n_verts_overlap = n_verts_out
 
         # Where an edge of one polygon crosses a corner of the other, clipping places a point of each polygon at that
@@ -2403,24 +2385,14 @@ def func_contact_overlap_axes(
         for i_v in range(n_verts_overlap):
             is_distinct = n_verts_distinct == 0
             if n_verts_distinct > 0:
-                gap = qd.Vector(
-                    [
-                        overlap[i_v, 0] - overlap[n_verts_distinct - 1, 0],
-                        overlap[i_v, 1] - overlap[n_verts_distinct - 1, 1],
-                    ]
-                )
+                gap = overlap[i_v, :] - overlap[n_verts_distinct - 1, :]
                 is_distinct = gap.norm_sqr() > coincidence_tol**2
             if is_distinct:
                 if n_verts_distinct != i_v:
-                    overlap[n_verts_distinct, 0], overlap[n_verts_distinct, 1] = overlap[i_v, 0], overlap[i_v, 1]
+                    overlap[n_verts_distinct, :] = overlap[i_v, :]
                 n_verts_distinct += 1
         if n_verts_distinct > 1:
-            gap = qd.Vector(
-                [
-                    overlap[n_verts_distinct - 1, 0] - overlap[0, 0],
-                    overlap[n_verts_distinct - 1, 1] - overlap[0, 1],
-                ]
-            )
+            gap = overlap[n_verts_distinct - 1, :] - overlap[0, :]
             if gap.norm_sqr() <= coincidence_tol**2:
                 n_verts_distinct -= 1
         n_verts_overlap = n_verts_distinct
@@ -2431,10 +2403,10 @@ def func_contact_overlap_axes(
     overlap_perimeter = gs.qd_float(0.0)
     for i_v in range(n_verts_overlap):
         i_v_next = (i_v + 1) % n_verts_overlap
-        x1, y1 = overlap[i_v, 0], overlap[i_v, 1]
-        x2, y2 = overlap[i_v_next, 0], overlap[i_v_next, 1]
-        overlap_area += 0.5 * (x1 * y2 - y1 * x2)
-        overlap_perimeter += qd.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2)
+        vertex = overlap[i_v, :]
+        vertex_next = overlap[i_v_next, :]
+        overlap_area += 0.5 * vertex.cross(vertex_next)
+        overlap_perimeter += (vertex_next - vertex).norm()
     is_overlap_degenerate = qd.abs(overlap_area) <= EPS * geom_pair_scale * overlap_perimeter
 
     orientation = 1.0 if overlap_area >= 0.0 else -1.0
@@ -2442,7 +2414,7 @@ def func_contact_overlap_axes(
     # Contact 0 lies at the origin of the overlap, which keeps it on top of the target corners
     i_v_origin = -1
     for i_v in range(n_verts_overlap):
-        if overlap[i_v, 0] ** 2 + overlap[i_v, 1] ** 2 <= coincidence_tol**2:
+        if overlap[i_v, :].norm_sqr() <= coincidence_tol**2:
             i_v_origin = i_v
     targets = func_max_area_corners(i_v_origin, n_verts_overlap, overlap, orientation, coincidence_tol)
 
@@ -2453,16 +2425,16 @@ def func_contact_overlap_axes(
     target_tol = qd.max(EPS * geom_pair_scale, overlap_merge_tol)
     # Unit axes keep the perturbation angle independent of the selected target corner
     for i_axis in qd.static(range(4)):
-        axis = qd.Vector([axes[i_axis, 0], axes[i_axis, 1], axes[i_axis, 2]])
+        axis = axes[i_axis, :]
         if not is_overlap_degenerate:
             axis = qd.Vector.zero(gs.qd_float, 3)
             i_v = targets[i_axis]
             if i_axis < n_verts_overlap:
-                is_target_distinct = overlap[i_v, 0] ** 2 + overlap[i_v, 1] ** 2 > target_tol**2
+                is_target_distinct = overlap[i_v, :].norm_sqr() > target_tol**2
                 for j_axis in range(i_axis):
                     j_v = targets[j_axis]
-                    axis_j = qd.Vector([axes[j_axis, 0], axes[j_axis, 1], axes[j_axis, 2]])
-                    gap = qd.Vector([overlap[i_v, 0] - overlap[j_v, 0], overlap[i_v, 1] - overlap[j_v, 1]])
+                    axis_j = axes[j_axis, :]
+                    gap = overlap[i_v, :] - overlap[j_v, :]
                     if axis_j.norm_sqr() > 0.0 and gap.norm_sqr() <= target_tol**2:
                         is_target_distinct = False
                 if is_target_distinct:

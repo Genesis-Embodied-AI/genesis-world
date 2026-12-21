@@ -1138,9 +1138,7 @@ def func_gather_particles(
         i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
         i_t = mpm_state.tiles.active_tile_idx[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
-        cell = tile * TILE_DIM + qd.Vector(
-            [i_cell_ // (TILE_DIM**2), i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM]
-        )
+        cell = tile * TILE_DIM + qd.Vector([i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM])
         if i_b < B and (cell < grid_res).all():
             mass_cell = gs.qd_float(0.0)
             momentum = qd.Vector.zero(gs.qd_float, 3)

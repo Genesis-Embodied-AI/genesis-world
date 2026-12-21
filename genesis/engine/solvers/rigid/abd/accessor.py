@@ -916,7 +916,7 @@ def kernel_get_terrain_height(
         i_hf_y_last = height_field.shape[1] - 1
 
         is_valid = (
-            link_quat[1] ** 2 + link_quat[2] ** 2 <= tilt_sin_half_sq
+            link_quat[1:3].norm_sqr() <= tilt_sin_half_sq
             and hf_x >= -1.0
             and hf_x <= i_hf_x_last + 1
             and hf_y >= -1.0

@@ -350,20 +350,10 @@ def _func_support_sphere(
 def _func_support_ellipsoid(
     i_g: int, d: qd.types.vector(3), pos: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo
 ):
-    radius_x = dyn_info.geoms.data[i_g][0]
-    radius_y = dyn_info.geoms.data[i_g][1]
-    radius_z = dyn_info.geoms.data[i_g][2]
-
-    # Transform direction to ellipsoid local frame
+    radii = dyn_info.geoms.data[i_g][:3]
     d_local = gu.qd_inv_transform_by_quat(d, quat)
-
-    # Support point in local frame: diag(radius^2) * d_local / |diag(radius) * d_local|
-    x = radius_x**2 * d_local[0]
-    y = radius_y**2 * d_local[1]
-    z = radius_z**2 * d_local[2]
-    norm = qd.sqrt(radius_x**2 * d_local[0] ** 2 + radius_y**2 * d_local[1] ** 2 + radius_z**2 * d_local[2] ** 2)
-    v_local = qd.Vector([x / norm, y / norm, z / norm], dt=gs.qd_float)
-
+    # Map the support point of the unit sphere back to the ellipsoid.
+    v_local = radii * (radii * d_local).normalized()
     return pos + gu.qd_transform_by_quat(v_local, quat)
 
 
@@ -408,10 +398,9 @@ def _func_support_cylinder(
     d_local = gu.qd_inv_transform_by_quat(d, quat)
     v_local = qd.Vector([0.0, 0.0, -half_length if d_local[2] < 0.0 else half_length], dt=gs.qd_float)
     if not shrink:
-        d_radial_norm = qd.sqrt(d_local[0] ** 2 + d_local[1] ** 2)
+        d_radial_norm = d_local[:2].norm()
         if d_radial_norm > 0.0:
-            v_local[0] = radius * d_local[0] / d_radial_norm
-            v_local[1] = radius * d_local[1] / d_radial_norm
+            v_local[:2] = radius * d_local[:2] / d_radial_norm
     return gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
 
 
@@ -438,14 +427,8 @@ def _func_support_box(
 ):
     d_local = gu.qd_inv_transform_by_quat(d, quat)
 
-    v_local = qd.Vector(
-        [
-            (-1.0 if d_local[0] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][0] * 0.5,
-            (-1.0 if d_local[1] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][1] * 0.5,
-            (-1.0 if d_local[2] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][2] * 0.5,
-        ],
-        dt=gs.qd_float,
-    )
+    half_size = 0.5 * dyn_info.geoms.data[i_g][:3]
+    v_local = qd.select(d_local < 0.0, -half_size, half_size)
     i_v_ = (v_local[0] > 0.0) * 1 + (v_local[1] > 0.0) * 2 + (v_local[2] > 0.0) * 4
     i_v = dyn_info.geoms.vert_start[i_g] + i_v_
     v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)

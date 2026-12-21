@@ -429,8 +429,7 @@ def func_geom_world_signed_distance(
     sd = gs.qd_float(qd.math.inf)
 
     if planner_world.geoms_is_plane[i_gw]:
-        obs_data = dyn_info.geoms.data[i_g_obs]
-        plane_normal = gs.qd_vec3(obs_data[0], obs_data[1], obs_data[2])
+        plane_normal = dyn_info.geoms.data[i_g_obs][:3]
         sd = func_plane_geom_signed_distance(i_g_robot, g_pos, g_quat, obs_pos, obs_quat, plane_normal, dyn_info)
     elif planner_world.geoms_is_convex[i_gw]:
         sd = func_convex_pair_signed_distance(
@@ -497,10 +496,8 @@ def func_world_bsphere_lower_bound(
     else:
         lo = planner_world.geoms_aabb_min[i_gw, i_b]
         hi = planner_world.geoms_aabb_max[i_gw, i_b]
-        dx = qd.max(qd.max(lo[0] - center[0], center[0] - hi[0]), 0.0)
-        dy = qd.max(qd.max(lo[1] - center[1], center[1] - hi[1]), 0.0)
-        dz = qd.max(qd.max(lo[2] - center[2], center[2] - hi[2]), 0.0)
-        sd_lb = qd.sqrt(dx**2 + dy**2 + dz**2) - radius - margin
+        delta = qd.max(qd.max(lo - center, center - hi), 0.0)
+        sd_lb = delta.norm() - radius - margin
     return sd_lb
 
 

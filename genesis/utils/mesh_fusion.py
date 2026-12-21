@@ -228,12 +228,12 @@ class _LocalSurfaceCleaner:
         # A snap flipping or collapsing either face replacing the face across would let snaps cycle forever
         tri_j = self.verts[self.faces[j_f]]
         nj = _cross3(tri_j[1] - tri_j[0], tri_j[2] - tri_j[0])
-        nj2 = float(nj[0] ** 2 + nj[1] ** 2 + nj[2] ** 2)
+        nj2 = nj @ nj
         pv0, pv1, pjv = self.verts[i_v0], self.verts[i_v1], self.verts[j_v]
         na1 = _cross3(pos - pv1, pjv - pv1)
         na2 = _cross3(pv0 - pos, pjv - pos)
-        na1_2 = float(na1[0] ** 2 + na1[1] ** 2 + na1[2] ** 2)
-        na2_2 = float(na2[0] ** 2 + na2[1] ** 2 + na2[2] ** 2)
+        na1_2 = na1 @ na1
+        na2_2 = na2 @ na2
         if nj2 <= 1e-24 or na1_2 < 1e-12 * nj2 or na2_2 < 1e-12 * nj2:
             return False
         if float(na1 @ nj) <= 0.0 or float(na2 @ nj) <= 0.0:
@@ -712,13 +712,13 @@ def _cross3(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def _frame_for_face(tri: np.ndarray, n_a: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[tuple[float, float], ...]]:
     r1 = tri[1] - tri[0]
-    u_len = math.sqrt(float(r1[0] ** 2 + r1[1] ** 2 + r1[2] ** 2))
+    u_len = np.linalg.norm(r1)
     if u_len > 1e-15:
         u_a = r1 / u_len
     else:
         u_a = np.array([1.0, 0.0, 0.0]) if abs(n_a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
         u_a = u_a - float(u_a @ n_a) * n_a
-        u_a /= math.sqrt(float(u_a[0] ** 2 + u_a[1] ** 2 + u_a[2] ** 2))
+        u_a /= np.linalg.norm(u_a)
     v_a = _cross3(n_a, u_a)
     r2 = tri[2] - tri[0]
     return (
@@ -728,8 +728,8 @@ def _frame_for_face(tri: np.ndarray, n_a: np.ndarray) -> tuple[np.ndarray, np.nd
             (0.0, 0.0),
             (u_len if u_len > 1e-15 else float(r1 @ u_a), 0.0 if u_len > 1e-15 else float(r1 @ v_a)),
             (
-                float(r2[0] * u_a[0] + r2[1] * u_a[1] + r2[2] * u_a[2]),
-                float(r2[0] * v_a[0] + r2[1] * v_a[1] + r2[2] * v_a[2]),
+                float(r2 @ u_a),
+                float(r2 @ v_a),
             ),
         ),
     )
@@ -953,11 +953,11 @@ def _build_pair_analytic_bridges(
         a0, n_a = ca_tris[ka, 0], ca_n[ka]
         u_a, v_a, tri_2d = frames[ka]
         ed = eb_dir[ke]
-        c_ang = float(ed[0] * n_a[0] + ed[1] * n_a[1] + ed[2] * n_a[2])
+        c_ang = float(ed @ n_a)
         s_ang = math.sqrt(max(1.0 - c_ang**2, 1e-30))
         e0, L = eb_e0[ke], float(eb_len[ke])
         e0_rel = e0 - a0
-        h0 = float(e0_rel[0] * n_a[0] + e0_rel[1] * n_a[1] + e0_rel[2] * n_a[2])
+        h0 = float(e0_rel @ n_a)
         h_max_valid = max_gap * s_ang
         if abs(c_ang) < 1e-12:
             if h0 <= 0.0 or h0 >= h_max_valid:

@@ -680,7 +680,7 @@ def func_factor_mass_tree_tiled(
                     if i_d_ < n_dofs_block:
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (denom**2)
+                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / denom**2
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()
 

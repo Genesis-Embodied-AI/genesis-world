@@ -173,14 +173,13 @@ def qd_R_to_xyz(R, eps):
     """
     xyz = qd.Vector.zero(gs.qd_float, 3)
 
-    cy = qd.sqrt(R[2, 2] ** 2 + R[1, 2] ** 2)
+    cy = R[1:, 2].norm()
+    xyz[1] = -qd.atan2(-R[0, 2], cy)
     if cy > eps:
         xyz[0] = -qd.atan2(R[1, 2], R[2, 2])
-        xyz[1] = -qd.atan2(-R[0, 2], cy)
         xyz[2] = -qd.atan2(R[0, 1], R[0, 0])
     else:
         xyz[0] = 0.0
-        xyz[1] = -qd.atan2(-R[0, 2], cy)
         xyz[2] = -qd.atan2(-R[1, 0], R[1, 1])
     return xyz
 
@@ -465,7 +464,7 @@ def qd_quat_mul_grad_lhs(u, v, out_grad):
     """Adjoint of qd_quat_mul(u, v) with respect to u, given the upstream gradient of its output."""
     return qd.Vector(
         [
-            out_grad[0] * v[0] + out_grad[1] * v[1] + out_grad[2] * v[2] + out_grad[3] * v[3],
+            out_grad.dot(v),
             -out_grad[0] * v[1] + out_grad[1] * v[0] - out_grad[2] * v[3] + out_grad[3] * v[2],
             -out_grad[0] * v[2] + out_grad[1] * v[3] + out_grad[2] * v[0] - out_grad[3] * v[1],
             -out_grad[0] * v[3] - out_grad[1] * v[2] + out_grad[2] * v[1] + out_grad[3] * v[0],
@@ -479,7 +478,7 @@ def qd_quat_mul_grad_rhs(u, v, out_grad):
     """Adjoint of qd_quat_mul(u, v) with respect to v, given the upstream gradient of its output."""
     return qd.Vector(
         [
-            out_grad[0] * u[0] + out_grad[1] * u[1] + out_grad[2] * u[2] + out_grad[3] * u[3],
+            out_grad.dot(u),
             -out_grad[0] * u[1] + out_grad[1] * u[0] + out_grad[2] * u[3] - out_grad[3] * u[2],
             -out_grad[0] * u[2] - out_grad[1] * u[3] + out_grad[2] * u[0] + out_grad[3] * u[1],
             -out_grad[0] * u[3] + out_grad[1] * u[2] - out_grad[2] * u[1] + out_grad[3] * u[0],
@@ -570,7 +569,7 @@ def qd_transform_by_quat_grad_quat(v, quat, out_grad):
     d_num_d_quat = out_grad[0] * d_out0_d_quat + out_grad[1] * d_out1_d_quat + out_grad[2] * d_out2_d_quat
 
     # Quotient-rule denominator term: out = num / D with D = |q|^2, so d(out)/dq = dnum/dq / D - out * (2 q) / D.
-    D = q_w**2 + q_x**2 + q_y**2 + q_z**2
+    D = quat.norm_sqr()
     out = qd_transform_by_quat(v, quat)
     return d_num_d_quat / D - (2.0 / D) * out_grad.dot(out) * quat
 

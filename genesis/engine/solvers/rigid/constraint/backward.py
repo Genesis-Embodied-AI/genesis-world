@@ -409,8 +409,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
                         # diag = max(diag_raw, EPS) and efc_D = 1/diag, with zero derivative when clamped at EPS.
                         d_diag_d_imp = gs.qd_float(0.0)
                         if diag_raw > EPS:
-                            d_diag_d_imp = -invweight / (imp**2)
-                        d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
+                            d_diag_d_imp = -invweight / imp**2
+                        d_efc_D_d_imp = -d_diag_d_imp / diag**2
 
                         # d(imp_x)/d(pos_delta) = sign(pos_delta)/width, and pos_delta < 0 here
                         d_imp_d_pos_delta = d_imp_d_imp_x * (-1.0 / width)
@@ -514,8 +514,8 @@ def kernel_manual_add_contact_constraints_bw(
 
             d_diag_d_imp = gs.qd_float(0.0)
             if diag_raw > EPS:
-                d_diag_d_imp = -diag_scale / (imp**2)
-            d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
+                d_diag_d_imp = -diag_scale / imp**2
+            d_efc_D_d_imp = -d_diag_d_imp / diag**2
 
             # Accumulators for this contact's differentiable inputs.
             pos_grad = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -901,8 +901,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # diag = max(diag_raw, EPS); efc_D = 1/diag
                 d_diag_d_imp = gs.qd_float(0.0)
                 if diag_raw > EPS:
-                    d_diag_d_imp = -invweight / (imp**2)
-                d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
+                    d_diag_d_imp = -invweight / imp**2
+                d_efc_D_d_imp = -d_diag_d_imp / diag**2
 
                 # imp_x = |error|/width  =>  d_imp_x/d_error = sign(error) / width
                 sign_error = gs.qd_float(1.0)
@@ -985,8 +985,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # only differ in which axis pos_error[i_axis] is used as ref_arg.
                 d_diag_d_imp = gs.qd_float(0.0)
                 if diag_raw > EPS:
-                    d_diag_d_imp = -invweight / (imp**2)
-                d_efc_D_d_imp = -d_diag_d_imp / (diag**2)
+                    d_diag_d_imp = -invweight / imp**2
+                d_efc_D_d_imp = -d_diag_d_imp / diag**2
 
                 # The point gradients accumulate over the 3 rows, propagated to dyn_state.links once per point
                 point1_grad = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -1146,17 +1146,8 @@ def kernel_manual_add_equality_constraints_bw(
                 inv_quat2 = gu.qd_inv_quat(quat2)
                 quat_ref = gu.qd_quat_mul(quat1, relpose)
                 error_quat = gu.qd_quat_mul(inv_quat2, quat_ref)
-                rot_error = gs.qd_vec3(error_quat[1], error_quat[2], error_quat[3]) * torquescale
-
-                # errors = (pos_error, rot_error) ; error_norm = ||errors||
-                error_norm = qd.sqrt(
-                    pos_error[0] ** 2
-                    + pos_error[1] ** 2
-                    + pos_error[2] ** 2
-                    + rot_error[0] ** 2
-                    + rot_error[1] ** 2
-                    + rot_error[2] ** 2
-                )
+                rot_error = error_quat[1:] * torquescale
+                error_norm = qd.sqrt(pos_error.norm_sqr() + rot_error.norm_sqr())
 
                 invweight_pos = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
                 invweight_rot = dyn_info.links.invweight[I_l1][1] + dyn_info.links.invweight[I_l2][1]
@@ -1170,15 +1161,15 @@ def kernel_manual_add_equality_constraints_bw(
                 diag_pos = qd.max(diag_raw_pos, EPS)
                 d_diag_d_imp_pos = gs.qd_float(0.0)
                 if diag_raw_pos > EPS:
-                    d_diag_d_imp_pos = -invweight_pos / (imp**2)
-                d_efc_D_d_imp_pos = -d_diag_d_imp_pos / (diag_pos**2)
+                    d_diag_d_imp_pos = -invweight_pos / imp**2
+                d_efc_D_d_imp_pos = -d_diag_d_imp_pos / diag_pos**2
 
                 diag_raw_rot = invweight_rot * (1.0 - imp) / imp
                 diag_rot = qd.max(diag_raw_rot, EPS)
                 d_diag_d_imp_rot = gs.qd_float(0.0)
                 if diag_raw_rot > EPS:
-                    d_diag_d_imp_rot = -invweight_rot / (imp**2)
-                d_efc_D_d_imp_rot = -d_diag_d_imp_rot / (diag_rot**2)
+                    d_diag_d_imp_rot = -invweight_rot / imp**2
+                d_efc_D_d_imp_rot = -d_diag_d_imp_rot / diag_rot**2
 
                 # Accumulators across all 6 rows.
                 point1_grad = gs.qd_vec3(0.0, 0.0, 0.0)

@@ -93,14 +93,14 @@ def func_world_signed_distance(
         sd = (x - g_pos).norm() - geom_data[0]
     elif geom_type == gs.GEOM_TYPE.PLANE:
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
-        plane_normal = gs.qd_vec3(geom_data[0], geom_data[1], geom_data[2])
+        plane_normal = geom_data[:3]
         sd = x_local.dot(plane_normal)
     elif geom_type == gs.GEOM_TYPE.BOX:
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
-        half = gs.qd_vec3(0.5 * geom_data[0], 0.5 * geom_data[1], 0.5 * geom_data[2])
+        half = 0.5 * geom_data[:3]
         delta_box = qd.abs(x_local) - half
         delta_out = qd.max(delta_box, 0.0)
-        sd = delta_out.norm() + qd.min(qd.max(delta_box[0], qd.max(delta_box[1], delta_box[2])), 0.0)
+        sd = delta_out.norm() + qd.min(delta_box.max(), 0.0)
     elif geom_type == gs.GEOM_TYPE.CAPSULE:
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
         halflength = 0.5 * geom_data[1]
@@ -110,7 +110,7 @@ def func_world_signed_distance(
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
         radius = geom_data[0]
         halflength = 0.5 * geom_data[1]
-        d_radial = qd.sqrt(x_local[0] ** 2 + x_local[1] ** 2) - radius
+        d_radial = x_local[:2].norm() - radius
         d_axial = qd.abs(x_local[2]) - halflength
         sd = qd.min(qd.max(d_radial, d_axial), 0.0) + qd.sqrt(qd.max(d_radial, 0.0) ** 2 + qd.max(d_axial, 0.0) ** 2)
     else:
@@ -145,14 +145,14 @@ def func_world_signed_distance_gradient(
         if delta_norm > EPS:
             grad = delta / delta_norm
     elif geom_type == gs.GEOM_TYPE.PLANE:
-        plane_normal = gs.qd_vec3(geom_data[0], geom_data[1], geom_data[2])
+        plane_normal = geom_data[:3]
         grad = gu.qd_transform_by_quat(plane_normal, g_quat)
     elif geom_type == gs.GEOM_TYPE.BOX:
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
-        half = gs.qd_vec3(0.5 * geom_data[0], 0.5 * geom_data[1], 0.5 * geom_data[2])
+        half = 0.5 * geom_data[:3]
         delta_box = qd.abs(x_local) - half
         grad_local = gs.qd_vec3(0.0, 0.0, 0.0)
-        if qd.max(delta_box[0], qd.max(delta_box[1], delta_box[2])) > 0.0:
+        if delta_box.max() > 0.0:
             delta_out = qd.max(delta_box, 0.0)
             grad_local = delta_out / qd.max(delta_out.norm(), EPS)
         else:
@@ -162,9 +162,7 @@ def func_world_signed_distance_gradient(
             if delta_box[2] > delta_box[i_face]:
                 i_face = 2
             grad_local[i_face] = 1.0
-        for i in qd.static(range(3)):
-            if x_local[i] < 0.0:
-                grad_local[i] = -grad_local[i]
+        grad_local = qd.select(x_local < 0.0, -grad_local, grad_local)
         grad = gu.qd_transform_by_quat(grad_local, g_quat)
     elif geom_type == gs.GEOM_TYPE.CAPSULE:
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
@@ -177,7 +175,7 @@ def func_world_signed_distance_gradient(
         x_local = gu.qd_inv_transform_by_trans_quat(x, g_pos, g_quat)
         radius = geom_data[0]
         halflength = 0.5 * geom_data[1]
-        r_norm = qd.sqrt(x_local[0] ** 2 + x_local[1] ** 2)
+        r_norm = x_local[:2].norm()
         d_radial = r_norm - radius
         d_axial = qd.abs(x_local[2]) - halflength
         grad_local = gs.qd_vec3(0.0, 0.0, 1.0 if x_local[2] > 0.0 else -1.0)
