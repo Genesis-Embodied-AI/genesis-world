@@ -1682,3 +1682,52 @@ def test_sensors_export_and_load(mimic_hinges, tmp_path, show_viewer):
                     assert_equal(b, a)
         else:
             assert_equal(loaded_data, orig_data)
+
+
+@pytest.mark.required
+def test_trajectory_restored_warm_start(tmp_path, show_viewer):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.264, -0.48, 0.316),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.099),
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
+    path = tmp_path / f"warm{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+            mode="exact",
+        ),
+    )
+    scene.build(n_envs=2)
+    scene.step()
+    # Restoring a saved contact leaves derived quantities to recompute, while
+    # the constraint solver can still start from the saved accelerations.
+    scene.reset(state=scene.get_state())
+    rigid = scene.rigid_solver
+    assert rigid.changelog.is_modified()
+    assert not rigid.changelog.is_stale(rigid.constraint_solver.constraint_state.qacc_ws)
+    scene.step()
+    scene.stop_recording()
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    replay = trajectory.scene.rigid_solver
+    assert replay.changelog.is_modified()
+    assert not replay.changelog.is_stale(replay.constraint_solver.constraint_state.qacc_ws)
+    trajectory.scene.step()
+    assert_equal(replay.get_qpos(), rigid.get_qpos())
+    assert_equal(replay.get_dofs_velocity(), rigid.get_dofs_velocity())

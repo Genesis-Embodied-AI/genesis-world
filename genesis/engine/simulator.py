@@ -464,6 +464,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     solver,
                     lambda solver: solver.changelog.is_modified(),
                 )
+                yield ScalarItem(
+                    f"Simulator.{type(solver).__name__}.warm_starts_fresh",
+                    DataKind.DERIVED,
+                    solver,
+                    lambda solver: solver.changelog.warm_starts_fresh(),
+                )
         # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_stale')
         if DataKind.STATE in kinds:
             for solver in self._active_solvers:
@@ -481,6 +487,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solvers={name: system.__getstate__() for name, system in self.checkpoint_systems.items()},
             solvers_is_modified={
                 type(solver).__name__: solver.changelog.is_modified() for solver in self._active_solvers
+            },
+            solvers_warm_starts_fresh={
+                type(solver).__name__: solver.changelog.warm_starts_fresh() for solver in self._active_solvers
             },
             solvers_is_input_stale={
                 type(solver).__name__: solver.changelog.is_stale(StateChange.INPUT) for solver in self._active_solvers
@@ -518,7 +527,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
         for solver in self._active_solvers:
             name = type(solver).__name__
-            solver.changelog.restore(state.solvers_is_modified[name])
+            solver.changelog.restore(
+                state.solvers_is_modified[name], warm_starts_fresh=state.solvers_warm_starts_fresh.get(name, False)
+            )
             if state.solvers_is_input_stale.get(name, False):
                 solver.changelog.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.

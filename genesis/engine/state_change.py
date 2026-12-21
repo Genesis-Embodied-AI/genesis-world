@@ -1474,7 +1474,15 @@ class ChangeLog:
                 log._entries_owner[entry] = production
                 log._entries_owner_commit[entry] = n_commits
 
-    def restore(self, is_modified: bool) -> None:
+    def warm_starts_fresh(self) -> bool:
+        """Whether every warm start can be consumed without a refresh in every environment."""
+        return self._warm_starts_fresh_clock == self._clock or not any(
+            refresh.is_stale(self)
+            for refresh in self._state_refreshes
+            if refresh.tracker is None and not refresh.is_marked_only
+        )
+
+    def restore(self, is_modified: bool, *, warm_starts_fresh: bool = False) -> None:
         """Record the restore of a state, with the derived arrays a commit delivers as they were recorded.
 
         The scratch arrays hold what the run before the restore left in them, until a refresh computes them anew.
@@ -1484,6 +1492,8 @@ class ChangeLog:
         is_modified : bool
             Whether the state was recorded modified since its last commit (see 'is_modified'), its derived arrays being
             neither fresh nor its last commit standing again then.
+        warm_starts_fresh : bool
+            Whether the snapshot contains valid warm starts even though the state was modified.
         """
         if is_modified:
             self._n_commits += 1
@@ -1500,11 +1510,14 @@ class ChangeLog:
             self._commit_production = None
         else:
             self._mark_committed()
-        # The warm starts restored are as valid as the state recorded: stale everywhere if it was recorded modified,
-        # else as fresh as at its commit
+        # A reset can restore valid warm starts without committing the derived arrays.
+        # Mark their sources at the restored state, independently of the last commit.
         for meta in self._entries_meta:
             if meta is not None and meta.warm_start is not None:
-                meta.warm_start.reset(self, is_modified)
+                if is_modified and warm_starts_fresh:
+                    meta.warm_start.mark_fresh(self, envs_idx=None, was_stale=False)
+                else:
+                    meta.warm_start.reset(self, is_modified)
         # A scratch array holds what the run before the restore left in it, such as the mass matrix of a sleeping tree,
         # which a tracker of the array reports as a write.
         entries_scratch = tuple(

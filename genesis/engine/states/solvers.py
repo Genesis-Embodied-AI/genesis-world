@@ -40,6 +40,7 @@ class SimulatorCheckpoint:
     solvers: dict[str, SolverCheckpoint]
     solvers_is_modified: dict[str, bool]
     solvers_is_input_stale: dict[str, bool]
+    solvers_warm_starts_fresh: dict[str, bool]
 
 
 class SimState(RBC):
