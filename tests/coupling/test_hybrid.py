@@ -925,7 +925,7 @@ def test_sap_equality_constraints(show_viewer, xml_path, n_envs, is_batched, tol
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["box_on_masked_stick"])
-def test_sap_rigid_floor_contact(xml_path, asset_tmp_path, show_viewer):
+def test_sap_rigid_floor_contact(xml_path, show_viewer):
     SLAB_SIZE = (0.4, 0.4, 0.2)
     CUBE_SIZE = (0.1, 0.1, 0.1)
     RHO = 1000.0
@@ -1001,11 +1001,9 @@ def test_sap_rigid_floor_contact(xml_path, asset_tmp_path, show_viewer):
     # A small cube whose faces are split into 4 triangles, with 9 vertices on its bottom face instead of 4
     cube_mesh = trimesh.creation.box(CUBE_SIZE)
     refined_cube_mesh = cube_mesh.subdivide()
-    refined_cube_path = str(asset_tmp_path / "refined_cube.obj")
-    refined_cube_mesh.export(refined_cube_path)
     refined_cube = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=refined_cube_path,
+        morph=gs.morphs.MeshSet(
+            files=(refined_cube_mesh,),
             pos=(0.0, -0.6, 0.5 * CUBE_SIZE[2]),
             decimate=False,
             convexify=False,

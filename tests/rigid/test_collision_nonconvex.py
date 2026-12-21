@@ -121,7 +121,7 @@ def test_nonwatertight_collision(show_viewer):
 
 @pytest.mark.parametrize("obj_shape", ["box", "sphere_mesh"])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
+def test_inner_corner_multi_contact(obj_shape, show_viewer):
     INIT_GAP = 1e-4  # initial gap between the body and the L-mesh surfaces (no overlap)
     # An object wedged at the inner corner of a non-convex L-shaped mesh under gravity tilted into both surfaces.
     # The object must settle in the corner with at least one contact on each surface (floor and wall). A single
@@ -133,8 +133,6 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     floor.apply_translation((0.0, 0.0, -0.1))
     wall = trimesh.creation.box(extents=(0.2, 4.0, 2.0))
     wall.apply_translation((1.0, 0.0, 1.0))
-    mesh_path = tmp_path / "L.obj"
-    trimesh.util.concatenate([floor, wall]).export(mesh_path)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -157,9 +155,8 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
         show_FPS=False,
     )
     world = scene.add_entity(
-        gs.morphs.Mesh(
-            file=str(mesh_path),
-            pos=(0.0, 0.0, 0.0),
+        gs.morphs.MeshSet(
+            files=(trimesh.util.concatenate((floor, wall)),),
             convexify=False,
             fixed=True,
         ),
