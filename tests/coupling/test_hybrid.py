@@ -215,14 +215,16 @@ def test_mesh_mpm_build(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "liquid_material_type, particle_size",
+    "liquid_material, particle_size, fix_particles",
     [
-        (gs.materials.SPH.Liquid, 0.02),
-        (gs.materials.SPH.Liquid, 0.01),  # Several liquid particles in one MPM cell
-        (gs.materials.PBD.Liquid, 0.01),
+        (gs.materials.SPH.Liquid(), 0.02, False),
+        (gs.materials.SPH.Liquid(), 0.01, False),  # Several liquid particles in one MPM cell
+        (gs.materials.PBD.Liquid(), 0.01, False),
+        # Isolate the grid exchange from the reaction of the fixed particles to liquid constraints.
+        (gs.materials.PBD.Liquid(density_relaxation=0.0, viscosity_relaxation=0.0), 0.01, True),
     ],
 )
-def test_mpm_particle_momentum_exchange(liquid_material_type, particle_size, tol, show_viewer):
+def test_mpm_particle_momentum_exchange(liquid_material, particle_size, fix_particles, tol, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-4,
@@ -255,10 +257,13 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, particle_size, tol
             size=(0.06, 0.06, 0.06),
             pos=(0.0, 0.0, 0.1),
         ),
-        material=liquid_material_type(),
+        material=liquid_material,
     )
     scene.build(n_envs=2)
 
+    # In the second environment only free particles can receive momentum from the grid.
+    if fix_particles:
+        liquid.fix_particles(particles_idx_local=range(0, liquid.n_particles, 2), envs_idx=1)
     cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
     cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
     assert_allclose(liquid.get_mass(), liquid.n_particles * liquid.particle_size**3 * liquid.material.rho, tol=tol)

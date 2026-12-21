@@ -651,6 +651,7 @@ def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
 def func_get_particles_momentum(
     i_b: int,
     pos: qd.types.vector(3),
+    particles_is_moved: qd.Tensor,
     particles: ParticlesState,
     hash_grid: SpatialHashGrid,
     particles_info: ParticlesInfo,
@@ -658,7 +659,7 @@ def func_get_particles_momentum(
     n_cells: int,
 ):
     """
-    Return the total momentum and mass of the sorted particles within a cube around a position.
+    Return the total momentum and mass of the selected particles within a cube around a position.
 
     The cube is centered at `pos` with half side `half_size`. The particles are searched for among the cells of the hash
     grid of the solver, `n_cells` along each axis from the one holding the lowest corner of the cube.
@@ -671,7 +672,7 @@ def func_get_particles_momentum(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size:
+            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
                 i_p = hash_grid.particles_idx[i_p_, i_b]
                 mass_i = particles_info.mass[i_p]
                 momentum = momentum + mass_i * particles.vel[i_p_, i_b]

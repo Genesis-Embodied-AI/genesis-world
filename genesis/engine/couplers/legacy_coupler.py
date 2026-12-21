@@ -1256,10 +1256,10 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     Return the velocity of a cell of the MPM grid once it exchanged momentum with the particles of a solver it holds.
 
     Exchange enough momentum to bring the cell and the particles to the same center-of-mass velocity.
-    Particles held at a prescribed velocity transfer their share of the impulse to their support.
+    Only particles that can receive the impulse contribute to the mass and momentum of the exchange.
     """
     particles_momentum, particles_mass = func_get_particles_momentum(
-        i_b, pos, particles, hash_grid, particles_info, half_size, n_cells
+        i_b, pos, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
     )
     if particles_mass > 0.0:
         vel_mean = particles_momentum / particles_mass
