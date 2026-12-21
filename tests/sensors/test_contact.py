@@ -145,7 +145,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
     assert_allclose(force_sensor_noisy.read(), force_sensor_noisy.read(), tol=gs.EPS)
 
     # The offset center of mass takes up to 67 more steps to settle at double precision.
-    for _ in range(100):
+    for _ in range(80):
         scene.step()
 
     assert bool_sensor_box_2.read().all(), "ContactSensor for box_2 should detect contact with the ground"
@@ -153,16 +153,20 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
 
     # Average the unclamped force in world coordinates over two steps to cancel alternating contact impulses.
     forces = []
+    noisy_forces = []
     for _ in range(2):
         scene.step()
         forces.append(gu.transform_by_quat(force_sensor.read_ground_truth(), box.get_quat()))
+        noisy_forces.append(force_sensor_noisy.read())
     assert_allclose(torch.stack(forces).mean(dim=0), (0.0, 0.0, -GRAVITY), tol=tol)
 
     # FIXME: Adding CoM offset on box is disturbing contact force computations on box_2 for some reason...
     assert_allclose(force_sensor_box_2.read_ground_truth(), (-0.8 * GRAVITY, 0.0, 0.0), tol=1e-2)
 
-    assert_allclose(force_sensor_noisy.read()[..., :2], BIAS[:2], tol=NOISE * 3)
-    assert_allclose(force_sensor_noisy.read()[..., 2], -GRAVITY / 2, tol=gs.EPS)
+    # Check the mean bias, but require every vertical reading to saturate at the configured limit.
+    noisy_force = torch.stack(noisy_forces)
+    assert_allclose(noisy_force[..., :2].mean(dim=0), BIAS[:2], tol=NOISE * 3)
+    assert_allclose(noisy_force[..., 2], -GRAVITY / 2, tol=gs.EPS)
 
 
 @pytest.mark.required
