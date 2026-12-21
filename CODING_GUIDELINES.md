@@ -368,6 +368,51 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 - **Prefer floating-point-robust checks.** A single constraint-solve comparison (one step from a fixed state) is robust. A multi-step trajectory comparison *across numerically-distinct codepaths* (different solver arms or factor paths) is not: fp32 error compounds and even correct paths diverge, so cross-codepath trajectory matching is meaningless. Compare a single solve, or an analytical physical property, instead.
 - **Cross-engine consistency is the real-world-system check, and analytical closed-form checks validate the math.** Add targeted regression tests reactively, when a specific bug surfaces, never speculatively.
 
+### 12.7 Reproducing simulation failures
+
+To investigate unexpected motion, share the smallest standalone file that captures the problem. A teammate can inspect a
+CUDA run on Metal or vice versa without the original assets. Include the Genesis revision, backend, precision and the
+affected environment and frame. Keep the script and inputs to regenerate the file after format changes (see section 1).
+
+- **Scene setup** — Use `scene.export("impact.gscene")` to share the resolved geometry and configuration. Call
+  `scene = gs.Scene.load("impact.gscene")`, then `scene.build()` to start from the initial configuration. The file omits
+  the running simulation state.
+- **One failing step** — Immediately after the step, call `scene.save_checkpoint("impact.checkpoint.gstraj")`. Open it
+  with `scene = gs.Scene.load_checkpoint("impact.checkpoint.gstraj")` to inspect the result, including solver scratch
+  arrays, before stepping again. A checkpoint is a one-frame trajectory. The word `checkpoint` in the filename helps
+  distinguish it from a longer recording.
+- **A sequence of steps** — Record a trajectory to find the first bad frame or rerun the step that produced it. Use
+  `mode="exact"` and leave `hz` unset to inspect every step. Minimal mode saves space by recomputing derived quantities.
+
+All three files skip asset import and mesh preprocessing on load. To reproduce a failure in either stage, share the
+source asset and the scene construction code with the relevant options.
+
+For example, to investigate a body that jumps on impact, register the recorder before building the scene.
+
+```python
+scene.start_recording(gs.recorders.TrajectoryFile(filename="impact.gstraj", mode="exact"))
+scene.build()
+for _ in range(40):
+    scene.step()
+scene.stop_recording()
+```
+
+Suppose the second entity jumps at frame 20. After `gs.init()` on the receiving machine, compare its recorded velocity
+with the result of stepping once from frame 19 under the debugger.
+
+```python
+traj = gs.Scene.load_trajectory("impact.gstraj")
+body = traj.scene.entities[1]
+traj.seek(20)
+recorded_velocity = body.get_dofs_velocity()
+traj.seek(19)
+traj.scene.step()
+print(body.get_dofs_velocity() - recorded_velocity)
+```
+
+Seeking restores the recorded state. Stepping runs the local solver, so expect small rounding differences across
+backends. Reapply any inputs the application supplied between frames. The file does not run the original policy.
+
 ## 13. Git and pull requests
 
 - **Branch names use alphanumerics and underscores only, and describe the code content**, not the issue: `analytical_smooth_contact_pos`, not `fix-issue-2793`. The branch outlives the issue.
