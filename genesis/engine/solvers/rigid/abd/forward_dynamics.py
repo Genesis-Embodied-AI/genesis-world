@@ -2124,6 +2124,9 @@ def func_midpoint_free_link(
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
     r_norm = gs.qd_float(-1.0)
+    # Scale the residual by the applied wrench and angular momentum. The RMS distance from
+    # the center of mass converts force to moment, including when two large moments cancel.
+    torque_scale = qd.sqrt(tau_origin.norm_sqr() + ext_vel.norm_sqr() * inertia.trace() / (2.0 * mass))
     n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
@@ -2143,7 +2146,7 @@ def func_midpoint_free_link(
             r_mid = r
             if qd.static(not is_backward):
                 r_norm = r.norm()
-                is_converged = r_norm < tol * (1.0 + half_dt_inv * momentum.norm())
+                is_converged = r_norm <= tol * (torque_scale + half_dt_inv * momentum.norm())
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)

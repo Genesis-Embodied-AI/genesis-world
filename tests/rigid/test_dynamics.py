@@ -5,15 +5,84 @@ import numpy as np
 import pytest
 import torch
 
+import quadrants as qd
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench, kernel_flush_external_wrenches
 from genesis.engine.solvers.rigid.constraint import solver as constraint_solver
-from genesis.engine.solvers.rigid.data import RigidConfig
+from genesis.engine.solvers.rigid.data import LinksState, RigidConfig
+from genesis.utils.data import namespace, opt_in
 from genesis.utils.misc import get_gpu_shared_tile_sizes, qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+
+
+@qd.kernel
+def kernel_accumulate_wrenches(wrenches: qd.types.ndarray(element_dim=1), links_state: LinksState):
+    for i_l, i_b in qd.ndrange(*links_state.pos.shape):
+        torque, force = wrenches[i_l, i_b, 0], wrenches[i_l, i_b, 1]
+        func_add_external_wrench(i_l, i_b, links_state.root_COM[i_l, i_b], force, torque, links_state, is_exact=True)
+
+
+@pytest.mark.required
+def test_external_wrench_components():
+    # Distinct loads across all components, links and environments expose overlapping writes when slots run in parallel
+    n_links, n_envs = 11, 5
+    with namespace("wrenches", root=True):
+        opt_in(LinksState.cfrc_external_sums)
+        sizes = dict(links=n_links, envs=n_envs, link_bw_slots=1, exact_sum_slots=6 * n_links, exact_sum_bins=8)
+        links_state = LinksState(sizes=sizes)
+    links_state.cfrc_external_sums.bins_unit.from_numpy(2.0 ** (-120 + 32 * np.arange(8, dtype=gs.np_float)))
+    values = torch.arange(n_links * n_envs * 6, dtype=gs.tc_float, device=gs.device).reshape(n_links, n_envs, 2, 3)
+    # Across three adjacent bins, the largest two contributions cancel to within 2^-47.
+    # Adding the low bin before that cancellation would lose its 2^-58 contribution.
+    loads = (2.0**-24, -(2.0**-25), -(2.0**-25 + 2.0**-47), 2.0**-58)
+    terms = tuple(torch.full_like(values, load) for load in loads)
+    wrenches = values - 100.5
+    expected = torch.zeros_like(values)
+    for contributions, net in ((terms, torch.full_like(values, 2.0**-58 - 2.0**-47)), ((wrenches,), wrenches)):
+        for contribution in contributions:
+            kernel_accumulate_wrenches(contribution, links_state)
+        kernel_flush_external_wrenches(links_state)
+        expected = expected - net
+        assert_equal(qd_to_torch(links_state.cfrc_external_ang), expected[:, :, 0])
+        assert_equal(qd_to_torch(links_state.cfrc_external_vel), expected[:, :, 1])
+
+
+@pytest.mark.required
+def test_small_external_torque(show_viewer, tol):
+    SIDE = 0.02
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.001,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.04, -0.06, 0.03),
+            camera_lookat=(0.0, 0.0, 0.0),
+            camera_fov=32,
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(SIDE,) * 3,
+        ),
+    )
+    scene.build(n_envs=4)
+
+    # A cube at rest responds linearly even below the midpoint solver's former absolute torque tolerance
+    torque = torch.tensor([0.0, 1e-14, -3e-7, 2e-6], device=gs.device, dtype=gs.tc_float)
+    axis = torch.tensor([0.0, 1.0, 0.0], device=gs.device, dtype=gs.tc_float)
+    box.base_link.apply_external_wrench(torque=torque[:, None] * axis)
+    scene.step()
+    inertia = box.get_mass() * SIDE**2 / 6
+    assert_allclose(box.get_ang()[:, 1], torque * scene.dt / inertia, rtol=tol)
 
 
 @pytest.mark.required

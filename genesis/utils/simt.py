@@ -443,7 +443,9 @@ def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
         count = (qd.cast(exact_sums.bins_hi[i_s, i_bin, i_b], qd.i64) << 32) | qd.cast(
             qd.cast(exact_sums.bins_lo[i_s, i_bin, i_b], qd.u32), qd.i64
         )
-        total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
+        # Adding zero for empty bins lets fast math reassociate the sum and lose small terms before cancellation
+        if count != 0:
+            total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
         exact_sums.bins_lo[i_s, i_bin, i_b] = 0
         exact_sums.bins_hi[i_s, i_bin, i_b] = 0
     total = total + exact_sums.slots_nonfinite[i_s, i_b]

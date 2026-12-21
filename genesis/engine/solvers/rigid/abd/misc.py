@@ -1000,18 +1000,14 @@ def func_add_external_wrench(
 @qd.kernel(fastcache=True)
 def kernel_flush_external_wrenches(links_state: LinksState):
     """Add the exact sums of the external wrenches of the links to them, and empty the sums for the next substep."""
-    for i_l, i_b in qd.ndrange(*links_state.pos.shape):
-        frc_ang = qd.Vector.zero(gs.qd_float, 3)
-        frc_vel = qd.Vector.zero(gs.qd_float, 3)
-        # A runtime loop over the components keeps a single inlined copy of the bin reads
-        for i in range(6):
-            term = func_exact_sum_take(6 * i_l + i, i_b, links_state.cfrc_external_sums)
-            if i < 3:
-                frc_ang[i % 3] = term
-            else:
-                frc_vel[i % 3] = term
-        links_state.cfrc_external_ang[i_l, i_b] = links_state.cfrc_external_ang[i_l, i_b] + frc_ang
-        links_state.cfrc_external_vel[i_l, i_b] = links_state.cfrc_external_vel[i_l, i_b] + frc_vel
+    # Each slot owns one component. Read its bins in order, in parallel with the other five components of the link
+    for i_s, i_b in qd.ndrange(*links_state.cfrc_external_sums.slots_nonfinite.shape):
+        i_l, i = i_s // 6, i_s % 6
+        term = func_exact_sum_take(i_s, i_b, links_state.cfrc_external_sums)
+        if i < 3:
+            links_state.cfrc_external_ang[i_l, i_b][i] = links_state.cfrc_external_ang[i_l, i_b][i] + term
+        else:
+            links_state.cfrc_external_vel[i_l, i_b][i - 3] = links_state.cfrc_external_vel[i_l, i_b][i - 3] + term
 
 
 @qd.kernel(fastcache=True)

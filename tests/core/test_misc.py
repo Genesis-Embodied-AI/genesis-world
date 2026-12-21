@@ -32,6 +32,7 @@ from genesis.utils.misc import (
     qd_to_torch,
     sanitize_index,
 )
+from genesis.utils.simt import ExactSums, func_exact_sum_add, func_exact_sum_take
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.misc import no_cuda_sync
@@ -1525,3 +1526,28 @@ def test_data_kind_inheritance():
     untyped = _Leaf()
     with pytest.raises(gs.GenesisException, match="gives a kind"):
         list(iter_data(SimpleNamespace(u=untyped), "u"))
+
+
+@qd.kernel
+def kernel_accumulate_terms(terms: qd.types.ndarray(), totals: qd.types.ndarray(), sums: ExactSums):
+    for i, i_s, i_b in qd.ndrange(*terms.shape):
+        func_exact_sum_add(i_s, i_b, terms[i, i_s, i_b], sums)
+    for i_s, i_b in qd.ndrange(*totals.shape):
+        totals[i_s, i_b] = func_exact_sum_take(i_s, i_b, sums)
+
+
+@pytest.mark.required
+def test_exact_sum_carry():
+    # Two terms of 2**15 carry out of the low word. The high bin cancels their sum,
+    # leaving a fraction that would be lost if the terms were added in float32.
+    terms = torch.tensor([2**24, 2**15, 2**15, 0.125, -(2**24), -(2**16)], device=gs.device, dtype=gs.tc_float)
+    terms = torch.stack((terms, terms.flip(0)), dim=1)
+    terms = torch.stack((terms, -terms), dim=2).repeat(1024, 1, 1)
+    sums = ExactSums(sizes=dict(envs=2, exact_sum_slots=2, exact_sum_bins=2))
+    sums.bins_unit.from_numpy(np.array([2.0**-16, 2.0**16], dtype=gs.np_float))
+    expected = torch.tensor([[128, -128], [128, -128]], device=gs.device, dtype=gs.tc_float)
+    totals = torch.empty_like(expected)
+    # Taking each sum must also empty the bin for the next projection
+    for _ in range(2):
+        kernel_accumulate_terms(terms, totals, sums)
+        assert_equal(totals, expected)

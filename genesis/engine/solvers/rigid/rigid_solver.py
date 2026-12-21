@@ -1875,7 +1875,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        if gs.use_zerocopy:
+        # PyTorch rejects accumulating indexed writes on Metal in deterministic mode.
+        # Let the wrench kernels read the synchronized inputs in that case.
+        if gs.backend == gs.metal and torch.are_deterministic_algorithms_enabled():
+            torch.mps.synchronize()
+        elif gs.use_zerocopy:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
