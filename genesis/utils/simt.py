@@ -311,6 +311,23 @@ def qd_is_lane_slot_seen(values: qd.template(), n_values: int, value: int, tid: 
 
 
 @qd.func
+def func_count_equal_keys(i_key: int, keys: qd.types.ndarray()):
+    """Return the length of a run of equal keys at its first entry and zero at all subsequent entries."""
+    key = keys[i_key]
+    is_first = True
+    if i_key > 0:
+        is_first = keys[i_key - 1] != key
+    n_keys = 0
+    if is_first:
+        n_keys = 1
+        for j_key in range(i_key + 1, keys.shape[0]):
+            if keys[j_key] != key:
+                break
+            n_keys += 1
+    return n_keys
+
+
+@qd.func
 def qd_slot_neighbors(tid, i_slot):
     """Slots of the two neighboring lanes of a 32-lane chunk, the inputs of qd_segment_bounds."""
     i_slot_prev = qd.simt.subgroup.shuffle_up(i_slot, qd.u32(1))
@@ -443,7 +460,9 @@ def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
         count = (qd.cast(exact_sums.bins_hi[i_s, i_bin, i_b], qd.i64) << 32) | qd.cast(
             qd.cast(exact_sums.bins_lo[i_s, i_bin, i_b], qd.u32), qd.i64
         )
-        total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
+        # Adding zero for empty bins lets fast math reassociate the sum and lose small terms before cancellation
+        if count != 0:
+            total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
         exact_sums.bins_lo[i_s, i_bin, i_b] = 0
         exact_sums.bins_hi[i_s, i_bin, i_b] = 0
     total = total + exact_sums.slots_nonfinite[i_s, i_b]

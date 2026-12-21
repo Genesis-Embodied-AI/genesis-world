@@ -8,6 +8,46 @@ from ..utils.assertions import assert_allclose
 from .utils import assert_grad_matches_fd, make_diff_scene_pair
 
 
+@pytest.mark.required
+def test_external_wrench_application_point_grad(show_viewer, tol):
+    SIDE = 0.1
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+            requires_grad=True,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -0.3, 0.2),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(SIDE,) * 3,
+        ),
+        material=gs.materials.Rigid(rho=1000.0),
+    )
+    scene.build(n_envs=2)
+
+    # Moving either end of a couple changes its moment by the signed force times the change in separation.
+    points = torch.tensor(
+        [[[0.0, 0.0, 0.0], [0.0, SIDE, 0.0]]] * 3, dtype=gs.tc_float, device=gs.device, requires_grad=True
+    )
+    # Each input must receive the gradient of its own environment, in the original order even after grouping.
+    box.apply_links_external_wrench(
+        force=((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)), links_idx_local=[0, 0], envs_idx=[1, 0, 1], pos=points
+    )
+    scene.step()
+    angular_vel = box.get_ang()
+    (angular_vel[0, 2] - angular_vel[1, 2]).backward()
+    inertia = box.material.rho * SIDE**5 / 6
+    assert_allclose(points.grad[:, :, 1] * (inertia / scene.dt), [[1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]], tol=tol)
+
+
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 @pytest.mark.parametrize(
     "model_name",
