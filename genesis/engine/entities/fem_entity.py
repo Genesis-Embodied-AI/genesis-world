@@ -279,7 +279,6 @@ class FEMEntity(DynamicTextureMixin, Entity):
         self._v_start = v_start  # offset for vertex index of elements
         self._el_start = el_start  # offset for element index
         self._s_start = s_start  # offset for surface triangles
-        self._step_global_added = None
 
         self._vgeoms = gs.List()
         for vgeom_desc in desc.vgeoms:
@@ -438,7 +437,6 @@ class FEMEntity(DynamicTextureMixin, Entity):
             self.set_muscle_direction(muscle_direction)
 
     def _add_to_solver(self):
-        self._step_global_added = self._solver.sim.cur_step_global
         gs.logger.info(
             f"Entity {self.uid} added. class: {self.__class__.__name__}, morph: {self.morph.__class__.__name__}, "
             f"size: ({self.n_elements}, {self.n_vertices}), material: {self.material}."

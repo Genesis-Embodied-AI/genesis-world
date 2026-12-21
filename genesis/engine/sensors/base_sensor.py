@@ -1699,20 +1699,13 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._check_envs_idx(envs_idx)
         self._fill_caches(envs_idx, self._reset_value)
 
-    def _sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
-        """Sanitize an environment selection into a 1-D device index tensor without reaching up to the simulator."""
-        if envs_idx is None:
-            return self._envs_idx
-        self._check_envs_idx(envs_idx)
-        return sanitize_index(envs_idx, -1, self.n_envs_, 0, "envs_idx")
-
     def _fill_qd_field(self, target: qd.Tensor, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
         """Fill a per-environment Quadrants field through its zero-copy view or a kernel."""
         if gs.use_zerocopy:
             view = qd_to_torch(target, transpose=True, copy=False)
             assign_indexed_tensor(view, indices_to_mask(envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_field_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1724,7 +1717,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             view = qd_to_torch(target, transpose=True, copy=False).transpose(0, 1)
             assign_indexed_tensor(view, indices_to_mask(None, envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_ring_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1900,7 +1893,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             items_idx_san = torch.tensor([idx % n_items], dtype=gs.tc_int, device=gs.device)
         else:
             items_idx_san = sanitize_index(items_idx, -1, n_items, 0, "sensors_idx")
-        return items_idx_san, self._sanitize_envs_idx(envs_idx), is_scalar_item
+        return items_idx_san, self.sanitize_envs_idx(envs_idx), is_scalar_item
 
     @staticmethod
     def _write_torch_field(

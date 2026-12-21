@@ -266,7 +266,7 @@ class ConstraintSolver:
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
             reset_fn = kernel_masked_constraint_solver_reset
         else:
-            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
+            envs_idx, reset_fn = self._solver.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
         reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
@@ -283,7 +283,7 @@ class ConstraintSolver:
             return
 
         if not isinstance(envs_idx, torch.Tensor):
-            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+            envs_idx = self._solver.sanitize_envs_idx(envs_idx)
         if envs_idx.dtype == torch.bool:
             fn = kernel_masked_constraint_solver_clear
         else:
@@ -418,7 +418,7 @@ class ConstraintSolver:
     ):
         """Register a dynamic constraint between two links in the selected envs (see kernel_add_dynamic_constraint)."""
         # An env selected twice would pass the checks below twice against the same count, then be written twice.
-        envs_idx = torch.unique(self._solver.sim.sanitize_envs_idx(envs_idx))
+        envs_idx = torch.unique(self._solver.sanitize_envs_idx(envs_idx))
         link1_idx, link2_idx = int(link1_idx), int(link2_idx)
         if link1_idx < 0 or link2_idx < 0 or link1_idx == link2_idx:
             gs.raise_exception("Dynamic constraints require two distinct links, the world is not a valid link.")
@@ -459,7 +459,7 @@ class ConstraintSolver:
         )
 
     def delete_dynamic_constraint(self, eq_type, link1_idx, link2_idx, envs_idx=None):
-        envs_idx = torch.unique(self._solver.sim.sanitize_envs_idx(envs_idx))
+        envs_idx = torch.unique(self._solver.sanitize_envs_idx(envs_idx))
         kernel_delete_dynamic_constraint(
             int(link1_idx),
             int(link2_idx),

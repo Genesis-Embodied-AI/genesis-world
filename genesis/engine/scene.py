@@ -1589,6 +1589,85 @@ class Scene(BuildableMixin, RBC):
         return self.draw_debug_mesh(mu.create_camera_frustum(camera, color), T=camera.transform)
 
     @gs.assert_built
+    def draw_debug_sdf(
+        self,
+        geom,
+        pos=None,
+        T=None,
+        color=(1.0, 1.0, 0.3, 1.0),
+        show_axis=False,
+        axis_color=(1.0, 0.0, 0.0, 1.0),
+        axis_length=0.3,
+        show_boundary=False,
+        boundary_color=(0.0, 1.0, 0.0, 0.2),
+    ):
+        """
+        Draws the mesh reconstructed from the signed distance field (SDF) of a rigid geom in the scene for visualization.
+
+        The mesh is a marker drawn by the interactive viewer, at the pose of the geom unless placed otherwise. It
+        requires the interactive viewer, in a scene without parallel environments.
+
+        Parameters
+        ----------
+        geom : RigidGeom
+            The geom whose SDF is drawn.
+        pos : array_like, shape (3,) | None, optional
+            The position of the mesh in the scene. If None, the mesh is drawn at the pose of the geom. Defaults to None.
+        T : array_like, shape (4, 4) | None, optional
+            The transformation matrix of the mesh, which takes priority over `pos`. Defaults to None.
+        color : array_like, shape (4,), optional
+            The color of the mesh in RGBA format. Defaults to (1.0, 1.0, 0.3, 1.0).
+        show_axis : bool, optional
+            Whether to draw the axes of the frame of the mesh too. Defaults to False.
+        axis_color : array_like, shape (4,), optional
+            The color of the axes in RGBA format. Defaults to (1.0, 0.0, 0.0, 1.0).
+        axis_length : float, optional
+            The length of the axes. Defaults to 0.3.
+        show_boundary : bool, optional
+            Whether to draw the boundary of the grid sampling the SDF too. Defaults to False.
+        boundary_color : array_like, shape (4,), optional
+            The color of the boundary in RGBA format. Defaults to (0.0, 1.0, 0.0, 0.2).
+
+        Returns
+        -------
+        markers : tuple[genesis.engine.render_context.StaticMeshBatch, ...]
+            The created debug objects: the mesh, then the axes and the boundary when drawn.
+        """
+        if self.viewer is None:
+            gs.raise_exception("Viewer is not available.")
+        if self.n_envs > 0:
+            gs.raise_exception("Batched scene does not support sdf visualization.")
+
+        if T is None:
+            if pos is None:
+                T = gu.trans_quat_to_T(
+                    *map(tensor_to_array, (geom.get_pos(relative=False), geom.get_quat(relative=False)))
+                )
+            else:
+                T = gu.trans_to_T(np.array(pos))
+        else:
+            T = np.array(T)
+
+        meshes_color = [(geom.sdf_trimesh.copy(), color)]
+        if show_axis:
+            axis_mesh = trimesh.creation.axis(origin_size=0.01, axis_radius=0.005, axis_length=axis_length)
+            meshes_color.append((axis_mesh, axis_color))
+        if show_boundary:
+            sdf_grid = geom.desc.mesh.get_sdf_grid(geom.desc.sdf)
+            boundary_mesh = trimesh.creation.box(extents=[1, 1, 1])
+            boundary_mesh.vertices = gu.inv_transform_by_T(
+                (boundary_mesh.vertices + 0.5) * np.subtract(geom.desc.sdf.n_nodes, 1), sdf_grid.T_mesh_to_sdf
+            )
+            meshes_color.append((boundary_mesh, boundary_color))
+        markers = []
+        for mesh, mesh_color in meshes_color:
+            mesh.visual = trimesh.visual.ColorVisuals(
+                vertex_colors=np.tile(np.array([mesh_color]), [len(mesh.vertices), 1])
+            )
+            markers.append(self.draw_debug_mesh(mesh, T=T))
+        return tuple(markers)
+
+    @gs.assert_built
     def draw_debug_trajectory(self, poss, radius=0.002, color=(1.0, 0.5, 0.0, 0.8)):
         """
         Draws a trajectory as a series of connected lines in the scene for visualization.

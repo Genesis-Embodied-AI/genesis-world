@@ -505,7 +505,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         )
 
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
-            kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
+            kernel_reset_mpm_rigid_normal(self.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
         self._is_built = True
 
     def destroy(self) -> None:

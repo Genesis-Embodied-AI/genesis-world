@@ -44,6 +44,7 @@ from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data
 from genesis.utils.misc import (
     assign_indexed_tensor,
     broadcast_tensor,
+    get_para_level,
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
@@ -425,7 +426,7 @@ class KinematicSolver(Solver):
         # Static config with all physics disabled
         self.rigid_config = RigidConfig(
             backend=gs.backend,
-            para_level=self.sim.para_level,
+            para_level=get_para_level(self.n_envs),
             requires_grad=False,
             use_hibernation=False,
             batch_links_info=self._options.batch_links_info,
@@ -946,7 +947,7 @@ class KinematicSolver(Solver):
         if positions.ndim == 0 or positions.ndim > 3 or positions.shape[-1] != 2:
             gs.raise_exception("`positions` must have shape (2,), (n_points, 2), or (n_envs, n_points, 2).")
 
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
         n_envs = len(envs_idx)
         is_single_position = positions.ndim == 1
         n_points = 1 if is_single_position else positions.shape[-2]
@@ -1137,7 +1138,7 @@ class KinematicSolver(Solver):
         hold, and restores the one it does. Returns positions (n_envs, n_links, 3) and orientations
         (n_envs, n_links, 4), without the batch dimension when the scene is not batched.
         """
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
         qpos = broadcast_tensor(qpos, gs.tc_float, (len(envs_idx), entity.n_qs), ("envs_idx", "qs_idx")).contiguous()
 
         qs_idx = torch.arange(entity._q_start, entity._q_start + entity.n_qs, dtype=gs.tc_int, device=gs.device)
@@ -1701,7 +1702,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                 mask = (0, i_dg) if solver.n_envs == 0 else indices_to_mask(envs_idx, i_dg)
                 assign_indexed_tensor(variant_view, mask, variants_idx)
             else:
-                envs_idx = solver.sim.sanitize_envs_idx(envs_idx)
+                envs_idx = solver.sanitize_envs_idx(envs_idx)
                 variants_idx = broadcast_tensor(variants_idx, gs.tc_int, envs_idx.shape).contiguous()
                 kernel_set_vverts_variant(envs_idx, i_dg, variants_idx, dynamic_vverts)
         else:
@@ -1722,7 +1723,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                 assign_indexed_tensor(pos_view, pos_mask, vverts)
                 assign_indexed_tensor(variant_view, variant_mask, -1)
             else:
-                envs_idx = solver.sim.sanitize_envs_idx(envs_idx)
+                envs_idx = solver.sanitize_envs_idx(envs_idx)
                 target_shape = (envs_idx.shape[0], vgeom.n_vverts, 3)
                 vverts = broadcast_tensor(vverts, gs.tc_float, target_shape, ("envs", "vverts", "xyz")).contiguous()
                 kernel_set_batched_vverts(envs_idx, i_dg, vvert_start, vverts, dynamic_vverts)

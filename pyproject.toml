@@ -61,7 +61,7 @@ dependencies = [
     "Pillow>11.0",
     # Use to display camera images and export images
     "opencv-python",
-    # Use by `RigidGeom.visualize_sdf` to render SDF as level 0 marching cubes
+    # Use by `Scene.draw_debug_sdf` to render SDF as level 0 marching cubes
     "scikit-image",
     # Convex decomposition library
     # * 1.0.14 makes the decomposition independent of thread scheduling, so a fixed seed reproduces it
