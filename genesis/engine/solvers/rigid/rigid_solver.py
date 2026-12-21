@@ -1943,7 +1943,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 torch.mps.synchronize()
             return
 
-        if gs.backend == gs.metal:
+        if deterministic and gs.backend == gs.metal:
             torch.mps.synchronize()
         if pos is None:
             kernel_apply_links_external_wrench(
