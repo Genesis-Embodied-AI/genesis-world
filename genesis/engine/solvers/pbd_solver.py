@@ -881,7 +881,9 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                     for j_p_ in range(j_p_start, pbd_state.hash_grid.slots_n_particles[i_s, i_b] + j_p_start):
                         j_p = pbd_state.hash_grid.particles_idx[j_p_, i_b]
                         offset_ij = pos_i - pbd_state.particles_reordered.pos[j_p_, i_b]
-                        rho_i += func_poly6(offset_ij.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_p]
+                        # The kernel is dimensionless in particle coordinates. Each sample contributes
+                        # its mass per unit particle volume to the density constraint.
+                        rho_i += func_poly6(offset_ij.norm() / dist_scale, pbd_info) * pbd_info.particles.rho0[j_p]
                         q_j = func_spiky_grad(offset_ij, pbd_info) / rho0_i
                         q_i += q_j
                         sum_q_sq += q_j.dot(q_j)

@@ -25,8 +25,8 @@ from genesis.engine.solvers.mpm_solver import (
 from genesis.engine.solvers.particle_solver import (
     ParticlesInfo,
     ParticlesState,
-    func_add_particles_momentum,
-    func_get_particles_mean_vel,
+    func_add_particles_velocity,
+    func_get_particles_momentum,
 )
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
@@ -1255,17 +1255,17 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     """
     Return the velocity of a cell of the MPM grid once it exchanged momentum with the particles of a solver it holds.
 
-    The cell takes the mean velocity of the sorted particles within a cube of half side `half_size` around its position
-    `pos`, and those that `particles_is_moved` selects take the opposite momentum (see 'func_add_particles_momentum').
-    A cell holding no particle keeps its velocity.
+    Exchange enough momentum to bring the cell and the particles to the same center-of-mass velocity.
+    Only particles that can receive the impulse contribute to the mass and momentum of the exchange.
     """
-    particles_vel_mean, n_particles = func_get_particles_mean_vel(i_b, pos, particles, hash_grid, half_size, n_cells)
-    if n_particles > 0:
-        dmv = mass * (vel - particles_vel_mean)
-        func_add_particles_momentum(
-            i_b, pos, dmv, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
-        )
-        vel = particles_vel_mean
+    particles_momentum, particles_mass = func_get_particles_momentum(
+        i_b, pos, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
+    )
+    if particles_mass > 0.0:
+        vel_mean = particles_momentum / particles_mass
+        dv = (vel - vel_mean) * (mass / (mass + particles_mass))
+        func_add_particles_velocity(i_b, pos, dv, particles_is_moved, particles, hash_grid, half_size, n_cells)
+        vel = vel_mean + dv
     return vel
 
 
