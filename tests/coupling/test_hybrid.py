@@ -215,18 +215,14 @@ def test_mesh_mpm_build(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "liquid_material_type",
+    "liquid_material_type, particle_size",
     [
-        gs.materials.SPH.Liquid,
-        pytest.param(
-            gs.materials.PBD.Liquid,
-            marks=pytest.mark.xfail(
-                reason="PBD particles each take the whole momentum their MPM cell loses, and weigh their density."
-            ),
-        ),
+        (gs.materials.SPH.Liquid, 0.02),
+        (gs.materials.SPH.Liquid, 0.01),  # Several liquid particles in one MPM cell
+        (gs.materials.PBD.Liquid, 0.01),
     ],
 )
-def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
+def test_mpm_particle_momentum_exchange(liquid_material_type, particle_size, tol, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-4,
@@ -234,6 +230,12 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.15, -0.1, 0.0),
             upper_bound=(0.15, 0.1, 0.2),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=particle_size,
+        ),
+        pbd_options=gs.options.PBDOptions(
+            particle_size=particle_size,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -0.5, 0.3),
@@ -259,6 +261,7 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
 
     cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
     cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+    assert_allclose(liquid.get_mass(), liquid.n_particles * liquid.particle_size**3 * liquid.material.rho, tol=tol)
     momentum_init = cube.get_mass() * cube.get_particles_vel()[..., 0].mean(dim=-1)
     scene.step()
 
@@ -269,6 +272,11 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
     momentum = cube.get_mass() * cube_vel + liquid.get_mass() * liquid_vel
     assert (cube_vel.abs() < 0.9).all()
     assert_allclose(momentum, momentum_init, tol=tol)
+
+    # Sharing a cell's momentum cannot inject kinetic energy into the direction of exchange
+    twice_energy = cube.get_mass() * cube.get_particles_vel()[..., 0].square().mean(dim=-1)
+    twice_energy += liquid.get_mass() * liquid.get_particles_vel()[..., 0].square().mean(dim=-1)
+    assert (twice_energy <= cube.get_mass()).all()
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup
