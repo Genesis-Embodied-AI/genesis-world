@@ -1,3 +1,4 @@
+from .contact import Adhesion, ContactElement, ContactPair, ContactRow, ContactTabular
 from .misc import CoacdOptions, FoamOptions
 from .patches import Geom, Vertex, VGeom
 from .profiling import ProfilingOptions
@@ -12,6 +13,7 @@ from .solvers import (
     LegacyCouplerOptions,
     MPMOptions,
     MPMVisOptions,
+    NativeIPCCouplerOptions,
     ParticleVisOptions,
     PBDOptions,
     PBDVisOptions,
@@ -24,8 +26,13 @@ from .solvers import (
 from .vis import EntityVisOptions, FisheyeLens, ThinLens, ViewerOptions, VisOptions
 
 __all__ = [
+    "Adhesion",
     "BaseCouplerOptions",
     "CoacdOptions",
+    "ContactElement",
+    "ContactPair",
+    "ContactRow",
+    "ContactTabular",
     "EntityVisOptions",
     "FEMOptions",
     "FEMVisOptions",
@@ -37,6 +44,7 @@ __all__ = [
     "LegacyCouplerOptions",
     "MPMOptions",
     "MPMVisOptions",
+    "NativeIPCCouplerOptions",
     "ParticleVisOptions",
     "PBDOptions",
     "PBDVisOptions",

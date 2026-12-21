@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import Field, StrictBool, model_validator
 
 import genesis as gs
+from genesis.options.contact import ContactElement
 from genesis.typing import NonNegativeFloat, PositiveFloat, StrictInt, StrArrayType, ValidFloat
 
 from .kinematic import Kinematic
@@ -92,6 +93,10 @@ class Rigid(Kinematic["RigidEntity"]):
     contact_resistance : float or None, optional
         IPC coupling contact resistance/stiffness override for this entity. ``None`` means use
         ``IPCCouplerOptions.contact_resistance``. Default is None.
+    contact_element : ContactElement or None, optional
+        The contact element of this entity in ``NativeIPCCouplerOptions.contact_tabular``, which sets its friction,
+        contact stiffness and adhesion against every other element. If None, the default element of the tabular.
+        Default is None.
     """
 
     rho: ValidFloat | None = None
@@ -111,6 +116,7 @@ class Rigid(Kinematic["RigidEntity"]):
     enable_coup_collision: StrictBool = True
     coup_collision_links: StrArrayType | None = None
     contact_resistance: PositiveFloat | None = None
+    contact_element: ContactElement | None = None
 
     @model_validator(mode="before")
     @classmethod

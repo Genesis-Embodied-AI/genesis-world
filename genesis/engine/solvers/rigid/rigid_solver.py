@@ -210,6 +210,16 @@ MASS_MAT_UPDATED = int(FORWARD_STATUS.MASS_MAT_UPDATED)
 MASS_MAT_L_UPDATED = int(FORWARD_STATUS.MASS_MAT_L_UPDATED)
 
 
+class RIGID_SUBSTEP_MODE(gs.IntEnum):
+    """How much of a substep `RigidSolver.substep()` executes when coupled with an external constraint solver."""
+
+    # Run dynamics, collision detection, inequality assembly, constraint solve, and post-solve integration
+    FULL = 0
+    # Run dynamics, collision detection, and inequality assembly, deferring constraint solve to the coupler and
+    # running post-solve integration in `substep_post_coupling()` (e.g. NativeIPCCoupler)
+    DEFER_CONSTRAINT_SOLVE = 1
+
+
 def _sanitize_sol_params(
     sol_params, min_timeconst: float, default_timeconst: float | None = None, *, floor_timeconst: bool = True
 ):
@@ -287,6 +297,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._is_mass_mat_reusable = False
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
+        # Substep execution mode injected downward by Simulator.build() when a coupler proxies the constraint solve
+        self._substep_mode = RIGID_SUBSTEP_MODE.FULL
 
         # Resolve the hibernation velocity tolerance. MuJoCo compatibility uses MuJoCo's own default (1e-4); otherwise
         # use a coarser floor that a link reliably settles below across float precisions and dense contact piles, where
@@ -1668,27 +1680,29 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_info,
                     self.rigid_config,
                 )
-                solve_body(
+                if self._substep_mode != RIGID_SUBSTEP_MODE.DEFER_CONSTRAINT_SOLVE:
+                    solve_body(
+                        self.dyn_state,
+                        self.island_state,
+                        constraint_solver.constraint_state,
+                        self.dyn_info,
+                        self.rigid_info,
+                        self.rigid_config,
+                        constraint_solver._n_iterations,
+                    )
+            if self._substep_mode != RIGID_SUBSTEP_MODE.DEFER_CONSTRAINT_SOLVE:
+                kernel_substep_post(
                     self.dyn_state,
                     self.island_state,
+                    collider.collider_state,
                     constraint_solver.constraint_state,
                     self.dyn_info,
                     self.rigid_info,
                     self.rigid_config,
-                    constraint_solver._n_iterations,
+                    enable_constraint,
+                    is_noslip,
+                    self._errno,
                 )
-            kernel_substep_post(
-                self.dyn_state,
-                self.island_state,
-                collider.collider_state,
-                constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-                enable_constraint,
-                is_noslip,
-                self._errno,
-            )
         self.changelog.commit()
 
     def flush_external_wrenches(self):
@@ -1933,7 +1947,23 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if not self.is_active:
             return
 
-        if isinstance(self.sim.coupler, SAPCoupler):
+        if self._substep_mode == RIGID_SUBSTEP_MODE.DEFER_CONSTRAINT_SOLVE:
+            enable_constraint = not self._disable_constraint
+            is_noslip = self._options.noslip_iterations > 0
+            with untracked_launches():
+                kernel_substep_post(
+                    self.dyn_state,
+                    self.island_state,
+                    self.collider.collider_state,
+                    self.constraint_solver.constraint_state,
+                    self.dyn_info,
+                    self.rigid_info,
+                    self.rigid_config,
+                    enable_constraint,
+                    is_noslip,
+                    self._errno,
+                )
+        elif isinstance(self.sim.coupler, SAPCoupler):
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
                 kernel_update_qacc_from_qvel_delta(self.dyn_state, self.rigid_info, self.rigid_config)
