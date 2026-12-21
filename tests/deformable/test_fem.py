@@ -40,7 +40,8 @@ def test_interior_tetrahedralized_vertex(unit_cube_mesh, show_viewer, tol):
     assert surface_indices.size < vertices.shape[0]
 
     # A point belongs to the unit cube's surface iff its largest absolute coordinate is half the side.
-    assert_allclose(np.abs(vertices[surface_indices]).max(axis=1), 0.5, tol=tol)
+    # The faces lie at exactly representable coordinates, so even in fp32 allow at most 1 µm of remeshing error.
+    assert_allclose(np.abs(vertices[surface_indices]).max(axis=1), 0.5, atol=min(tol, 1e-6))
 
     # The visualizer draws the input surface, whose vertices track the simulated vertices through the visual
     # geom's sim_verts_idx, while surface_triangles reflects the refined tetrahedral boundary: the two meshes

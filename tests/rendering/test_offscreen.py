@@ -7,11 +7,11 @@ import torch
 import trimesh
 
 import av
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.ext.pyrender import OffscreenRenderer, Primitive
-from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
