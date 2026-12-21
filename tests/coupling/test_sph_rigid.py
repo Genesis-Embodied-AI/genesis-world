@@ -951,8 +951,16 @@ def test_film_drainage_energy_balance(show_viewer, rho, n_drops):
 
 
 @pytest.mark.required
-@pytest.mark.use_deterministic_algorithms(False)
-def test_impact_reset_and_replay_determinism(show_viewer, tmp_path):
+# The rigid contact solver autotunes between two floating-point evaluation orders unless deterministic mode pins it.
+# Check the liquid and its reaction in default mode too, with no rigid contact solve.
+@pytest.mark.parametrize(
+    "rigid_contact",
+    [
+        pytest.param(False, marks=pytest.mark.use_deterministic_algorithms(False)),
+        pytest.param(True, marks=pytest.mark.use_deterministic_algorithms(True)),
+    ],
+)
+def test_impact_reset_and_replay_determinism(rigid_contact, show_viewer, tmp_path):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-3,
@@ -980,13 +988,15 @@ def test_impact_reset_and_replay_determinism(show_viewer, tmp_path):
     )
     # The box meets the stop after entering the liquid. Both the pressure reaction and the rigid contact solve then feed
     # the next step of the liquid.
-    stop = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.0554, 0.0, 0.09),
-            fixed=True,
-            size=(0.02, 0.08, 0.02),
-        ),
-    )
+    stop = None
+    if rigid_contact:
+        stop = scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.0554, 0.0, 0.09),
+                fixed=True,
+                size=(0.02, 0.08, 0.02),
+            ),
+        )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0, 0.0, 0.03),
@@ -1013,10 +1023,12 @@ def test_impact_reset_and_replay_determinism(show_viewer, tmp_path):
         contacts = []
         for _ in range(12):
             scene.step()
-            contacts.append(box.get_contacts(with_entity=stop, is_padded=True)["valid_mask"].any(dim=1))
+            if stop is not None:
+                contacts.append(box.get_contacts(with_entity=stop, is_padded=True)["valid_mask"].any(dim=1))
         if i_repeat == 0:
             scene.stop_recording()
-        assert torch.stack(contacts).any(dim=0).all()
+        if stop is not None:
+            assert torch.stack(contacts).any(dim=0).all()
         assert (box.get_vel()[:, 2] > -0.5).all()
         state = (box.get_qpos(), box.get_dofs_velocity(), liquid.get_particles_pos(), liquid.get_particles_vel())
         for values in state:
@@ -1032,7 +1044,7 @@ def test_impact_reset_and_replay_determinism(show_viewer, tmp_path):
     trajectory = gs.Scene.load_trajectory(path)
     # Reset records the state it leaves behind, then the run has 12 steps and a final frame
     assert len(trajectory) == 14
-    replay_box, _, replay_liquid = trajectory.scene.entities
+    replay_box, *_, replay_liquid = trajectory.scene.entities
     trajectory.seek(-6)
     for _ in range(5):
         trajectory.scene.step()
