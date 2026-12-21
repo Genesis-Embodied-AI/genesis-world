@@ -727,15 +727,15 @@ def kernel_init_geom_fields(
     geoms_vert_end: qd.types.ndarray(),
     geoms_face_end: qd.types.ndarray(),
     geoms_edge_end: qd.types.ndarray(),
-    geoms_pos: qd.types.ndarray(),
-    geoms_center: qd.types.ndarray(),
-    geoms_quat: qd.types.ndarray(),
+    geoms_pos: qd.types.ndarray(element_dim=1),
+    geoms_center: qd.types.ndarray(element_dim=1),
+    geoms_quat: qd.types.ndarray(element_dim=1),
     geoms_type: qd.types.ndarray(),
     geoms_friction: qd.types.ndarray(),
     geoms_friction_torsional: qd.types.ndarray(),
     geoms_friction_rolling: qd.types.ndarray(),
-    geoms_sol_params: qd.types.ndarray(),
-    geoms_data: qd.types.ndarray(),
+    geoms_sol_params: qd.types.ndarray(element_dim=1),
+    geoms_data: qd.types.ndarray(element_dim=1),
     geoms_is_convex: qd.types.ndarray(),
     geoms_needs_coup: qd.types.ndarray(),
     geoms_contype: qd.types.ndarray(),
@@ -753,16 +753,12 @@ def kernel_init_geom_fields(
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g in range(n_geoms):
-        for i in qd.static(range(3)):
-            dyn_info.geoms.pos[i_g][i] = geoms_pos[i_g, i]
-            dyn_info.geoms.center[i_g][i] = geoms_center[i_g, i]
-
-        for i in qd.static(range(4)):
-            dyn_info.geoms.quat[i_g][i] = geoms_quat[i_g, i]
-
-        for i in qd.static(range(7)):
-            dyn_info.geoms.data[i_g][i] = geoms_data[i_g, i]
-            dyn_info.geoms.sol_params[i_g][i] = geoms_sol_params[i_g, i]
+        geom_data = geoms_data[i_g]
+        dyn_info.geoms.pos[i_g] = geoms_pos[i_g]
+        dyn_info.geoms.center[i_g] = geoms_center[i_g]
+        dyn_info.geoms.quat[i_g] = geoms_quat[i_g]
+        dyn_info.geoms.data[i_g] = geom_data
+        dyn_info.geoms.sol_params[i_g] = geoms_sol_params[i_g]
 
         dyn_info.geoms.vert_start[i_g] = geoms_vert_start[i_g]
         dyn_info.geoms.vert_end[i_g] = geoms_vert_end[i_g]
@@ -793,47 +789,33 @@ def kernel_init_geom_fields(
 
         dyn_info.geoms.is_fixed[i_g] = geoms_is_fixed[i_g]
 
-        # Compute the corners of the AABB of the geom in its own frame (geoms_AABB0).
-        # Beware the ordering the this corners is critical and MUST NOT be changed as this order is used elsewhere in
-        # the codebase, e.g. overlap estimation between two convex geometries using there bounding boxes. For
-        # primitives, use exact analytical AABB bounds rather than tessellated mesh vertices, which are inscribed in
-        # the true surface. Using the mesh AABB would shrink the box and cause broadphase to false-negative shallow
-        # penetrations.
-        aabb_min = gu.qd_vec3(qd.math.inf)
-        aabb_max = gu.qd_vec3(-qd.math.inf)
+        # Inscribed mesh vertices underestimate the bounds of curved primitives and can hide shallow contacts.
         geom_type = geoms_type[i_g]
+        aabb_min = gu.qd_vec3(qd.math.inf)
+        aabb_max = -aabb_min
         if geom_type == gs.GEOM_TYPE.SPHERE:
-            radius = geoms_data[i_g, 0]
-            aabb_min = qd.Vector([-radius, -radius, -radius], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, radius], dt=gs.qd_float)
+            aabb_max = gu.qd_vec3(geom_data[0])
+            aabb_min = -aabb_max
         elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-            radius_x = geoms_data[i_g, 0]
-            radius_y = geoms_data[i_g, 1]
-            radius_z = geoms_data[i_g, 2]
-            aabb_min = qd.Vector([-radius_x, -radius_y, -radius_z], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius_x, radius_y, radius_z], dt=gs.qd_float)
-        elif geom_type == gs.GEOM_TYPE.CAPSULE:
-            radius = geoms_data[i_g, 0]
-            half_length = 0.5 * geoms_data[i_g, 1]
-            aabb_min = qd.Vector([-radius, -radius, -(half_length + radius)], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, half_length + radius], dt=gs.qd_float)
-        elif geom_type == gs.GEOM_TYPE.CYLINDER:
-            radius = geoms_data[i_g, 0]
-            half_length = 0.5 * geoms_data[i_g, 1]
-            aabb_min = qd.Vector([-radius, -radius, -half_length], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, half_length], dt=gs.qd_float)
+            aabb_max = geom_data[:3]
+            aabb_min = -aabb_max
+        elif geom_type == gs.GEOM_TYPE.CAPSULE or geom_type == gs.GEOM_TYPE.CYLINDER:
+            radius = geom_data[0]
+            half_length = 0.5 * geom_data[1]
+            if geom_type == gs.GEOM_TYPE.CAPSULE:
+                half_length += radius
+            aabb_max = gs.qd_vec3(radius, radius, half_length)
+            aabb_min = -aabb_max
         else:
             for i_v in range(geoms_vert_start[i_g], geoms_vert_end[i_g]):
                 aabb_min = qd.min(aabb_min, dyn_info.verts.init_pos[i_v])
                 aabb_max = qd.max(aabb_max, dyn_info.verts.init_pos[i_v])
-        rigid_info.geoms_AABB0[i_g, 0] = qd.Vector([aabb_min[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 1] = qd.Vector([aabb_min[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 2] = qd.Vector([aabb_min[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 3] = qd.Vector([aabb_min[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 4] = qd.Vector([aabb_max[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 5] = qd.Vector([aabb_max[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 6] = qd.Vector([aabb_max[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 7] = qd.Vector([aabb_max[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
+
+        # Overlap estimation relies on lexicographic corner order, with z varying fastest.
+        bounds = qd.Matrix.rows([aabb_min, aabb_max])
+        for i_x, i_y, i_z in qd.static(qd.ndrange(2, 2, 2)):
+            i_corner = 4 * i_x + 2 * i_y + i_z
+            rigid_info.geoms_AABB0[i_g, i_corner] = gs.qd_vec3(bounds[i_x, 0], bounds[i_y, 1], bounds[i_z, 2])
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g, i_b in qd.ndrange(

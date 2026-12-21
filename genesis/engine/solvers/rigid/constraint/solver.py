@@ -1166,22 +1166,20 @@ def func_equality_link_rows(
     point1 = qd.Vector.zero(gs.qd_float, 3)
     point2 = qd.Vector.zero(gs.qd_float, 3)
     if eq_type == gs.EQUALITY_TYPE.CONNECT:
-        anchor1_pos = gs.qd_vec3([eq_data[0], eq_data[1], eq_data[2]])
-        anchor2_pos = gs.qd_vec3([eq_data[3], eq_data[4], eq_data[5]])
+        anchor1_pos, anchor2_pos = eq_data[:3], eq_data[3:6]
         point1 = gu.qd_transform_by_trans_quat(
             anchor1_pos, dyn_state.links.pos[i_l1, i_b], dyn_state.links.quat[i_l1, i_b]
         )
         point2 = gu.qd_transform_by_trans_quat(
             anchor2_pos, dyn_state.links.pos[i_l2, i_b], dyn_state.links.quat[i_l2, i_b]
         )
+        errors[:3] = point1 - point2
         for i_axis in qd.static(range(3)):
             lin_dirs[i_axis, i_axis] = 1.0
-            errors[i_axis] = point1[i_axis] - point2[i_axis]
             rows_invweight[i_axis] = invweight[0]
     elif eq_type == gs.EQUALITY_TYPE.WELD:
-        anchor2_pos = gs.qd_vec3([eq_data[0], eq_data[1], eq_data[2]])
-        anchor1_pos = gs.qd_vec3([eq_data[3], eq_data[4], eq_data[5]])
-        relpose = gs.qd_vec4([eq_data[6], eq_data[7], eq_data[8], eq_data[9]])
+        anchor2_pos, anchor1_pos = eq_data[:3], eq_data[3:6]
+        relpose = eq_data[6:10]
         torquescale = eq_data[10]
         quat1 = dyn_state.links.quat[i_l1, i_b]
         quat2 = dyn_state.links.quat[i_l2, i_b]
@@ -1194,20 +1192,19 @@ def func_equality_link_rows(
         inv_quat2 = gu.qd_inv_quat(quat2)
         error_quat = gu.qd_quat_mul(inv_quat2, quat_ref)
         n_rows = 6
+        errors[:3] = point1 - point2
+        errors[3:] = error_quat[1:] * torquescale
         for i_axis in qd.static(range(3)):
             lin_dirs[i_axis, i_axis] = 1.0
-            errors[i_axis] = point1[i_axis] - point2[i_axis]
-            errors[i_axis + 3] = error_quat[i_axis + 1] * torquescale
             rows_invweight[i_axis] = invweight[0]
             rows_invweight[i_axis + 3] = invweight[1]
             basis = qd.Vector.zero(gs.qd_float, 3)
             basis[i_axis] = 1.0
             column = gu.qd_quat_mul(gu.qd_quat_mul_axis(inv_quat2, basis), quat_ref)
-            for i in qd.static(range(3)):
-                ang_dirs[i + 3, i_axis] = 0.5 * torquescale * column[i + 1]
+            ang_dirs[3:, i_axis] = 0.5 * torquescale * column[1:]
     else:
-        relpose = gs.qd_vec4([eq_data[6], eq_data[7], eq_data[8], eq_data[9]])
-        axis_local = gs.qd_vec3([eq_data[10], eq_data[11], eq_data[12]])
+        relpose = eq_data[6:10]
+        axis_local = eq_data[10:13]
         pitch_cos = eq_data[13]
         pitch_sin = eq_data[14]
 
@@ -1220,9 +1217,7 @@ def func_equality_link_rows(
         quat_delta = gu.qd_quat_mul(gu.qd_inv_quat(dyn_state.links.quat[i_l1, i_b]), quat2_ref)
         if quat_delta[0] < 0.0:
             quat_delta = -quat_delta
-        turn_wrapped = 2.0 * qd.atan2(
-            axis_local.dot(gs.qd_vec3([quat_delta[1], quat_delta[2], quat_delta[3]])), quat_delta[0]
-        )
+        turn_wrapped = 2.0 * qd.atan2(axis_local.dot(quat_delta[1:]), quat_delta[0])
         turn = turn_wrapped
         if qd.abs(pitch_sin) > EPS:
             turn_travel = travel * pitch_cos / pitch_sin
@@ -1230,35 +1225,24 @@ def func_equality_link_rows(
         # The swing is that rotation once its twist about the axis is removed, as twice the vector part of its
         # quaternion, which keeps growing with the swing angle up to a half turn.
         half_turn_wrapped = 0.5 * turn_wrapped
-        quat_twist = gs.qd_vec4(
-            [
-                qd.cos(half_turn_wrapped),
-                qd.sin(half_turn_wrapped) * axis_local[0],
-                qd.sin(half_turn_wrapped) * axis_local[1],
-                qd.sin(half_turn_wrapped) * axis_local[2],
-            ]
-        )
+        quat_twist = qd.Vector.zero(gs.qd_float, 4)
+        quat_twist[0] = qd.cos(half_turn_wrapped)
+        quat_twist[1:] = qd.sin(half_turn_wrapped) * axis_local
         quat_swing = gu.qd_quat_mul(quat_delta, gu.qd_inv_quat(quat_twist))
         if quat_swing[0] < 0.0:
             quat_swing = -quat_swing
-        swing = gu.qd_transform_by_quat(
-            2.0 * gs.qd_vec3([quat_swing[1], quat_swing[2], quat_swing[3]]), dyn_state.links.quat[i_l1, i_b]
-        )
+        swing = gu.qd_transform_by_quat(2.0 * quat_swing[1:], dyn_state.links.quat[i_l1, i_b])
         dir_u, dir_v = gu.qd_orthogonals(axis)
 
         # Two rows keep link2 on the axis, two keep it from swinging off it, and the last one couples its travel and turn
         n_rows = 5
-        for i_axis in qd.static(range(3)):
-            lin_dirs[0, i_axis] = dir_u[i_axis]
-            lin_dirs[1, i_axis] = dir_v[i_axis]
-            ang_dirs[2, i_axis] = dir_u[i_axis]
-            ang_dirs[3, i_axis] = dir_v[i_axis]
-            lin_dirs[4, i_axis] = pitch_cos * axis[i_axis]
-            ang_dirs[4, i_axis] = -pitch_sin * axis[i_axis]
-        errors[0] = dir_u.dot(point1 - point2)
-        errors[1] = dir_v.dot(point1 - point2)
-        errors[2] = -dir_u.dot(swing)
-        errors[3] = -dir_v.dot(swing)
+        transverse = qd.Matrix.rows([dir_u, dir_v])
+        lin_dirs[:2, :] = transverse
+        ang_dirs[2:4, :] = transverse
+        lin_dirs[4, :] = pitch_cos * axis
+        ang_dirs[4, :] = -pitch_sin * axis
+        errors[:2] = transverse @ (point1 - point2)
+        errors[2:4] = -(transverse @ swing)
         errors[4] = pitch_sin * turn - pitch_cos * travel
         rows_invweight[0] = invweight[0]
         rows_invweight[1] = invweight[0]
@@ -1348,7 +1332,7 @@ def func_add_link_equality(
     if eq_type == gs.EQUALITY_TYPE.WELD:
         # The rotation rows also follow the orientations of both links: differentiating them in time with the product
         # rule, quaternion derivatives being quat_dot = 0.5 * (0, omega) * quat, adds the two terms below.
-        relpose = gs.qd_vec4([eq_data[6], eq_data[7], eq_data[8], eq_data[9]])
+        relpose = eq_data[6:10]
         torquescale = eq_data[10]
         quat1 = dyn_state.links.quat[i_l1, i_b]
         quat2 = dyn_state.links.quat[i_l2, i_b]
@@ -1360,8 +1344,7 @@ def func_add_link_equality(
         bias_quat1 = gu.qd_quat_mul(
             gu.qd_quat_mul_axis(gu.qd_inv_quat(quat2), omega_rel), gu.qd_quat_mul(quat_dot1, relpose)
         )
-        for i in qd.static(range(3)):
-            rows_aref_bias[i + 3] = rows_aref_bias[i + 3] + 0.5 * (bias_quat2[i + 1] + bias_quat1[i + 1]) * torquescale
+        rows_aref_bias[3:] = rows_aref_bias[3:] + 0.5 * (bias_quat2[1:] + bias_quat1[1:]) * torquescale
     elif eq_type == gs.EQUALITY_TYPE.SCREW:
         # The screw rows are attached to link1, so their rotation adds a term (omega1 x dir) . x = dir . (x x omega1)
         # for each relative velocity x.
@@ -1605,9 +1588,8 @@ def func_screw_frame(i_b: int, i_eq: int, dyn_state: DynState, dyn_info: DynInfo
     i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
     i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
     eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
-    anchor2_pos = gs.qd_vec3([eq_data[0], eq_data[1], eq_data[2]])
-    anchor1_pos = gs.qd_vec3([eq_data[3], eq_data[4], eq_data[5]])
-    axis_local = gs.qd_vec3([eq_data[10], eq_data[11], eq_data[12]])
+    anchor2_pos, anchor1_pos = eq_data[:3], eq_data[3:6]
+    axis_local = eq_data[10:13]
 
     quat1 = dyn_state.links.quat[i_l1, i_b]
     anchor1 = gu.qd_transform_by_trans_quat(anchor1_pos, dyn_state.links.pos[i_l1, i_b], quat1)
@@ -1980,8 +1962,8 @@ def kernel_add_dynamic_constraint(
     i_l_anchor: int,
     envs_idx: qd.types.ndarray(),
     eq_type: int,
-    anchor_pos: qd.types.ndarray(),
-    eq_data_tail: qd.types.ndarray(),
+    anchor_pos: qd.types.ndarray(element_dim=1),
+    eq_data_tail: qd.types.ndarray(element_dim=1),
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -2002,7 +1984,7 @@ def kernel_add_dynamic_constraint(
         i_b = envs_idx[i_b_]
         i_eq = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
         anchor = gu.qd_transform_by_trans_quat(
-            gs.qd_vec3([anchor_pos[i_b_, 0], anchor_pos[i_b_, 1], anchor_pos[i_b_, 2]]),
+            anchor_pos[i_b_],
             dyn_state.links.pos[i_l_anchor, i_b],
             dyn_state.links.quat[i_l_anchor, i_b],
         )
@@ -2017,13 +1999,12 @@ def kernel_add_dynamic_constraint(
         dyn_info.equalities.eq_type[i_eq, i_b] = eq_type
         dyn_info.equalities.eq_obj1id[i_eq, i_b] = i_l1
         dyn_info.equalities.eq_obj2id[i_eq, i_b] = i_l2
-        for i in qd.static(range(3)):
-            dyn_info.equalities.eq_data[i_eq, i_b][i] = anchor2_pos[i]
-            dyn_info.equalities.eq_data[i_eq, i_b][i + 3] = anchor1_pos[i]
-        for i in qd.static(range(4)):
-            dyn_info.equalities.eq_data[i_eq, i_b][i + 6] = relpose[i]
-        for i in qd.static(range(8)):
-            dyn_info.equalities.eq_data[i_eq, i_b][i + 10] = eq_data_tail[i_b_, i]
+        eq_data = qd.Vector.zero(gs.qd_float, 18)
+        eq_data[:3] = anchor2_pos
+        eq_data[3:6] = anchor1_pos
+        eq_data[6:10] = relpose
+        eq_data[10:] = eq_data_tail[i_b_]
+        dyn_info.equalities.eq_data[i_eq, i_b] = eq_data
 
         dyn_info.equalities.sol_params[i_eq, i_b] = qd.Vector(
             [2 * rigid_info.substep_dt[None], 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]
