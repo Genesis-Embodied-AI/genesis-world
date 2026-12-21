@@ -221,6 +221,7 @@ def test_contact_impulse_balance(show_viewer):
     assert ((-SPEED < box_vel[1:, 2]) & (box_vel[1:, 2] < 0.0)).all()
     assert drop_vel[1, 0, 2] < 0.0
     # Projecting a penetrated particle back to the face must preserve the impulse exchanged at contact
+    # At 0.5 m/s, 1 µm/s allows two parts per million in the impulse balance even when a component vanishes.
     assert_allclose(drop_vel[1, 0], drop_vel[2, 0], atol=1e-6)
     assert_allclose(box_vel[1, 2], box_vel[2, 2], atol=1e-6)
     # In the absence of a second surface the box and drop conserve their total vertical momentum
@@ -246,7 +247,9 @@ def test_contact_impulse_balance(show_viewer):
     bottom = box.get_pos()[:, 2] - 0.5 * SIDE
     assert (z < bottom).all()
     vz = drop.get_particles_vel()[:, 0, 2]
+    # At 25–35 m/s, 1e-5 m/s covers a few fp32 rounding units in the impact velocities.
     assert_allclose(vz[:3], box.get_vel()[:3, 2], atol=1e-5)
+    # The 10 mm gap comes from subtracting world positions, so bound the error in meters.
     assert_allclose(bottom[:3] - z[:3], 0.5 * PARTICLE_SIZE, atol=1e-6)
     assert_equal(vz[3:], 0.0)
     assert_allclose(box.get_vel()[:, 2] + ratio * vz, -speed, atol=1e-5)
@@ -264,6 +267,7 @@ def test_contact_impulse_balance(show_viewer):
     vz = drop.get_particles_vel()[:, 0, 2]
     spin = box.get_ang()[:, 1]
     assert (vz < 0.0).all()
+    # The 35 m/s impact amplifies fp32 rounding in both the rebound speed and the angular impulse.
     assert_allclose(vz, box.get_vel()[:, 2] - arm * spin, atol=1e-5)
     assert_allclose(spin, 6 * arm * ratio * vz / SIDE**2, atol=1e-5)
 
@@ -280,6 +284,7 @@ def test_contact_impulse_balance(show_viewer):
     z = drop.get_particles_pos()[:, :, 2] - box.get_pos()[:, 2, None]
     assert (z[:, 0] <= -0.5 * SIDE).all()
     assert (z[:, 1] >= 0.5 * SIDE).all()
+    # Opposing impulses at 5 m/s must cancel to within two parts per million of the incident speed.
     assert_allclose(box.get_vel()[:, 2], 0.0, atol=1e-5)
 
     # A drop leaving the underside of a sliding box has no wall pressure to extrapolate. It must accelerate freely,
@@ -291,6 +296,7 @@ def test_contact_impulse_balance(show_viewer):
     drop.set_particles_pos([[0.0, 0.0, 2 * GAP - 0.5 * PARTICLE_SIZE]], particles_idx_local=[0])
     box.set_dofs_velocity([SPEED, 0.0, 0.0, 0.0, 0.0, 0.0])
     scene.step()
+    # A 1 µm/s residual limits spurious wall acceleration to about 0.01% of gravity over this step.
     assert_allclose(drop.get_particles_vel()[:, 0, :2], 0.0, atol=1e-6)
     assert_allclose(drop.get_particles_vel()[:, 0, 2], -9.81 * scene.dt, atol=1e-6)
     # Gravity acts on the liquid alone. The separating drop carries no load on the box
@@ -356,6 +362,7 @@ def test_wall_slip_momentum_transfer(slip_length, fixed, show_viewer, tol):
         if slip_length is not None:
             rate = 2 * VISCOSITY * 0.4875 / (PARTICLE_SIZE * (0.5 * PARTICLE_SIZE + slip_length))
             loss = SPEED * scene.dt * rate / (1 + scene.dt * rate)
+        # The discrete wall samples approximate the continuous plane integral, so allow 1% in the viscous loss.
         assert_allclose(SPEED - speed[near], loss, rtol=0.01, atol=tol)
         assert_allclose(speed[~near], SPEED, atol=tol)
         return
@@ -589,6 +596,7 @@ def test_rotating_wall_contact_detection(show_viewer, tmp_path, use_mesh):
     assert (local[:, 0] >= SIDE / 2).all()
     assert_equal(box.get_vel()[1], 0.0)
     ratio = drop.get_mass() / box.get_mass()
+    # Normalize the momentum error by box mass and limit it to one millionth of the incident speed.
     assert_allclose(
         box.get_vel()[0] + ratio[0] * drop.get_particles_vel()[0, 0], [0.0, -ratio[0].item(), 0.0], atol=1e-6
     )
@@ -652,6 +660,7 @@ def test_film_compression_onset(show_viewer):
     vel = box.get_vel()
     assert_equal(vel[0, 2], -0.25)
     assert -0.5 < vel[1, 2] < 0.0
+    # The film forces should cancel to within 1 µm/s, two parts per million of the faster plate speed.
     assert_allclose(water.get_particles_vel(), 0.0, atol=1e-6)
 
 
@@ -727,10 +736,12 @@ def test_pressure_moment_arm(show_viewer, with_floor):
         boundary = scene.sph_solver.sph_state.boundary
         grad = qd_to_torch(boundary.volume_grad, transpose=True)
         flux = qd_to_torch(boundary.vel_flux, transpose=True)
+        # The flux difference cancels under common rotation, so use an absolute bound where both fluxes vanish.
         assert_allclose(flux, (vel_water * grad).sum(dim=-1), atol=1e-6)
         vel[:, 3:] -= omega
     assert (vel[:, 2] > 0.0).all()
     arm = torch.stack((-vel[:, 4], vel[:, 3]), dim=1) * (SIDE**2 / 6) / vel[:, 2:3]
+    # An absolute 1 µm bound resolves shifts below 0.04% of the spacing even for a centered patch.
     assert_allclose(arm, centers[:, :2], atol=1e-6)
 
 
@@ -799,6 +810,7 @@ def test_contact_impulse_isolation(show_viewer, floor_first, gap):
 
     assert (drop.get_particles_pos()[:, 0, 2] <= box.get_pos()[:, 2] - SIDE / 2).all()
     expected = SPEED * drop.get_mass() / (drop.get_mass() + box.get_mass())
+    # A 1 µm/s residual bounds the impulse error to about one part per million of the incident speed.
     assert_allclose(box.get_vel()[:, 2], expected, atol=1e-6)
     assert_allclose(drop.get_particles_vel()[:, 0, 2], expected, atol=1e-6)
 
@@ -1099,6 +1111,7 @@ def test_film_pressure_transmission(dt, show_viewer, tol):
     # With no initial compression the first acoustic impulse in a filled slit is proportional to the closing speed. A
     # spherical contact patch instead shrinks with the speed and loses the linear response at first touch.
     vel = lid.get_vel()
+    # The finite step changes the gap during compression, so allow 1% departure from the initial linear response.
     assert_allclose(vel[1, 2] + SPEED, 2.0 * vel[2, 2] + SPEED, rtol=0.01)
 
     # Compare at 4 ms, before the lid can reach the lower layer across the air gap

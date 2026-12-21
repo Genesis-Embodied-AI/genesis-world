@@ -141,6 +141,7 @@ def test_pressure_diagonal_dense_cells(show_viewer):
     outer = np.divide((1 - q) ** 2, q, out=np.zeros_like(q), where=(q > 0.5) & (q < 1))
     grad = 6 / (np.pi * radius**2) * np.where(q <= 0.5, 3 * q - 2, -outer)[..., None] * offset
     diagonal = np.square(grad).sum(axis=(-1, -2)) + np.square(grad.sum(axis=-2)).sum(axis=-1)
+    # The two sums group the same neighbors differently. Allow about ten rounding units in either precision.
     rtol = 2e-15 if gs.np_float == np.float64 else 1e-6
     assert_allclose(qd_to_numpy(particles.dfsph_factor, transpose=True), -1 / diagonal, rtol=rtol)
 
@@ -410,6 +411,7 @@ def test_divergence_projection_energy_dissipation(show_viewer, max_iters):
     liquid.set_particles_vel(vel)
     scene.step()
     energy_ratio = liquid.get_particles_vel().square().sum() / vel.square().sum()
+    # The iterative projection leaves a residual, so bound its energy relative to the energy of the initial pulse.
     assert energy_ratio < (1.0 if max_iters == 1 else 1e-5)
 
 
@@ -524,6 +526,7 @@ def test_wall_pressure_work(show_viewer):
     rho0 = liquid.material.rho
     pressure_work = np.sum(pressure * (source - rho / rho0)) / rho0
     assert pressure.max() > 0
+    # Subtracting two near-unit densities loses fp32 precision before the work is summed over the entire liquid.
     np.testing.assert_allclose(velocity_work, -pressure_work, atol=2e-5, rtol=2e-5)
 
 
@@ -561,6 +564,7 @@ def test_surface_tension_equilibrium(show_viewer):
     )
     scene.build()
     scene.step()
+    # At rest, 1 µm/s limits spurious capillary acceleration to 0.002 m/s² over this step.
     assert_allclose(liquid.get_particles_vel(), 0.0, atol=1e-6)
 
 
@@ -613,6 +617,7 @@ def test_regular_sampler_spacing(show_viewer):
     assert liquid.n_particles == 9 * 9 * 16
     pos = tensor_to_array(liquid.get_particles_pos())[0]
     pitch = [np.diff(np.unique(axis)).mean() for axis in pos.T]
+    # The cell volume is only 27 µL. Allow one part per million for rounding the three pitches and their product.
     assert_allclose(np.prod(pitch), 0.003**3, rtol=1e-6, atol=0.0)
     scene.step()
     assert_equal(liquid.get_particles_vel(), 0.0)
@@ -1000,6 +1005,7 @@ def test_bulk_modulus_pressure_response(show_viewer):
     scene.step()
     speed, softer, denser = (torch.linalg.vector_norm(liquid.get_particles_vel(), dim=(1, 2)) for liquid in liquids)
     assert (speed > 0.0).all()
+    # The finite acoustic step perturbs the initial acceleration ratio, so check the half-speed law to 0.1%.
     assert_allclose(softer, 0.5 * speed, rtol=1e-3)
     assert_allclose(denser, 0.5 * speed, rtol=1e-3)
 
@@ -1045,6 +1051,7 @@ def test_hydrostatic_equilibrium_timestep_refinement(show_viewer):
     (coarse, water), (fine, refined_water) = scenes
     for _ in range(1000):
         coarse.step()
+    # Use the same settling threshold before and after refinement, about a tenth of the gravity kick per step.
     assert torch.linalg.vector_norm(water.get_particles_vel(), dim=-1).mean() < 0.002
     fine.reset(state=coarse.get_state())
     fine.step()
