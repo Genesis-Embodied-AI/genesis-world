@@ -31,7 +31,7 @@ import zstandard
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.state_change import StateChange, TrackableMixin, Tracker
+from genesis.engine.state_change import REFRESH_POLICY, StateChange, TrackableMixin, Tracker
 from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SystemCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
@@ -399,7 +399,7 @@ def _read_frame(sim: "Simulator", kinds: frozenset[DataKind], fields: list[Frame
     """
     if DataKind.DERIVED in kinds:
         for solver in sim.active_solvers:
-            solver.changelog.refresh_states(warm_starts_only=True)
+            solver.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
     items = list(sim.data(kinds))
     arrays = {item.name: item for item in items if isinstance(item, ArrayItem)}
     scalars = [item for item in items if isinstance(item, ScalarItem)]
@@ -1045,7 +1045,7 @@ class TrajectoryFileWriter(BaseFileWriter):
             # Cached views bypass the reads in '_read_frame'.
             if DataKind.DERIVED in self._kinds:
                 for solver in sim.active_solvers:
-                    solver.changelog.refresh_states(warm_starts_only=True)
+                    solver.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
             if gs.backend == gs.metal:
                 qd.sync()
         if (info_item := self._info.capture(self._i_frame)) is not None:

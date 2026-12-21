@@ -21,7 +21,7 @@ from genesis.engine.interactive_scene import InteractiveScene
 from genesis.engine.sensors.camera import RasterizerCameraSensorArray
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
-from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, Tracker
+from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.data import ENVS, Data, DataKind, Size, field, iter_data, iter_state_arrays
 from genesis.utils.misc import (
@@ -871,6 +871,7 @@ def test_changelog_refresh():
         derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
         scratch: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.SCRATCH)
         chained: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
+        command: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.INPUT)
 
     @qd.kernel
     def kernel_optional_write(envs_idx: qd.Tensor, data: _DummyData, write_geom: qd.template()):
@@ -894,6 +895,11 @@ def test_changelog_refresh():
         for i_b in range(envs_mask.shape[0]):
             if envs_mask[i_b]:
                 data.warm_start[i_b] = 0.0
+
+    @qd.kernel
+    def kernel_clear_command(data: _DummyData):
+        for i_b in range(data.command.shape[0]):
+            data.command[i_b] = 0.0
 
     @qd.kernel
     def kernel_refresh_derived(envs_mask: qd.Tensor, data: _DummyData):
@@ -925,7 +931,11 @@ def test_changelog_refresh():
     def refresh_derived(envs_mask=None):
         kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, data)
 
+    def clear_command():
+        kernel_clear_command(data)
+
     changelog.register_refresh(refresh_warm_start)
+    changelog.register_refresh(clear_command)
     write_array(data.warm_start, sentinel)
     changelog.commit()
 
@@ -993,6 +1003,33 @@ def test_changelog_refresh():
     changelog.restore(is_modified=False)
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
+
+    # Saving an exact frame applies per-environment invalidations and leaves expired inputs available for inspection.
+    write_array(data.command, sentinel)
+    changelog.mark_stale(StateChange.INPUT)
+    changelog.add(data.pos, envs_idx=[1])
+    changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert not changelog.is_stale(data.warm_start)
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
+    assert changelog.is_stale(StateChange.INPUT)
+    assert_equal(qd_to_torch(data.command), sentinel)
+
+    # Clearing the input must leave later invalidations pending for the next unfiltered refresh.
+    changelog.add(data.pos, envs_idx=[2])
+    changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
+    assert not changelog.is_stale(StateChange.INPUT)
+    assert_equal(qd_to_torch(data.command), 0.0)
+    assert changelog.is_stale(data.warm_start)
+    changelog.refresh_states()
+    assert not changelog.is_stale(data.warm_start)
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 0.0])
+
+    # Marking an array explicitly selects every environment and preserves its registered policy.
+    changelog.mark_stale(data.warm_start)
+    changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
+    assert changelog.is_stale(data.warm_start)
+    changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert_equal(qd_to_torch(data.warm_start), 0.0)
 
     # Partial is_fresh checks follow invalidated_by categories and excluded arrays
     changelog.commit()
@@ -1078,7 +1115,9 @@ def test_changelog_refresh():
     item_log.refresh_states()
     assert not refreshed
     item_log.add(item_data.pos, envs_idx=[1])
-    item_log.refresh_states()
+    item_log.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert not refreshed
+    item_log.refresh_states(policy=REFRESH_POLICY.TRACKED)
     assert len(refreshed) == 1
     assert_equal(refreshed[0].envs, [False, True, False])
 

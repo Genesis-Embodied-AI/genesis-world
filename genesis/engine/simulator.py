@@ -44,7 +44,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import StateChange, Subscriber, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -479,7 +479,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         logs = {}
         for solver in self._active_solvers:
             log = solver.changelog
-            log.refresh_states(warm_starts_only=True)
+            log.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
             logs[type(solver).__name__] = ChangeLogCheckpoint(
                 is_modified=log.is_modified(),
                 is_input_stale=log.is_stale(StateChange.INPUT),
@@ -525,7 +525,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._active_solvers:
             name = type(solver).__name__
             saved = state.logs[name]
-            solver.changelog.restore(saved.is_modified, warm_starts_fresh=DataKind.DERIVED in state.systems[name].kinds)
+            solver.changelog.restore(
+                saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
+            )
             if saved.is_input_stale:
                 solver.changelog.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.

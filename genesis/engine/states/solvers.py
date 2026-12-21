@@ -29,7 +29,7 @@ class SystemCheckpoint:
 
 @dataclasses.dataclass(frozen=True)
 class ChangeLogCheckpoint:
-    """Solver-wide flags for derived arrays and inputs. Exact checkpoints hold refreshed warm starts."""
+    """Flags for derived arrays and inputs after applying per-environment invalidations."""
 
     is_modified: bool
     is_input_stale: bool
