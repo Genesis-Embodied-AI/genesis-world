@@ -584,6 +584,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._sim = sim
         self._options = options
         self._entities: list[Entity] = gs.List()
+        self._dt: float = sim.dt
 
         # Whether the state of the solver tracks gradients, and the autograd graph of the simulator recording them
         self._requires_grad: bool = sim.options.requires_grad
@@ -936,6 +937,16 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     @property
     def sim(self):
         return self._sim
+
+    @property
+    def dt(self) -> float:
+        """The duration of a step of the scene, in seconds."""
+        return self._dt
+
+    @property
+    def cur_step_global(self) -> int:
+        """Number of `scene.step()` calls, counted for the whole batch (see 'Simulator.cur_step_global')."""
+        return self._sim.cur_step_global
 
     @property
     def options(self) -> "Options":

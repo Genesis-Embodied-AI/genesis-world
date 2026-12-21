@@ -265,9 +265,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
+    def __init__(self, sim: "Simulator", options: RigidOptions, *, is_ipc_coupled: bool) -> None:
         super().__init__(sim, options)
 
+        self._is_ipc_coupled = is_ipc_coupled
         self._enable_collision = options.enable_collision
         self._enable_multi_contact = options.enable_multi_contact
         self._enable_mujoco_compatibility = options.enable_mujoco_compatibility
@@ -1549,7 +1550,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # wrote at once (see 'untracked_launches').
     @untracked_launches()
     def substep(self):
-        from genesis.engine.couplers import IPCCoupler, SAPCoupler
+        from genesis.engine.couplers import SAPCoupler
 
         # The substep writes the state and computes what derives from it, committed once it is over, so that couplers
         # and other solvers read its arrays fresh within the substep (see 'Simulator.substep'). Derived arrays:
@@ -1601,8 +1602,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
         # its own bodies.
-        is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
-        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
+        has_ipc_rigid_coupling = self._is_ipc_coupled and self.sim.coupler.has_any_rigid_coupling
+        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or has_ipc_rigid_coupling):
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -3617,6 +3618,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
+
+    @property
+    def is_ipc_coupled(self) -> bool:
+        """Whether the incremental potential contact (IPC) coupler couples the scene, decided as the solver is created."""
+        return self._is_ipc_coupled
 
     @property
     def n_geoms(self) -> int:

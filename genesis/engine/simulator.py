@@ -118,7 +118,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._is_forward_ready = True
 
         # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
+        is_ipc_coupled = isinstance(options.coupler, IPCCouplerOptions)
+        self.rigid_solver = RigidSolver(self, options.rigid, is_ipc_coupled=is_ipc_coupled)
         self.kinematic_solver = KinematicSolver(self, options.kinematic)
         self.mpm_solver = MPMSolver(self, options.mpm)
         self.sph_solver = SPHSolver(self, options.sph)

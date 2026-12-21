@@ -53,9 +53,9 @@ class DroneEntity(RigidEntity):
             If the method is called more than once per simulation step, or if the input shape
             does not match the number of propellers, or contains negative values.
         """
-        if self._last_rpm_step == self._solver.sim.cur_step_global:
+        if self._last_rpm_step == self._solver.cur_step_global:
             gs.raise_exception("`set_propellers_rpm` can only be called once per step.")
-        self._last_rpm_step = self._solver.sim.cur_step_global
+        self._last_rpm_step = self._solver.cur_step_global
 
         assert propellers_rpm is not None
         propellers_rpm, *_ = self._solver._sanitize_io_variables(

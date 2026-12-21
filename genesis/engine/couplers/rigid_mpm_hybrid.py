@@ -161,7 +161,7 @@ class RigidMPMHybrid(BuildableMixin):
     @gs.assert_built
     def update_soft_parts(self) -> None:
         kernel_update_hybrid_soft_part(
-            self.mpm_solver.sim.dt,
+            self.mpm_solver.dt,
             self.mpm_solver.mpm_state,
             self.rigid_solver.dyn_state.links,
             self.mpm_solver.mpm_info,

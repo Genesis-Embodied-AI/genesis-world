@@ -1667,7 +1667,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
         propeller_start = self._drones_propeller_start.get(drone)
         if propeller_start is None:
             return
-        revs_period = 60.0 / self.owner.sim.dt
+        revs_period = 60.0 / self.owner.dt
         if gs.use_zerocopy:
             revs = qd_to_torch(self._data.propellers.revs, transpose=True, copy=False)
             drone_revs = revs[:, propeller_start : propeller_start + drone.n_propellers]
