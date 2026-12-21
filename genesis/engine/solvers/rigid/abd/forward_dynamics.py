@@ -2073,7 +2073,6 @@ def func_midpoint_free_link(
 
     force = qd.Vector.zero(gs.qd_float, 3)
     com = qd.Vector.zero(gs.qd_float, 3)
-    torque_scale = tau_origin.norm()
     tau_com = tau_origin
     if not is_aligned:
         force_world = qd.Vector.zero(gs.qd_float, 3)
@@ -2083,11 +2082,7 @@ def func_midpoint_free_link(
             force_world[i] = dyn_state.dofs.force[i_d, i_b] + dyn_state.dofs.qf_bias[i_d, i_b] - qf_ext
         force = gu.qd_transform_by_quat(force_world, quat_x2i)
         com = gu.qd_transform_by_quat(inertial_pos, inertial_quat_inv)
-        # Bound roundoff by the two actual moments before they cancel. A force through an aligned origin contributes
-        # no moment and leaves the angular tolerance unchanged.
-        moment = com.cross(force)
-        tau_com = tau_origin - moment
-        torque_scale = torque_scale + moment.norm()
+        tau_com = tau_origin - com.cross(force)
 
     # A linear augmentation on a link whose center of mass is off the joint origin couples the rotation to the
     # translation (see the residual below). Diagonal along the world axes, it is expressed in the inertial frame.
@@ -2148,7 +2143,7 @@ def func_midpoint_free_link(
             r_mid = r
             if qd.static(not is_backward):
                 r_norm = r.norm()
-                is_converged = r_norm <= tol * (torque_scale + half_dt_inv * momentum.norm())
+                is_converged = r_norm <= tol * (tau_com.norm() + half_dt_inv * momentum.norm())
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)

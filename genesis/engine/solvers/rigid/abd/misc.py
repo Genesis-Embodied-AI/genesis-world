@@ -924,19 +924,21 @@ def kernel_apply_links_external_wrench(
     for i_l_, i_b_ in qd.ndrange(
         links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
     ):
-        force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-        torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-        func_apply_link_external_wrench(
-            links_idx[i_l_],
-            envs_idx[i_b_],
-            qd.Vector.zero(gs.qd_float, 3),
-            force_i,
-            torque_i,
-            dyn_state,
-            ref,
-            local,
-            has_pos=False,
-        )
+        i_l, i_b = links_idx[i_l_], envs_idx[i_b_]
+        if i_l >= 0 and i_b >= 0:
+            force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
+            torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
+            func_apply_link_external_wrench(
+                i_l,
+                i_b,
+                qd.Vector.zero(gs.qd_float, 3),
+                force_i,
+                torque_i,
+                dyn_state,
+                ref,
+                local,
+                has_pos=False,
+            )
 
 
 @qd.kernel(fastcache=True)
@@ -954,12 +956,14 @@ def kernel_apply_links_external_wrench_at_pos(
     for i_l_, i_b_ in qd.ndrange(
         links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
     ):
-        pos_i = qd.Vector([pos[i_b_, i_l_, 0], pos[i_b_, i_l_, 1], pos[i_b_, i_l_, 2]], dt=gs.qd_float)
-        force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-        torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-        func_apply_link_external_wrench(
-            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, local=False, has_pos=True
-        )
+        i_l, i_b = links_idx[i_l_], envs_idx[i_b_]
+        if i_l >= 0 and i_b >= 0:
+            pos_i = qd.Vector([pos[i_b_, i_l_, 0], pos[i_b_, i_l_, 1], pos[i_b_, i_l_, 2]], dt=gs.qd_float)
+            force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
+            torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
+            func_apply_link_external_wrench(
+                i_l, i_b, pos_i, force_i, torque_i, dyn_state, ref, local=False, has_pos=True
+            )
 
 
 @qd.func
