@@ -142,10 +142,10 @@ def main():
         pulls.append(-(STIFFNESS * (target - pos[:, grip]))[..., 0].sum(axis=-1))
 
     # The peel front of each environment, the last vertex still within the contact distance of the table, and its pull
-    # over the second half of the run, the steady peel
+    # over the second half of the run, the steady peel. A fully peeled strip has its front at its far end.
     pos = tensor_to_array(strip.get_verts_pos())
     is_attached = pos[..., 2] < TABLE_HEIGHT + THICKNESS + D_HAT
-    fronts = np.where(is_attached, pos[..., 0], -np.inf).max(axis=1)
+    fronts = np.where(is_attached, pos[..., 0], -0.5 * LENGTH).max(axis=1)
     steady_pulls = np.array(pulls[n_steps // 2 :])
     for speed, front, pulls_env in zip(SPEEDS, fronts, steady_pulls.T):
         gs.logger.info(
