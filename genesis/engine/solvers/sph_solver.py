@@ -632,7 +632,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
         )
         self._solve_incompressibility(i_b_start, n_envs, solve_density=False)
         kernel_compute_non_pressure_forces(
-            i_b_start, n_envs, self._sim.sim_state, self.sph_state, self.sph_info, self.sph_config, self._force_fields
+            i_b_start, n_envs, self._sim_state, self.sph_state, self.sph_info, self.sph_config, self._force_fields
         )
         kernel_predict_velocity(i_b_start, n_envs, self.sph_state, self.sph_info, self.sph_config)
         self._solve_incompressibility(i_b_start, n_envs, solve_density=True)
@@ -922,7 +922,7 @@ def func_wall_volume(
                 )
                 dist = offset.norm()
                 volume = volume + particle_volume * func_cubic_kernel(dist, support_radius, w_norm)
-                weight = weight + func_cohesive_weight(dist / particle_size)
+                weight = weight + func_cohesive_weight(ratio=dist / particle_size)
                 volume_grad = volume_grad + grad
                 moment_gravity = moment_gravity + offset.dot(gravity) * grad
     if qd.static(N_LANES > 1):

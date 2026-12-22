@@ -280,15 +280,17 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         substeps = next(iter(rates), self._substeps)
         self._substeps = substeps
         self._substep_dt = self._dt / self._substeps
+
+        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time.
+        self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
+        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+
         # The substep loop advances every active solver once per iteration, so the rate one of them asks for is the
         # rate they all take, the ones asking for nothing included.
         for solver in integrating_solvers:
             solver._substeps = self._substeps
             solver._substep_dt = self._substep_dt
-
-        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time.
-        self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
-        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+            solver._sim_state = self.sim_state
 
         # solvers
         # IPCCoupler needs full substep flow for pre/post coupling phases
