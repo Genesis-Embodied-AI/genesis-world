@@ -19,7 +19,7 @@ from .constants import (
     LIGHT_FIELDS,
     LIGHT_KIND_AREA,
     LightType,
-    MAX_N_LIGHTS,
+    MAX_N_SHADOW_LIGHTS,
     ProgramFlags,
     RenderFlags,
     TexChannels,
@@ -214,7 +214,7 @@ def bind_lighting(
         light_type = lights_type[i]
         shadow_slot = lights_shadow_slot[i]
         if shadow_slot >= 0 and flags & LIGHTS_SHADOW_FLAG[light_type]:
-            u = U_LIGHTS + (light_type * MAX_N_LIGHTS + shadow_slot) * N_LIGHT_FIELDS
+            u = U_LIGHTS + (light_type * MAX_N_SHADOW_LIGHTS + shadow_slot) * N_LIGHT_FIELDS
             tex_type = GL_TEXTURE_CUBE_MAP if light_type == LightType_POINT else GL_TEXTURE_2D
             gl.glActiveTexture(GL_TEXTURE0 + active_texture)
             gl.glBindTexture(tex_type, shadow_map[i])
@@ -561,11 +561,11 @@ class JITRenderer:
 
         self._mesh_textures = mesh_textures.copy()
 
-        if shadow_flags and sum(node.light.enable_shadows for node in scene.light_nodes) > MAX_N_LIGHTS:
+        if shadow_flags and sum(node.light.enable_shadows for node in scene.light_nodes) > MAX_N_SHADOW_LIGHTS:
             warn_once(
                 self,
-                f"The rasterizer draws the shadows of the first {MAX_N_LIGHTS} lights of a scene casting shadows, and "
-                "the lights declared after them shine through everything. Set 'enable_shadows=False' on the lights "
+                f"The rasterizer draws the shadows of the first {MAX_N_SHADOW_LIGHTS} lights casting shadows, "
+                "and the lights declared after them shine through everything. Set 'enable_shadows=False' on the lights "
                 "whose shadows matter least.",
             )
         shadow_textures = set()

@@ -4,7 +4,7 @@ import networkx as nx
 import numpy as np
 
 from .camera import Camera
-from .constants import MAX_N_LIGHTS
+from .constants import MAX_N_SHADOW_LIGHTS
 from .light import Light
 from .mesh import Mesh
 from .node import Node
@@ -96,8 +96,8 @@ class Scene:
 
     @property
     def shadowed_light_nodes(self):
-        """list of Node : The first 'MAX_N_LIGHTS' light nodes whose light casts shadows, which get shadow maps."""
-        return [node for node in self.light_nodes if node.light.enable_shadows][:MAX_N_LIGHTS]
+        """list of Node : The first 'MAX_N_SHADOW_LIGHTS' light nodes casting shadows, which get shadow maps."""
+        return [node for node in self.light_nodes if node.light.enable_shadows][:MAX_N_SHADOW_LIGHTS]
 
     def bump_revision(self):
         """Advance the revision for a change made outside the scene API, such as a GPU buffer update."""

@@ -12,7 +12,7 @@ import genesis.utils.geom as gu
 from genesis.engine.render_context import Lights
 from genesis.options.lights import LightOptions
 from genesis.repr_base import RBC
-from genesis.utils.misc import BuildableMixin, tensor_to_array
+from genesis.utils.misc import BuildableMixin, sanitize_index, tensor_to_array
 
 if TYPE_CHECKING:
     from genesis.options.lights import Kelvin
@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 class LightWrite(NamedTuple):
     """A color or a dimmer set in some environments."""
 
-    envs_idx: tuple[int, ...] | None
-    """The environments it is set in, None for all of them."""
+    envs_idx: np.ndarray | None
+    """The indices or the mask of the environments it is set in, None for all of them."""
     color: tuple[float, float, float] | None = None
     """The color in linear RGB, None for a write of the dimmer."""
     dimmer: float | None = None
@@ -67,7 +67,7 @@ class Light(BuildableMixin, RBC):
             alone, which it checks as it builds. Defaults to None.
         """
         color = type(self.options)(color=color).rgb
-        self._desc.writes.append(LightWrite(_sanitize_envs_idx(envs_idx), color=color))
+        self._write(envs_idx, color=color)
 
     @gs.assert_unbuilt
     def set_dimmer(
@@ -85,7 +85,7 @@ class Light(BuildableMixin, RBC):
             alone, which it checks as it builds. Defaults to None.
         """
         dimmer = type(self.options)(dimmer=dimmer).dimmer
-        self._desc.writes.append(LightWrite(_sanitize_envs_idx(envs_idx), dimmer=dimmer))
+        self._write(envs_idx, dimmer=dimmer)
 
     def build(self, n_envs: int) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -97,18 +97,25 @@ class Light(BuildableMixin, RBC):
         color = np.tile(self.options.rgb, (max(n_envs, 1), 1))
         dimmer = np.full(max(n_envs, 1), self.options.dimmer)
         for write in self._desc.writes:
+            envs_idx = slice(None)
             if write.envs_idx is not None:
                 if n_envs == 0:
                     gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
-                if max(write.envs_idx) >= n_envs:
-                    gs.raise_exception(f"'envs_idx' out of range: {write.envs_idx} for {n_envs} environments.")
-            envs_idx = slice(None) if write.envs_idx is None else list(write.envs_idx)
+                envs_idx = tensor_to_array(sanitize_index(write.envs_idx, -1, n_envs, 0, "envs_idx"))
+                # 'sanitize_index' leaves the range to its caller
+                if ((envs_idx < 0) | (envs_idx >= n_envs)).any():
+                    gs.raise_exception(f"'envs_idx' out of range: {envs_idx.tolist()} for {n_envs} environments.")
             if write.color is not None:
                 color[envs_idx] = write.color
             else:
                 dimmer[envs_idx] = write.dimmer
         self._is_built = True
         return color, dimmer
+
+    def _write(self, envs_idx: int | range | Sequence[int] | np.ndarray | torch.Tensor | None, **values) -> None:
+        # A copy, since the environments set before the scene builds outlive the call
+        envs_idx = None if envs_idx is None else np.array(tensor_to_array(envs_idx))
+        self._desc.writes.append(LightWrite(envs_idx, **values))
 
 
 def build_lights(lights: Sequence[Light], n_envs: int) -> Lights:
@@ -129,14 +136,3 @@ def build_lights(lights: Sequence[Light], n_envs: int) -> Lights:
         if isinstance(options, gs.lights.AreaLight):
             dimensions[i] = options.shape.dimensions
     return Lights(tuple(light.options for light in lights), dimensions, color, dimmer, pos, quat)
-
-
-def _sanitize_envs_idx(envs_idx) -> tuple[int, ...] | None:
-    if envs_idx is None:
-        return None
-    envs_idx = np.atleast_1d(tensor_to_array(envs_idx))
-    if envs_idx.ndim != 1 or len(envs_idx) == 0 or not np.issubdtype(envs_idx.dtype, np.integer):
-        gs.raise_exception(f"'envs_idx' must be an index or a nonempty sequence of indices, got {envs_idx.tolist()}.")
-    if (envs_idx < 0).any() or len(np.unique(envs_idx)) < len(envs_idx):
-        gs.raise_exception(f"'envs_idx' must hold distinct nonnegative indices, got {envs_idx.tolist()}.")
-    return tuple(envs_idx.tolist())

@@ -2439,7 +2439,7 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
             dir=(1.0, 0.0, -1.0),
         ),
     )
-    sun_unshadowed.set_dimmer(1.0, envs_idx=[3])
+    sun_unshadowed.set_dimmer(1.0, envs_idx=-1)
     # A bulb over the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
         gs.lights.PointLight(
@@ -2449,10 +2449,7 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
             range=0.4,
         ),
     )
-    bulb.set_dimmer(1.0, envs_idx=[2])
-    for envs_idx in ([], [1, 1], [-1]):
-        with pytest.raises(gs.GenesisException):
-            sun.set_dimmer(1.0, envs_idx=envs_idx)
+    bulb.set_dimmer(1.0, envs_idx=[False, False, True, False])
     with pytest.raises(gs.GenesisException):
         sun.set_color((2.0, 0.0, 0.0))
     with pytest.raises(gs.GenesisException):
@@ -2513,7 +2510,7 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     scene_restored.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     assert_equal(cam_restored.render()[0], rgb)
 
-    for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS)):
+    for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS), (N_ENVS, [-N_ENVS - 1])):
         scene_invalid = gs.Scene(show_viewer=False)
         scene_invalid.add_light(gs.lights.DirectionalLight()).set_dimmer(1.0, envs_idx=envs_idx)
         with pytest.raises(gs.GenesisException):

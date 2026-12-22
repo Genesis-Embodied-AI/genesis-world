@@ -6,7 +6,7 @@ DEFAULT_Z_FAR = 100.0
 """The far plane of the camera of the viewer, in meters."""
 DEFAULT_SCENE_SCALE = 5.0
 """The size of the scene that the camera of the viewer frames at first, in meters."""
-MAX_N_LIGHTS = 4
+MAX_N_SHADOW_LIGHTS = 4
 """The maximum number of lights casting shadows in a scene (see 'set_light' in jit_render.py)."""
 TARGET_OPEN_GL_MAJOR = 4
 """The major version of the OpenGL context requested first."""
@@ -176,7 +176,9 @@ UNIFORMS_NAME = (
     "ior",
     "base_color_texture",
     "base_color_layer",
-) + tuple(f"{lights}[{i}].{field}" for lights in LIGHTS_UNIFORM for i in range(MAX_N_LIGHTS) for field in LIGHT_FIELDS)
+) + tuple(
+    f"{lights}[{i}].{field}" for lights in LIGHTS_UNIFORM for i in range(MAX_N_SHADOW_LIGHTS) for field in LIGHT_FIELDS
+)
 """The uniforms that the compiled passes set, whose location each program resolves once (see 'ShaderProgram').
 
 The texture samplers of a material follow the order of the bits of 'TexFlags', and the fields of the lights come last,
