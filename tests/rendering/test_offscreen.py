@@ -2795,8 +2795,8 @@ def test_light_intensity_units(renderer, show_viewer):
         gs.lights.SpotLight(intensity=CANDELA, pos=POS, quat=(0.0, 1.0, 0.0, 0.0)),
         gs.lights.AreaLight(intensity=RECTANGLE_NIT, shape=RECTANGLE, pos=AREA_POS, quat=(0.0, 1.0, 0.0, 0.0)),
     )
-    # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, and a
-    # warm sun
+    # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a warm
+    # sun, and a sun turned warm by its setter
     lights_other = (
         gs.lights.AreaLight(
             intensity=TUBE_NIT, shape=TUBE, pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii), quat=(1.0, 0.0, 0.0, 1.0)
@@ -2805,6 +2805,7 @@ def test_light_intensity_units(renderer, show_viewer):
         gs.lights.PointLight(intensity=CANDELA, pos=POS),
         gs.lights.PointLight(intensity=0.25 * CANDELA, pos=POS),
         gs.lights.DirectionalLight(color=gs.lights.Kelvin(2700.0), intensity=ILLUMINANCE),
+        gs.lights.DirectionalLight(intensity=ILLUMINANCE),
     )
     # Each light shines in one environment alone
     lights_options = (*lights_equal, *lights_shape, *lights_dark, *lights_other)
@@ -2812,6 +2813,7 @@ def test_light_intensity_units(renderer, show_viewer):
     for i_light, options in enumerate(lights_options):
         light = scene.add_light(options)
         light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+    light.set_color(gs.lights.Kelvin(2700.0))
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, 2.0),
@@ -2820,7 +2822,7 @@ def test_light_intensity_units(renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
-    rgb_equal, rgb_shape, rgb_dark, (rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm) = np.split(
+    rgb_equal, rgb_shape, rgb_dark, (rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warm_set) = np.split(
         cam.render()[0], np.cumsum((len(lights_equal), len(lights_shape), len(lights_dark)))
     )
     rgb_sun = rgb_equal[0]
@@ -2828,6 +2830,7 @@ def test_light_intensity_units(renderer, show_viewer):
     assert_equal(rgb_equal[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
     assert_equal(rgb_dark, 0)
     assert_equal(rgb_warm[..., 0], rgb_sun[..., 0])
+    assert_equal(rgb_warm_set, rgb_warm)
     assert rgb_warm[CENTRE, CENTRE, 2] < rgb_warm[CENTRE, CENTRE, 1] < rgb_warm[CENTRE, CENTRE, 0]
     # The two tubes differ by a quarter turn
     assert_allclose(np.rot90(rgb_shape[2]).astype(np.int32), rgb_tube.astype(np.int32), atol=1)
