@@ -4,6 +4,7 @@ import functools
 import gc
 import itertools
 import weakref
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import numpy as np
@@ -130,11 +131,12 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    scene.add_light(
+    sun = scene.add_light(
         gs.lights.DirectionalLight(
             intensity=20.0,
         ),
-    ).set_color((1.0, 0.0, 0.0))
+    )
+    sun.set_color((1.0, 0.0, 0.0))
     scene.add_entity(
         morph=gs.morphs.Plane(
             pos=(0.0, 1.0, 0.0),
@@ -204,7 +206,33 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_c",
     )
     child_c.attach(parent_c, parent_c.base_link.name)
+    # Bodies without a name, which all share an empty one
+    mjcf = ET.Element("mujoco")
+    body = ET.SubElement(mjcf, "worldbody")
+    for _ in range(3):
+        body = ET.SubElement(body, "body", pos="0.3 0 0")
+        ET.SubElement(body, "geom", type="box", size="0.05 0.05 0.05")
+        ET.SubElement(body, "joint", type="hinge", axis="0 0 1")
+    linkage = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=ET.tostring(mjcf, encoding="unicode"),
+            pos=(0.0, 4.0, 0.5),
+        ),
+        name="linkage",
+    )
+    lamp = scene.add_light(
+        gs.lights.PointLight(
+            dimmer=0.0,
+            intensity=1.0,
+        ),
+    )
+    linkage.links[1].attach_light(lamp, pos=(0.0, 0.0, 0.1))
     scene.build()
+    assert_allclose(lamp.get_pos(), (0.3, 4.0, 0.6), tol=tol)
+    sun.set_dir((0.0, 3.0, -4.0))
+    assert_allclose(sun.get_dir(), (0.0, 0.6, -0.8), tol=tol)
+    with pytest.raises(gs.GenesisException):
+        sun.set_dimmer(1.0, envs_idx=0)
     interactive_scene = InteractiveScene(scene)
     scene.step()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
@@ -226,6 +254,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
         tol=tol,
     )
+    assert_allclose(scene.sim.render_context.get_lights().pos[0, 2], (0.3, 4.0, 0.6), tol=tol)
     # A gray scene lit by a red light over a dim white ambient one
     rgb = tensor_to_array(scene.sensors[0].read().rgb)
     assert (rgb[..., 0] > 2.0 * rgb[..., 2]).mean() > 0.2
@@ -241,6 +270,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "child_b",
         "parent_c",
         "child_c",
+        "linkage",
     ]
 
     # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset

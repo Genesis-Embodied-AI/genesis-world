@@ -244,10 +244,16 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
-        # The name of the link each light is attached to, since an edited entity may number its links differently
-        lights_link_name = [
-            None if desc.attachment is None else desc.attachment.anchor.resolve(scene).name for desc in lights_desc
-        ]
+        # The link each light is attached to, since an edited entity may number its links otherwise: its name, its rank
+        # among the links of the entity sharing this name (an empty one for every unnamed body), and their count
+        lights_link_key = []
+        for desc in lights_desc:
+            if desc.attachment is None:
+                lights_link_key.append(None)
+                continue
+            link = desc.attachment.anchor.resolve(scene)
+            namesakes_idx_local = [other.idx_local for other in link.entity.links if other.name == link.name]
+            lights_link_key.append((link.name, namesakes_idx_local.index(link.idx_local), len(namesakes_idx_local)))
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -362,25 +368,28 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
-                links_idx_local = {
-                    (entity.name, link.name): link.idx_local
-                    for entity in scene.entities
-                    if isinstance(entity, KinematicEntity)
-                    for link in entity.links
-                }
-                for light_desc, link_name in zip(lights_desc, lights_link_name):
+                for light_desc, link_key in zip(lights_desc, lights_link_key):
                     attachment = light_desc.attachment
                     if attachment is not None:
                         entity_name = attachment.anchor.entity_name
-                        link_idx_local = links_idx_local.get((entity_name, link_name))
-                        if link_idx_local is None:
+                        link_name, rank, n_namesakes = link_key
+                        namesakes_idx_local = [
+                            link.idx_local
+                            for entity in scene.entities
+                            if entity.name == entity_name and isinstance(entity, KinematicEntity)
+                            for link in entity.links
+                            if link.name == link_name
+                        ]
+                        if len(namesakes_idx_local) != n_namesakes:
                             gs.logger.warning(
-                                f"The rebuilt scene lacks link '{link_name}' of entity '{entity_name}'. The light "
-                                "attached to it stands where its options and its setters place it."
+                                f"The rebuilt scene has no single match for link '{link_name}' of entity "
+                                f"'{entity_name}'. The light attached to it stands where its options and its setters "
+                                "place it."
                             )
                             attachment = None
                         else:
-                            attachment = dataclasses.replace(attachment, anchor=LinkAnchor(entity_name, link_idx_local))
+                            anchor = LinkAnchor(entity_name, namesakes_idx_local[rank])
+                            attachment = dataclasses.replace(attachment, anchor=anchor)
                         light_desc = dataclasses.replace(light_desc, attachment=attachment)
                     scene._add_light(light_desc)
                 for sensor_opts in self._sensors_kwargs:
