@@ -5,7 +5,8 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
-from genesis.engine.light import Light
+from genesis.engine.entities.rigid_entity import KinematicEntity
+from genesis.engine.sensors.base_sensor import LinkAnchor
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -243,6 +244,10 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
+        # The name of the link each light is attached to, since an edited entity may number its links differently
+        lights_link_name = [
+            None if desc.attachment is None else desc.attachment.anchor.resolve(scene).name for desc in lights_desc
+        ]
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -357,20 +362,26 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
-                for light_desc in lights_desc:
-                    if light_desc.attachment is not None:
-                        # The new entities may lack the link that the light was attached to
-                        attachment = light_desc.attachment
-                        if (
-                            attachment.entity_name not in scene.entity_names
-                            or attachment.link_idx_local >= scene.get_entity(name=attachment.entity_name).n_links
-                        ):
+                links_idx_local = {
+                    (entity.name, link.name): link.idx_local
+                    for entity in scene.entities
+                    if isinstance(entity, KinematicEntity)
+                    for link in entity.links
+                }
+                for light_desc, link_name in zip(lights_desc, lights_link_name):
+                    attachment = light_desc.attachment
+                    if attachment is not None:
+                        entity_name = attachment.anchor.entity_name
+                        link_idx_local = links_idx_local.get((entity_name, link_name))
+                        if link_idx_local is None:
                             gs.logger.warning(
-                                f"The rebuilt scene lacks link {attachment.link_idx_local} of entity "
-                                f"'{attachment.entity_name}', so the light attached to it stands where its options and "
-                                "its setters place it. Attach it to another link with 'link.attach_light'."
+                                f"The rebuilt scene lacks link '{link_name}' of entity '{entity_name}'. The light "
+                                "attached to it stands where its options and its setters place it."
                             )
-                            light_desc = dataclasses.replace(light_desc, attachment=None)
+                            attachment = None
+                        else:
+                            attachment = dataclasses.replace(attachment, anchor=LinkAnchor(entity_name, link_idx_local))
+                        light_desc = dataclasses.replace(light_desc, attachment=attachment)
                     scene._add_light(light_desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)

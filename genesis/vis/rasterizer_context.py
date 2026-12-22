@@ -1069,7 +1069,8 @@ class RasterizerContext(BuildableMixin):
     def add_lights(self, lights):
         """Draw lights in the rendered environments, and return the node of each one.
 
-        'lights' is their record (see ``Lights``). The lights drawn keep the values they are added with.
+        'lights' is their record (see ``Lights``), which the nodes do not follow: the caller writes them again after a
+        change (see 'update').
         """
         dimensions = tensor_to_array(lights.dimensions)
         nodes = []
@@ -1100,11 +1101,6 @@ class RasterizerContext(BuildableMixin):
         lights_values = []
         for i, options in enumerate(lights.options):
             radiance = (options.emission * dimmer[:, i]).astype(np.float32)
-            if not np.isfinite(radiance).all():
-                gs.raise_exception(
-                    "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
-                    f"{options.emission} * {np.max(dimmer[:, i])}."
-                )
             lights_values.append((color[:, i], radiance, poses[:, i]))
         return lights_values
 

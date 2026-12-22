@@ -10,6 +10,7 @@ import OpenGL.GL as GL
 import OpenGL.constant as GL_constant
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.utils.warnings import warn_once
 
 from .camera import OrthographicCamera, PerspectiveCamera
@@ -123,7 +124,7 @@ LightType_POINT = LightType.POINT
 TexFlags_EMISSIVE = TexFlags.EMISSIVE
 TexFlags_BASE_COLOR = TexFlags.BASE_COLOR
 # The largest difference between the components of two unit directions that share the shadow map of a directional light
-# in the grid, as 'mesh.frag' compares them
+# in the grid
 SHARED_DIRECTION_TOL = 1e-5
 
 # The flag casting the shadows of the lights of each kind, in the order of the values of 'LightType'
@@ -668,7 +669,10 @@ class JITRenderer:
         self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
 
         is_textures_ready = True
-        is_shadow_partial = False
+        # Whether every environment of the grid finds its shadows in the maps drawn for the first one
+        is_shadow_shared = True
+        # The environments that share the shadow map of each directional light with the first one, as one bit per slot
+        envs_shared_slots = np.zeros(n_envs, np.int32)
         scene_scale = scene.scale if scene.scale > 1e-6 else 1.0
         for node in scene.shadowed_light_nodes:
             light = node.light
@@ -676,12 +680,16 @@ class JITRenderer:
             self.lights_shadow_slot[i] = self.n_shadow_slots[light.light_type]
             self.n_shadow_slots[light.light_type] += 1
 
+            is_light_shared = False
+            if isinstance(light, DirectionalLight):
+                # A directional light casts the same shadows in the environments where it shines along one direction
+                envs_gap = np.abs(light.poses[:, :3, 2] - light.poses[0, :3, 2]).max(axis=-1)
+                envs_is_shared = envs_gap <= SHARED_DIRECTION_TOL
+                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
+                is_light_shared = envs_is_shared.all()
+
             if light.shadow_texture is not None:
-                # The environments of the grid share the shadow map of a light shining along one direction in all of them
-                is_shadow_partial |= (
-                    not isinstance(light, DirectionalLight)
-                    or np.ptp(light.poses[:, :3, 2], axis=0).max() > SHARED_DIRECTION_TOL
-                )
+                is_shadow_shared &= is_light_shared
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
                     self.shadow_map[i] = light.shadow_texture._texid
                     self.transmittance_map[i] = light.transmittance_texture._texid
@@ -717,9 +725,9 @@ class JITRenderer:
                     zfar=10 * scene_scale,
                     aspect_ratio=1.0,
                 )
-            self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ np.linalg.inv(poses)
+            self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
 
-        if is_grid and n_envs > 1 and is_shadow_partial:
+        if is_grid and n_envs > 1 and not is_shadow_shared:
             warn_once(
                 self,
                 "An image of several environments side by side, such as the viewer draws, shows the shadows of point, "
@@ -729,8 +737,9 @@ class JITRenderer:
             )
 
         # A header holding the number of lights and the first texel of the lattice of the environments, the texels of
-        # each light, then for each environment its offset in the grid followed by the texels of each light there, then
-        # the lattice (see 'envs_lattice_texels').
+        # each light, then for each environment its offset in the grid and the shadow maps it shares with the first
+        # environment (see 'envs_shared_slots'), followed by the texels of each light there, then the lattice (see
+        # 'envs_lattice_texels').
         # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the range
         # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light, then
         # the dimensions of that shape.
@@ -741,6 +750,7 @@ class JITRenderer:
             lights_texels = np.zeros((n, 3, 4), np.float32)
             envs_texels = np.zeros((n_envs, 1 + 3 * n, 4), np.float32)
             envs_texels[:, 0, :3] = self.envs_offset
+            envs_texels[:, 0, 3] = envs_shared_slots
             for i, node in enumerate(light_nodes):
                 light = node.light
                 lights_texels[i, 0, 0] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type

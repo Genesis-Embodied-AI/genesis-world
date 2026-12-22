@@ -893,9 +893,9 @@ class LightsChange(NamedTuple):
     """What a change of the lights reached (see 'RenderContext.subscribe_lights')."""
 
     lights_idx: torch.Tensor
-    """The indices of the lights that changed."""
+    """The indices of the lights that may have changed."""
     envs_idx: torch.Tensor
-    """The indices of the environments that each of these lights changed in."""
+    """The indices of the environments that any of these lights may have changed in."""
 
 
 class _TextureRecord(NamedTuple):
@@ -1764,8 +1764,8 @@ class RenderContext:
     def get_lights(self) -> Lights:
         """Return the lights of the scene, those attached to a link standing where their link does.
 
-        A renderer calls it before each render. A light whose link moved since the last call takes its new pose then,
-        which calls back the subscribers (see 'subscribe_lights').
+        A renderer calls it before each render. The lights attached to a link take its latest pose then, which calls
+        back the subscribers (see 'subscribe_lights').
         """
         lights = self._get_light_array()
         lights.refresh()
@@ -1774,8 +1774,8 @@ class RenderContext:
     def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
         """Call a function back after each change of the lights, until the scene is destroyed.
 
-        A setter, a reset, an attachment and a detachment call it at once, and the motion of a link calls it at the next
-        read of the lights (see 'get_lights').
+        A setter, an attachment and the reset of a light that changed since the scene was built call it at once. The
+        motion of the links calls it at the next read of the lights (see 'get_lights').
 
         Parameters
         ----------
@@ -1786,9 +1786,10 @@ class RenderContext:
 
     def _get_light_array(self) -> "LightArray":
         self._make_pending()
-        return next(
-            record.scoped_context.lights for record in self._records if record.scoped_context.lights is not None
-        )
+        for record in self._records:
+            if record.scoped_context.lights is not None:
+                return record.scoped_context.lights
+        gs.raise_exception("The lights exist from the build of the scene until its destruction.")
 
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""

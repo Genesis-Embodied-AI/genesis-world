@@ -75,8 +75,9 @@ class Scene:
         """int : Counter of the changes to what the scene draws.
 
         It advances with the nodes revision and the lights revision, and when a GPU buffer update or new instance
-        transforms are queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow maps)
-        only once the scene moved past it, so the renderers sharing a scene do that work once per change.
+        transforms are queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light
+        setup, shadow maps) only once the scene moved past it, so the renderers sharing a scene do that work once per
+        change.
         """
         return self._revision
 
@@ -288,7 +289,7 @@ class Scene:
         return pose
 
     def set_pose(self, node, pose):
-        """Set the pose of a node relative to its parent.
+        """Set the pose of a node relative to its parent, which leaves a light where its own poses place it.
 
         Parameters
         ----------
