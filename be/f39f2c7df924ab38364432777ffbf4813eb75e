@@ -26,6 +26,7 @@ genesis/engine/light.py
   s_3bcc784db186a4::t_73ee224436dabb 42-45,385-386
   s_3bcc784db186a4::t_d171cfacc75b07 24,124,158-168,170-171,390
   s_3bcc784db186a4::t_53b70109f8e06c 36-38,41,98
+  s_3bcc784db186a4::t_5e536d3a7dbf25 26,383,487-488
 genesis/ext/pyrender/scene.py
   s_3bcc784db186a4::t_a7b8273d69f2a4 94-97,109-113,308-309
   s_3bcc784db186a4::t_ed9cfcbd58f665 77-78,87-88
@@ -43,6 +44,7 @@ genesis/ext/pyrender/jit_render.py
 tests/rendering/test_offscreen.py
   s_3bcc784db186a4::t_383c902d5c6f53 2453,2519-2657
   s_3bcc784db186a4::t_fe7ace327f897f 2658-2659
+  s_3bcc784db186a4::t_5e536d3a7dbf25 2452,2454-2455
 ---
 {
   "schema_version": "authorship/3.0.0",
