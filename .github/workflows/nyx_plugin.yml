@@ -150,10 +150,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "${HOME}/.local/bin" >> $GITHUB_PATH
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+
       # Remeshing goes through 'pymeshlab', which loads it from a plugin linked against GLU, and drops the filter
       # without a word when that library is missing, leaving it to fail much later as a missing attribute.
       - name: Install the GLU library
