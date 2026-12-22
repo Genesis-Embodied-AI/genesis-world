@@ -279,7 +279,9 @@ vec3 planar_visibility(mat4 light_matrix, sampler2DShadow shadow_map, sampler2D 
 // falls on, which softens the edges of the shadow as the filtering of the other shadow maps does
 float point_PCF(samplerCube shadow_map, vec3 frag_to_light, float bias)
 {
-    float dist = length(frag_to_light);
+    // The distance encoded as the shadow map holds it (see mesh_depth.frag)
+    float dist_biased = length(frag_to_light) - bias;
+    float depth = dist_biased / (1.0 + dist_biased);
     vec3 axes = abs(frag_to_light);
     float major = max(axes.x, max(axes.y, axes.z));
     vec3 u = axes.x >= major ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -290,8 +292,7 @@ float point_PCF(samplerCube shadow_map, vec3 frag_to_light, float bias)
     for (int i = 0; i < 4; i++) {
         for (int j = 0; j < 4; j++) {
             vec3 offset = ((float(i) - 1.5) * u + (float(j) - 1.5) * w) * texel;
-            float dis_shadow = texture(shadow_map, frag_to_light + offset).r * 25.0;
-            shadow += (dis_shadow < 24.5 && dist > dis_shadow + bias) ? 1.0 : 0.0;
+            shadow += depth > texture(shadow_map, frag_to_light + offset).r ? 1.0 : 0.0;
         }
     }
     return shadow / 16.0;
@@ -513,11 +514,17 @@ void main()
             if (shadow_kind == 1 && s == shadow_slot) {
                 vec3 light_to_frag = frag_position - position;
                 // The depth compared is the distance to the center of an area light, which 'l' may point away from
-                float bias = max(0.05 * (1.0 + dot(n, normalize(light_to_frag))), 0.005);
+                float light_dist = length(light_to_frag);
+                float cos_light = clamp(-dot(n, light_to_frag) / light_dist, 0.01, 1.0);
+                // The texels widen with the distance, and the filter reads the distance up to 3 texels away, which the
+                // slope of the surface changes in proportion
+                float texel = 2.0 * light_dist / float(textureSize(point_lights[s].shadow_map, 0).x);
+                float slope = sqrt(1.0 - cos_light * cos_light) / cos_light;
+                float bias = max(max(0.05 * (1.0 - cos_light), 0.005), 3.0 * texel * slope);
                 float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
                 vec4 transmittance = texture(point_lights[s].transmittance_map, light_to_frag);
-                // The transmittance map holds the depth from the center of the light, as the shadow map does
-                bool is_behind = length(light_to_frag) - bias > transmittance.a * 25.0;
+                // The transmittance map holds the distance to the center of the light (see mesh_depth.frag)
+                bool is_behind = -1.0 / max(light_dist - bias, 1e-6) > transmittance.a;
                 vec3 transmitted = is_behind ? transmittance.rgb : vec3(1.0);
                 res *= (1.0 - shadow) * transmitted;
             }

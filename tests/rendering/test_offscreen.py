@@ -2422,7 +2422,7 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
             fixed=True,
         ),
     )
-    # A sun, red in environment 1 and off in environments 2 and 3, and a sun without shadow, on in environment 3 alone
+    # A sun, red in environment 1 and off in environments 2 and 3, and an opposite sun, on in environment 3 alone
     sun = scene.add_light(
         gs.lights.DirectionalLight(
             intensity=2.0,
@@ -2431,15 +2431,14 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     )
     sun.set_color((1.0, 0.0, 0.0), envs_idx=1)
     sun.set_dimmer(0.0, envs_idx=[2, 3])
-    sun_unshadowed = scene.add_light(
+    sun_opposite = scene.add_light(
         gs.lights.DirectionalLight(
             intensity=gs.lights.Lux(2.0),
             dimmer=0.0,
-            enable_shadows=False,
-            dir=(1.0, 0.0, -1.0),
+            dir=(-1.0, 0.0, -1.0),
         ),
     )
-    sun_unshadowed.set_dimmer(1.0, envs_idx=slice(-1, None))
+    sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
     # A bulb over the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
         gs.lights.PointLight(
@@ -2473,9 +2472,10 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     x = CAM_XY + coords[None, None, :] - envs_offset[:, 0, None, None]
     y = CAM_XY - coords[None, :, None] - envs_offset[:, 1, None, None]
     is_ground = (np.abs(x) < 0.45) & (np.abs(y) < 0.45)
-    # The patches of the ground in the shadow of the box and away from it, the top of the box, and the ground beyond
-    # the range of the bulb
+    # The patches of the ground on either side of the box, in its shadow or away from it, the top of the box, and the
+    # ground beyond the range of the bulb
     is_shadow = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
+    is_shadow_opposite = (x < -0.17) & (x > -0.26) & (np.abs(y) < 0.05)
     is_lit = (x > -0.33) & (x < -0.24) & (np.abs(y) < 0.05)
     is_box_top = np.hypot(x, y) < 0.05
     is_far = is_ground & (np.hypot(x, y) > 0.3)
@@ -2485,11 +2485,11 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     assert (images[2][is_box_top[2]] > 0).all()
     assert_equal(images[0][is_shadow[0]], 0)
     assert_equal(images[1][is_ground[1]][..., 1:], 0)
-    # The lit patches of environments 0, 1 and 3 receive the same light, up to its color
+    # The lit patches of environments 0 and 1 receive the same light, up to its color
     assert (images[0][is_lit[0]] > 0).all()
     assert_equal(images[1][is_lit[1]][..., 0], images[0][is_lit[0]][..., 0])
-    assert_equal(images[3][is_lit[3]], images[0][is_lit[0]])
-    assert_equal(images[3][is_shadow[3]], images[0][is_lit[0]])
+    assert_equal(images[3][is_shadow_opposite[3]], 0)
+    assert (images[3][is_shadow[3]] > 0).all()
     if split_envs:
         assert_equal(rgb[1][..., 0], rgb[0][..., 0])
 
@@ -2585,7 +2585,7 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
 def test_light_shadow_casters(renderer, show_viewer):
     RES = 64
     CAM_HEIGHT = 4.0
-    # Every light but the panels meets the box at 45 degrees, so that the shadow of its center falls at x = 0.3
+    # The lights at POS and the distant lamp meet the box at 45 degrees, so its center casts a shadow at x = 0.3
     POS = (-0.6, 0.0, 0.9)
     QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
 
@@ -2619,6 +2619,14 @@ def test_light_shadow_casters(renderer, show_viewer):
             fixed=True,
         ),
     )
+    # A bar that shades the same patch of the floor as the box does, from a bulb a few centimeters away
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.06, 0.04, 0.04),
+            pos=(0.3, 0.45, 0.45),
+            fixed=True,
+        ),
+    )
     # Each light shines in one environment alone. The first four casting shadows are those whose shadows are drawn.
     lights_options = (
         gs.lights.PointLight(
@@ -2633,17 +2641,19 @@ def test_light_shadow_casters(renderer, show_viewer):
             pos=POS,
             quat=QUAT,
         ),
+        # A lamp dozens of meters away, along the same direction
         gs.lights.AreaLight(
-            intensity=20.0,
+            intensity=5e4,
             shape=gs.lights.Disc(
                 radii=0.2,
             ),
-            pos=POS,
+            pos=(-30.0, 0.0, 30.3),
             quat=QUAT,
         ),
-        gs.lights.DirectionalLight(
+        # A bulb a few centimeters away from the bar
+        gs.lights.PointLight(
             intensity=2.0,
-            dir=(1.0, 0.0, -1.0),
+            pos=(0.3, 0.5, 0.5),
         ),
         # A wide panel between the floor and the box, whose light the floor receives unobstructed
         gs.lights.AreaLight(
@@ -2712,18 +2722,40 @@ def test_light_intensity_units(renderer, show_viewer):
     # The area lights hang low, so that the light they give falls off sharply past the edges of their shapes
     AREA_HEIGHT = 0.2
     AREA_POS = (0.0, 0.0, AREA_HEIGHT)
-    DISC, ELLIPSE = gs.lights.Disc(radii=0.3), gs.lights.Disc(radii=(0.6, 0.1))
-    RECTANGLE = gs.lights.Rectangle(width=0.4, height=0.2)
-    SPHERE = gs.lights.Sphere(radii=0.3)
-    TUBE = gs.lights.Tube(length=0.6, radii=0.05)
+    DISC = gs.lights.Disc(
+        radii=0.3,
+    )
+    ELLIPSE = gs.lights.Disc(
+        radii=(0.6, 0.1),
+    )
+    RECTANGLE = gs.lights.Rectangle(
+        width=0.4,
+        height=0.2,
+    )
+    SPHERE = gs.lights.Sphere(
+        radii=0.3,
+    )
+    ELLIPSOID = gs.lights.Sphere(
+        radii=(0.6, 0.1, 0.3),
+    )
+    TUBE = gs.lights.Tube(
+        length=0.6,
+        radii=0.05,
+    )
+    ELLIPTIC_TUBE = gs.lights.Tube(
+        length=0.6,
+        radii=(0.05, 0.1),
+    )
     # An elliptic disc of semi-axes a and b and of luminance L gives pi * L * a * b / sqrt((a^2 + H^2) * (b^2 + H^2)) to
-    # the point H below its centre. The rasterizer lights the point below a sphere as a disc of its radius touching its
-    # bottom does, and the point below a rectangle or a tube as an ellipse of the same area and proportions does.
-    DISC_NIT, ELLIPSE_NIT, RECTANGLE_NIT, TUBE_NIT = (
+    # the point H below its centre. The rasterizer lights the point below an ellipsoid as a disc of the same projected
+    # area touching its bottom does, and the point below a rectangle or a tube as an ellipse of the same area and
+    # proportions does.
+    DISC_NIT, ELLIPSE_NIT, ELLIPSOID_NIT, RECTANGLE_NIT, TUBE_NIT = (
         ILLUMINANCE * np.sqrt((a**2 + AREA_HEIGHT**2) * (b**2 + AREA_HEIGHT**2)) / (np.pi * a * b)
         for a, b in (
             (DISC.radii, DISC.radii),
             ELLIPSE.radii,
+            np.sqrt([ELLIPSOID.radii[0] * ELLIPSOID.radii[1]] * 2),
             (RECTANGLE.width / np.sqrt(np.pi), RECTANGLE.height / np.sqrt(np.pi)),
             (TUBE.length / np.sqrt(np.pi), 2.0 * TUBE.radii / np.sqrt(np.pi)),
         )
@@ -2731,6 +2763,7 @@ def test_light_intensity_units(renderer, show_viewer):
     # The solid angle a spot light of half-angles 30 and 60 degrees spreads a flux over: the inner cone and a third of
     # the band of its falloff (see 'SpotLight.intensity')
     SPOT_SOLID_ANGLE = 4.0 * np.pi * (2.0 * np.sin(np.deg2rad(15.0)) ** 2 + np.sin(np.deg2rad(30.0)) ** 2) / 3.0
+    RANGE_SHARE = 1.0 - 1.0 / 1.1
     # The share of its intensity that a deprecated spot light narrower than 0.001 in cosine keeps on its axis
     NARROW_FALLOFF = ((1.0 - np.cos(np.deg2rad(1.0))) / 0.001) ** 2
 
@@ -2759,23 +2792,75 @@ def test_light_intensity_units(renderer, show_viewer):
     )
     # The lights giving the same illuminance to the ground below them, each in units of its own
     equivalent_lights = (
-        gs.lights.DirectionalLight(intensity=ILLUMINANCE),
-        gs.lights.DirectionalLight(intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5))),
         gs.lights.DirectionalLight(
-            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)), angular_diameter=10.0
+            intensity=ILLUMINANCE,
         ),
-        gs.lights.PointLight(intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA), pos=POS),
-        gs.lights.PointLight(intensity=0.5 * CANDELA, dimmer=2.0, pos=POS),
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5)),
+        ),
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)),
+            angular_diameter=10.0,
+        ),
+        gs.lights.PointLight(
+            intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA),
+            pos=POS,
+        ),
+        gs.lights.PointLight(
+            intensity=0.5 * CANDELA,
+            dimmer=2.0,
+            pos=POS,
+        ),
         # A range of 1.1 times the distance leaves a share 1 - 1 / 1.1 of the light (see 'PointLight.range')
-        gs.lights.PointLight(intensity=CANDELA / (1.0 - 1.0 / 1.1), pos=POS, range=1.1),
+        gs.lights.PointLight(
+            intensity=CANDELA / RANGE_SHARE,
+            pos=POS,
+            range=1.1,
+        ),
         gs.lights.SpotLight(
-            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE), inner_angle=30.0, outer_angle=60.0, pos=POS
+            intensity=CANDELA / RANGE_SHARE,
+            pos=POS,
+            range=1.1,
         ),
-        gs.lights.SpotLight(intensity=gs.lights.EV100(3.0 + np.log2(CANDELA)), outer_angle=0.01, pos=POS),
+        gs.lights.AreaLight(
+            intensity=DISC_NIT / RANGE_SHARE,
+            shape=DISC,
+            pos=AREA_POS,
+            range=1.1 * AREA_HEIGHT,
+        ),
+        gs.lights.SpotLight(
+            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE),
+            inner_angle=30.0,
+            outer_angle=60.0,
+            pos=POS,
+        ),
+        gs.lights.SpotLight(
+            intensity=gs.lights.EV100(3.0 + np.log2(CANDELA)),
+            outer_angle=0.01,
+            pos=POS,
+        ),
         gs.options.vis.SpotLight(
-            pos=POS, dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=CANDELA / NARROW_FALLOFF, cutoff=1.0
+            pos=POS,
+            dir=(0.0, 0.0, -1.0),
+            color=(1.0, 1.0, 1.0),
+            intensity=CANDELA / NARROW_FALLOFF,
+            cutoff=1.0,
         ),
-        gs.lights.AreaLight(intensity=ELLIPSE_NIT, shape=ELLIPSE, pos=AREA_POS),
+        gs.lights.AreaLight(
+            intensity=ELLIPSE_NIT,
+            shape=ELLIPSE,
+            pos=AREA_POS,
+        ),
+        gs.lights.AreaLight(
+            intensity=ELLIPSOID_NIT,
+            shape=ELLIPSOID,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
+        ),
+        gs.lights.AreaLight(
+            intensity=TUBE_NIT,
+            shape=ELLIPTIC_TUBE,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
+        ),
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(np.pi * DISC_NIT * 4.0 * np.pi * SPHERE.radii**2),
             shape=SPHERE,
@@ -2785,9 +2870,15 @@ def test_light_intensity_units(renderer, show_viewer):
     # The shapes whose light is checked over the whole ground, which give that illuminance as well
     shape_lights = (
         gs.lights.AreaLight(
-            intensity=gs.lights.Lumen(np.pi * DISC_NIT * np.pi * DISC.radii**2), shape=DISC, pos=AREA_POS
+            intensity=gs.lights.Lumen(np.pi * DISC_NIT * np.pi * DISC.radii**2),
+            shape=DISC,
+            pos=AREA_POS,
         ),
-        gs.lights.AreaLight(intensity=gs.lights.Nit(RECTANGLE_NIT), shape=RECTANGLE, pos=AREA_POS),
+        gs.lights.AreaLight(
+            intensity=gs.lights.Nit(RECTANGLE_NIT),
+            shape=RECTANGLE,
+            pos=AREA_POS,
+        ),
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(np.pi * TUBE_NIT * 2.0 * np.pi * TUBE.radii * TUBE.length),
             shape=TUBE,
@@ -2796,21 +2887,53 @@ def test_light_intensity_units(renderer, show_viewer):
     )
     # A bulb whose range falls short of the ground, then a spot and a panel turned upwards
     dark_lights = (
-        gs.lights.PointLight(intensity=CANDELA, pos=POS, range=0.9),
-        gs.lights.SpotLight(intensity=CANDELA, pos=POS, quat=(0.0, 1.0, 0.0, 0.0)),
-        gs.lights.AreaLight(intensity=RECTANGLE_NIT, shape=RECTANGLE, pos=AREA_POS, quat=(0.0, 1.0, 0.0, 0.0)),
+        gs.lights.PointLight(
+            intensity=CANDELA,
+            pos=POS,
+            range=0.9,
+        ),
+        gs.lights.SpotLight(
+            intensity=CANDELA,
+            pos=POS,
+            quat=(0.0, 1.0, 0.0, 0.0),
+        ),
+        gs.lights.AreaLight(
+            intensity=RECTANGLE_NIT,
+            shape=RECTANGLE,
+            pos=AREA_POS,
+            quat=(0.0, 1.0, 0.0, 0.0),
+        ),
     )
     # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a
     # warm sun, and a sun turned warm by its setter
     other_lights = (
         gs.lights.AreaLight(
-            intensity=TUBE_NIT, shape=TUBE, pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii), quat=(1.0, 0.0, 0.0, 1.0)
+            intensity=TUBE_NIT,
+            shape=TUBE,
+            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii),
+            quat=(1.0, 0.0, 0.0, 1.0),
         ),
-        gs.lights.SpotLight(intensity=CANDELA, inner_angle=5.0, outer_angle=30.0, pos=POS),
-        gs.lights.PointLight(intensity=CANDELA, pos=POS),
-        gs.lights.PointLight(intensity=0.25 * CANDELA, pos=POS),
-        gs.lights.DirectionalLight(intensity=ILLUMINANCE, color=gs.lights.Kelvin(2700.0)),
-        gs.lights.DirectionalLight(intensity=ILLUMINANCE),
+        gs.lights.SpotLight(
+            intensity=CANDELA,
+            inner_angle=5.0,
+            outer_angle=30.0,
+            pos=POS,
+        ),
+        gs.lights.PointLight(
+            intensity=CANDELA,
+            pos=POS,
+        ),
+        gs.lights.PointLight(
+            intensity=0.25 * CANDELA,
+            pos=POS,
+        ),
+        gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
+            color=gs.lights.Kelvin(2700.0),
+        ),
+        gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
+        ),
     )
     # Each light shines in one environment alone
     lights_options = (*equivalent_lights, *shape_lights, *dark_lights, *other_lights)

@@ -105,6 +105,7 @@ from .constants import (
 )
 from .font import FontCache
 from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
+from .light import PointLight
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -615,8 +616,9 @@ class Renderer:
         light.transmittance_texture._bind_as_color_attachment()
         glDrawBuffer(GL_COLOR_ATTACHMENT0)
         glViewport(0, 0, light.transmittance_texture.width, light.transmittance_texture.height)
-        # White lets the light through untinted, behind a transparent surface at the far end of the depth range
-        glClearColor(1.0, 1.0, 1.0, 1.0)
+        # White lets the light through untinted, behind a transparent surface at the far end of the depth range, which a
+        # point light encodes as 0 (see mesh_depth.frag)
+        glClearColor(1.0, 1.0, 1.0, 0.0 if isinstance(light, PointLight) else 1.0)
         glClear(GL_COLOR_BUFFER_BIT)
         if not self.jit.is_transparent.any():
             return
