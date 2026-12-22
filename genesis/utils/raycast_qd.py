@@ -150,7 +150,8 @@ def ray_triangle_edges(
     eps: float,
 ):
     """
-    Watertight ray-triangle intersection in the ray frame produced by ray_projection.
+    Test the projected triangle in the frame from ray_projection. Return whether the origin passes the edge tests,
+    twice the signed area opposite each vertex and the vertex depths. The caller checks the distance along the ray.
 
     The ray is inside the triangle when its three edge tests agree in sign, a test within its own rounding bound
     counting for either side. A ray crossing an edge shared by two triangles is therefore taken by both of them rather
