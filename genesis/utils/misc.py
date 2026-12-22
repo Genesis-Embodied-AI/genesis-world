@@ -996,7 +996,7 @@ def qd_to_torch(
     if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
 
     # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
@@ -1079,7 +1079,7 @@ def qd_to_numpy(
     if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
 
     # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
@@ -1127,7 +1127,7 @@ def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
     as is, its memory belonging to the program, which 'qd.reset' frees.
     """
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
     if isinstance(value, qd.Ndarray):
         qd.lang.impl.get_runtime().prog.delete_ndarray(value.arr)
         value._reset()
@@ -1316,7 +1316,7 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     qd_zero_grad).
     """
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
     if gs.use_zerocopy.is_supported and (isinstance(value, qd.Ndarray) or bool(value.shape)):
         view = qd_to_torch(value, copy=False)
         # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
