@@ -1,9 +1,9 @@
-"""A spot light held by a robot arm and a ball light floating above a box, both following their link in every environment.
+"""A spot light held by a robot arm and a ball light floating above a box, following their links in every environment.
 
-The ball light has a color of its own in each environment. Without the viewer, the arm sweeps its light over the box on its
-own. With it, the keyboard teleoperates the arm of every environment at once, and the mouse drags the box of the
+The ball light has a color of its own in each environment. Without the viewer, the arm sweeps its light over the box on
+its own. With it, the keyboard teleoperates the arm of every environment at once, and the mouse drags the box of the
 environment it points at:
-Up / Down     - Move the hand backward / forward
+Up / Down     - Move the hand away from / toward the viewer
 Left / Right  - Move the hand left / right
 K / J         - Move the hand up / down
 N / M         - Turn the hand about its axis
@@ -29,7 +29,9 @@ from genesis.vis.viewer_plugins import MouseInteractionPlugin
 
 DPOS = 0.004
 DROT = 0.02
-HAND_INIT_POS = (0.45, 0.0, 0.45)
+CAMERA_POS = (3.6, 0.0, 2.8)
+CAMERA_LOOKAT = (0.0, 0.0, 0.0)
+HAND_INIT_POS = (0.05, 0.0, 0.45)
 BOX_SIZE = 0.05
 BALL_RADIUS = 0.02
 BALL_HEIGHT = 0.1
@@ -47,8 +49,8 @@ def main():
 
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(3.2, 0.0, 2.4),
-            camera_lookat=(0.3, 0.0, 0.1),
+            camera_pos=CAMERA_POS,
+            camera_lookat=CAMERA_LOOKAT,
         ),
         vis_options=gs.options.VisOptions(
             ambient_light=(0.03, 0.03, 0.03),
@@ -56,17 +58,21 @@ def main():
         show_viewer=args.vis,
     )
     scene.add_entity(
-        gs.morphs.Plane(),
+        morph=gs.morphs.Plane(),
+        surface=gs.surfaces.Rough(
+            color=(0.5, 0.5, 0.5),
+        ),
     )
     franka = scene.add_entity(
         gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
+            pos=(-0.45, 0.0, 0.0),
         ),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
-            pos=(0.55, 0.15, 0.5 * BOX_SIZE),
+            pos=(0.15, 0.15, 0.5 * BOX_SIZE),
         ),
         surface=gs.surfaces.Default(
             color=(0.8, 0.8, 0.8),
@@ -78,18 +84,19 @@ def main():
             morph=gs.morphs.Cylinder(
                 radius=0.03,
                 height=0.2,
-                pos=(0.7, y, 0.1),
+                pos=(0.3, y, 0.1),
             ),
             surface=gs.surfaces.Default(
                 color=(0.6, 0.7, 0.9),
             ),
         )
 
+    # Each light reaches its own environment alone, whose cell of the grid is wide enough for the light to fade out in.
     # The hand points along its +z axis, and a light along its own -z axis
     hand = franka.get_link("hand")
     arm_light = scene.add_light(
         gs.lights.SpotLight(
-            intensity=4.0,
+            intensity=1.0,
             inner_angle=15.0,
             outer_angle=30.0,
         ),
@@ -97,7 +104,7 @@ def main():
     hand.attach_light(arm_light, pos=(0.07, 0.0, 0.05), quat=(0.0, 1.0, 0.0, 0.0))
     box_light = scene.add_light(
         gs.lights.AreaLight(
-            intensity=gs.lights.Nit(150.0),
+            intensity=gs.lights.Nit(200.0),
             shape=gs.lights.Sphere(
                 radii=BALL_RADIUS,
             ),
@@ -111,10 +118,13 @@ def main():
     if args.record:
         cam = scene.add_camera(
             res=(1280, 720),
-            pos=(3.2, 0.0, 2.4),
-            lookat=(0.3, 0.0, 0.1),
+            pos=CAMERA_POS,
+            lookat=CAMERA_LOOKAT,
         )
-    scene.build(n_envs=args.num_envs, env_spacing=(1.2, 1.2))
+    scene.build(n_envs=args.num_envs, env_spacing=(2.0, 2.0))
+    if args.record:
+        # The camera stands in the frame of environment 0, while the viewer centers the grid at its origin
+        cam.set_pose(pos=CAMERA_POS - scene.envs_offset[0], lookat=CAMERA_LOOKAT - scene.envs_offset[0])
 
     n_colors = max(args.num_envs, 1)
     motors_dof = np.arange(franka.n_dofs - 2)
@@ -161,8 +171,8 @@ def main():
 
     if args.vis:
         scene.viewer.register_keybinds(
-            Keybind("move_backward", Key.UP, KeyAction.HOLD, callback=move, args=((-DPOS, 0.0, 0.0),)),
-            Keybind("move_forward", Key.DOWN, KeyAction.HOLD, callback=move, args=((DPOS, 0.0, 0.0),)),
+            Keybind("move_away", Key.UP, KeyAction.HOLD, callback=move, args=((-DPOS, 0.0, 0.0),)),
+            Keybind("move_toward", Key.DOWN, KeyAction.HOLD, callback=move, args=((DPOS, 0.0, 0.0),)),
             Keybind("move_left", Key.LEFT, KeyAction.HOLD, callback=move, args=((0.0, -DPOS, 0.0),)),
             Keybind("move_right", Key.RIGHT, KeyAction.HOLD, callback=move, args=((0.0, DPOS, 0.0),)),
             Keybind("move_up", Key.K, KeyAction.HOLD, callback=move, args=((0.0, 0.0, DPOS),)),
