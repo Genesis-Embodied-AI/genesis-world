@@ -424,6 +424,7 @@ def test_drop_retention(show_viewer, tol):
     RETENTION = 0.1
     TENSION = 0.0728
     SPEED = 0.2
+    SLOW_SPEED = 0.0001
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.001,
@@ -447,7 +448,7 @@ def test_drop_retention(show_viewer, tol):
     for fixed, x in ((False, -0.02), (True, 0.02)):
         box = scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(x, 0.0, -SIDE / 2),
+                pos=(x, 0.0, 0.0),
                 fixed=fixed,
                 size=(SIDE,) * 3,
             ),
@@ -466,29 +467,42 @@ def test_drop_retention(show_viewer, tol):
             ),
         )
         pairs.append((box, drop))
-    scene.build(n_envs=4)
+    scene.build(n_envs=5)
     gap = 0.4 * SPACING
+
+    # Reversing the slide must not turn a tangent velocity into separation. A small lift must break contact.
+    heights = torch.tensor([gap, gap, gap, SPACING, gap], dtype=gs.tc_float, device=gs.device)
+    velocities = torch.tensor(
+        [[SPEED, 0.0, 0.0], [-SPEED, 0.0, 0.0], [SLOW_SPEED, 0.0, 0.0], [SPEED, 0.0, 0.0], [SPEED, 0.0, SLOW_SPEED]],
+        dtype=gs.tc_float,
+        device=gs.device,
+    )
     for box, drop in pairs:
         pos = drop.get_particles_pos()
-        pos[:, 0, 2] = torch.tensor([gap, gap, SPACING, gap], dtype=gs.tc_float, device=gs.device)
+        pos[:, 0, 2] = SIDE / 2 + heights
         drop.set_particles_pos(pos)
-        drop.set_particles_vel([[[SPEED, 0.0, 0.0]], [[0.0001, 0.0, 0.0]], [[SPEED, 0.0, 0.0]], [[SPEED, 0.0, SPEED]]])
+        drop.set_particles_vel(velocities[:, None, :])
     scene.step()
+    diameter = SPACING * (6.0 / np.pi) ** (1.0 / 3.0)
+    impulse = scene.dt * RETENTION * TENSION * diameter
     for box, drop in pairs:
         vel = drop.get_particles_vel()[:, 0]
-        diameter = SPACING * (6.0 / np.pi) ** (1.0 / 3.0)
-        impulse = scene.dt * RETENTION * TENSION * diameter
-        assert_allclose(vel[0, 0], SPEED - impulse / drop.get_mass()[0], atol=tol)
-        assert_allclose(vel[2:, 0], SPEED, atol=tol)
-        assert_allclose(vel[:, 2], [0.0, 0.0, 0.0, SPEED], atol=tol)
+        speed = SPEED - impulse / drop.get_mass()[0]
+        assert_allclose(vel[:2, 0], [speed, -speed], atol=tol)
+        assert_allclose(vel[3:, 0], SPEED, atol=tol)
+        assert_allclose(vel[:, 2], [0.0, 0.0, 0.0, 0.0, SLOW_SPEED], atol=tol)
         if box.base_link.is_fixed:
-            assert_allclose(vel[1], 0.0, atol=tol)
+            assert_allclose(vel[2], 0.0, atol=tol)
         else:
-            speed = impulse / box.get_mass()
-            assert_allclose(box.get_vel()[0, 0], speed, rtol=tol)
+            recoil = impulse / box.get_mass()
             arm = SIDE / 2 + gap
-            assert_allclose(box.get_ang()[0, 1], 6 * arm * speed / SIDE**2, rtol=tol)
-            assert vel[1, 0] >= box.get_vel()[1, 0] + arm * box.get_ang()[1, 1] - tol
+            spin = 6 * arm * recoil / SIDE**2
+            box_vel = box.get_vel()[:, 0]
+            box_ang = box.get_ang()[:, 1]
+            # The recoil is smaller than the absolute tolerance in single precision.
+            assert_allclose(box_vel[:2], [recoil, -recoil], rtol=tol)
+            assert_allclose(box_ang[:2], [spin, -spin], rtol=tol)
+            assert vel[2, 0] >= box_vel[2] + arm * box_ang[2] - tol
 
 
 @pytest.mark.required

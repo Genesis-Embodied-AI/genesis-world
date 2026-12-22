@@ -3351,7 +3351,8 @@ def kernel_sph_boundary_contacts(
                                 wall_vel = wall_vel + dt * sph_boundaries.links_gravity[i_bd, i_b]
                             bound = normal.dot(wall_vel)
                             relative = wall_vel - vel_free
-                            slip = relative - normal * relative.dot(normal)
+                            normal_speed = relative.dot(normal)
+                            slip = relative - normal * normal_speed
                             transfers_shear = has_shear and surface_dist < spacing
                             if transfers_shear:
                                 # The particle velocity represents a layer one spacing thick. Use the center of the
@@ -3373,7 +3374,6 @@ def kernel_sph_boundary_contacts(
                                 ret.boundaries_idx[1] == -1
                                 and surface_dist < 0.5 * spacing
                                 and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] == 0.0
-                                and relative.dot(normal) >= 0.0
                             ):
                                 # Furmidge force, with the unknown footprint included in the measured retention
                                 # coefficient. Bound the impulse by the relative speed and recoil.
@@ -3381,7 +3381,9 @@ def kernel_sph_boundary_contacts(
                                 tension = sph_info.particles.surface_tension[i_p]
                                 force_limit = sph_boundaries.links_drop_retention[i_bd] * tension * width
                                 speed = slip.norm()
-                                if force_limit > 0.0 and speed > 0.0:
+                                # A tangent slide can project slightly outward after rounding the wall normal.
+                                separating = normal_speed < -legacy_coupler_info.VELOCITY_TOL[None] * speed
+                                if force_limit > 0.0 and speed > 0.0 and not separating:
                                     dv_limit = dt * force_limit / sph_info.particles.mass[i_p]
                                     dv = qd.min(1.0 / (1.0 + drop_ratio), dv_limit / speed) * slip
                                     transfers_shear = True
