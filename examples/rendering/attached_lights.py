@@ -129,6 +129,9 @@ def main():
     n_colors = max(args.num_envs, 1)
     motors_dof = np.arange(franka.n_dofs - 2)
     fingers_dof = np.arange(franka.n_dofs - 2, franka.n_dofs)
+    # The model drives the fingers through a tendon, which leaves them without gains of their own
+    franka.set_dofs_kp(1000.0, fingers_dof)
+    franka.set_dofs_kv(50.0, fingers_dof)
     target_pos = np.array(HAND_INIT_POS)
     # The hand points down
     target_quat = np.array((0.0, 1.0, 0.0, 0.0))
