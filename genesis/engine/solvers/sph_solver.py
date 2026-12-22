@@ -143,6 +143,16 @@ class SPHSolveLoop(Data, kind=DataKind.SCRATCH, shape=()):
     is_looping: qd.Tensor = field(qd.i32, ndarray=True)
 
 
+class SPHFilm(Data, kind=DataKind.WARM_START, shape=(PARTICLES, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
+    """Contact data carried between steps while the same two surfaces confine a film or drop."""
+
+    # The uncompressed thickness persists only while the same two surfaces confine the liquid.
+    width: qd.Tensor = field(float)
+    boundaries_idx: qd.Tensor = field((int, 2))
+    # Compression of an isolated drop in units of speed, with elastic energy m v^2 / 2.
+    drop_compression_speed: qd.Tensor = field(float)
+
+
 class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, WORKERS)):
     """The moving boundaries around each SPH particle over the current substep, in the order of the particles."""
 
@@ -167,11 +177,6 @@ class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, WORKER
     # kernel_sph_boundaries_impulse).
     boundaries_idx: qd.Tensor = field((int, 4))
     boundaries_impulse_coef: qd.Tensor = field((float, 4))
-    # Uncompressed thickness and boundary pair of a sampled film, carried only while both contacts persist
-    film_width: qd.Tensor = field(float, shape=(PARTICLES, ENVS), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
-    film_boundaries_idx: qd.Tensor = field((int, 2), shape=(PARTICLES, ENVS), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
-    # Compression of a liquid film or isolated drop in units of speed, with elastic energy m v^2 / 2
-    drop_compression_speed: qd.Tensor = field(float, shape=(PARTICLES, ENVS), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     # Two opposing surfaces enclose a film of liquid whose normal compression the contact solve carries.
     is_film: qd.Tensor = field(bool)
     divergence_impulse_coef: qd.Tensor = field(float)
@@ -181,6 +186,7 @@ class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, WORKER
     accel_flux: qd.Tensor = field(float)
     # Share of the boundary against which this particle exerts pressure.
     pressure_coverage: qd.Tensor = field(float)
+    film: SPHFilm = field(opt_in=True)
 
 
 class SPHState(Data, kind=DataKind.STATE):
@@ -351,13 +357,13 @@ class SPHSolver(ParticleSolver):
                 else 0
             ),
         )
+        # Reuse pressure and contact scratch across groups of about a million particles, keeping each environment
+        # whole. Rounding the group down to a power of two aligns adjacent rows of the sorted particle arrays.
+        max_workers = max(1, 2**20 // max(1, self._n_particles))
         self.sph_state = SPHState(
             sizes=dict(
                 sizes,
-                # Reuse pressure and contact scratch across consecutive groups of environments. A quarter million
-                # particles keep the GPU busy while bounding scratch independently of the batch size. A single
-                # environment always stays together, since its particles interact.
-                workers=min(self.n_envs_, max(1, (1 << 18) // max(1, self._n_particles))),
+                workers=min(self.n_envs_, 2 ** (max_workers.bit_length() - 1)),
                 # The residual, compression work and squared velocity correction each have one slot
                 sph_entities=len(self.entities),
                 exact_sum_slots=3 * len(self.entities),
@@ -519,19 +525,19 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
                     if gs.use_zerocopy:
                         mask = indices_to_mask(envs_idx, particles_idx, pair_rows=True)
                         assign_indexed_tensor(pressure, mask, value=0.0)
-                        film = sph_state.boundary
-                        if solver.sph_config.has_boundary:
+                        film = sph_state.boundary.film
+                        if film.width is not None:
                             for array, value in (
-                                (film.film_width, 0.0),
+                                (film.width, 0.0),
                                 (film.drop_compression_speed, 0.0),
-                                (film.film_boundaries_idx, -1),
+                                (film.boundaries_idx, -1),
                             ):
                                 view = qd_to_torch(array, transpose=True, copy=False)
                                 assign_indexed_tensor(view, mask, value)
                     elif particles_idx is None:
                         envs_mask = torch.zeros(solver.n_envs_, dtype=torch.bool, device=gs.device)
                         assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), value=True)
-                        kernel_reset_pressure_and_film(envs_mask, sph_state, solver.sph_config)
+                        kernel_reset_pressure_and_film(envs_mask, sph_state)
                     else:
                         _, particles_idx, envs_idx = solver._sanitize_io_variables(
                             None,
@@ -542,7 +548,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
                             batched_idx=True,
                             skip_allocation=True,
                         )
-                        kernel_clear_particles_pressure(particles_idx, envs_idx, sph_state, solver.sph_config)
+                        kernel_clear_particles_pressure(particles_idx, envs_idx, sph_state)
                 if gs.use_zerocopy and gs.backend == gs.metal:
                     torch.mps.synchronize()
 
@@ -590,7 +596,6 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
             pos,
             self.sph_state,
             self.sph_info,
-            self.sph_config,
         )
 
     # ------------------------------------------------------------------------------------
@@ -2154,7 +2159,6 @@ def kernel_add_particles(
     pos: qd.types.ndarray(),
     sph_state: SPHState,
     sph_info: SPHInfo,
-    sph_config: qd.template(),
 ):
     """Add the particles of an entity at rest, with the parameters of its material."""
     for i_p_, i_b in qd.ndrange(
@@ -2164,11 +2168,7 @@ def kernel_add_particles(
         sph_state.particles.is_active[i_p, i_b] = is_active
         sph_state.particles.pos[i_p, i_b] = qd.Vector([pos[i_p_, 0], pos[i_p_, 1], pos[i_p_, 2]])
         sph_state.particles.vel[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        sph_state.particles.p[i_p, i_b] = 0.0
-        if qd.static(sph_config.has_boundary):
-            sph_state.boundary.film_width[i_p, i_b] = 0.0
-            sph_state.boundary.drop_compression_speed[i_p, i_b] = 0.0
-            sph_state.boundary.film_boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
+        func_clear_pressure(i_p, i_b, sph_state)
 
     for i_p_ in range(pos.shape[0]):
         i_p = i_p_ + i_p_start
@@ -2184,26 +2184,27 @@ def kernel_add_particles(
 
 @qd.kernel(fastcache=True)
 def kernel_clear_particles_pressure(
-    particles_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), sph_state: SPHState, sph_config: qd.template()
+    particles_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), sph_state: SPHState
 ):
     for i_p_, i_b_ in qd.ndrange(particles_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(sph_state.particles.p))):
         i_p = particles_idx[i_b_, i_p_]
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values' in base_solver.py
         if i_p >= 0:
-            sph_state.particles.p[i_p, i_b] = 0.0
-            if qd.static(sph_config.has_boundary):
-                sph_state.boundary.film_width[i_p, i_b] = 0.0
-                sph_state.boundary.drop_compression_speed[i_p, i_b] = 0.0
-                sph_state.boundary.film_boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
+            func_clear_pressure(i_p, i_b, sph_state)
+
+
+@qd.func
+def func_clear_pressure(i_p: int, i_b: int, sph_state: SPHState):
+    sph_state.particles.p[i_p, i_b] = 0.0
+    if qd.static(sph_state.boundary.film.width is not None):
+        sph_state.boundary.film.width[i_p, i_b] = 0.0
+        sph_state.boundary.film.drop_compression_speed[i_p, i_b] = 0.0
+        sph_state.boundary.film.boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
 
 
 @qd.kernel(fastcache=True)
-def kernel_reset_pressure_and_film(envs_mask: qd.types.ndarray(), sph_state: SPHState, sph_config: qd.template()):
+def kernel_reset_pressure_and_film(envs_mask: qd.types.ndarray(), sph_state: SPHState):
     for i_p, i_b in qd.ndrange(*sph_state.particles.p.shape, axes=qd.static(eoa(sph_state.particles.p))):
         if envs_mask[i_b]:
-            sph_state.particles.p[i_p, i_b] = 0.0
-            if qd.static(sph_config.has_boundary):
-                sph_state.boundary.film_width[i_p, i_b] = 0.0
-                sph_state.boundary.drop_compression_speed[i_p, i_b] = 0.0
-                sph_state.boundary.film_boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
+            func_clear_pressure(i_p, i_b, sph_state)

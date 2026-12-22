@@ -426,6 +426,15 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         opt_in(SDFInfo, cond=lambda: any([self.rigid_couplings[i] for i in (0, 2, 3)]))
         # The surfaces of the FEM entities and of the rigid geoms are moving boundaries of the SPH liquid
         opt_in(SPHState.boundary, cond=lambda: self.has_fem_sph or bool(self.rigid_sph_geoms))
+
+        # A squeeze impulse requires two distinct boundaries and a rigid link that can respond.
+        def needs_film_history() -> bool:
+            geoms = self.rigid_sph_geoms
+            return any(not geom.is_fixed for geom in geoms) and (
+                self.has_fem_sph or len({geom.link.idx for geom in geoms}) > 1
+            )
+
+        opt_in(SPHState.boundary.film, cond=needs_film_history)
         # Make the rigid reaction independent of the order in which wet segments reach the link
         opt_in(
             RigidData.dyn_state.links.cfrc_external_sums,
@@ -2289,10 +2298,6 @@ def kernel_prepare_sph_boundaries(
             if links_info.n_dofs[I_l] == 6 and entities_info.link_end[i_e] == entities_info.link_start[i_e] + 1:
                 acceleration = rigid_info.gravity[i_b] * (1.0 - entities_info.gravity_compensation[i_e])
             sph_boundaries.links_gravity[i_l, i_b] = acceleration
-    # A particle beside a wall may have hundreds of segments to integrate while its neighbors have none.
-    # Schedule each cooperative walk as an independent block.
-    if qd.static(N_PARTICLE_LANES > 1):
-        qd.loop_config(name="sph_boundary_walk", block_dim=N_PARTICLE_LANES)
     for i_pb, i_lane in qd.ndrange(n_particles * n_envs, N_PARTICLE_LANES):
         i_p, i_w = i_pb // n_envs, i_pb % n_envs
         i_b = i_b_start + i_w
@@ -3441,23 +3446,23 @@ def kernel_sph_boundary_contacts(
             # The compressed layer follows the linear equation of state of the bulk. Its elastic energy per mass is half
             # the squared sound speed times the squared strain. Integrate with the effective masses of both faces.
             squeeze = qd.Vector.zero(gs.qd_float, 4)
-            if n_bounds == 2:
+            if qd.static(sph_state.boundary.film.width is not None):
                 alignment = -normals[0, :].dot(normals[1, :])
-                if alignment > 0.0 and mass_ratios.max() > 0.0:
+                if n_bounds == 2 and alignment > 0.0 and mass_ratios.max() > 0.0:
                     i_first = bounds_bd_idx[0]
                     i_second = bounds_bd_idx[1]
                     h = ret.boundaries_surface_dist[i_first] + ret.boundaries_surface_dist[i_second]
                     grad = normals[0, :] + normals[1, :]
                     closing = bounds[0] + bounds[1] - grad.dot(vel_free)
                     film_boundaries_idx = qd.Vector([ret.boundaries_idx[i_first], ret.boundaries_idx[i_second]])
-                    same_pair = (sph_state.boundary.film_boundaries_idx[i_p, i_b] == film_boundaries_idx).all()
+                    same_pair = (sph_state.boundary.film.boundaries_idx[i_p, i_b] == film_boundaries_idx).all()
                     response = grad.norm_sqr() + mass_ratios[0] + mass_ratios[1]
                     # Once the sheet breaks up, its drops drain around the edge. The pressure mode and its
                     # facing-surface quadrature require the same support. A matching pair of links alone cannot sustain
                     # a film.
                     if is_confined:
                         if same_pair:
-                            film_width = sph_state.boundary.film_width[i_p, i_b]
+                            film_width = sph_state.boundary.film.width[i_p, i_b]
                         # Contact starts unloaded. The first closing displacement belongs to this step.
                         film_width = qd.max(film_width, qd.min(h, limit))
                     impulse = gs.qd_float(0.0)
@@ -3507,8 +3512,8 @@ def kernel_sph_boundary_contacts(
                     else:
                         # An isolated drop drains sideways at an edge even while the geometric gap closes. Integrate its
                         # compression with the same normals and effective masses as its reaction.
-                        if same_pair and sph_state.boundary.film_width[i_p, i_b] == 0.0:
-                            drop_compression_speed = sph_state.boundary.drop_compression_speed[i_p, i_b]
+                        if same_pair and sph_state.boundary.film.width[i_p, i_b] == 0.0:
+                            drop_compression_speed = sph_state.boundary.film.drop_compression_speed[i_p, i_b]
                         weight = qd.sqrt(alignment)
                         drop_compression_speed = qd.max(0.0, drop_compression_speed + weight * closing) / (
                             1.0 + alignment * response
@@ -3540,10 +3545,11 @@ def kernel_sph_boundary_contacts(
             sph_state.particles_reordered.pos[i_p_, i_w] = pos + pos_shift
             sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = boundaries_impulse_coef
 
-        if i_lane == 0 and sph_state.particles_reordered.is_active[i_p_, i_w]:
-            sph_state.boundary.film_width[i_p, i_b] = film_width
-            sph_state.boundary.drop_compression_speed[i_p, i_b] = drop_compression_speed
-            sph_state.boundary.film_boundaries_idx[i_p, i_b] = film_boundaries_idx
+        if qd.static(sph_state.boundary.film.width is not None):
+            if i_lane == 0 and sph_state.particles_reordered.is_active[i_p_, i_w]:
+                sph_state.boundary.film.width[i_p, i_b] = film_width
+                sph_state.boundary.film.drop_compression_speed[i_p, i_b] = drop_compression_speed
+                sph_state.boundary.film.boundaries_idx[i_p, i_b] = film_boundaries_idx
 
 
 @qd.func
@@ -3599,8 +3605,6 @@ def kernel_sweep_sph_walls(
     # Give a particle a subgroup so even a long list of triangles at a mesh seam can be tested concurrently. All lanes
     # follow the same projected path.
     N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
-    if qd.static(N_LANES > 1):
-        qd.loop_config(name="sph_wall_sweep", block_dim=N_LANES)
     for i_pb, i_lane in qd.ndrange(n_particles * n_envs, N_LANES):
         i_p_, i_w = i_pb // n_envs, i_pb % n_envs
         i_b = i_b_start + i_w
