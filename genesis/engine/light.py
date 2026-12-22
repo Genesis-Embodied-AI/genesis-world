@@ -44,7 +44,7 @@ class LightWrite(NamedTuple):
     """
 
     envs_idx: np.ndarray | slice | None
-    """The indices or the mask of the environments written, None for all of them. Their indices once the scene built."""
+    """The indices or the mask of the environments written, None for all of them."""
     color: np.ndarray | None = None
     """The color in linear RGB, None to leave it."""
     dimmer: np.ndarray | None = None
@@ -166,13 +166,8 @@ class LightArray:
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
             self.write(i, None, np.array(options.rgb), np.array(options.dimmer), options_pos, options_quat)
-            writes = light.desc.writes
-            for i_w, write in enumerate(writes):
-                if write.envs_idx is not None:
-                    # A file holds the indices that the selection names
-                    envs_idx = self.sanitize_envs_idx(write.envs_idx)
-                    writes[i_w] = write._replace(envs_idx=np.array(tensor_to_array(envs_idx)))
-                self.write(i, *writes[i_w])
+            for write in light.desc.writes:
+                self.write(i, *write)
             attachment = light.desc.attachment
             self.frames.append(None if attachment is None else _LinkFrame(links[i], attachment.pos, attachment.quat))
             light._is_built = True
@@ -195,6 +190,9 @@ class LightArray:
         if envs_idx is not None and self.n_envs == 0:
             gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
         n_envs_ = max(self.n_envs, 1)
+        if isinstance(envs_idx, (list, tuple)):
+            # 'sanitize_index' takes a mask as an array or a tensor alone, and reads a list of booleans as indices
+            envs_idx = np.array(envs_idx)
         envs_idx_ = sanitize_index(envs_idx, -1, n_envs_, 0, "envs_idx")
         if envs_idx is not None:
             # 'sanitize_index' leaves the range to its caller, since reading the indices synchronizes the host. The
@@ -217,9 +215,9 @@ class LightArray:
     ) -> None:
         """Write the values given to a light (see 'LightWrite') and call back the subscribers."""
         if dimmer is not None:
-            # The renderers store the product in single precision
+            # The renderers store the product in single precision, where the intensity alone may overflow
             emission = self.lights[light_idx].options.emission
-            if emission * dimmer.max(initial=0.0) > np.finfo(np.float32).max:
+            if emission * float(dimmer.max(initial=0.0)) > np.finfo(np.float32).max:
                 gs.raise_exception(
                     "The intensity of a light times its dimmer exceeds the largest value a renderer stores: "
                     f"{emission} * {dimmer.max()}."
@@ -619,6 +617,6 @@ def _sanitize_directions(values, shape: tuple[int, ...], name: str) -> np.ndarra
     values = _sanitize_values(values, shape, name)
     # Scaled by its largest component first, since the square of a large one overflows
     values_max = np.abs(values).max(axis=-1, keepdims=True)
-    if (values_max < gs.EPS).any():
+    if (values_max <= 0.0).any():
         gs.raise_exception(f"'{name}' must be nonzero, got {values.tolist()}.")
     return gu.normalize(values / values_max)

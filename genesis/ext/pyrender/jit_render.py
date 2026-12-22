@@ -423,6 +423,10 @@ class JITRenderer:
         self._is_lights_uploaded = False
         # The lights revision the texels of the lights were gathered at (see 'set_light')
         self._lights_texels_revision = None
+        # Whether each light shines along the same direction in each environment as in the first one, and whether every
+        # light has one pose in all of them, as of that revision
+        self._lights_envs_is_dir_shared = None
+        self._is_lights_pose_shared = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
         # The context is shared by every renderer of the scene, so the bookkeeping lives here rather than per renderer.
         self._meshes = set()
@@ -644,19 +648,25 @@ class JITRenderer:
         n = len(light_nodes)
         n_envs = len(self.envs_offset)
 
-        # The environments the shadow maps are drawn for, the first one alone in the grid
-        n_shadow_envs = 1 if is_grid else n_envs
+        # The texels of the buffer texture read by 'lights' in mesh.frag follow the lights alone, so that the light
+        # setup following the bounds of the scene at every step uploads nothing. They hold the positions in the frame
+        # of each environment, and the grid pass adds the offset of the environment of each instance in the shader, so
+        # that grid passes and environment passes share them.
+        is_texels_stale = self._lights_texels_revision != scene.lights_revision
+        if is_texels_stale:
+            poses_gap = [np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes]
+            self._lights_envs_is_dir_shared = [gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL for gap in poses_gap]
+            self._is_lights_pose_shared = not any(gap.any() for gap in poses_gap)
+
+        # The environments whose shadow cameras differ, the first one standing for all of them where the lights have the
+        # same poses, and in the grid
+        n_shadow_envs = 1 if is_grid or self._is_lights_pose_shared else n_envs
         self.lights_pos = np.zeros((n_shadow_envs, n, 3), np.float32)
         self.shadow_map = np.zeros(n, np.int32)
         self.transmittance_map = np.zeros(n, np.int32)
         # The view-projection matrix of the shadow camera of each light in each of these environments, one per face of
         # the cube map of a point light
         self.lights_matrix = np.zeros((n_shadow_envs, n, 6, 4, 4), np.float32)
-        # The texels of the buffer texture read by 'lights' in mesh.frag follow the lights alone, so that the light
-        # setup following the bounds of the scene at every step uploads nothing. They hold the positions in the frame
-        # of each environment, and the grid pass adds the offset of the environment of each instance in the shader, so
-        # that grid passes and environment passes share them.
-        is_texels_stale = self._lights_texels_revision != scene.lights_revision
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
@@ -683,8 +693,7 @@ class JITRenderer:
             is_light_shared = False
             if isinstance(light, DirectionalLight):
                 # A directional light casts the same shadows in the environments where it shines along one direction
-                envs_gap = np.abs(light.poses[:, :3, 2] - light.poses[0, :3, 2]).max(axis=-1)
-                envs_is_shared = envs_gap <= SHARED_DIRECTION_TOL
+                envs_is_shared = self._lights_envs_is_dir_shared[i]
                 envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
                 is_light_shared = envs_is_shared.all()
 
@@ -1752,7 +1761,7 @@ class JITRenderer:
                 self.lights_type,
                 self.shadow_map,
                 self.transmittance_map,
-                self.lights_matrix[max(env_idx, 0)],
+                self.lights_matrix[min(max(env_idx, 0), len(self.lights_matrix) - 1)],
                 self.lights_shadow_slot,
                 self.lights_tex,
                 self.ambient_light,
@@ -1807,6 +1816,7 @@ class JITRenderer:
             program_flags |= ProgramFlags.TRANSMITTANCE
         programs = self.load_programs(renderer, flags, program_flags)
         self.gen_func_ptr()
+        shadow_env_idx = min(max(env_idx, 0), len(self.lights_matrix) - 1)
         with self._culled(env_idx):
             self._shadow_mapping_pass(
                 self.vao_id,
@@ -1815,8 +1825,8 @@ class JITRenderer:
                 self.mode,
                 self.n_instances,
                 self.n_indices,
-                self.lights_matrix[max(env_idx, 0), i_light],
-                self.lights_pos[max(env_idx, 0), i_light],
+                self.lights_matrix[shadow_env_idx, i_light],
+                self.lights_pos[shadow_env_idx, i_light],
                 is_point,
                 is_transmittance,
                 self.is_marker,

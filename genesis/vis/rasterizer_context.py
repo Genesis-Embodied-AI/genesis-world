@@ -1094,7 +1094,8 @@ class RasterizerContext(BuildableMixin):
     def _get_lights_values(self, lights):
         # The color, the radiance and the pose of each light in each rendered environment (see 'Light' in pyrender)
         color = tensor_to_array(lights.color[self._rendered_envs_t], dtype=np.float32)
-        dimmer = tensor_to_array(lights.dimmer[self._rendered_envs_t])
+        # In double precision, since an intensity may exceed the largest single value where its product does not
+        dimmer = tensor_to_array(lights.dimmer[self._rendered_envs_t], dtype=np.float64)
         pos = tensor_to_array(lights.pos[self._rendered_envs_t])
         quat = tensor_to_array(lights.quat[self._rendered_envs_t])
         poses = gu.trans_quat_to_T(pos, quat).astype(np.float32)
