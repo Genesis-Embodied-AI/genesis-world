@@ -104,7 +104,7 @@ from .constants import (
     TexChannels,
 )
 from .font import FontCache
-from .jit_render import CUBE_MAP_FACES_ROT, is_env_pass
+from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -245,6 +245,12 @@ class Renderer:
             if not is_lighting_ready:
                 return ()
 
+        # The shadow maps of the kinds of lights casting none are left out of the shaders, since they would take texture
+        # units from the materials
+        for light_type, shadow_flag in enumerate(LIGHTS_SHADOW_FLAG):
+            if self.jit.lights_shadow_max[light_type] == 0:
+                flags &= ~shadow_flag
+
         if flags & RenderFlags.SEG or flags & RenderFlags.DEPTH_ONLY or flags & RenderFlags.NORMAL:
             flags &= ~RenderFlags.REFLECTIVE_FLOOR
 
@@ -271,11 +277,8 @@ class Renderer:
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
                 shadow_map_revision = (scene.revision, i_b, self.jit.view)
-                # A light with no shadow slot needs no shadow map (see 'JITRenderer.set_light')
-                for light_node in scene.light_nodes:
+                for light_node in scene.shadowed_light_nodes:
                     light = light_node.light
-                    if self.jit.lights_shadow_slot[self.jit.lights_idx_by_node[light_node]] < 0:
-                        continue
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_b)
                         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -890,14 +893,13 @@ class Renderer:
             defines["SPOT_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
-        # The arrays of shadow maps hold the shadow slots of the lights, with one slot at least (see 'set_light' in
-        # jit_render.py)
+        # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
             ("MAX_POINT_LIGHTS", LightType.POINT),
             ("MAX_SPOT_LIGHTS", LightType.SPOT),
         ):
-            defines[name] = max(shadow_max[light_type], 1)
+            defines[name] = shadow_max[light_type]
 
         # Set up vertex normal defines
         if program_flags & ProgramFlags.VERTEX_NORMALS:

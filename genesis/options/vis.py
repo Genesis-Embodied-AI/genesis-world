@@ -178,11 +178,11 @@ class SpotLight(Options):
             "intensity in candela, 'quat' turning the -z axis of the light frame onto the axis of the cone, and "
             "'outer_angle=cutoff'."
         )
-        # The frame the rasterizer built from 'dir', so that the light renders the same
-        quat = gu.R_to_quat(gu.z_up_to_R(-gu.normalize(np.array(self.dir))))
-        return lights.SpotLight(
-            intensity=self.intensity, outer_angle=self.cutoff, pos=self.pos, quat=quat, color=self.color
-        )
+        quat = gu.R_to_quat(gu.z_up_to_R(-np.array(self.dir)))
+        # This light fades over 0.001 in cosine at least, so a cone narrower than that is dimmer up to its axis
+        axis_falloff = min((1.0 - np.cos(np.deg2rad(self.cutoff))) / 0.001, 1.0) ** 2
+        intensity = self.intensity * axis_falloff
+        return lights.SpotLight(intensity=intensity, outer_angle=self.cutoff, pos=self.pos, quat=quat, color=self.color)
 
 
 class ThinLens(Options):

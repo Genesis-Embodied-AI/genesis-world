@@ -55,8 +55,9 @@ class Options(RBC, BaseModel):
                 info["type"].setdefault(tuple(index), []).append(msg[24:])
             elif attr in err_invalid_infos and err_type == "too_short":
                 err_invalid_infos[attr]["value"] = value
-            elif err_type == "missing" and index:
-                err_too_short_lengths[attr] = max(err_too_short_lengths.get(attr, 0), index[0] + 1)
+            elif err_type == "missing" and index and isinstance(index[-1], int):
+                # A field accepting several types puts the name of the type tried before the index of the element
+                err_too_short_lengths[attr] = max(err_too_short_lengths.get(attr, 0), index[-1] + 1)
 
         # Format all errors without early stopping
         filtered_attrs = set()

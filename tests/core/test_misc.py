@@ -130,6 +130,11 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=20.0,
+        ),
+    ).set_color((1.0, 0.0, 0.0))
     scene.add_entity(
         morph=gs.morphs.Plane(),
         name="plane",
@@ -193,9 +198,20 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 
-    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
-    interactive_scene.rebuild()
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, lights, and materialized kernels
+    interactive_scene.rebuild(
+        sensors_kwargs=[
+            gs.sensors.RasterizerCameraOptions(
+                res=(32, 32),
+                pos=(0.0, 0.0, 4.0),
+                lookat=(2.0, 2.0, 0.0),
+            ),
+        ],
+    )
     scene.step()
+    # A gray scene lit by a red light over a dim white ambient one
+    rgb = scene.sensors[0].read().rgb.double()
+    assert rgb[..., 0].mean() > 2.0 * rgb[..., 2].mean()
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]

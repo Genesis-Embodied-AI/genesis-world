@@ -1,6 +1,6 @@
 """The lights of a scene, their units of intensity and the shapes of area lights (see ``scene.add_light``)."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
 import numpy as np
 
@@ -57,8 +57,6 @@ class EV100(Quantity):
     2**(EV100 - 3) nit for an area light.
     """
 
-    value: ValidFloat
-
 
 class Kelvin(Quantity):
     """The color of the light of a black body at a temperature, like 2700 K for a warm bulb or 6500 K for daylight."""
@@ -109,6 +107,10 @@ class LightOptions(Options):
     point or a spot light, and nit for an area light.
     """
 
+    default_unit: ClassVar[type[Quantity]] = Candela
+    """The unit of a float intensity of this kind of light."""
+
+    intensity: NonNegativeFloat | Quantity = 1.0
     color: UnitIntervalVec3Type | Kelvin = (1.0, 1.0, 1.0)
     dimmer: NonNegativeFloat = 1.0
     enable_shadows: StrictBool = True
@@ -117,11 +119,6 @@ class LightOptions(Options):
         super().model_post_init(context)
         if isinstance(self.intensity, float):
             self.intensity = self.default_unit(self.intensity)
-
-    @property
-    def default_unit(self) -> type[Quantity]:
-        """The unit of a float intensity of this kind of light."""
-        return Candela
 
     @property
     def rgb(self) -> tuple[float, float, float]:
@@ -163,6 +160,8 @@ class DirectionalLight(LightOptions):
         rasterizer draws the shadows of the first 4 such lights. Defaults to True.
     """
 
+    default_unit: ClassVar[type[Quantity]] = Lux
+
     intensity: NonNegativeFloat | Lux | Nit | EV100 = 1.0
     dir: UnitVec3FType = (0.0, 0.0, -1.0)
     angular_diameter: Annotated[NonNegativeFloat, Field(le=180.0)] = 0.0
@@ -170,12 +169,8 @@ class DirectionalLight(LightOptions):
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         # The luminance of a source spanning no angle in the sky gives no illuminance
-        if isinstance(self.intensity, Nit) and self.angular_diameter < gs.EPS:
+        if isinstance(self.intensity, Nit) and self.angular_diameter <= 0.0:
             gs.raise_exception("A directional light given in nit needs a positive 'angular_diameter'.")
-
-    @property
-    def default_unit(self) -> type[Quantity]:
-        return Lux
 
     @property
     def emission(self) -> float:
@@ -297,7 +292,12 @@ class AreaShape(Options):
 
     @property
     def dimensions(self) -> tuple[float, float, float]:
-        """The size of the shape along the x, y and z axes of the light frame, in meters."""
+        """
+        The dimensions of the shape along the x, y and z axes of the light frame, in meters.
+
+        They are the full width and height of a rectangle, the radii of a disc or a sphere, and the full length of a
+        tube followed by its radii. A flat shape has no extent along z.
+        """
         raise NotImplementedError
 
     @property
@@ -441,6 +441,8 @@ class AreaLight(PositionedLight):
         Whether the light casts shadows (see DirectionalLight). Defaults to True.
     """
 
+    default_unit: ClassVar[type[Quantity]] = Nit
+
     intensity: NonNegativeFloat | Nit | Lumen | EV100 = 1.0
     shape: Rectangle | Disc | Sphere | Tube = Rectangle()
     beam: BarnDoors | Spread | None = None
@@ -450,10 +452,6 @@ class AreaLight(PositionedLight):
         super().model_post_init(context)
         if isinstance(self.beam, BarnDoors) and not isinstance(self.shape, Rectangle):
             gs.raise_exception("Barn doors fit a rectangular area light alone.")
-
-    @property
-    def default_unit(self) -> type[Quantity]:
-        return Nit
 
     @property
     def emission(self) -> float:

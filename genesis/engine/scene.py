@@ -24,7 +24,7 @@ import genesis.utils.mesh as mu
 from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light
+from genesis.engine.light import Light, LightDescription, build_lights
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -95,16 +95,17 @@ STEP_RATE_LOG_INTERVAL = 0.05
 
 @dataclasses.dataclass
 class SceneDescription:
-    """Describe one scene as it was authored: the options it was created with, and every entity and sensor added to it.
+    """Describe one scene as it was authored: its options, and every entity, sensor and light added to it.
 
-    Each entity and sensor stands as its own description (see 'EntityDescription' and 'SensorDescription'), so a scene
-    is created from this alone. A scene created from one is built by whoever loads it, with the environment layout they
-    ask for.
+    Each entity, sensor and light stands as its own description (see 'EntityDescription', 'SensorDescription' and
+    'LightDescription'), so a scene is created from this alone. A scene created from one is built by whoever loads it,
+    with the environment layout they ask for.
     """
 
     options: SceneOptions
     entities: list[EntityDescription] = dataclasses.field(default_factory=list)
     sensors: list[SensorDescription] = dataclasses.field(default_factory=list)
+    lights: list[LightDescription] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -136,9 +137,10 @@ class TrajectorySource(NamedTuple):
 
 
 def description_digest(desc: SceneDescription) -> str:
-    """Digest what a description states of the physics: its entities and every option group but the visual ones, which
-    'Scene.load' replaces. Two scenes sharing the digest allocate the same state, so a record of one restores into the
-    other. The Genesis version and sources are left out, so a record survives the code moving on.
+    """Digest what a description states of the physics: its entities, its sensors and every option group but the visual
+    ones, which 'Scene.load' replaces. The lights are left out as visual too. Two scenes sharing the digest allocate the
+    same state, so a record of one restores into the other. The Genesis version and sources are left out, so a record
+    survives the code moving on.
 
     The digest exports the description in memory, meshes included, so a scene takes it on its first save or restore
     and keeps it, and a trajectory takes it once when opened.
@@ -151,7 +153,8 @@ def description_digest(desc: SceneDescription) -> str:
         "profiling": defaults.profiling,
     }
     buffer = io.BytesIO()
-    serialization.export(buffer, {"scene": dataclasses.replace(desc, options=desc.options.model_copy(update=visual))})
+    desc = dataclasses.replace(desc, options=desc.options.model_copy(update=visual), lights=[])
+    serialization.export(buffer, {"scene": desc})
     with zipfile.ZipFile(buffer) as archive:
         manifest = json.loads(archive.read(MANIFEST_NAME))
         arrays = np.load(io.BytesIO(archive.read(ARRAY_MEMBER)))
@@ -276,7 +279,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights: list[Light] = [Light(options.to_light()) for options in self.options.vis.lights or ()]
+        self._lights = [Light(LightDescription(options.to_light())) for options in self.options.vis.lights or ()]
 
         # visualizer
         self._visualizer = Visualizer(
@@ -633,7 +636,7 @@ class Scene(BuildableMixin, RBC):
     ) -> None: ...
 
     @gs.assert_unbuilt
-    def add_light(self, options: LightOptions | None = None, *args, **kwargs) -> Light | None:
+    def add_light(self, *args, **kwargs) -> Light | None:
         """
         Add a light to every environment of the scene, which the rasterizer draws.
 
@@ -655,6 +658,7 @@ class Scene(BuildableMixin, RBC):
         light : Light
             The handle of the light.
         """
+        options = args[0] if args else kwargs.get("options")
         if isinstance(options, (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)):
             options = options.to_light()
         if not isinstance(options, LightOptions):
@@ -663,20 +667,24 @@ class Scene(BuildableMixin, RBC):
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
                     "with the options of a light, such as 'gs.lights.DirectionalLight'."
                 )
-            # The first positional argument of the legacy call is 'pos', which may be None
-            self.visualizer.add_light(*(() if "pos" in kwargs else (options, *args)), **kwargs)
+            self.visualizer.add_light(*args, **kwargs)
             return None
 
-        if args or kwargs:
+        if len(args) + len(kwargs) > 1:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
         if not isinstance(self.options.renderer, gs.renderers.Rasterizer):
             gs.logger.warning(
-                "The interactive viewer and the rasterizer camera sensors draw the lights of "
-                "'scene.add_light(options)', and the cameras of the scene ignore them. Use 'scene.add_mesh_light' with "
-                "RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
+                "The interactive viewer, the debug cameras and the rasterizer camera sensors draw the lights of "
+                "'scene.add_light(options)', and the other cameras of the scene ignore them. Use "
+                "'scene.add_mesh_light' with RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
-        light = Light(options)
+        # The scene keeps a copy, so that the options it was given may serve another light once edited
+        return self._add_light(LightDescription(options.model_copy(deep=True)))
+
+    def _add_light(self, desc: LightDescription) -> Light:
+        light = Light(desc)
         self._lights.append(light)
+        self._desc.lights.append(desc)
         return light
 
     @overload
@@ -1077,23 +1085,8 @@ class Scene(BuildableMixin, RBC):
             # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
             lights = self._lights
             if not lights and self.options.vis.lights is None:
-                lights = [Light(DEFAULT_LIGHT)]
-            color = np.empty((n_envs_, len(lights), 3), gs.np_float)
-            dimmer = np.empty((n_envs_, len(lights)), gs.np_float)
-            pos = np.zeros((n_envs_, len(lights), 3), gs.np_float)
-            quat = np.empty((n_envs_, len(lights), 4), gs.np_float)
-            dimensions = np.zeros((len(lights), 3), gs.np_float)
-            for i, light in enumerate(lights):
-                color[:, i], dimmer[:, i] = light.build(n_envs)
-                options = light.options
-                if isinstance(options, gs.lights.DirectionalLight):
-                    quat[:, i] = gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir)))
-                else:
-                    pos[:, i], quat[:, i] = options.pos, options.quat
-                if isinstance(options, gs.lights.AreaLight):
-                    dimensions[i] = options.shape.dimensions
-            lights_options = tuple(light.options for light in lights)
-            lights_record = Lights(lights_options, dimensions, color, dimmer, pos, quat)
+                lights = [Light(LightDescription(DEFAULT_LIGHT))]
+            lights_record = build_lights(lights, n_envs)
 
             # The scoped context registers before the simulator builds, so that the camera sensors building with it
             # read its lights
@@ -1979,6 +1972,8 @@ class Scene(BuildableMixin, RBC):
             updates["renderer"] = renderer
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
+        for light_desc in described.lights:
+            scene._add_light(light_desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
         for desc in described.entities:

@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
-    from genesis.options.surfaces import Surface
     from genesis.options.lights import LightOptions
+    from genesis.options.surfaces import Surface
     from genesis.typing import IndexType
 
 
@@ -867,7 +867,7 @@ class Lights(NamedTuple):
     options: "tuple[LightOptions, ...]"
     """The options of each light, in the order the scene declares them."""
     dimensions: np.ndarray
-    """The size of the shape of each area light along the x, y and z axes of its frame in meters, zeros otherwise."""
+    """The dimensions of the shape of each area light (see 'AreaShape.dimensions'), zeros for the other lights."""
     color: np.ndarray
     """The color of each light in each environment, in linear RGB."""
     dimmer: np.ndarray

@@ -95,9 +95,9 @@ class DirectionalLight(Light):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The illuminance of the light, in lux.
     """
 
@@ -119,9 +119,9 @@ class PointLight(Light):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The luminous intensity of the light, in candela.
     range : float | None, optional
         The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
@@ -155,9 +155,9 @@ class SpotLight(Light):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The luminous intensity of the light on the axis of its cone, in candela.
     inner_cone_angle : float
         The angle between the axis and the edge of the cone of full intensity, in radians.
@@ -190,9 +190,10 @@ class SpotLight(Light):
 class AreaLight(PointLight):
     """A light emitted by a surface, whose shadows are those of a point light at its center.
 
-    A surface receives the light of the shape from the point of the shape facing it, with the luminance times the area
-    of the shape projected toward the surface, divided by the squared distance plus that area over pi. This is exact on
-    the axis of a disc and stays below pi times the luminance. A flat shape emits along the -z axis of its node.
+    A surface receives the light of the shape as if it all came from the point of the shape facing it. The irradiance
+    there is that of an ellipse of the same projected area, which stays below pi times the luminance. It is exact on the
+    axis of a disc or an ellipse, and approximate for the other shapes and away from the axis. A flat shape emits along
+    the -z axis of its node.
 
     Parameters
     ----------

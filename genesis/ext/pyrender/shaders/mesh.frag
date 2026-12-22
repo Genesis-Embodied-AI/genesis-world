@@ -410,8 +410,8 @@ void main()
     for (int i = 0; i < n_lights; i++) {
         int texel = 1 + 5 * i;
         vec4 position_kind = texelFetch(lights, texel);
-        vec4 direction_scale = texelFetch(lights, texel + 1);
-        vec4 x_axis_offset = texelFetch(lights, texel + 2);
+        vec4 direction_inner = texelFetch(lights, texel + 1);
+        vec4 x_axis_outer = texelFetch(lights, texel + 2);
         vec4 range_slot_shape_area = texelFetch(lights, texel + 3);
         float range = range_slot_shape_area.x;
         int shadow_slot = int(floor(range_slot_shape_area.y + 0.5));
@@ -424,17 +424,18 @@ void main()
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
         vec3 radiance = texelFetch(lights, env_texel + 1 + i).xyz;
-        vec3 l = normalize(-1.0 * direction_scale.xyz); // Vector towards light
+        vec3 l = normalize(-1.0 * direction_inner.xyz); // Vector towards light
         float dist = 0.0;
         if (kind == 0) {
-            sky += 0.5 * radiance * max(-direction_scale.z, 0.0) / PI;
+            sky += 0.5 * radiance * max(-direction_inner.z, 0.0) / PI;
         } else if (kind == 3) {
             // An area light lights the point as a point light standing at the point of its shape facing it, with the
             // intensity of the shape seen from the point: its luminance times its area projected along the direction
-            // to the point. Dividing by the squared distance plus that area over pi keeps the irradiance below pi times
-            // the luminance, its value next to an infinite emitting plane, and makes it exact on the axis of a disc.
-            vec3 z_axis = -direction_scale.xyz;
-            mat3 light_rot = mat3(x_axis_offset.xyz, cross(z_axis, x_axis_offset.xyz), z_axis);
+            // to the point. Dividing by sqrt((d^2 + a^2) * (d^2 + b^2)) rather than the squared distance d^2, a and b
+            // being the semi-axes of an ellipse of that area, keeps the irradiance below pi times the luminance, its
+            // value next to an infinite emitting plane, and makes it exact on the axis of a disc or an ellipse.
+            vec3 z_axis = -direction_inner.xyz;
+            mat3 light_rot = mat3(x_axis_outer.xyz, cross(z_axis, x_axis_outer.xyz), z_axis);
             vec3 p = transpose(light_rot) * (frag_position - position);
             int shape = int(range_slot_shape_area.z + 0.5);
             vec3 dims = texelFetch(lights, texel + 4).xyz;
@@ -454,17 +455,26 @@ void main()
             // The direction from the shape to the point, zero for a point on the shape, which it then leaves unlit
             vec3 u = (p - closest) / max(length(p - closest), 1e-6);
             float area_seen;
+            // The squared semi-axes of the ellipse of the area seen, those of a rectangle being of the same area and
+            // proportions
+            vec2 axes_sq;
             if (shape <= 1) {
-                area_seen = range_slot_shape_area.w * max(-u.z, 0.0);
+                float cos_u = max(-u.z, 0.0);
+                area_seen = range_slot_shape_area.w * cos_u;
+                axes_sq = (shape == 0 ? 4.0 / PI : 1.0) * dims.xy * dims.xy * cos_u;
             } else if (shape == 2) {
                 area_seen = PI * dims.x * dims.y * dims.z * length(u / dims);
+                axes_sq = vec2(area_seen / PI);
             } else {
-                area_seen = 4.0 * dims.x * length(vec2(dims.y * u.z, dims.z * u.y));
+                float half_width = length(vec2(dims.y * u.z, dims.z * u.y));
+                area_seen = 4.0 * dims.x * half_width;
+                axes_sq = 4.0 / PI * vec2(dims.x * dims.x, half_width * half_width);
             }
             vec3 to_light = light_rot * closest + position - frag_position;
             dist = length(to_light);
             l = to_light / max(dist, 1e-6);
-            radiance *= area_seen / max(dist * dist + area_seen / PI, 1e-12);
+            vec2 dist_sq = dist * dist + axes_sq;
+            radiance *= area_seen / max(sqrt(dist_sq.x * dist_sq.y), 1e-12);
         } else {
             vec3 to_light = position - frag_position;
             dist = length(to_light);
@@ -478,14 +488,21 @@ void main()
             }
             if (kind == 2) {
                 // The falloff across the cone, as glTF defines it
-                float cd = clamp(dot(direction_scale.xyz, -l), 0.0, 1.0);
-                float falloff = clamp(cd * direction_scale.w + x_axis_offset.w, 0.0, 1.0);
+                vec3 from_axis = l + direction_inner.xyz;
+                float angle_sq = dot(from_axis, from_axis);
+                float inner = direction_inner.w;
+                float outer = x_axis_outer.w;
+                float falloff = angle_sq <= inner ? 1.0 : 0.0;
+                if (angle_sq > inner && angle_sq < outer) {
+                    falloff = (outer - angle_sq) / (outer - inner);
+                }
                 radiance *= falloff * falloff;
             }
         }
         vec3 res = compute_brdf(n, v, l, roughness, metallic, f0, c_diff, base_color.rgb, radiance);
 
-        // GLSL 3.30 indexes an array of samplers by a constant alone, so each loop tests its slot against the light's
+        // A slot read from a texture cannot index an array of samplers in GLSL 3.30. Each loop compares its counter to
+        // it instead, which compilers turn into constants by unrolling the loop.
         float nl = clamp(dot(n, l), 0.0, 1.0);
 #ifdef DIRECTIONAL_LIGHT_SHADOWS
         for (int s = 0; s < MAX_DIRECTIONAL_LIGHTS; s++) {
@@ -502,7 +519,8 @@ void main()
         for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
             if (shadow_kind == 1 && s == shadow_slot) {
                 vec3 light_to_frag = frag_position - position;
-                float bias = max(0.05 * (1.0 - dot(n, l)), 0.005);
+                // The depth compared is the distance to the center of an area light, which 'l' may point away from
+                float bias = max(0.05 * (1.0 + dot(n, normalize(light_to_frag))), 0.005);
                 float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
                 vec4 transmittance = texture(point_lights[s].transmittance_map, light_to_frag);
                 // The transmittance map holds the depth from the center of the light, as the shadow map does

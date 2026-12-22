@@ -54,7 +54,7 @@ void main()
 {
     vec4 world_position = M * inst_m * vec4(position, 1);
     world_position.xyz += env_offset_scale * inst_env_offset_row.xyz;
-    int row = int(inst_env_offset_row.w + 0.5) - 1;
+    env_row = int(inst_env_offset_row.w + 0.5) - 1;
     gl_Position = P * V * world_position;
 
     frag_position = world_position.xyz;
@@ -74,5 +74,4 @@ void main()
     #ifdef INST_TINT_LOC
         tint = inst_tint;
     #endif
-    env_row = row;
 }

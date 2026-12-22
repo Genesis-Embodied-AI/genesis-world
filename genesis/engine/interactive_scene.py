@@ -240,6 +240,7 @@ class InteractiveScene:
             for solver in (scene.sim.kinematic_solver, scene.sim.rigid_solver)
         ]
 
+        lights_desc = scene.desc.lights
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -354,6 +355,8 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
+                for light_desc in lights_desc:
+                    scene._add_light(light_desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.
