@@ -2645,6 +2645,68 @@ def test_surface_opacity_and_transmission(
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("debug", [False, True])
+def test_debug_view_transparency(debug, renderer, show_viewer):
+    OPACITY = 0.7
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            background_color=(0.0, 0.0, 0.0),
+            shadow=False,
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    slab = scene.add_entity(
+        gs.morphs.Box(
+            fixed=True,
+            size=(0.4, 0.75, 0.2),
+        ),
+    )
+    cube = scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, 0.05),
+                fixed=True,
+                size=(0.1, 0.1, 0.1),
+            ),
+            surface=gs.surfaces.Default(
+                color=(1.0, 0.0, 0.0),
+                opacity=OPACITY,
+            ),
+            vis=gs.options.EntityVisOptions(
+                debug=debug,
+            ),
+        ),
+    )
+    cam = scene.add_camera(res=(64, 64), pos=(0.0, -1.0, 0.45), lookat=(0.0, 0.0, 0.05), fov=45, debug=True)
+    scene.build()
+
+    # Sliding the slab underneath the cube reverses their centre depths without changing which surface is in front.
+    colors = []
+    for y in (-0.1, 0.1):
+        slab.set_pos((0.0, y, -0.1))
+        colors.append(tensor_to_array(cam.render()[0])[30:34, 30:34])
+    assert_equal(colors[0], colors[1])
+
+    # The cube must also remain visible inside the translucent collision mesh.
+    slab.set_pos((0.0, 0.1, 0.05))
+    nested = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    cube.set_pos((1.0, 0.0, 0.05))
+    slab_only = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    assert (nested != slab_only).any(axis=-1).all()
+    if not debug:
+        assert (colors[0][..., :1] > colors[0][..., 1:]).all()
+        slab.set_pos((0.0, 0.1, -0.1))
+        behind = tensor_to_array(cam.render()[0])[30:34, 30:34]
+        # The rasterizer rounds the composited colour to the nearest 8-bit value.
+        assert_allclose(colors[0], (255 * OPACITY, 0, 0) + (1 - OPACITY) * behind, atol=1)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     RES = 64
     CENTRE = slice(RES // 2 - 3, RES // 2 + 3)
@@ -2899,7 +2961,11 @@ def test_double_sided_opacity(transmission, renderer, show_viewer):
         surface=gs.surfaces.Water(color=BLUE) if transmission else gs.surfaces.Default(color=BLUE, opacity=OPACITY),
     )
     # Opposite views exchange the near and far faces without changing the order of the mesh triangles.
-    cameras = [scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30) for x in (-2.0, 2.0)]
+    # A debug camera showing the visual meshes must blend their surfaces just like a regular camera.
+    cameras = [
+        scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30, debug=debug)
+        for x, debug in ((-2.0, False), (2.0, True))
+    ]
     scene.build()
 
     for camera in cameras:
