@@ -21,8 +21,17 @@ from genesis.typing import (
 
 from .options import Options, Quantity
 
+XYZ_TO_RGB = np.array(
+    (
+        (3.2404542, -1.5371385, -0.4985314),
+        (-0.9692660, 1.8760108, 0.0415560),
+        (0.0556434, -0.2040259, 1.0572252),
+    )
+)
+"""The matrix turning CIE XYZ tristimulus values into linear sRGB, whose white point is D65."""
 
-# --- Units and color temperature
+
+# ============================== Units and color temperature ==============================
 
 
 class Lux(Quantity):
@@ -72,31 +81,25 @@ class Kelvin(Quantity):
         It follows the cubic fit of the Planckian locus by Kim et al. (2002). A channel outside the sRGB gamut, the blue
         at the lowest temperatures, is clipped to 0.
         """
-        t_inv = 1e3 / self.value
+        # The chromaticity (x, y) of the black body, x being a cubic polynomial of 1000 / T and y one of x
         if self.value <= 4000.0:
-            x = ((-0.2661239 * t_inv - 0.2343589) * t_inv + 0.8776956) * t_inv + 0.179910
+            x_coeffs = (-0.2661239, -0.2343589, 0.8776956, 0.179910)
         else:
-            x = ((-3.0258469 * t_inv + 2.1070379) * t_inv + 0.2226347) * t_inv + 0.240390
+            x_coeffs = (-3.0258469, 2.1070379, 0.2226347, 0.240390)
         if self.value <= 2222.0:
-            y = ((-1.1063814 * x - 1.34811020) * x + 2.18555832) * x - 0.20219683
+            y_coeffs = (-1.1063814, -1.34811020, 2.18555832, -0.20219683)
         elif self.value <= 4000.0:
-            y = ((-0.9549476 * x - 1.37418593) * x + 2.09137015) * x - 0.16748867
+            y_coeffs = (-0.9549476, -1.37418593, 2.09137015, -0.16748867)
         else:
-            y = ((3.0817580 * x - 5.87338670) * x + 3.75112997) * x - 0.37001483
-        # The tristimulus values of unit luminance, then the linear sRGB primaries under the D65 white point
-        xyz = np.array((x / y, 1.0, (1.0 - x - y) / y))
-        xyz_to_rgb = np.array(
-            (
-                (3.2404542, -1.5371385, -0.4985314),
-                (-0.9692660, 1.8760108, 0.0415560),
-                (0.0556434, -0.2040259, 1.0572252),
-            )
-        )
-        rgb = np.clip(xyz_to_rgb @ xyz, 0.0, None)
+            y_coeffs = (3.0817580, -5.87338670, 3.75112997, -0.37001483)
+        x = np.polyval(x_coeffs, 1000.0 / self.value)
+        y = np.polyval(y_coeffs, x)
+
+        rgb = np.clip(XYZ_TO_RGB @ (x / y, 1.0, (1.0 - x - y) / y), 0.0, None)
         return tuple((rgb / rgb.max()).tolist())
 
 
-# --- Lights
+# ============================== Lights ==============================
 
 
 class LightOptions(Options):
@@ -284,7 +287,7 @@ class SpotLight(PositionedLight):
         return super().emission
 
 
-# --- Area shapes
+# ============================== Area shapes ==============================
 
 
 class AreaShape(Options):
@@ -382,7 +385,7 @@ class Tube(AreaShape):
         return self.length * np.pi * (3.0 * (a + b) - np.sqrt((3.0 * a + b) * (a + 3.0 * b)))
 
 
-# --- Beam controls
+# ============================== Beam controls ==============================
 
 
 class BeamControl(Options):
