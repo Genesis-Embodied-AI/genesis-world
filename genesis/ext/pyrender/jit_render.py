@@ -716,8 +716,9 @@ class JITRenderer:
                 poses[:, :3, 3] += self.envs_offset[0]
             self.lights_pos[:, i] = poses[:, :3, 3]
             if isinstance(light, PointLight):
-                # Each face of the cube map sees a right angle of the scene from the light
-                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.1, zfar=25.0, aspect_ratio=1.0).get_projection_matrix()
+                # Each face of the cube map sees a right angle of the scene from the light. Its near plane costs no
+                # precision, since the fragments write their own depth (see mesh_depth.frag).
+                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.001, aspect_ratio=1.0).get_projection_matrix()
                 faces_view = np.tile(np.eye(4), (n_shadow_envs, 6, 1, 1))
                 faces_view[..., :3, :3] = CUBE_MAP_FACES_ROT
                 faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, self.lights_pos[:, i])
