@@ -676,6 +676,70 @@ def test_film_compression_onset(show_viewer):
 
 
 @pytest.mark.required
+def test_fluid_rigid_momentum_conservation(show_viewer, tol):
+    SPACING = 0.003
+    SIDE = 7 * SPACING
+    WIDTH = 11 * SPACING
+    SPEED = 1.5
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.002,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=SPACING,
+            lower_bound=(-0.1, -0.1, -0.1),
+            upper_bound=(0.1, 0.1, 0.1),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.06, -0.14, 0.05),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    plate = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(WIDTH, WIDTH, 2 * SPACING),
+        ),
+        material=gs.materials.Rigid(
+            rho=100.0,
+            coup_friction=0.0,
+        ),
+    )
+    water = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5 * SIDE + 4 * SPACING),
+            size=(SIDE,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+            surface_tension=0.0,
+        ),
+    )
+    scene.build(n_envs=2)
+    pos = water.get_particles_pos()
+    pos[1, :, 0] += 1.5 * SPACING
+    water.set_particles_pos(pos)
+    water.set_velocity((0.0, 0.0, -SPEED))
+
+    mass = water.get_mass()
+    momentum = mass[:, None] * water.get_particles_vel().mean(dim=1)
+    energy = 0.5 * mass * SPEED**2
+    for _ in range(10):
+        scene.step()
+        vel = water.get_particles_vel()
+        total = mass[:, None] * vel.mean(dim=1) + plate.get_mass() * plate.get_vel()
+        assert_allclose((total - momentum) / (mass[:, None] * SPEED), 0.0, tol=tol)
+        kinetic = 0.5 * mass * vel.square().sum(dim=-1).mean(dim=1) + plate.get_kinetic_energy()
+        assert (kinetic <= (1.0 + tol) * energy).all()
+    assert (plate.get_vel()[:, 2] < 0.0).all()
+    assert plate.get_ang()[1, 1] > 0.0
+
+
+@pytest.mark.required
 def test_pressure_moment_arm(show_viewer):
     SIDE = 0.036
     SPACING = 0.003
@@ -837,7 +901,7 @@ def test_contact_impulse_isolation(show_viewer, tol):
 @pytest.mark.required
 # The isolated drop and the row drain at different time scales and need different time steps.
 @pytest.mark.parametrize("n_drops, gap, dt, rho", [(1, 0.0035, 0.0005, 10000.0), (5, 0.0042, 0.002, 917.0)])
-def test_film_drainage_energy_balance(n_drops, gap, dt, rho, show_viewer):
+def test_film_drainage_energy_balance(n_drops, gap, dt, rho, show_viewer, tol):
     PARTICLE_SIZE = 0.003
     SIDE = 0.02
     SPEED = 0.2
@@ -898,15 +962,16 @@ def test_film_drainage_energy_balance(n_drops, gap, dt, rho, show_viewer):
     for x, box, drop in pairs:
         drop.set_particles_pos([[[x + SIDE / 2 - offset, y_i, gap / 2] for y_i in y] for offset in offsets])
         box.set_dofs_velocity([0.0, 0.0, -SPEED, 0.0, 0.0, 0.0])
-    for _ in range(12):
+    for _ in range(20):
         scene.step()
+        for _, box, drop in pairs:
+            # Twice the kinetic energy per unit box mass, including rotation about the box center.
+            box_speed_sq = box.get_vel().square().sum(dim=-1) + SIDE**2 / 6 * box.get_ang().square().sum(dim=-1)
+            drop_speed_sq = drop.get_particles_vel().square().sum(dim=-1).mean(dim=-1)
+            assert (box_speed_sq + (drop.get_mass() / box.get_mass()) * drop_speed_sq <= (1.0 + tol) * SPEED**2).all()
 
-    for x, box, drop in pairs:
-        assert (drop.get_particles_pos()[:, :, 0] > x + SIDE / 2).all()
-        # Twice the kinetic energy per unit box mass, including rotation about the box center
-        box_speed_sq = box.get_vel().square().sum(dim=-1) + SIDE**2 / 6 * box.get_ang().square().sum(dim=-1)
-        drop_speed_sq = drop.get_particles_vel().square().sum(dim=-1).mean(dim=-1)
-        assert (box_speed_sq + (drop.get_mass() / box.get_mass()) * drop_speed_sq <= SPEED**2).all()
+    for x, _, drop in pairs:
+        assert (drop.get_particles_pos()[..., 0] > x + SIDE / 2).all()
 
 
 @pytest.mark.required
@@ -1014,12 +1079,14 @@ def test_impact_reset_and_replay_determinism(rigid_contact, show_viewer, tmp_pat
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("dt", [0.0005, 0.002])
-def test_film_pressure_transmission(dt, show_viewer, tol):
+@pytest.mark.parametrize("n_layers, dt", [(1, 0.0005), (2, 0.0005), (2, 0.002)])
+def test_film_pressure_transmission(n_layers, dt, show_viewer, tol):
     SPACING = 0.003
     SIDE = 0.02
     SPEED = 0.2
-    GAP = 2 * SPACING
+    # Start a single layer narrower than a free drop, with enough clearance that the particles cannot strike
+    # either plate in the first step. Only the pressure in the film can slow down the lid.
+    GAP = (1.125 if n_layers == 1 else n_layers) * SPACING
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=dt,
@@ -1052,36 +1119,43 @@ def test_film_pressure_transmission(dt, show_viewer, tol):
             size=(SIDE,) * 3,
         ),
         material=gs.materials.Rigid(
-            rho=917.0,
+            rho=50.0,
         ),
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0, 0.0, 0.04),
-            size=(6 * SPACING, 6 * SPACING, GAP),
+            size=(3 * SPACING, 3 * SPACING, n_layers * SPACING),
         ),
         material=gs.materials.SPH.Liquid(
             mu=0.0,
             surface_tension=0.0,
         ),
     )
-    scene.build(n_envs=3)
+    scene.build(n_envs=4)
 
-    # Fill the slit in the last two environments. Move the top layer aside in the first one, leaving an air gap wider
-    # than the entire lid travel.
+    # Leave an air gap in the first environment. In the last, load one corner so that the torques reinforce
+    # each other. The light lid makes its angular response significant in a single step.
     pos = liquid.get_particles_pos()
     pos[:, :, 2] -= 0.04 - GAP / 2
-    upper = pos[0, :, 2] > GAP / 2
+    upper = pos[0, :, 2] > GAP - SPACING
     pos[0, upper, 0] += 0.035
     pos[0, upper, 2] += 0.015
+    # Leave the outer row half a millimeter inside the lid.
+    pos[3, :, :2] += SIDE / 2 - SPACING - 0.0005
     liquid.set_particles_pos(pos)
-    speeds = (SPEED, SPEED, 0.5 * SPEED)
+    speeds = (SPEED, SPEED, 0.5 * SPEED, SPEED)
     lid.set_dofs_velocity([[0.0, 0.0, -speed, 0.0, 0.0, 0.0] for speed in speeds])
     scene.step()
 
-    # With no initial compression the first acoustic impulse in a filled slit is proportional to the closing speed. A
-    # spherical contact patch instead shrinks with the speed and loses the linear response at first touch.
+    # The lid supplies all the energy. Its first impulse must slow it down even if it rebounds.
     vel = lid.get_vel()
+    assert -SPEED < vel[1, 2] < SPEED
+    ang = lid.get_ang()[3]
+    assert ang[0] > 0.0 and ang[1] < 0.0
+    assert vel[3].square().sum() + SIDE**2 / 6 * ang.square().sum() <= (1.0 + tol) * SPEED**2
+
+    # Pressure acts over the wetted area. Using the contact patch of a sphere makes the impulse quadratic in speed.
     # The finite step changes the gap during compression, so allow 1% departure from the initial linear response.
     assert_allclose(vel[1, 2] + SPEED, 2.0 * vel[2, 2] + SPEED, rtol=0.01)
 
@@ -1096,7 +1170,8 @@ def test_film_pressure_transmission(dt, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_multiwall_contact_resolution(show_viewer, tol):
+@pytest.mark.parametrize("single_mesh", [False, True])
+def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
     PARTICLE_SIZE = 0.02
     GAP = 0.4 * PARTICLE_SIZE
     scene = gs.Scene(
@@ -1118,17 +1193,36 @@ def test_multiwall_contact_resolution(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    for size, pos in (
-        ((0.04, 0.36, 0.36), (-0.02, 0.0, 0.0)),
-        ((0.36, 0.36, 0.04), (0.0, 0.0, -0.02)),
-    ):
+    if single_mesh:
+        # A joined corner has one pressure gradient but two independent contact normals.
+        corner = trimesh.creation.extrude_triangulation(
+            vertices=np.array([[-0.04, -0.04], [0.18, -0.04], [0.18, 0.0], [0.0, 0.0], [0.0, 0.18], [-0.04, 0.18]]),
+            faces=np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]]),
+            height=0.36,
+        )
+        corner.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        corner.apply_translation([0.0, 0.18, 0.0])
         scene.add_entity(
-            morph=gs.morphs.Box(
-                pos=pos,
+            morph=gs.morphs.MeshSet(
+                files=(corner,),
                 fixed=True,
-                size=size,
+                convexify=False,
+                align=False,
+                watertighten=None,
             ),
         )
+    else:
+        for size, pos in (
+            ((0.04, 0.36, 0.36), (-0.02, 0.0, 0.0)),
+            ((0.36, 0.36, 0.04), (0.0, 0.0, -0.02)),
+        ):
+            scene.add_entity(
+                morph=gs.morphs.Box(
+                    pos=pos,
+                    fixed=True,
+                    size=size,
+                ),
+            )
     drops = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.08, 0.0, 0.08),
@@ -1153,6 +1247,12 @@ def test_multiwall_contact_resolution(show_viewer, tol):
         assert_allclose(drops.get_particles_vel(), expected, atol=tol)
         positions = positions.flip(0)
         expected = expected.flip(0)
+
+    # Sliding into the corner along one wall must not launch the liquid away from it.
+    drops.set_particles_pos([[GAP, -0.06, GAP], [GAP, 0.06, GAP]])
+    drops.set_particles_vel([[-0.5, 0.2, 0.0], [0.0, -0.2, -0.5]])
+    scene.step()
+    assert_allclose(drops.get_particles_vel(), [[0.0, 0.2, 0.0], [0.0, -0.2, 0.0]], tol=tol)
 
     # A drop can start outside the contact layer and still cross a face in one step. Only the first drop reaches the
     # floor. Keep the tangential displacement of both.
@@ -1184,10 +1284,11 @@ def test_multiwall_contact_resolution(show_viewer, tol):
 )
 def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_viewer, tol):
     SPACING = 0.01
+    GRAVITY = 9.81
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.003,
-            gravity=(0.0, 0.0, 0.0),
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
         sph_options=gs.options.SPHOptions(
             particle_size=SPACING,
@@ -1240,32 +1341,40 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
         )
         pairs.append((plate, drop))
 
-    scene.build(n_envs=2)
+    scene.build(n_envs=3)
     for plate, drop in pairs:
-        plate.set_dofs_velocity([0.0, 0.0, 0.4, 0.0, 0.0, 0.0])
+        plate.set_dofs_velocity([0.0, 0.0, 0.4, 0.0, 0.0, 0.0], envs_idx=slice(0, 2))
         pos = drop.get_particles_pos()
         pos[1, :, 0] += offset
-        pos[..., 2] = height
+        pos[:2, :, 2] = height
+        # The last plate and its liquid fall freely together, already within the contact layer.
+        pos[2, :, 2] = 0.004 + 0.45 * SPACING
         drop.set_particles_pos(pos)
-        drop.set_velocity((0.3, 0.0, -speed))
+        drop.set_velocity((0.3, 0.0, -speed), envs_idx=slice(0, 2))
 
     scene.step()
     for plate, drop in pairs:
-        mass_ratio = drop.get_mass() / plate.get_mass()
-        velocities = drop.get_particles_vel()
+        mass_ratio = (drop.get_mass() / plate.get_mass())[:2]
         assert (drop.get_particles_pos()[..., 2] > plate.get_pos()[:, None, 2] + 0.004).all()
-        relative_momentum = plate.get_vel()[:, 2] - 0.4 + mass_ratio * (velocities[..., 2].mean(dim=1) + speed)
-        assert_allclose(relative_momentum / (1.0 + mass_ratio), 0.0, atol=tol)
+        # In a freely falling frame gravity produces neither relative motion nor a pressure load.
+        velocities = drop.get_particles_vel()
+        plate_vel = plate.get_vel()
+        velocities[..., 2] += GRAVITY * scene.dt
+        plate_vel[:, 2] += GRAVITY * scene.dt
+        assert_allclose(velocities[2], 0.0, tol=tol)
+        assert_allclose(plate_vel[2], 0.0, tol=tol)
+        relative_momentum = plate_vel[:2, 2] - 0.4 + mass_ratio * (velocities[:2, :, 2].mean(dim=1) + speed)
+        assert_allclose(relative_momentum / (1.0 + mass_ratio), 0.0, tol=tol)
         if n_drops == 1:
             inertia_per_mass = (width**2 + 0.008**2) / 12.0
             arm = torch.tensor([0.0, offset], dtype=gs.tc_float, device=gs.device)
             delta_vel = (speed + 0.4) / (1.0 + mass_ratio * (1.0 + arm.square() / inertia_per_mass))
-            assert_allclose(velocities[:, 0, 0], 0.3, tol=tol)
-            assert_allclose(velocities[:, 0, 1], 0.0, atol=tol)
-            assert_allclose(velocities[:, 0, 2], -speed + delta_vel, tol=tol)
-            assert_allclose(plate.get_ang()[:, 1] * inertia_per_mass, arm * mass_ratio * delta_vel, atol=tol)
+            assert_allclose(velocities[:2, 0, 0], 0.3, tol=tol)
+            assert_allclose(velocities[:2, 0, 1], 0.0, atol=tol)
+            assert_allclose(velocities[:2, 0, 2], -speed + delta_vel, tol=tol)
+            assert_allclose(plate.get_ang()[:2, 1] * inertia_per_mass, arm * mass_ratio * delta_vel, atol=tol)
         else:
-            speed_sq = plate.get_vel().square().sum(dim=-1) + mass_ratio * velocities.square().sum(dim=-1).mean(dim=1)
+            speed_sq = plate_vel[:2].square().sum(dim=-1) + mass_ratio * velocities[:2].square().sum(dim=-1).mean(dim=1)
             assert (speed_sq <= 0.4**2 + mass_ratio * (speed**2 + 0.3**2)).all()
 
 

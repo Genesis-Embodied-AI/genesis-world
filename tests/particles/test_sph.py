@@ -45,6 +45,11 @@ def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
     scene.build(n_envs=n_envs)
     pos = liquid.get_particles_pos()
     vel = liquid.get_particles_vel(envs_idx=n_envs - 1)[0]
+    if n_envs > 2:
+        # A small pure shear preserves volume. A liquid at rest must not respond to it as compression.
+        pos[1, :, 0] *= 1.01
+        pos[1, :, 1] /= 1.01
+        liquid.set_particles_pos(pos[1:2], envs_idx=1)
     # Shear one quadrant in the last environment. Internal stresses must preserve the initial linear momentum.
     vel[(pos[-1, :, 0] < 0.0) & (pos[-1, :, 2] > 0.0), 0] = 1.0
     liquid.set_particles_vel(vel, envs_idx=n_envs - 1)
@@ -209,6 +214,88 @@ def test_divergence_projection(max_iters, show_viewer, tol):
     mixed = liquid.get_particles_vel()
     assert_allclose(mixed[0], projected[0], atol=tol * PARTICLE_SIZE)
     assert_equal(mixed[1], vel[1])
+
+
+@pytest.mark.required
+def test_liquid_impact_energy_balance(show_viewer, tol):
+    PARTICLE_SIZE = 0.003
+    DT = 0.002
+    N_STEPS = 10
+    GAP = 1.5 * PARTICLE_SIZE
+    WALL_Y = -0.05
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.05, WALL_Y, -0.05),
+            upper_bound=(0.05,) * 3,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.03, -0.05, 0.01),
+            camera_lookat=(0.0, 0.0, 0.0),
+            camera_fov=30,
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(5 * PARTICLE_SIZE, 5 * PARTICLE_SIZE, 2 * PARTICLE_SIZE),
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+            surface_tension=0.0,
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, WALL_Y, -0.006),
+            size=(0.04, 0.04, 0.012),
+            fixed=True,
+        ),
+    )
+    drops = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, WALL_Y + 0.012, 0.012),
+            size=(3 * PARTICLE_SIZE, PARTICLE_SIZE, PARTICLE_SIZE),
+        ),
+        material=liquid.material,
+    )
+    scene.build(n_envs=3)
+    # Two sheets approach fast enough to close the gap in one step. The opposing particles can line up,
+    # graze one another or meet the center of a cell. Initially neither sheet stores compression energy.
+    pos = liquid.get_particles_pos()
+    side = pos[..., 2].sign()
+    offsets = pos.new_tensor([0.0, 0.25, 0.5])
+    pos[..., :2] += 0.5 * PARTICLE_SIZE * side[..., None] * offsets[:, None, None]
+    pos[..., 2] = 0.5 * GAP * side
+    vel = torch.zeros_like(pos)
+    vel[..., 2] = -0.5 * GAP / DT * side
+    liquid.set_particles_pos(pos)
+    liquid.set_particles_vel(vel)
+    energy_sheets = vel.square().sum(dim=(1, 2))
+
+    # Three drops converge along a fixed wall at the edge of the domain. The walls do no work, and the
+    # drops approach from beyond the rest spacing, so neither group can gain kinetic energy.
+    row = drops.get_particles_pos()
+    clearance = PARTICLE_SIZE * row.new_tensor([0.125, 0.25, 0.5])
+    row[..., 0] *= GAP / PARTICLE_SIZE
+    row[..., 1] = WALL_Y + clearance[:, None]
+    row[..., 2] = clearance[:, None]
+    velocity = torch.zeros_like(row)
+    velocity[..., 0] = -row[..., 0].sign() * (GAP - PARTICLE_SIZE) / (N_STEPS * DT)
+    drops.set_particles_pos(row)
+    drops.set_particles_vel(velocity)
+    energy_drops = velocity.square().sum(dim=(1, 2))
+    for _ in range(N_STEPS):
+        scene.step()
+        for entity, energy in ((liquid, energy_sheets), (drops, energy_drops)):
+            assert (entity.get_particles_vel().square().sum(dim=(1, 2)) <= (1.0 + tol) * energy).all()
 
 
 @pytest.mark.required
@@ -644,7 +731,52 @@ def test_wall_pressure_isolation(show_viewer, tol):
 
 
 @pytest.mark.required
-def test_thin_sheet_cohesion(show_viewer, tol):
+def test_surface_tension_momentum_conservation(show_viewer, tol):
+    PARTICLE_SIZE = 0.003
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.002,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.03,) * 3,
+            upper_bound=(0.03,) * 3,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.025, -0.025, 0.02),
+            camera_lookat=(0.0, 0.0, 0.0),
+            camera_fov=25,
+        ),
+        show_viewer=show_viewer,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(3 * PARTICLE_SIZE,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(
+            mu=0.0,
+        ),
+    )
+    scene.build()
+    # Break the symmetry of the drop so an unbalanced capillary force or torque cannot cancel by symmetry.
+    pos = liquid.get_particles_pos()
+    pos[pos.sum(dim=1).argmax()] += PARTICLE_SIZE * pos.new_tensor([0.1, 0.2, -0.05])
+    liquid.set_particles_pos(pos)
+    speed = (liquid.material.surface_tension / (liquid.material.rho * PARTICLE_SIZE)) ** 0.5
+    for _ in range(10):
+        scene.step()
+        pos = liquid.get_particles_pos() / PARTICLE_SIZE
+        vel = liquid.get_particles_vel() / speed
+        assert_allclose(vel.mean(dim=0), 0.0, tol=tol)
+        assert_allclose(torch.linalg.cross(pos, vel).mean(dim=0), 0.0, tol=tol)
+
+
+@pytest.mark.required
+def test_surface_tension_traction(show_viewer, tol):
     PARTICLE_SIZE = 0.003
     DT = 0.0005
     TENSION = 0.0728
@@ -683,23 +815,48 @@ def test_thin_sheet_cohesion(show_viewer, tol):
         )
         for density, z in zip(DENSITIES, (-0.01, 0.01))
     ]
-    scene.build(n_envs=2)
-    # Opposite surface normals give zero curvature. In the first environment the pair shares an interface, in the second
-    # it is out of kernel range.
+    sheets = [
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, height),
+                size=(16 * PARTICLE_SIZE, 12 * PARTICLE_SIZE, layers * PARTICLE_SIZE),
+            ),
+            material=drop.material,
+        )
+        for layers, height, drop in zip((1, 2), (0.012, 0.021), drops)
+    ]
+    scene.build(n_envs=3)
+    # A pair at one spacing, a separated pair, and an inclined pair beside a frictionless wall.
     direction = np.array([0.6, 0.8, 0.0])
-    offset = PARTICLE_SIZE * np.array([0.5, 1.5])[:, None, None] * direction
+    offset = PARTICLE_SIZE * np.stack((0.5 * direction, 1.5 * direction, [0.0, 0.3, 0.4]))
+    center = np.zeros_like(offset)
+    center[2, 2] = -0.03 + 0.9 * PARTICLE_SIZE
     for drop, sign in zip(drops, (-1, 1)):
-        drop.set_particles_pos(sign * offset)
+        drop.set_particles_pos((center + sign * offset)[:, None, :])
+    masks = []
+    for sheet in sheets:
+        pos = sheet.get_particles_pos()
+        masks.append((pos[..., 0] > 0) & (pos[..., 1].abs() < 2 * PARTICLE_SIZE))
     scene.step()
+
+    # Each free face transmits one surface tension across the cut, even when both share one particle layer.
+    # Measure the inward momentum of the right half away from the side edges.
+    for sheet, mask, density in zip(sheets, masks, DENSITIES):
+        impulse = -density * PARTICLE_SIZE**3 * (sheet.get_particles_vel()[..., 0] * mask).sum(dim=1)
+        assert_allclose(impulse / (DT * 4 * PARTICLE_SIZE), 2 * TENSION, tol=tol)
 
     # For a cubic kernel of radius R the missing half-space integral per area is 31 R / 280, and |grad W(R/2)| times the
     # particle volume is 1.5 / (pi R).
     radius = 2 * PARTICLE_SIZE
     impulse_density = DT * 2 * TENSION * 280 / (31 * radius) * 1.5 / (np.pi * radius)
+    momentum = np.zeros(2)
     for drop, density, sign in zip(drops, DENSITIES, (1, -1)):
         velocity = tensor_to_array(drop.get_particles_vel())[:, 0]
         assert_allclose(velocity[0], sign * impulse_density / density * direction, tol=tol)
         assert_allclose(velocity[1], 0.0, tol=tol)
+        momentum += density * velocity[2, :2]
+    # The wall can exert a normal force but supplies no tangential impulse.
+    assert_allclose(momentum / impulse_density, 0.0, tol=tol)
 
 
 @pytest.mark.required
