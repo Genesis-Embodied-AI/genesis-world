@@ -116,8 +116,9 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
     DFSPH convergence and divergence line search per pressure group and environment.
 
     Each connected component of neighboring liquid entities takes an independent pressure step. Its smallest entity
-    index identifies it in both solves. Each component has three exact sums for residual, compression work and squared
-    correction. Serial execution uses scalar sums.
+    index identifies it in both solves. The divergence line search sums work and squared correction separately. The
+    residual pass splits its contributions between the two accumulators to reduce contention. Each pass reads and
+    clears both sums before the next begins. Serial execution uses scalar sums.
     """
 
     sums: ExactSums = field(opt_in=True)
@@ -366,9 +367,9 @@ class SPHSolver(ParticleSolver):
                 sizes,
                 workers=min(self.n_envs_, 2 ** (max_workers.bit_length() - 1)),
                 neighbor_lanes=2**self.sph_config.log2_n_neighbor_lanes,
-                # The residual, compression work and squared velocity correction each have one slot
+                # The line search and residual pass each consume their sums before the next pass begins.
                 sph_entities=len(self.entities),
-                exact_sum_slots=3 * len(self.entities),
+                exact_sum_slots=2 * len(self.entities),
                 exact_sum_bins=3,
                 **hash_grid_sizes(math.prod(self._hash_grid_res)),
             ),
@@ -1759,7 +1760,7 @@ def func_store_density_error(
         err = rho0 * qd.abs(rhodot)
     if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
         if qd.static(sph_config.has_exact_sums):
-            func_exact_sum_add(i_s=3 * i_g, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
+            func_exact_sum_add(i_s=2 * i_g + i_p_ % 2, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
             qd.atomic_add(sph_state.envs_solve.err_sum[i_g, i_b], err)
 
@@ -2010,7 +2011,7 @@ def func_solver_iteration(
                     for i_sum in range(2):
                         value = qd.select(i_sum == 0, work, norm_sq)
                         func_exact_sum_add(
-                            i_s=3 * i_g + i_sum + 1, i_b=i_b, value=value, exact_sums=sph_state.envs_solve.sums
+                            i_s=2 * i_g + i_sum, i_b=i_b, value=value, exact_sums=sph_state.envs_solve.sums
                         )
                 else:
                     qd.atomic_add(sph_state.envs_solve.compression_work[i_g, i_b], work)
@@ -2024,9 +2025,7 @@ def func_solver_iteration(
                 norm_sq = gs.qd_float(0.0)
                 if qd.static(sph_config.has_exact_sums):
                     for i_sum in range(2):
-                        value = func_exact_sum_take(
-                            i_s=3 * i_g + i_sum + 1, i_b=i_b, exact_sums=sph_state.envs_solve.sums
-                        )
+                        value = func_exact_sum_take(i_s=2 * i_g + i_sum, i_b=i_b, exact_sums=sph_state.envs_solve.sums)
                         if i_sum == 0:
                             work = value
                         else:
@@ -2102,7 +2101,7 @@ def func_update_convergence(
                 err_tol = sph_info.density_err_tol[None]
             err = gs.qd_float(0.0)
             if qd.static(sph_config.has_exact_sums):
-                err = func_exact_sum_take(i_s=3 * i_g, i_b=i_b, exact_sums=sph_state.envs_solve.sums)
+                err = func_exact_sum_take(i_s=2 * i_g, i_b=i_b, exact_sums=sph_state.envs_solve.sums, n_slots=2)
             else:
                 err = sph_state.envs_solve.err_sum[i_g, i_b]
                 sph_state.envs_solve.err_sum[i_g, i_b] = 0.0

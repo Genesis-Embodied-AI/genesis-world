@@ -451,23 +451,28 @@ def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
 
 
 @qd.func
-def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
+def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums, n_slots: qd.template() = 1):
     """
-    Return the sum of a slot of exact sums, from the highest bin down, and empty the slot for the next sum.
+    Sum and clear consecutive slots from the highest bin down. Combine their counts before rounding to float.
 
     The sum is 'inf' or 'nan' if a term was, for the reader to detect.
     """
     total = gs.qd_float(0.0)
     for i_bin_ in range(exact_sums.bins_unit.shape[0]):
         i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
-        count = (qd.cast(exact_sums.bins_hi[i_s, i_bin, i_b], qd.i64) << 32) | qd.cast(
-            qd.cast(exact_sums.bins_lo[i_s, i_bin, i_b], qd.u32), qd.i64
-        )
+        count = qd.i64(0)
+        for i_slot in qd.static(range(n_slots)):
+            i_part = i_s + i_slot
+            count = count + (
+                (qd.cast(exact_sums.bins_hi[i_part, i_bin, i_b], qd.i64) << 32)
+                | qd.cast(qd.cast(exact_sums.bins_lo[i_part, i_bin, i_b], qd.u32), qd.i64)
+            )
+            exact_sums.bins_lo[i_part, i_bin, i_b] = 0
+            exact_sums.bins_hi[i_part, i_bin, i_b] = 0
         # Adding zero for empty bins lets fast math reassociate the sum and lose small terms before cancellation
         if count != 0:
             total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
-        exact_sums.bins_lo[i_s, i_bin, i_b] = 0
-        exact_sums.bins_hi[i_s, i_bin, i_b] = 0
-    total = total + exact_sums.slots_nonfinite[i_s, i_b]
-    exact_sums.slots_nonfinite[i_s, i_b] = 0.0
+    for i_slot in qd.static(range(n_slots)):
+        total = total + exact_sums.slots_nonfinite[i_s + i_slot, i_b]
+        exact_sums.slots_nonfinite[i_s + i_slot, i_b] = 0.0
     return total
