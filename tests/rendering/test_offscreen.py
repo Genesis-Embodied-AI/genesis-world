@@ -2899,7 +2899,11 @@ def test_double_sided_opacity(transmission, renderer, show_viewer):
         surface=gs.surfaces.Water(color=BLUE) if transmission else gs.surfaces.Default(color=BLUE, opacity=OPACITY),
     )
     # Opposite views exchange the near and far faces without changing the order of the mesh triangles.
-    cameras = [scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30) for x in (-2.0, 2.0)]
+    # A debug camera showing the visual meshes must blend their surfaces just like a regular camera.
+    cameras = [
+        scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30, debug=debug)
+        for x, debug in ((-2.0, False), (2.0, True))
+    ]
     scene.build()
 
     for camera in cameras:

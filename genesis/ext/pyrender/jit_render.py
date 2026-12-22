@@ -102,6 +102,7 @@ GL_FLOAT = load_const("GL_FLOAT")
 GL_ARRAY_BUFFER = load_const("GL_ARRAY_BUFFER")
 GL_STREAM_DRAW = load_const("GL_STREAM_DRAW")
 
+ViewFlags_DEBUG = ViewFlags.DEBUG
 RenderFlags_DEPTH_ONLY = RenderFlags.DEPTH_ONLY
 RenderFlags_RET_DEPTH = RenderFlags.RET_DEPTH
 RenderFlags_SEG = RenderFlags.SEG
@@ -1059,6 +1060,7 @@ class JITRenderer:
                 nb.float32[:],
                 nb.boolean[:],
                 nb.boolean[:],
+                nb.int8[:],
                 nb.boolean[:],
                 nb.boolean[:],
                 nb.boolean[:],
@@ -1122,6 +1124,7 @@ class JITRenderer:
             ior,
             is_blended,
             is_wireframe,
+            views,
             is_reflective_floor,
             is_marker,
             is_env_filtered,
@@ -1214,10 +1217,12 @@ class JITRenderer:
                     is_wireframe_drawn = not is_wireframe_drawn
                 is_wireframe_drawn = is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME
 
-                # Shared wireframe edges need depth writes so adjacent triangles blend each edge only once.
+                # Depth keeps adjacent triangles from blending a shared wireframe edge twice. Debug geometry
+                # needs it too, or a collision floor drawn after a body can paint over the body at contact.
+                writes_depth = is_wireframe_drawn or views[i_p] == ViewFlags_DEBUG
                 if n_color - n_transparent <= i_draw < n_color:
-                    gl.glDepthMask(GL_TRUE if is_wireframe_drawn else GL_FALSE)
-                elif i_draw >= n_color and is_wireframe_drawn:
+                    gl.glDepthMask(GL_TRUE if writes_depth else GL_FALSE)
+                elif i_draw >= n_color and writes_depth:
                     continue
 
                 pid = program_id[i_p]
@@ -1701,6 +1706,7 @@ class JITRenderer:
                 self.ior,
                 self.is_blended,
                 self.is_wireframe,
+                self.views,
                 self.is_reflective_floor,
                 self.is_marker,
                 self.is_env_filtered,
