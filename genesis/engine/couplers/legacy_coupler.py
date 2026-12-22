@@ -2375,8 +2375,7 @@ def kernel_prepare_sph_boundaries(
                     if n_contacts == 2 and has_moving_contact != 0:
                         boundaries_idx = qd.Vector([pair[0], pair[1], -1, -1], dt=gs.qd_int)
             if boundaries_idx[1] >= 0 and boundaries_idx[2] == -1:
-                gap = gs.qd_float(0.0)
-                relative_speed = gs.qd_float(0.0)
+                distances = qd.Vector.zero(gs.qd_float, 2)
                 grad_pair = qd.Matrix.zero(gs.qd_float, 2, 3)
                 for i_side in qd.static(range(2)):
                     # Match each lane's local slot to the same contact before the reduction
@@ -2391,24 +2390,22 @@ def kernel_prepare_sph_boundaries(
                         for i in qd.static(range(3)):
                             grad[i] = qd_block_sum(grad[i])
                     grad_pair[i_side, :] = grad
-                    gap = gap + dist
+                    distances[i_side] = dist
                 # Bound normal closure by the relative speed at the sample. The actual normal velocities enter the
                 # impulse after the pressure projection.
                 if i_lane == 0:
                     # A gap narrower than two particle spacings can no longer support two full layers of liquid.
                     reach = 2.0 * sph_info.particle_size[None]
                     grad0, grad1 = grad_pair[0, :], grad_pair[1, :]
-                    opposing = grad0.dot(grad1) < 0.0
-                    if opposing and boundaries_idx[1] < links_state.pos.shape[0]:
-                        normal0, normal1 = -grad0.normalized(), -grad1.normalized()
-                        axis = (normal0 - normal1).normalized()
+                    if grad0.dot(grad1) < 0.0 and boundaries_idx[1] < links_state.pos.shape[0]:
+                        axis = (grad1.normalized() - grad0.normalized()).normalized()
+                        relative_speed = gs.qd_float(0.0)
                         for i_side in range(2):
                             i_l = boundaries_idx[i_side]
                             v = func_vel_at_point(i_l, i_b, sph_state.particles.pos[i_p, i_b], links_state)
                             relative_speed = relative_speed + qd.select(i_side == 0, v, -v).dot(axis)
-                        dt = sph_info.substep_dt[None]
-                        reach = reach + dt * qd.max(relative_speed, 0.0)
-                    is_film = opposing and gap < reach
+                        reach = reach + sph_info.substep_dt[None] * qd.max(relative_speed, 0.0)
+                    is_film = func_spans_gap(distances, grad_pair, reach)
                 if is_film:
                     for i_side in qd.static(range(2)):
                         i_l = boundaries_idx[i_side]
@@ -2779,12 +2776,13 @@ def func_boundary_walk(
                             # uses the rigid velocity at the particle.
                             if i_sg >= n_fem_segments:
                                 vel_flux = func_vel_at_point(i_bd, i_b, pos, links_state).dot(grad)
+                        # Detect and load a film on the same faces. The back of a moving side wall cannot deflect
+                        # liquid under its base. Bulk pressure still integrates the entire closed surface.
                         func_task(
                             i_b,
                             i_src,
                             i_sg,
                             i_bd,
-                            arm,
                             volume,
                             grad,
                             moment,
@@ -2794,7 +2792,20 @@ def func_boundary_walk(
                             contact_normal,
                             ret,
                             sph_boundaries,
+                            facing=i_sg < n_fem_segments or arm.dot(grad) >= 0.0,
                         )
+
+
+@qd.func
+def func_spans_gap(distances: qd.types.vector(2), grad_pair: qd.types.matrix(2, 3), reach: float):
+    """Can liquid span the gap along both wall normals through this particle?"""
+    # For normals with alignment a = -n0.dot(n1) > 0, the longer path has length d_near + d_far / a.
+    # Between parallel planes this reduces to their separation anywhere in the gap. Adding the distances
+    # alone would squeeze liquid in open corners. Cross-multiply to handle grazing faces.
+    grad0, grad1 = grad_pair[0, :], grad_pair[1, :]
+    projection = -grad0.dot(grad1)
+    scale = qd.sqrt(grad0.norm_sqr() * grad1.norm_sqr())
+    return projection > 0.0 and distances.max() * scale < projection * (reach - distances.min())
 
 
 @qd.func
@@ -2803,7 +2814,6 @@ def func_task_sum_boundaries(
     i_src: int,
     i_sg: int,
     i_bd: int,
-    arm: qd.types.vector(3),
     volume: float,
     volume_grad: qd.types.vector(3),
     moment_gravity: qd.types.vector(3),
@@ -2813,6 +2823,7 @@ def func_task_sum_boundaries(
     contact_normal: qd.types.vector(3),
     ret: qd.template(),
     sph_boundaries: SPHBoundaries,
+    facing: bool,
 ):
     ret.volume = ret.volume + volume
     ret.volume_grad = ret.volume_grad + volume_grad
@@ -2832,8 +2843,9 @@ def func_task_sum_boundaries(
         # These slots remain stable unless a boundary overflows the array. Only unmerged pairs use the sums
         for i_side in qd.static(range(ret.boundaries_idx.n)):
             if ret.boundaries_idx[i_side] == i_bd:
-                ret.pair_volume_grad[i_side, :] = ret.pair_volume_grad[i_side, :] + volume_grad
-                ret.pair_surface_dist[i_side] = qd.min(ret.pair_surface_dist[i_side], surface_dist)
+                if facing:
+                    ret.pair_volume_grad[i_side, :] = ret.pair_volume_grad[i_side, :] + volume_grad
+                    ret.pair_surface_dist[i_side] = qd.min(ret.pair_surface_dist[i_side], surface_dist)
                 if i_sg >= 0:
                     ret.moving[i_side] = 1
 
@@ -2844,7 +2856,6 @@ def func_task_sum_each_boundary(
     i_src: int,
     i_sg: int,
     i_bd: int,
-    arm: qd.types.vector(3),
     volume: float,
     volume_grad: qd.types.vector(3),
     moment_gravity: qd.types.vector(3),
@@ -2854,14 +2865,12 @@ def func_task_sum_each_boundary(
     contact_normal: qd.types.vector(3),
     ret: qd.template(),
     sph_boundaries: SPHBoundaries,
+    facing: bool,
 ):
     # The boundaries of the particle are known from the placement of the segments, the last one taking all the others
     # when it is marked -2 (see func_boundaries_merge)
     N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
-    # Pressure integrates the closed surface. A film can only transmit a contact load to the faces on its side of a
-    # moving solid. In particular the back of a side face cannot deflect water under a flat base.
-    facing = not ret.is_confined or i_sg < ret.n_fem_segments or arm.dot(volume_grad) >= 0.0
-    if volume_grad.norm_sqr() > 0.0 and facing:
+    if volume_grad.norm_sqr() > 0.0 and (not ret.is_confined or facing):
         i_bd_ = -1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if ret.boundaries_idx[j_bd_] == i_bd:
@@ -3144,10 +3153,6 @@ def kernel_sph_boundary_contacts(
     legacy_coupler_config: qd.template(),
 ):
     """Exchange normal contact impulses and viscous shear between the liquid and its boundaries."""
-    n_fem_segments = 0
-    if qd.static(legacy_coupler_config.has_fem_sph):
-        n_fem_segments = sph_boundaries.fem_segments_tri_idx.shape[0]
-
     # A particle reaching a boundary loses its velocity into the boundary, relative to it, the boundary taking the
     # opposite impulse. The density solve holds the liquid off the boundary only where the particle has enough liquid
     # neighbors, which a particle at the free surface lacks. Each boundary near the particle bounds the velocity along
@@ -3217,7 +3222,6 @@ def kernel_sph_boundary_contacts(
             )
         ret = qd.Struct(
             is_confined=is_confined,
-            n_fem_segments=n_fem_segments,
             boundaries_idx=sph_state.boundary.boundaries_idx[i_p, i_w],
             boundaries_volume=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
             boundaries_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
@@ -3270,22 +3274,14 @@ def kernel_sph_boundary_contacts(
             mass_ratios = qd.Vector.zero(gs.qd_float, 4)
             bounds_bd_idx = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
             n_bounds = 0
-            # A particle can sample a film without lying at its midplane. Test the separation of the faces independently
-            # of the position of the particle in that layer.
-            gap = ret.boundaries_surface_dist[0] + ret.boundaries_surface_dist[1]
-            # Infer the available liquid thickness from the liquid neighbors alone. Solid kernel volume cannot fill a
-            # dry part of the gap.
+            # A drop can bridge two nearby faces even after the surrounding sheet drains.
             limit = sph_info.drop_diameter[None]
-            in_range = gap < limit
-            if qd.static(legacy_coupler_config.has_rigid_sph):
-                if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
-                    limit = func_liquid_thickness(sph_state.inv_weight[i_p_, i_w], sph_info)
-                    in_range = in_range or sph_state.boundary.is_film[i_p, i_w] != 0
-            is_film = (
-                ret.boundaries_idx[2] == -1
-                and in_range
-                and ret.boundaries_volume_grad[0, :].dot(ret.boundaries_volume_grad[1, :]) < 0.0
-            )
+            is_film = is_confined
+            if is_confined:
+                # Infer the available thickness from liquid neighbors alone. A solid cannot fill a dry gap.
+                limit = func_liquid_thickness(sph_state.inv_weight[i_p_, i_w], sph_info)
+            elif ret.boundaries_idx[1] >= 0 and ret.boundaries_idx[2] == -1:
+                is_film = func_spans_gap(ret.boundaries_surface_dist[:2], ret.boundaries_volume_grad[:2, :], limit)
             pos_shift = qd.Vector.zero(gs.qd_float, 3)
             for i_bd_ in range(N_BOUNDARIES):
                 volume_grad = ret.boundaries_volume_grad[i_bd_, :]
@@ -3448,7 +3444,7 @@ def kernel_sph_boundary_contacts(
             squeeze = qd.Vector.zero(gs.qd_float, 4)
             if qd.static(sph_state.boundary.film.width is not None):
                 alignment = -normals[0, :].dot(normals[1, :])
-                if n_bounds == 2 and alignment > 0.0 and mass_ratios.max() > 0.0:
+                if is_film and n_bounds == 2 and alignment > 0.0 and mass_ratios.max() > 0.0:
                     i_first = bounds_bd_idx[0]
                     i_second = bounds_bd_idx[1]
                     h = ret.boundaries_surface_dist[i_first] + ret.boundaries_surface_dist[i_second]

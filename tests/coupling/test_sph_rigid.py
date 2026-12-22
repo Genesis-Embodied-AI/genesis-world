@@ -628,7 +628,7 @@ def test_rotating_wall_contact_detection(use_mesh, show_viewer):
 
 
 @pytest.mark.required
-def test_film_compression_onset(show_viewer):
+def test_film_compression_onset(show_viewer, tol):
     SPACING = 0.003
     SIDE = 0.02
     GAP = 0.0045
@@ -674,17 +674,31 @@ def test_film_compression_onset(show_viewer):
             surface_tension=0.0,
         ),
     )
-    scene.build(n_envs=2)
+    scene.build(n_envs=4)
     OFFSETS = (-0.00145, 0.00145)
-    water.set_particles_pos([[[x, y, 0.0018] for x in OFFSETS for y in OFFSETS]] * 2)
-    # This layer has an unloaded width of 3.722 mm. Both gaps exceed it at midstep. Only the second plate compresses the
-    # layer before the end of the step. The particles stay clear of both faces, so only the film can slow that plate.
-    box.set_dofs_velocity([[0.0, 0.0, speed, 0.0, 0.0, 0.0] for speed in (-0.25, -0.5)])
+    layer = [[x, y, 0.0018] for x in OFFSETS for y in OFFSETS]
+    corner = [[x, y, 0.0018] for x in (0.012, 0.0149) for y in OFFSETS]
+    water.set_particles_pos([layer, layer, corner, corner])
+    # In the open corners a side face tilts five degrees toward the floor. Start outside and inside the range
+    # of a single drop. Both faces finish at the same position, over half a spacing from each particle.
+    box.set_pos([[0.0, 0.0, 0.011], [0.0009, 0.0, 0.011]], envs_idx=[2, 3])
+    box.set_quat(gu.euler_to_quat((0.0, 5.0, 0.0)), envs_idx=[2, 3])
+    # The parallel gaps both exceed the unloaded layer width of 3.722 mm at midstep. Only the second plate
+    # compresses the layer before the end of the step.
+    box.set_dofs_velocity(
+        [
+            [0.0, 0.0, -0.25, 0.0, 0.0, 0.0],
+            [0.0, 0.0, -0.5, 0.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.05, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ]
+    )
     scene.step()
 
     vel = box.get_vel()
     assert_equal(vel[0, 2], -0.25)
     assert -0.5 < vel[1, 2] < 0.0
+    assert_allclose(vel[2:, 0], [0.5, 0.05], tol=tol)
     # The film forces should cancel to within 1 µm/s, two parts per million of the faster plate speed.
     assert_allclose(water.get_particles_vel(), 0.0, atol=1e-6)
 
