@@ -180,6 +180,15 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_b",
     )
     child_b.attach(parent_b, parent_b.base_link.name)
+    parent_b.base_link.attach_light(
+        scene.add_light(
+            gs.lights.PointLight(
+                dimmer=0.0,
+                intensity=1.0,
+                pos=(0.0, 0.0, 0.2),
+            ),
+        )
+    )
     parent_c = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
@@ -212,8 +221,14 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         ],
     )
     scene.step()
-    rgb = scene.sensors[0].read().rgb
-    assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
+    assert_allclose(
+        scene.sim.render_context.get_lights().pos[0, 1],
+        scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
+        tol=tol,
+    )
+    # A gray scene lit by a red light over a dim white ambient one
+    rgb = tensor_to_array(scene.sensors[0].read().rgb)
+    assert (rgb[..., 0] > 2.0 * rgb[..., 2]).mean() > 0.2
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
@@ -271,6 +286,8 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "parent_c",
         "parent_copy",
     ]
+    # The light of the removed parent_b stands where its options place it
+    assert_allclose(scene.sim.render_context.get_lights().pos[0, 1], (0.0, 0.0, 0.2), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")

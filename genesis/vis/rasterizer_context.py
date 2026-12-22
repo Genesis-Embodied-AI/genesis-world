@@ -16,6 +16,7 @@ from genesis.engine.render_context import (
     CircularArrows,
     DynamicMesh,
     Frames,
+    LightsChange,
     Lines,
     Points,
     SegmentationKeys,
@@ -198,6 +199,9 @@ class RasterizerContext(BuildableMixin):
         self._t = -1
 
         # nodes
+        # The node of each light of the scene, and whether a light changed since the latest sync (see 'update')
+        self._lights_node: list["pyrender.Node"] = []
+        self._is_lights_stale = False
         self.world_frame_node = None
         self.frustum_nodes = dict()  # nodes camera frustums
         # The nodes drawing each shape of the render context, and the rows of the shapes of each selection of
@@ -1019,6 +1023,14 @@ class RasterizerContext(BuildableMixin):
             dtype=np.float32,
         )
 
+    def on_lights(self):
+        self._lights_node = self.add_lights(self.sim.render_context.get_lights())
+
+        def on_change(change: LightsChange) -> None:
+            self._is_lights_stale = True
+
+        self.sim.render_context.subscribe_lights(on_change)
+
     def update(self):
         """
         Sync the nodes with the state of the scene.
@@ -1042,39 +1054,59 @@ class RasterizerContext(BuildableMixin):
 
             self._sync_shapes()
 
+            # The read moves the lights attached to a link, which makes them stale
+            lights = self.sim.render_context.get_lights()
+            if self._is_lights_stale:
+                self._is_lights_stale = False
+                for node, values in zip(self._lights_node, self._get_lights_values(lights)):
+                    node.light.color, node.light.intensity, node.light.poses = values
+                self._scene.bump_lights_revision()
+
             # Update camera fructum
             for camera in self.visualizer.cameras:
                 self.update_camera_frustum(camera)
 
     def add_lights(self, lights):
-        """Draw the lights of a record in the rendered environments (see ``Lights``)."""
-        color = lights.color[self.rendered_envs_idx]
-        dimmer = lights.dimmer[self.rendered_envs_idx]
-        # A light stands at the same pose in every environment, so a single node places it
-        lights_pose = gu.trans_quat_to_T(lights.pos[0], lights.quat[0]).astype(np.float32)
-        for i, options in enumerate(lights.options):
+        """Draw lights in the rendered environments, and return the node of each one.
+
+        'lights' is their record (see ``Lights``). The lights drawn keep the values they are added with.
+        """
+        dimensions = tensor_to_array(lights.dimensions)
+        nodes = []
+        for options, dims, values in zip(lights.options, dimensions, self._get_lights_values(lights)):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
-            intensity = (options.emission * dimmer[:, i]).astype(np.float32)
-            if not np.isfinite(intensity).all():
+            if isinstance(options, gs.lights.DirectionalLight):
+                light = pyrender.DirectionalLight(*values)
+            elif isinstance(options, gs.lights.PointLight):
+                light = pyrender.PointLight(*values, options.range)
+            elif isinstance(options, gs.lights.SpotLight):
+                inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
+                light = pyrender.SpotLight(*values, inner_cone_angle, outer_cone_angle, options.range)
+            else:
+                shape_type, scale = AREA_SHAPES[type(options.shape)]
+                light = pyrender.AreaLight(*values, shape_type, scale * dims, options.shape.area, options.range)
+            light.enable_shadows = options.enable_shadows
+            nodes.append(self.add_node(light))
+        return nodes
+
+    def _get_lights_values(self, lights):
+        # The color, the radiance and the pose of each light in each rendered environment (see 'Light' in pyrender)
+        color = tensor_to_array(lights.color[self._rendered_envs_t], dtype=np.float32)
+        dimmer = tensor_to_array(lights.dimmer[self._rendered_envs_t])
+        pos = tensor_to_array(lights.pos[self._rendered_envs_t])
+        quat = tensor_to_array(lights.quat[self._rendered_envs_t])
+        poses = gu.trans_quat_to_T(pos, quat).astype(np.float32)
+        lights_values = []
+        for i, options in enumerate(lights.options):
+            radiance = (options.emission * dimmer[:, i]).astype(np.float32)
+            if not np.isfinite(radiance).all():
                 gs.raise_exception(
                     "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
                     f"{options.emission} * {np.max(dimmer[:, i])}."
                 )
-            if isinstance(options, gs.lights.DirectionalLight):
-                light = pyrender.DirectionalLight(color[:, i], intensity)
-            elif isinstance(options, gs.lights.PointLight):
-                light = pyrender.PointLight(color[:, i], intensity, options.range)
-            elif isinstance(options, gs.lights.SpotLight):
-                inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
-                light = pyrender.SpotLight(color[:, i], intensity, inner_cone_angle, outer_cone_angle, options.range)
-            else:
-                shape_type, scale = AREA_SHAPES[type(options.shape)]
-                dimensions = scale * options.shape.dimensions
-                area = options.shape.area
-                light = pyrender.AreaLight(color[:, i], intensity, shape_type, dimensions, area, options.range)
-            light.enable_shadows = options.enable_shadows
-            self.add_node(light, pose=lights_pose[i])
+            lights_values.append((color[:, i], radiance, poses[:, i]))
+        return lights_values
 
     def create_node_seg(self, seg_key, seg_node):
         seg_idxc = self.seg_color_map.seg_key_to_idxc(seg_key)

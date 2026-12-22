@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     import trimesh
 
     from genesis.engine.entities.base_entity import Entity
+    from genesis.engine.light import LightArray
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.surfaces import Surface
@@ -626,6 +627,8 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self.owner = owner
         # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
         self.dynamic_textures: DynamicTextures | None = None
+        # The lights of the scene, which its own scoped context alone holds (see 'SceneScopedRenderContext')
+        self.lights: "LightArray | None" = None
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
@@ -859,6 +862,40 @@ def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | 
     if not variants_idx:
         gs.raise_exception("No variant given.")
     return variants_idx if len(variants_idx) > 1 else variants_idx[0]
+
+
+class Lights(NamedTuple):
+    """The lights of a scene, in every environment, which each renderer converts into what it draws.
+
+    The tensors stay the same objects for the life of the scene, and their values change in place (see
+    'RenderContext.subscribe_lights'). Each tensor holding a value per environment has a single row without parallel
+    environments.
+    """
+
+    options: "tuple[LightOptions, ...]"
+    """The options of each light, in the order the scene declares them."""
+    dimensions: torch.Tensor
+    """The dimensions of the shape of each area light (see 'AreaShape.dimensions'), zeros for the other lights."""
+    color: torch.Tensor
+    """The color of each light in each environment, in linear RGB."""
+    dimmer: torch.Tensor
+    """The factor scaling the intensity of each light in each environment."""
+    pos: torch.Tensor
+    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
+    quat: torch.Tensor
+    """
+    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
+    of the light, or onto the direction a directional light travels in.
+    """
+
+
+class LightsChange(NamedTuple):
+    """What a change of the lights reached (see 'RenderContext.subscribe_lights')."""
+
+    lights_idx: torch.Tensor
+    """The indices of the lights that changed."""
+    envs_idx: torch.Tensor
+    """The indices of the environments that each of these lights changed in."""
 
 
 class _TextureRecord(NamedTuple):
@@ -1724,8 +1761,40 @@ class RenderContext:
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
 
+    def get_lights(self) -> Lights:
+        """Return the lights of the scene, those attached to a link standing where their link does.
+
+        A renderer calls it before each render. A light whose link moved since the last call takes its new pose then,
+        which calls back the subscribers (see 'subscribe_lights').
+        """
+        lights = self._get_light_array()
+        lights.refresh()
+        return lights.data
+
+    def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
+        """Call a function back after each change of the lights, until the scene is destroyed.
+
+        A setter, a reset, an attachment and a detachment call it at once, and the motion of a link calls it at the next
+        read of the lights (see 'get_lights').
+
+        Parameters
+        ----------
+        on_change : Callable[[LightsChange], None]
+            The function, which takes the lights and the environments that changed.
+        """
+        self._get_light_array().subscribers.append(on_change)
+
+    def _get_light_array(self) -> "LightArray":
+        self._make_pending()
+        return next(
+            record.scoped_context.lights for record in self._records if record.scoped_context.lights is not None
+        )
+
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""
+        for record in self._records:
+            if record.scoped_context.lights is not None:
+                record.scoped_context.lights.subscribers.clear()
         self._pending.clear()
         self._records.clear()
         self._shapes_record.clear()
