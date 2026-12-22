@@ -102,7 +102,6 @@ GL_FLOAT = load_const("GL_FLOAT")
 GL_ARRAY_BUFFER = load_const("GL_ARRAY_BUFFER")
 GL_STREAM_DRAW = load_const("GL_STREAM_DRAW")
 
-ViewFlags_DEBUG = ViewFlags.DEBUG
 RenderFlags_DEPTH_ONLY = RenderFlags.DEPTH_ONLY
 RenderFlags_RET_DEPTH = RenderFlags.RET_DEPTH
 RenderFlags_SEG = RenderFlags.SEG
@@ -1060,7 +1059,6 @@ class JITRenderer:
                 nb.float32[:],
                 nb.boolean[:],
                 nb.boolean[:],
-                nb.int8[:],
                 nb.boolean[:],
                 nb.boolean[:],
                 nb.boolean[:],
@@ -1124,7 +1122,6 @@ class JITRenderer:
             ior,
             is_blended,
             is_wireframe,
-            views,
             is_reflective_floor,
             is_marker,
             is_env_filtered,
@@ -1159,7 +1156,7 @@ class JITRenderer:
             inst_tint_buffer_id,
             inst_attr_start,
             env_active,
-            n_transparent,
+            n_deferred,
             draw_order,
             env_offset_scale,
             debug_view,
@@ -1189,12 +1186,12 @@ class JITRenderer:
             last_pid = -1
             lighting_texture = 0
 
-            # Centre depth cannot order nested surfaces. Test translucent faces against opaque depth and
-            # defer their own depth writes until all colours have blended.
-            if not is_shaded or n_transparent < 2:
-                n_transparent = 0
+            # Centre depth cannot order nested surfaces. Defer the depth writes of translucent visual
+            # surfaces until all their colours have blended.
+            if not is_shaded or n_deferred < 2:
+                n_deferred = 0
             n_color = len(draw_order)
-            n_depth = n_transparent if flags & RenderFlags_RET_DEPTH or debug_view else 0
+            n_depth = n_deferred if flags & RenderFlags_RET_DEPTH or debug_view else 0
             for i_draw in range(n_color + n_depth):
                 if i_draw == n_color:
                     gl.glDepthMask(GL_TRUE)
@@ -1217,12 +1214,10 @@ class JITRenderer:
                     is_wireframe_drawn = not is_wireframe_drawn
                 is_wireframe_drawn = is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME
 
-                # Depth keeps adjacent triangles from blending a shared wireframe edge twice. Debug geometry
-                # needs it too, or a collision floor drawn after a body can paint over the body at contact.
-                writes_depth = is_wireframe_drawn or views[i_p] == ViewFlags_DEBUG
-                if n_color - n_transparent <= i_draw < n_color:
-                    gl.glDepthMask(GL_TRUE if writes_depth else GL_FALSE)
-                elif i_draw >= n_color and writes_depth:
+                # Shared wireframe edges need depth writes so adjacent triangles blend each edge only once.
+                if n_color - n_deferred <= i_draw < n_color:
+                    gl.glDepthMask(GL_TRUE if is_wireframe_drawn else GL_FALSE)
+                elif i_draw >= n_color and is_wireframe_drawn:
                     continue
 
                 pid = program_id[i_p]
@@ -1393,7 +1388,7 @@ class JITRenderer:
                 gl.glFrontFace(GL_CCW)
             if n_depth:
                 gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
-            elif n_transparent:
+            elif n_deferred:
                 gl.glDepthMask(GL_TRUE)
             gl.glUseProgram(0)
             gl.glFlush()
@@ -1688,8 +1683,13 @@ class JITRenderer:
         V = V @ reflection_mat
         view_row = V[2]
         depths = centroids @ view_row[:3] + view_row[3]
+        # A collision floor can have its centre nearer the camera than a body resting on it. Draw translucent
+        # debug geometry with depth writes, then blend the visual surfaces against that depth. A visual mesh
+        # shown in both views still needs to let its contents show through in either camera.
+        defer_depth = self.is_transparent & (self.views != ViewFlags.DEBUG)
         # Depth along the view axis grows towards the viewer, so ascending depth is farthest first
-        draw_order = np.lexsort((np.where(self.is_transparent, depths, -depths), self.is_transparent)).astype(np.int32)
+        sort_depth = np.where(self.is_transparent, depths, -depths)
+        draw_order = np.lexsort((sort_depth, self.is_transparent, defer_depth)).astype(np.int32)
 
         with self._culled(env_idx, P @ V, not is_env_pass(flags)):
             self._forward_pass(
@@ -1706,7 +1706,6 @@ class JITRenderer:
                 self.ior,
                 self.is_blended,
                 self.is_wireframe,
-                self.views,
                 self.is_reflective_floor,
                 self.is_marker,
                 self.is_env_filtered,
@@ -1741,7 +1740,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
-                0 if markers_only else np.count_nonzero(self.is_transparent),
+                0 if markers_only else np.count_nonzero(defer_depth),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),

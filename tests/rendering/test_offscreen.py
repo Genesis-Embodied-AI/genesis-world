@@ -2645,6 +2645,54 @@ def test_surface_opacity_and_transmission(
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_debug_view_transparency(renderer, show_viewer):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            shadow=False,
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    floor = scene.add_entity(
+        gs.morphs.Box(
+            fixed=True,
+            size=(0.4, 0.65, 0.02),
+        ),
+    )
+    scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, 0.05),
+                fixed=True,
+                size=(0.1, 0.1, 0.1),
+            ),
+            surface=gs.surfaces.Default(
+                color=(1.0, 0.0, 0.0),
+                opacity=0.7,
+            ),
+            vis=gs.options.EntityVisOptions(
+                debug=False,
+            ),
+        ),
+    )
+    cam = scene.add_camera(res=(64, 64), pos=(0.0, -1.0, 0.45), lookat=(0.0, 0.0, 0.05), fov=45, debug=True)
+    scene.build()
+
+    # Sliding the collision floor changes which centre is nearer the camera, with the same patch of floor
+    # behind the translucent visual mesh in both cases.
+    colors = []
+    for y in (-0.1, 0.1):
+        floor.set_pos((0.0, y, -0.01))
+        colors.append(tensor_to_array(cam.render()[0])[30:34, 30:34])
+    assert (colors[0][..., :1] > colors[0][..., 1:]).all()
+    assert_equal(colors[0], colors[1])
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     RES = 64
     CENTRE = slice(RES // 2 - 3, RES // 2 + 3)
