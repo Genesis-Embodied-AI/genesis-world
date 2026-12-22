@@ -820,7 +820,7 @@ class ChangeLog:
             # to write the state or the model before they do.
             entry = len(self._versions)
             # A kernel taking the array alone receives it unwrapped
-            arrays = (item.array, item.array._unwrap()) if isinstance(item.array, qd.Tensor) else (item.array,)
+            arrays = (item.array, item.array._impl) if isinstance(item.array, qd.Tensor) else (item.array,)
             self._versions.append(0)
             self._counters.append(None)
             self._entries_meta.append(_ArrayMeta(item, arrays))
