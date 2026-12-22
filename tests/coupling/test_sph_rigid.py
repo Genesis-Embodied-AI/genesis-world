@@ -1403,6 +1403,62 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
 
 
 @pytest.mark.required
+@pytest.mark.precision("32")
+def test_wall_pressure_translation_invariance(show_viewer, tol):
+    PARTICLE_SIZE = 0.01
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.2, -0.2, -0.2),
+            upper_bound=(0.2, 0.2, 0.2),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.09, -0.17, 0.10),
+            camera_lookat=(0.0, 0.0, 0.03),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, -0.01),
+            fixed=True,
+            size=(0.24, 0.24, 0.02),
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.04),
+            size=(0.05,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    scene.build(n_envs=2)
+
+    # Just inside the support radius the integrated wall volume can round to zero in float32. Translating the
+    # compressed liquid along a flat face by one particle spacing must preserve its pressure response.
+    pos = liquid.get_particles_pos()
+    pos -= pos.mean(dim=1, keepdim=True)
+    pos *= 0.99
+    vel = -8.0 * pos
+    pos[1, :, 0] -= PARTICLE_SIZE
+    pos[..., 2] += 1.69 * PARTICLE_SIZE - pos[..., 2].min()
+    liquid.set_particles_pos(pos)
+    liquid.set_particles_vel(vel)
+    scene.step()
+
+    # The pressure impulse opposes compression in both environments.
+    delta_vel = liquid.get_particles_vel() - vel
+    assert ((delta_vel * vel).sum(dim=(1, 2)) < 0.0).all()
+    assert_allclose(delta_vel[0], delta_vel[1], tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("layered", [False, True])
 def test_mesh_seam_contact_continuity(layered, show_viewer, tol):
     PARTICLE_SIZE = 0.02

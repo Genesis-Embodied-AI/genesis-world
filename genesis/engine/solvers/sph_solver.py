@@ -1515,7 +1515,10 @@ def kernel_compute_rho_and_dfsph_factor(
             sph_state.wall_head[i_p_, i_w] = gravity.dot(pos - pos_sum * inv_weight)
             rate = sph_state.particles_reordered.vel[i_p_, i_w].dot(wall_volume_grad)
             if qd.static(sph_config.has_boundary):
-                pressure_coverage = qd.select(is_film, 0.0, wetted)
+                # Near the support edge the integrated wall volume can round to zero. Test the distance once so
+                # the divergence solve and its pressure work agree on which particles need wall compliance.
+                in_support = sph_state.boundary.surface_dist[i_p, i_w] < sph_info.wall_radius[None]
+                pressure_coverage = qd.select(in_support and not is_film, wetted, 0.0)
                 sph_state.boundary.pressure_coverage[i_p, i_w] = pressure_coverage
                 rate = rate - pressure_coverage * sph_state.boundary.vel_flux[i_p, i_w]
             sph_state.wall_rate[i_p_, i_w] = inv_weight * rate
@@ -1689,6 +1692,7 @@ def func_store_density_error(
     # The walls are at rest, while the moving boundaries carry their own velocity
     i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
     rhodot = rhodot_neighbors + sph_state.particles_reordered.vel[i_p_, i_w].dot(wall_volume_grad)
+    coverage = gs.qd_float(0.0)
     if qd.static(sph_config.has_boundary):
         coverage = sph_state.boundary.pressure_coverage[i_p, i_w]
         rhodot = rhodot - coverage * sph_state.boundary.vel_flux[i_p, i_w]
@@ -1732,10 +1736,9 @@ def func_store_density_error(
         # constraint still cancels compression in one projection.
         compliance = gs.qd_float(0.0)
         relaxation = gs.qd_float(1.0)
-        if qd.static(sph_config.has_boundary):
-            if sph_state.boundary.volume[i_p, i_w] > 0.0 and sph_state.boundary.pressure_coverage[i_p, i_w] > 0.0:
-                compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
-                relaxation = sph_info.JACOBI_RELAXATION[None]
+        if coverage > 0.0:
+            compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
+            relaxation = sph_info.JACOBI_RELAXATION[None]
         rhodot = rhodot + compliance * kappa
         sph_state.particles_reordered.dfsph_source[i_p_, i_w] = rhodot
         factor = sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
@@ -1994,13 +1997,9 @@ def func_solver_iteration(
                 work = -kappa_i * sph_state.particles_reordered.dfsph_source[i_p_, i_w] * scale
                 norm_sq = (ret.dv + wall_dv).norm_sqr() * scale
                 # The compliant constraints add their diagonal term to the pressure quadratic
-                if qd.static(sph_config.has_boundary):
-                    if (
-                        sph_state.boundary.volume[i_p, i_w] > 0.0
-                        and sph_state.boundary.pressure_coverage[i_p, i_w] > 0.0
-                    ):
-                        compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
-                        norm_sq = norm_sq + compliance * kappa_i**2 * scale
+                if coverage > 0.0:
+                    compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
+                    norm_sq = norm_sq + compliance * kappa_i**2 * scale
                 if qd.static(sph_config.use_exact_sums):
                     for i_sum in range(2):
                         value = qd.select(i_sum == 0, work, norm_sq)
