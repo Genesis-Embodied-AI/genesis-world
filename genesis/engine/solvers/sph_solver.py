@@ -287,7 +287,7 @@ class SPHConfig(Config):
     # Whether moving boundaries push on the particles (see SPHBoundaryParticles)
     has_boundary: bool
     # Sum DFSPH errors exactly whenever threads run in parallel. Rounding can change the stopping iteration
-    use_exact_sums: bool
+    has_exact_sums: bool
     # Log2 of the lanes sharing each particle. Zero selects one thread per particle
     log2_n_neighbor_lanes: int
 
@@ -334,7 +334,7 @@ class SPHSolver(ParticleSolver):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        use_exact_sums = is_opted_in(SPHState.envs_solve.sums)
+        has_exact_sums = is_opted_in(SPHState.envs_solve.sums)
         sizes = dict(envs=self.n_envs_, particles=self._n_particles)
         hash_grid_values = dict(cell_size=self._hash_grid_cell_size, grid_res=self._hash_grid_res)
         # A single environment keeps adjacent particles contiguous. More lanes hide the latency of the neighbor and
@@ -345,7 +345,7 @@ class SPHSolver(ParticleSolver):
             is_domain_thin=self.is_active
             and bool(np.any(self.boundary_upper - self.boundary_lower < 2 * self._support_radius)),
             has_boundary=self.is_active and is_opted_in(SPHState.boundary),
-            use_exact_sums=use_exact_sums,
+            has_exact_sums=has_exact_sums,
             # Share a cell across as many lanes as it holds particles at rest, up to one subgroup
             log2_n_neighbor_lanes=(
                 max(
@@ -375,7 +375,7 @@ class SPHSolver(ParticleSolver):
             values=dict(hash_grid=hash_grid_values),
             # The units of the bins of the exact sums and the loop of the solves span no environment
             env_first={None: False, (SPHState.envs_solve.sums.bins_unit, SPHState.solve_loop): None},
-            unused={DFSPH_SERIAL: use_exact_sums} if self.is_active else True,
+            unused={DFSPH_SERIAL: has_exact_sums} if self.is_active else True,
         )
         wall_radius = 0.8572396575970038 * self._support_radius
         # The pressure quadrature uses the wall radius. Normalize its projection onto the first liquid layer so the
@@ -397,7 +397,7 @@ class SPHSolver(ParticleSolver):
             density0 = float(gs.np_float(self._entities[0].material.rho))
             density_err_tol = self._max_density_error_percent * 0.01 * density0
             divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * density0
-            if use_exact_sums:
+            if has_exact_sums:
                 # Resolve the residual to 20 bits below tolerance. Work and squared corrections scale quadratically
                 # with velocity, so retain another 32 bits below that unit for the divergence line search.
                 exp = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
@@ -1017,7 +1017,7 @@ def func_for_all_neighbors(
         n_slots = qd.cast(qd.math.popcnt(mask), gs.qd_int)
     for i_slot in range(n_slots):
         offset = qd.Vector.zero(gs.qd_int, 3)
-        visit = True
+        is_visited = True
         if qd.static(find_contacts):
             offset = qd.Vector(
                 [i_slot // (n_cells[1] * n_cells[2]), i_slot // n_cells[2] % n_cells[1], i_slot % n_cells[2]]
@@ -1026,12 +1026,12 @@ def func_for_all_neighbors(
             dist_cell = qd.select(
                 n_cells < 3, 0.0, qd.select(offset == 0, dist_lower, qd.select(offset == 2, dist_upper, 0.0))
             )
-            visit = dist_cell.norm_sqr() < support_radius**2
+            is_visited = dist_cell.norm_sqr() < support_radius**2
         else:
             bit = qd.cast(qd.math.ffs(mask), gs.qd_int) - 1
             mask = mask & (mask - 1)
             offset = qd.Vector([bit // 9, bit // 3 % 3, bit % 3])
-        if visit:
+        if is_visited:
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
             j_p_start = sph_state.hash_grid.slots_particle_start[i_s, i_b]
             n_particles_slot = sph_state.hash_grid.slots_n_particles[i_s, i_b]
@@ -1497,11 +1497,11 @@ def kernel_compute_rho_and_dfsph_factor(
                     is_near_boundary = True
             # A resolved interior sample has full support on both sides. A one-sided stencil,
             # even if compressed, borders air. Use the same gradient as the surface stress.
-            interior = is_film or (
+            is_interior = is_film or (
                 length < pair and liquid_volume + wall_volume > 0.5 * (1.0 + sph_info.sheet_volume[None])
             )
             mask = ret.cells | qd.select(is_near_boundary, 1 << 27, 0)
-            sph_state.neighbor_mask[i_p_, 0, i_w] = mask | qd.select(interior, 1 << 29, 0)
+            sph_state.neighbor_mask[i_p_, 0, i_w] = mask | qd.select(is_interior, 1 << 29, 0)
             sph_state.inv_weight[i_p_, i_w] = inv_weight
             sph_state.wall_grad[i_p_, i_w] = wall_volume_grad
             # Positions stay fixed through both solves. Extrapolate the body force once from the same weighted centroid
@@ -1520,8 +1520,8 @@ def kernel_compute_rho_and_dfsph_factor(
             if qd.static(sph_config.has_boundary):
                 # Near the support edge the integrated wall volume can round to zero. Test the distance once so
                 # the divergence solve and its pressure work agree on which particles need wall compliance.
-                in_support = sph_state.boundary.surface_dist[i_p, i_w] < sph_info.wall_radius[None]
-                pressure_coverage = qd.select(in_support and not is_film, wetted, 0.0)
+                is_in_support = sph_state.boundary.surface_dist[i_p, i_w] < sph_info.wall_radius[None]
+                pressure_coverage = qd.select(is_in_support and not is_film, wetted, 0.0)
                 sph_state.boundary.pressure_coverage[i_p, i_w] = pressure_coverage
                 rate = rate - pressure_coverage * sph_state.boundary.vel_flux[i_p, i_w]
             sph_state.wall_rate[i_p_, i_w] = inv_weight * rate
@@ -1758,7 +1758,7 @@ def func_store_density_error(
         sph_state.particles_kappa_reordered[i_p_, i_w] = change
         err = rho0 * qd.abs(rhodot)
     if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
-        if qd.static(sph_config.use_exact_sums):
+        if qd.static(sph_config.has_exact_sums):
             func_exact_sum_add(i_s=3 * i_g, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
             qd.atomic_add(sph_state.envs_solve.err_sum[i_g, i_b], err)
@@ -2006,7 +2006,7 @@ def func_solver_iteration(
                 if coverage > 0.0:
                     compliance = sph_info.impulse_compliance[None] / sph_info.substep_dt[None] ** 2
                     norm_sq = norm_sq + compliance * kappa_i**2 * scale
-                if qd.static(sph_config.use_exact_sums):
+                if qd.static(sph_config.has_exact_sums):
                     for i_sum in range(2):
                         value = qd.select(i_sum == 0, work, norm_sq)
                         func_exact_sum_add(
@@ -2022,7 +2022,7 @@ def func_solver_iteration(
             if sph_state.envs_solve.is_solving[i_g, i_b]:
                 work = gs.qd_float(0.0)
                 norm_sq = gs.qd_float(0.0)
-                if qd.static(sph_config.use_exact_sums):
+                if qd.static(sph_config.has_exact_sums):
                     for i_sum in range(2):
                         value = func_exact_sum_take(
                             i_s=3 * i_g + i_sum + 1, i_b=i_b, exact_sums=sph_state.envs_solve.sums
@@ -2101,7 +2101,7 @@ def func_update_convergence(
             if qd.static(solve_density):
                 err_tol = sph_info.density_err_tol[None]
             err = gs.qd_float(0.0)
-            if qd.static(sph_config.use_exact_sums):
+            if qd.static(sph_config.has_exact_sums):
                 err = func_exact_sum_take(i_s=3 * i_g, i_b=i_b, exact_sums=sph_state.envs_solve.sums)
             else:
                 err = sph_state.envs_solve.err_sum[i_g, i_b]

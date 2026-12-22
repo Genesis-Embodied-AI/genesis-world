@@ -365,10 +365,10 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
         if fixed:
             # A sample very near the wall still represents a finite volume of liquid.
             pos = liquid.get_particles_pos()
-            near = pos[1, :, 2] < PARTICLE_SIZE
-            pos[1, near, 2] = 0.01 * PARTICLE_SIZE
+            near_mask = pos[1, :, 2] < PARTICLE_SIZE
+            pos[1, near_mask, 2] = 0.01 * PARTICLE_SIZE
             liquid.set_particles_pos(pos)
-            liquid.set_particles_active(near[None], envs_idx=1)
+            liquid.set_particles_active(near_mask[None], envs_idx=1)
             liquid.set_velocity((SPEED, 0.0, 0.0))
         else:
             plate.set_dofs_velocity([SPEED, 0.0, 0.0, 0.0, 0.0, 0.0], envs_idx=[0, 1])
@@ -380,7 +380,7 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
         slip_length = liquid.material.slip_length
         vel = liquid.get_particles_vel()
         pos = liquid.get_particles_pos()
-        near = pos[0, :, 2] < PARTICLE_SIZE
+        near_mask = pos[0, :, 2] < PARTICLE_SIZE
         if fixed:
             # At half a spacing the plane integral of the cubic kernel is 0.4875 / d.
             loss = 0.0
@@ -388,23 +388,23 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
                 rate = 2 * VISCOSITY * 0.4875 / (PARTICLE_SIZE * (0.5 * PARTICLE_SIZE + slip_length))
                 loss = SPEED * scene.dt * rate / (1 + scene.dt * rate)
             # The discrete wall samples approximate the continuous plane integral, so allow 1% in the viscous loss.
-            assert_allclose(SPEED - vel[0, near, 0], loss, rtol=0.01, atol=tol)
-            assert_allclose(vel[0, ~near, 0], SPEED, tol=tol)
+            assert_allclose(SPEED - vel[0, near_mask, 0], loss, rtol=0.01, atol=tol)
+            assert_allclose(vel[0, ~near_mask, 0], SPEED, tol=tol)
 
             # At contact the wall weight is below 1 / d and the wet half-layer is centered at d / 4.
             if slip_length is None:
-                assert_allclose(vel[1, near, 0], SPEED, tol=tol)
+                assert_allclose(vel[1, near_mask, 0], SPEED, tol=tol)
             else:
                 max_rate = 2 * VISCOSITY / (PARTICLE_SIZE * (0.25 * PARTICLE_SIZE + slip_length))
-                speed = vel[1, near, 0]
+                speed = vel[1, near_mask, 0]
                 assert ((speed > SPEED / (1 + scene.dt * max_rate)) & (speed < SPEED)).all()
         else:
             if slip_length is None:
                 assert_allclose(vel[0], 0.0, atol=tol)
                 assert_allclose(vel[2], 0.0, atol=tol)
             else:
-                assert (vel[0, near, 0] > 0.0).all()
-            assert_allclose(vel[0, ~near], 0.0, atol=tol)
+                assert (vel[0, near_mask, 0] > 0.0).all()
+            assert_allclose(vel[0, ~near_mask], 0.0, atol=tol)
             assert_allclose(vel[1, :, 0], SPEED, tol=tol)
             mass_ratio = liquid.get_mass() / plate.get_mass()
             momentum = plate.get_vel()[:, 0] + mass_ratio * vel[..., 0].mean(dim=1)
@@ -1186,9 +1186,9 @@ def test_film_pressure_transmission(n_layers, dt, show_viewer, tol):
     # each other. The light lid makes its angular response significant in a single step.
     pos = liquid.get_particles_pos()
     pos[:, :, 2] -= 0.04 - GAP / 2
-    upper = pos[0, :, 2] > GAP - SPACING
-    pos[0, upper, 0] += 0.035
-    pos[0, upper, 2] += 0.015
+    upper_mask = pos[0, :, 2] > GAP - SPACING
+    pos[0, upper_mask, 0] += 0.035
+    pos[0, upper_mask, 2] += 0.015
     # Leave the outer row half a millimeter inside the lid.
     pos[3, :, :2] += SIDE / 2 - SPACING - 0.0005
     liquid.set_particles_pos(pos)

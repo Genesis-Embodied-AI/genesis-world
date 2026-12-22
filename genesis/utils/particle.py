@@ -264,17 +264,17 @@ def _box_to_particles(p_size, pos, size, sampler):
         if sampler == "regular-min-volume":
             # A wider interval on one axis can compensate for a shorter one on another. A single layer occupies one
             # particle diameter and belongs at the center.
-            single = n_particles_axes == 1
-            pitch = np.where(single, p_size, (size - p_size) / np.maximum(n_particles_axes - 1, 1))
+            single_axis_mask = n_particles_axes == 1
+            pitch = np.where(single_axis_mask, p_size, (size - p_size) / np.maximum(n_particles_axes - 1, 1))
             # The cache treats meshes within this relative tolerance as the same geometry
             min_pitch = p_size / (1.0 + MESH_CACHE_MATCH_RTOL)
-            compressed = (pitch < min_pitch) & (np.prod(pitch) < min_pitch**3)
-            n_particles_axes = n_particles_axes - compressed
+            compressed_mask = (pitch < min_pitch) & (np.prod(pitch) < min_pitch**3)
+            n_particles_axes = n_particles_axes - compressed_mask
             # Center whole layers along the compressed axes, leaving the excess at both ends
             half_span = (n_particles_axes - 1) * (0.5 * p_size)
-            centered = compressed | single
-            p_lower = np.where(centered, pos - half_span, p_lower)
-            p_upper = np.where(centered, pos + half_span, p_upper)
+            centered_mask = compressed_mask | single_axis_mask
+            p_lower = np.where(centered_mask, pos - half_span, p_lower)
+            p_upper = np.where(centered_mask, pos + half_span, p_upper)
         x, y, z = (np.linspace(p_lower[i], p_upper[i], n_particles_axes[i]) for i in range(3))
         positions = np.stack(np.meshgrid(x, y, z, indexing="ij"), -1).reshape((-1, 3))
     else:
