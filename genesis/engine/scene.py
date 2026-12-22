@@ -677,7 +677,9 @@ class Scene(BuildableMixin, RBC):
         options = args[0] if args else kwargs.get("options")
         if isinstance(options, (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)):
             options = options.to_light()
-        if not isinstance(options, LightOptions):
+        if not isinstance(
+            options, (gs.lights.DirectionalLight, gs.lights.PointLight, gs.lights.SpotLight, gs.lights.AreaLight)
+        ):
             if not isinstance(self.options.renderer, gs.renderers.BatchRenderer):
                 gs.raise_exception(
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "

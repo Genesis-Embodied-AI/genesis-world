@@ -165,5 +165,5 @@ class Quantity(Options):
 
     value: ValidFloat
 
-    def __init__(self, value: float, /, **data: Any) -> None:
+    def __init__(self, value: ValidFloat, /, **data: Any) -> None:
         super().__init__(value=value, **data)

@@ -29,8 +29,9 @@ def _normalize(vec):
         if is_sequence(e):
             raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
     sq_norm = sum(e * e for e in vec)
-    if not sys.float_info.min <= sq_norm <= sys.float_info.max:
-        # The squares of the components overflow or underflow, unlike those of the components scaled by the largest one
+    if not np.finfo(np.float32).tiny <= sq_norm <= np.finfo(np.float32).max:
+        # The squares of the components may overflow or underflow, down to single precision for a tensor or an array,
+        # unlike those of the components scaled by the largest one
         vec_max = max(map(abs, vec), default=0.0)
         if vec_max > 0.0:
             vec = tuple(e / vec_max for e in vec)
