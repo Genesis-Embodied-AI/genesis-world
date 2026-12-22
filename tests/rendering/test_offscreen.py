@@ -2645,10 +2645,13 @@ def test_surface_opacity_and_transmission(
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_debug_view_transparency(renderer, show_viewer):
+@pytest.mark.parametrize("debug", [False, True])
+def test_debug_view_transparency(debug, renderer, show_viewer):
+    OPACITY = 0.7
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
+            background_color=(0.0, 0.0, 0.0),
             shadow=False,
             ambient_light=(1.0, 1.0, 1.0),
             lights=[],
@@ -2656,13 +2659,13 @@ def test_debug_view_transparency(renderer, show_viewer):
         renderer=renderer,
         show_viewer=show_viewer,
     )
-    floor = scene.add_entity(
+    slab = scene.add_entity(
         gs.morphs.Box(
             fixed=True,
-            size=(0.4, 0.65, 0.02),
+            size=(0.4, 0.75, 0.2),
         ),
     )
-    scene.add_entity(
+    cube = scene.add_entity(
         spec=gs.entities.Rigid(
             morph=gs.morphs.Box(
                 pos=(0.0, 0.0, 0.05),
@@ -2671,24 +2674,35 @@ def test_debug_view_transparency(renderer, show_viewer):
             ),
             surface=gs.surfaces.Default(
                 color=(1.0, 0.0, 0.0),
-                opacity=0.7,
+                opacity=OPACITY,
             ),
             vis=gs.options.EntityVisOptions(
-                debug=False,
+                debug=debug,
             ),
         ),
     )
     cam = scene.add_camera(res=(64, 64), pos=(0.0, -1.0, 0.45), lookat=(0.0, 0.0, 0.05), fov=45, debug=True)
     scene.build()
 
-    # Sliding the collision floor changes which centre is nearer the camera, with the same patch of floor
-    # behind the translucent visual mesh in both cases.
+    # Sliding the slab underneath the cube reverses their centre depths without changing which surface is in front.
     colors = []
     for y in (-0.1, 0.1):
-        floor.set_pos((0.0, y, -0.01))
+        slab.set_pos((0.0, y, -0.1))
         colors.append(tensor_to_array(cam.render()[0])[30:34, 30:34])
-    assert (colors[0][..., :1] > colors[0][..., 1:]).all()
     assert_equal(colors[0], colors[1])
+
+    # The cube must also remain visible inside the translucent collision mesh.
+    slab.set_pos((0.0, 0.1, 0.05))
+    nested = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    cube.set_pos((1.0, 0.0, 0.05))
+    slab_only = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    assert (nested != slab_only).any(axis=-1).all()
+    if not debug:
+        assert (colors[0][..., :1] > colors[0][..., 1:]).all()
+        slab.set_pos((0.0, 0.1, -0.1))
+        behind = tensor_to_array(cam.render()[0])[30:34, 30:34]
+        # The rasterizer rounds the composited colour to the nearest 8-bit value.
+        assert_allclose(colors[0], (255 * OPACITY, 0, 0) + (1 - OPACITY) * behind, atol=1)
 
 
 @pytest.mark.required
