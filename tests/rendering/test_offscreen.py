@@ -2441,11 +2441,11 @@ def test_light_per_env(split_envs, renderer, show_viewer):
         gs.lights.DirectionalLight(
             intensity=gs.lights.Lux(2.0),
             dimmer=0.0,
-            enable_shadows=False,
         ),
     )
-    sun_unshadowed.set_dir((1.0, 0.0, -1.0), envs_idx=slice(3, None))
-    sun_unshadowed.set_dimmer(1.0, envs_idx=[3])
+    # The grid image shadows the directional lights shining as they do in environment 0 (see 'VisOptions.split_envs')
+    sun_opposite.set_dir((-1.0, 0.0, -1.0), envs_idx=slice(0, None, 3))
+    sun_opposite.set_dimmer(1.0, envs_idx=[3])
     # A bulb attached to the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
         gs.lights.PointLight(
