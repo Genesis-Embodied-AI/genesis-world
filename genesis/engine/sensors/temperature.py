@@ -625,8 +625,20 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         )
         local_aabb_by_link: dict[int, tuple[np.ndarray, np.ndarray]] = {}
         for link in measured_links:
+            active_geoms = []
+            for geom in link.geoms:
+                if geom.active_envs_mask is not None:
+                    if not (geom.active_envs_mask == geom.active_envs_mask[0]).all():
+                        gs.raise_exception(
+                            "TemperatureGrid does not support heterogeneous entities with multiple active variants."
+                        )
+                    if not geom.active_envs_mask[0]:
+                        continue
+                active_geoms.append(geom)
+            if not active_geoms:
+                continue
             verts_local = np.concatenate(
-                [gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat) for geom in link.geoms],
+                [gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat) for geom in active_geoms],
                 axis=0,
             )
             local_aabb_by_link[link.idx] = (verts_local.min(axis=0), verts_local.max(axis=0))
@@ -636,7 +648,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         if self.simulate_all_link_temps:
             for link_idx, (aabb_min_np, aabb_max_np) in local_aabb_by_link.items():
                 ext = aabb_max_np - aabb_min_np
-                link_volume_np[link_idx] = max(float(ext.prod()), gs.EPS)
+                link_volume_np[link_idx] = max(ext.prod(), gs.EPS)
                 link_surface_area_np[link_idx] = 2.0 * (ext[0] * ext[1] + ext[0] * ext[2] + ext[1] * ext[2])
 
         # Per-sensor geometry and spectral tables
@@ -650,8 +662,8 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         for sensor in self._sensors:
             opts = sensor.options
             link = sensor.link
-            if link.n_geoms == 0:
-                gs.raise_exception("Link has no collision geometries.")
+            if link.idx not in local_aabb_by_link:
+                gs.raise_exception("Link has no active collision geometries.")
             aabb_min_np, aabb_max_np = local_aabb_by_link[link.idx]
             aabb_min_local = torch.tensor(aabb_min_np, dtype=gs.tc_float, device=gs.device)
             aabb_extent = torch.tensor(aabb_max_np - aabb_min_np, dtype=gs.tc_float, device=gs.device)

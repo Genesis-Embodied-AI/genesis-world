@@ -221,6 +221,13 @@ def test_grid_cooling_and_link_rotation(show_viewer, tol):
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -1.2, 0.7),
+            camera_lookat=(0.5, 0.0, 0.25),
+        ),
         show_viewer=show_viewer,
     )
     props = gs.sensors.TemperatureProperties(
@@ -352,14 +359,14 @@ def test_grid_cooling_and_link_rotation(show_viewer, tol):
         q_conv = H_CONV * (t_expected - T_AMB)
         t_expected -= DT * area * (q_rad + q_conv) / (RHO * CP * vol)
 
-    assert_allclose(sensor_aligned.read_ground_truth(), t_expected, tol=tol)
-    assert_allclose(sensor_yaw90.read_ground_truth(), sensor_aligned.read_ground_truth(), tol=tol)
-    assert_allclose(sensor_tilted_multi.read_ground_truth().mean(dim=(-3, -2, -1)), t_expected, atol=1e-4)
+    assert_allclose(sensor_aligned.read_ground_truth(), t_expected, atol=tol)
+    assert_allclose(sensor_yaw90.read_ground_truth(), sensor_aligned.read_ground_truth(), atol=tol)
+    assert_allclose(sensor_tilted_multi.read_ground_truth().mean(dim=(-3, -2, -1)), t_expected, atol=tol)
     link_temps = sensor_aligned.link_temperatures
-    assert_allclose(link_temps[..., box_aligned.base_link_idx], t_expected, tol=tol)
-    assert_allclose(link_temps[..., box_yaw90.base_link_idx], t_expected, tol=tol)
+    assert_allclose(link_temps[..., box_aligned.base_link_idx], t_expected, atol=tol)
+    assert_allclose(link_temps[..., box_yaw90.base_link_idx], t_expected, atol=tol)
 
     pad_aligned_t = sensor_pad_aligned.read_ground_truth()
     pad_yaw90_t = sensor_pad_yaw90.read_ground_truth()
     assert ((pad_yaw90_t > T_BASE) & (pad_yaw90_t < T_HOT)).all()
-    assert_allclose(pad_yaw90_t, pad_aligned_t, atol=1e-3)
+    assert_allclose(pad_yaw90_t, pad_aligned_t, atol=5 * tol)
