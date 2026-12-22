@@ -28,7 +28,11 @@ XYZ_TO_RGB = np.array(
         (0.0556434, -0.2040259, 1.0572252),
     )
 )
-"""The matrix turning CIE XYZ tristimulus values into linear sRGB, whose white point is D65."""
+"""The matrix turning CIE XYZ tristimulus values into linear sRGB.
+
+It is the inverse of the matrix that the chromaticities of the sRGB primaries (IEC 61966-2-1) give under the D65 white
+point, whose tristimulus values are (0.95047, 1.0, 1.08883).
+"""
 
 
 # ============================== Units and color temperature ==============================
@@ -78,12 +82,13 @@ class Kelvin(Quantity):
         The color in linear sRGB, scaled so that its largest channel is 1, the intensity of the light setting the
         brightness.
 
-        It follows the cubic fit of the Planckian locus by Kim et al. (2002). A channel outside the sRGB gamut, the blue
-        at the lowest temperatures, is clipped to 0.
+        A channel outside the sRGB gamut, the blue at the lowest temperatures, is clipped to 0.
         """
-        # The chromaticity (x, y) of the black body, x being a cubic polynomial of 1000 / T and y one of x
+        # The chromaticity (x, y) of the black body, x being a cubic polynomial of 1000 / T and y one of x, whose
+        # coefficients come from Kim et al., "Color temperature conversion system and method using the same", US patent
+        # 7024034 (2006).
         if self.value <= 4000.0:
-            x_coeffs = (-0.2661239, -0.2343589, 0.8776956, 0.179910)
+            x_coeffs = (-0.2661239, -0.2343580, 0.8776956, 0.179910)
         else:
             x_coeffs = (-3.0258469, 2.1070379, 0.2226347, 0.240390)
         if self.value <= 2222.0:
