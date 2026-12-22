@@ -13,9 +13,11 @@ from .description import KinematicLinkDescription, RigidGeomDescription, RigidLi
 from .rigid_geom import RigidGeom, RigidVisGeom
 
 if TYPE_CHECKING:
+    from genesis.engine.light import Light
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.rigid import RigidSolver
     from genesis.options.sensors.options import SensorOptions
+    from genesis.typing import FArrayType
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -345,6 +347,26 @@ class KinematicLink(BuildableMixin, RBC):
             The sensor, which the ``sensors`` of the entity of the link list from then on.
         """
         return self._entity.scene.add_sensor(self, options)
+
+    def attach_light(self, light: "Light", pos: "FArrayType | None" = None, quat: "FArrayType | None" = None) -> None:
+        """
+        Attach a light of the scene to this link, which it follows from then on in every environment.
+
+        The light keeps following the link through a reset of the scene, until ``light.detach()``.
+
+        Parameters
+        ----------
+        light : Light
+            The light, as ``scene.add_light`` returned it, attached to no link yet.
+        pos : array_like, shape (3,), optional
+            The position of the light in the frame of the link. If neither `pos` nor `quat` is provided, the pose of
+            the options of the light is its pose in the frame of the link. If only `quat` is provided, defaults to
+            (0, 0, 0). A directional light takes `quat` alone.
+        quat : array_like, shape (4,), optional
+            The orientation (w, x, y, z) of the light in the frame of the link, the light pointing along the -z axis of
+            its own frame. If only `pos` is provided, defaults to the identity quaternion.
+        """
+        light._attach(self, pos, quat)
 
     @property
     def is_fixed(self):

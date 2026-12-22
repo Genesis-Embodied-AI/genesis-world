@@ -19,7 +19,10 @@ from .texture import CubeMapTexture, Texture
 
 
 class Light(ABC):
-    """A light, which shines along the -z axis of its node when it has a direction.
+    """A light, which shines along the -z axis of its own frame when it has a direction.
+
+    A light stands at a pose of its own in each environment, whatever the pose of its node. A change of its color,
+    intensity or poses takes effect with 'Scene.bump_lights_revision'.
 
     Parameters
     ----------
@@ -28,6 +31,8 @@ class Light(ABC):
     intensity : (n_envs,) float
         The brightness of the light in each rendered environment: in lux for a directional light, in candela for a
         point or a spot light, and in nit for an area light.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
     """
 
     light_type: int
@@ -35,9 +40,10 @@ class Light(ABC):
     shadow_flag: int
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
 
-    def __init__(self, color, intensity):
+    def __init__(self, color, intensity, poses):
         self.color = color
         self.intensity = intensity
+        self.poses = poses
         # Whether the light may take one of the shadow slots (see 'lights_shadow_slot' in 'JITRenderer.set_light')
         self.enable_shadows = True
         self._shadow_texture = None
@@ -98,6 +104,8 @@ class DirectionalLight(Light):
         The RGB color of the light in linear space in each rendered environment.
     intensity : (n_envs,) float
         The illuminance of the light, in lux.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
     """
 
     light_type = LightType.DIRECTIONAL
@@ -122,6 +130,8 @@ class PointLight(Light):
         The RGB color of the light in linear space in each rendered environment.
     intensity : (n_envs,) float
         The luminous intensity of the light, in candela.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
     range : float | None, optional
         The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
@@ -129,8 +139,8 @@ class PointLight(Light):
     light_type = LightType.POINT
     shadow_flag = RenderFlags.SHADOWS_POINT
 
-    def __init__(self, color, intensity, range=None):
-        super().__init__(color, intensity)
+    def __init__(self, color, intensity, poses, range=None):
+        super().__init__(color, intensity, poses)
         self.range = range
 
     def generate_shadow_texture(self):
@@ -158,6 +168,8 @@ class SpotLight(Light):
         The RGB color of the light in linear space in each rendered environment.
     intensity : (n_envs,) float
         The luminous intensity of the light on the axis of its cone, in candela.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
     inner_cone_angle : float
         The angle between the axis and the edge of the cone of full intensity, in radians.
     outer_cone_angle : float
@@ -169,8 +181,8 @@ class SpotLight(Light):
     light_type = LightType.SPOT
     shadow_flag = RenderFlags.SHADOWS_SPOT
 
-    def __init__(self, color, intensity, inner_cone_angle, outer_cone_angle, range=None):
-        super().__init__(color, intensity)
+    def __init__(self, color, intensity, poses, inner_cone_angle, outer_cone_angle, range=None):
+        super().__init__(color, intensity, poses)
         self.inner_cone_angle = inner_cone_angle
         self.outer_cone_angle = outer_cone_angle
         self.range = range
@@ -192,7 +204,7 @@ class AreaLight(PointLight):
     A surface receives the light of the shape as if it all came from the point of the shape facing it. The irradiance
     there is that of an ellipse of the same projected area, which stays below pi times the luminance. It is exact on the
     axis of a disc or an ellipse, and approximate for the other shapes and away from the axis. A flat shape emits along
-    the -z axis of its node.
+    the -z axis of its frame.
 
     Parameters
     ----------
@@ -200,6 +212,8 @@ class AreaLight(PointLight):
         The RGB color of the light in linear space in each rendered environment.
     intensity : (n_envs,) float
         The luminance of the surface of the light in nit in each rendered environment.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
     shape : int
         The shape of the surface (see AreaShape in constants.py).
     dimensions : (3,) float
@@ -211,8 +225,8 @@ class AreaLight(PointLight):
         The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
 
-    def __init__(self, color, intensity, shape, dimensions, area, range=None):
-        super().__init__(color, intensity, range)
+    def __init__(self, color, intensity, poses, shape, dimensions, area, range=None):
+        super().__init__(color, intensity, poses, range)
         self.shape = shape
         self.dimensions = dimensions
         self.area = area

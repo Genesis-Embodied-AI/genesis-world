@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
@@ -357,9 +358,20 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 for light_desc in lights_desc:
-                    light = Light(light_desc.options, light_desc.patches)
-                    scene._lights.append(light)
-                    scene._desc.lights.append(light.desc)
+                    if light_desc.attachment is not None:
+                        # The new entities may lack the link that the light was attached to
+                        attachment = light_desc.attachment
+                        if (
+                            attachment.entity_name not in scene.entity_names
+                            or attachment.link_idx_local >= scene.get_entity(name=attachment.entity_name).n_links
+                        ):
+                            gs.logger.warning(
+                                f"The rebuilt scene lacks link {attachment.link_idx_local} of entity "
+                                f"'{attachment.entity_name}', so the light attached to it stands where its options and "
+                                "its setters place it. Attach it to another link with 'link.attach_light'."
+                            )
+                            light_desc = dataclasses.replace(light_desc, attachment=None)
+                    scene._add_light(light_desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.
