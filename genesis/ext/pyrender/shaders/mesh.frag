@@ -82,9 +82,10 @@ uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 // The lights of the scene, after a header texel holding their number. Three texels per light hold its kind (0
 // directional, 1 point, 2 spot, 3 area), the bounds of the falloff of a spot light and its range (0 for none), then the
 // slot of its shadow maps (-1 for none), the shape and the area of an area light (see 'AreaShape' in constants.py),
-// then the dimensions of that shape. Then each environment holds one texel with its offset in the grid, then three
-// texels per light with its radiance, its position and its direction (the -z axis of the light) there, in the frame of
-// the environment, whose fourth components hold its x axis (see 'JITRenderer.set_light').
+// then the dimensions of that shape. Then each environment holds one texel with its offset in the grid and the shadow
+// maps of the directional lights that it shares with the first one (bit i for slot i), then three texels per light with
+// its radiance, its position and its direction (the -z axis of the light) there, in the frame of the environment, whose
+// fourth components hold its x axis (see 'JITRenderer.set_light').
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
 // the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one,
@@ -401,9 +402,10 @@ void main()
         ivec2 cell = clamp(ivec2(cell_coords), ivec2(0), n_cells - 1);
         row = max(int(texelFetch(lights, lattice_texel + 2 + cell.y * n_cells.x + cell.x).x), 0);
     }
-    int env_texels_size = 1 + 3 * n_lights;
-    int env_texel = 1 + 3 * n_lights + row * env_texels_size;
-    vec3 grid_offset = env_offset_scale * texelFetch(lights, env_texel).xyz;
+    int env_texel = 1 + 3 * n_lights + row * (1 + 3 * n_lights);
+    vec4 offset_shared_slots = texelFetch(lights, env_texel);
+    vec3 grid_offset = env_offset_scale * offset_shared_slots.xyz;
+    int shared_slots = int(offset_shared_slots.w + 0.5);
     for (int i = 0; i < n_lights; i++) {
         int texel = 1 + 3 * i;
         vec4 kind_inner_outer_range = texelFetch(lights, texel);
@@ -416,15 +418,10 @@ void main()
         float range = kind_inner_outer_range.w;
         int shadow_slot = int(floor(slot_shape_area.x + 0.5));
         int kind = int(kind_inner_outer_range.x + 0.5);
-        // The shadow maps are drawn from where the light stands in the environment of 'lights_row'. A directional light
-        // casts the same shadows in the environments where it shines along the same direction (see
-        // 'SHARED_DIRECTION_TOL' in jit_render.py).
-        if (row != lights_row) {
-            int row_texel = light_env_texel + (lights_row - row) * env_texels_size;
-            vec3 gap = abs(direction - texelFetch(lights, row_texel + 2).xyz);
-            if (kind != 0 || max(gap.x, max(gap.y, gap.z)) > 1e-5) {
-                shadow_slot = -1;
-            }
+        // The shadow maps are drawn from where the light stands in the environment of 'lights_row', and hold for the
+        // environments sharing them alone
+        if (row != lights_row && shadow_slot >= 0 && (kind != 0 || (shared_slots >> shadow_slot & 1) == 0)) {
+            shadow_slot = -1;
         }
         vec3 position = kind == 0 ? position_x_axis.xyz : position_x_axis.xyz + grid_offset;
         // An area light casts the shadows of a point light at its center

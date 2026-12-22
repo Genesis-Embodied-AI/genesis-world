@@ -100,17 +100,6 @@ def test_export_and_load(
     light = scene.add_light(
         gs.lights.DirectionalLight(),
     )
-    light.set_dimmer(0.5, envs_idx=slice(np.int64(1), None) if n_envs else None)
-    light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
-    scene.add_light(
-        gs.lights.AreaLight(
-            intensity=gs.lights.Lumen(100.0),
-            pos=(0.0, 0.0, 2.0),
-            shape=gs.lights.Disc(
-                radii=0.2,
-            ),
-        ),
-    )
     scene.add_entity(
         gs.morphs.Plane(),
     )
@@ -338,6 +327,7 @@ def test_export_and_load(
     anchored_pos = anchored.get_pos()
     anchored_quat = anchored.get_quat()
     stretched.set_vverts(stretched.vgeoms[0].init_vverts + 0.01)
+    light.set_dimmer(0.5)
     anchored.set_texture(variant=1)
     for _ in range(20):
         scene.step()
@@ -353,6 +343,7 @@ def test_export_and_load(
     assert "CSVFileWriter" not in left_out
     assert "pre_step_callback" in left_out
     assert "visual vertices" in left_out
+    assert "runtime light changes" in left_out
     assert "dynamic textures" in left_out
     # The manifest records each asset by bare filename, so the archive reads the same on any machine.
     with zipfile.ZipFile(exported) as archive:

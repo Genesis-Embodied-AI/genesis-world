@@ -2453,9 +2453,6 @@ def test_light_per_env(split_envs, renderer, show_viewer):
         ),
     )
     bulb.set_dimmer(1.0, envs_idx=[2])
-    for envs_idx in ([1, 1], [-1]):
-        with pytest.raises(gs.GenesisException):
-            sun.set_dimmer(1.0, envs_idx=envs_idx)
     with pytest.raises(gs.GenesisException):
         sun.set_color((2.0, 0.0, 0.0))
     with pytest.raises(gs.GenesisException):
@@ -2494,7 +2491,20 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     if split_envs:
         assert_equal(rgb[1][..., 0], rgb[0][..., 0])
 
-    for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS), (N_ENVS, [-N_ENVS - 1])):
+    # A file holds the lights along with their colors and dimmers
+    scene.export(tmp_path / "lights.gscene")
+    scene_restored = gs.Scene.load(tmp_path / "lights.gscene")
+    cam_restored = scene_restored.add_camera(
+        res=(RES, RES),
+        pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
+        lookat=(CAM_XY, CAM_XY, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=40.0,
+    )
+    scene_restored.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
+    assert_equal(cam_restored.render()[0], rgb)
+
+    for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS), (N_ENVS, [1, 1])):
         scene_invalid = gs.Scene(show_viewer=False)
         scene_invalid.add_light(gs.lights.DirectionalLight()).set_dimmer(1.0, envs_idx=envs_idx)
         with pytest.raises(gs.GenesisException):
@@ -2555,12 +2565,29 @@ def test_light_runtime_changes(split_envs, tmp_path, renderer, show_viewer, tol)
         ),
     )
     box.base_link.attach_light(bulb)
+    # A spot light, off at first, aiming at the box from the right in environments 0 and 1, and from the left in the
+    # others, turned by 45 degrees around y
+    spot = scene.add_light(
+        gs.lights.SpotLight(
+            dimmer=0.0,
+            intensity=1.0,
+            inner_angle=30.0,
+            outer_angle=40.0,
+        ),
+    )
+    spot.set_pos((-0.6, 0.0, 0.6))
+    spot.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
+    TURN_RIGHT = (np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0)
+    TURN_LEFT = (np.cos(np.pi / 8), 0.0, -np.sin(np.pi / 8), 0.0)
+    spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
     with pytest.raises(gs.GenesisException):
         box.base_link.attach_light(bulb)
     with pytest.raises(gs.GenesisException):
         box.base_link.attach_light(sun, pos=(0.0, 0.0, 1.0))
     with pytest.raises(gs.GenesisException):
         sun.set_pos((0.0, 0.0, 1.0))
+    with pytest.raises(gs.GenesisException):
+        box.base_link.attach_light(gs.Scene(show_viewer=False).add_light(gs.lights.PointLight()))
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
@@ -2568,33 +2595,49 @@ def test_light_runtime_changes(split_envs, tmp_path, renderer, show_viewer, tol)
         up=(0.0, 1.0, 0.0),
         fov=40.0,
     )
-    scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
-    rgb_init = cam.render()[0]
-    assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
+    sensor = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(RES, RES),
+            pos=(0.0, 0.0, CAM_HEIGHT),
+            lookat=(0.0, 0.0, 0.0),
+            up=(0.0, 1.0, 0.0),
+            fov=40.0,
+        ),
+    )
 
+    # A file written before the build holds the lights as their handles left them
     scene.export(tmp_path / "lights.gscene")
     scene_restored = gs.Scene.load(tmp_path / "lights.gscene")
-    scene_restored.build(n_envs=1)
+    scene_restored.build(n_envs=N_ENVS)
     scene_restored.get_entity("box").set_pos((0.5, 0.0, 0.1))
-    assert_allclose(scene_restored.sim.render_context.get_lights().pos[0, 1], (0.5, 0.0, 0.3), tol=tol)
+    lights_restored = scene_restored.sim.render_context.get_lights()
+    assert_allclose(lights_restored.pos[:, 1], (0.5, 0.0, 0.3), tol=tol)
+    assert_allclose(lights_restored.pos[:, 2, 0], (0.6, 0.4, -0.6, -0.6), tol=tol)
+
+    scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
+    rgb_init = cam.render()[0]
+    sensor_rgb_init = tensor_to_array(sensor.read().rgb)
+    assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
+    assert_allclose(spot.get_quat(), (TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT), tol=tol)
 
     envs_offset = np.zeros((N_ENVS, 3)) if split_envs else scene.envs_offset - scene.envs_offset[0]
     pixel_size = 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * pixel_size
     x = CAM_XY + coords[None, None, :] - envs_offset[:, 0, None, None]
     y = CAM_XY - coords[None, :, None] - envs_offset[:, 1, None, None]
-    # The patches of the ground on either side of the box, the sun casting its shadow on one of them
+    # The patches of the ground on either side of the box
     is_right = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
     is_left = (x < -0.17) & (x > -0.26) & (np.abs(y) < 0.05)
 
-    # The sun turns around in environment 1 alone. An image of the grid shows the shadows of the environments where it
-    # shines as in the first one.
+    # The sun turns around and lowers in environment 1 alone. An image of the grid shows the shadows of the environments
+    # where it shines as in the first one.
+    lights = scene.sim.render_context.get_lights()
     changes = []
     scene.sim.render_context.subscribe_lights(changes.append)
-    sun.set_dir((-1.0, 0.0, -1.0), envs_idx=[1])
+    sun.set_dir((-2.0, 0.0, -1.0), envs_idx=[-3])
     assert_equal(changes[-1].lights_idx, [0])
     assert_equal(changes[-1].envs_idx, [1])
-    assert_allclose(sun.get_dir()[:, 0], np.sqrt(0.5) * np.array([1.0, -1.0, 1.0, 1.0]), tol=tol)
+    assert_allclose(sun.get_dir()[:, 0], np.sqrt((0.5, 0.8, 0.5, 0.5)) * (1.0, -1.0, 1.0, 1.0), tol=tol)
     rgb = cam.render()[0]
     images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
     for i_b in (0, 2, 3):
@@ -2605,17 +2648,37 @@ def test_light_runtime_changes(split_envs, tmp_path, renderer, show_viewer, tol)
         assert_equal(images[1][is_left[1]], 0)
     else:
         assert (images[1][is_left[1]] > 0).all()
+    sensor_rgb = tensor_to_array(sensor.read().rgb)
+    assert_equal(sensor_rgb[[0, 2, 3]], sensor_rgb_init[[0, 2, 3]])
+    assert not np.array_equal(sensor_rgb[1], sensor_rgb_init[1])
+
+    # The spot light alone, the shadow of the box falling away from it
+    sun.set_dimmer(0.0)
+    spot.set_dimmer(1.0)
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    for i_b, is_facing, is_behind in zip(
+        range(N_ENVS), (is_right, is_right, is_left, is_left), (is_left, is_left, is_right, is_right)
+    ):
+        assert (images[i_b][is_facing[i_b]] > 0).all()
+        if split_envs or i_b == 0:
+            assert_equal(images[i_b][is_behind[i_b]], 0)
+        else:
+            assert (images[i_b][is_behind[i_b]] > 0).all()
 
     # The bulb alone, moved by the box to the right in environment 1 and to the left in environment 2
     BOX_X = np.array([0.0, 0.3, -0.3, 0.0])
-    sun.set_dimmer(0.0)
+    spot.set_dimmer(0.0)
     bulb.set_dimmer([1.0, 1.0, 1.0, 0.0])
     bulb.set_color((0.0, 1.0, 0.0), envs_idx=np.array([True, False, False, False]))
-    box.set_pos(np.stack((BOX_X, np.zeros(N_ENVS), np.full(N_ENVS, 0.1)), axis=-1))
     with pytest.raises(gs.GenesisException):
         bulb.set_pos((0.0, 0.0, 1.0))
+    cam.render()
+    changes.clear()
+    box.set_pos(np.stack((BOX_X, np.zeros(N_ENVS), np.full(N_ENVS, 0.1)), axis=-1))
     rgb = cam.render()[0]
-    assert_allclose(bulb.get_pos()[:, 0], BOX_X, tol=tol)
+    assert_equal(changes[-1].lights_idx, [1])
+    assert_allclose(lights.pos[:, 1, 0], BOX_X, tol=tol)
     # Two patches free of the box in every environment
     is_right = (x > 0.12) & (x < 0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
     is_left = (x < -0.12) & (x > -0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
@@ -2626,19 +2689,33 @@ def test_light_runtime_changes(split_envs, tmp_path, renderer, show_viewer, tol)
     assert images[2][is_left[2]].mean() > 1.2 * images[2][is_right[2]].mean()
     assert_equal(images[3][is_left[3]], 0)
 
+    # A light attached after the build takes its given pose in the frame of the link, here lying on its side
+    sun_quat = sun.get_quat()
+    box.base_link.attach_light(sun, quat=(1.0, 0.0, 0.0, 0.0))
+    box.set_quat(TURN_RIGHT)
+    assert_allclose(sun.get_dir(), (-np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+    assert_allclose(bulb.get_pos()[:, 0], BOX_X + 0.2 * np.sqrt(0.5), tol=tol)
+    sun.detach()
+    sun.set_quat(sun_quat)
+    box.set_quat((1.0, 0.0, 0.0, 0.0))
+
     # A detached light stays where its link left it, until it is given another pose
+    box.set_pos((0.2, 0.0, 0.1))
     bulb.detach()
     box.set_pos((0.0, 0.0, 0.1))
-    assert_allclose(bulb.get_pos()[:, 0], BOX_X, tol=tol)
+    assert_allclose(bulb.get_pos()[:, 0], 0.2, tol=tol)
     bulb.set_pos((0.1, 0.2, 0.4), envs_idx=[3])
     assert_allclose(bulb.get_pos(envs_idx=3), (0.1, 0.2, 0.4), tol=tol)
-    assert_allclose(bulb.get_pos()[:3, 0], BOX_X[:3], tol=tol)
+    assert_allclose(bulb.get_pos()[:3, 0], 0.2, tol=tol)
 
-    # A reset restores the lights of the environments it covers
-    scene.reset(envs_idx=[1])
-    assert_allclose(sun.get_dimmer(), (0.0, 1.0, 0.0, 0.0), tol=tol)
-    assert_allclose(bulb.get_pos()[:, 0], (0.0, 0.0, -0.3, 0.1), tol=tol)
+    # A reset restores the lights of the environments it covers, but for the link that a light follows
+    box.base_link.attach_light(spot, pos=(0.0, 0.0, 0.5))
+    scene.reset(envs_idx=[0])
+    assert_allclose(sun.get_dimmer(), (1.0, 0.0, 0.0, 0.0), tol=tol)
+    assert_allclose(bulb.get_color(), ((1.0, 1.0, 1.0),) * N_ENVS, tol=tol)
+    assert_allclose(bulb.get_pos()[:, 0], (0.0, 0.2, 0.2, 0.1), tol=tol)
     scene.reset()
+    assert_allclose(spot.get_pos(), (0.0, 0.0, 0.6), tol=tol)
     assert_equal(cam.render()[0], rgb_init)
 
 
