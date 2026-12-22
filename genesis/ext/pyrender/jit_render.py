@@ -123,8 +123,7 @@ RenderFlags_NORMALS = RenderFlags.VERTEX_NORMALS | RenderFlags.FACE_NORMALS
 LightType_POINT = LightType.POINT
 TexFlags_EMISSIVE = TexFlags.EMISSIVE
 TexFlags_BASE_COLOR = TexFlags.BASE_COLOR
-# The largest difference between the components of two unit directions that share the shadow map of a directional light
-# in the grid
+# The largest difference between the components of two directions sharing the shadow map of a light in the grid
 SHARED_DIRECTION_TOL = 1e-5
 
 # The flag casting the shadows of the lights of each kind, in the order of the values of 'LightType'
@@ -740,15 +739,15 @@ class JITRenderer:
             warn_once(
                 self,
                 "An image of several environments side by side, such as the viewer draws, shows the shadows of point, "
-                "spot and area lights in the first environment alone, and those of a directional light in the "
-                "environments where it shines along the same direction as in the first one. A camera of a scene with "
-                "'VisOptions(split_envs=True)' renders them in every environment.",
+                "spot and area lights in the first rendered environment alone, and those of a directional light in "
+                "the environments where it shines along the same direction as in the first one. A camera of a scene "
+                "with 'VisOptions(split_envs=True)' renders them in every environment.",
             )
 
         # A header holding the number of lights and the first texel of the lattice of the environments, the texels of
         # each light, then for each environment its offset in the grid and the shadow maps it shares with the first
-        # environment (see 'envs_shared_slots'), followed by the texels of each light there, then the lattice (see
-        # 'envs_lattice_texels').
+        # environment (see 'envs_shared_slots'), followed by the texels of each light there. The lattice comes last (see
+        # 'envs_lattice_texels' for what it holds).
         # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the range
         # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light, then
         # the dimensions of that shape.

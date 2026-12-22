@@ -11,6 +11,7 @@ import torch
 import trimesh
 
 import genesis as gs
+from genesis.engine.light import LightArray, LightDescription
 from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticMeshBatch
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
@@ -661,9 +662,6 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
 
     def _ensure_camera_registered(self, i_s: int) -> None:
         """Register camera ``i_s`` and its lights with the renderer, once."""
-        # The module of the lights imports the anchors of the sensors
-        from genesis.engine.light import LightArray, LightDescription
-
         if self._is_camera_registered[i_s]:
             return
 

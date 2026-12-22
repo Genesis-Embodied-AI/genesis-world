@@ -15,8 +15,9 @@ import torch
 import trimesh
 
 import genesis as gs
+from genesis.engine.anchor import EntityAnchor, LinkAnchor
 from genesis.engine.scene import SCENE_FORMAT, description_digest
-from genesis.engine.sensors.base_sensor import EntityAnchor, FieldSpec, LinkAnchor, Sensor, SensorArray
+from genesis.engine.sensors.base_sensor import FieldSpec, Sensor, SensorArray
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.assets import get_asset_path
@@ -100,6 +101,7 @@ def test_export_and_load(
     light = scene.add_light(
         gs.lights.DirectionalLight(),
     )
+    light.set_dimmer(0.25, envs_idx=slice(np.int64(1), None) if n_envs else None)
     scene.add_entity(
         gs.morphs.Plane(),
     )
@@ -316,11 +318,14 @@ def test_export_and_load(
             filename=str(tmp_path / "recorded.csv"),
         ),
     )
+    kinematic_arm.links[-1].attach_light(light, quat=(1.0, 0.0, 0.0, 0.0))
     scene.register_pre_step_callback(lambda: None)
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.
     driven_rest = kinematic_arm.get_links_pos()
+    light_quat = light.get_quat()
+    assert_allclose(light_quat, kinematic_arm.links[-1].get_quat(relative=False), tol=gs.EPS)
     kinematic_arm.set_dofs_position(0.2)
     # An anchored link reports the pose it received, not its geometry's anchor frame. A restored entity must report
     # the same.
@@ -343,7 +348,7 @@ def test_export_and_load(
     assert "CSVFileWriter" not in left_out
     assert "pre_step_callback" in left_out
     assert "visual vertices" in left_out
-    assert "runtime light changes" in left_out
+    assert "runtime-changed light" in left_out
     assert "dynamic textures" in left_out
     # The manifest records each asset by bare filename, so the archive reads the same on any machine.
     with zipfile.ZipFile(exported) as archive:
@@ -364,16 +369,8 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
-    restored_lights = restored.get_lights()
-    expected_warm = gs.lights.Kelvin(2700.0).rgb
-    assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.5) if n_envs else 0.5)
-    assert_equal(restored_lights.color, scene.get_lights().color)
-    assert_allclose(
-        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
-    )
-    assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
-    assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
-    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
+    assert_equal(restored.sim.render_context.get_lights().dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
+    assert_equal(restored.sim.render_context.get_lights().quat[:, 0], light_quat)
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)

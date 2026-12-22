@@ -74,10 +74,9 @@ class Scene:
     def revision(self):
         """int : Counter of the changes to what the scene draws.
 
-        It advances with the nodes revision and the lights revision, and when a GPU buffer update or new instance
-        transforms are queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light
-        setup, shadow maps) only once the scene moved past it, so the renderers sharing a scene do that work once per
-        change.
+        It advances with the nodes and the lights revisions, and when a GPU buffer update or new instance transforms are
+        queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow
+        maps) only once the scene moved past it, so the renderers sharing a scene do that work once per change.
         """
         return self._revision
 

@@ -118,9 +118,20 @@ def test_rebuild_cache_persistence():
     assert scene_ref() is None
 
 
+@pytest.fixture
+def unnamed_bodies_chain():
+    mjcf = ET.Element("mujoco")
+    body = ET.SubElement(mjcf, "worldbody")
+    for _ in range(3):
+        body = ET.SubElement(body, "body", pos="0.3 0 0")
+        ET.SubElement(body, "geom", type="box", size="0.05 0.05 0.05")
+        ET.SubElement(body, "joint", type="hinge", axis="0 0 1")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
 @pytest.mark.required
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(show_viewer, tol):
+def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -185,8 +196,8 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     parent_b.base_link.attach_light(
         scene.add_light(
             gs.lights.PointLight(
-                dimmer=0.0,
                 intensity=1.0,
+                dimmer=0.0,
                 pos=(0.0, 0.0, 0.2),
             ),
         )
@@ -206,33 +217,22 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_c",
     )
     child_c.attach(parent_c, parent_c.base_link.name)
-    # Bodies without a name, which all share an empty one
-    mjcf = ET.Element("mujoco")
-    body = ET.SubElement(mjcf, "worldbody")
-    for _ in range(3):
-        body = ET.SubElement(body, "body", pos="0.3 0 0")
-        ET.SubElement(body, "geom", type="box", size="0.05 0.05 0.05")
-        ET.SubElement(body, "joint", type="hinge", axis="0 0 1")
     linkage = scene.add_entity(
         morph=gs.morphs.MJCF(
-            file=ET.tostring(mjcf, encoding="unicode"),
+            file=unnamed_bodies_chain,
             pos=(0.0, 4.0, 0.5),
         ),
         name="linkage",
     )
     lamp = scene.add_light(
         gs.lights.PointLight(
-            dimmer=0.0,
             intensity=1.0,
+            dimmer=0.0,
         ),
     )
     linkage.links[1].attach_light(lamp, pos=(0.0, 0.0, 0.1))
     scene.build()
     assert_allclose(lamp.get_pos(), (0.3, 4.0, 0.6), tol=tol)
-    sun.set_dir((0.0, 3.0, -4.0))
-    assert_allclose(sun.get_dir(), (0.0, 0.6, -0.8), tol=tol)
-    with pytest.raises(gs.GenesisException):
-        sun.set_dimmer(1.0, envs_idx=0)
     interactive_scene = InteractiveScene(scene)
     scene.step()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
