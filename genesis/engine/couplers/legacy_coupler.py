@@ -628,7 +628,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         tris_edges_len = np.linalg.norm(tris_corners - np.roll(tris_corners, -1, axis=1), axis=-1)
         corners_order = (tris_edges_len.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
         tris_corners = np.take_along_axis(tris_corners, corners_order[..., None], axis=1)
-        tris_edges_len = np.linalg.norm(tris_corners - np.roll(tris_corners, -1, axis=1), axis=-1)
+        tris_edges_len = np.take_along_axis(tris_edges_len, corners_order, axis=1)
         # On rigid meshes the panel integral resolves the kernel inside the face. The diameter bounds the span of the
         # velocity samples used for the reaction.
         segment_size = 2.0 * self.sph_solver.support_radius if use_local_segments else particle_size
@@ -2118,7 +2118,7 @@ def func_integrate_panel(
                     y = mid + half * sph_boundaries.edge_nodes[i_q]
                     w = sph_boundaries.edge_weights[i_q]
                     r_sq = b**2 + y**2
-                    h, a = func_panel_primitives(qd.sqrt(d**2 + r_sq))
+                    h, a = func_panel_primitives(q=qd.sqrt(d**2 + r_sq))
                     if r_sq > 0.0:
                         vol_sum = vol_sum + (ad - a) * w / r_sq
                         grad_sum = grad_sum + (hd - h) * w / r_sq
@@ -2506,7 +2506,8 @@ def kernel_index_sph_segments(
     N_SEGMENT_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_segments else 1)
     n_segments, n_envs = sph_boundaries.segments.centroid.shape
     n_chunks = (n_segments + N_SEGMENT_LANES - 1) // N_SEGMENT_LANES
-    for i_b, i_chunk_, i_lane in qd.ndrange(n_envs, n_chunks, N_SEGMENT_LANES):
+    for i_bt, i_lane in qd.ndrange(n_envs * n_chunks, N_SEGMENT_LANES):
+        i_b, i_chunk_ = i_bt // n_chunks, i_bt % n_chunks
         i_sg = i_chunk_ * N_SEGMENT_LANES + i_lane
         extent = gs.qd_float(0.0)
         if i_sg < n_segments:
@@ -2719,9 +2720,10 @@ def func_boundary_walk(
                                 if qd.static(legacy_coupler_config.has_rigid_sph):
                                     if i_sg >= n_fem_segments:
                                         acceleration = sph_boundaries.links_gravity[i_bd, i_b]
+                                load = gravity - acceleration
                                 volume, grad, moment = func_segment_volume(
                                     pos,
-                                    gravity - acceleration,
+                                    load,
                                     corners,
                                     normal,
                                     area,
@@ -3152,7 +3154,8 @@ def kernel_sph_boundary_contacts(
     N_BOUNDARIES = qd.static(4)
     n_particles = sph_state.particles_reordered.pos.shape[0]
     # The environments run fastest, as the arrays keep them innermost
-    for i_p_, i_w, i_lane in qd.ndrange(n_particles, n_envs, N_PARTICLE_LANES):
+    for i_pw, i_lane in qd.ndrange(n_particles * n_envs, N_PARTICLE_LANES):
+        i_p_, i_w = i_pw // n_envs, i_pw % n_envs
         i_b = i_b_start + i_w
         i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
         is_bounded = False
@@ -3350,9 +3353,11 @@ def kernel_sph_boundary_contacts(
                             slip = relative - normal * relative.dot(normal)
                             transfers_shear = has_shear and surface_dist < spacing
                             if transfers_shear:
-                                # The wall stress uses the gap from the sample to the no-slip plane. A film
-                                # squeezed below a particle spacing has a shorter velocity gradient length.
-                                distance = sph_info.particles.slip_length[i_p] + qd.max(0.0, surface_dist)
+                                # The particle velocity represents a layer one spacing thick. Use the center of the
+                                # liquid side of that layer to estimate shear, even when the sample touches the wall.
+                                wall_dist = qd.max(0.0, surface_dist)
+                                centroid = 0.5 * (wall_dist + qd.max(wall_dist, 0.5 * spacing))
+                                distance = sph_info.particles.slip_length[i_p] + centroid
                                 shear = (
                                     2.0
                                     * sph_info.particles.mu[i_p]
@@ -3940,7 +3945,8 @@ def kernel_sph_boundaries_impulse(
     N_SEGMENT_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_segments else 1)
     n_segments = sph_boundaries.segments_impulse.shape[0]
     # The segments run fastest, in the order of their hash grid, as their arrays keep them (see SPHSegments)
-    for i_w, i_sg_, i_lane in qd.ndrange(n_envs, n_segments, N_SEGMENT_LANES):
+    for i_ws, i_lane in qd.ndrange(n_envs * n_segments, N_SEGMENT_LANES):
+        i_w, i_sg_ = i_ws // n_segments, i_ws % n_segments
         i_b = i_b_start + i_w
         angular_impulse = qd.Vector.zero(gs.qd_float, 3)
         impulse = qd.Vector.zero(gs.qd_float, 3)

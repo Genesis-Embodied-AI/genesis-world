@@ -363,6 +363,12 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
     scene.build(n_envs=2 if fixed else 3)
     for plate, liquid in pairs:
         if fixed:
+            # A sample very near the wall still represents a finite volume of liquid.
+            pos = liquid.get_particles_pos()
+            near = pos[1, :, 2] < PARTICLE_SIZE
+            pos[1, near, 2] = 0.01 * PARTICLE_SIZE
+            liquid.set_particles_pos(pos)
+            liquid.set_particles_active(near[None], envs_idx=1)
             liquid.set_velocity((SPEED, 0.0, 0.0))
         else:
             plate.set_dofs_velocity([SPEED, 0.0, 0.0, 0.0, 0.0, 0.0], envs_idx=[0, 1])
@@ -382,8 +388,16 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
                 rate = 2 * VISCOSITY * 0.4875 / (PARTICLE_SIZE * (0.5 * PARTICLE_SIZE + slip_length))
                 loss = SPEED * scene.dt * rate / (1 + scene.dt * rate)
             # The discrete wall samples approximate the continuous plane integral, so allow 1% in the viscous loss.
-            assert_allclose(SPEED - vel[:, near, 0], loss, rtol=0.01, atol=tol)
-            assert_allclose(vel[:, ~near, 0], SPEED, tol=tol)
+            assert_allclose(SPEED - vel[0, near, 0], loss, rtol=0.01, atol=tol)
+            assert_allclose(vel[0, ~near, 0], SPEED, tol=tol)
+
+            # At contact the wall weight is below 1 / d and the wet half-layer is centered at d / 4.
+            if slip_length is None:
+                assert_allclose(vel[1, near, 0], SPEED, tol=tol)
+            else:
+                max_rate = 2 * VISCOSITY / (PARTICLE_SIZE * (0.25 * PARTICLE_SIZE + slip_length))
+                speed = vel[1, near, 0]
+                assert ((speed > SPEED / (1 + scene.dt * max_rate)) & (speed < SPEED)).all()
         else:
             if slip_length is None:
                 assert_allclose(vel[0], 0.0, atol=tol)
@@ -726,7 +740,9 @@ def test_fluid_rigid_momentum_conservation(show_viewer, tol):
     water.set_velocity((0.0, 0.0, -SPEED))
 
     mass = water.get_mass()
-    momentum = mass[:, None] * water.get_particles_vel().mean(dim=1)
+    vel = water.get_particles_vel()
+    momentum = mass[:, None] * vel.mean(dim=1)
+    angular = torch.linalg.cross(pos, vel).mean(dim=1)
     energy = 0.5 * mass * SPEED**2
     for _ in range(10):
         scene.step()
@@ -736,7 +752,11 @@ def test_fluid_rigid_momentum_conservation(show_viewer, tol):
         kinetic = 0.5 * mass * vel.square().sum(dim=-1).mean(dim=1) + plate.get_kinetic_energy()
         assert (kinetic <= (1.0 + tol) * energy).all()
     assert (plate.get_vel()[:, 2] < 0.0).all()
-    assert plate.get_ang()[1, 1] > 0.0
+    # The offset load turns the plate about y. Subtract the orbital momenta to recover its spin from I_y / m.
+    transferred = angular - torch.linalg.cross(water.get_particles_pos(), vel).mean(dim=1)
+    spin = (mass / plate.get_mass())[:, None] * transferred - torch.linalg.cross(plate.get_pos(), plate.get_vel())
+    inertia = (WIDTH**2 + (2 * SPACING) ** 2) / 12
+    assert_allclose((plate.get_ang()[:, 1] * inertia - spin[:, 1]) / (WIDTH * SPEED), 0.0, tol=tol)
 
 
 @pytest.mark.required
@@ -1152,7 +1172,11 @@ def test_film_pressure_transmission(n_layers, dt, show_viewer, tol):
     vel = lid.get_vel()
     assert -SPEED < vel[1, 2] < SPEED
     ang = lid.get_ang()[3]
-    assert ang[0] > 0.0 and ang[1] < 0.0
+    # Intersect the line of action with the bottom face of the lid using I / m = SIDE^2 / 6.
+    arm = (torch.stack((-ang[1], ang[0])) * (SIDE**2 / 6) - SIDE / 2 * vel[3, :2]) / (vel[3, 2] + SPEED)
+    # The pressure may shift within the three loaded rows, one spacing either side of the patch center.
+    assert_allclose(arm, pos[3, :, :2].mean(dim=0), atol=SPACING)
+    assert_allclose(ang[0], -ang[1], tol=tol)
     assert vel[3].square().sum() + SIDE**2 / 6 * ang.square().sum() <= (1.0 + tol) * SPEED**2
 
     # Pressure acts over the wetted area. Using the contact patch of a sphere makes the impulse quadratic in speed.

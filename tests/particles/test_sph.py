@@ -292,10 +292,17 @@ def test_liquid_impact_energy_balance(show_viewer, tol):
     drops.set_particles_pos(row)
     drops.set_particles_vel(velocity)
     energy_drops = velocity.square().sum(dim=(1, 2))
-    for _ in range(N_STEPS):
+    for i_step in range(N_STEPS):
         scene.step()
+        if i_step == 0:
+            # At impact the sheets compress below rest spacing. Free flight would put them on top of each other.
+            gap = 2 * (side * liquid.get_particles_pos()[..., 2]).mean(dim=1)
+            assert ((gap > 0.0) & (gap < PARTICLE_SIZE)).all()
         for entity, energy in ((liquid, energy_sheets), (drops, energy_drops)):
             assert (entity.get_particles_vel().square().sum(dim=(1, 2)) <= (1.0 + tol) * energy).all()
+
+    # Both outer drops must have closed at least half the clearance to the center drop.
+    assert (drops.get_particles_pos()[..., 0].abs() < (GAP + PARTICLE_SIZE) / 2).all()
 
 
 @pytest.mark.required
@@ -771,6 +778,7 @@ def test_surface_tension_momentum_conservation(show_viewer, tol):
         scene.step()
         pos = liquid.get_particles_pos() / PARTICLE_SIZE
         vel = liquid.get_particles_vel() / speed
+        assert vel.norm() > tol
         assert_allclose(vel.mean(dim=0), 0.0, tol=tol)
         assert_allclose(torch.linalg.cross(pos, vel).mean(dim=0), 0.0, tol=tol)
 
