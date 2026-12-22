@@ -2753,7 +2753,7 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
     )
     # The lights giving the same illuminance to the ground below them, each in units of its own
-    lights_equal = (
+    equivalent_lights = (
         gs.lights.DirectionalLight(intensity=ILLUMINANCE),
         gs.lights.DirectionalLight(intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5))),
         gs.lights.DirectionalLight(
@@ -2778,7 +2778,7 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
     )
     # The shapes whose light is checked over the whole ground, which give that illuminance as well
-    lights_shape = (
+    shape_lights = (
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(np.pi * DISC_NIT * np.pi * DISC.radii**2), shape=DISC, pos=AREA_POS
         ),
@@ -2790,14 +2790,14 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
     )
     # A bulb whose range falls short of the ground, then a spot and a panel turned upwards
-    lights_dark = (
+    dark_lights = (
         gs.lights.PointLight(intensity=CANDELA, pos=POS, range=0.9),
         gs.lights.SpotLight(intensity=CANDELA, pos=POS, quat=(0.0, 1.0, 0.0, 0.0)),
         gs.lights.AreaLight(intensity=RECTANGLE_NIT, shape=RECTANGLE, pos=AREA_POS, quat=(0.0, 1.0, 0.0, 0.0)),
     )
     # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a warm
     # sun, and a sun turned warm by its setter
-    lights_other = (
+    other_lights = (
         gs.lights.AreaLight(
             intensity=TUBE_NIT, shape=TUBE, pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii), quat=(1.0, 0.0, 0.0, 1.0)
         ),
@@ -2808,7 +2808,7 @@ def test_light_intensity_units(renderer, show_viewer):
         gs.lights.DirectionalLight(intensity=ILLUMINANCE),
     )
     # Each light shines in one environment alone
-    lights_options = (*lights_equal, *lights_shape, *lights_dark, *lights_other)
+    lights_options = (*equivalent_lights, *shape_lights, *dark_lights, *other_lights)
     n_envs = len(lights_options)
     for i_light, options in enumerate(lights_options):
         light = scene.add_light(options)
@@ -2822,12 +2822,12 @@ def test_light_intensity_units(renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
-    rgb_equal, rgb_shape, rgb_dark, (rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warm_set) = np.split(
-        cam.render()[0], np.cumsum((len(lights_equal), len(lights_shape), len(lights_dark)))
+    rgb_equivalent, rgb_shape, rgb_dark, (rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warm_set) = (
+        np.split(cam.render()[0], np.cumsum((len(equivalent_lights), len(shape_lights), len(dark_lights))))
     )
-    rgb_sun = rgb_equal[0]
+    rgb_sun = rgb_equivalent[0]
 
-    assert_equal(rgb_equal[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
+    assert_equal(rgb_equivalent[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
     assert_equal(rgb_dark, 0)
     assert_equal(rgb_warm[..., 0], rgb_sun[..., 0])
     assert_equal(rgb_warm_set, rgb_warm)
