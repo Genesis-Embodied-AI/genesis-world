@@ -96,7 +96,7 @@ def step_overwrites(backend, monkeypatch):
         if not launches:
             return
         arrays_saved = {
-            id(array._unwrap() if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
+            id(array._impl if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
         }
         recorder_arrays_used = arrays_used.get(recorder, set())
         is_reversible = open_entry.is_autodiff or open_entry.backward is not None
@@ -121,7 +121,7 @@ def step_overwrites(backend, monkeypatch):
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
             recorder_arrays_used.update(
-                id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                id(array._impl if isinstance(array, qd.Tensor) else array)
                 for _, array in iter_arrays_used(kernel, args)
             )
 
@@ -145,7 +145,7 @@ def step_overwrites(backend, monkeypatch):
         is_copying = True
         with no_read_guard():
             for path, array in iter_arrays_used(kernel, args):
-                raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                raw_id = id(array._impl if isinstance(array, qd.Tensor) else array)
                 needs_check = raw_id in recorder_arrays_used or (
                     is_reversible and array.has_grad() and raw_id not in entry_open[recorder].grad_arrays_written
                 )

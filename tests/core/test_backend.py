@@ -89,7 +89,7 @@ def test_switching(backend, order, monkeypatch):
 
             rigid_solver = scene.rigid_solver
             data_refs = {
-                item.name: weakref.ref(item.array._unwrap() if isinstance(item.array, qd.Tensor) else item.array)
+                item.name: weakref.ref(item.array._impl if isinstance(item.array, qd.Tensor) else item.array)
                 for item in rigid_solver.data
                 if isinstance(item, ArrayItem)
             }
