@@ -31,6 +31,7 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_torch,
     sanitize_index,
+    tensor_to_array,
 )
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -210,7 +211,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     )
     scene.step()
     # A gray scene lit by a red light over a dim white ambient one
-    rgb = scene.sensors[0].read().rgb.double()
+    rgb = tensor_to_array(scene.sensors[0].read().rgb)
     assert rgb[..., 0].mean() > 2.0 * rgb[..., 2].mean()
     if gs.use_ndarray:
         for kernel in kernels:
