@@ -2,11 +2,11 @@ import contextlib
 import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import genesis as gs
+from genesis.engine.anchor import LinkAnchor
 from genesis.engine.entities.rigid_entity import KinematicEntity
-from genesis.engine.sensors.base_sensor import LinkAnchor
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -15,6 +15,16 @@ from genesis.vis.viewer_plugins.plugins import DefaultControlsPlugin
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.options.sensors.options import SensorOptions
+
+
+class _LinkKey(NamedTuple):
+    """What finds a link again in an edited entity, which may number its links otherwise."""
+
+    name: str
+    rank: int
+    """The rank of the link among the links of its entity sharing its name (an empty one for every unnamed body)."""
+    n_namesakes: int
+    """The number of these links."""
 
 
 class InteractiveFeature(Enum):
@@ -244,16 +254,15 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
-        # The link each light is attached to, since an edited entity may number its links otherwise: its name, its rank
-        # among the links of the entity sharing this name (an empty one for every unnamed body), and their count
-        lights_link_key = []
+        lights_link_key: list[_LinkKey | None] = []
         for desc in lights_desc:
             if desc.attachment is None:
                 lights_link_key.append(None)
                 continue
             link = desc.attachment.anchor.resolve(scene)
             namesakes_idx_local = [other.idx_local for other in link.entity.links if other.name == link.name]
-            lights_link_key.append((link.name, namesakes_idx_local.index(link.idx_local), len(namesakes_idx_local)))
+            rank = namesakes_idx_local.index(link.idx_local)
+            lights_link_key.append(_LinkKey(link.name, rank, len(namesakes_idx_local)))
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -372,23 +381,22 @@ class InteractiveScene:
                     attachment = light_desc.attachment
                     if attachment is not None:
                         entity_name = attachment.anchor.entity_name
-                        link_name, rank, n_namesakes = link_key
                         namesakes_idx_local = [
                             link.idx_local
                             for entity in scene.entities
                             if entity.name == entity_name and isinstance(entity, KinematicEntity)
                             for link in entity.links
-                            if link.name == link_name
+                            if link.name == link_key.name
                         ]
-                        if len(namesakes_idx_local) != n_namesakes:
+                        if len(namesakes_idx_local) != link_key.n_namesakes:
                             gs.logger.warning(
-                                f"The rebuilt scene has no single match for link '{link_name}' of entity "
+                                f"The rebuilt scene has no single match for link '{link_key.name}' of entity "
                                 f"'{entity_name}'. The light attached to it stands where its options and its setters "
                                 "place it."
                             )
                             attachment = None
                         else:
-                            anchor = LinkAnchor(entity_name, namesakes_idx_local[rank])
+                            anchor = LinkAnchor(entity_name, namesakes_idx_local[link_key.rank])
                             attachment = dataclasses.replace(attachment, anchor=anchor)
                         light_desc = dataclasses.replace(light_desc, attachment=attachment)
                     scene._add_light(light_desc)

@@ -281,7 +281,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights = LightArray(self._sim)
+        self._lights = LightArray(self._sim.solvers)
         for options in self.options.vis.lights or ():
             self._lights.add(LightDescription(options.to_light()))
 
@@ -1122,11 +1122,8 @@ class Scene(BuildableMixin, RBC):
                 invalidate=partial(self._sim.render_context.invalidate, (), change=StateChange.VISUAL),
             )
 
-            # The scoped context registers before the simulator builds, so that the camera sensors building with it
-            # read its lights
-            self._render_context = self._sim.render_context.register(
-                self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=n_envs, lights=self._lights
-            )
+            # The camera sensors building with the simulator read the lights
+            self._sim.render_context.lights = self._lights
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
@@ -1197,7 +1194,7 @@ class Scene(BuildableMixin, RBC):
         if envs_idx is None:
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
-        self._lights.reset(self._sim.sanitize_envs_idx(envs_idx))
+        self._lights.reset(envs_idx)
         self._reset(state, envs_idx=envs_idx)
 
     def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
@@ -1955,7 +1952,7 @@ class Scene(BuildableMixin, RBC):
             if kind in kinds
         )
         if self._lights.lights_written:
-            omitted_kinds["runtime light changes"] = len(self._lights.lights_written)
+            omitted_kinds["runtime-changed light"] = len(self._lights.lights_written)
         for kinds, report, ending in (
             (omitted_kinds, gs.logger.warning, "is exported without it, so a scene loaded from the file holds none."),
             (rejected_kinds, gs.raise_exception, "cannot be exported yet."),
@@ -2437,12 +2434,7 @@ class SceneScopedRenderContext(ScopedRenderContext[Scene]):
     """
 
     def __init__(
-        self,
-        scene: Scene,
-        context: RenderContext,
-        rendered_envs_idx: "Sequence[int] | None",
-        n_envs: int,
-        lights: LightArray,
+        self, scene: Scene, context: RenderContext, rendered_envs_idx: "Sequence[int] | None", n_envs: int
     ) -> None:
         super().__init__(scene, context)
         self._markers: list[Shape] = []

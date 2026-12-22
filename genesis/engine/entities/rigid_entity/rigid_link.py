@@ -361,11 +361,11 @@ class KinematicLink(BuildableMixin, RBC):
             The light, as ``scene.add_light`` returned it, attached to no link yet.
         pos : array_like, shape (3,), optional
             The position of the light in the frame of the link. If neither `pos` nor `quat` is provided, the pose of
-            the options of the light is its pose in the frame of the link. If only `quat` is provided, defaults to
-            (0, 0, 0). A directional light takes `quat` alone.
+            the options of the light is its pose in the frame of the link. If only `quat` is provided, the light stands
+            at the origin of that frame. A directional light takes `quat` alone. Defaults to None.
         quat : array_like, shape (4,), optional
             The orientation (w, x, y, z) of the light in the frame of the link, the light pointing along the -z axis of
-            its own frame. If only `pos` is provided, defaults to the identity quaternion.
+            its own frame. If only `pos` is provided, the frames are aligned. Defaults to None.
         """
         light._attach(self, pos, quat)
 

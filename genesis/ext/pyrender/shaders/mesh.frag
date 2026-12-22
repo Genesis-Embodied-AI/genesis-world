@@ -88,8 +88,7 @@ uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 // fourth components hold its x axis (see 'JITRenderer.set_light').
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
-// the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one,
-// the first environment.
+// the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one.
 uniform int lights_row;
 // 1 in a pass drawing the environments side by side, which places the lights where each environment is drawn
 uniform float env_offset_scale;

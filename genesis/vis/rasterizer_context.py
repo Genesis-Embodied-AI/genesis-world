@@ -1069,8 +1069,7 @@ class RasterizerContext(BuildableMixin):
     def add_lights(self, lights):
         """Draw lights in the rendered environments, and return the node of each one.
 
-        'lights' is their record (see ``Lights``), which the nodes do not follow: the caller writes them again after a
-        change (see 'update').
+        The nodes keep the values the lights hold now. The caller writes them again after a change (see 'update').
         """
         dimensions = tensor_to_array(lights.dimensions)
         nodes = []

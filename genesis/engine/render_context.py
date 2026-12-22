@@ -627,8 +627,6 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self.owner = owner
         # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
         self.dynamic_textures: DynamicTextures | None = None
-        # The lights of the scene, which its own scoped context alone holds (see 'SceneScopedRenderContext')
-        self.lights: "LightArray | None" = None
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
@@ -868,8 +866,7 @@ class Lights(NamedTuple):
     """The lights of a scene, in every environment, which each renderer converts into what it draws.
 
     The tensors stay the same objects for the life of the scene, and their values change in place (see
-    'RenderContext.subscribe_lights'). Each tensor holding a value per environment has a single row without parallel
-    environments.
+    'RenderContext.subscribe_lights'). A tensor of values per environment has one row without parallel environments.
     """
 
     options: "tuple[LightOptions, ...]"
@@ -1282,6 +1279,8 @@ class RenderContext:
         # the context builds.
         self._n_envs = 0
         self._sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor] | None" = None
+        # The lights of the scene, set by the scene before its simulator builds, None out of the life of a built scene
+        self.lights: "LightArray | None" = None
         # The eager subscribers of the context, called back as a scoped context is made stale (see 'subscribe')
         self._subscribers: set[Subscriber] = set()
         # Whether the debug views show the entities in their debug representation (see 'set_debug')
@@ -1767,9 +1766,10 @@ class RenderContext:
         A renderer calls it before each render. The lights attached to a link take its latest pose then, which calls
         back the subscribers (see 'subscribe_lights').
         """
-        lights = self._get_light_array()
-        lights.refresh()
-        return lights.data
+        if self.lights is None:
+            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        self.lights.refresh()
+        return self.lights.data
 
     def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
         """Call a function back after each change of the lights, until the scene is destroyed.
@@ -1782,23 +1782,18 @@ class RenderContext:
         on_change : Callable[[LightsChange], None]
             The function, which takes the lights and the environments that changed.
         """
-        self._get_light_array().subscribers.append(on_change)
-
-    def _get_light_array(self) -> "LightArray":
-        self._make_pending()
-        for record in self._records:
-            if record.scoped_context.lights is not None:
-                return record.scoped_context.lights
-        gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        if self.lights is None:
+            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        self.lights.subscribers.append(on_change)
 
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""
-        for record in self._records:
-            if record.scoped_context.lights is not None:
-                record.scoped_context.lights.subscribers.clear()
         self._pending.clear()
         self._records.clear()
         self._shapes_record.clear()
         self._markers_storage.clear()
         self._subscribers.clear()
+        if self.lights is not None:
+            self.lights.subscribers.clear()
+            self.lights = None
         self._envs_idx = None

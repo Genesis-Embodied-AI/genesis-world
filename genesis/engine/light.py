@@ -1,19 +1,20 @@
 """The lights of the scene, their handles and the data the renderers read (see ``scene.add_light``)."""
 
 import dataclasses
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.anchor import LinkAnchor
 from genesis.engine.render_context import Lights, LightsChange
-from genesis.engine.sensors.base_sensor import LinkAnchor
 from genesis.engine.state_change import StateChange, Tracker
-from genesis.options.lights import DirectionalLight, Kelvin, LightOptions
+from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
-from genesis.utils import serialization
 from genesis.utils.misc import (
     BuildableMixin,
     assign_indexed_tensor,
@@ -24,17 +25,9 @@ from genesis.utils.misc import (
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.simulator import Simulator
+    from genesis.engine.solvers.base_solver import Solver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.typing import FArrayType, IndexType
-
-
-# The environments that a light was given values in before the scene builds may be a slice (see 'LightWrite')
-serialization.register(
-    slice,
-    export=lambda value, exporting: [value.start, value.stop, value.step],
-    load=lambda raw, loading: slice(*raw),
-)
 
 
 class LightWrite(NamedTuple):
@@ -79,23 +72,28 @@ class LightDescription:
 
 
 class _LinkFrame(NamedTuple):
-    # The link that drives the pose of a light, and the pose of the light in its frame
+    """The link that drives the pose of a light, and the pose of the light in its frame."""
+
     link: "KinematicLink"
     pos: np.ndarray
     quat: np.ndarray
 
 
 class _Followers(NamedTuple):
-    # The lights attached to the links of one solver, whose poses are computed at once
+    """The lights attached to the fixed or to the moving links of one solver, whose poses are computed at once."""
+
     solver: "KinematicSolver"
     tracker: Tracker
     links_idx: torch.Tensor
     lights_idx: torch.Tensor
-    # The pose of each light in the frame of its link
     pos: torch.Tensor
+    """The position of each light in the frame of its link."""
     quat: torch.Tensor
-    # The rows of the lights that have a position, which excludes the directional ones
+    """The orientation of each light in the frame of its link."""
     positioned_rows: torch.Tensor
+    """The rows of the lights that have a position, which excludes the directional ones."""
+    positioned_lights_idx: torch.Tensor
+    """The indices of these lights."""
 
 
 class LightArray:
@@ -105,7 +103,7 @@ class LightArray:
     next read alone (see 'refresh'), so that a step that nothing renders costs nothing.
     """
 
-    def __init__(self, sim: "Simulator | None" = None) -> None:
+    def __init__(self, solvers: "Sequence[Solver]" = ()) -> None:
         self.lights: list[Light] = []
         # None until the lights build
         self.data: Lights | None = None
@@ -113,11 +111,11 @@ class LightArray:
         self.frames: list[_LinkFrame | None] = []
         # The functions called back after a change of the data (see 'RenderContext.subscribe_lights')
         self.subscribers: list[Callable[[LightsChange], None]] = []
-        # The lights written, attached or detached since the scene was built or last reset as a whole, which a file
-        # leaves out
+        # The lights whose values or link differ from those the scene was built with, which a file leaves out. A reset
+        # of the whole scene restores the values, not the link.
         self.lights_written: set[int] = set()
-        # The simulator whose links the lights may follow, compared by identity alone
-        self.sim = sim
+        # The solvers of the scene, whose links the lights may follow
+        self.solvers = solvers
         self.n_envs = 0
         self._invalidate: Callable[[], None] | None = None
         # None once an attachment changed, until the next refresh
@@ -144,11 +142,9 @@ class LightArray:
         n_envs : int
             The number of parallel environments, 0 for a scene without them.
         links : Sequence[KinematicLink | None], optional
-            The link each light is attached to, None for a light standing in the world. Defaults to None, for no light
-            attached.
+            The link each light is attached to, None for a light standing in the world. Defaults to None.
         invalidate : Callable, optional
-            The function making the renderers draw again, called after a change made between two steps. Defaults to
-            None.
+            The function making the renderers draw again, called after a change between two steps. Defaults to None.
         """
         self.n_envs = n_envs
         shape = (max(n_envs, 1), len(self.lights))
@@ -190,19 +186,16 @@ class LightArray:
         if envs_idx is not None and self.n_envs == 0:
             gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
         n_envs_ = max(self.n_envs, 1)
-        if isinstance(envs_idx, (list, tuple)):
-            # 'sanitize_index' takes a mask as an array or a tensor alone, and reads a list of booleans as indices
-            envs_idx = np.array(envs_idx)
-        envs_idx_ = sanitize_index(envs_idx, -1, n_envs_, 0, "envs_idx")
+        selected_envs_idx = sanitize_index(envs_idx, -1, n_envs_, 0, "envs_idx")
         if envs_idx is not None:
-            # 'sanitize_index' leaves the range to its caller, since reading the indices synchronizes the host. The
-            # lights are written rarely next to the steps.
-            envs = tensor_to_array(envs_idx_)
-            if ((envs < 0) | (envs >= n_envs_)).any():
-                gs.raise_exception(f"'envs_idx' out of range: {envs.tolist()} for {n_envs_} environments.")
-            if len(np.unique(envs)) < len(envs):
-                gs.raise_exception(f"'envs_idx' must hold distinct indices, got {envs.tolist()}.")
-        return envs_idx_
+            # 'Simulator.sanitize_envs_idx' leaves these checks out, since reading the indices synchronizes the host.
+            # The lights are written rarely next to the steps.
+            host_envs_idx = tensor_to_array(selected_envs_idx)
+            if ((host_envs_idx < 0) | (host_envs_idx >= n_envs_)).any():
+                gs.raise_exception(f"'envs_idx' out of range: {host_envs_idx.tolist()} for {n_envs_} environments.")
+            if len(np.unique(host_envs_idx)) < len(host_envs_idx):
+                gs.raise_exception(f"'envs_idx' must hold distinct indices, got {host_envs_idx.tolist()}.")
+        return selected_envs_idx
 
     def write(
         self,
@@ -217,7 +210,8 @@ class LightArray:
         if dimmer is not None:
             # The renderers store the product in single precision, where the intensity alone may overflow
             emission = self.lights[light_idx].options.emission
-            if emission * float(dimmer.max(initial=0.0)) > np.finfo(np.float32).max:
+            # Negated, so that the undefined product of an infinite intensity with a dimmer of 0 raises too
+            if not emission * float(dimmer.max(initial=0.0)) <= FLOAT32_MAX:
                 gs.raise_exception(
                     "The intensity of a light times its dimmer exceeds the largest value a renderer stores: "
                     f"{emission} * {dimmer.max()}."
@@ -231,7 +225,7 @@ class LightArray:
                 rows = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *tensor.shape[2:]), ("envs_idx",))
                 assign_indexed_tensor(tensor, (envs_idx, light_idx), rows)
         self.lights_written.add(light_idx)
-        self._notify([light_idx], envs_idx)
+        self._notify(torch.tensor([light_idx], dtype=gs.tc_int, device=gs.device), envs_idx)
         if self._invalidate is not None:
             self._invalidate()
 
@@ -249,29 +243,35 @@ class LightArray:
     def refresh(self) -> None:
         """Move the lights attached to a link where it stands, and call back the subscribers.
 
-        The lights following a solver count as changed in every environment that a change of the poses of its links
-        reached, whichever links moved.
+        The lights following the moving links of a solver count as changed after every step, and those following its
+        fixed links after a setter placing links alone, whichever links moved.
         """
         if self._followers is None:
-            solvers = dict.fromkeys(frame.link.entity.solver for frame in self.frames if frame is not None)
+            groups = defaultdict(list)
+            for i, frame in enumerate(self.frames):
+                if frame is not None:
+                    groups[frame.link.entity.solver, frame.link.is_fixed].append(i)
             self._followers = []
-            for solver in solvers:
-                lights_idx = [
-                    i for i, frame in enumerate(self.frames) if frame is not None and frame.link.entity.solver is solver
-                ]
+            for (solver, is_fixed), lights_idx in groups.items():
                 frames = [self.frames[i] for i in lights_idx]
                 positioned_rows = [
                     row for row, i in enumerate(lights_idx) if not isinstance(self.lights[i].options, DirectionalLight)
                 ]
+                positioned_lights_idx = [lights_idx[row] for row in positioned_rows]
                 self._followers.append(
                     _Followers(
                         solver,
-                        solver.changelog.track(StateChange.GEOMETRY),
+                        # A step moves no fixed link. Following its commits would redraw the shadows at every render.
+                        Tracker(solver.changelog, StateChange.GEOMETRY, follow_commits=not is_fixed),
                         torch.tensor([frame.link.idx for frame in frames], dtype=gs.tc_int, device=gs.device),
                         torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device),
-                        torch.as_tensor(np.stack([frame.pos for frame in frames]), device=gs.device),
-                        torch.as_tensor(np.stack([frame.quat for frame in frames]), device=gs.device),
+                        # A file written in double precision holds poses of that precision
+                        torch.as_tensor(np.stack([frame.pos for frame in frames]), dtype=gs.tc_float, device=gs.device),
+                        torch.as_tensor(
+                            np.stack([frame.quat for frame in frames]), dtype=gs.tc_float, device=gs.device
+                        ),
                         torch.tensor(positioned_rows, dtype=gs.tc_int, device=gs.device),
+                        torch.tensor(positioned_lights_idx, dtype=gs.tc_int, device=gs.device),
                     )
                 )
         for followers in self._followers:
@@ -285,16 +285,15 @@ class LightArray:
                 links_pos = followers.solver.get_links_pos(followers.links_idx, relative=False)
                 links_quat = followers.solver.get_links_quat(followers.links_idx, relative=False)
                 pos, quat = gu.transform_pos_quat_by_trans_quat(followers.pos, followers.quat, links_pos, links_quat)
-                self.data.pos[:, followers.lights_idx[followers.positioned_rows]] = pos[
-                    ..., followers.positioned_rows, :
-                ]
+                self.data.pos[:, followers.positioned_lights_idx] = pos[..., followers.positioned_rows, :]
                 self.data.quat[:, followers.lights_idx] = quat
-            self._notify(followers.lights_idx.tolist(), envs_idx)
+            self._notify(followers.lights_idx, envs_idx)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None") -> None:
         """Restore the values some environments had as the scene was built, the links driving the pose as before."""
         if self._init_data is None or not self.lights_written:
             return
+        envs_idx = torch.unique(sanitize_index(envs_idx, -1, max(self.n_envs, 1), 0, "envs_idx"))
         lights_idx = sorted(self.lights_written)
         for i in lights_idx:
             tensors = [(self.data.color, self._init_data.color), (self.data.dimmer, self._init_data.dimmer)]
@@ -302,13 +301,13 @@ class LightArray:
                 tensors += [(self.data.pos, self._init_data.pos), (self.data.quat, self._init_data.quat)]
             for tensor, init_tensor in tensors:
                 tensor[envs_idx, i] = init_tensor[envs_idx, i]
-        if len(torch.unique(envs_idx)) == len(self.data.dimmer):
+        if len(envs_idx) == len(self.data.dimmer):
             self.lights_written = {i for i in lights_idx if self.frames[i] is not self._init_frames[i]}
-        self._notify(lights_idx, envs_idx)
+        self._notify(torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device), envs_idx)
         self._invalidate()
 
-    def _notify(self, lights_idx: list[int], envs_idx: torch.Tensor) -> None:
-        change = LightsChange(torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device), envs_idx)
+    def _notify(self, lights_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
+        change = LightsChange(lights_idx, envs_idx)
         for subscriber in self.subscribers:
             subscriber(change)
 
@@ -371,8 +370,8 @@ class Light(BuildableMixin, RBC):
         Parameters
         ----------
         color : array_like, shape (3,) or (len(envs_idx), 3) | Kelvin
-            The color in linear RGB, each channel in [0, 1], for all these environments or one per environment, or a
-            temperature.
+            The color in linear RGB, each channel in [0, 1], for all these environments or one per environment.
+            Alternatively, one temperature for all of them.
         envs_idx : None | int | array_like, optional
             The environments to set it in, every environment if None. A scene without parallel environments takes None
             alone. Defaults to None.
@@ -464,7 +463,7 @@ class Light(BuildableMixin, RBC):
 
     def _attach(self, link: "KinematicLink", pos: "FArrayType | None", quat: "FArrayType | None") -> None:
         # See 'KinematicLink.attach_light'
-        if link.entity.scene.sim is not self._array.sim:
+        if link.entity.solver not in self._array.solvers:
             gs.raise_exception("The light and the link belong to different scenes.")
         if self.is_attached:
             gs.raise_exception("Light already attached to a link. Call 'light.detach()' first.")
@@ -608,7 +607,7 @@ def _sanitize_values(values, shape: tuple[int, ...], name: str) -> np.ndarray:
             f"function takes one, got {values.shape}."
         )
     # The renderers store the values in single precision
-    if not (np.abs(values) <= np.finfo(np.float32).max).all():
+    if not (np.abs(values) <= FLOAT32_MAX).all():
         gs.raise_exception(f"'{name}' must be finite in single precision, got {values.tolist()}.")
     return values
 
