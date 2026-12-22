@@ -3248,3 +3248,19 @@ def test_fisheye_camera(renderer, show_viewer):
     verts_far = verts[np.linalg.norm(verts, axis=-1) > 0.999 * cam_calibrated.far]
     verts_far_angle = np.arctan2(np.linalg.norm(verts_far[:, :2], axis=-1), -verts_far[:, 2])
     assert_allclose(verts_far_angle.max(), corners_angle.max(), tol=1e-5)
+
+
+@pytest.mark.parametrize("fov", [-30.0, 0.0, 180.0, 200.0, float("nan"), float("inf"), float("-inf")])
+def test_pinhole_camera_invalid_fov(fov):
+    scene = gs.Scene(show_viewer=False)
+    with pytest.raises(gs.GenesisException, match=r"field of view of a pinhole camera must be in \(0, 180\) degrees"):
+        scene.add_camera(model="pinhole", fov=fov)
+    with pytest.raises(gs.GenesisException, match=r"field of view of a pinhole camera must be in \(0, 180\) degrees"):
+        scene.add_camera(lens=gs.options.ThinLens(), fov=fov)
+
+
+def test_fisheye_camera_wide_fov_still_allowed():
+    scene = gs.Scene(show_viewer=False)
+    cam = scene.add_camera(model="fisheye", res=(128, 128), fov=220.0)
+    assert cam.fov == 220.0
+

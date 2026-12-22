@@ -143,6 +143,8 @@ class Camera(BuildableMixin, RBC):
             gs.raise_exception("A thin lens applies to the pinhole camera model alone.")
         if isinstance(lens, gs.options.FisheyeLens) and model != "fisheye":
             gs.raise_exception("A fisheye lens applies to the fisheye camera model alone.")
+        if model == "pinhole" and not 0.0 < fov < 180.0:
+            gs.raise_exception(f"The field of view of a pinhole camera must be in (0, 180) degrees, got {fov}.")
 
         # The field of view of a calibrated fisheye lens spans the shorter side of the image through its principal
         # point, as that of an equidistant fisheye spans the circle inscribed in the image
