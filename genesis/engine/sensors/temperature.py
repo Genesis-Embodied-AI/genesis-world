@@ -84,16 +84,15 @@ class TemperatureGridState(Data, kind=DataKind.STATE):
 
 
 def _compute_K2_rfft3(
-    nx: int, ny: int, nz: int, dx: float, dy: float, dz: float, device: torch.device, dtype: torch.dtype, eps: float
+    nx: int, ny: int, nz: int, dx: float, dy: float, dz: float, device: torch.device, dtype: torch.dtype
 ) -> torch.Tensor:
     """Squared wave numbers for 3D real FFT: K2[i,j,k] = (2*pi*kx)^2 + (2*pi*ky)^2 + (2*pi*kz)^2 with rfft layout."""
-    kx = torch.fft.fftfreq(nx, d=dx, device=device).to(dtype)
-    ky = torch.fft.fftfreq(ny, d=dy, device=device).to(dtype)
-    kz = torch.fft.rfftfreq(nz, d=dz, device=device).to(dtype)
+    kx = torch.fft.fftfreq(nx, d=dx, dtype=dtype, device=device)
+    ky = torch.fft.fftfreq(ny, d=dy, dtype=dtype, device=device)
+    kz = torch.fft.rfftfreq(nz, d=dz, dtype=dtype, device=device)
     K2 = (2 * torch.pi * kx).reshape(-1, 1, 1) ** 2
     K2 = K2 + (2 * torch.pi * ky).reshape(1, -1, 1) ** 2
     K2 = K2 + (2 * torch.pi * kz).reshape(1, 1, -1) ** 2
-    K2[0, 0, 0] = max(K2[0, 0, 0], eps)
     # MPS silently ignores the device arg on fftfreq/rfftfreq and creates on CPU, so move explicitly.
     return K2.to(device=device)
 
@@ -116,20 +115,26 @@ def _apply_diffusion_and_heat_generation(
     """Batched FFT semi-implicit diffusion with mirror padding (Neumann BC, no wrap-around) using precomputed spectra."""
     B = output.shape[0]
     cache_start = 0
-    for i_s, (size, (nx, ny, nz), inv_denom, delta_T) in enumerate(
-        zip(cache_sizes, grid_shapes, diffusion_inv_denom, heat_gen_delta_T)
-    ):
-        T = output[:, cache_start : cache_start + size].reshape((B, nx, ny, nz))
-        # Mirror-pad to (2*nx, 2*ny, 2*nz) for zero-flux (Neumann) boundaries; avoids FFT wrap-around.
-        T_x = torch.cat([T, torch.flip(T, dims=(1,))], dim=1)
-        T_xy = torch.cat([T_x, torch.flip(T_x, dims=(2,))], dim=2)
-        T_pad = torch.cat([T_xy, torch.flip(T_xy, dims=(3,))], dim=3)
-        T_hat = torch.fft.rfftn(T_pad, dim=(1, 2, 3))
-        T_hat = T_hat * inv_denom
-        T_pad = torch.fft.irfftn(T_hat, s=(2 * nx, 2 * ny, 2 * nz), dim=(1, 2, 3))
-        output[:, cache_start : cache_start + size] = T_pad[:, :nx, :ny, :nz].reshape((B, -1))
+    for size, (nx, ny, nz), inv_denom, delta_T in zip(cache_sizes, grid_shapes, diffusion_inv_denom, heat_gen_delta_T):
+        grid = output[:, cache_start : cache_start + size]
+        if size > 1:
+            T = grid.view(B, nx, ny, nz)
+            # Mirror the grid at each face to enforce zero heat flux across the boundary.
+            T_x = torch.cat(tensors=(T, T.flip(dims=(1,))), dim=1)
+            T_xy = torch.cat(tensors=(T_x, T_x.flip(dims=(2,))), dim=2)
+            T_pad = torch.cat(tensors=(T_xy, T_xy.flip(dims=(3,))), dim=3)
+            T_hat = torch.fft.rfftn(T_pad, dim=(1, 2, 3))
+            T_hat *= inv_denom
+            if T_hat.is_cpu:
+                # FIXME: pytorch/pytorch#204586 - oneMKL can overrun its workspace when the z frequencies are
+                # interleaved. One contiguous copy batches the inverse xy transforms by z frequency.
+                T_z_hat = torch.fft.ifftn(input=T_hat.movedim(source=3, destination=1).contiguous(), dim=(2, 3))
+                T_pad = torch.fft.irfft(input=T_z_hat.movedim(source=1, destination=3), n=2 * nz, dim=3)
+            else:
+                T_pad = torch.fft.irfftn(T_hat, dim=(1, 2, 3))
+            T.copy_(T_pad[:, :nx, :ny, :nz])
         if delta_T is not None:
-            output[:, cache_start : cache_start + size] += delta_T
+            grid += delta_T
         cache_start += size
 
 
@@ -657,7 +662,9 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             dx, dy, dz = voxel_size.tolist()
             nx, ny, nz = opts.grid_size
             self.K2_spectral.append(
-                _compute_K2_rfft3(nx * 2, ny * 2, nz * 2, dx, dy, dz, gs.device, gs.tc_float, gs.EPS)
+                _compute_K2_rfft3(
+                    nx=2 * nx, ny=2 * ny, nz=2 * nz, dx=dx, dy=dy, dz=dz, device=gs.device, dtype=gs.tc_float
+                )
             )
             sensors_surface_mask.append(_compute_surface_mask(nx, ny, nz, gs.device).to(gs.tc_float))
             if opts.heat_generation is not None:
