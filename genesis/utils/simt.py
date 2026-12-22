@@ -444,7 +444,10 @@ def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
             count_lo = qd.cast(count & qd.i64(0xFFFFFFFF), qd.u32)
             lo_prev = qd.cast(qd.atomic_add(exact_sums.bins_lo[i_s, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32)
             carry = qd.select(lo_prev + count_lo < lo_prev, 1, 0)
-            qd.atomic_add(exact_sums.bins_hi[i_s, i_bin, i_b], qd.cast(count >> 32, gs.qd_int) + carry)
+            # All terms in a bin contend for the same two words. Include the carry before skipping a zero increment.
+            count_hi = qd.cast(count >> 32, gs.qd_int) + carry
+            if count_hi != 0:
+                qd.atomic_add(exact_sums.bins_hi[i_s, i_bin, i_b], count_hi)
 
 
 @qd.func
