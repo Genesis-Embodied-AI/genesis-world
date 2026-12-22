@@ -624,8 +624,6 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         self.owner = owner
         # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
         self.dynamic_textures: DynamicTextures | None = None
-        # The lights of the scene, which its own scoped context alone holds (see 'SceneScopedRenderContext')
-        self.lights: Lights | None = None
         # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
         self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
@@ -1265,6 +1263,8 @@ class RenderContext:
         # the context builds.
         self._n_envs = 0
         self._sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor] | None" = None
+        # The lights of the scene, set by the scene before its simulator builds, None out of the life of a built scene
+        self.lights: Lights | None = None
         # The eager subscribers of the context, called back as a scoped context is made stale (see 'subscribe')
         self._subscribers: set[Subscriber] = set()
         # Whether the debug views show the entities in their debug representation (see 'set_debug')
@@ -1743,12 +1743,11 @@ class RenderContext:
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
 
-    def get_lights(self) -> tuple[Lights, ...]:
-        """Return the lights every scoped context declares."""
-        self._make_pending()
-        return tuple(
-            record.scoped_context.lights for record in self._records if record.scoped_context.lights is not None
-        )
+    def get_lights(self) -> Lights:
+        """Return the lights of the scene."""
+        if self.lights is None:
+            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        return self.lights
 
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""
@@ -1757,4 +1756,5 @@ class RenderContext:
         self._shapes_record.clear()
         self._markers_storage.clear()
         self._subscribers.clear()
+        self.lights = None
         self._envs_idx = None

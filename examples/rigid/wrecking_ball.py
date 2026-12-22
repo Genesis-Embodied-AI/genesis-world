@@ -175,7 +175,7 @@ def main():
         ),
         show_viewer=args.vis,
     )
-    # The camera looks along +x and +y, so the light shines the same way to lift the faces it sees.
+    # The camera looks along +x and +y, so the light shines the same way to lift the faces it sees
     scene.add_light(
         gs.lights.DirectionalLight(
             intensity=5.0,

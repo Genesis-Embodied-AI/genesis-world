@@ -1020,8 +1020,7 @@ class RasterizerContext(BuildableMixin):
         )
 
     def on_lights(self):
-        for lights in self.sim.render_context.get_lights():
-            self.add_lights(lights)
+        self.add_lights(self.sim.render_context.get_lights())
 
     def update(self):
         """
@@ -1051,32 +1050,32 @@ class RasterizerContext(BuildableMixin):
                 self.update_camera_frustum(camera)
 
     def add_lights(self, lights):
-        """Draw lights in the rendered environments, 'lights' being their record (see ``Lights``)."""
-        color = lights.color[self.rendered_envs_idx].astype(np.float32)
+        """Draw the lights of a record in the rendered environments (see ``Lights``)."""
+        color = lights.color[self.rendered_envs_idx]
         dimmer = lights.dimmer[self.rendered_envs_idx]
         # A light stands at the same pose in every environment, so a single node places it
         lights_pose = gu.trans_quat_to_T(lights.pos[0], lights.quat[0]).astype(np.float32)
         for i, options in enumerate(lights.options):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
-            radiance = (options.emission * dimmer[:, i]).astype(np.float32)
-            if not np.isfinite(radiance).all():
+            intensity = (options.emission * dimmer[:, i]).astype(np.float32)
+            if not np.isfinite(intensity).all():
                 gs.raise_exception(
                     "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
                     f"{options.emission} * {np.max(dimmer[:, i])}."
                 )
             if isinstance(options, gs.lights.DirectionalLight):
-                light = pyrender.DirectionalLight(color[:, i], radiance)
+                light = pyrender.DirectionalLight(color[:, i], intensity)
             elif isinstance(options, gs.lights.PointLight):
-                light = pyrender.PointLight(color[:, i], radiance, options.range)
+                light = pyrender.PointLight(color[:, i], intensity, options.range)
             elif isinstance(options, gs.lights.SpotLight):
                 inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
-                light = pyrender.SpotLight(color[:, i], radiance, inner_cone_angle, outer_cone_angle, options.range)
+                light = pyrender.SpotLight(color[:, i], intensity, inner_cone_angle, outer_cone_angle, options.range)
             else:
                 shape_type, scale = AREA_SHAPES[type(options.shape)]
                 dimensions = scale * lights.dimensions[i]
                 area = options.shape.area
-                light = pyrender.AreaLight(color[:, i], radiance, shape_type, dimensions, area, options.range)
+                light = pyrender.AreaLight(color[:, i], intensity, shape_type, dimensions, area, options.range)
             light.enable_shadows = options.enable_shadows
             self.add_node(light, pose=lights_pose[i])
 

@@ -261,8 +261,7 @@ class Primitive:
     def _add_to_context(self, env_offset_buffer=None):
         """Upload the primitive to the GL context.
 
-        'env_offset_buffer' is the buffer of environment offsets to read the instance offset attribute from (see
-        'JITRenderer.env_offset_buffer').
+        The instance offset attribute reads 'env_offset_buffer' (see 'JITRenderer.env_offset_buffer').
         """
         if self._vaid is not None:
             return
@@ -317,8 +316,8 @@ class Primitive:
                 glVertexAttribDivisor(location + 4, 1)
             else:
                 # Every instance is in one environment, or in none for a primitive drawn as is in every environment:
-                # the attribute starts at its row and advances past the last instance only, so every instance reads
-                # that row
+                # the attribute starts at its row and advances past the last instance only, so that every instance
+                # reads that same row
                 n_instances = 1 if self.poses is None else len(self.poses)
                 env_row = 0 if self.env_idx is None else self.env_idx + 1
                 env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * env_row)

@@ -34,6 +34,9 @@ It is the inverse of the matrix that the chromaticities of the sRGB primaries (I
 point, whose tristimulus values are (0.95047, 1.0, 1.08883).
 """
 
+FLOAT32_MAX = float(np.finfo(np.float32).max)
+"""The largest value of the pose and of the dimmer of a light, which the renderers store in single precision."""
+
 
 # ============================== Units and color temperature ==============================
 
@@ -79,14 +82,12 @@ class Kelvin(Quantity):
     @property
     def rgb(self) -> tuple[float, float, float]:
         """
-        The color in linear sRGB, scaled so that its largest channel is 1, the intensity of the light setting the
-        brightness.
+        The color in linear sRGB, scaled so that its largest channel is 1.
 
-        A channel outside the sRGB gamut, the blue at the lowest temperatures, is clipped to 0.
+        A channel outside the sRGB gamut, the blue at the lowest temperatures, is clipped to 0. The chromaticity (x, y)
+        of the black body comes from two cubic polynomials, x from 1000 / T and y from x. Their coefficients are those
+        of Kim et al., "Color temperature conversion system and method using the same", US patent 7024034 (2006).
         """
-        # The chromaticity (x, y) of the black body, x being a cubic polynomial of 1000 / T and y one of x, whose
-        # coefficients come from Kim et al., "Color temperature conversion system and method using the same", US patent
-        # 7024034 (2006).
         if self.value <= 4000.0:
             x_coeffs = (-0.2661239, -0.2343580, 0.8776956, 0.179910)
         else:
@@ -127,6 +128,8 @@ class LightOptions(Options):
         super().model_post_init(context)
         if isinstance(self.intensity, float):
             self.intensity = self.default_unit(self.intensity)
+        if self.dimmer > FLOAT32_MAX:
+            gs.raise_exception(f"The dimmer of a light must be finite in single precision, got {self.dimmer}.")
 
     @property
     def rgb(self) -> tuple[float, float, float]:
@@ -164,8 +167,9 @@ class DirectionalLight(LightOptions):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows. Each light casting shadows costs a render of the scene from it, and the
-        rasterizer draws the shadows of the first 4 such lights. Defaults to True.
+        Whether the light casts shadows. For each rendered environment, a light casting shadows costs one more render
+        of the scene, or six for a point or an area light. The rasterizer draws the shadows of the first 4 such lights.
+        Defaults to True.
     """
 
     default_unit: ClassVar[type[Quantity]] = Lux
@@ -199,6 +203,11 @@ class PositionedLight(LightOptions):
     range: PositiveFloat | None = None
     texture: str | None = None
 
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if max(map(abs, self.pos)) > FLOAT32_MAX:
+            gs.raise_exception(f"The position of a light must be finite in single precision, got {self.pos}.")
+
 
 class PointLight(PositionedLight):
     """
@@ -207,8 +216,8 @@ class PointLight(PositionedLight):
     Parameters
     ----------
     intensity : float | Candela | Lumen | EV100, optional
-        The intensity of the light, a float being in candela. A flux in lumen spreads over the full sphere. Defaults to
-        1 candela.
+        The intensity of the light, a float being in candela. A flux in lumen spreads over the full sphere.
+        Defaults to 1 candela.
     pos : tuple of float, shape (3,), optional
         The position of the light, in the frame of each environment. Defaults to (0, 0, 0).
     quat : tuple of float, shape (4,), optional
@@ -225,7 +234,8 @@ class PointLight(PositionedLight):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows (see DirectionalLight). Defaults to True.
+        Whether the light casts shadows (see DirectionalLight). The rasterizer draws the shadows of the surfaces
+        between 0.1 m and 25 m away from the light. Defaults to True.
     """
 
     intensity: NonNegativeFloat | Candela | Lumen | EV100 = 1.0
@@ -315,12 +325,19 @@ class AreaShape(Options):
 
 
 class Rectangle(AreaShape):
-    """A flat rectangular emitting surface in the xy plane of the light frame, like a panel or a window."""
+    """
+    A flat rectangular emitting surface in the xy plane of the light frame, like a panel or a window.
+
+    Parameters
+    ----------
+    width : float, optional
+        The size along x, in meters. Defaults to 1.
+    height : float, optional
+        The size along y, in meters. Defaults to 1.
+    """
 
     width: PositiveFloat = 1.0
-    """The size along x, in meters."""
     height: PositiveFloat = 1.0
-    """The size along y, in meters."""
 
     @property
     def dimensions(self) -> tuple[float, float, float]:
@@ -332,10 +349,16 @@ class Rectangle(AreaShape):
 
 
 class Disc(AreaShape):
-    """A flat elliptic emitting surface in the xy plane of the light frame, like a round ceiling lamp."""
+    """
+    A flat elliptic emitting surface in the xy plane of the light frame, like a round ceiling lamp.
+
+    Parameters
+    ----------
+    radii : float | tuple of float, shape (2,), optional
+        The radius in meters, or its values along x and y for an ellipse. Defaults to 1.
+    """
 
     radii: PositiveFloat | PositiveVec2FType = 1.0
-    """The radius in meters, or its values along x and y for an ellipse."""
 
     @property
     def dimensions(self) -> tuple[float, float, float]:
@@ -347,10 +370,16 @@ class Disc(AreaShape):
 
 
 class Sphere(AreaShape):
-    """An ellipsoidal emitting surface, like a bare bulb."""
+    """
+    An ellipsoidal emitting surface, like a bare bulb.
+
+    Parameters
+    ----------
+    radii : float | tuple of float, shape (3,), optional
+        The radius in meters, or its values along x, y and z for an ellipsoid. Defaults to 1.
+    """
 
     radii: PositiveFloat | PositiveVec3FType = 1.0
-    """The radius in meters, or its values along x, y and z for an ellipsoid."""
 
     @property
     def dimensions(self) -> tuple[float, float, float]:
@@ -368,12 +397,19 @@ class Sphere(AreaShape):
 
 
 class Tube(AreaShape):
-    """A cylindrical emitting surface along the x axis of the light frame, like a fluorescent tube."""
+    """
+    A cylindrical emitting surface along the x axis of the light frame, like a fluorescent tube.
+
+    Parameters
+    ----------
+    length : float, optional
+        The length along x, in meters. Defaults to 1.
+    radii : float | tuple of float, shape (2,), optional
+        The radius in meters, or its values along y and z for an elliptic section. Defaults to 1.
+    """
 
     length: PositiveFloat = 1.0
-    """The length along x, in meters."""
     radii: PositiveFloat | PositiveVec2FType = 1.0
-    """The radius in meters, or its values along y and z for an elliptic section."""
 
     @property
     def dimensions(self) -> tuple[float, float, float]:
@@ -398,27 +434,42 @@ class BeamControl(Options):
 
 
 class BarnDoors(BeamControl):
-    """Flaps around a rectangular area light, which cut its beam off at their edges."""
+    """
+    Flaps around a rectangular area light, which cut its beam off at their edges.
+
+    Parameters
+    ----------
+    angle : float, optional
+        The angle in degrees between each flap and the axis of the light, 0 for flaps parallel to it, in [0, 90].
+        Defaults to 90.
+    length : float, optional
+        The length of each flap, in meters. Defaults to 0.
+    """
 
     angle: Annotated[ValidFloat, Field(ge=0.0, le=90.0)] = 90.0
-    """The angle in degrees between each flap and the axis of the light, 0 for flaps parallel to it, in [0, 90]."""
     length: NonNegativeFloat = 0.0
-    """The length of each flap, in meters."""
 
 
 class Spread(BeamControl):
-    """A beam that an area light emits within a cone around its axis, like a softbox with a grid."""
+    """
+    A beam that an area light emits within a cone around its axis, like a softbox with a grid.
+
+    Parameters
+    ----------
+    angle : float, optional
+        The full angle of the cone in degrees, 180 for the hemisphere a bare area light emits in, in (0, 180].
+        Defaults to 180.
+    """
 
     angle: Annotated[ValidFloat, Field(gt=0.0, le=180.0)] = 180.0
-    """The full angle of the cone in degrees, 180 for the hemisphere a bare area light emits in, in (0, 180]."""
 
 
 class AreaLight(PositionedLight):
     """
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
-    The rasterizer lights a surface with the light of the shape seen from it, and draws hard shadows cast from the
-    center of the shape. It ignores the beam and draws no emitter.
+    The rasterizer approximates the light of the shape, exactly on the axis of a disc and too bright close to a sphere,
+    and draws hard shadows cast from the center of the shape. It ignores the beam and draws no emitter.
 
     Parameters
     ----------
@@ -446,7 +497,7 @@ class AreaLight(PositionedLight):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows (see DirectionalLight). Defaults to True.
+        Whether the light casts shadows (see PointLight). Defaults to True.
     """
 
     default_unit: ClassVar[type[Quantity]] = Nit

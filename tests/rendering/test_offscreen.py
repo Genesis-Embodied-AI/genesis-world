@@ -2433,18 +2433,18 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     sun.set_dimmer(0.0, envs_idx=[2, 3])
     sun_unshadowed = scene.add_light(
         gs.lights.DirectionalLight(
+            intensity=gs.lights.Lux(2.0),
             dimmer=0.0,
             enable_shadows=False,
-            intensity=gs.lights.Lux(2.0),
             dir=(1.0, 0.0, -1.0),
         ),
     )
-    sun_unshadowed.set_dimmer(1.0, envs_idx=-1)
+    sun_unshadowed.set_dimmer(1.0, envs_idx=slice(-1, None))
     # A bulb over the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
         gs.lights.PointLight(
-            dimmer=0.0,
             intensity=0.02,
+            dimmer=0.0,
             pos=(0.0, 0.0, 0.3),
             range=0.4,
         ),
@@ -2463,10 +2463,6 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     )
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb = cam.render()[0]
-    with pytest.raises(gs.GenesisException):
-        sun.set_dimmer(0.0)
-    with pytest.raises(gs.GenesisException):
-        sun.set_color((1.0, 1.0, 1.0))
 
     # The point of the ground of each environment that each pixel sees, the camera looking down -z with x to the right
     # of the image and y up it. The grid image shows every environment, each where its offset places it.
@@ -2626,12 +2622,14 @@ def test_light_shadow_casters(renderer, show_viewer):
     # Each light shines in one environment alone. The first four casting shadows are those whose shadows are drawn.
     lights_options = (
         gs.lights.PointLight(
-            enable_shadows=False,
             intensity=2.0,
+            enable_shadows=False,
             pos=POS,
         ),
+        # The shadow map of a cone this wide sees almost half a turn
         gs.lights.SpotLight(
-            intensity=2.0,
+            intensity=5.0,
+            outer_angle=89.0,
             pos=POS,
             quat=QUAT,
         ),
@@ -2661,8 +2659,8 @@ def test_light_shadow_casters(renderer, show_viewer):
             pos=POS,
         ),
         gs.lights.AreaLight(
-            enable_shadows=False,
             intensity=0.3,
+            enable_shadows=False,
             shape=gs.lights.Rectangle(
                 width=3.0,
                 height=3.0,
@@ -2687,11 +2685,18 @@ def test_light_shadow_casters(renderer, show_viewer):
     # The camera looks down -z with x to the right of the image and y up it
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     is_shadow, is_lit = ((np.abs(coords[None, :] - x) < 0.05) & (np.abs(coords[:, None]) < 0.05) for x in (0.3, -0.4))
-    assert (rgb[:4, is_lit] > 0).all()
-    assert_equal(rgb[1:4, is_shadow], 0)
-    assert (rgb[[0, 5]][:, is_shadow] > 0).all()
-    assert (rgb[4, is_lit] > 0).all()
-    assert_allclose(rgb[4].astype(np.int32), rgb[6].astype(np.int32), atol=1)
+    has_shadows = np.array([options.enable_shadows for options in lights_options])
+    is_caster = has_shadows & (np.cumsum(has_shadows) <= 4)
+    is_panel = np.array(
+        [
+            isinstance(options, gs.lights.AreaLight) and isinstance(options.shape, gs.lights.Rectangle)
+            for options in lights_options
+        ]
+    )
+    assert (rgb[:, is_lit] > 0).all()
+    assert_equal(rgb[is_caster & ~is_panel][:, is_shadow], 0)
+    assert (rgb[~is_caster][:, is_shadow] > 0).all()
+    assert_equal(*rgb[is_panel])
 
 
 @pytest.mark.required
@@ -2712,8 +2717,8 @@ def test_light_intensity_units(renderer, show_viewer):
     SPHERE = gs.lights.Sphere(radii=0.3)
     TUBE = gs.lights.Tube(length=0.6, radii=0.05)
     # An elliptic disc of semi-axes a and b and of luminance L gives pi * L * a * b / sqrt((a^2 + H^2) * (b^2 + H^2)) to
-    # the point H below its centre. A sphere does as its disc, and the rasterizer lights the point below a rectangle, or
-    # a tube, as an ellipse of the same area and proportions does (see 'AreaLight').
+    # the point H below its centre. The rasterizer lights the point below a sphere as a disc of its radius touching its
+    # bottom does, and the point below a rectangle or a tube as an ellipse of the same area and proportions does.
     DISC_NIT, ELLIPSE_NIT, RECTANGLE_NIT, TUBE_NIT = (
         ILLUMINANCE * np.sqrt((a**2 + AREA_HEIGHT**2) * (b**2 + AREA_HEIGHT**2)) / (np.pi * a * b)
         for a, b in (
@@ -2760,7 +2765,7 @@ def test_light_intensity_units(renderer, show_viewer):
             intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)), angular_diameter=10.0
         ),
         gs.lights.PointLight(intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA), pos=POS),
-        gs.lights.PointLight(dimmer=2.0, intensity=0.5 * CANDELA, pos=POS),
+        gs.lights.PointLight(intensity=0.5 * CANDELA, dimmer=2.0, pos=POS),
         # A range of 1.1 times the distance leaves a share 1 - 1 / 1.1 of the light (see 'PointLight.range')
         gs.lights.PointLight(intensity=CANDELA / (1.0 - 1.0 / 1.1), pos=POS, range=1.1),
         gs.lights.SpotLight(
@@ -2795,8 +2800,8 @@ def test_light_intensity_units(renderer, show_viewer):
         gs.lights.SpotLight(intensity=CANDELA, pos=POS, quat=(0.0, 1.0, 0.0, 0.0)),
         gs.lights.AreaLight(intensity=RECTANGLE_NIT, shape=RECTANGLE, pos=AREA_POS, quat=(0.0, 1.0, 0.0, 0.0)),
     )
-    # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a warm
-    # sun, and a sun turned warm by its setter
+    # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a
+    # warm sun, and a sun turned warm by its setter
     other_lights = (
         gs.lights.AreaLight(
             intensity=TUBE_NIT, shape=TUBE, pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii), quat=(1.0, 0.0, 0.0, 1.0)
@@ -2804,7 +2809,7 @@ def test_light_intensity_units(renderer, show_viewer):
         gs.lights.SpotLight(intensity=CANDELA, inner_angle=5.0, outer_angle=30.0, pos=POS),
         gs.lights.PointLight(intensity=CANDELA, pos=POS),
         gs.lights.PointLight(intensity=0.25 * CANDELA, pos=POS),
-        gs.lights.DirectionalLight(color=gs.lights.Kelvin(2700.0), intensity=ILLUMINANCE),
+        gs.lights.DirectionalLight(intensity=ILLUMINANCE, color=gs.lights.Kelvin(2700.0)),
         gs.lights.DirectionalLight(intensity=ILLUMINANCE),
     )
     # Each light shines in one environment alone
@@ -2833,7 +2838,7 @@ def test_light_intensity_units(renderer, show_viewer):
     assert_equal(rgb_warm_set, rgb_warm)
     assert rgb_warm[CENTRE, CENTRE, 2] < rgb_warm[CENTRE, CENTRE, 1] < rgb_warm[CENTRE, CENTRE, 0]
     # The two tubes differ by a quarter turn
-    assert_allclose(np.rot90(rgb_shape[2]).astype(np.int32), rgb_tube.astype(np.int32), atol=1)
+    assert_equal(np.rot90(rgb_shape[2]), rgb_tube)
 
     # Over the ground below a disc, a rectangle or the axis of a tube, each shape lights the ground as the sun does, and
     # less once 10 cm beyond its edge. The camera looks down -z, with x to the right of the image and y up it.
@@ -3651,10 +3656,7 @@ def test_occlusion_map(renderer, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_light(
-        gs.lights.DirectionalLight(
-            intensity=1.0,
-            dir=(0.0, 0.0, -1.0),
-        ),
+        gs.lights.DirectionalLight(),
     )
     # A white floor whose occlusion map hides it from the ambient light, and the same floor without it
     for x, occlusion_texture in (

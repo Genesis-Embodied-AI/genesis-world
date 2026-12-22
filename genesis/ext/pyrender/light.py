@@ -1,5 +1,4 @@
-"""Lights of the rasterizer: the punctual lights that the KHR_lights_punctual extension of glTF 2.0 defines, and area
-lights."""
+"""The lights of the rasterizer: those of the KHR_lights_punctual extension of glTF 2.0, and area lights."""
 
 from abc import ABC, abstractmethod
 

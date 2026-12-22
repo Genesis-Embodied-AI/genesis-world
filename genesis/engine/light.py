@@ -5,23 +5,22 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.render_context import Lights
-from genesis.options.lights import LightOptions
+from genesis.options.lights import Kelvin, LightOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, sanitize_index, tensor_to_array
 
 if TYPE_CHECKING:
-    from genesis.options.lights import Kelvin
+    from genesis.typing import IndexType
 
 
 class LightWrite(NamedTuple):
     """A color or a dimmer set in some environments."""
 
-    envs_idx: np.ndarray | None
+    envs_idx: np.ndarray | slice | None
     """The indices or the mask of the environments it is set in, None for all of them."""
     color: tuple[float, float, float] | None = None
     """The color in linear RGB, None for a write of the dimmer."""
@@ -50,11 +49,7 @@ class Light(BuildableMixin, RBC):
         return self._desc.options
 
     @gs.assert_unbuilt
-    def set_color(
-        self,
-        color: "tuple[float, float, float] | Kelvin",
-        envs_idx: int | range | Sequence[int] | np.ndarray | torch.Tensor | None = None,
-    ) -> None:
+    def set_color(self, color: tuple[float, float, float] | Kelvin, envs_idx: "IndexType | None" = None) -> None:
         """
         Set the color of the light in some environments, before the scene builds.
 
@@ -67,12 +62,13 @@ class Light(BuildableMixin, RBC):
             alone, which it checks as it builds. Defaults to None.
         """
         color = type(self.options)(color=color).rgb
-        self._write(envs_idx, color=color)
+        if envs_idx is not None and not isinstance(envs_idx, slice):
+            # A copy, since the environments set before the scene builds outlive the call
+            envs_idx = np.array(tensor_to_array(envs_idx))
+        self._desc.writes.append(LightWrite(envs_idx, color=color))
 
     @gs.assert_unbuilt
-    def set_dimmer(
-        self, dimmer: float, envs_idx: int | range | Sequence[int] | np.ndarray | torch.Tensor | None = None
-    ) -> None:
+    def set_dimmer(self, dimmer: float, envs_idx: "IndexType | None" = None) -> None:
         """
         Set the dimmer of the light in some environments, before the scene builds.
 
@@ -85,14 +81,17 @@ class Light(BuildableMixin, RBC):
             alone, which it checks as it builds. Defaults to None.
         """
         dimmer = type(self.options)(dimmer=dimmer).dimmer
-        self._write(envs_idx, dimmer=dimmer)
+        if envs_idx is not None and not isinstance(envs_idx, slice):
+            # See 'set_color'
+            envs_idx = np.array(tensor_to_array(envs_idx))
+        self._desc.writes.append(LightWrite(envs_idx, dimmer=dimmer))
 
     def build(self, n_envs: int) -> tuple[np.ndarray, np.ndarray]:
         """
-        Settle the color and the dimmer of the light in each environment, 'n_envs' being their number.
+        Settle the color and the dimmer of the light in each parallel environment.
 
-        Returns the color of the light in linear RGB and its dimmer, each with one row per environment, a single row
-        without parallel ones.
+        Returns the color of the light in linear RGB and its dimmer, each with one row per environment, or a single row
+        in a scene without parallel environments.
         """
         color = np.tile(self.options.rgb, (max(n_envs, 1), 1))
         dimmer = np.full(max(n_envs, 1), self.options.dimmer)
@@ -112,14 +111,9 @@ class Light(BuildableMixin, RBC):
         self._is_built = True
         return color, dimmer
 
-    def _write(self, envs_idx: int | range | Sequence[int] | np.ndarray | torch.Tensor | None, **values) -> None:
-        # A copy, since the environments set before the scene builds outlive the call
-        envs_idx = None if envs_idx is None else np.array(tensor_to_array(envs_idx))
-        self._desc.writes.append(LightWrite(envs_idx, **values))
-
 
 def build_lights(lights: Sequence[Light], n_envs: int) -> Lights:
-    """Build lights into the record that the renderers read, 'n_envs' being the number of parallel environments."""
+    """Build lights into the record that the renderers read."""
     n_envs_, n_lights = max(n_envs, 1), len(lights)
     color = np.empty((n_envs_, n_lights, 3), gs.np_float)
     dimmer = np.empty((n_envs_, n_lights), gs.np_float)

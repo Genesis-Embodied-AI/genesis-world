@@ -43,9 +43,6 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         Up vector for camera orientation. Default is (0, 0, 1).
     fov : float
         Vertical field of view in degrees. Default is 60.0.
-    lights : list[dict], optional
-        List of lights to add for this camera backend. Each light is a dict with
-        backend-specific parameters. Default is empty list.
     offset_T : array-like, shape (4, 4), optional
         4x4 transformation matrix specifying the camera's pose relative to the attached link.
         If provided, this takes priority over pos_offset and euler_offset. Default is None.
@@ -151,6 +148,9 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         Environment sphere position. Default is (0, 0, 0).
     env_quat : tuple[float, float, float, float]
         Environment sphere quaternion (w, x, y, z). Default is (1, 0, 0, 0).
+    lights : list[dict], optional
+        List of lights to add for this camera backend. Each light is a dict with
+        backend-specific parameters. Default is empty list.
     """
 
     model: Literal["pinhole", "thinlens"] = "pinhole"
@@ -180,6 +180,9 @@ class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"])
     ----------
     use_rasterizer : bool
         Whether to use rasterizer mode. Default is True.
+    lights : list[dict], optional
+        List of lights to add for this camera backend. Each light is a dict with
+        backend-specific parameters. Default is empty list.
     """
 
     model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"

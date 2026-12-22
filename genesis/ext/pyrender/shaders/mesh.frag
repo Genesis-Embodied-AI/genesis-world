@@ -79,12 +79,8 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, after a header texel holding their number. Their positions lie in the frame of each
-// environment. Five texels per light hold its position and kind (0 directional, 1 point, 2 spot, 3 area), its direction
-// (the -z axis of the light) and the scale of the falloff of a spot light, its x axis and the offset of that falloff,
-// then its range (0 for none), the slot of its shadow maps (-1 for none), the shape and the area of an area light (see
-// 'AreaShape' in constants.py), then the dimensions of that shape. Then each environment holds one texel with its
-// offset in the grid, then one texel per light with its radiance there (see 'JITRenderer.set_light').
+// The lights of the scene, their intensity in each environment, and the lattice of the environments (see the layout of
+// the texels in 'JITRenderer.set_light')
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
 // the lights of the environment of each instance, and draws the shadow maps of the positioned lights where they stand
@@ -270,17 +266,13 @@ vec3 shadow_coords(mat4 light_matrix, float nl)
     return light_coords;
 }
 
-float shadow_calc(mat4 light_matrix, sampler2DShadow shadow_map, float nl)
-{
-    return PCF(shadow_map, shadow_coords(light_matrix, nl));
-}
-
-// The share of each color of the light that reaches the fragment through the transparent surfaces in front of it
-vec3 transmittance_calc(mat4 light_matrix, sampler2D transmittance_map, float nl)
+// The share of each color of the light that reaches the fragment past the shadows and through the transparent surfaces
+vec3 planar_visibility(mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float nl)
 {
     vec3 light_coords = shadow_coords(light_matrix, nl);
     vec4 transmittance = texture(transmittance_map, light_coords.xy);
-    return light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
+    vec3 transmitted = light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
+    return (1.0 - PCF(shadow_map, light_coords)) * transmitted;
 }
 
 // Percentage-closer filtering over the 4x4 texels around the fragment, along the axes of the face of the cube map it
@@ -395,8 +387,8 @@ void main()
     int n_lights = int(texelFetch(lights, 0).x);
     int row = env_offset_scale > 0.5 ? env_row : lights_row;
     // A primitive drawn as is in every environment, such as a floor that all of them share, takes the environment of
-    // the cell of the lattice each fragment falls in, the first one for a cell holding none (see 'envs_lattice_texels'
-    // in jit_render.py)
+    // the cell of the lattice each fragment falls in, the first one for an empty cell.
+    // See 'envs_lattice_texels' in jit_render.py.
     if (row < 0) {
         int lattice_texel = int(texelFetch(lights, 0).y);
         vec4 lattice_start_scale = texelFetch(lights, lattice_texel);
@@ -424,7 +416,8 @@ void main()
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
         vec3 radiance = texelFetch(lights, env_texel + 1 + i).xyz;
-        vec3 l = normalize(-1.0 * direction_inner.xyz); // Vector towards light
+        // The direction toward the light
+        vec3 l = normalize(-1.0 * direction_inner.xyz);
         float dist = 0.0;
         if (kind == 0) {
             sky += 0.5 * radiance * max(-direction_inner.z, 0.0) / PI;
@@ -455,8 +448,7 @@ void main()
             // The direction from the shape to the point, zero for a point on the shape, which it then leaves unlit
             vec3 u = (p - closest) / max(length(p - closest), 1e-6);
             float area_seen;
-            // The squared semi-axes of the ellipse of the area seen, those of a rectangle being of the same area and
-            // proportions
+            // The squared semi-axes of the ellipse of the area seen, which has the area and proportions of a rectangle
             vec2 axes_sq;
             if (shape <= 1) {
                 float cos_u = max(-u.z, 0.0);
@@ -501,17 +493,18 @@ void main()
         }
         vec3 res = compute_brdf(n, v, l, roughness, metallic, f0, c_diff, base_color.rgb, radiance);
 
-        // A slot read from a texture cannot index an array of samplers in GLSL 3.30. Each loop compares its counter to
-        // it instead, which compilers turn into constants by unrolling the loop.
+        // GLSL 3.30 indexes an array of samplers with constants alone, unlike a slot read from a texture. Each loop
+        // tests every slot instead, relying on the driver to unroll it.
         float nl = clamp(dot(n, l), 0.0, 1.0);
 #ifdef DIRECTIONAL_LIGHT_SHADOWS
         for (int s = 0; s < MAX_DIRECTIONAL_LIGHTS; s++) {
             if (shadow_kind == 0 && s == shadow_slot) {
-                float shadow = shadow_calc(directional_lights[s].light_matrix, directional_lights[s].shadow_map, nl);
-                vec3 transmitted = transmittance_calc(
-                    directional_lights[s].light_matrix, directional_lights[s].transmittance_map, nl
+                res *= planar_visibility(
+                    directional_lights[s].light_matrix,
+                    directional_lights[s].shadow_map,
+                    directional_lights[s].transmittance_map,
+                    nl
                 );
-                res *= (1.0 - shadow) * transmitted;
             }
         }
 #endif
@@ -533,11 +526,9 @@ void main()
 #ifdef SPOT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
             if (shadow_kind == 2 && s == shadow_slot) {
-                float shadow = shadow_calc(spot_lights[s].light_matrix, spot_lights[s].shadow_map, nl);
-                vec3 transmitted = transmittance_calc(
-                    spot_lights[s].light_matrix, spot_lights[s].transmittance_map, nl
+                res *= planar_visibility(
+                    spot_lights[s].light_matrix, spot_lights[s].shadow_map, spot_lights[s].transmittance_map, nl
                 );
-                res *= (1.0 - shadow) * transmitted;
             }
         }
 #endif

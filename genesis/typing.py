@@ -25,11 +25,16 @@ def _coerce_int(v):
 def _normalize(vec):
     if not is_sequence(vec):
         raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
-    sq_norm = 0.0
     for e in vec:
         if is_sequence(e):
             raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
-        sq_norm += e**2
+    sq_norm = sum(e * e for e in vec)
+    if not sys.float_info.min <= sq_norm <= sys.float_info.max:
+        # The squares of the components overflow or underflow, unlike those of the components scaled by the largest one
+        vec_max = max(map(abs, vec), default=0.0)
+        if vec_max > 0.0:
+            vec = tuple(e / vec_max for e in vec)
+            sq_norm = sum(e * e for e in vec)
     # A vector of unit norm up to rounding is kept as is, so validating a value again leaves it bit for bit. A rescaled
     # vector has a squared norm within a few units in the last place of one, so a description read back from a file
     # holds the very values it was written with.

@@ -131,8 +131,6 @@ class ViewerOptions(Options):
 
 
 class DirectionalLight(Options):
-    """Deprecated: use ``gs.lights.DirectionalLight`` with ``scene.add_light``."""
-
     type: Literal["directional"] = "directional"
     dir: Vec3FType
     color: UnitIntervalVec3Type
@@ -147,8 +145,6 @@ class DirectionalLight(Options):
 
 
 class PointLight(Options):
-    """Deprecated: use ``gs.lights.PointLight`` with ``scene.add_light``."""
-
     type: Literal["point"] = "point"
     pos: Vec3FType
     color: UnitIntervalVec3Type
@@ -163,8 +159,6 @@ class PointLight(Options):
 
 
 class SpotLight(Options):
-    """Deprecated: use ``gs.lights.SpotLight`` with ``scene.add_light``."""
-
     type: Literal["spot"] = "spot"
     pos: Vec3FType
     dir: Vec3FType
@@ -391,7 +385,8 @@ class VisOptions(Options):
             data["rendered_envs_idx"] = tuple(range(n_rendered_envs))
         if data.get("lights") is not None:
             gs.logger.warning(
-                "Visualization option 'lights' is deprecated. Add each light with 'scene.add_light(light)'."
+                "Visualization option 'lights' is deprecated. Add each light with 'scene.add_light(light)', or a light "
+                "of 'dimmer=0.0' alone for a scene without any."
             )
         env_separate_rigid = data.pop("env_separate_rigid", None)
         if env_separate_rigid is not None:

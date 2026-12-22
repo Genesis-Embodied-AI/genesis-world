@@ -30,7 +30,6 @@ from genesis.engine.render_context import (
     ArrayRef,
     Arrows,
     CircularArrows,
-    Lights,
     Lines,
     MeshGeometry,
     Points,
@@ -625,14 +624,14 @@ class Scene(BuildableMixin, RBC):
     @overload
     def add_light(
         self,
-        pos,
-        dir,
-        color=...,
-        intensity=...,
-        directional=...,
-        castshadow=...,
-        cutoff=...,
-        attenuation=...,
+        pos: "np.typing.ArrayLike | None",
+        dir: "np.typing.ArrayLike | None",
+        color: "np.typing.ArrayLike | None" = (1.0, 1.0, 1.0),
+        intensity: float = 1.0,
+        directional: bool = False,
+        castshadow: bool = True,
+        cutoff: float = 45.0,
+        attenuation: float = 0.0,
     ) -> None: ...
 
     @gs.assert_unbuilt
@@ -644,19 +643,36 @@ class Scene(BuildableMixin, RBC):
         environment before the scene builds. The rasterizer draws the lights in the interactive viewer, the cameras of
         the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments
         side by side draw the shadows of point, spot and area lights in the first rendered environment alone (see
-        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch
-        renderer takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional, castshadow,
-        cutoff, attenuation)`` adds without returning a handle.
+        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
+
+        The batch renderer takes lights of its own, which ``scene.add_light(pos, dir, ...)`` adds, returning no handle.
 
         Parameters
         ----------
         options : gs.lights.LightOptions
             The options of the light, such as ``gs.lights.PointLight``, its pose in the frame of each environment.
+        pos : tuple of float, shape (3,)
+            The position of a light of the batch renderer.
+        dir : tuple of float, shape (3,)
+            The direction of a light of the batch renderer.
+        color : tuple of float, shape (3,), optional
+            The color of a light of the batch renderer. Defaults to white.
+        intensity : float, optional
+            The intensity of a light of the batch renderer. Defaults to 1.
+        directional : bool, optional
+            Whether a light of the batch renderer is directional. Defaults to False.
+        castshadow : bool, optional
+            Whether a light of the batch renderer casts shadows. Defaults to True.
+        cutoff : float, optional
+            The cutoff angle of a light of the batch renderer in degrees, in (0, 90). Defaults to 45.
+        attenuation : float, optional
+            The attenuation factor of a light of the batch renderer, whose intensity falls with the distance as
+            1 / (1 + attenuation * distance^2). Defaults to 0.
 
         Returns
         -------
-        light : Light
-            The handle of the light.
+        light : Light | None
+            The handle of the light, None for a light of the batch renderer.
         """
         options = args[0] if args else kwargs.get("options")
         if isinstance(options, (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)):
@@ -678,8 +694,9 @@ class Scene(BuildableMixin, RBC):
                 "'scene.add_light(options)', and the other cameras of the scene ignore them. Use "
                 "'scene.add_mesh_light' with RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
-        # The scene keeps a copy, so that the options it was given may serve another light once edited
-        return self._add_light(LightDescription(options.model_copy(deep=True)))
+        # The scene keeps a copy, so that the options it was given may serve another light once edited. Building it anew
+        # validates the edits that the options went through.
+        return self._add_light(LightDescription(type(options)(**dict(options.model_copy(deep=True)))))
 
     def _add_light(self, desc: LightDescription) -> Light:
         light = Light(desc)
@@ -1086,17 +1103,15 @@ class Scene(BuildableMixin, RBC):
             lights = self._lights
             if not lights and self.options.vis.lights is None:
                 lights = [Light(LightDescription(DEFAULT_LIGHT))]
-            lights_record = build_lights(lights, n_envs)
-
-            # The scoped context registers before the simulator builds, so that the camera sensors building with it
-            # read its lights
-            self._render_context = self._sim.render_context.register(
-                self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=n_envs, lights=lights_record
-            )
+            # The camera sensors building with the simulator read the lights
+            self._sim.render_context.lights = build_lights(lights, n_envs)
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
                 self._sim.build(n_envs)
+            self._render_context = self._sim.render_context.register(
+                self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
+            )
 
             # Building the scene, its warmup step, visualizer, and recorders stay outside the rollout graph
             with torch.no_grad():
@@ -2325,26 +2340,20 @@ class Scene(BuildableMixin, RBC):
 
 
 class SceneScopedRenderContext(ScopedRenderContext[Scene]):
-    """The markers drawn with ``scene.draw_debug_*`` (see 'Scene.draw_debug_line'), until cleared, and the lights.
+    """The markers drawn with ``scene.draw_debug_*`` (see 'Scene.draw_debug_line'), until cleared.
 
     A marker given once is shared by every environment, drawn once where it stands (see 'Shape.is_shared'), except a
     single sphere, frame or mesh, drawn in every environment. A marker given per rendered environment (see
     ``VisOptions.rendered_envs_idx``) is drawn in each of them (see 'broadcast_to_envs').
 
-    `rendered_envs_idx` are the environments the renderers draw, all of them if None, `n_envs` is the number of
-    parallel environments of the scene, and `lights` are the lights of the scene (see ``scene.add_light``).
+    `rendered_envs_idx` are the environments the renderers draw, all of them if None, and `n_envs` is the number of
+    parallel environments of the scene.
     """
 
     def __init__(
-        self,
-        scene: Scene,
-        context: RenderContext,
-        rendered_envs_idx: "Sequence[int] | None",
-        n_envs: int,
-        lights: Lights,
+        self, scene: Scene, context: RenderContext, rendered_envs_idx: "Sequence[int] | None", n_envs: int
     ) -> None:
         super().__init__(scene, context)
-        self.lights = lights
         self._markers: list[Shape] = []
         self._n_envs_ = max(n_envs, 1)
         self._rendered_envs_idx = list(range(self._n_envs_) if rendered_envs_idx is None else rendered_envs_idx)

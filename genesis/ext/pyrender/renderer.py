@@ -248,7 +248,7 @@ class Renderer:
         # The shadow maps of the kinds of lights casting none are left out of the shaders, since they would take texture
         # units from the materials
         for light_type, shadow_flag in enumerate(LIGHTS_SHADOW_FLAG):
-            if self.jit.lights_shadow_max[light_type] == 0:
+            if self.jit.n_shadow_slots[light_type] == 0:
                 flags &= ~shadow_flag
 
         if flags & RenderFlags.SEG or flags & RenderFlags.DEPTH_ONLY or flags & RenderFlags.NORMAL:
@@ -803,7 +803,7 @@ class Renderer:
 
         return program
 
-    def _get_primitive_program(self, primitive, flags, program_flags, shadow_max):
+    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots):
         vertex_shader = None
         fragment_shader = None
         geometry_shader = None
@@ -899,7 +899,7 @@ class Renderer:
             ("MAX_POINT_LIGHTS", LightType.POINT),
             ("MAX_SPOT_LIGHTS", LightType.SPOT),
         ):
-            defines[name] = shadow_max[light_type]
+            defines[name] = n_shadow_slots[light_type]
 
         # Set up vertex normal defines
         if program_flags & ProgramFlags.VERTEX_NORMALS:
