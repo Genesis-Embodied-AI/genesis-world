@@ -54,7 +54,7 @@ def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
     vel[(pos[-1, :, 0] < 0.0) & (pos[-1, :, 2] > 0.0), 0] = 1.0
     liquid.set_particles_vel(vel, envs_idx=n_envs - 1)
     gravity = -9.81
-    scene.sph_solver.set_gravity((0.0, 0.0, gravity), envs_idx=n_envs - 1)
+    scene.sph_solver.set_gravity(gravity=(0.0, 0.0, gravity), envs_idx=n_envs - 1)
     scene.step()
 
     # There is no density getter. This first step samples the initial lattice before advection.
@@ -726,7 +726,7 @@ def test_wall_pressure_isolation(show_viewer, tol):
     scene.build(n_envs=2)
 
     # Six metres is one hash period. An impact in the deep pool must not affect the shallow pool sharing its columns.
-    deep_pool.set_particles_vel((0.0, 0.0, -1.0), envs_idx=[0])
+    deep_pool.set_particles_vel(vels=(0.0, 0.0, -1.0), envs_idx=[0])
     for _ in range(3):
         scene.step()
         velocity = shallow_pool.get_particles_vel()
@@ -1016,7 +1016,7 @@ def test_pressure_isolation(show_viewer):
     pos[1] = pos[1] + 0.1 * (pos[1].mean(dim=0) - pos[1])
     right[0].set_particles_pos(pos)
     initial = left[0].get_particles_pos()
-    left[0].set_particles_vel((initial.mean(dim=1, keepdim=True) - initial) * 2.0)
+    left[0].set_particles_vel(vels=(initial.mean(dim=1, keepdim=True) - initial) * 2.0)
     scene.step()
     for block in left:
         vel = block.get_particles_vel()
@@ -1037,9 +1037,9 @@ def test_pressure_isolation(show_viewer):
     assert left[-1].get_particles_vel()[1, :, 0].mean() < 0.0
     for block, original in zip(blocks, rest, strict=True):
         block.set_particles_pos(original)
-        block.set_particles_vel(0.0)
+        block.set_particles_vel(vels=0.0)
     right[0].set_particles_pos(pos)
-    left[0].set_particles_vel((initial.mean(dim=1, keepdim=True) - initial) * 2.0)
+    left[0].set_particles_vel(vels=(initial.mean(dim=1, keepdim=True) - initial) * 2.0)
     scene.step()
     for block in left:
         vel = block.get_particles_vel()

@@ -371,7 +371,7 @@ class SPHSolver(ParticleSolver):
                 sph_entities=len(self.entities),
                 exact_sum_slots=2 * len(self.entities),
                 exact_sum_bins=3,
-                **hash_grid_sizes(math.prod(self._hash_grid_res)),
+                **hash_grid_sizes(n_slots=math.prod(self._hash_grid_res)),
             ),
             values=dict(hash_grid=hash_grid_values),
             # The units of the bins of the exact sums and the loop of the solves span no environment
@@ -588,6 +588,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     def add_particles(self, is_active: bool, particle_start: int, material: SPH.Base, pos: np.ndarray) -> None:
         """Add the particles of an entity at rest, with the parameters of its material."""
         inv_sound_speed_sq = 0.0 if material.bulk_modulus is None else material.rho / material.bulk_modulus
+        slip_length = -1.0 if material.slip_length is None else material.slip_length
         kernel_add_particles(
             particle_start,
             is_active,
@@ -595,7 +596,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
             inv_sound_speed_sq,
             material.mu,
             material.surface_tension,
-            -1.0 if material.slip_length is None else material.slip_length,
+            slip_length,
             pos,
             self.sph_state,
             self.sph_info,
@@ -1566,6 +1567,7 @@ def kernel_compute_rho_and_dfsph_factor(
             share_self = w_self * sph_state.inv_weight[i_p_, i_w]
             grad_sum = ret.normal + (1.0 + share_self) * wall_volume_grad
             factor_denom = ret.grad_sq_sum + grad_sum.norm_sqr()
+            # A negative factor denotes a pressure degree of freedom. Unsupported particles keep zero.
             factor = gs.qd_float(0.0)
             has_support = ret.n_neighbors > 0
             if has_support and factor_denom > sph_info.FACTOR_EPS[None]:
@@ -1758,7 +1760,7 @@ def func_store_density_error(
                 rhodot = qd.max(rhodot, 0.0)
         sph_state.particles_kappa_reordered[i_p_, i_w] = change
         err = rho0 * qd.abs(rhodot)
-    if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
+    if sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0:
         if qd.static(sph_config.has_exact_sums):
             func_exact_sum_add(i_s=2 * i_g + i_p_ % 2, i_b=i_b, value=err, exact_sums=sph_state.envs_solve.sums)
         else:
@@ -1846,7 +1848,7 @@ def func_task_solver_iteration(
     if ret.is_near_boundary or ret.is_warm_start:
         weight = func_cubic_kernel(dist_ij, sph_info.support_radius[None], sph_info.w_norm[None])
         ret.kappa_sum = ret.kappa_sum + weight * kappa_j
-    if kappa_ij != 0.0 or ret.is_warm_start:
+    if qd.abs(kappa_ij) > 0.0 or ret.is_warm_start:
         grad = func_pressure_gradient(offset_ij, dist_ij, travel, sph_info)
         ret.dv = ret.dv + ret.dv_scale * kappa_ij * grad
         if ret.is_warm_start:
@@ -1936,7 +1938,7 @@ def func_solver_iteration(
             # pressure of the body force between them, while the iterations correct it.
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             if qd.static(solve_density):
-                if is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0:
+                if is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0:
                     # The divergence diagonal uses the current positions. Assemble the density diagonal with
                     # the pressure gradient sampled along the predictor, once on the warm start.
                     share = w_self * sph_state.inv_weight[i_p_, i_w]
@@ -1950,7 +1952,7 @@ def func_solver_iteration(
             wall_dv = qd.Vector.zero(gs.qd_float, 3)
             # A drop without a pressure constraint has no hydrostatic column to extend into the wall. Extrapolating
             # gravity there would pull it back toward an overhead surface as it separates.
-            has_hydrostatic_load = is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0
+            has_hydrostatic_load = is_warm_start and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
             if has_hydrostatic_load:
                 kappa_wall = kappa_wall - sph_state.wall_head[i_p_, i_w]
                 wall_dv = -sph_state.wall_moment_gravity[i_p_, i_w]
@@ -2051,7 +2053,7 @@ def func_solver_iteration(
                 step = sph_state.envs_solve.divergence_step[i_g, i_b]
                 i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
                 proposed = sph_state.particles.vel[i_p, i_b]
-                if step != 1.0:
+                if step < 1.0:
                     vel = sph_state.particles_reordered.vel[i_p_, i_w]
                     proposed = vel + step * (proposed - vel)
                 sph_state.particles_reordered.vel[i_p_, i_w] = proposed
@@ -2178,7 +2180,7 @@ def kernel_add_particles(
         i_p = i_p_ + i_p_start
         sph_info.particles.rho0[i_p] = rho
         sph_info.particles.inv_sound_speed_sq[i_p] = qd.select(
-            inv_sound_speed_sq == 0.0, sph_info.impulse_compliance[None], inv_sound_speed_sq
+            inv_sound_speed_sq > 0.0, inv_sound_speed_sq, sph_info.impulse_compliance[None]
         )
         sph_info.particles.mu[i_p] = mu
         sph_info.particles.surface_tension[i_p] = surface_tension

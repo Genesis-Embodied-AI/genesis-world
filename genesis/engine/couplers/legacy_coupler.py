@@ -953,7 +953,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 rigid_geoms=self.rigid_solver.n_geoms,
                 exact_sum_slots=self.rigid_solver.n_links,
                 exact_sum_bins=3,
-                **hash_grid_sizes(1 if is_grid_local else math.prod(self.sph_solver.hash_grid_res)),
+                **hash_grid_sizes(n_slots=1 if is_grid_local else math.prod(self.sph_solver.hash_grid_res)),
             ),
             values=dict(
                 hash_grid=dict(cell_size=self.sph_solver.hash_grid_cell_size, grid_res=self.sph_solver.hash_grid_res),
@@ -1047,7 +1047,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 (self.sph_boundaries.fixed_cells_tri_start, fixed_cells_tri_start),
             ):
                 if len(values) > 0:
-                    qd_from_torch(array, torch.from_numpy(values))
+                    qd_from_torch(array, tensor=torch.from_numpy(values))
             if len(fixed_sparse_cells_grid_idx) > 0:
                 qd_from_torch(
                     self.sph_boundaries.fixed_sparse_cells_grid_idx, torch.from_numpy(fixed_sparse_cells_grid_idx)
@@ -2104,17 +2104,19 @@ def func_integrate_panel(
             limit = qd.sqrt(qd.max(radius_sq - b**2, 0.0))
             left = qd.math.clamp(low, -limit, limit)
             right = qd.math.clamp(high, -limit, limit)
+            # An edge through the projected center spans a wedge of zero area.
+            has_area = qd.abs(b) > 0.0
             angle = gs.qd_float(0.0)
-            if b != 0.0:
+            if has_area:
                 angle = qd.atan2(b * (high - low), b**2 + low * high)
             if right > left:
-                if b != 0.0:
+                if has_area:
                     angle = angle - qd.atan2(b * (right - left), b**2 + left * right)
                 # The solid angle of the part of the wedge inside the support
                 sl = qd.sqrt(height**2 + b**2 + left**2)
                 sr = qd.sqrt(height**2 + b**2 + right**2)
                 solid = gs.qd_float(0.0)
-                if b != 0.0:
+                if has_area:
                     solid = (
                         2.0 * sign * qd.atan2(b * (right - left), (sl + height) * (sr + height) + b**2 + left * right)
                     )
@@ -2339,10 +2341,11 @@ def kernel_prepare_sph_boundaries(
             ret.accel_flux = qd_block_sum(ret.accel_flux)
             ret.surface_dist = qd_block_min(ret.surface_dist)
             dist_min = qd_block_min(ret.contact_dist)
-            winner = qd_block_min(qd.select(ret.contact_dist == dist_min, i_lane, N_PARTICLE_LANES))
+            i_candidate = qd.select(ret.contact_dist <= dist_min, i_lane, N_PARTICLE_LANES)
+            i_winner = qd_block_min(i_candidate)
             ret.contact_dist = dist_min
             for i in qd.static(range(3)):
-                ret.contact_normal[i] = qd_block_shuffle(ret.contact_normal[i], winner)
+                ret.contact_normal[i] = qd_block_shuffle(ret.contact_normal[i], i_winner)
             for i in qd.static(range(3)):
                 ret.volume_grad[i] = qd_block_sum(ret.volume_grad[i])
                 ret.moment_gravity[i] = qd_block_sum(ret.moment_gravity[i])
@@ -2483,8 +2486,9 @@ def kernel_prepare_sph_boundaries(
                 rate = grad.dot(sph_state.particles.vel[i_p, i_b]) - flux
                 if not links_info.is_fixed[I_l] and rate > 0.0 and grad.norm_sqr() > 0.0:
                     pos = sph_state.particles.pos[i_p, i_b]
+                    normal = grad.normalized()
                     translation, rotation = func_sph_point_response(
-                        i_l, i_b, pos, grad.normalized(), links_state, links_info, entities_info, legacy_coupler_config
+                        i_l, i_b, pos, normal, links_state, links_info, entities_info, legacy_coupler_config
                     )
                     ratio = sph_boundaries.links_wet_mass[i_l, i_b] * (translation + rotation)
                     sph_state.boundary.vel_flux[i_p, i_w] = flux + rate * ratio / (1.0 + ratio)
@@ -2979,14 +2983,15 @@ def func_project_on_bounds(
     of bounds whose multipliers are non-negative and whose solution meets all the others, the solution of a strictly
     convex problem being unique.
     """
-    speed_max = qd.sqrt(3.0) * qd.select(mass_ratios == 0.0, qd.abs(bounds), 0.0).max()
+    is_prescribed = mass_ratios <= 0.0
+    speed_max = qd.sqrt(3.0) * qd.select(is_prescribed, qd.abs(bounds), 0.0).max()
     slack = gs.qd_float(0.0)
     for i_mask in range(3, 1 << n_bounds):
         # The subsets of at least 2 of the bounds, as the columns of the normals and a row of ones, unused ones padded
         normals_aug = qd.Matrix.zero(gs.qd_float, 4, 4)
         n_bounds_subset = 0
         for i_bound in qd.static(range(4)):
-            if (i_mask >> i_bound) & 1 and mass_ratios[i_bound] == 0.0:
+            if (i_mask >> i_bound) & 1 and is_prescribed[i_bound]:
                 for i in qd.static(range(3)):
                     normals_aug[i, i_bound] = normals[i_bound, i]
                 normals_aug[3, i_bound] = 1.0
@@ -3005,7 +3010,7 @@ def func_project_on_bounds(
                     normals_mean = normals_aug @ weights
                     normals_mean_norm = normals_mean[:3].norm()
                     slack = qd.max(slack, weights.dot(bounds) - speed_max * normals_mean_norm)
-    bounds_relaxed = qd.select(mass_ratios == 0.0, bounds - slack, bounds)
+    bounds_relaxed = qd.select(is_prescribed, bounds - slack, bounds)
     vel = vel_free
     lambdas = qd.Vector.zero(gs.qd_float, 4)
     violation_best = (bounds_relaxed - normals @ vel_free).max()
@@ -3201,7 +3206,7 @@ def kernel_sph_boundary_contacts(
                 has_shear = (
                     sph_info.particles.slip_length[i_p] >= 0.0
                     and sph_info.particles.mu[i_p] > 0.0
-                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0
+                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
                 )
                 if has_shear:
                     is_bounded = is_bounded or dist < sph_info.particle_size[None]
@@ -3218,7 +3223,7 @@ def kernel_sph_boundary_contacts(
             is_confined = (
                 sph_state.boundary.is_film[i_p, i_w] != 0
                 and sph_state.boundary.surface_dist[i_p, i_w] > 0.0
-                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0
+                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
             )
         ret = qd.Struct(
             is_confined=is_confined,
@@ -3375,7 +3380,7 @@ def kernel_sph_boundary_contacts(
                             if (
                                 ret.boundaries_idx[1] == -1
                                 and surface_dist < 0.5 * spacing
-                                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] == 0.0
+                                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] >= 0.0
                             ):
                                 # Furmidge force, with the unknown footprint included in the measured retention
                                 # coefficient. Bound the impulse by the relative speed and recoil.
@@ -3512,7 +3517,7 @@ def kernel_sph_boundary_contacts(
                     else:
                         # An isolated drop drains sideways at an edge even while the geometric gap closes. Integrate its
                         # compression with the same normals and effective masses as its reaction.
-                        if is_same_pair and sph_state.boundary.film.width[i_p, i_b] == 0.0:
+                        if is_same_pair and sph_state.boundary.film.width[i_p, i_b] <= 0.0:
                             drop_compression_speed = sph_state.boundary.film.drop_compression_speed[i_p, i_b]
                         weight = qd.sqrt(alignment)
                         drop_compression_speed = qd.max(0.0, drop_compression_speed + weight * closing) / (
@@ -3648,7 +3653,7 @@ def kernel_sweep_sph_walls(
                             translation, ang = func_sph_body_motion(
                                 i_l, i_b, links_state, sph_boundaries, links_info, rigid_info, legacy_coupler_config
                             )
-                        rotation = qd_rotvec_to_R(dt * ang)
+                        rotation = qd_rotvec_to_R(rotvec=dt * ang)
                         rotated = rotation @ arm
                         relative = vel - translation + (arm - rotated) / dt
                 if has_contact or reach < (shift + dt * relative).norm():
@@ -3787,11 +3792,13 @@ def kernel_sweep_sph_walls(
                                         # order, including across chunks. An earlier probe wins a tie because each lane
                                         # improves on its result strictly.
                                         earliest = qd_block_min(first)
-                                        winner = qd_block_min(qd.select(first == earliest, i_first, count))
+                                        i_candidate = qd.select(first <= earliest, i_first, count)
+                                        i_winner = qd_block_min(i_candidate)
                                         first = earliest
-                                        if winner < count:
+                                        if i_winner < count:
+                                            i_src_lane = i_winner % N_LANES
                                             for i in qd.static(range(3)):
-                                                normal[i] = qd_block_shuffle(normal[i], winner % N_LANES)
+                                                normal[i] = qd_block_shuffle(normal[i], i_src_lane)
                             is_crossing = first < 2.0
                             if is_crossing:
                                 advance = -step.dot(normal)
@@ -3877,7 +3884,7 @@ def kernel_apply_sph_impacts(
                         i_l, i_b, links_state, sph_boundaries, links_info, rigid_info, legacy_coupler_config
                     )
                     normal = sph_boundaries.swept_normal[i_p_, i_w]
-                    normal_next = qd_rotvec_to_R(dt * ang) @ normal
+                    normal_next = qd_rotvec_to_R(rotvec=dt * ang) @ normal
                     vel = sph_state.particles_reordered.vel[i_p_, i_w]
                     speed = (normal - normal_next).dot(arm) / dt + normal_next.dot(com_vel - vel)
                     gap = qd.min(sph_state.boundary.surface_dist[i_p, i_w], 0.5 * sph_info.particle_size[None])
@@ -4072,7 +4079,7 @@ def kernel_sph_boundaries_impulse(
                                     i_sg >= n_fem_segments
                                     and sph_state.boundary.is_film[i_p, i_w] != 0
                                     and sph_state.boundary.surface_dist[i_p, i_w] > 0.0
-                                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] != 0.0
+                                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
                                 ):
                                     arm = centroid - sph_state.particles.pos[i_p, i_b]
                                     is_facing = arm.dot(segment_volume_grad) >= 0.0
