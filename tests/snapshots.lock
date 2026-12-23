@@ -1,3 +1,4 @@
+core/__snapshots__/test_misc/test_interactive_scene_rebuild[False].png pending
 core/__snapshots__/test_recorders/test_plotter.png a0118fd85edd46e7476dc93aba1fc5b2751f6c12
 core/__snapshots__/test_recorders/test_vector_field_plotter_subplots.1.png a0118fd85edd46e7476dc93aba1fc5b2751f6c12
 core/__snapshots__/test_recorders/test_vector_field_plotter_subplots.png a0118fd85edd46e7476dc93aba1fc5b2751f6c12

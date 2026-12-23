@@ -31,10 +31,9 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_torch,
     sanitize_index,
-    tensor_to_array,
 )
 
-from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
 from ..utils.misc import no_cuda_sync
 
 
@@ -120,7 +119,7 @@ def test_rebuild_cache_persistence():
 
 @pytest.mark.required
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(show_viewer, tol):
+def test_interactive_scene_rebuild(show_viewer, png_snapshot, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -207,16 +206,14 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     interactive_scene.rebuild(
         sensors_kwargs=[
             gs.sensors.RasterizerCameraOptions(
-                res=(32, 32),
+                res=(128, 128),
                 pos=(2.0, 1.0, 3.5),
                 lookat=(0.0, 1.0, 0.0),
             ),
         ],
     )
     scene.step()
-    # A gray scene lit by a red light over a dim white ambient one
-    rgb = tensor_to_array(scene.sensors[0].read().rgb)
-    assert (rgb[..., 0] > 2.0 * rgb[..., 2]).mean() > 0.2
+    assert rgb_array_to_png_bytes(scene.sensors[0].read().rgb) == png_snapshot
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
