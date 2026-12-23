@@ -1,0 +1,20 @@
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_d66179ac70bab4 2643-2658
+  s_3bcc784db186a4::t_4b39e290bf4e84 2497-2499,2501,2588,2593,2600,2602,2605,2610,2613
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb963da7851ed92bdad39dbcdc9b22e3f73a6bbd",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
