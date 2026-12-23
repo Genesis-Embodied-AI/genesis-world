@@ -770,6 +770,137 @@ def two_tori_mjcfs(asset_tmp_path):
     return tuple(mjcfs)
 
 
+@pytest.fixture(scope="session")
+def collada_unit_assets(asset_tmp_path):
+    """COLLADA cube assets in different length units and URDF models referencing them."""
+    ns = "http://www.collada.org/2005/11/COLLADASchema"
+    # Non-geometric authored unit normal so dropping cached normals and recomputing from face geometry is caught.
+    authored_normal = (0.0, 0.6, 0.8)
+    tris_verts = (
+        (0, 2, 1),
+        (0, 3, 2),
+        (4, 5, 6),
+        (4, 6, 7),
+        (0, 1, 5),
+        (0, 5, 4),
+        (2, 3, 7),
+        (2, 7, 6),
+        (0, 4, 7),
+        (0, 7, 3),
+        (1, 2, 6),
+        (1, 6, 5),
+    )
+    tri_indices = [idx for tri in tris_verts for v in tri for idx in (v, 0)]
+
+    dae_dir = asset_tmp_path / "collada_units"
+    dae_dir.mkdir(exist_ok=True)
+    dae_specs = (
+        ("meter", 0.05, "meter", 1.0, False),
+        ("millimeter", 50.0, "millimeter", 0.001, False),
+        ("inch", 0.05 / 0.0254, "inch", 0.0254, False),
+        ("default", 0.05, None, None, False),
+        ("multi_mm", 50.0, "millimeter", 0.001, True),
+        ("zero", 0.05, "zero", 0.0, False),
+    )
+    dae_by_label = {}
+    for label, h, unit_name, unit_meter, is_multi_node in dae_specs:
+        corners = (
+            (-h, -h, -h),
+            (h, -h, -h),
+            (h, h, -h),
+            (-h, h, -h),
+            (-h, -h, h),
+            (h, -h, h),
+            (h, h, h),
+            (-h, h, h),
+        )
+        verts = [coord for corner in corners for coord in corner]
+        root = ET.Element("COLLADA", xmlns=ns, version="1.4.1")
+        asset = ET.SubElement(root, "asset")
+        if unit_meter is not None:
+            ET.SubElement(asset, "unit", name=unit_name, meter=f"{unit_meter:.17g}")
+        ET.SubElement(asset, "up_axis").text = "Z_UP"
+
+        geom = ET.SubElement(ET.SubElement(root, "library_geometries"), "geometry", id="cube-mesh", name="cube")
+        mesh = ET.SubElement(geom, "mesh")
+        for src_id, arr_id, values, count in (
+            ("cube-pos", "cube-pos-array", verts, 8),
+            ("cube-norm", "cube-norm-array", authored_normal, 1),
+        ):
+            src = ET.SubElement(mesh, "source", id=src_id)
+            arr = ET.SubElement(src, "float_array", id=arr_id, count=str(len(values)))
+            arr.text = " ".join(f"{v:.17g}" for v in values)
+            acc = ET.SubElement(
+                ET.SubElement(src, "technique_common"), "accessor", source=f"#{arr_id}", count=str(count), stride="3"
+            )
+            for axis in ("X", "Y", "Z"):
+                ET.SubElement(acc, "param", name=axis, type="float")
+
+        ET.SubElement(
+            ET.SubElement(mesh, "vertices", id="cube-verts"), "input", semantic="POSITION", source="#cube-pos"
+        )
+        tris = ET.SubElement(mesh, "triangles", count="12")
+        ET.SubElement(tris, "input", semantic="VERTEX", source="#cube-verts", offset="0")
+        ET.SubElement(tris, "input", semantic="NORMAL", source="#cube-norm", offset="1")
+        ET.SubElement(tris, "p").text = " ".join(str(i) for i in tri_indices)
+
+        vscene = ET.SubElement(ET.SubElement(root, "library_visual_scenes"), "visual_scene", id="Scene", name="Scene")
+        if is_multi_node:
+            node_1 = ET.SubElement(vscene, "node", id="Node1", name="Node1", type="NODE")
+            ET.SubElement(node_1, "translate").text = "200 0 0"
+            ET.SubElement(node_1, "instance_geometry", url="#cube-mesh")
+            parent = ET.SubElement(vscene, "node", id="Parent", name="Parent", type="NODE")
+            ET.SubElement(parent, "translate").text = "0 300 0"
+            child = ET.SubElement(parent, "node", id="Child", name="Child", type="NODE")
+            ET.SubElement(child, "translate").text = "100 0 0"
+            ET.SubElement(child, "rotate").text = "0 0 1 90"
+            ET.SubElement(child, "instance_geometry", url="#cube-mesh")
+        else:
+            node = ET.SubElement(vscene, "node", id="Cube", name="Cube", type="NODE")
+            ET.SubElement(node, "instance_geometry", url="#cube-mesh")
+
+        ET.SubElement(ET.SubElement(root, "scene"), "instance_visual_scene", url="#Scene")
+        file_path = dae_dir / f"cube_{label}.dae"
+        ET.ElementTree(root).write(file_path, encoding="utf-8", xml_declaration=True)
+        dae_by_label[label] = str(file_path)
+
+    unit_labels = ("meter", "millimeter", "inch", "default")
+    urdf_specs = (
+        *((label, dae_by_label[label], None, True, False) for label in unit_labels),
+        ("scaled_mm", dae_by_label["millimeter"], "2 3 4", False, True),
+        ("multi_mm", dae_by_label["multi_mm"], None, False, True),
+    )
+    urdf_by_label = {}
+    for label, dae_path, mesh_scale, has_tip, has_dae_collision in urdf_specs:
+        robot = ET.Element("robot", name="collada_unit_cube")
+        base = ET.SubElement(robot, "link", name="base")
+        inertial = ET.SubElement(base, "inertial")
+        ET.SubElement(inertial, "mass", value="1.0")
+        ET.SubElement(inertial, "inertia", ixx="0.001", ixy="0", ixz="0", iyy="0.001", iyz="0", izz="0.001")
+        mesh_attrs = {"filename": dae_path}
+        if mesh_scale is not None:
+            mesh_attrs["scale"] = mesh_scale
+        ET.SubElement(ET.SubElement(ET.SubElement(base, "visual"), "geometry"), "mesh", **mesh_attrs)
+        col_geom = ET.SubElement(ET.SubElement(base, "collision"), "geometry")
+        if has_dae_collision:
+            ET.SubElement(col_geom, "mesh", **mesh_attrs)
+        else:
+            ET.SubElement(col_geom, "box", size="0.1 0.1 0.1")
+        if has_tip:
+            tip = ET.SubElement(robot, "link", name="tip")
+            ET.SubElement(ET.SubElement(ET.SubElement(tip, "visual"), "geometry"), "mesh", **mesh_attrs)
+            joint = ET.SubElement(robot, "joint", name="j_tip", type="revolute")
+            ET.SubElement(joint, "parent", link="base")
+            ET.SubElement(joint, "child", link="tip")
+            ET.SubElement(joint, "axis", xyz="0 0 1")
+            ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="1")
+        urdf_by_label[label] = ET.tostring(robot, encoding="unicode")
+
+    unit_urdfs = tuple((label, urdf_by_label[label]) for label in unit_labels)
+    dae_paths = tuple((label, dae_by_label[label]) for label in unit_labels)
+    return unit_urdfs, urdf_by_label["scaled_mm"], urdf_by_label["multi_mm"], dae_paths, dae_by_label["zero"]
+
+
 @pytest.fixture
 def material_mjcf(tmp_path):
     """Generate an MJCF model with materials and geom-level colors."""

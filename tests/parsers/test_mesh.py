@@ -145,6 +145,101 @@ def test_urdf_scale(mesh_urdf, show_viewer):
     assert_allclose(SCALE_FACTOR * mesh_1.extents, mesh_2.extents, tol=gs.EPS)
 
 
+@pytest.mark.required
+def test_collada_length_units(collada_unit_assets, monkeypatch):
+    # pycollada parses COLLADA float_array sources as float32, bounding vertex and derived-mass precision.
+    COLLADA_TOL = 5e-7
+    unit_urdfs, scaled_mm_urdf, multi_mm_urdf, dae_paths, zero_unit_dae = collada_unit_assets
+
+    scene = gs.Scene()
+    urdf_entities = [
+        (
+            label,
+            scene.add_entity(
+                morph=gs.morphs.URDF(
+                    file=urdf_xml,
+                    fixed=True,
+                ),
+            ),
+        )
+        for label, urdf_xml in unit_urdfs
+    ]
+    scaled_entity = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=scaled_mm_urdf,
+            scale=0.5,
+            fixed=True,
+        ),
+    )
+    multi_entity = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=multi_mm_urdf,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    mesh_entities = [
+        (
+            label,
+            scene.add_entity(
+                morph=gs.morphs.Mesh(
+                    file=dae_path,
+                    fixed=True,
+                ),
+            ),
+        )
+        for label, dae_path in dae_paths
+    ]
+    scene.build()
+
+    for label, entity in urdf_entities:
+        base_vmesh = entity.links[0].vgeoms[0].vmesh.trimesh
+        base_cmesh = entity.links[0].geoms[0].mesh.trimesh
+        tip_vmesh = entity.links[1].vgeoms[0].vmesh.trimesh
+        assert_allclose(base_vmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
+        assert_allclose(base_cmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
+        assert_allclose(tip_vmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
+        assert_allclose(entity.links[0].get_mass(), 1.0, tol=COLLADA_TOL, err_msg=label)
+        assert_allclose(entity.links[1].get_mass(), 1.5, tol=COLLADA_TOL, err_msg=label)
+        # Non-geometric authored normal catches loss of cached vertex normals on unit scaling.
+        assert_allclose(base_vmesh.vertex_normals, (0.0, 0.6, 0.8), tol=COLLADA_TOL, err_msg=label)
+
+    assert_allclose(scaled_entity.vgeoms[0].vmesh.trimesh.extents, (0.1, 0.15, 0.2), tol=COLLADA_TOL)
+    assert_allclose(scaled_entity.geoms[0].mesh.trimesh.extents, (0.1, 0.15, 0.2), tol=COLLADA_TOL)
+
+    assert len(multi_entity.vgeoms) == 2
+    assert_allclose(multi_entity.vgeoms[0].vmesh.trimesh.centroid, (0.2, 0.0, 0.0), tol=COLLADA_TOL)
+    assert_allclose(multi_entity.vgeoms[1].vmesh.trimesh.centroid, (0.1, 0.3, 0.0), tol=COLLADA_TOL)
+    for vgeom in multi_entity.vgeoms:
+        assert_allclose(vgeom.vmesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
+    assert_allclose(
+        multi_entity.geoms[0].mesh.trimesh.bounds, ((0.05, -0.05, -0.05), (0.25, 0.35, 0.05)), tol=COLLADA_TOL
+    )
+
+    for label, entity in mesh_entities:
+        assert_allclose(entity.vgeoms[0].vmesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
+        assert_allclose(entity.geoms[0].mesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
+
+    with pytest.raises(gs.GenesisException):
+        gs.Scene().add_entity(morph=gs.morphs.Mesh(file=zero_unit_dae))
+
+    for invalid_unit in ("bogus", 42):
+        invalid_mesh = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+        invalid_mesh.metadata["units"] = invalid_unit
+        monkeypatch.setattr(trimesh, "load", lambda file_obj, *_args, _m=invalid_mesh, **_kwargs: _m)
+        with pytest.raises(gs.GenesisException):
+            mu.load_trimesh("invalid_unit.dae")
+
+    mm_box = trimesh.creation.box(extents=(100.0, 100.0, 100.0))
+    mm_box.metadata["units"] = "millimeters"
+    mm_scene = trimesh.Scene(mm_box, metadata={"units": "millimeters"})
+    monkeypatch.setattr(trimesh, "load", lambda file_obj, *_args, **_kwargs: mm_scene)
+    loaded_scene = mu.load_trimesh("scene_meta.3mf")
+    assert loaded_scene.units == "meters"
+    assert loaded_scene.metadata["units"] == "meters"
+    assert_allclose(loaded_scene.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
+
+
 # ==================== Y-Up Coordinate Tests ====================
 
 
