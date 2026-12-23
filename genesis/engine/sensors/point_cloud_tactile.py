@@ -958,7 +958,7 @@ def _bonded_layer_transfer(q: torch.Tensor, q_min: float = _LAYER_Q_MIN, q_max: 
 def _rfft2(values: torch.Tensor) -> torch.Tensor:
     """Transform the two grid axes and keep the nonnegative frequencies of the last one."""
     if sys.platform == "win32" and values.is_cpu:
-        # Batched rfft2 can crash inside oneMKL on Windows. Transform contiguous rows along each axis separately.
+        # FIXME: pytorch/pytorch#210961 - Splitting rfft2 to avoid a Windows CPU crash costs a contiguous copy.
         rows = torch.fft.rfft(values)
         columns = torch.fft.fft(rows.mT.contiguous())
         return columns.mT
