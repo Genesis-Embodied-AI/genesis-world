@@ -61,7 +61,8 @@ from .narrowphase import (
     func_narrowphase_convex_specializations,
     func_narrowphase_convex_vs_convex,
     func_narrowphase_multicontact,
-    kernel_narrowphase_diff_convex_vs_convex,
+    kernel_manual_narrowphase_plane_bw,
+    kernel_narrowphase_diff_nonplane,
 )
 from .nonconvex import func_narrowphase_nonconvex_vs_nonterrain
 from .support_field import SupportFieldInfo
@@ -1733,7 +1734,15 @@ def reverse_detection(
     autodiff reverses in place of the detection itself (see kernel_narrowphase_diff_convex_vs_convex). Autodiff clears
     the adjoint of every contact it recomputes once consumed, so that those of the substep before start from zero.
     """
-    kernel_narrowphase_diff_convex_vs_convex.grad(
+    kernel_manual_narrowphase_plane_bw(
+        dyn_state,
+        collider_state,
+        collider_state.diff_contact_input,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+    )
+    kernel_narrowphase_diff_nonplane.grad(
         dyn_state,
         collider_state,
         mpr_state,

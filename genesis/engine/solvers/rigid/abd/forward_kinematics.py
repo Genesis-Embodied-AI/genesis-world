@@ -24,7 +24,12 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import eoa
 
-from .manual_bw import kernel_manual_forward_kinematics_bw, kernel_manual_forward_velocity_bw
+from .manual_bw import (
+    kernel_manual_COM_links_bw,
+    kernel_manual_forward_kinematics_bw,
+    kernel_manual_forward_velocity_bw,
+    kernel_manual_update_geoms_bw,
+)
 from .misc import (
     func_add_safe_backward,
     func_atomic_add_if,
@@ -58,12 +63,11 @@ def reverse_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config):
     envs_idx = torch.arange(dyn_state.links.pos.shape[1], dtype=gs.tc_int, device=gs.device)
     kernel_forward_kinematics_replay(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
     kernel_COM_links_replay(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_update_geoms_replay(dyn_state, dyn_info, rigid_info, rigid_config)
     kernel_forward_velocity(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
     # The center of mass (COM) and the geoms both read the forward kinematics alone, so they reverse in either order
     kernel_manual_forward_velocity_bw(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_COM_links_replay.grad(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_update_geoms_replay.grad(dyn_state, dyn_info, rigid_info, rigid_config)
+    kernel_manual_COM_links_bw(dyn_state, dyn_info, rigid_info, rigid_config)
+    kernel_manual_update_geoms_bw(dyn_state, dyn_info, rigid_info, rigid_config)
     kernel_manual_forward_kinematics_bw(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
