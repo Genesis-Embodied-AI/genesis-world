@@ -47,6 +47,10 @@ def test_liquid_boundary_isolation(show_viewer, tol):
                 pos=(0.0, 0.0, -0.03),
                 offset_pos=(0.0, 0.0, 0.03),
             ),
+            # The last variant has no active environment from which to read its pose.
+            gs.morphs.Plane(
+                pos=(0.0, 0.0, 0.025),
+            ),
         ),
     )
     drop = scene.add_entity(
