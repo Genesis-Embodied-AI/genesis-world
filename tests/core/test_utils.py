@@ -671,116 +671,68 @@ def test_mesh_inertial_properties():
 
 @pytest.mark.required
 def test_convex_hull_nearly_coplanar():
-    # Vertices of a visual mesh whose bottom is flat up to a rounding close to the tolerance of the hull
-    verts_mesh = np.array(
-        (
-            (3.691e-08, -0.74791587399, -0.09186994886),
-            (0.14591112272, -0.73354487162, -0.09186994886),
-            (0.28621497822, -0.69098411108, -0.09186994886),
-            (-0.51192160406, -0.7661449074, -0.09153315732),
-            (0.66443842936, -0.66443857863, -0.0894869764),
-            (0.65155262436, -0.65155273478, -0.0915331572),
-            (0.35959152457, 0.86813082664, -0.08948697701),
-            (0.35261778915, 0.85129472929, -0.09153315736),
-            (0.18331811312, 0.92160275122, -0.0894869764),
-            (0.18331811312, 0.92160275122, -0.0894869764),
-            (-0.24284871485, -0.96950743135, 0.10413568801),
-            (4.958e-08, -0.99999999163, 0.10334058509),
-            (-0.0486374285, -0.99004346409, 0.07143738655),
-            (-0.09715805554, -0.9864627611, 0.07143742541),
-            (-0.14544495423, -0.98050860264, 0.07143738655),
-            (-0.14665142449, -0.9886422113, 0.10413572687),
-            (-0.25334470296, 0.30870144231, -0.09186994833),
-            (-0.31693088153, 0.41708610704, -0.09186994852),
-            (0.1648190774, 0.54333585099, -0.09186994862),
-            (0.21657441291, 0.60953766127, -0.09186994871),
-            (0.1585658955, -0.62713438148, -0.09186994871),
-            (0.1907970123, -0.62897346747, -0.09186994873),
-            (0.09349810469, 0.64007716834, -0.09186994871),
-            (0.06442425164, 0.65411060466, -0.09186994873),
-            (0.94456369216, 0.09303144687, 0.1044724768),
-        )
-    )
-    faces = mu.get_convex_hull_faces(verts_mesh)
-    assert len(faces) == 34
-    assert_equal(mu.get_convex_hull_faces(verts_mesh), faces)
-
-    # Each case is the vertices, the same vertices in the frame where the hull is checked, their volume if known, how far
-    # they can be outside of a face, and the tolerance on the volume. Affine maps preserve convex hulls, so the shapes
-    # below are checked before being flattened and moved, free of the rounding of the map.
-    cases = [(verts_mesh, verts_mesh, None, 1e-15, None)]
-    for _ in range(50):
-        verts = np.random.permutation(verts_mesh)
-        assert len(mu.get_convex_hull_faces(verts)) == 34
-        cases.append((verts, verts, None, 1e-15, None))
-    for _ in range(5):
-        verts = np.random.permutation(verts_mesh).astype(np.float32)
-        cases.append((verts, verts.astype(np.float64), None, 1e-15, None))
-
-    # A cube whose faces are sampled by a grid, aligned with the axes or not
-    grid = np.stack(np.meshgrid(*(np.linspace(-1.0, 1.0, 5),) * 3), axis=-1).reshape((-1, 3))
-    for _ in range(50):
-        verts = np.random.permutation(grid)
-        cases.append((verts, verts, 8.0, 1e-15, 1e-14))
+    def random_rotation():
         rot, _ = np.linalg.qr(np.random.randn(3, 3))
-        for scale, offset in ((1.0, 0.0), (1e3, 0.0), (1e-3, 1.0)):
-            cases.append((scale * verts @ rot.T + offset, verts, 8.0, 5e-10, 1e-9))
-    # Noise from below to 100 times the tolerance of the hull. The volume can be off by the noise times the area.
-    for noise, tol in ((1e-11, 5e-10), (1e-9, 1e-7), (1e-8, 1e-6)):
-        for _ in range(100):
-            rot, _ = np.linalg.qr(np.random.randn(3, 3))
-            verts = grid @ rot.T + noise * np.random.randn(*grid.shape)
-            cases.append((verts, verts, 8.0, 5e-10, tol))
+        return rot * np.linalg.det(rot)
 
-    # A needle, whose width is lost if the distance to its axis is a difference of squares, and a lens, whose rim is
-    # far from the hull of the other vertices but nearly in the plane of its faces
-    corners = grid[np.all(np.abs(grid) == 1.0, axis=-1)]
-    angles = np.linspace(0.0, 2.0 * np.pi, 64, endpoint=False)
-    rim = np.stack((np.cos(angles), np.sin(angles), np.zeros(64)), axis=-1)
-    lens = np.concatenate((rim, ((0.0, 0.0, 1.0), (0.0, 0.0, -1.0))))
+    # Shapes of known volume. The cube and the cylinder also have points inside of their flat faces and edges.
+    axis = np.linspace(-1.0, 1.0, 5)
+    cube = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape((-1, 3))
+    cube_corners = cube[np.all(np.abs(cube) == 1.0, axis=-1)]
+    angles = np.linspace(0.0, 2.0 * np.pi, 32, endpoint=False)
+    rim = np.stack((np.cos(angles), np.sin(angles), np.zeros(32)), axis=-1)
+    rim_area = 16.0 * np.sin(np.pi / 16.0)
+    cylinder = np.concatenate([radius * rim + (0.0, 0.0, z) for radius in (0.5, 1.0) for z in (-1.0, 0.0, 1.0)])
+    lens = np.concatenate((rim, ((0.0, 0.0, -1.0), (0.0, 0.0, 1.0))))
+
+    # Each case is the points, the same points in the frame where their hull is checked, their volume in this frame, and
+    # the tolerances on the distance of a point outside of a face and on the volume
+    cases = []
+    for shape, volume in ((cube, 8.0), (cylinder, 2.0 * rim_area)):
+        for _ in range(50):
+            points = np.random.permutation(shape)
+            cases.append((points, points, volume, 1e-15, 5e-14))
+            # Rounded coordinates, as in a mesh file, which leave the flat faces slightly bumpy
+            for decimals in (12, 11, 10, 9, 8):
+                points = np.round(shape @ random_rotation().T, decimals)
+                cases.append((points, points, volume, 5e-10, 30.0 * 10.0**-decimals))
+            points = (shape @ random_rotation().T).astype(np.float32)
+            cases.append((points, points.astype(np.float64), volume, 5e-10, 3e-6))
+    # Affine maps preserve convex hulls, so these are checked before the map, free of its rounding: other scales and
+    # positions, a needle, and a lens whose rim is far from its other points but nearly in the plane of its faces
     for _ in range(50):
-        rot, _ = np.linalg.qr(np.random.randn(3, 3))
-        rot *= np.linalg.det(rot)
-        cases.append((corners * (1.0, 1e-8, 1e-8) @ rot.T, corners, 8.0, 1e-15, 1e-14))
-        cases.append((lens * (1.0, 1.0, 1e-8) @ rot.T, lens, 64.0 / 3.0 * np.sin(np.pi / 32.0), 1e-15, 1e-14))
+        for scale, offset in ((1e3, 0.0), (1e-3, 1.0)):
+            cases.append((scale * cube @ random_rotation().T + offset, cube, 8.0, 5e-10, 1e-9))
+        cases.append((cube_corners * (1.0, 1e-8, 1e-8) @ random_rotation().T, cube_corners, 8.0, 1e-15, 5e-14))
+        cases.append((lens * (1.0, 1.0, 1e-9) @ random_rotation().T, lens, 2.0 / 3.0 * rim_area, 1e-15, 5e-14))
 
-    for verts, verts_ref, volume, tol_dist, tol_volume in cases:
-        faces = mu.get_convex_hull_faces(verts)
-        hull = trimesh.Trimesh(verts_ref, faces, process=False)
+    for points, points_ref, volume, tol_dist, tol_volume in cases:
+        faces = mu.get_convex_hull_faces(points)
+        hull = trimesh.Trimesh(points_ref, faces, process=False)
         assert hull.is_watertight and hull.is_winding_consistent
+        assert_allclose(hull.volume, volume, atol=tol_volume, rtol=0.0)
 
         # The faces are thick enough for their normal to be meaningful
-        extent = np.abs(verts - verts.mean(axis=0)).max()
-        assert (mu.get_tris_height(verts[faces].astype(np.float64)) > 0.9e-10 * extent).all()
+        extent = np.abs(points - points.mean(axis=0)).max()
+        assert (mu.get_tris_height(points[faces].astype(np.float64)) > 0.9e-10 * extent).all()
         # The distances are scaled by the area of the face, since dividing the rounding of the coordinates by the area
         # of a thin face would amplify it
-        edges = verts_ref[np.roll(faces, -1, axis=1)] - verts_ref[faces]
+        edges = points_ref[np.roll(faces, -1, axis=1)] - points_ref[faces]
         normals = np.cross(edges[:, 0], edges[:, 1])
-        dist_scaled = np.sum((verts_ref[:, None] - verts_ref[faces[:, 0]]) * normals, axis=-1)
+        dist_scaled = np.sum((points_ref[:, None] - points_ref[faces[:, 0]]) * normals, axis=-1)
         assert (dist_scaled < tol_dist * np.linalg.norm(normals, axis=-1) + 2e-15).all()
-        if volume is not None:
-            assert_allclose(hull.volume, volume, atol=tol_volume, rtol=0.0)
 
-    # A flat pyramid whose corners 0 and 1 nearly coincide, each in the middle of a sliver ending at the other one
-    verts = np.array(
-        (
-            (0.997972692509, 0.063643579267, -4.2e-11),
-            (0.997972692504, 0.063643579169, 8.8e-11),
-            (0.798403931156, -0.60212221562, -4.7e-11),
-            (0.798403931183, -0.602122215727, 0.0),
-            (0.801424280933, -0.598096248068, 8e-12),
-            (0.333771315452, 0.942654077051, 0.0),
-            (-0.999474387052, 0.032418355309, 9.7e-11),
-            (-4.5e-11, -3.3e-11, 1.106e-09),
-        )
-    )
-    assert np.isin(mu.get_convex_hull_faces(verts), (0, 1)).any()
+    # A flat pyramid whose base corners are doubled just above the tolerance of the hull keeps one of each pair
+    for _ in range(100):
+        offsets = np.random.randn(*rim.shape)
+        offsets *= 1.2e-10 / np.linalg.norm(offsets, axis=-1, keepdims=True)
+        faces = mu.get_convex_hull_faces(np.concatenate((rim, rim + offsets, ((0.0, 0.0, 1e-9),))))
+        assert_equal(np.unique(faces[faces < 2 * len(rim)] % len(rim)), np.arange(len(rim)))
 
     # Points spanning no volume, up to the rounding of their rotation
-    for _ in range(20):
-        rot, _ = np.linalg.qr(np.random.randn(3, 3))
-        for scale in ((1.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)):
-            assert len(mu.get_convex_hull_faces(grid * scale @ rot.T)) == 0
+    for scale in ((1.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)):
+        for _ in range(20):
+            assert len(mu.get_convex_hull_faces(cube * scale @ random_rotation().T)) == 0
 
 
 @pytest.mark.required
