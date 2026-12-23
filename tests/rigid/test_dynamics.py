@@ -230,6 +230,42 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
 
 
 @pytest.mark.required
+def test_contact_dynamics_batch_invariance(show_viewer):
+    SIDE = 0.1
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.31, -0.07, 0.16),
+            camera_lookat=(0.0, 0.0, 0.5 * SIDE),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5 * SIDE),
+            size=(SIDE,) * 3,
+        ),
+    )
+    scene.build(
+        n_envs=2,
+        env_spacing=(0.16,) * 2,
+    )
+
+    for _ in range(10):
+        box.apply_links_external_wrench(force=(1.0, 2.0, -3.0), torque=(0.1, 0.2, 0.3))
+        scene.step()
+
+    assert box.get_contacts()["valid_mask"].any(dim=-1).all()
+    for values in (box.get_qpos(), box.get_dofs_velocity()):
+        assert_equal(values[0], values[1])
+
+
+@pytest.mark.required
 def test_external_wrench_determinism(show_viewer, tol):
     SIDE = 0.1
     OFFSET = 2.0**-20

@@ -604,7 +604,7 @@ class RigidConfig(Config):
     # Consecutive steps the dof velocities of a link must stay below the tolerance before it hibernates, so a link
     # momentarily slow (at the apex of a toss) stays awake
     hibernation_min_steps: int = 10
-    # Whether the initialization of the solve runs over (row, env) pairs, for envs too few to fill the GPU
+    # Whether the initialization of the solve runs over (row, env) pairs instead of whole environments
     enable_parallel_init: bool = False
     # Whether the walks of the kinematic trees and roots sweep them level by level (see func_sweep_links_by_level)
     enable_level_sweep: bool = False
