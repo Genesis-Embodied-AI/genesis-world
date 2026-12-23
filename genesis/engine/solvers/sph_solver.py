@@ -12,7 +12,7 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import SPHEntity
 from genesis.engine.entities.sph_entity import SPHEntityDescription
 from genesis.engine.materials import SPH
-from genesis.engine.state_change import StateChange
+from genesis.engine.state_change import StateChange, no_read_guard
 from genesis.options.solvers import SPHOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, eoa, field, is_opted_in, iter_data
@@ -26,7 +26,7 @@ from genesis.utils.geom import (
     func_hash_wrap_cell,
     hash_grid_sizes,
 )
-from genesis.utils.misc import get_gpu_core_count
+from genesis.utils.misc import assign_indexed_tensor, get_gpu_core_count, indices_to_mask, qd_to_torch
 from genesis.utils.simt import (
     BLOCK_LOG2_LANES,
     ExactSums,
@@ -61,10 +61,15 @@ class SPHParticles(ParticlesState):
     # The substep computes them at the positions it starts from, which it moves afterward
     acc: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
     rho: qd.Tensor = field(float, kind=DataKind.SCRATCH)
-    p: qd.Tensor = field(float)
+    p: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     dfsph_factor: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     dfsph_source: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
+
+
+class SPHSortedParticles(SPHParticles, kind=DataKind.SCRATCH):
+    # Sorting copies pressure from the live particles before each solve.
+    p: qd.Tensor = field(float)
 
 
 class SPHParticlesInfo(ParticlesInfo):
@@ -143,7 +148,7 @@ class SPHState(Data, kind=DataKind.STATE):
     """
 
     particles: SPHParticles
-    particles_reordered: SPHParticles = field(kind=DataKind.SCRATCH)
+    particles_reordered: SPHSortedParticles
     # The gradient of the color field of the liquid at each sorted particle, the walls counted as liquid and every
     # particle at its rest volume, which points into the liquid across its free surface
     particles_normal_reordered: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
@@ -352,6 +357,23 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
         self._is_built = True
         self.changelog.register_arrays(self.data)
 
+        if self.is_active:
+            sph_state = self.sph_state
+
+            def reset_pressure(envs_mask: torch.Tensor | None = None) -> None:
+                if gs.use_zerocopy:
+                    mask = indices_to_mask(envs_mask)
+                    pressure = qd_to_torch(sph_state.particles.p, transpose=True, copy=False)
+                    assign_indexed_tensor(pressure, mask, value=0.0)
+                    if gs.backend == gs.metal:
+                        torch.mps.synchronize()
+                    return
+                if envs_mask is None:
+                    envs_mask = torch.ones(sph_state.particles.p.shape[1], dtype=torch.bool, device=gs.device)
+                kernel_reset_pressure(envs_mask, sph_state)
+
+            self.changelog.register_refresh(reset_pressure)
+
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------
     # ------------------------------------------------------------------------------------
@@ -441,8 +463,10 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     # ------------------------------------------------------------------------------------
 
     def _reset_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor, reset_deformation: bool) -> None:
-        # The pressure that DFSPH carries over belongs to the neighborhood a particle leaves or joins
-        kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
+        # The setter already knows which particles moved. Refreshing the whole environment here would also
+        # clear the pressure of particles in disconnected pools.
+        with no_read_guard():
+            kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -1435,4 +1459,11 @@ def kernel_clear_particles_pressure(
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values' in base_solver.py
         if i_p >= 0:
+            sph_state.particles.p[i_p, i_b] = 0.0
+
+
+@qd.kernel(fastcache=True)
+def kernel_reset_pressure(envs_mask: qd.types.ndarray(), sph_state: SPHState):
+    for i_p, i_b in qd.ndrange(*sph_state.particles.p.shape, axes=qd.static(eoa(sph_state.particles.p))):
+        if envs_mask[i_b]:
             sph_state.particles.p[i_p, i_b] = 0.0

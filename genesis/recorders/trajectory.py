@@ -35,7 +35,7 @@ from genesis.engine.state_change import REFRESH_POLICY, StateChange, TrackableMi
 from genesis.engine.states.solvers import ChangeLogCheckpoint, SimulatorCheckpoint, SystemCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
-from genesis.utils.data import ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
+from genesis.utils.data import STATE_KINDS, ArrayItem, Config, ConfigItem, DataItem, DataKind, ScalarItem
 from genesis.utils.misc import data_to_array, tensor_to_array
 from genesis.utils.tools import Rate
 
@@ -110,8 +110,8 @@ LENGTH = struct.Struct("<Q")
 # and constants, the scratch of the solvers included. They serve the analysis of a failure, and a failure may depend on
 # the platform and never reproduce once shared. What the last step computed is therefore kept whole.
 MODES_KINDS = {
-    "exact": frozenset((DataKind.STATE, DataKind.DERIVED)),
-    "minimal": frozenset((DataKind.STATE,)),
+    "exact": STATE_KINDS | {DataKind.DERIVED},
+    "minimal": STATE_KINDS,
 }
 INFO_KINDS = frozenset((DataKind.INFO,))
 CHECKPOINT_FILE_KINDS = frozenset(DataKind) - {DataKind.CONSTANT}

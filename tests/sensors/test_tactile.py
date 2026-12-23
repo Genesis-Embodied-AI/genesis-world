@@ -1344,7 +1344,7 @@ def test_proximity_taxel_twist_torque(show_viewer, tol, n_envs):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
+def test_proximity_taxel_force(n_envs, show_viewer, tol):
     BOX_SIZE = 0.2
     PENETRATION = 0.01
     GAIN = 1.5
@@ -1353,85 +1353,73 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, 0.0),
         ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.6, -0.8, 0.6),
+            camera_lookat=(0.0, 0.0, BOX_SIZE),
         ),
         show_viewer=show_viewer,
     )
-    support = scene.add_entity(
-        gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+    scene.add_entity(
+        morph=gs.morphs.Box(
             pos=(0.0, 0.0, BOX_SIZE / 2),
             fixed=True,
+            size=(BOX_SIZE,) * 3,
         ),
         name="support",
     )
     taxel_box = scene.add_entity(
-        gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+        morph=gs.morphs.Box(
             pos=(0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 - PENETRATION),
-            fixed=False,
-        )
+            size=(BOX_SIZE,) * 3,
+        ),
+    )
+    # The two attached probes differ only in their measurement model.
+    probes = gs.sensors.ProximityTaxel(
+        draw_debug=show_viewer,
+        probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
+        probe_radius=0.06,
+        probe_local_normal=(0.0, 0.0, -1.0),
+        track_link_idx=gs.indices.Entity.named("support"),
     )
     sensor = taxel_box.add_sensor(
-        gs.sensors.ProximityTaxel(
-            probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
-            probe_radius=0.06,
-            probe_radius_noise=0.1,
-            probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=gs.indices.Entity.named("support"),
-            n_sample_points=600,
-            stiffness=100.0,
-            shear_coupling=0.0,
-            draw_debug=show_viewer,
-        )
+        options=probes.model_copy(update={"probe_radius_noise": 0.01}),
     )
-    # A sensor attached to no entity sits in the world frame, its probe sunk into the top of the support
-    world_sensor = scene.add_sensor(
-        gs.sensors.ProximityTaxel(
-            probe_local_pos=((0.0, 0.0, BOX_SIZE - PENETRATION),),
-            probe_radius=0.06,
-            probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=gs.indices.Entity.named("support"),
-            n_sample_points=600,
-            stiffness=100.0,
-            shear_coupling=0.0,
-            draw_debug=show_viewer,
-        )
-    )
-    # probe_gain variant (no radius noise so the measured branch is deterministic): force is linear in the summed
-    # penetration, so the measured force scales by the gain while GT is untouched.
     gained_sensor = taxel_box.add_sensor(
-        gs.sensors.ProximityTaxel(
-            probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
-            probe_radius=0.06,
-            probe_local_normal=(0.0, 0.0, -1.0),
-            probe_gain=GAIN,
-            track_link_idx=gs.indices.Entity.named("support"),
-            n_sample_points=600,
-            stiffness=100.0,
-            shear_coupling=0.0,
-            draw_debug=show_viewer,
-        )
+        options=probes.model_copy(update={"probe_gain": GAIN}),
     )
-
+    # A probe without an anchor stays in contact when the box lifts off.
+    world_sensor = scene.add_sensor(
+        options=probes.model_copy(update={"probe_local_pos": ((0.0, 0.0, BOX_SIZE - PENETRATION),)}),
+    )
     scene.build(n_envs=n_envs)
+    state = scene.get_state()
     scene.step()
+    measured = sensor.read().force
+    assert (measured.norm(dim=-1) > tol).all()
 
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
     assert (force_norm > tol).all()
 
-    assert (torch.linalg.norm(world_sensor.read_ground_truth().force, dim=-1) > tol).all()
-
     gained_meas = gained_sensor.read().force
     gained_gt = gained_sensor.read_ground_truth().force
-    assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()  # sanity: in contact
+    assert (torch.linalg.norm(gained_gt, dim=-1) > tol).all()
     assert_allclose(gained_meas, gained_gt * GAIN, tol=tol)
 
-    taxel_box.set_pos((0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 + 0.2))
+    taxel_box.set_pos(pos=(0.0, 0.0, BOX_SIZE + BOX_SIZE / 2 + 0.2))
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
-    assert_allclose(force_norm, 0.0, tol=gs.EPS)
+    assert_equal(force_norm, 0.0)
+    assert (torch.linalg.norm(world_sensor.read_ground_truth().force, dim=-1) > tol).all()
+
+    # Rewind only the last environment. A probe left in the live environment stays out of contact.
+    scene.reset(state, envs_idx=1 if n_envs else None)
+    scene.step()
+    if n_envs:
+        measured[0] = 0.0
+    assert_equal(sensor.read().force, measured)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])

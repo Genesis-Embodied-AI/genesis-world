@@ -867,7 +867,9 @@ def test_changelog_refresh():
     class _DummyData(Data):
         pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
         vel: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.DYNAMICS)
-        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
         derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
         scratch: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.SCRATCH)
         chained: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
@@ -1127,7 +1129,9 @@ def test_changelog_trackable_release():
     ENVS = Size("envs")
 
     class _DummyData(Data):
-        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
 
     @qd.kernel
     def kernel_write_warm_start(envs_idx: qd.Tensor, data: _DummyData):

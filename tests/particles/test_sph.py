@@ -323,6 +323,9 @@ def test_dfsph_resting_liquid_stability(show_viewer):
             lower_bound=(-0.1, -0.1, 0.0),
             upper_bound=(0.1, 0.1, 0.5),
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.5, -0.5, 0.3),
             camera_lookat=(0.0, 0.0, 0.05),
@@ -332,8 +335,8 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.2, 0.2, LIQUID_HEIGHT),
             pos=(0.0, 0.0, 0.5 * LIQUID_HEIGHT),
+            size=(0.2, 0.2, LIQUID_HEIGHT),
         ),
         material=gs.materials.SPH.Liquid(),
     )
@@ -341,9 +344,21 @@ def test_dfsph_resting_liquid_stability(show_viewer):
 
     # The liquid starts at rest at its rest density, so its particles only move as it settles under its own weight. The
     # pressure the density solve carries over from one substep to the next must not push the particles apart.
+    scene.step()
+    first_velocity = liquid.get_particles_vel(envs_idx=0)
     for _ in range(50):
         scene.step()
         assert (liquid.get_particles_vel().norm(dim=-1) < 5e-2).all()
+
+    # Start the first column from rest. The second keeps the pressure supporting its weight.
+    settled = scene.get_state()
+    scene.reset(envs_idx=0)
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=0), first_velocity)
+    velocity = liquid.get_particles_vel(envs_idx=1)
+    scene.reset(settled)
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
 
 
 @pytest.mark.required

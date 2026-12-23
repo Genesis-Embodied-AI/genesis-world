@@ -73,8 +73,8 @@ def _func_update_raycaster_rigid_poses(
 @qd.kernel(graph=True)
 def _kernel_raycaster_step_graph(
     rng_seed: int,
-    tl_depth: int,
-    ret_depth: int,
+    timeline_depth: int,
+    return_depth: int,
     raycaster_state: RaycasterState,
     raycaster_scratch: RaycasterScratch,
     points_pipe: qd.RuntimeTyped,
@@ -102,7 +102,7 @@ def _kernel_raycaster_step_graph(
     has_jitter: qd.template(),
 ):
     """Run raycaster pose composition, final target raycast, imperfections, rings, and delay as one compute graph."""
-    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
+    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=has_ret_ring)
     if qd.static(update_rigid_poses):
         _func_update_raycaster_rigid_poses(raycaster_scratch, dyn_state, attachment_info)
     func_cast_rays(

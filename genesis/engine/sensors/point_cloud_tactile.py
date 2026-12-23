@@ -423,7 +423,7 @@ class ProximityPoints:
 def _kernel_point_cloud_proximity_taxel_bvh(
     i_slot: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step: qd.Tensor,
     proximity_state: ProximityTaxelState,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
@@ -460,7 +460,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         has_noised_radius = probe_radius_noise > eps
         radius_m = radius_gt
         if has_noised_radius:
-            radius_m = func_noised_probe_radius(i_p, i_b, radius_gt, probe_radius_noise, rng_seed, rng_step, eps)
+            radius_m = func_noised_probe_radius(i_p, i_b, radius_gt, probe_radius_noise, rng_seed, rng_step[i_b], eps)
 
         pressure_sum = qd.Vector.zero(gs.qd_float, 2)
         omega_w = qd.Vector.zero(gs.qd_float, 2)
@@ -748,7 +748,7 @@ class ProximityTaxelSensorArray(
         _kernel_point_cloud_proximity_taxel_bvh(
             i_slot,
             self._rng_seed,
-            self._rng_step,
+            self._step_counters.rng_step,
             self.proximity_state,
             self.solver.dyn_state,
             self.attachment_info,

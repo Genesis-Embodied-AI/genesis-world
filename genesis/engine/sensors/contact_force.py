@@ -156,13 +156,13 @@ def _func_finalize_contact_field(
     for i_s, i_b in qd.ndrange(
         contact_state.count.shape[0], contact_state.count.shape[1], axes=qd.static(eoa(contact_state.count))
     ):
-        rng_step = counters.rng_step[None]
-        tl_idx = counters.tl_idx[None]
-        ret_idx = counters.ret_idx[None]
-        ret_depth = bool_state.m_ring.shape[0]
+        rng_step = counters.rng_step[i_b]
+        i_slot_timeline = counters.timeline_slot_idx[None]
+        i_slot_return = counters.return_slot_idx[None]
+        return_depth = bool_state.m_ring.shape[0]
         v_gt = contact_state.count[i_s, i_b]
-        pipe_state.gt_tl[tl_idx, i_s, i_b] = v_gt
-        pipe_state.m_tl[tl_idx, i_s, i_b] = v_gt
+        pipe_state.gt_tl[i_slot_timeline, i_s, i_b] = v_gt
+        pipe_state.m_tl[i_slot_timeline, i_s, i_b] = v_gt
         v_m = func_apply_field_imperfections(
             0,
             i_s,
@@ -181,13 +181,13 @@ def _func_finalize_contact_field(
         thresh = contact_info.thresholds[i_s]
         b_gt = v_gt > thresh
         b_m = v_m > thresh
-        bool_state.gt_ring[ret_idx, i_s, i_b] = b_gt
-        bool_state.m_ring[ret_idx, i_s, i_b] = b_m
+        bool_state.gt_ring[i_slot_return, i_s, i_b] = b_gt
+        bool_state.m_ring[i_slot_return, i_s, i_b] = b_m
         if qd.static(has_delay or has_jitter):
-            i_slot = func_sample_delay_slot(
-                i_s, i_b, ret_idx, ret_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
+            i_slot_delayed = func_sample_delay_slot(
+                i_s, i_b, i_slot_return, return_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
             )
-            bool_state.output[i_s, i_b] = bool_state.m_ring[i_slot, i_s, i_b]
+            bool_state.output[i_s, i_b] = bool_state.m_ring[i_slot_delayed, i_s, i_b]
         else:
             bool_state.output[i_s, i_b] = b_m
 
@@ -195,8 +195,8 @@ def _func_finalize_contact_field(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_contact_step_graph(
     rng_seed: int,
-    tl_depth: int,
-    ret_depth: int,
+    timeline_depth: int,
+    return_depth: int,
     contact_state: ContactState,
     pipe_state: ScalarFieldPipelineState,
     bool_state: BoolFieldPipelineState,
@@ -216,7 +216,7 @@ def _kernel_contact_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full Contact sensor step (counting, imperfections, thresholding, rings, delay) as one compute graph."""
-    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=True)
+    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=True)
     _func_update_contact_raw_data(contact_state, collider_state, contact_info, filter_info, has_any_filter)
     _func_finalize_contact_field(
         rng_seed,
@@ -314,13 +314,13 @@ def _func_finalize_contact_force_field(
         contact_force_state.force.shape[1],
         axes=qd.static(eoa(contact_force_state.force)),
     ):
-        rng_step = counters.rng_step[None]
-        tl_idx = counters.tl_idx[None]
-        ret_idx = counters.ret_idx[None]
-        ret_depth = pipe_state.m_ring.shape[0]
+        rng_step = counters.rng_step[i_b]
+        i_slot_timeline = counters.timeline_slot_idx[None]
+        i_slot_return = counters.return_slot_idx[None]
+        return_depth = pipe_state.m_ring.shape[0]
         v_gt = contact_force_state.force[i_s, i_b]
-        pipe_state.gt_tl[tl_idx, i_s, i_b] = v_gt
-        pipe_state.m_tl[tl_idx, i_s, i_b] = v_gt
+        pipe_state.gt_tl[i_slot_timeline, i_s, i_b] = v_gt
+        pipe_state.m_tl[i_slot_timeline, i_s, i_b] = v_gt
         v_m = func_apply_field_imperfections(
             0,
             i_s,
@@ -340,13 +340,13 @@ def _func_finalize_contact_force_field(
         max_f = force_info.max_force[i_s]
         v_gt_p = _func_clamp_deadband(v_gt, min_f, max_f)
         v_m_p = _func_clamp_deadband(v_m, min_f, max_f)
-        pipe_state.gt_ring[ret_idx, i_s, i_b] = v_gt_p
-        pipe_state.m_ring[ret_idx, i_s, i_b] = v_m_p
+        pipe_state.gt_ring[i_slot_return, i_s, i_b] = v_gt_p
+        pipe_state.m_ring[i_slot_return, i_s, i_b] = v_m_p
         if qd.static(has_delay or has_jitter):
-            i_slot = func_sample_delay_slot(
-                i_s, i_b, ret_idx, ret_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
+            i_slot_delayed = func_sample_delay_slot(
+                i_s, i_b, i_slot_return, return_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
             )
-            pipe_state.output[i_s, i_b] = pipe_state.m_ring[i_slot, i_s, i_b]
+            pipe_state.output[i_s, i_b] = pipe_state.m_ring[i_slot_delayed, i_s, i_b]
         else:
             pipe_state.output[i_s, i_b] = v_m_p
 
@@ -354,8 +354,8 @@ def _func_finalize_contact_force_field(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_contact_force_step_graph(
     rng_seed: int,
-    tl_depth: int,
-    ret_depth: int,
+    timeline_depth: int,
+    return_depth: int,
     contact_force_state: ContactForceState,
     pipe_state: Vec3FieldPipelineState,
     imp_data: Vec3ImperfectionData,
@@ -376,7 +376,7 @@ def _kernel_contact_force_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full ContactForce step (force sum, imperfections, clamp/deadband, rings, delay) as one compute graph."""
-    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=True)
+    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=True)
     _func_update_contact_force_raw_data(
         contact_force_state, dyn_state, collider_state, attachment_info, filter_info, has_any_filter
     )

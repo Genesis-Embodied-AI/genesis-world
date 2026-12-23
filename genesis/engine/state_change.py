@@ -27,7 +27,7 @@ from quadrants.lang import impl
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
-from genesis.utils.data import ArrayItem, DataItem, DataKind
+from genesis.utils.data import STATE_KINDS, ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import indices_to_mask
 
@@ -69,7 +69,7 @@ _MAX_SELECTIONS = 32
 # The kinds of the arrays a change log tracks: the state, the model and what is computed from them, the derived arrays
 # and the scratch ones (see 'scoped_kind').
 _COMPUTED_KINDS = (DataKind.DERIVED, DataKind.SCRATCH)
-_TRACKED_KINDS = (DataKind.INFO, DataKind.STATE, *_COMPUTED_KINDS)
+_TRACKED_KINDS = (DataKind.INFO, *STATE_KINDS, *_COMPUTED_KINDS)
 
 
 class REFRESH_POLICY(enum.Enum):
@@ -679,7 +679,7 @@ class _ArrayMeta:
         self.is_committed = item.kind != DataKind.INFO
         # Commands and state arrays with declared invalidation categories leave derived arrays fresh.
         self.is_source = (
-            item.kind in (DataKind.INFO, DataKind.STATE)
+            item.kind not in _COMPUTED_KINDS
             and self.change != StateChange.INPUT
             and (item.kind == DataKind.INFO or self.invalidated_by is None)
         )
@@ -800,7 +800,7 @@ class ChangeLog:
         Parameters
         ----------
         items : Iterable[DataItem]
-            The log tracks INFO, DERIVED and SCRATCH arrays and STATE arrays that declare 'change' or 'invalidated_by'.
+            The log tracks INFO, DERIVED and SCRATCH arrays and state arrays declaring 'change' or 'invalidated_by'.
             It skips gradients and unclassified state arrays such as error flags.
         """
         self._freshness_checks.clear()
@@ -813,7 +813,7 @@ class ChangeLog:
         for item in items:
             if not isinstance(item, ArrayItem) or item.kind not in _TRACKED_KINDS or item.name.endswith(".grad"):
                 continue
-            if item.kind == DataKind.STATE and item.change is None and item.invalidated_by is None:
+            if item.kind in STATE_KINDS and item.change is None and item.invalidated_by is None:
                 continue
             # A torch tensor, such as the step counts of the simulator, is no quadrants array, and an array several
             # items reach is tracked once.
@@ -868,7 +868,7 @@ class ChangeLog:
         written = [entry for log, entry in _resolve_paths(access.paths_written, objects) if log is self]
         entries = tuple(entry for entry in written if self._entries_meta[entry].kind in _COMPUTED_KINDS)
         if not entries:
-            entries = tuple(entry for entry in written if self._entries_meta[entry].kind == DataKind.STATE)
+            entries = tuple(entry for entry in written if self._entries_meta[entry].kind in STATE_KINDS)
             assert entries, "A refresh writes no tracked array."
             if tracker is not None:
                 assert tracker._log is self, "A refresh of the state of the items takes a tracker of its change log."
@@ -920,7 +920,7 @@ class ChangeLog:
         entries_dependent = tuple(
             entry
             for entry in written
-            if self._entries_meta[entry].kind == DataKind.STATE and self._entries_meta[entry].invalidated_by is not None
+            if self._entries_meta[entry].kind in STATE_KINDS and self._entries_meta[entry].invalidated_by is not None
         )
         assert not entries_dependent, (
             f"The refresh '{fn.__qualname__}' writes the derived arrays "
@@ -1722,6 +1722,27 @@ def no_read_guard() -> Iterator[None]:
         yield
     finally:
         _IS_READ_GUARDED.reset(token)
+
+
+def check_state_invalidation(restored: Iterable[DataItem], omitted: Iterable[DataItem]) -> None:
+    """Check that the writes of a partial state invalidate every omitted array through its registered refresh."""
+    changes = set()
+    for item in restored:
+        if isinstance(item, ArrayItem) and item.envs_axis is not None and item.change is not None:
+            tracked = _tracked_entry(item.array)
+            if tracked is not None:
+                log, entry = tracked
+                changes.add((log, log._entries_meta[entry].change))
+    for item in omitted:
+        assert isinstance(item, ArrayItem) and item.envs_axis is not None, f"'{item.name}' must be per-environment."
+        tracked = _tracked_entry(item.array)
+        assert tracked is not None, f"'{item.name}' is untracked."
+        log, entry = tracked
+        invalidation = log._entries_meta[entry].invalidation
+        assert invalidation is not None, f"'{item.name}' has no INVALIDATION refresh."
+        assert any((log, change) in changes for change in invalidation.changes), (
+            f"Restoring the state leaves '{item.name}' fresh."
+        )
 
 
 def maybe_refresh(
