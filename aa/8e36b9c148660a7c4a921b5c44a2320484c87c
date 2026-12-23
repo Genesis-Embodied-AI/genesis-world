@@ -1,0 +1,20 @@
+examples/rendering/attached_lights.py
+  s_3bcc784db186a4::t_252c139e7d4fad 1,3,13,28,35,106,109,188-189,200
+  s_3bcc784db186a4::t_c54f6f56f702c3 2,4-12,14-27,29-34,36-105,107-108,110-187,190-199,201-204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "aa8e36b9c148660a7c4a921b5c44a2320484c87c",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

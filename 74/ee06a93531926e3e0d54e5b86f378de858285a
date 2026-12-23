@@ -1,0 +1,20 @@
+genesis/utils/mesh.py
+  h_6855cd90ab4e09 1214-1216
+genesis/utils/mesh_fusion/__init__.py
+  h_6855cd90ab4e09 13,15,21,33-34,65-68
+genesis/utils/mesh_fusion/gap_fill.py
+  h_6855cd90ab4e09 888-901,903,905
+genesis/utils/mesh_fusion/types.py
+  h_6855cd90ab4e09 19-28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "74ee06a93531926e3e0d54e5b86f378de858285a",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,39 @@
+genesis/engine/materials/MPM/elasto_plastic.py
+  s_e98b9e99afec9d::t_9e75c71dd74126 8,38-41,43-68,71-77
+genesis/engine/materials/MPM/muscle.py
+  s_e98b9e99afec9d::t_9e75c71dd74126 32-36
+genesis/engine/materials/MPM/base.py
+  s_e98b9e99afec9d::t_253635eb686c15 1,4,18-30,87-88,92-95
+genesis/engine/solvers/mpm_solver.py
+  s_e98b9e99afec9d::t_6e18921102cedc 448-464,466-476,478
+  s_e98b9e99afec9d::t_cec40711ff0c0e 18-22,77-78,139-159,219,267-276,321,416-417,419-421,424,428-436,447,465,1092,1100-1103
+  s_e98b9e99afec9d::t_d856d21f980611 392-393
+  s_e98b9e99afec9d::t_75b471c94dc2da 881-981
+  s_e98b9e99afec9d::t_f00fcc876404ef 477,479
+genesis/engine/materials/MPM/elastic.py
+  s_e98b9e99afec9d::t_9e75c71dd74126 8,31-38
+genesis/engine/materials/MPM/liquid.py
+  s_e98b9e99afec9d::t_8b444c95a96071 1,3,7,23,31-32
+genesis/engine/materials/MPM/sand.py
+  s_e98b9e99afec9d::t_fff39e8715e822 74-79
+  s_e98b9e99afec9d::t_8b444c95a96071 11,38-41,49-50,52-59,61-69,72-73,80-89
+  s_e98b9e99afec9d::t_092ecc2ef0a15a 51
+genesis/engine/materials/MPM/snow.py
+  s_e98b9e99afec9d::t_8b444c95a96071 9,51-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b64d224c2713b78c7beb592e426d14a5faa5ae74",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

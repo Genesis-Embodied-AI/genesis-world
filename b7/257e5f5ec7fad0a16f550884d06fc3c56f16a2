@@ -1,0 +1,19 @@
+genesis/utils/mesh_fusion/needles.py
+  s_9b197c6c4e10a8::t_f98ad3a999b381 5-6,536-544
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "b7257e5f5ec7fad0a16f550884d06fc3c56f16a2",
+  "prompts": {},
+  "sessions": {
+    "s_9b197c6c4e10a8": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "agent-a2a517a565a9206fa",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

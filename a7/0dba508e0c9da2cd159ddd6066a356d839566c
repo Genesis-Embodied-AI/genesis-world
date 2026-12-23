@@ -1,0 +1,19 @@
+genesis/engine/entities/mpm_entity.py
+  s_c03af9ab6190de::t_46a1c2246e7750 42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a70dba508e0c9da2cd159ddd6066a356d839566c",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

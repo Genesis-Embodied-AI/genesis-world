@@ -1,0 +1,19 @@
+tests/coupling/test_hybrid.py
+  s_c03af9ab6190de::t_1b0d7de6eeab99 90-92,94,111-112,116,119,125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "05c1bbc616f81c91ddc5d94a2882e5bdb5218871",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

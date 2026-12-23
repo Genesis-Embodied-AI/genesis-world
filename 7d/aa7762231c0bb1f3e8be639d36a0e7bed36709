@@ -1,0 +1,19 @@
+examples/sensors/lidar_teleop.py
+  s_293b84d6e7b681::t_8bb50999a466ff 29-35,109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7daa7762231c0bb1f3e8be639d36a0e7bed36709",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

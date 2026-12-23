@@ -1,0 +1,30 @@
+tests/rendering/test_offscreen.py
+  s_c79499a7aca243::t_c38b872a5d80bf 2574
+  s_c79499a7aca243::t_cc875df89ad6c8 2445,2462,2464
+  s_c79499a7aca243::t_ff9dec257a76ef 2789-2795,3065-3072,3133-3138
+  s_c79499a7aca243::t_dce70c55fb35b7 2381-2444,2446-2461,2463,2465-2498,2501-2506,3139
+  s_c79499a7aca243::t_051d92c6477016 2499-2500
+  s_c79499a7aca243::t_00bd4437ca9ff3 2379-2380
+examples/rigid/wrecking_ball.py
+  s_c79499a7aca243::t_ff9dec257a76ef 178-184
+  s_c79499a7aca243::t_28368329593be0 185
+tests/rendering/test_interactive_viewer.py
+  s_c79499a7aca243::t_ff9dec257a76ef 943-948
+  s_c79499a7aca243::t_70f56e7db25139 949
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8bd5827d1ce4c582304d4053c90abfd3a6fac5e2",
+  "prompts": {},
+  "sessions": {
+    "s_c79499a7aca243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "489ce2f0-ef35-4037-b066-dc6283bdc79b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}

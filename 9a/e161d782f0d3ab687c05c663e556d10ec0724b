@@ -1,0 +1,16 @@
+genesis/utils/mesh_fusion.py
+  h_6855cd90ab4e09 1,3-10,13,16-17,19-105,107-130,134-352,354,356-389,391-396,398-421,423-443,445-452,454-966,968-988,990-1270,1272-1375,1377-1395,1397-1413,1416-1436,1438-1442,1444-1544,1546,1548-1586,1588-1601,1603-1626
+pyproject.toml
+  h_6855cd90ab4e09 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9ae161d782f0d3ab687c05c663e556d10ec0724b",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

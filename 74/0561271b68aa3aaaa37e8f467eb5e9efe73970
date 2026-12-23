@@ -1,0 +1,14 @@
+genesis/utils/watertighten.py
+  h_6855cd90ab4e09 121-135,156-161,285-299,309,318,960-961
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "740561271b68aa3aaaa37e8f467eb5e9efe73970",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+tests/core/test_utils.py
+  s_863fd805695889::t_5eae90bfefc863 982-1025,1027-1112,1114-1131
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c33dca1bcfc7767f0026c9f836e297a030c259fa",
+  "prompts": {},
+  "sessions": {
+    "s_863fd805695889": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7f3a7d1a-8fba-4068-ad43-d7c0823c902b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

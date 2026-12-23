@@ -1,0 +1,23 @@
+genesis/utils/mesh_fusion/exact/selection.py
+  s_863fd805695889::t_6b23ef69b0cc6e 193
+genesis/utils/mesh_fusion/geometry.py
+  s_863fd805695889::t_c47d71d43c83e4 28,42,62
+genesis/utils/mesh_fusion/needles.py
+  s_863fd805695889::t_2399e419a5eb9c 12,83
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ce3b26c7a289e316e2061334b8c8bd7fb97d3712",
+  "prompts": {},
+  "sessions": {
+    "s_863fd805695889": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7f3a7d1a-8fba-4068-ad43-d7c0823c902b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

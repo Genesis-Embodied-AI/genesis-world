@@ -1,0 +1,24 @@
+.github/workflows/scripts/guidelines_bot.py
+  s_9ff13784f9e6f0::t_24c2d942f3b365 76-78,117-121,125,132-134,137-138,144,187,210-211,214-216,341,379,399-400,419,421,424
+.github/workflows/guidelines_bot.yml
+  s_9ff13784f9e6f0::t_23475a57b6bd41 232-233
+  s_9ff13784f9e6f0::t_24c2d942f3b365 76-77,170-172,174-175,184-193,226
+CONTRIBUTING.md
+  s_9ff13784f9e6f0::t_24c2d942f3b365 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fa3f800f1e4d3e95b9e45263345d36ba42cc1dc2",
+  "prompts": {},
+  "sessions": {
+    "s_9ff13784f9e6f0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2218d709-0887-4b0d-92d6-176ee2e813cf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

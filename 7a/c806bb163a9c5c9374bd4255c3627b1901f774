@@ -1,0 +1,19 @@
+genesis/utils/mesh.py
+  s_c79499a7aca243::t_2a2c6fa8808e47 1181-1183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7ac806bb163a9c5c9374bd4255c3627b1901f774",
+  "prompts": {},
+  "sessions": {
+    "s_c79499a7aca243": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "489ce2f0-ef35-4037-b066-dc6283bdc79b",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

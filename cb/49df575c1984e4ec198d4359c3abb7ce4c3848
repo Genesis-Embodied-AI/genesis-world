@@ -1,0 +1,61 @@
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_ed9cfcbd58f665 91
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_39e973ad7ac186 2448,2453,2511,2541,2566,2577,2584-2585,2587-2588,2592,2596-2598,2682,2687,2689,2732-2736
+tests/rigid/test_serialization.py
+  s_3bcc784db186a4::t_81297728f8da92 319,325-326,370
+  s_3bcc784db186a4::t_25a2d841969da5 17,19,349
+  s_3bcc784db186a4::t_39e973ad7ac186 102,369
+tests/core/test_misc.py
+  s_3bcc784db186a4::t_39e973ad7ac186 121-131,134,200,222,230
+genesis/ext/pyrender/scene.py
+  s_3bcc784db186a4::t_ed9cfcbd58f665 77
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 78-79
+genesis/engine/sensors/camera.py
+  s_3bcc784db186a4::t_eef4eace2f40c9 14
+genesis/engine/anchor.py
+  s_3bcc784db186a4::t_eef4eace2f40c9 1-54
+genesis/engine/light.py
+  s_3bcc784db186a4::t_159297e80a0692 9
+  s_3bcc784db186a4::t_eef4eace2f40c9 4,13,16,28,75-76,83-84,90,92,94-96,106,114-115,117-118,189,191-198,213-214,228,246-247,250-253,255,260,264,268-272,274,288,290,292,296,304,306,309-310,448,592
+  s_3bcc784db186a4::t_2e0f9d2b50237f 145
+  s_3bcc784db186a4::t_56065ebf4fb057 147,355-356
+  s_3bcc784db186a4::t_28a61b9a95bfa3 265
+genesis/engine/interactive_scene.py
+  s_3bcc784db186a4::t_25a2d841969da5 5,8,20-29,257,264-265,389,391,393,399
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_3bcc784db186a4::t_25a2d841969da5 364-365,368
+genesis/options/vis.py
+  s_3bcc784db186a4::t_25a2d841969da5 317-318
+genesis/engine/sensors/base_sensor.py
+  s_3bcc784db186a4::t_159297e80a0692 17
+genesis/vis/rasterizer_context.py
+  s_3bcc784db186a4::t_b663f2982a2e2d 1072
+genesis/engine/render_context.py
+  s_3bcc784db186a4::t_eef4eace2f40c9 1281,1766-1769,1782-1784,1793-1795
+  s_3bcc784db186a4::t_98dad5c433864b 867
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_25a2d841969da5 283,1118-1119,1180,1895,2371
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_a7b8273d69f2a4 127
+  s_3bcc784db186a4::t_148c7ce3f6f735 744
+  s_3bcc784db186a4::t_b663f2982a2e2d 749-750
+  s_3bcc784db186a4::t_25a2d841969da5 742
+  s_3bcc784db186a4::t_fd0a2242343549 743
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb49df575c1984e4ec198d4359c3abb7ce4c3848",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}

@@ -1,0 +1,21 @@
+genesis/engine/couplers/legacy_coupler.py
+  s_c03af9ab6190de::t_9a981e634cd3c3 532-533
+genesis/engine/entities/mpm_entity.py
+  s_c03af9ab6190de::t_33a69e0827f715 43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d57f3c390ad5a0f6a6c44afa1c57d07cb12c6ed",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

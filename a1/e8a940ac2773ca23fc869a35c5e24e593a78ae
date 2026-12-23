@@ -1,0 +1,25 @@
+genesis/engine/sensors/base_sensor.py
+  s_548da6a48b83dd::t_76d103ab571a6f 2063,2082-2106
+genesis/engine/sensors/camera.py
+  s_548da6a48b83dd::t_106715cb4b5147 39,153-155,181-198,214
+genesis/engine/sensors/imu.py
+  s_548da6a48b83dd::t_9f6d11c0b2ab52 3,22,291
+genesis/engine/sensors/raycaster.py
+  s_548da6a48b83dd::t_f4730cb3b79369 2,33,222-224
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a1e8a940ac2773ca23fc869a35c5e24e593a78ae",
+  "prompts": {},
+  "sessions": {
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

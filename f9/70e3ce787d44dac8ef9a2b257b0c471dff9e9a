@@ -1,0 +1,20 @@
+genesis/utils/morph_generator.py
+  s_c03af9ab6190de::t_f171a4da68880e 50-51,60-61,66-67
+  s_c03af9ab6190de::t_a3d14c11ff9f80 52,54,56-58,63-65,68-71,73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f970e3ce787d44dac8ef9a2b257b0c471dff9e9a",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

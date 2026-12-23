@@ -1,0 +1,27 @@
+genesis/utils/mesh_fusion/exact/__init__.py
+  s_293b84d6e7b681::t_d6dac74b8595b5 163
+genesis/utils/mesh_fusion/exact/arrangement.py
+  s_293b84d6e7b681::t_922d309f043a39 178-188,235-273
+genesis/utils/mesh_fusion/exact/intersections.py
+  s_293b84d6e7b681::t_36ab76f70a92e6 102,122-124,165,210,327-347,482
+genesis/utils/mesh_fusion/footprints.py
+  s_293b84d6e7b681::t_b6eb20ed7cfb88 86-91,93-94,96-112,117-126,128,322-356
+genesis/utils/mesh_fusion/needles.py
+  s_293b84d6e7b681::t_164f5b4d535c0c 618-628,630-644,671,673-681
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d9d18818a884bae77cffa99b208d587a3aeb98d2",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

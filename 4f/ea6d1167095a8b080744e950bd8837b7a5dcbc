@@ -1,0 +1,20 @@
+tests/sensors/test_tactile.py
+  s_548da6a48b83dd::t_d5747c08a95a5b 1436-1441,1553,1557-1559
+  s_548da6a48b83dd::t_769d477f987757 1560
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4fea6d1167095a8b080744e950bd8837b7a5dcbc",
+  "prompts": {},
+  "sessions": {
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

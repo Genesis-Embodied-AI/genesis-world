@@ -1,0 +1,24 @@
+genesis/engine/sensors/base_sensor.py
+  s_293b84d6e7b681::t_463a0a2fc06112 913-916
+tests/sensors/test_api.py
+  s_293b84d6e7b681::t_9ec4af3af84b52 644-649
+  s_293b84d6e7b681::t_945a6322aa5712 601-607
+genesis/utils/ring_buffer.py
+  s_293b84d6e7b681::t_e244b1e73bff78 11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "238be240051c66aeac1e07e52094c1a679941c9d",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,27 @@
+genesis/engine/materials/MPM/liquid.py
+  s_e98b9e99afec9d::t_ef225dd5c53cc5 5-7,43-54
+AGENTS.md
+  s_e98b9e99afec9d::t_ef225dd5c53cc5 155
+genesis/engine/materials/MPM/snow.py
+  s_e98b9e99afec9d::t_ef225dd5c53cc5 5-6,56-70
+genesis/engine/solvers/mpm_solver.py
+  s_e98b9e99afec9d::t_ef225dd5c53cc5 22,25,917,921-922,924-926,953,960
+CODING_GUIDELINES.md
+  s_e98b9e99afec9d::t_ef225dd5c53cc5 253
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "59394fe337e2bab3cfd761dc5c9124ef6ed4e2ff",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

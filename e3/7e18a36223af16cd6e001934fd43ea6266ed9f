@@ -1,0 +1,14 @@
+tests/utils/collision.py
+  h_6855cd90ab4e09 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e37e18a36223af16cd6e001934fd43ea6266ed9f",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

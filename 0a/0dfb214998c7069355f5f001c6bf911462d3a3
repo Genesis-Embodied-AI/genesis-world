@@ -1,0 +1,20 @@
+tests/particles/test_mpm.py
+  s_e98b9e99afec9d::t_868f82f01f2739 223,241-253,255,258-261,264-265,268-273,276-277,280-289,293,296,299-302,305,308,310-311,315,318,320,334-338,355,357-360,363-365,367-371
+  s_e98b9e99afec9d::t_95911c6a20ff7a 356,361,366,372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0a0dfb214998c7069355f5f001c6bf911462d3a3",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

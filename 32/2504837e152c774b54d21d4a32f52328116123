@@ -1,0 +1,23 @@
+genesis/utils/mesh.py
+  s_293b84d6e7b681::t_c5c9b95622701d 1238
+genesis/utils/mesh_fusion/cavities.py
+  s_293b84d6e7b681::t_8320025c31d02e 447
+genesis/utils/mesh_fusion/footprints.py
+  s_293b84d6e7b681::t_79292aaaf2b386 340
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "322504837e152c774b54d21d4a32f52328116123",
+  "prompts": {},
+  "sessions": {
+    "s_293b84d6e7b681": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

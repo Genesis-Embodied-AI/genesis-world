@@ -1,0 +1,36 @@
+genesis/engine/couplers/sap_coupler.py
+  s_c03af9ab6190de::t_d793c8410ac511 1881-1883
+genesis/engine/solvers/mpm_solver.py
+  s_c03af9ab6190de::t_fa8d849fa80aff 2
+  s_c03af9ab6190de::t_ef7d11e1b7c931 226,700,715-716,718-719,749-751
+  s_c03af9ab6190de::t_ce980fbed1062d 693
+genesis/engine/couplers/ipc_coupler/coupler.py
+  s_c03af9ab6190de::t_d793c8410ac511 900-903
+genesis/engine/solvers/fem_solver.py
+  s_c03af9ab6190de::t_d793c8410ac511 425-426
+genesis/engine/couplers/legacy_coupler.py
+  s_c03af9ab6190de::t_d793c8410ac511 2,63,67,91,95-96,240-244,251-254,417-421,497-499,501,506-507,531-548,1045-1084,1208-1227,1803-1947,1950
+  s_c03af9ab6190de::t_888fb62dc7e263 1948-1949
+genesis/engine/simulator.py
+  s_c03af9ab6190de::t_d793c8410ac511 285-290,622
+genesis/engine/entities/mpm_entity.py
+  s_c03af9ab6190de::t_16639c2d63a197 43
+tests/snapshots.lock
+  s_c03af9ab6190de::t_b83a00be301a9f 468-469
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2b7e0179271a3b02bfa6975a23a2279416870e90",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

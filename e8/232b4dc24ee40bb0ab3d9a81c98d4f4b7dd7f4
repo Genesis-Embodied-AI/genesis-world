@@ -1,0 +1,24 @@
+genesis/engine/solvers/mpm_solver.py
+  s_e98b9e99afec9d::t_53d554d6553255 419-421
+  s_e98b9e99afec9d::t_d94c52f7a196fd 904,906
+tests/particles/test_mpm.py
+  s_e98b9e99afec9d::t_d94c52f7a196fd 181,341-343,347
+genesis/engine/materials/MPM/sand.py
+  s_e98b9e99afec9d::t_53d554d6553255 51
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e8232b4dc24ee40bb0ab3d9a81c98d4f4b7dd7f4",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

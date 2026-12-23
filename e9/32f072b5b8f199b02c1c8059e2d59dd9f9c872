@@ -1,0 +1,23 @@
+genesis/engine/sensors/camera.py
+  s_3bcc784db186a4::t_ab678035131adf 86,625
+genesis/vis/rasterizer_context.py
+  s_3bcc784db186a4::t_25a9ecd00293e7 227,247,249
+genesis/vis/visualizer.py
+  s_3bcc784db186a4::t_b4b2b886866ca1 207
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e932f072b5b8f199b02c1c8059e2d59dd9f9c872",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

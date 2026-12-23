@@ -1,0 +1,47 @@
+tests/coupling/test_hybrid.py
+  s_c03af9ab6190de::t_81bfc0ef57af84 75,79-83
+genesis/options/indices.py
+  s_c03af9ab6190de::t_5dbdf0ff93a7a3 61,69
+genesis/engine/entities/fem_entity.py
+  s_c03af9ab6190de::t_5dbdf0ff93a7a3 17,207-212
+examples/tutorials/advanced_hybrid_robot.py
+  s_c03af9ab6190de::t_f778bccfc308c2 62-64,72
+genesis/utils/morph_generator.py
+  s_c03af9ab6190de::t_f778bccfc308c2 23
+genesis/engine/scene.py
+  s_c03af9ab6190de::t_e6197e54140fe9 476
+genesis/options/patches.py
+  s_c03af9ab6190de::t_5dbdf0ff93a7a3 4,8,13,96,99,104,106,118
+genesis/engine/materials/hybrid.py
+  s_c03af9ab6190de::t_df94b97d477af9 9
+tests/rigid/test_serialization.py
+  s_c03af9ab6190de::t_81bfc0ef57af84 552,556
+genesis/options/entities.py
+  s_c03af9ab6190de::t_952751449d6bfe 18,316,337
+genesis/options/__init__.py
+  s_c03af9ab6190de::t_5dbdf0ff93a7a3 2
+genesis/engine/couplers/legacy_coupler.py
+  s_c03af9ab6190de::t_df94b97d477af9 534
+genesis/options/sensors/options.py
+  s_c03af9ab6190de::t_5dbdf0ff93a7a3 73-76
+genesis/engine/entities/mpm_entity.py
+  s_c03af9ab6190de::t_2665534cc47f40 99,132
+  s_c03af9ab6190de::t_24a190b3e44464 3-4,20,39,94-98,100-131,133-154
+  s_c03af9ab6190de::t_40c9afbb2de6b1 155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc0f1131df5ff45736f8c636de4073dae1017c73",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+tests/core/test_utils.py
+  h_6855cd90ab4e09 31,733-787,1509-1512,1516-1517,1550-1551
+tests/rigid/test_collision_nonconvex.py
+  h_6855cd90ab4e09 262-263
+tests/utils/collision.py
+  h_6855cd90ab4e09 23-79,134-135,137,144-151,186-187,193-196,233-234,244-247,274-275,402
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18248fdc6a1affe566fd02c29b8b5ff63c50f2e0",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

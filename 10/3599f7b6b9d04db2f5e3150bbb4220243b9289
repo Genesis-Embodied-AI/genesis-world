@@ -1,0 +1,25 @@
+genesis/engine/sensors/base_sensor.py
+  s_548da6a48b83dd::t_f47226df8f2ffd 2113-2115,2124-2128
+genesis/engine/sensors/probe.py
+  s_548da6a48b83dd::t_002604ad5bdb36 417-419
+tests/sensors/test_raycaster.py
+  s_548da6a48b83dd::t_5e554024af8cc0 993-995,1010-1013
+tests/sensors/test_tactile.py
+  s_548da6a48b83dd::t_0e9d323051e1bb 1437-1441
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "103599f7b6b9d04db2f5e3150bbb4220243b9289",
+  "prompts": {},
+  "sessions": {
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

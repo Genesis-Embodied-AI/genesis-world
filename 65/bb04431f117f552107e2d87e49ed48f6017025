@@ -1,0 +1,25 @@
+examples/sensors/lidar_teleop.py
+  s_548da6a48b83dd::t_768e3aef1115e0 34
+genesis/constants.py
+  s_548da6a48b83dd::t_31962d879a45aa 194
+genesis/options/sensors/options.py
+  s_548da6a48b83dd::t_e50b7628b02bfb 644-645,650-651
+genesis/utils/raycast_qd.py
+  s_548da6a48b83dd::t_258024cae31382 660-665,916-919
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "65bb04431f117f552107e2d87e49ed48f6017025",
+  "prompts": {},
+  "sessions": {
+    "s_548da6a48b83dd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "2b36da20-c5ff-460d-8a5e-e6b9d42068f0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

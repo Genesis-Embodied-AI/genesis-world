@@ -1,0 +1,20 @@
+genesis/utils/mesh_fusion/__init__.py
+  h_6855cd90ab4e09 33-34
+genesis/utils/mesh_fusion/cavities.py
+  h_6855cd90ab4e09 133
+genesis/utils/mesh_fusion/cleanup.py
+  h_6855cd90ab4e09 389-392
+genesis/utils/mesh_fusion/config.py
+  h_6855cd90ab4e09 33-35,95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5335c508e127bb0c905a12eed8881eb9e0947175",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
