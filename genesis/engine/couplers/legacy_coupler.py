@@ -418,22 +418,25 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         ).reshape(-1, 3)
         rigid_sph_geoms = []
         for entity in self.rigid_solver.entities:
-            is_plane_beyond_domain = False
-            if isinstance(entity.morph, gs.morphs.Plane):
-                # The pose of the plane composes its offset, as the root link of the entity does
-                plane_pos, plane_quat = gu.transform_pos_quat_by_trans_quat(
-                    np.asarray(entity.morph.offset_pos),
-                    np.asarray(entity.morph.offset_quat),
-                    np.asarray(entity.morph.pos),
-                    np.asarray(entity.morph.quat),
-                )
-                normal = gu.transform_by_quat(np.asarray(entity.morph.normal), plane_quat)
-                corners_dist = (domain_corners - plane_pos) @ normal
-                is_plane_beyond_domain = corners_dist.min() > -self.sph_solver.support_radius
-            for link in entity.links:
-                for geom in link.geoms:
-                    if geom.needs_coup and not (geom.type == gs.GEOM_TYPE.PLANE and is_plane_beyond_domain):
-                        rigid_sph_geoms.append(geom)
+            for geom in entity.geoms:
+                if not geom.needs_coup:
+                    continue
+                link = geom.link
+                if geom.type == gs.GEOM_TYPE.PLANE and link.is_fixed and link.parent_idx == -1:
+                    # Each variant has its own root pose, including the offset of its morph.
+                    root = link.desc
+                    if link._variant_geom_ranges is not None:
+                        for variant, (start, end) in zip(entity.desc.variants[1:], link._variant_geom_ranges[1:]):
+                            if start <= geom.idx < end:
+                                root = variant.links[link.idx_local]
+                                break
+                    plane_pos, plane_quat = gu.transform_pos_quat_by_trans_quat(
+                        geom.init_pos, geom.init_quat, root.pos, root.quat
+                    )
+                    normal = gu.transform_by_quat(geom.data[:3], plane_quat)
+                    if np.dot(domain_corners - plane_pos, normal).min() > -self.sph_solver.support_radius:
+                        continue
+                rigid_sph_geoms.append(geom)
         return rigid_sph_geoms
 
     @property
@@ -552,8 +555,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         for geom in geoms:
             if geom.active_envs_mask is not None:
                 geoms_is_active[geom.idx] = tensor_to_array(geom.active_envs_mask)
-        geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)[0]
-        geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)[0]
+        geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
+        geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
         # The fixed geoms other than the planes may stand anywhere in each environment, so their triangles stay in the
         # frame of their geom (see 'fixed_tris_corners'). The planes take their segments apart.
         particle_size = self.sph_solver.particle_size
@@ -755,7 +758,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         ]
         for geom in geoms:
             if geom.type == gs.GEOM_TYPE.PLANE:
-                geom_pos, geom_quat = geoms_pos[geom.idx], geoms_quat[geom.idx]
+                # Each plane must be clipped in the frame of an environment where its variant is active.
+                if geom.active_envs_idx is not None and not len(geom.active_envs_idx):
+                    continue
+                i_env = 0 if geom.active_envs_idx is None else geom.active_envs_idx[0]
+                geom_pos, geom_quat = geoms_pos[i_env, geom.idx], geoms_quat[i_env, geom.idx]
                 normal = gu.transform_by_quat(geom.data[:3], geom_quat)
                 # The plane cuts the domain along the convex polygon through the points where it crosses the edges of
                 # the domain, fanned out in triangles from its first vertex by their angle about the normal of the plane
@@ -939,15 +946,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
         # The variants of a heterogeneous entity may start at other poses in the environments where they are active, so
         # each group of environments takes the poses of its first one
-        geoms_pos_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
-        geoms_quat_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
         tris_is_active, envs_tris_group = np.unique(geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True)
         for i_group, tris_is_active_group in enumerate(tris_is_active):
             i_env = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
             group_tris_verts_pos_world = gu.transform_by_trans_quat(
                 rigid_tris_verts_pos,
-                geoms_pos_envs[i_env, rigid_tris_geom_idx, None],
-                geoms_quat_envs[i_env, rigid_tris_geom_idx, None],
+                geoms_pos[i_env, rigid_tris_geom_idx, None],
+                geoms_quat[i_env, rigid_tris_geom_idx, None],
             )
             closed_tris_verts_pos = np.concatenate(
                 [fem_tris_verts_pos, group_tris_verts_pos_world[tris_is_active_group & rigid_tris_is_closed]]
