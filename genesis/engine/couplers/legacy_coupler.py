@@ -417,26 +417,35 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             np.meshgrid(*zip(self.sph_solver.boundary_lower, self.sph_solver.boundary_upper), indexing="ij"), axis=-1
         ).reshape(-1, 3)
         rigid_sph_geoms = []
+        links = self.rigid_solver.links
         for entity in self.rigid_solver.entities:
-            for geom in entity.geoms:
-                if not geom.needs_coup:
-                    continue
-                link = geom.link
-                if geom.type == gs.GEOM_TYPE.PLANE and link.is_fixed and link.parent_idx == -1:
-                    # Each variant has its own root pose, including the offset of its morph.
-                    root = link.desc
-                    if link._variant_geom_ranges is not None:
-                        for variant, (start, end) in zip(entity.desc.variants[1:], link._variant_geom_ranges[1:]):
-                            if start <= geom.idx < end:
-                                root = variant.links[link.idx_local]
-                                break
-                    plane_pos, plane_quat = gu.transform_pos_quat_by_trans_quat(
-                        geom.init_pos, geom.init_quat, root.pos, root.quat
-                    )
-                    normal = gu.transform_by_quat(geom.data[:3], plane_quat)
-                    if np.dot(domain_corners - plane_pos, normal).min() > -self.sph_solver.support_radius:
+            for link in entity.links:
+                for geom in link.geoms:
+                    if not geom.needs_coup:
                         continue
-                rigid_sph_geoms.append(geom)
+                    if geom.type == gs.GEOM_TYPE.PLANE and link.is_fixed:
+                        # This check precedes the rigid build. Compose the plane pose from the link descriptions.
+                        desc = link.desc
+                        if link._variant_geom_ranges is not None:
+                            for variant, (start, end) in zip(entity.desc.variants[1:], link._variant_geom_ranges[1:]):
+                                if start <= geom.idx < end:
+                                    desc = variant.links[link.idx_local]
+                                    break
+                        pos, quat = gu.transform_pos_quat_by_trans_quat(
+                            geom.init_pos, geom.init_quat, desc.pos, desc.quat
+                        )
+                        parent_idx = link.parent_idx
+                        while parent_idx >= 0:
+                            parent = links[parent_idx]
+                            pos, quat = gu.transform_pos_quat_by_trans_quat(
+                                pos, quat, parent.desc.pos, parent.desc.quat
+                            )
+                            parent_idx = parent.parent_idx
+                        normal = gu.transform_by_quat(geom.data[:3], quat)
+                        distances = np.dot(domain_corners - pos, normal)
+                        if distances.min() > -self.sph_solver.support_radius or distances.max() <= 0.0:
+                            continue
+                    rigid_sph_geoms.append(geom)
         return rigid_sph_geoms
 
     @property

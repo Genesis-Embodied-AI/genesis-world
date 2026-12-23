@@ -34,7 +34,7 @@ def test_liquid_boundary_isolation(show_viewer, tol):
     )
     # The first plane coincides with the domain floor. The third variant puts a plane through the origin.
     scene.add_entity(
-        (
+        morph=(
             gs.morphs.Plane(
                 pos=(0.0, 0.0, -0.1),
             ),
@@ -53,6 +53,20 @@ def test_liquid_boundary_isolation(show_viewer, tol):
             ),
         ),
     )
+    # The attached plane coincides with the domain floor only after applying its parent's translation.
+    base = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.08, -0.08, -0.05),
+            fixed=True,
+            size=(PARTICLE_SIZE,) * 3,
+        ),
+    )
+    floor = scene.add_entity(
+        morph=gs.morphs.Plane(
+            pos=(0.0, 0.0, -0.05),
+        ),
+    )
+    floor.attach(base, parent_link_name=base.base_link.name)
     drop = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.0, 0.0, 0.12),
@@ -66,12 +80,12 @@ def test_liquid_boundary_isolation(show_viewer, tol):
 
     # Only the box encloses the initial drop. Only the raised plane stops it at the origin.
     active = drop.get_particles_active()
-    assert_equal(active[:, 0], [True, False, True])
+    assert_equal(active[:, 0], desired=[True, False, True])
     drop.set_particles_pos(poss=(0.0, 0.0, 0.45 * PARTICLE_SIZE))
-    drop.set_particles_active(True)
+    drop.set_particles_active(actives=True)
     drop.set_particles_vel(vels=(0.0, 0.0, -SPEED))
     scene.step()
-    assert_allclose(drop.get_particles_vel()[:, 0, 2], [-SPEED, -SPEED, 0.0], tol=tol)
+    assert_allclose(drop.get_particles_vel()[:, 0, 2], desired=[-SPEED, -SPEED, 0.0], tol=tol)
     scene.reset()
     assert_equal(drop.get_particles_active(), active)
 
