@@ -2692,13 +2692,16 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     is_left = (x < -0.12) & (x > -0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
     images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
     assert_equal(images[0][is_right[0]][..., [0, 2]], 0)
-    assert_allclose(images[0][is_right[0]].mean(), images[0][is_left[0]].mean(), atol=5e-2)
-    assert images[1][is_right[1]].mean() > 2.0 * images[1][is_left[1]].mean()
-    assert_allclose(images[2][is_left[2]].mean(), images[1][is_right[1]].mean(), atol=5e-2)
-    assert_allclose(images[2][is_right[2]].mean(), images[1][is_left[1]].mean(), atol=5e-2)
+    assert images[1][is_right[1]].min() > images[1][is_left[1]].max()
+    assert images[2][is_left[2]].min() > images[2][is_right[2]].max()
+    if split_envs:
+        # The two sides of an image mirror each other pixel for pixel, unlike those of an environment of the grid
+        assert_equal(images[0][:, ::-1][is_right[0]], images[0][is_right[0]])
+        assert_equal(images[2][:, ::-1][is_right[1]], images[1][is_right[1]])
+        assert_equal(images[2][:, ::-1][is_left[1]], images[1][is_left[1]])
     assert_equal(images[3][is_left[3]], 0)
 
-    # A light attached after the build takes its given pose in the frame of the link, here lying on its side
+    # A light attached after the build takes its given pose in the frame of the link
     sun_quat = sun.get_quat()
     box.base_link.attach_light(sun, quat=(1.0, 0.0, 0.0, 0.0))
     box.set_quat(TURN_RIGHT)
@@ -2718,6 +2721,8 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     with pytest.raises(gs.GenesisException):
         bulb.set_pos((0.0, 0.0, 1.0), envs_idx=[N_ENVS])
 
+    with pytest.raises(gs.GenesisException):
+        scene.reset(envs_idx=[N_ENVS])
     with pytest.raises(gs.GenesisException):
         flare.set_dimmer(1.0)
     flare.set_dimmer(1e-37)

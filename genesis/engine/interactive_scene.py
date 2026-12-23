@@ -390,9 +390,9 @@ class InteractiveScene:
                         ]
                         if len(namesakes_idx_local) != link_key.n_namesakes:
                             gs.logger.warning(
-                                f"The rebuilt scene has no single match for link '{link_key.name}' of entity "
-                                f"'{entity_name}'. The light attached to it stands where its options and its setters "
-                                "place it."
+                                f"The rebuilt entity '{entity_name}' holds {len(namesakes_idx_local)} link(s) named "
+                                f"'{link_key.name}', {link_key.n_namesakes} before. The light attached to one of them "
+                                "is detached, and stands where its options and its setters place it."
                             )
                             attachment = None
                         else:

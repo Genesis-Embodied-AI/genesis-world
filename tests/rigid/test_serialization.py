@@ -348,7 +348,7 @@ def test_export_and_load(
     assert "CSVFileWriter" not in left_out
     assert "pre_step_callback" in left_out
     assert "visual vertices" in left_out
-    assert "runtime-changed light" in left_out
+    assert "1 light(s) changed" in left_out
     assert "dynamic textures" in left_out
     # The manifest records each asset by bare filename, so the archive reads the same on any machine.
     with zipfile.ZipFile(exported) as archive:

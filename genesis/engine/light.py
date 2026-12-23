@@ -293,7 +293,10 @@ class LightArray:
         """Restore the values some environments had as the scene was built, the links driving the pose as before."""
         if self._init_data is None or not self.lights_written:
             return
-        envs_idx = torch.unique(sanitize_index(envs_idx, -1, max(self.n_envs, 1), 0, "envs_idx"))
+        if envs_idx is not None:
+            # A reset accepts the same environment twice
+            envs_idx = torch.unique(sanitize_index(envs_idx, -1, max(self.n_envs, 1), 0, "envs_idx"))
+        envs_idx = self.sanitize_envs_idx(envs_idx)
         lights_idx = sorted(self.lights_written)
         for i in lights_idx:
             tensors = [(self.data.color, self._init_data.color), (self.data.dimmer, self._init_data.dimmer)]
@@ -462,7 +465,7 @@ class Light(BuildableMixin, RBC):
             self._array.set_frame(self._idx, None)
 
     def _attach(self, link: "KinematicLink", pos: "FArrayType | None", quat: "FArrayType | None") -> None:
-        # See 'KinematicLink.attach_light'
+        """Attach the light to a link (see 'KinematicLink.attach_light')."""
         if link.entity.solver not in self._array.solvers:
             gs.raise_exception("The light and the link belong to different scenes.")
         if self.is_attached:
