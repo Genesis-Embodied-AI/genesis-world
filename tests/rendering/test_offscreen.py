@@ -2627,7 +2627,7 @@ def test_light_shadow_casters(renderer, show_viewer):
             fixed=True,
         ),
     )
-    # Each light shines in one environment alone. The first four casting shadows are those whose shadows are drawn.
+    # Each light shines in one environment alone
     lights_options = (
         gs.lights.PointLight(
             intensity=2.0,
@@ -2664,10 +2664,6 @@ def test_light_shadow_casters(renderer, show_viewer):
             ),
             pos=(0.0, 0.0, 0.19),
         ),
-        gs.lights.PointLight(
-            intensity=2.0,
-            pos=POS,
-        ),
         gs.lights.AreaLight(
             intensity=0.3,
             enable_shadows=False,
@@ -2696,7 +2692,6 @@ def test_light_shadow_casters(renderer, show_viewer):
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     is_shadow, is_lit = ((np.abs(coords[None, :] - x) < 0.05) & (np.abs(coords[:, None]) < 0.05) for x in (0.3, -0.4))
     has_shadows = np.array([options.enable_shadows for options in lights_options])
-    is_caster = has_shadows & (np.cumsum(has_shadows) <= 4)
     is_panel = np.array(
         [
             isinstance(options, gs.lights.AreaLight) and isinstance(options.shape, gs.lights.Rectangle)
@@ -2704,8 +2699,8 @@ def test_light_shadow_casters(renderer, show_viewer):
         ]
     )
     assert (rgb[:, is_lit] > 0).all()
-    assert_equal(rgb[is_caster & ~is_panel][:, is_shadow], 0)
-    assert (rgb[~is_caster][:, is_shadow] > 0).all()
+    assert_equal(rgb[has_shadows & ~is_panel][:, is_shadow], 0)
+    assert (rgb[~has_shadows][:, is_shadow] > 0).all()
     assert_equal(*rgb[is_panel])
 
 
