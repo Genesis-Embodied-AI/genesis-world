@@ -15,7 +15,7 @@ from genesis.engine.state_change import StateChange
 from genesis.options.sensors import TemperatureGrid as TemperatureGridOptions, TemperatureProperties
 from genesis.typing import IndexType
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
-from genesis.utils.misc import qd_from_torch, qd_to_torch
+from genesis.utils.misc import qd_from_torch, qd_to_torch, rfftn
 from genesis.utils.ring_buffer import TensorRingBuffer
 
 from .base_sensor import (
@@ -123,7 +123,7 @@ def _apply_diffusion_and_heat_generation(
             T_x = torch.cat(tensors=(T, T.flip(dims=(1,))), dim=1)
             T_xy = torch.cat(tensors=(T_x, T_x.flip(dims=(2,))), dim=2)
             T_pad = torch.cat(tensors=(T_xy, T_xy.flip(dims=(3,))), dim=3)
-            T_hat = torch.fft.rfftn(T_pad, dim=(1, 2, 3))
+            T_hat = rfftn(T_pad, ndim=3)
             T_hat *= inv_denom
             if T_hat.is_cpu:
                 # FIXME: pytorch/pytorch#204586 - oneMKL can overrun its workspace when the z frequencies are
