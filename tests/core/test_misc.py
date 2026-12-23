@@ -136,8 +136,12 @@ def test_interactive_scene_rebuild(show_viewer, tol):
             intensity=20.0,
         ),
     ).set_color((1.0, 0.0, 0.0))
+    # The whole floor stands in the view of the camera, as the Apple software renderer requires
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        morph=gs.morphs.Plane(
+            pos=(0.0, 1.0, 0.0),
+            plane_size=(3.0, 3.0),
+        ),
         name="plane",
     )
     parent_a = scene.add_entity(
@@ -204,15 +208,15 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         sensors_kwargs=[
             gs.sensors.RasterizerCameraOptions(
                 res=(32, 32),
-                pos=(0.0, 0.0, 4.0),
-                lookat=(2.0, 2.0, 0.0),
+                pos=(2.0, 1.0, 3.5),
+                lookat=(0.0, 1.0, 0.0),
             ),
         ],
     )
     scene.step()
     # A gray scene lit by a red light over a dim white ambient one
     rgb = tensor_to_array(scene.sensors[0].read().rgb)
-    assert rgb[..., 0].mean() > 2.0 * rgb[..., 2].mean()
+    assert rgb[..., 0].max() > 2.0 * rgb[..., 2].max()
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
