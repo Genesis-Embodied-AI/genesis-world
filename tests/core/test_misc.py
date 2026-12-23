@@ -216,7 +216,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     scene.step()
     # A gray scene lit by a red light over a dim white ambient one
     rgb = tensor_to_array(scene.sensors[0].read().rgb)
-    assert rgb[..., 0].max() > 2.0 * rgb[..., 2].max()
+    assert (rgb[..., 0] > 2.0 * rgb[..., 2]).mean() > 0.2
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
