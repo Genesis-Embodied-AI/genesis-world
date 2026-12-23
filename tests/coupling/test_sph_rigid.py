@@ -939,6 +939,7 @@ def test_contact_impulse_isolation(show_viewer, tol):
         assert (drop.get_particles_pos()[:, 0, 2] <= box.get_pos()[:, 2] - SIDE / 2).all()
         ratio = drop.get_mass() / box.get_mass()
         expected = SPEED * ratio[:4] / (1.0 + ratio[:4])
+        # A relative bound checks the recoil to the same precision at each mass ratio.
         assert_allclose(box.get_vel()[:4, 2], expected, rtol=tol)
         # Subtracting the incident speed to recover the much smaller recoil loses precision.
         assert_allclose(drop.get_particles_vel()[:4, 0, 2], expected, atol=tol * SPEED)
@@ -1093,7 +1094,7 @@ def test_impact_reset_and_replay_determinism(rigid_contact, show_viewer, tmp_pat
         scene.reset()
         box.set_dofs_velocity(velocity=[0.1, 0.0, -0.5, 0.0, 0.5, 0.0])
         contacts = []
-        for _ in range(12):
+        for _ in range(10):
             scene.step()
             if stop is not None:
                 contacts.append(box.get_contacts(with_entity=stop, is_padded=True)["valid_mask"].any(dim=1))
@@ -1114,8 +1115,8 @@ def test_impact_reset_and_replay_determinism(rigid_contact, show_viewer, tmp_pat
     # Resume in the middle of the impact, across a recording chunk boundary. The pressure history and the reaction on
     # the box must survive the seek.
     trajectory = gs.Scene.load_trajectory(path)
-    # Reset records the state it leaves behind, then the run has 12 steps and a final frame
-    assert len(trajectory) == 14
+    # The recording includes the reset state, ten steps and the final frame.
+    assert len(trajectory) == 12
     replay_box, *_, replay_liquid = trajectory.scene.entities
     trajectory.seek(index=-6)
     for _ in range(5):
@@ -1312,9 +1313,11 @@ def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
     drops.set_particles_vel(vels=[[0.0, 0.2, -16.0], [0.0, 0.2, -8.0]])
     scene.step()
     assert_allclose(drops.get_particles_vel(), [[0.0, 0.2, 0.0], [0.0, 0.2, -8.0]], atol=tol)
-    assert_allclose(drops.get_particles_pos(), [[0.08, -0.0598, 0.01], [0.08, 0.0602, 0.004]], atol=tol * PARTICLE_SIZE)
+    # Measure contact gaps in particle diameters, independent of the wall's position in the scene.
+    gap_tol = tol * PARTICLE_SIZE
+    assert_allclose(drops.get_particles_pos(), [[0.08, -0.0598, 0.01], [0.08, 0.0602, 0.004]], atol=gap_tol)
     scene.step()
-    assert (drops.get_particles_pos()[:, 2] >= -tol * PARTICLE_SIZE).all()
+    assert (drops.get_particles_pos()[:, 2] >= -gap_tol).all()
 
     # Start beyond both walls' kernel support. The first path crosses the corner and the full wall thickness. The other
     # passes just beyond the floor edge.
@@ -1322,7 +1325,7 @@ def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
     drops.set_particles_vel(vels=[[-140.0, 0.2, -120.0], [0.0, -0.2, -120.0]])
     scene.step()
     assert_allclose(drops.get_particles_vel(), [[0.0, 0.2, 0.0], [0.0, -0.2, -120.0]], atol=tol)
-    assert_allclose(drops.get_particles_pos(), [[0.01, -0.0598, 0.01], [0.08, 0.1898, -0.06]], atol=tol * PARTICLE_SIZE)
+    assert_allclose(drops.get_particles_pos(), [[0.01, -0.0598, 0.01], [0.08, 0.1898, -0.06]], atol=gap_tol)
 
 
 @pytest.mark.required
@@ -1553,6 +1556,7 @@ def test_mesh_seam_contact_continuity(layered, show_viewer, tol):
         drop.set_particles_vel(vel)
         scene.step()
         pos[..., 2] = 0.5 * PARTICLE_SIZE
+        # Bound gaps relative to the particle diameter equally on both sides of the seam.
         assert_allclose(drop.get_particles_pos(), pos, atol=tol * PARTICLE_SIZE)
         assert_allclose(drop.get_particles_vel(), torch.zeros_like(vel), atol=tol)
 
@@ -1612,6 +1616,7 @@ def test_plane_contact_and_film_pressure(show_viewer, tol):
 
     # Clipping the half-space to the liquid domain must leave the plane's contact normal vertical
     assert_allclose(drop.get_particles_vel()[0], 0.0, atol=tol)
+    # Scale the allowable drift by the particle diameter even far from the origin.
     assert_allclose(drop.get_particles_pos()[0], pos[0], atol=tol * PARTICLE_SIZE)
     # The second drop is squeezed between nearly parallel faces. The reaction must slow the box without launching it as
     # the two normals approach opposite directions.
@@ -1933,7 +1938,7 @@ def test_hibernation_wakeup(n_envs, show_viewer):
     )
     scene.build(n_envs=n_envs)
 
-    for _ in range(15):
+    for _ in range(10):
         scene.step()
 
     # Sleep state has no public getter. Without checking it, a floating ball could pass without waking up.

@@ -968,6 +968,9 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             },
             env_first={
                 (
+                    SPHBoundaries.approach_vel,
+                    SPHBoundaries.swept_normal,
+                    SPHBoundaries.swept_link_idx,
                     SPHBoundaries.segments.centroid,
                     SPHBoundaries.segments.area,
                     SPHBoundaries.segments.is_active,
@@ -2300,8 +2303,8 @@ def kernel_prepare_sph_boundaries(
             if links_info.n_dofs[I_l] == 6 and entities_info.link_end[i_e] == entities_info.link_start[i_e] + 1:
                 acceleration = rigid_info.gravity[i_b] * (1.0 - entities_info.gravity_compensation[i_e])
             sph_boundaries.links_gravity[i_l, i_b] = acceleration
-    for i_pb, i_lane in qd.ndrange(n_particles * n_envs, N_PARTICLE_LANES):
-        i_p, i_w = i_pb // n_envs, i_pb % n_envs
+    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_PARTICLE_LANES):
+        i_w, i_p = i_wp // n_particles, i_wp % n_particles
         i_b = i_b_start + i_w
         ret = qd.Struct(
             volume=gs.qd_float(0.0),
@@ -2475,7 +2478,7 @@ def kernel_prepare_sph_boundaries(
         # A closing wall and the wet layer of liquid share a normal velocity. Account for the wall's
         # recoil in the prescribed flux so the pressure impulse can be applied in full to both bodies.
         # The film solve handles a sample shared by two walls.
-        for i_p, i_w in qd.ndrange(n_particles, n_envs):
+        for i_w, i_p in qd.ndrange(n_envs, n_particles):
             i_b = i_b_start + i_w
             pair = sph_state.boundary.boundaries_idx[i_p, i_w]
             i_l = pair[0]
@@ -2573,9 +2576,7 @@ def func_place_sph_boundary_segments(
             sph_boundaries.hash_grid.n_particles[i_b] = sph_boundaries.n_local_segments[None]
 
     # The other arrays of the segments are stored in the order of their hash grid (see SPHSegments)
-    for i_sg_, i_b in qd.ndrange(
-        *sph_boundaries.segments.area.shape, axes=qd.static(eoa(sph_boundaries.segments.area))
-    ):
+    for i_sg_, i_b in qd.ndrange(*sph_boundaries.segments.area.shape, axes=(1, 0)):
         if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
             i_sg = i_sg_
             if sph_boundaries.n_local_segments[None] > 0:
@@ -3091,7 +3092,7 @@ def kernel_sph_crossings(
     # A sample outside the contact layer can still cross a wall in this step. Count these contacts after pressure,
     # before sharing the inertia of the link.
     n_particles = sph_state.particles_reordered.pos.shape[0]
-    for i_p_, i_w in qd.ndrange(n_particles, n_envs):
+    for i_w, i_p_ in qd.ndrange(n_envs, n_particles):
         i_b = i_b_start + i_w
         if sph_state.particles_reordered.is_active[i_p_, i_w]:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
@@ -3168,9 +3169,8 @@ def kernel_sph_boundary_contacts(
     N_PARTICLE_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
     N_BOUNDARIES = qd.static(4)
     n_particles = sph_state.particles_reordered.pos.shape[0]
-    # The environments run fastest, as the arrays keep them innermost
-    for i_pw, i_lane in qd.ndrange(n_particles * n_envs, N_PARTICLE_LANES):
-        i_p_, i_w = i_pw // n_envs, i_pw % n_envs
+    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_PARTICLE_LANES):
+        i_w, i_p_ = i_wp // n_particles, i_wp % n_particles
         i_b = i_b_start + i_w
         i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
         is_bounded = False
@@ -3610,8 +3610,8 @@ def kernel_sweep_sph_walls(
     # Give a particle a subgroup so even a long list of triangles at a mesh seam can be tested concurrently. All lanes
     # follow the same projected path.
     N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
-    for i_pb, i_lane in qd.ndrange(n_particles * n_envs, N_LANES):
-        i_p_, i_w = i_pb // n_envs, i_pb % n_envs
+    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_LANES):
+        i_w, i_p_ = i_wp // n_particles, i_wp % n_particles
         i_b = i_b_start + i_w
         swept_link = -1
         approach_vel = qd.Vector.zero(gs.qd_float, 3)
@@ -3866,7 +3866,7 @@ def kernel_apply_sph_impacts(
     # The first update shares the link inertia between all hits. Simultaneous hits can have cancelling
     # torques or forces, in which case that estimate leaves a residual approach. Read the resulting rigid
     # velocity at each hit before any thread updates the wrench for the next iteration.
-    for i_p_, i_w in qd.ndrange(sph_boundaries.swept_link_idx.shape[0], n_envs):
+    for i_w, i_p_ in qd.ndrange(n_envs, sph_boundaries.swept_link_idx.shape[0]):
         if not first:
             i_b = i_b_start + i_w
             approach = sph_boundaries.approach_vel[i_p_, i_w]
@@ -3892,7 +3892,7 @@ def kernel_apply_sph_impacts(
                         correction = speed * normal_next
             sph_boundaries.approach_vel[i_p_, i_w] = correction
 
-    for i_p_, i_w in qd.ndrange(sph_boundaries.swept_link_idx.shape[0], n_envs):
+    for i_w, i_p_ in qd.ndrange(n_envs, sph_boundaries.swept_link_idx.shape[0]):
         i_b = i_b_start + i_w
         approach = sph_boundaries.approach_vel[i_p_, i_w]
         if approach.norm_sqr() > 0.0:
