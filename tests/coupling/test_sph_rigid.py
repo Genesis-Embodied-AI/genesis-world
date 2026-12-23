@@ -32,25 +32,24 @@ def test_liquid_boundary_isolation(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    # The first plane coincides with the domain floor. The third variant puts a plane through the origin.
+    # The child planes have the same local pose. Only the third variant raises its support to the origin.
+    # The last variant has no active environment from which to read its pose.
+    plane = '<geom type="plane" size="0.1 0.1 0.01"/>'
+    box = '<geom type="box" size="0.03 0.03 0.03"/>'
     scene.add_entity(
-        morph=(
-            gs.morphs.Plane(
-                pos=(0.0, 0.0, -0.1),
-            ),
-            gs.morphs.Box(
-                pos=(0.0, 0.0, 0.12),
-                fixed=True,
-                size=(3 * PARTICLE_SIZE,) * 3,
-            ),
-            gs.morphs.Plane(
-                pos=(0.0, 0.0, -0.03),
-                offset_pos=(0.0, 0.0, 0.03),
-            ),
-            # The last variant has no active environment from which to read its pose.
-            gs.morphs.Plane(
-                pos=(0.0, 0.0, 0.025),
-            ),
+        morph=tuple(
+            gs.morphs.MJCF(
+                file=f"""
+                    <mujoco>
+                      <worldbody>
+                        <body name="base" pos="0 0 {height}">
+                          <body name="support" pos="0 0 -0.025">{geom}</body>
+                        </body>
+                      </worldbody>
+                    </mujoco>
+                """,
+            )
+            for height, geom in ((-0.075, plane), (0.145, box), (0.025, plane), (0.05, plane))
         ),
     )
     # The attached plane coincides with the domain floor only after applying its parent's translation.

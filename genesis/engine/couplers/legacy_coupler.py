@@ -425,22 +425,19 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                         continue
                     if geom.type == gs.GEOM_TYPE.PLANE and link.is_fixed:
                         # This check precedes the rigid build. Compose the plane pose from the link descriptions.
-                        desc = link.desc
+                        variant_links = None
                         if link._variant_geom_ranges is not None:
                             for variant, (start, end) in zip(entity.desc.variants[1:], link._variant_geom_ranges[1:]):
                                 if start <= geom.idx < end:
-                                    desc = variant.links[link.idx_local]
+                                    variant_links = variant.links
                                     break
-                        pos, quat = gu.transform_pos_quat_by_trans_quat(
-                            geom.init_pos, geom.init_quat, desc.pos, desc.quat
-                        )
-                        parent_idx = link.parent_idx
-                        while parent_idx >= 0:
-                            parent = links[parent_idx]
-                            pos, quat = gu.transform_pos_quat_by_trans_quat(
-                                pos, quat, parent.desc.pos, parent.desc.quat
-                            )
-                            parent_idx = parent.parent_idx
+                        pos, quat = geom.init_pos, geom.init_quat
+                        link_idx = link.idx
+                        while link_idx >= 0:
+                            ancestor = links[link_idx]
+                            desc = ancestor.desc if variant_links is None else variant_links[ancestor.idx_local]
+                            pos, quat = gu.transform_pos_quat_by_trans_quat(pos, quat, desc.pos, desc.quat)
+                            link_idx = ancestor.parent_idx
                         normal = gu.transform_by_quat(geom.data[:3], quat)
                         distances = np.dot(domain_corners - pos, normal)
                         if distances.min() > -self.sph_solver.support_radius or distances.max() <= 0.0:
