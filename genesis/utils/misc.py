@@ -502,7 +502,16 @@ def harmonic_mean(a, b):
 
 
 def rfftn(values: torch.Tensor, *, ndim: int) -> torch.Tensor:
-    """Take a real FFT over the last ndim axes, keeping the nonnegative frequencies of the final axis."""
+    """
+    Compute the fast Fourier transform of real data, keeping the nonnegative frequencies along the last axis.
+
+    Parameters
+    ----------
+    values : torch.Tensor
+        Real samples with any number of leading batch dimensions.
+    ndim : int
+        Number of trailing axes to transform.
+    """
     dims = tuple(range(-ndim, 0))
     if sys.platform == "win32" and values.is_cpu and ndim > 1:
         # FIXME: pytorch/pytorch#210961 - Splitting the transform to avoid a Windows CPU crash costs one
