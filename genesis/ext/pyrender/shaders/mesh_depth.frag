@@ -1,7 +1,8 @@
 #version 330 core
 
-// A point light stores the distance d of each fragment to it in encodings that hold any distance: d / (1 + d) in its
-// shadow map, whose depth lies in [0, 1], and -1 / d in the alpha of its transmittance map, in half precision.
+// A point light stores the distance d of each fragment to it in encodings without an upper bound: d / (1 + d) in its
+// shadow map, whose depth lies in [0, 1], and -1 / d in the alpha of its transmittance map, in half precision. Both
+// lose precision with the distance (see the bias in mesh.frag).
 #ifdef POINT_SHADOW
 in vec3 frag_pos;
 uniform vec3 light_pos;

@@ -98,6 +98,7 @@ from .constants import (
     LightType,
     ProgramFlags,
     RenderFlags,
+    SPOT_SHADOW_NEAR,
     TexFlags,
     TextAlign,
     ViewFlags,
@@ -893,6 +894,7 @@ class Renderer:
             defines["DIRECTIONAL_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_SPOT:
             defines["SPOT_LIGHT_SHADOWS"] = 1
+            defines["SPOT_SHADOW_NEAR"] = SPOT_SHADOW_NEAR
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)

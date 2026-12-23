@@ -22,6 +22,7 @@ from .constants import (
     MAX_N_SHADOW_LIGHTS,
     ProgramFlags,
     RenderFlags,
+    SPOT_SHADOW_NEAR,
     TexChannels,
     TexFlags,
     UNIFORMS_NAME,
@@ -201,8 +202,11 @@ def bind_lighting(
     env_idx,
     gl,
 ):
-    """Bind the lights shining on a draw, those of one rendered environment, or those of the environment of each
-    instance for -1, the shadow maps standing in the first one."""
+    """Bind the lights and the shadow maps that a draw reads.
+
+    The lights are those of the rendered environment 'env_idx', or those of the environment of each instance for -1,
+    where the shadow maps are those of the first environment.
+    """
     set_uniform_3fv(uniforms_loc[U_AMBIENT_LIGHT], ambient_light, gl)
     # A draw fails when sampler uniforms of two types point at the same texture unit, and every sampler left unset reads
     # unit 0, as the material textures (sampler2D) do. So the samplers of the shadow maps (sampler2DShadow, samplerCube)
@@ -695,12 +699,12 @@ class JITRenderer:
                 continue
             if isinstance(light, SpotLight):
                 # The map sees the cone with a margin, which vanishes for a wide cone: the map of a view reaching half a
-                # turn would hold nothing
+                # turn would hold nothing. Its depth range ignores the bounds of the scene, which leave out the extent of
+                # a floor and grow with the grid of the environments.
                 cone_fov = 2.0 * light.outer_cone_angle
                 camera = PerspectiveCamera(
                     yfov=max(cone_fov, min(cone_fov + np.pi / 16.0, 17.0 * np.pi / 18.0)),
-                    znear=0.01 * scene_scale,
-                    zfar=10 * scene_scale,
+                    znear=SPOT_SHADOW_NEAR,
                     aspect_ratio=1.0,
                 )
             self.lights_matrix[i, 0] = camera.get_projection_matrix() @ np.linalg.inv(pose)
