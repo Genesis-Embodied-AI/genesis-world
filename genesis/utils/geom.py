@@ -281,6 +281,46 @@ def qd_quat_to_R(quat, eps):
 
 
 @qd.func
+def qd_quat_to_R_grad_quat(quat, eps, R_grad):
+    """Adjoint of qd_quat_to_R(quat, eps) with respect to quat, given the upstream 3x3 gradient R_grad.
+
+    Mirrors the forward R = I + s * P(q) with s = 2 / |q|^2 and P homogeneous of degree 2 in q. By Euler's theorem
+    Phi = sum R_grad * P = 0.5 * q.dot(dPhi/dq), and ds/dq = -s^2 * q, so dL/dq = s * dPhi/dq - s^2 * Phi * q
+    (orthogonal to q everywhere).
+    """
+    g_quat = qd.Vector.zero(gs.qd_float, 4)
+    d = quat.norm_sqr()
+    if d > eps:
+        s = 2.0 / d
+        w, x, y, z = quat
+        g00, g01, g02 = R_grad[0, 0], R_grad[0, 1], R_grad[0, 2]
+        g10, g11, g12 = R_grad[1, 0], R_grad[1, 1], R_grad[1, 2]
+        g20, g21, g22 = R_grad[2, 0], R_grad[2, 1], R_grad[2, 2]
+
+        a_xy, b_wz = g01 + g10, g10 - g01
+        a_xz, b_wy = g02 + g20, g02 - g20
+        a_yz, b_wx = g12 + g21, g21 - g12
+
+        dphi_w = b_wx * x + b_wy * y + b_wz * z
+        dphi_x = -2.0 * (g11 + g22) * x + a_xy * y + a_xz * z + b_wx * w
+        dphi_y = -2.0 * (g00 + g22) * y + a_xy * x + a_yz * z + b_wy * w
+        dphi_z = -2.0 * (g00 + g11) * z + a_xz * x + a_yz * y + b_wz * w
+
+        phi = 0.5 * (w * dphi_w + x * dphi_x + y * dphi_y + z * dphi_z)
+        s2_phi = s * s * phi
+        g_quat = qd.Vector(
+            [
+                s * dphi_w - s2_phi * w,
+                s * dphi_x - s2_phi * x,
+                s * dphi_y - s2_phi * y,
+                s * dphi_z - s2_phi * z,
+            ],
+            dt=gs.qd_float,
+        )
+    return g_quat
+
+
+@qd.func
 def qd_quat_to_xyz(quat, eps):
     """
     Convert a quaternion into intrinsic x-y-z Euler angles.

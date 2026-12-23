@@ -324,6 +324,16 @@ _ALL_LIVE = object()
 _LAUNCH_ARRAYS_CACHE = OwnedCache()
 
 
+def _try_zerocopy_view(array: qd.Tensor | qd.Field | qd.Ndarray) -> torch.Tensor | None:
+    """Return a zero-copy torch view of `array` when supported, or None to fall back to `qd_to_torch`."""
+    if gs.use_zerocopy.is_supported:
+        try:
+            return qd_to_torch(array, copy=False)
+        except ValueError:
+            return None
+    return None
+
+
 class LaunchRecorder:
     """
     Record the kernels launched in its context as entries it can reverse, a step or the calls between two steps.
@@ -396,6 +406,8 @@ class LaunchRecorder:
                     backward=_KERNELS_BACKWARD[kernel.func],
                     backward_args=args,
                     arrays_saved=[],
+                    arrays_saved_views=[],
+                    arrays_saved_ids=set(),
                     grad_arrays_used=set(),
                     grad_arrays_written=set(),
                 )
@@ -406,6 +418,8 @@ class LaunchRecorder:
                     backward=None,
                     backward_args=(),
                     arrays_saved=[],
+                    arrays_saved_views=[],
+                    arrays_saved_ids=set(),
                     grad_arrays_used=set(),
                     grad_arrays_written=set(),
                 )
@@ -437,7 +451,7 @@ class LaunchRecorder:
                         if is_compiled_used:
                             arrays_used.add(array_id)
                             if path in paths_written:
-                                arrays_written.append(array)
+                                arrays_written.append((array_id, array, _try_zerocopy_view(array)))
                         if array.has_grad() and (
                             is_compiled_used
                             or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
@@ -459,17 +473,39 @@ class LaunchRecorder:
                 self._arrays_used_by_entry.add(array_id)
                 is_written = (arg_meta.name,) in paths_written
                 if is_written:
-                    arrays_written = [*arrays_written, arg]
+                    arrays_written = [*arrays_written, (array_id, arg, _try_zerocopy_view(arg))]
                 if arg.has_grad():
                     entry.grad_arrays_used.add(array_id)
                     if is_written:
                         entry.grad_arrays_written.add(array_id)
-        # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
+        # The values saved are those the launch overwrites, as they stand (see 'no_read_guard').
+        # Batch zero-copy-backed saves into one fused `_foreach_copy_` instead of per-array copies.
         with self.paused(), no_read_guard():
-            for array in arrays_written:
-                array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
-                if array_id in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
-                    entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
+            saved_ids = entry.arrays_saved_ids
+            batch_items = []
+            batch_views = []
+            fallback_items = []
+            for array_id, array, view in arrays_written:
+                if array_id in self._arrays_used and array_id not in saved_ids:
+                    saved_ids.add(array_id)
+                    if view is not None:
+                        batch_items.append((array, view))
+                        batch_views.append(view)
+                    else:
+                        fallback_items.append(array)
+            if batch_views:
+                if gs.backend == gs.metal:
+                    qd.sync()
+                copies = [torch.empty_like(v) for v in batch_views]
+                torch._foreach_copy_(copies, batch_views)
+                if gs.backend == gs.metal:
+                    torch.mps.synchronize()
+                for (array, view), copy_t in zip(batch_items, copies):
+                    entry.arrays_saved.append((array, copy_t))
+                    entry.arrays_saved_views.append(view)
+            for array in fallback_items:
+                entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
+                entry.arrays_saved_views.append(None)
         self._arrays_used_by_entry |= arrays_used
 
     @contextlib.contextmanager
@@ -498,6 +534,8 @@ class LaunchRecorder:
                 backward=backward,
                 backward_args=args,
                 arrays_saved=[],
+                arrays_saved_views=[],
+                arrays_saved_ids=set(),
                 grad_arrays_used=set(),
                 grad_arrays_written=set(),
             )
@@ -554,9 +592,21 @@ class LaunchRecorder:
                     entry.backward(*entry.backward_args)
                 if live_grads is not None:
                     live_grads.update(entry.grad_arrays_used)
-            for array, value in entry.arrays_saved:
-                qd_from_torch(array, value)
-            is_sync_pending |= bool(entry.arrays_saved) and gs.use_zerocopy.is_supported and gs.backend == gs.metal
+            if entry.arrays_saved:
+                restore_views = []
+                restore_values = []
+                for (array, value), view in zip(entry.arrays_saved, entry.arrays_saved_views):
+                    if view is not None:
+                        restore_views.append(view)
+                        restore_values.append(value)
+                    else:
+                        qd_from_torch(array, value)
+                if restore_views:
+                    if gs.backend == gs.metal:
+                        qd.sync()
+                    torch._foreach_copy_(restore_views, restore_values)
+                    if gs.backend == gs.metal:
+                        is_sync_pending = True
         if is_sync_pending:
             torch.mps.synchronize()
         return tensors_grad
@@ -573,7 +623,9 @@ class RecordedEntry(NamedTuple):
     is_autodiff: bool
     backward: Callable[..., None] | None
     backward_args: tuple
-    arrays_saved: list[tuple]
+    arrays_saved: list[tuple[qd.Tensor | qd.Field | qd.Ndarray, torch.Tensor]]
+    arrays_saved_views: list[torch.Tensor | None]
+    arrays_saved_ids: set[int]
     grad_arrays_used: set[int]
     grad_arrays_written: set[int]
 

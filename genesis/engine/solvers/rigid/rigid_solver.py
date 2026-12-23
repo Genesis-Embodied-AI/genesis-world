@@ -868,7 +868,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
         # Prefer the monolith solver on CPU (always faster there, perf dispatch is a waste of effort)
-        if gs.backend == gs.cpu or self.sim.options.requires_grad:
+        if gs.backend == gs.cpu:
             rigid_config["prefer_decomposed_solver"] = 0
 
         # Per-DOF mass-block bounds (see dofs_mass_block_start in rigid/data.py), computed here because the tiled
@@ -894,6 +894,23 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # would interleave foreign DOFs inside a merged one (see RigidEntity.attach).
         self._dofs_mass_block_start = dofs_mass_block_start
         self._dofs_mass_block_end = dofs_mass_block_end
+
+        # Midpoint integration (func_midpoint_free_links) applies only to a 6-DOF free root link whose mass block holds
+        # its own DOFs alone. Articulated robots never satisfy this, so skipping it statically eliminates dead midpoint
+        # kernels and their reverse autodiff.
+        has_standalone_free_link = is_generic
+        if not has_standalone_free_link:
+            for link in self.links:
+                if (
+                    link.n_dofs == 6
+                    and link.parent_idx == -1
+                    and len(link.joints) > 0
+                    and link.joints[0].type == gs.JOINT_TYPE.FREE
+                    and int(dofs_mass_block_end[link.dof_start]) <= link.dof_end
+                ):
+                    has_standalone_free_link = True
+                    break
+        rigid_config["has_standalone_free_link"] = has_standalone_free_link
 
         if self.is_active:
             # The tiled and cooperative Cholesky kernels trade per-env serial work for cross-lane parallelism, so they
@@ -1623,12 +1640,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
             else:
                 self._compute_constraint_force()
+            skip_trailing_derived = self._sim._is_replay_nonlast_substep and self._sim._rigid_only
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
-            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+            if not skip_trailing_derived:
+                kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
             )
-            if not self._enable_mujoco_compatibility:
+            if not self._enable_mujoco_compatibility and not skip_trailing_derived:
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )

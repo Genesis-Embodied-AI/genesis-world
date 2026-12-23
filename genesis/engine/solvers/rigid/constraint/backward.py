@@ -36,22 +36,29 @@ def kernel_solve_adjoint_u(
     n_dofs = constraint_state.bw_u.shape[0]
     n_entities = dyn_info.entities.link_start.shape[0]
 
+    N_LANES = qd.static(32 if rigid_config.backend != gs.cpu else 1)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
-        if i_row < constraint_state.n_rows[i_b] and constraint_state.is_active[i_row, i_b] != 0:
-            # The total force depends on the Jacobian too, which is left out: the midpoint integration reads it on free
-            # links of frictionloss rows at most, of constant Jacobian (see 'RigidSolver._constraint_force_grad')
-            efc_force_grad = constraint_state.efc_force.grad[i_row, i_b]
-            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                efc_force_grad = (
-                    efc_force_grad + constraint_state.jac[i_row, i_d, i_b] * dyn_state.dofs.force.grad[i_d, i_b]
-                )
-            constraint_state.efc_force.grad[i_row, i_b] = efc_force_grad
-            Jaref_grad = -constraint_state.efc_D[i_row, i_b] * efc_force_grad
-            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                qd.atomic_add(constraint_state.qacc_grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_rows = constraint_state.n_rows[i_b]
+        for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
+            i_row = i_chunk_ * N_LANES + i_lane
+            if i_row < n_rows and constraint_state.is_active[i_row, i_b] != 0:
+                # The total force depends on the Jacobian too, which is left out: midpoint integration reads it on
+                # free links of frictionloss rows at most, of constant Jacobian
+                # (see 'RigidSolver._constraint_force_grad')
+                efc_force_grad = constraint_state.efc_force.grad[i_row, i_b]
+                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                    efc_force_grad = (
+                        efc_force_grad + constraint_state.jac[i_row, i_d, i_b] * dyn_state.dofs.force.grad[i_d, i_b]
+                    )
+                constraint_state.efc_force.grad[i_row, i_b] = efc_force_grad
+                Jaref_grad = -constraint_state.efc_D[i_row, i_b] * efc_force_grad
+                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                    qd.atomic_add(
+                        constraint_state.qacc_grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad
+                    )
 
     # Initialize u
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -195,35 +202,38 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
     for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(constraint_state.force_grad))):
         constraint_state.force_grad[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
 
-    # One thread per row of every env. The reverses of the row assembly read the rows of the env alone, each over its
-    # support (jac_dofs_idx), so the adjoints of a row are written there alone, zero for an inactive row: an entry
-    # outside the support is structurally zero and moves nothing.
-    for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.bw_Ju))):
-        if i_row < constraint_state.n_rows[i_b]:
-            # Ju, and Jaref = J qacc - aref
-            bw_Ju = gs.qd_float(0.0)
-            Jqacc = gs.qd_float(0.0)
-            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                bw_Ju += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
-                Jqacc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.qacc[i_d, i_b]
-            Jaref = Jqacc - constraint_state.aref[i_row, i_b]
-            # y = D \odot Jaref
-            y = constraint_state.efc_D[i_row, i_b] * Jaref
-            constraint_state.bw_Ju[i_row, i_b] = bw_Ju
+    # Stride lanes per env over the active row count n_rows[i_b] rather than the full padded row capacity,
+    # avoiding millions of idle threads when max_constraint_rows >> n_rows.
+    N_LANES = qd.static(32 if gs.backend != gs.cpu else 1)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_rows = constraint_state.n_rows[i_b]
+        for i_chunk_ in range((n_rows + N_LANES - 1) // N_LANES):
+            i_row = i_chunk_ * N_LANES + i_lane
+            if i_row < n_rows:
+                # Ju, and Jaref = J qacc - aref
+                bw_Ju = gs.qd_float(0.0)
+                Jqacc = gs.qd_float(0.0)
+                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                    bw_Ju += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
+                    Jqacc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.qacc[i_d, i_b]
+                Jaref = Jqacc - constraint_state.aref[i_row, i_b]
+                # y = D \odot Jaref
+                y = constraint_state.efc_D[i_row, i_b] * Jaref
+                constraint_state.bw_Ju[i_row, i_b] = bw_Ju
 
-            is_active = constraint_state.is_active[i_row, i_b] != 0
-            # aref: Ju \odot D, D: -Ju \odot Jaref, the gradient of efc_force adding to Ju
-            bw_Ju_force = bw_Ju + constraint_state.efc_force.grad[i_row, i_b]
-            aref_grad = constraint_state.efc_D[i_row, i_b] * bw_Ju_force
-            constraint_state.aref_grad[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
-            constraint_state.efc_D_grad[i_row, i_b] = -bw_Ju_force * Jaref if is_active else gs.qd_float(0.0)
-            # J: -[u * y^T + qacc * (D \odot (Ju))^T]
-            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                jac_grad = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * aref_grad)
-                constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
-        constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
+                is_active = constraint_state.is_active[i_row, i_b] != 0
+                # aref: Ju \odot D, D: -Ju \odot Jaref, the gradient of efc_force adding to Ju
+                bw_Ju_force = bw_Ju + constraint_state.efc_force.grad[i_row, i_b]
+                aref_grad = constraint_state.efc_D[i_row, i_b] * bw_Ju_force
+                constraint_state.aref_grad[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
+                constraint_state.efc_D_grad[i_row, i_b] = -bw_Ju_force * Jaref if is_active else gs.qd_float(0.0)
+                # J: -[u * y^T + qacc * (D \odot (Ju))^T]
+                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                    jac_grad = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * aref_grad)
+                    constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
+                constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
 
     # M: -u * qacc^T, over the mass blocks the forward reads (see dofs_mass_block_start in rigid/data.py): an entry
     # outside them is structurally zero and moves nothing, so its gradient is zero.

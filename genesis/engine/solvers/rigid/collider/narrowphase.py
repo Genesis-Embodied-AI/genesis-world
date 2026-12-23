@@ -4555,6 +4555,357 @@ def kernel_narrowphase_diff_convex_vs_convex(
 
 
 @qd.func
+def func_plane_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    i_b: int,
+    i_c: int,
+    g_pos: qd.types.vector(3),
+    g_norm: qd.types.vector(3),
+    g_pen: float,
+    dyn_state: DynState,
+    diff_contact_input: DiffContactInput,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Analytic reverse of diff_gjk.func_differentiable_plane_contact, accumulating into geoms.{pos,quat}.grad."""
+    EPS = rigid_info.EPS[None]
+    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+
+    plane_dir_local = gs.qd_vec3(
+        dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2]
+    )
+    plane_dir = gu.qd_transform_by_quat(plane_dir_local, quat_a)
+    normal = -plane_dir.normalized()
+
+    radius = gs.qd_float(0.0)
+    geom_type_b = dyn_info.geoms.type[i_gb]
+    if geom_type_b == gs.GEOM_TYPE.SPHERE or geom_type_b == gs.GEOM_TYPE.CAPSULE:
+        radius = dyn_info.geoms.data[i_gb][0]
+
+    core_local = diff_contact_input.core_local[i_c, i_b]
+    core_world = gu.qd_transform_by_trans_quat(core_local, pos_b, quat_b)
+    v_world = core_world + radius * normal
+    diff_va = v_world - pos_a
+    pen_raw = normal.dot(diff_va)
+
+    g_pen_raw = gs.qd_float(0.0) if diff_contact_input.has_zero_penetration[i_c, i_b] else g_pen
+    g_pen_raw = g_pen_raw - 0.5 * g_pos.dot(normal)
+    g_normal = g_norm - 0.5 * pen_raw * g_pos + g_pen_raw * diff_va
+    g_v_world = g_pos + g_pen_raw * normal
+    g_pos_a = -g_pen_raw * normal
+    g_normal = g_normal + radius * g_v_world
+
+    g_pos_b = g_v_world
+    g_quat_b = gu.qd_transform_by_quat_grad_quat(core_local, quat_b, g_v_world)
+
+    g_plane_dir = -gu.qd_normalize_grad(plane_dir, g_normal, EPS)
+    g_quat_a = gu.qd_transform_by_quat_grad_quat(plane_dir_local, quat_a, g_plane_dir)
+
+    qd.atomic_add(dyn_state.geoms.pos.grad[i_ga, i_b], g_pos_a)
+    qd.atomic_add(dyn_state.geoms.quat.grad[i_ga, i_b], g_quat_a)
+    qd.atomic_add(dyn_state.geoms.pos.grad[i_gb, i_b], g_pos_b)
+    qd.atomic_add(dyn_state.geoms.quat.grad[i_gb, i_b], g_quat_b)
+
+
+@qd.kernel(fastcache=True)
+def kernel_manual_narrowphase_plane_bw(
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    diff_contact_input: DiffContactInput,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Manual reverse for all PLANE contacts (moved non-ref then ref) + compact worklist for non-plane contacts.
+
+    Eliminates Quadrants autodiff and GJK register-spill overhead on plane contacts (typically 95-100% of contacts in
+    locomotion scenes), while queueing any non-plane contacts into collider_state.nonplane_{ref,other}_idx for
+    kernel_narrowphase_diff_nonplane.grad.
+    """
+    N_LANES = qd.static(32 if rigid_config.backend != gs.cpu else 1)
+    B = collider_state.active_links_idx.shape[1]
+
+    for _ in range(1):
+        collider_state.nonplane_counts[0] = 0
+        collider_state.nonplane_counts[1] = 0
+
+    # Pass 1: reverse non-ref PLANE contacts (which accumulate into ref contact i_c0), queue non-plane non-ref contacts
+    qd.loop_config(name="manual_plane_bw_other", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_c = collider_state.n_contacts[i_b]
+        for i_chunk_ in range((n_c + N_LANES - 1) // N_LANES):
+            i_c = i_chunk_ * N_LANES + i_lane
+            if i_c < n_c:
+                i_c0 = diff_contact_input.ref_idx[i_c, i_b]
+                if i_c != i_c0:
+                    i_ga = diff_contact_input.geom_a_idx[i_c, i_b]
+                    if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
+                        g_pos = collider_state.contact_data.pos.grad[i_c, i_b]
+                        g_norm = collider_state.contact_data.normal.grad[i_c, i_b]
+                        for k in qd.static(range(3)):
+                            collider_state.contact_data.pos.grad[i_c, i_b][k] = 0.0
+                            collider_state.contact_data.normal.grad[i_c, i_b][k] = 0.0
+                        collider_state.contact_data.penetration.grad[i_c, i_b] = 0.0
+                        if g_pos.norm_sqr() > 0.0 or g_norm.norm_sqr() > 0.0:
+                            i_gb = diff_contact_input.geom_b_idx[i_c, i_b]
+                            c_pos, _, pen_raw, _ = diff_gjk.func_differentiable_plane_contact(
+                                i_ga, i_gb, i_b, i_c, dyn_state, diff_contact_input, dyn_info
+                            )
+                            c_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
+                            pen_0 = collider_state.contact_data.penetration[i_c0, i_b]
+                            denom = pen_raw - pen_0
+                            t = pen_raw / denom
+                            g_c_pos = (1.0 - t) * g_pos
+                            g_c_pos_0 = t * g_pos
+                            g_t = g_pos.dot(c_pos_0 - c_pos)
+                            inv_d2 = 1.0 / (denom * denom)
+                            g_pen_raw = g_t * (-pen_0) * inv_d2
+                            g_pen_0 = g_t * pen_raw * inv_d2
+                            qd.atomic_add(collider_state.contact_data.pos.grad[i_c0, i_b], g_c_pos_0)
+                            qd.atomic_add(collider_state.contact_data.penetration.grad[i_c0, i_b], g_pen_0)
+                            func_plane_contact_bw(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                i_c,
+                                g_c_pos,
+                                g_norm,
+                                g_pen_raw,
+                                dyn_state,
+                                diff_contact_input,
+                                dyn_info,
+                                rigid_info,
+                            )
+                    else:
+                        idx = qd.atomic_add(collider_state.nonplane_counts[1], 1)
+                        collider_state.nonplane_other_idx[idx // B, idx % B] = i_c * B + i_b
+
+    # Pass 2: reverse ref PLANE contacts, queue non-plane ref contacts
+    qd.loop_config(name="manual_plane_bw_ref", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_c = collider_state.n_contacts[i_b]
+        for i_chunk_ in range((n_c + N_LANES - 1) // N_LANES):
+            i_c = i_chunk_ * N_LANES + i_lane
+            if i_c < n_c:
+                i_c0 = diff_contact_input.ref_idx[i_c, i_b]
+                if i_c == i_c0:
+                    i_ga = diff_contact_input.geom_a_idx[i_c, i_b]
+                    if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
+                        g_pos = collider_state.contact_data.pos.grad[i_c, i_b]
+                        g_norm = collider_state.contact_data.normal.grad[i_c, i_b]
+                        g_pen = (
+                            collider_state.contact_data.penetration.grad[i_c, i_b]
+                            + diff_contact_input.penetration_ref.grad[i_c, i_b]
+                        )
+                        for k in qd.static(range(3)):
+                            collider_state.contact_data.pos.grad[i_c, i_b][k] = 0.0
+                            collider_state.contact_data.normal.grad[i_c, i_b][k] = 0.0
+                        collider_state.contact_data.penetration.grad[i_c, i_b] = 0.0
+                        diff_contact_input.penetration_ref.grad[i_c, i_b] = 0.0
+                        if g_pos.norm_sqr() > 0.0 or g_norm.norm_sqr() > 0.0 or g_pen != 0.0:
+                            i_gb = diff_contact_input.geom_b_idx[i_c, i_b]
+                            func_plane_contact_bw(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                i_c,
+                                g_pos,
+                                g_norm,
+                                g_pen,
+                                dyn_state,
+                                diff_contact_input,
+                                dyn_info,
+                                rigid_info,
+                            )
+                    else:
+                        idx = qd.atomic_add(collider_state.nonplane_counts[0], 1)
+                        collider_state.nonplane_ref_idx[idx // B, idx % B] = i_c * B + i_b
+
+
+@qd.kernel(fastcache=True)
+def kernel_narrowphase_diff_nonplane(
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    mpr_state: MPRState,
+    gjk_state: GJKState,
+    diff_contact_input: DiffContactInput,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    collider_info: ColliderInfo,
+    mpr_info: MPRInfo,
+    gjk_info: GJKInfo,
+    rigid_config: qd.template(),
+    collider_config: qd.template(),
+    errno: qd.Tensor,
+):
+    """Autodiff fallback over the compact non-plane contact worklist (zero iterations when all contacts are PLANE)."""
+    N_WORK = qd.static(4096 if rigid_config.backend != gs.cpu else 1)
+
+    # Non-plane reference contacts
+    qd.loop_config(name="narrowphase_diff_nonplane_ref", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for tid in range(N_WORK):
+        B = collider_state.active_links_idx.shape[1]
+        n_ref = collider_state.nonplane_counts[0]
+        for i_chunk_ in range((n_ref + N_WORK - 1) // N_WORK):
+            i_w = i_chunk_ * N_WORK + tid
+            if i_w < n_ref:
+                packed = collider_state.nonplane_ref_idx[i_w // B, i_w % B]
+                i_c = packed // B
+                i_b = packed - i_c * B
+                i_ga = diff_contact_input.geom_a_idx[i_c, i_b]
+                i_gb = diff_contact_input.geom_b_idx[i_c, i_b]
+                penetration_ref = -1.0
+                is_analytic, _, contact_normal, contact_pos, penetration = func_analytic_contact(
+                    i_ga,
+                    i_gb,
+                    dyn_state.geoms.pos[i_ga, i_b],
+                    dyn_state.geoms.quat[i_ga, i_b],
+                    dyn_state.geoms.pos[i_gb, i_b],
+                    dyn_state.geoms.quat[i_gb, i_b],
+                    dyn_info,
+                    rigid_info,
+                )
+                weight = gs.qd_float(1.0)
+                if not is_analytic:
+                    contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_contact(
+                        i_ga, i_gb, i_b, i_c, penetration_ref, dyn_state, diff_contact_input, collider_info
+                    )
+                diff_contact_input.penetration_ref[i_c, i_b] = penetration
+                func_set_contact(
+                    i_ga,
+                    i_gb,
+                    i_b,
+                    i_c,
+                    collider_state.contact_data.pair_idx[i_c, i_b],
+                    contact_normal,
+                    contact_pos,
+                    penetration * weight,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    errno,
+                )
+
+    # Non-plane non-reference contacts
+    qd.loop_config(name="narrowphase_diff_nonplane_other", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for tid in range(N_WORK):
+        B = collider_state.active_links_idx.shape[1]
+        n_other = collider_state.nonplane_counts[1]
+        for i_chunk_ in range((n_other + N_WORK - 1) // N_WORK):
+            i_w = i_chunk_ * N_WORK + tid
+            if i_w < n_other:
+                packed = collider_state.nonplane_other_idx[i_w // B, i_w % B]
+                i_c = packed // B
+                i_b = packed - i_c * B
+                i_c0 = diff_contact_input.ref_idx[i_c, i_b]
+                i_ga = diff_contact_input.geom_a_idx[i_c, i_b]
+                i_gb = diff_contact_input.geom_b_idx[i_c, i_b]
+                contact_pos = gs.qd_vec3(0.0, 0.0, 0.0)
+                contact_normal = gs.qd_vec3(0.0, 0.0, 0.0)
+                penetration = gs.qd_float(0.0)
+                weight = gs.qd_float(0.0)
+                if (
+                    dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CAPSULE
+                    and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.CAPSULE
+                ):
+                    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+                    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+                    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+                    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+                    normal_0 = collider_state.contact_data.normal[i_c0, i_b]
+                    contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
+                    penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
+                    i_det = diff_contact_input.detection_idx[i_c, i_b]
+                    axis_1, axis_2 = func_contact_orthogonals(
+                        i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
+                    )
+                    overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
+                    quat_rot, _, pos_a_perturbed, quat_a_perturbed, pos_b_perturbed, quat_b_perturbed = (
+                        func_perturb_geom_pair(
+                            i_det,
+                            axis_1,
+                            axis_2,
+                            overlap_axes,
+                            contact_pos_0,
+                            pos_a,
+                            quat_a,
+                            pos_b,
+                            quat_b,
+                            collider_info,
+                            rigid_config,
+                        )
+                    )
+                    _, normal_perturbed, contact_pos_perturbed, penetration_perturbed = (
+                        capsule_contact.func_capsule_capsule_contact(
+                            i_ga,
+                            i_gb,
+                            pos_a_perturbed,
+                            quat_a_perturbed,
+                            pos_b_perturbed,
+                            quat_b_perturbed,
+                            dyn_info,
+                            rigid_info,
+                        )
+                    )
+                    geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
+                    contact_normal, penetration, contact_pos, _is_moved, _surface_b = func_recompute_perturbed_contact(
+                        i_ga,
+                        i_gb,
+                        i_b,
+                        normal_perturbed,
+                        penetration_perturbed,
+                        contact_pos_perturbed,
+                        normal_0,
+                        contact_pos_0,
+                        penetration_0,
+                        quat_rot,
+                        pos_a,
+                        quat_a,
+                        pos_b,
+                        quat_b,
+                        mpr_state,
+                        gjk_state,
+                        dyn_info,
+                        rigid_info,
+                        collider_info,
+                        mpr_info,
+                        gjk_info,
+                        rigid_config,
+                        geom_pair_scale,
+                        allow_mpr=True,
+                        allow_gjk=False,
+                        is_gjk_used=False,
+                        is_gjk_used_0=False,
+                    )
+                    weight = gs.qd_float(1.0)
+                else:
+                    penetration_ref = diff_contact_input.penetration_ref[i_c0, i_b]
+                    contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_contact(
+                        i_ga, i_gb, i_b, i_c, penetration_ref, dyn_state, diff_contact_input, collider_info
+                    )
+                func_set_contact(
+                    i_ga,
+                    i_gb,
+                    i_b,
+                    i_c,
+                    collider_state.contact_data.pair_idx[i_c, i_b],
+                    contact_normal,
+                    contact_pos,
+                    penetration * weight,
+                    dyn_state,
+                    collider_state,
+                    dyn_info,
+                    rigid_info,
+                    errno,
+                )
+
+
+@qd.func
 def func_narrowphase_convex_specializations(
     envs_mask: qd.template(),
     dyn_state: DynState,

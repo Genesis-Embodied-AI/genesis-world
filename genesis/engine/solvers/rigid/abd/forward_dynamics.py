@@ -21,7 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
-from genesis.grad.bridge import register_custom_backward, reversed_with
+from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -31,7 +31,12 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
-from .manual_bw import kernel_manual_compute_qacc_bw
+from .manual_bw import (
+    kernel_manual_compute_qacc_bw,
+    kernel_manual_forward_dynamics_without_qacc_bw,
+    kernel_manual_integrate_bw,
+    kernel_manual_update_acc_bw,
+)
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
@@ -103,7 +108,7 @@ def func_forward_dynamics(
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
-@reversed_with(is_backward=True)
+@register_custom_backward(kernel_manual_update_acc_bw)
 @qd.kernel(fastcache=True)
 def kernel_update_acc(
     dyn_state: DynState,
@@ -2255,7 +2260,7 @@ def func_integrate(
     # Standalone free links advance with the implicit midpoint rule under the velocity-implicit integrators. It gives
     # their acceleration, from which the velocity advances as for any other DOF, while their position advances with the
     # midpoint velocity.
-    if qd.static(rigid_config.integrator != gs.integrator.Euler):
+    if qd.static(rigid_config.integrator != gs.integrator.Euler and rigid_config.has_standalone_free_link):
         func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -2280,7 +2285,7 @@ def func_integrate(
                 # unless its center of mass sits at its joint origin (see func_midpoint_free_link)
                 is_midpoint_ang = False
                 is_midpoint_vel = False
-                if qd.static(rigid_config.integrator != gs.integrator.Euler):
+                if qd.static(rigid_config.integrator != gs.integrator.Euler and rigid_config.has_standalone_free_link):
                     if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                         is_midpoint_ang = True
                         is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
@@ -2411,7 +2416,19 @@ def kernel_compute_smooth_qacc(
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
-@reversed_with(is_backward=True)
+def reverse_integrate(dyn_state, dyn_info, rigid_info, rigid_config):
+    """Reverse kernel_integrate via the manual kernel on the standard fast path, else via Quadrants autodiff."""
+    if (
+        rigid_config.integrator == gs.integrator.approximate_implicitfast
+        and not rigid_config.has_standalone_free_link
+        and not rigid_config.use_hibernation
+    ):
+        kernel_manual_integrate_bw(dyn_state, dyn_info, rigid_info, rigid_config)
+    else:
+        kernel_integrate.grad(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
+
+
+@register_custom_backward(reverse_integrate)
 @qd.kernel(fastcache=True)
 def kernel_integrate(
     dyn_state: DynState,
@@ -2424,7 +2441,17 @@ def kernel_integrate(
     func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
-@reversed_with(is_backward=True)
+def reverse_forward_dynamics_without_qacc(dyn_state, island_state, dyn_info, rigid_info, rigid_config):
+    """Reverse kernel_forward_dynamics_without_qacc via the atomic-free manual kernel when hibernation is off."""
+    if not rigid_config.use_hibernation:
+        kernel_manual_forward_dynamics_without_qacc_bw(dyn_state, dyn_info, rigid_info, rigid_config)
+    else:
+        kernel_forward_dynamics_without_qacc.grad(
+            dyn_state, island_state, dyn_info, rigid_info, rigid_config, is_backward=True
+        )
+
+
+@register_custom_backward(reverse_forward_dynamics_without_qacc)
 @qd.kernel(fastcache=True)
 def kernel_forward_dynamics_without_qacc(
     dyn_state: DynState,

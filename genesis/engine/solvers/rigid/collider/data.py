@@ -197,6 +197,10 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     contact_data: ContactData
     # Input data for differentiable contact detection used in the backward pass
     diff_contact_input: DiffContactInput = field(shape=(RAW_CONTACTS, ENVS), labels=DIFF_CONTACTS)
+    # Compact worklist of non-plane contacts built by kernel_manual_narrowphase_plane_bw for the autodiff fallback
+    nonplane_counts: qd.Tensor = field(int, shape=(2,), labels=DIFF_CONTACTS)
+    nonplane_ref_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=DIFF_CONTACTS)
+    nonplane_other_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=DIFF_CONTACTS)
     work_queue: NarrowphaseWorkQueue
     contact_sort_key: qd.Tensor = field(float, shape=(RAW_CONTACTS, ENVS))
     # The order of the contacts follows their points (see 'ContactData')

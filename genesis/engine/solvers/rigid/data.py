@@ -657,6 +657,8 @@ class RigidConfig(Config):
     has_island_above_tile_cap: bool = False
     # Whether islands wider than island_tile_cap_last factor across SMs in multi-block kernels (see solve_decomposed)
     enable_multiblock_island_factor: bool = False
+    # Whether the scene holds any standalone 6-DOF free link eligible for midpoint integration (see func_integrate)
+    has_standalone_free_link: bool = True
 
     @property
     def rows_per_contact(self) -> int:

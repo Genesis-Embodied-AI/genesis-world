@@ -22,7 +22,6 @@ from genesis.utils.misc import (
     qd_destroy_data,
     qd_to_numpy,
     qd_to_torch,
-    qd_zero_grad,
     sanitize_index,
 )
 from genesis.utils.tools import StepTimer
@@ -106,10 +105,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._is_forward_ready = False
             for component in self._active_systems:
                 component.check_errno()
-            qd_zero_grad(self._differentiable_arrays)
-            # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
-                torch.mps.synchronize()
+            if not self._grads_zeroed:
+                self._zero_differentiable_grads()
+            self._grads_zeroed = False
 
         def end_backward_pass():
             # The errors the solvers flagged while replaying the rollout are raised once the pass is over
@@ -120,6 +118,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._requires_grad, on_pass_start=begin_backward_pass, on_pass_end=end_backward_pass
         )
         self._is_forward_ready = True
+        self._grads_zeroed = False
+        self._is_replay_nonlast_substep = False
+        self._diff_grad_views_all: list[torch.Tensor] = []
+        self._diff_grad_fallback: list = []
 
         # solvers
         self.rigid_solver = RigidSolver(self, options.rigid)
@@ -363,6 +365,18 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
             }.values()
         )
+        self._diff_grad_views_all = []
+        self._diff_grad_fallback = []
+        for array in self._differentiable_arrays:
+            if gs.use_zerocopy.is_supported:
+                try:
+                    self._diff_grad_views_all.append(qd_to_torch(array.grad, copy=False))
+                    continue
+                except ValueError:
+                    pass
+            self._diff_grad_fallback.append(array)
+        self._zero_differentiable_grads()
+        self._grads_zeroed = True
 
         # Active systems that actually report errors, and on CPU their zero-copy numpy views so 'step' skips
         # 'check_errno' while every env is clean.
@@ -419,15 +433,22 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
 
+    def _zero_differentiable_grads(self) -> None:
+        if self._diff_grad_views_all:
+            torch._foreach_zero_(self._diff_grad_views_all)
+        for array in self._diff_grad_fallback:
+            array.grad.fill(0.0)
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal and self._diff_grad_views_all:
+            torch.mps.synchronize()
+
     def _restart(self, envs_idx=None):
         """Restart the coupler and the autograd graph of the rollout."""
         self._coupler.reset(envs_idx=envs_idx)
 
-        # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
-        qd_zero_grad(self._differentiable_arrays)
-        # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
-            torch.mps.synchronize()
+        # The adjoints of the state start from zero, and a new rollout of the autograd graph begins.
+        if not self._grads_zeroed:
+            self._zero_differentiable_grads()
+            self._grads_zeroed = True
         self._rollout_graph.restart()
         self._is_forward_ready = True
         # The cursor counts the substeps since the last restart, the clock of each environment being its step count
@@ -639,11 +660,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             is_last_substep = i_substep == self._substeps - 1
             if not is_last_substep:
                 restore_checkpoints(substeps_checkpoints[i_substep])
-            with record.replaying(i_substep), LaunchRecorder() as recorder:
-                self.substep()
-                if is_last_substep and self.rigid_solver.is_active:
-                    self.rigid_solver.clear_external_force()
-            recorder.reverse()
+            self._is_replay_nonlast_substep = not is_last_substep
+            try:
+                with record.replaying(i_substep), LaunchRecorder() as recorder:
+                    self.substep()
+                    if is_last_substep and self.rigid_solver.is_active:
+                        self.rigid_solver.clear_external_force()
+                recorder.reverse()
+            finally:
+                self._is_replay_nonlast_substep = False
         self._cur_substep_global = substep_start
         self._steps.copy_(steps_start)
 
