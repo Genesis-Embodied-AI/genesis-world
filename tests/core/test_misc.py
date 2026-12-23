@@ -756,6 +756,58 @@ def test_gs_mesh_sample_point_cloud_wrapper():
 
 
 @pytest.mark.required
+def test_batched_reset_isolation(show_viewer):
+    N_ENVS = 32
+
+    scene = gs.Scene(
+        pbd_options=gs.options.PBDOptions(
+            lower_bound=(-0.2, -0.2, -0.2),
+            upper_bound=(0.2, 0.2, 0.2),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            rendered_envs_idx=(N_ENVS - 1,),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.45, -0.45, 0.28),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    # With 24 particles per side, both arrays exceed 4 MiB even in single precision
+    particles = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.24, 0.24, 0.24),
+        ),
+        material=gs.materials.PBD.Particle(
+            sampler="regular",
+        ),
+    )
+    scene.build(n_envs=N_ENVS)
+
+    pos = particles.get_particles_pos()
+    vel = torch.zeros_like(pos)
+    vel[-1, -1, 0] = 1.0
+    particles.set_particles_vel(vel)
+    # Exercise the build-time snapshot policy after making just one particle differ across environments
+    state = scene.sim.get_state(share_envs=True)
+
+    scene.step()
+    pos_after = particles.get_particles_pos()
+    vel_after = particles.get_particles_vel()
+    mask = torch.arange(N_ENVS, device=gs.device) % 2 == 0
+    scene.reset(envs_idx=mask)
+    assert_equal(particles.get_particles_pos(envs_idx=mask), pos[mask])
+    assert_equal(particles.get_particles_vel(envs_idx=mask), 0.0)
+    assert_equal(particles.get_particles_pos(envs_idx=~mask), pos_after[~mask])
+    assert_equal(particles.get_particles_vel(envs_idx=~mask), vel_after[~mask])
+
+    scene.reset(state)
+    assert_equal(particles.get_particles_pos(), pos)
+    assert_equal(particles.get_particles_vel(), vel)
+
+
+@pytest.mark.required
 def test_solver_state_change_trackers(show_viewer):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(

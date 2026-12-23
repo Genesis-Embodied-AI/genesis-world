@@ -1120,7 +1120,8 @@ class Scene(BuildableMixin, RBC):
                         self._init_state = state
                 self._sim.reset(state, envs_idx)
             else:
-                self._init_state = self._sim.get_state()
+                # Only the snapshot taken during the build is private to reset
+                self._init_state = self._sim.get_state(share_envs=self._sim.n_envs > 1)
             self._restart()
 
     def _restart(self, refresh_viewer=True):

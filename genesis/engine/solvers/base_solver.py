@@ -312,7 +312,7 @@ class CheckpointMixin:
         """
         gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
 
-    def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
+    def save_checkpoint(self, *, boundary_only: bool = False, share_envs: bool = False) -> SystemCheckpoint:
         """
         Return a checkpoint of the arrays this component holds, for 'load_checkpoint' to restore.
 
@@ -321,7 +321,7 @@ class CheckpointMixin:
         live: on the device as torch tensors when zero-copy views exist, which keeps a save and a restore within one
         process off the host, and as numpy arrays otherwise. A boundary checkpoint holds the state at the boundary of
         two steps alone, from which the backward pass of a recorded step replays it: no gradient, on the device whatever
-        the backend.
+        the backend. For the read-only initial state, 'share_envs' allows identical environments to share storage.
         """
         if not self.is_checkpointable:
             gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
@@ -372,15 +372,33 @@ class CheckpointMixin:
                     self._boundary_items.items_viewed.append(item)
                     self._boundary_items.views.append(view)
             if self._boundary_items.views:
-                # One fused copy of every array with a view, rather than one launch each
-                copies = [torch.empty_like(view) for view in self._boundary_items.views]
                 # The views read the arrays as the last kernel left them once it is done (see qd_to_torch)
                 if gs.backend == gs.metal:
                     qd.sync()
-                torch._foreach_copy_(copies, self._boundary_items.views)
+                views = self._boundary_items.views
+                if share_envs:
+                    views = views.copy()
+                    # A broadcast can prevent torch from fusing copies on reset. Only share large arrays, where
+                    # the memory savings justify the extra launches.
+                    words = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+                    for i, (item, view) in enumerate(zip(self._boundary_items.items_viewed, views, strict=True)):
+                        axis = item.envs_axis
+                        word = words.get(view.element_size())
+                        if axis is None or word is None or view.nbytes <= 4 * 1024**2 or view.shape[axis] < 2:
+                            continue
+                        # Compare bits once at build time. Floating-point equality would merge signed zeros.
+                        bits = view.view(word)
+                        first = bits.narrow(axis, 0, 1)
+                        if torch.equal(bits, first.expand_as(bits)):
+                            views[i] = view.narrow(axis, 0, 1)
+                # Copy the views in one call so torch can fuse compatible transfers
+                copies = [torch.empty_like(view) for view in views]
+                torch._foreach_copy_(copies, views)
                 # The copy reads the arrays on the torch stream, before the next kernel writes them (see qd_zero_grad)
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
+                if share_envs:
+                    copies = [value.expand_as(view) for value, view in zip(copies, self._boundary_items.views)]
                 arrays.update(zip([item.name for item in self._boundary_items.items_viewed], copies))
             items = self._boundary_items.items_copied
         else:
@@ -424,8 +442,8 @@ class CheckpointMixin:
             gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
         assert boundary_only or envs_idx is None
         if boundary_only:
-            # The arrays with a view are written back in one fused copy, from the copies 'save_checkpoint' made of them
-            # in this process, which spares checking them against the scene
+            # The arrays with a view come from a snapshot made in this process, so the restore can copy them
+            # together without checking them against the scene.
             items_mask = {}
             if envs_idx is not None:
                 # The saved arrays are written back whole through a mask of the selected environments along each
@@ -466,9 +484,12 @@ class CheckpointMixin:
         fill_data(items, arrays)
         return self._boundary_items.items if boundary_only else items
 
-    def get_state(self) -> SystemCheckpoint:
-        """Return the state the component holds between two steps, for 'set_state' to restore (see 'DataKind.STATE')."""
-        return self.save_checkpoint(boundary_only=True)
+    def get_state(self, *, share_envs: bool = False) -> SystemCheckpoint:
+        """Return the state the component holds between two steps, for 'set_state' to restore (see 'DataKind.STATE').
+
+        Reserve 'share_envs' for read-only snapshots (see 'save_checkpoint').
+        """
+        return self.save_checkpoint(boundary_only=True, share_envs=share_envs)
 
     def set_state(
         self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None

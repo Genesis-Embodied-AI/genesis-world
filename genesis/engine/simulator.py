@@ -684,10 +684,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     # --------------------------------------- io -----------------------------------------
     # ------------------------------------------------------------------------------------
 
-    def get_state(self) -> SimState:
-        """Return the state the simulation stands in, for 'reset' to restore (see 'Solver.get_state')."""
+    def get_state(self, *, share_envs: bool = False) -> SimState:
+        """Return the state the simulation stands in, for 'reset' to restore (see 'Solver.get_state').
+
+        With 'share_envs', treat the state as read-only. Identical arrays can share storage across environments.
+        """
         solvers_state = {
-            type(system).__name__: system.get_state() for system in self._active_systems if system.is_checkpointable
+            type(system).__name__: system.get_state(share_envs=share_envs)
+            for system in self._active_systems
+            if system.is_checkpointable
         }
         return SimState(self.scene, self.cur_step_global, solvers_state)
 
