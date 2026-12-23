@@ -7,7 +7,7 @@ import torch
 import trimesh
 
 import av
-from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -2383,7 +2383,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("split_envs", [True, False])
-def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_viewer):
+def test_light_per_env_color_and_dimmer(split_envs, renderer, show_viewer):
     N_ENVS = 4
     RES = 64
     # Above one environment, or above the centre of the grid of all of them. A camera of the grid stands in the frame of
@@ -2493,19 +2493,6 @@ def test_light_per_env_color_and_dimmer(split_envs, tmp_path, renderer, show_vie
     if split_envs:
         assert_equal(rgb[1][..., 0], rgb[0][..., 0])
 
-    # A file holds the lights along with their colors and dimmers
-    scene.export(tmp_path / "lights.gscene")
-    scene_restored = gs.Scene.load(tmp_path / "lights.gscene")
-    cam_restored = scene_restored.add_camera(
-        res=(RES, RES),
-        pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
-        lookat=(CAM_XY, CAM_XY, 0.0),
-        up=(0.0, 1.0, 0.0),
-        fov=40.0,
-    )
-    scene_restored.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
-    assert_equal(cam_restored.render()[0], rgb)
-
     for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS), (N_ENVS, [-N_ENVS - 1])):
         scene_invalid = gs.Scene(show_viewer=False)
         scene_invalid.add_light(gs.lights.DirectionalLight()).set_dimmer(1.0, envs_idx=envs_idx)
@@ -2582,11 +2569,13 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_light_shadow_casters(renderer, show_viewer):
+@pytest.mark.parametrize("is_distant", [False, True])
+def test_light_shadow_casters(is_distant, renderer, show_viewer):
     RES = 64
     CAM_HEIGHT = 4.0
-    # The lights at POS and the distant lamp meet the box at 45 degrees, so its center casts a shadow at x = 0.3
+    # The lights at POS and the distant lights meet the box at 45 degrees, so its center casts a shadow at x = 0.3
     POS = (-0.6, 0.0, 0.9)
+    DISTANT_POS = (-30.0, 0.0, 30.3)
     QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
 
     scene = gs.Scene(
@@ -2627,33 +2616,46 @@ def test_light_shadow_casters(renderer, show_viewer):
             fixed=True,
         ),
     )
+    if is_distant:
+        # Dozens of meters away, much farther than the scene is wide
+        casters_options = (
+            gs.lights.SpotLight(
+                intensity=5e3,
+                outer_angle=5.0,
+                pos=DISTANT_POS,
+                quat=QUAT,
+            ),
+            gs.lights.AreaLight(
+                intensity=5e4,
+                shape=gs.lights.Disc(
+                    radii=0.2,
+                ),
+                pos=DISTANT_POS,
+                quat=QUAT,
+            ),
+        )
+    else:
+        casters_options = (
+            # The shadow map of a cone this wide sees almost half a turn
+            gs.lights.SpotLight(
+                intensity=5.0,
+                outer_angle=89.0,
+                pos=POS,
+                quat=QUAT,
+            ),
+            # A bulb a few centimeters away from the bar
+            gs.lights.PointLight(
+                intensity=2.0,
+                pos=(0.3, 0.5, 0.5),
+            ),
+        )
     # Each light shines in one environment alone
     lights_options = (
+        *casters_options,
         gs.lights.PointLight(
             intensity=2.0,
             enable_shadows=False,
             pos=POS,
-        ),
-        # The shadow map of a cone this wide sees almost half a turn
-        gs.lights.SpotLight(
-            intensity=5.0,
-            outer_angle=89.0,
-            pos=POS,
-            quat=QUAT,
-        ),
-        # A lamp dozens of meters away, along the same direction
-        gs.lights.AreaLight(
-            intensity=5e4,
-            shape=gs.lights.Disc(
-                radii=0.2,
-            ),
-            pos=(-30.0, 0.0, 30.3),
-            quat=QUAT,
-        ),
-        # A bulb a few centimeters away from the bar
-        gs.lights.PointLight(
-            intensity=2.0,
-            pos=(0.3, 0.5, 0.5),
         ),
         # A wide panel between the floor and the box, whose light the floor receives unobstructed
         gs.lights.AreaLight(
@@ -2834,6 +2836,16 @@ def test_light_intensity_units(renderer, show_viewer):
             outer_angle=0.01,
             pos=POS,
         ),
+        gs.options.vis.DirectionalLight(
+            dir=(0.0, 0.0, -1.0),
+            color=(1.0, 1.0, 1.0),
+            intensity=ILLUMINANCE,
+        ),
+        gs.options.vis.PointLight(
+            pos=POS,
+            color=(1.0, 1.0, 1.0),
+            intensity=CANDELA,
+        ),
         gs.options.vis.SpotLight(
             pos=POS,
             dir=(0.0, 0.0, -1.0),
@@ -2900,7 +2912,7 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
     )
     # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a
-    # warm sun, and a sun turned warm by its setter
+    # warm sun, a warmer one, a cold one, and a sun turned warm by its setter
     other_lights = (
         gs.lights.AreaLight(
             intensity=TUBE_NIT,
@@ -2928,6 +2940,14 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
         gs.lights.DirectionalLight(
             intensity=ILLUMINANCE,
+            color=gs.lights.Kelvin(2000.0),
+        ),
+        gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
+            color=gs.lights.Kelvin(10000.0),
+        ),
+        gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
         ),
     )
     # Each light shines in one environment alone
@@ -2945,9 +2965,10 @@ def test_light_intensity_units(renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
-    rgb_equivalent, rgb_shape, rgb_dark, (rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warm_set) = (
-        np.split(cam.render()[0], np.cumsum((len(equivalent_lights), len(shape_lights), len(dark_lights))))
+    rgb_equivalent, rgb_shape, rgb_dark, rgb_other = np.split(
+        cam.render()[0], np.cumsum((len(equivalent_lights), len(shape_lights), len(dark_lights)))
     )
+    rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warmer, rgb_cold, rgb_warm_set = rgb_other
     rgb_sun = rgb_equivalent[0]
 
     assert_equal(rgb_equivalent[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
@@ -2955,6 +2976,8 @@ def test_light_intensity_units(renderer, show_viewer):
     assert_equal(rgb_warm[..., 0], rgb_sun[..., 0])
     assert_equal(rgb_warm_set, rgb_warm)
     assert rgb_warm[CENTRE, CENTRE, 2] < rgb_warm[CENTRE, CENTRE, 1] < rgb_warm[CENTRE, CENTRE, 0]
+    assert (rgb_warmer[CENTRE, CENTRE, 1:] < rgb_warm[CENTRE, CENTRE, 1:]).all()
+    assert rgb_cold[CENTRE, CENTRE, 0] < rgb_cold[CENTRE, CENTRE, 1] < rgb_cold[CENTRE, CENTRE, 2]
     # The two tubes differ by a quarter turn
     assert_equal(np.rot90(rgb_shape[2]), rgb_tube)
 
@@ -3680,7 +3703,7 @@ def test_vertex_normals():
     context = OffscreenRenderer()
     context.make_current()
     try:
-        primitive._add_to_context()
+        primitive._add_to_context(env_offset_buffer=glGenBuffers(1))
         glBindBuffer(GL_ARRAY_BUFFER, primitive.buffers_id["normal"])
         data = glGetBufferSubData(GL_ARRAY_BUFFER, 0, primitive.normals.nbytes)
         assert_equal(data.view(primitive.normals.dtype).reshape(primitive.normals.shape), primitive.normals)

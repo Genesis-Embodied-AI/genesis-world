@@ -109,11 +109,6 @@ class Scene:
         return {node.mesh for node in self.mesh_nodes}
 
     @property
-    def lights(self):
-        """set of Light : The lights of the scene."""
-        return {node.light for node in self.light_nodes}
-
-    @property
     def main_camera_node(self):
         """Node : The node of the camera that the scene is rendered from."""
         return self._main_camera_node

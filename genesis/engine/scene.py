@@ -136,10 +136,11 @@ class TrajectorySource(NamedTuple):
 
 
 def description_digest(desc: SceneDescription) -> str:
-    """Digest what a description states of the physics: its entities, its sensors and every option group but the visual
-    ones, which 'Scene.load' replaces. The lights are left out as visual too. Two scenes sharing the digest allocate the
-    same state, so a record of one restores into the other. The Genesis version and sources are left out, so a record
-    survives the code moving on.
+    """Digest what a description states of the physics.
+
+    The digest covers the entities, the sensors and every option group but the visual ones, which 'Scene.load' replaces.
+    It leaves the lights out as visual too. Two scenes sharing the digest allocate the same state, so a record of one
+    restores into the other. The Genesis version and sources are left out, so a record survives the code moving on.
 
     The digest exports the description in memory, meshes included, so a scene takes it on its first save or restore
     and keeps it, and a trajectory takes it once when opened.

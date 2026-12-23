@@ -258,7 +258,7 @@ class Primitive:
         glBindVertexArray(0)
         self._remove_from_context()
 
-    def _add_to_context(self, env_offset_buffer=None):
+    def _add_to_context(self, env_offset_buffer):
         """Upload the primitive to the GL context.
 
         The instance offset attribute reads 'env_offset_buffer' (see 'JITRenderer.env_offset_buffer').
@@ -308,21 +308,20 @@ class Primitive:
         # points at its rows of the instance buffer (see 'JITRenderer.instances_pose')
         self._inst_attr_start = location
 
-        if env_offset_buffer is not None:
-            glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
-            glEnableVertexAttribArray(location + 4)
-            if self.is_env_instanced:
-                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, ctypes.c_void_p(FLOAT_SZ * 4))
-                glVertexAttribDivisor(location + 4, 1)
-            else:
-                # Every instance is in one environment, or in none for a primitive drawn as is in every environment:
-                # the attribute starts at its row and advances past the last instance only, so that every instance
-                # reads that same row
-                n_instances = 1 if self.poses is None else len(self.poses)
-                env_row = 0 if self.env_idx is None else self.env_idx + 1
-                env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * env_row)
-                glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, env_offset)
-                glVertexAttribDivisor(location + 4, max(n_instances, 1))
+        glBindBuffer(GL_ARRAY_BUFFER, env_offset_buffer)
+        glEnableVertexAttribArray(location + 4)
+        if self.is_env_instanced:
+            glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, ctypes.c_void_p(FLOAT_SZ * 4))
+            glVertexAttribDivisor(location + 4, 1)
+        else:
+            # Every instance is in one environment, or in none for a primitive drawn as is in every environment:
+            # the attribute starts at its row and advances past the last instance only, so that every instance
+            # reads that same row
+            n_instances = 1 if self.poses is None else len(self.poses)
+            env_row = 0 if self.env_idx is None else self.env_idx + 1
+            env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * env_row)
+            glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, env_offset)
+            glVertexAttribDivisor(location + 4, max(n_instances, 1))
 
         if self.inst_tints is not None:
             tint_buffer = glGenBuffers(1)
