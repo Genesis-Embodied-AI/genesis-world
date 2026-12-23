@@ -14,8 +14,6 @@ from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAP
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils.data import (
-    INITIAL_KINDS,
-    STATE_KINDS,
     ArrayItem,
     DataItem,
     DataKind,
@@ -54,7 +52,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, Subscriber, check_state_invalidation, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -390,13 +388,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # Arrays keep their storage after build. A fresh scene may restore a sensor before its first save.
         for system in self.checkpoint_systems.values():
             if system.is_checkpointable:
-                boundary = BoundaryItems(system.data)
-                initial = boundary
-                omitted = [item for item in boundary.items if item.kind == DataKind.WARM_START]
-                if omitted:
-                    initial = BoundaryItems(item for item in boundary.items if item.kind in INITIAL_KINDS)
-                    check_state_invalidation(initial.items, omitted)
-                system._boundary_items = {INITIAL_KINDS: initial, STATE_KINDS: boundary}
+                system._boundary_items = BoundaryItems(system.data)
 
         self._is_built = True
 
@@ -653,7 +645,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 self.substep()
             self._cur_substep_global += 1
             substeps_checkpoints.append(
-                [(solver, solver.save_checkpoint(kinds=STATE_KINDS)) for solver in differentiable_solvers]
+                [(solver, solver.save_checkpoint(boundary_only=True)) for solver in differentiable_solvers]
             )
         for i_substep in reversed(range(self._substeps)):
             self._cur_substep_global = substep_start + i_substep
@@ -933,7 +925,7 @@ class StepOperation(Operation):
 
     def forward(self) -> tuple[torch.Tensor, ...]:
         self._checkpoints = [
-            solver.save_checkpoint(kinds=STATE_KINDS) for solver in self._sim._active_solvers if solver.requires_grad
+            solver.save_checkpoint(boundary_only=True) for solver in self._sim._active_solvers if solver.requires_grad
         ]
         self._sim._step(self._record)
         return ()
@@ -949,10 +941,10 @@ class StepOperation(Operation):
             if not solver.requires_grad:
                 continue
             grads = [
-                *solver._boundary_items[STATE_KINDS].grads,
+                *solver._boundary_items.grads,
                 *[
                     qd_to_torch(item.array.grad, transpose=True)[..., None]
-                    for item in solver._boundary_items[STATE_KINDS].items_grad_copied
+                    for item in solver._boundary_items.items_grad_copied
                 ],
             ]
             if grads:

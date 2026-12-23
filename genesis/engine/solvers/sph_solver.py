@@ -1,4 +1,5 @@
 import math
+import weakref
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar
 
@@ -12,7 +13,7 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import SPHEntity
 from genesis.engine.entities.sph_entity import SPHEntityDescription
 from genesis.engine.materials import SPH
-from genesis.engine.state_change import StateChange, no_read_guard
+from genesis.engine.state_change import Selection, StateChange
 from genesis.options.solvers import SPHOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, eoa, field, is_opted_in, iter_data
@@ -49,27 +50,25 @@ DFSPH_ATOMIC = "dfsph_atomic"
 
 
 class SPHParticles(ParticlesState):
-    """
-    Runtime state of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
+    """State of the SPH particles, including the pressure carried over from the previous DFSPH density solve."""
 
-    `p` is the pressure, which the density solve of divergence-free smoothed particle hydrodynamics (DFSPH) carries over
-    from one substep to the next, `dfsph_factor` the factor of its divergence and density solves, and `dfsph_source`
-    their source term, the positive rate of change of the relative density in the divergence solve and the relative
-    density predicted at the end of the substep in the density solve.
-    """
-
-    # The substep computes them at the positions it starts from, which it moves afterward
-    acc: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
-    rho: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     p: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
-    dfsph_factor: qd.Tensor = field(float, kind=DataKind.SCRATCH)
-    dfsph_source: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
 
 
-class SPHSortedParticles(SPHParticles, kind=DataKind.SCRATCH):
-    # Sorting copies pressure from the live particles before each solve.
+class SPHSortedParticles(ParticlesState, kind=DataKind.SCRATCH):
+    """Particles in hash cell order for the current substep.
+
+    The divergence and density solves share a diagonal factor. Their source is the positive rate of change of the
+    relative density for divergence and the predicted relative density at the end of the substep for density.
+    """
+
+    acc: qd.Tensor = field((float, 3))
+    rho: qd.Tensor = field(float)
     p: qd.Tensor = field(float)
+    dfsph_factor: qd.Tensor = field(float)
+    dfsph_source: qd.Tensor = field(float)
+    is_active: qd.Tensor = field(bool)
 
 
 class SPHParticlesInfo(ParticlesInfo):
@@ -218,6 +217,7 @@ class SPHConfig(Config):
 
 class SPHSolver(ParticleSolver):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.SPH
+    items_args = ("particles_idx",)
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
@@ -359,20 +359,38 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
 
         if self.is_active:
             sph_state = self.sph_state
+            solver = weakref.proxy(self)
 
-            def reset_pressure(envs_mask: torch.Tensor | None = None) -> None:
+            def reset_pressure(selections: tuple[Selection, ...] | None) -> None:
+                # The pressure belongs to a particle's previous neighborhood. An edit leaves disconnected pools alone.
                 if gs.use_zerocopy:
-                    mask = indices_to_mask(envs_mask)
                     pressure = qd_to_torch(sph_state.particles.p, transpose=True, copy=False)
-                    assign_indexed_tensor(pressure, mask, value=0.0)
-                    if gs.backend == gs.metal:
-                        torch.mps.synchronize()
-                    return
-                if envs_mask is None:
-                    envs_mask = torch.ones(sph_state.particles.p.shape[1], dtype=torch.bool, device=gs.device)
-                kernel_reset_pressure(envs_mask, sph_state)
+                for envs_idx, items in selections or (Selection(None, None),):
+                    particles_idx = None
+                    if items:
+                        ((_, particles_idx),) = items
+                    if gs.use_zerocopy:
+                        mask = indices_to_mask(envs_idx, particles_idx, pair_rows=True)
+                        assign_indexed_tensor(pressure, mask, value=0.0)
+                    elif particles_idx is None:
+                        envs_mask = torch.zeros(solver.n_envs_, dtype=torch.bool, device=gs.device)
+                        assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), value=True)
+                        kernel_reset_pressure(envs_mask, sph_state)
+                    else:
+                        _, particles_idx, envs_idx = solver._sanitize_io_variables(
+                            None,
+                            particles_idx,
+                            solver.n_particles,
+                            "particles_idx",
+                            envs_idx if solver.n_envs else None,
+                            batched_idx=True,
+                            skip_allocation=True,
+                        )
+                        kernel_clear_particles_pressure(particles_idx, envs_idx, sph_state)
+                if gs.use_zerocopy and gs.backend == gs.metal:
+                    torch.mps.synchronize()
 
-            self.changelog.register_refresh(reset_pressure)
+            self.changelog.register_refresh(reset_pressure, report_items=True)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------
@@ -457,16 +475,6 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
         yield from iter_data(self, "sph_info")
         yield from iter_data(self, "sph_state")
         yield from iter_data(self, "sph_config")
-
-    # ------------------------------------------------------------------------------------
-    # --------------------------------------- io -----------------------------------------
-    # ------------------------------------------------------------------------------------
-
-    def _reset_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor, reset_deformation: bool) -> None:
-        # The setter already knows which particles moved. Refreshing the whole environment here would also
-        # clear the pressure of particles in disconnected pools.
-        with no_read_guard():
-            kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -816,18 +824,6 @@ def func_for_all_neighbors(
                     func_task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
 
 
-@qd.func
-def func_copy_particle(i_p_src: int, i_p_dst: int, i_b: int, particles_src: SPHParticles, particles_dst: SPHParticles):
-    """Copy the dynamic state of a particle onto a slot of the same environment, its activity aside."""
-    particles_dst.pos[i_p_dst, i_b] = particles_src.pos[i_p_src, i_b]
-    particles_dst.vel[i_p_dst, i_b] = particles_src.vel[i_p_src, i_b]
-    particles_dst.acc[i_p_dst, i_b] = particles_src.acc[i_p_src, i_b]
-    particles_dst.rho[i_p_dst, i_b] = particles_src.rho[i_p_src, i_b]
-    particles_dst.p[i_p_dst, i_b] = particles_src.p[i_p_src, i_b]
-    particles_dst.dfsph_factor[i_p_dst, i_b] = particles_src.dfsph_factor[i_p_src, i_b]
-    particles_dst.dfsph_source[i_p_dst, i_b] = particles_src.dfsph_source[i_p_src, i_b]
-
-
 @qd.kernel(fastcache=True)
 def kernel_reorder_particles(sph_state: SPHState):
     """Sort the particles by the cell of the hash grid they lie in, into the copies the substep runs on."""
@@ -841,7 +837,9 @@ def kernel_reorder_particles(sph_state: SPHState):
         sph_state.particles_reordered.is_active[i_p_, i_b] = is_active
         if is_active:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            func_copy_particle(i_p, i_p_, i_b, sph_state.particles, sph_state.particles_reordered)
+            sph_state.particles_reordered.pos[i_p_, i_b] = sph_state.particles.pos[i_p, i_b]
+            sph_state.particles_reordered.vel[i_p_, i_b] = sph_state.particles.vel[i_p, i_b]
+            sph_state.particles_reordered.p[i_p_, i_b] = sph_state.particles.p[i_p, i_b]
 
 
 @qd.kernel(fastcache=True)
@@ -852,7 +850,9 @@ def kernel_copy_from_reordered(sph_state: SPHState):
     ):
         if sph_state.particles_reordered.is_active[i_p_, i_b]:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            func_copy_particle(i_p_, i_p, i_b, sph_state.particles_reordered, sph_state.particles)
+            sph_state.particles.pos[i_p, i_b] = sph_state.particles_reordered.pos[i_p_, i_b]
+            sph_state.particles.vel[i_p, i_b] = sph_state.particles_reordered.vel[i_p_, i_b]
+            sph_state.particles.p[i_p, i_b] = sph_state.particles_reordered.p[i_p_, i_b]
 
 
 @qd.func

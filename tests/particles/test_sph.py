@@ -340,6 +340,10 @@ def test_dfsph_resting_liquid_stability(show_viewer):
         ),
         material=gs.materials.SPH.Liquid(),
     )
+    drop = scene.add_entity(
+        morph=gs.morphs.Box(pos=(0.0, 0.0, 0.4), size=(0.04, 0.04, 0.04)),
+        material=gs.materials.SPH.Liquid(sampler="regular"),
+    )
     scene.build(n_envs=2)
 
     # The liquid starts at rest at its rest density, so its particles only move as it settles under its own weight. The
@@ -353,6 +357,8 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     # Start the first column from rest. The second keeps the pressure supporting its weight.
     settled = scene.get_state()
     scene.reset(envs_idx=0)
+    # Editing a detached drop must neither cancel the pending reset of the first column nor disturb the second.
+    drop.set_particles_active(True)
     scene.step()
     assert_equal(liquid.get_particles_vel(envs_idx=0), first_velocity)
     velocity = liquid.get_particles_vel(envs_idx=1)

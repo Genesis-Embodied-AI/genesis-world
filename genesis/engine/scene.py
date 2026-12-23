@@ -67,7 +67,7 @@ from genesis.recorders.trajectory import Trajectory, save_checkpoint
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils import serialization
-from genesis.utils.data import INITIAL_KINDS, Namespace, namespace
+from genesis.utils.data import Namespace, namespace
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME, pixel_less_textures
 from genesis.utils.tools import RunningMean
@@ -1059,7 +1059,7 @@ class Scene(BuildableMixin, RBC):
                 # On a fresh reset the configuration invalidates the omitted warm starts. Sensors initialize their
                 # caches and sample their own calibration.
                 solvers = {
-                    type(system).__name__: system.save_checkpoint(kinds=INITIAL_KINDS)
+                    type(system).__name__: system._boundary_items.save(initial=True)
                     for system in (*self._sim.active_solvers, self._sim.coupler)
                     if system.is_checkpointable
                 }

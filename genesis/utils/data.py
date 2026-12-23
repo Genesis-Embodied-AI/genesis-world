@@ -827,7 +827,7 @@ class DataKind(IntEnum):
     """A model parameter that can change after build."""
 
     STATE = 2
-    """Values that specify the initial conditions or inputs of a step."""
+    """Initial conditions and inputs of a step. A change of geometry or dynamics leaves these values valid."""
 
     DERIVED = 3
     """Recomputed from the model and state before use if omitted from a recording."""
@@ -836,14 +836,12 @@ class DataKind(IntEnum):
     """Written before it is read within a step."""
 
     WARM_START = 5
-    """Values carried over from a previous step. A fresh start obtains them from their registered refresh. Resuming a
-    saved step restores them exactly because they can affect its result.
+    """Values carried over from a previous step, invalidated by changes in geometry, dynamics or both. A fresh start
+    obtains them from their registered refresh. Resuming a saved step restores them exactly.
     """
 
 
-INITIAL_KINDS = frozenset((DataKind.STATE,))
-STATE_KINDS = INITIAL_KINDS | {DataKind.WARM_START}
-CHECKPOINT_KINDS = STATE_KINDS | {DataKind.INFO, DataKind.DERIVED}
+CHECKPOINT_KINDS = frozenset((DataKind.INFO, DataKind.STATE, DataKind.WARM_START, DataKind.DERIVED))
 
 
 class ArrayItem(NamedTuple):

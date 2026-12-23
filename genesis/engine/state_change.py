@@ -27,7 +27,7 @@ from quadrants.lang import impl
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
-from genesis.utils.data import STATE_KINDS, ArrayItem, DataItem, DataKind
+from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import indices_to_mask
 
@@ -63,13 +63,13 @@ _N_FIXED_ENTRIES = _ANY_STATE + 1
 # The categories a commit changes in every environment, every array of the state being written (see 'ChangeLog.commit')
 _COMMIT_CHANGES = frozenset((StateChange.GEOMETRY, StateChange.DYNAMICS, _ANY_STATE))
 
-# The selections of environments a category keeps before counting as changed in every environment (see '_Counters')
+# Limit the selections retained across steps. A commit drops geometry and dynamics selections itself.
 _MAX_SELECTIONS = 32
 
 # The kinds of the arrays a change log tracks: the state, the model and what is computed from them, the derived arrays
 # and the scratch ones (see 'scoped_kind').
 _COMPUTED_KINDS = (DataKind.DERIVED, DataKind.SCRATCH)
-_TRACKED_KINDS = (DataKind.INFO, *STATE_KINDS, *_COMPUTED_KINDS)
+_TRACKED_KINDS = (DataKind.INFO, DataKind.STATE, DataKind.WARM_START, *_COMPUTED_KINDS)
 
 
 class REFRESH_POLICY(enum.Enum):
@@ -151,9 +151,9 @@ class _Counters:
     A change of every environment and item stamps the counters with the clock of the change log and drops the
     selections recorded before it. Any other change appends its selection as given, which a tracker resolves on the
     device as it is read, so that a setter does no work on the device. A change naming no item, or of a category no
-    tracker reporting the items follows, keeps its environments alone in place of a selection. Past a few selections,
-    every environment and item counts as changed. The selections dropped are counted, so that a tracker finds where it
-    left off.
+    tracker reporting the items follows, keeps its environments alone in place of a selection. A category cleared at
+    each commit keeps every selection until then. Widening a partial write can discard a valid warm start in another
+    environment. The selections dropped are counted, so that a tracker finds where it left off.
     """
 
     __slots__ = ("all_clock", "selections", "n_dropped", "is_items_reported")
@@ -209,11 +209,7 @@ class Tracker:
                     assert tracked is not None and tracked[0] is log, "A tracker follows arrays of its change log."
                     tracked_list.append(tracked[1])
             tracked_items = tuple(dict.fromkeys(tracked_list))
-        log._follow(tracked_items)
-        if report_items:
-            log._is_items_recorded = True
-            for change in tracked_items:
-                log._counters[change].is_items_reported = True
+        log._follow(tracked_items, report_items=report_items)
         # Each tracked category or array entry and whether a commit changes it (see 'ChangeLog.commit')
         self._items = tuple((change, follow_commits and change in _COMMIT_CHANGES) for change in tracked_items)
         # The clock of the change log, and per item the number of selections recorded, dropped ones included, as
@@ -476,15 +472,15 @@ class _Invalidation:
                 return True
         return False
 
-    def envs_stale(self, log: "ChangeLog") -> torch.Tensor | None:
-        """Return the mask of stale environments, None for every environment, assuming 'is_stale' holds."""
+    def stale_selections(self, log: "ChangeLog") -> list[Selection | IndexType] | None:
+        """Return the writes that invalidated this array, None for every item in every environment."""
         self._sync_commit(log)
         if self.is_all_stale:
             return None
         selections = self.mark.changed_selections(log, self.changes)
-        if selections is None:
-            return None
-        return _selections_mask(log.n_envs, selections, log._true, self.stale_mask)
+        if selections is not None and self.stale_mask is not None:
+            selections.append(self.stale_mask)
+        return selections
 
     def mark_fresh(self, log: "ChangeLog", envs_idx: IndexType | None, was_stale: bool) -> None:
         """Record that a write or a refresh updated this array in the given environments."""
@@ -496,7 +492,8 @@ class _Invalidation:
             and _refresh_depth == 0
             and not any(envs_idx is envs_all for envs_all in log._envs_idx_all)
         ):
-            stale = self.envs_stale(log)
+            selections = self.stale_selections(log)
+            stale = None if selections is None else _selections_mask(log.n_envs, selections, log._true)
             pending = ~_selections_mask(log.n_envs, (envs_idx,), log._true)
             if stale is not None:
                 pending &= stale
@@ -707,6 +704,7 @@ class _StateRefresh:
     policy: REFRESH_POLICY
     entries: tuple[int, ...]
     tracker: Tracker | None
+    report_items: bool
     is_marked: bool = False
     # Repeated marks need no further EXPLICIT refresh until a write changes one of these versions.
     versions: tuple[int, ...] | None = None
@@ -715,8 +713,8 @@ class _StateRefresh:
 class ChangeLog:
     """Record changes to one trackable and maintain the freshness of its arrays.
 
-    Each write advances the log clock and stamps the affected arrays and change categories. The log keeps a bounded
-    history of partial writes. Trackers resolve the selections on the device when a consumer asks for them.
+    Each write advances the log clock and stamps the affected arrays and change categories. The log keeps partial
+    writes to the state until the next commit. Trackers resolve the selections on the device when a consumer asks.
 
     Parameters
     ----------
@@ -813,7 +811,7 @@ class ChangeLog:
         for item in items:
             if not isinstance(item, ArrayItem) or item.kind not in _TRACKED_KINDS or item.name.endswith(".grad"):
                 continue
-            if item.kind in STATE_KINDS and item.change is None and item.invalidated_by is None:
+            if item.kind == DataKind.STATE and item.change is None and item.invalidated_by is None:
                 continue
             # A torch tensor, such as the step counts of the simulator, is no quadrants array, and an array several
             # items reach is tracked once.
@@ -842,7 +840,9 @@ class ChangeLog:
         self._invalidations_applied_at = -1
         self._set_readers()
 
-    def register_refresh(self, refresh: Callable[..., None], *, tracker: Tracker | None = None) -> None:
+    def register_refresh(
+        self, refresh: Callable[..., None], *, tracker: Tracker | None = None, report_items: bool = False
+    ) -> None:
         """Make a function bring some stale arrays to their valid value, from the current data alone, as they are read.
 
         A function that writes derived arrays refreshes them from their sources (see 'is_fresh'). It may also normalize
@@ -861,6 +861,9 @@ class ChangeLog:
         tracker : Tracker | None, optional
             A tracker of item writes in this log selects TRACKED. It must ignore commits. Without a tracker, state
             fields that declare 'invalidated_by' select INVALIDATION and the others select EXPLICIT. Defaults to None.
+        report_items : bool, optional
+            Pass the selections of the invalidating writes to an INVALIDATION refresh as a tuple of 'Selection',
+            preserving the items selected within each environment. Defaults to False.
         """
         refresh = _weakly_bound(refresh)
         fn, objects = _bound_objects(refresh)
@@ -868,7 +871,9 @@ class ChangeLog:
         written = [entry for log, entry in _resolve_paths(access.paths_written, objects) if log is self]
         entries = tuple(entry for entry in written if self._entries_meta[entry].kind in _COMPUTED_KINDS)
         if not entries:
-            entries = tuple(entry for entry in written if self._entries_meta[entry].kind in STATE_KINDS)
+            entries = tuple(
+                entry for entry in written if self._entries_meta[entry].kind in (DataKind.STATE, DataKind.WARM_START)
+            )
             assert entries, "A refresh writes no tracked array."
             if tracker is not None:
                 assert tracker._log is self, "A refresh of the state of the items takes a tracker of its change log."
@@ -883,7 +888,8 @@ class ChangeLog:
             else:
                 policy = REFRESH_POLICY.EXPLICIT
             state_refresh_idx = len(self._state_refreshes)
-            self._state_refreshes.append(_StateRefresh(refresh, policy, entries, tracker))
+            assert not report_items or policy is REFRESH_POLICY.INVALIDATION
+            self._state_refreshes.append(_StateRefresh(refresh, policy, entries, tracker, report_items))
             log_ref, launch_tracker = weakref.ref(self), _LAUNCH_TRACKER
 
             # A direct read in an untracked block takes the arrays as they stand, while a refresh in that block brings
@@ -903,6 +909,8 @@ class ChangeLog:
                         "A state refresh cannot mix INVALIDATION and EXPLICIT fields."
                     )
                     meta.invalidation = _Invalidation(meta.invalidated_by, self)
+                    if report_items:
+                        self._follow(meta.invalidated_by, report_items=True)
                 if policy is not REFRESH_POLICY.EXPLICIT:
                     for array in meta.arrays:
                         _ARRAY_READERS[array] = read
@@ -915,12 +923,13 @@ class ChangeLog:
             for owners_writes in _METHODS_WRITES:
                 owners_writes.clear()
             return
-        assert tracker is None, "A refresh of derived arrays follows the arrays they are computed from."
+        assert tracker is None and not report_items, "A refresh of derived arrays follows its sources."
         # A derived refresh treats state writes as normalization and would bypass per-environment invalidation.
         entries_dependent = tuple(
             entry
             for entry in written
-            if self._entries_meta[entry].kind in STATE_KINDS and self._entries_meta[entry].invalidated_by is not None
+            if self._entries_meta[entry].kind in (DataKind.STATE, DataKind.WARM_START)
+            and self._entries_meta[entry].invalidated_by is not None
         )
         assert not entries_dependent, (
             f"The refresh '{fn.__qualname__}' writes the derived arrays "
@@ -1070,25 +1079,34 @@ class ChangeLog:
         elif policy is REFRESH_POLICY.EXPLICIT or self._invalidations_applied_at == self._clock:
             return
         else:
-            # The callback updates all its outputs together, so it takes the union of their stale environments.
+            # One write can invalidate several outputs of this refresh. They reference the same selection, so process
+            # it once without comparing index tensors on the device.
+            selections: dict[int, Selection | IndexType] | None = {}
             for entry in state_refresh.entries:
                 invalidation = self._entries_meta[entry].invalidation
                 if not invalidation.is_stale(self):
                     continue
-                stale = invalidation.envs_stale(self)
+                stale = invalidation.stale_selections(self)
                 if stale is None:
-                    mask = None
+                    selections = None
                     break
-                mask = stale if mask is None else mask | stale
+                selections.update((id(selection), selection) for selection in stale)
+            if selections is None:
+                args = (None,)
+            elif not selections:
+                return
+            elif state_refresh.report_items:
+                items = tuple(
+                    item if isinstance(item, Selection) else Selection(item, None) for item in selections.values()
+                )
+                args = (items,)
             else:
-                if mask is None:
-                    return
-            # Autodiff on another tape requires a full launch. A recorded refresh retains its mask for replay.
-            if mask is not None and recording is None and impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER):
-                mask = None
-            if mask is not None and gs.backend == gs.metal:
-                torch.mps.synchronize()
-            args = (mask,)
+                # A recorded refresh retains its mask for replay. Autodiff on another tape requires a full launch.
+                if recording is not None or impl.get_runtime().target_tape in (None, _LAUNCH_TRACKER):
+                    mask = _selections_mask(self.n_envs, selections.values(), self._true)
+                if mask is not None and gs.backend == gs.metal:
+                    torch.mps.synchronize()
+                args = (mask,)
 
         with _refreshing_state():
             if recording is not None:
@@ -1579,7 +1597,12 @@ class ChangeLog:
         clock = self._clock
         # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
         # None does.
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
+        if (
+            self._call_items is None
+            and isinstance(envs_idx, torch.Tensor)
+            and envs_idx.dtype != torch.bool
+            and envs_idx.numel() == self.n_envs
+        ):
             envs_idx = None
         for change in changes:
             self._versions[change] = clock
@@ -1595,7 +1618,9 @@ class ChangeLog:
             self._selections_version += 1
             # A category no tracker reporting the items follows keeps the environments alone
             selection = items_selection if counters.is_items_reported else None
-            if (envs_idx is None and selection is None) or len(counters.selections) >= _MAX_SELECTIONS:
+            if (envs_idx is None and selection is None) or (
+                len(counters.selections) >= _MAX_SELECTIONS and change not in _COMMIT_CHANGES
+            ):
                 counters.all_clock = clock
                 counters.drop()
             else:
@@ -1626,13 +1651,16 @@ class ChangeLog:
         """
         return Tracker(self, *items)
 
-    def _follow(self, changes: Iterable[int]) -> None:
+    def _follow(self, changes: Iterable[int], *, report_items: bool = False) -> None:
         """Keep the environments the changes of some categories and arrays reach, which a commit drops for its own."""
         for change in changes:
             if self._counters[change] is None:
                 self._counters[change] = _Counters()
                 if change in _COMMIT_CHANGES:
                     self._commit_counters.append(self._counters[change])
+            if report_items:
+                self._is_items_recorded = True
+                self._counters[change].is_items_reported = True
 
 
 class SubscriberCallback(Protocol):
@@ -1724,25 +1752,21 @@ def no_read_guard() -> Iterator[None]:
         _IS_READ_GUARDED.reset(token)
 
 
-def check_state_invalidation(restored: Iterable[DataItem], omitted: Iterable[DataItem]) -> None:
-    """Check that the writes of a partial state invalidate every omitted array through its registered refresh."""
-    changes = set()
-    for item in restored:
-        if isinstance(item, ArrayItem) and item.envs_axis is not None and item.change is not None:
+def check_state_refreshes(items: Iterable[DataItem]) -> None:
+    """Check the resolved state declarations once every component has registered its refreshes."""
+    for item in items:
+        if not isinstance(item, ArrayItem):
+            assert item.kind != DataKind.WARM_START, f"'{item.name}' must be an array."
+            continue
+        invalidated_by_motion = not {StateChange.GEOMETRY, StateChange.DYNAMICS}.isdisjoint(item.invalidated_by or ())
+        if item.kind == DataKind.WARM_START:
+            assert invalidated_by_motion, f"'{item.name}' must be invalidated by GEOMETRY or DYNAMICS."
             tracked = _tracked_entry(item.array)
-            if tracked is not None:
-                log, entry = tracked
-                changes.add((log, log._entries_meta[entry].change))
-    for item in omitted:
-        assert isinstance(item, ArrayItem) and item.envs_axis is not None, f"'{item.name}' must be per-environment."
-        tracked = _tracked_entry(item.array)
-        assert tracked is not None, f"'{item.name}' is untracked."
-        log, entry = tracked
-        invalidation = log._entries_meta[entry].invalidation
-        assert invalidation is not None, f"'{item.name}' has no INVALIDATION refresh."
-        assert any((log, change) in changes for change in invalidation.changes), (
-            f"Restoring the state leaves '{item.name}' fresh."
-        )
+            assert tracked is not None, f"'{item.name}' is untracked."
+            log, entry = tracked
+            assert log._entries_meta[entry].state_refresh_idx is not None, f"'{item.name}' has no registered refresh."
+        elif item.kind == DataKind.STATE:
+            assert not invalidated_by_motion, f"'{item.name}' cannot be invalidated by GEOMETRY or DYNAMICS."
 
 
 def maybe_refresh(
