@@ -131,7 +131,7 @@ def unnamed_bodies_chain():
 
 @pytest.mark.required
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
+def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, png_snapshot, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -256,9 +256,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
         tol=tol,
     )
     assert_allclose(scene.sim.render_context.get_lights().pos[0, 2], (0.3, 4.0, 0.6), tol=tol)
-    # A gray scene lit by a red light over a dim white ambient one
-    rgb = tensor_to_array(scene.sensors[0].read().rgb)
-    assert (rgb[..., 0] > 2.0 * rgb[..., 2]).mean() > 0.2
+    assert rgb_array_to_png_bytes(scene.sensors[0].read().rgb) == png_snapshot
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]

@@ -2494,19 +2494,6 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     if split_envs:
         assert_equal(rgb[1][..., 0], rgb[0][..., 0])
 
-    # A file holds the lights along with their attachments and what their handles set per environment
-    scene.export(tmp_path / "lights.gscene")
-    scene_restored = gs.Scene.load(tmp_path / "lights.gscene")
-    cam_restored = scene_restored.add_camera(
-        res=(RES, RES),
-        pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
-        lookat=(CAM_XY, CAM_XY, 0.0),
-        up=(0.0, 1.0, 0.0),
-        fov=40.0,
-    )
-    scene_restored.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
-    assert_equal(cam_restored.render()[0], rgb)
-
     for n_envs, envs_idx in ((0, 0), (N_ENVS, N_ENVS), (N_ENVS, [-N_ENVS - 1]), (N_ENVS, [1, 1])):
         scene_invalid = gs.Scene(show_viewer=False)
         scene_invalid.add_light(gs.lights.DirectionalLight()).set_dimmer(1.0, envs_idx=envs_idx)

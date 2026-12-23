@@ -102,6 +102,7 @@ def test_export_and_load(
         gs.lights.DirectionalLight(),
     )
     light.set_dimmer(0.25, envs_idx=slice(np.int64(1), None) if n_envs else None)
+    light.set_color((1.0, 0.0, 0.0), envs_idx=1 if n_envs else None)
     scene.add_entity(
         gs.morphs.Plane(),
     )
@@ -369,8 +370,10 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
-    assert_equal(restored.sim.render_context.get_lights().dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
-    assert_equal(restored.sim.render_context.get_lights().quat[:, 0], light_quat)
+    restored_lights = restored.sim.render_context.get_lights()
+    assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
+    assert_equal(restored_lights.color[:, 0], ((1.0, 1.0, 1.0), (1.0, 0.0, 0.0)) if n_envs else ((1.0, 0.0, 0.0),))
+    assert_equal(restored_lights.quat[:, 0], light_quat)
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)
