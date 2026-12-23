@@ -286,7 +286,7 @@ class RasterizerContext(BuildableMixin):
 
         self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.add_lights(scene.get_lights())
+        self.on_lights(lights)
 
         if self.show_world_frame:
             self.on_world_frame()
@@ -1126,8 +1126,8 @@ class RasterizerContext(BuildableMixin):
             dtype=np.float32,
         )
 
-    def on_lights(self):
-        self._lights_node = self.add_lights(self.sim.render_context.get_lights())
+    def on_lights(self, lights):
+        self._lights_node = self.add_lights(lights)
 
         def on_change(change: LightsChange) -> None:
             self._is_lights_stale = True
