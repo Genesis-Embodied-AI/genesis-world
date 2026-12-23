@@ -58,7 +58,7 @@ FUSE_CACHE_VERSION = 4
 FUSE_MAX_GAP_RTOL = 0.01
 FUSE_MAX_GAP_ATOL = 1e-3
 # Distance under which a point counts as lying on a convex hull, relative to the extent of the points. Far above the
-# rounding of their coordinates and far below the size of any feature.
+# rounding of double precision, and far below that of the single precision meshes are usually stored with.
 HULL_RTOL = 1e-10
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
@@ -348,10 +348,10 @@ def _two_product(a: float, b: float) -> tuple[float, float]:
 def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: int) -> float:
     """Return the determinant of a triangle and a point, positive if the point is outside its plane, with an exact sign.
 
-    It is the distance of the point to the plane times twice the area of the triangle, up to a relative rounding error.
-    The coordinates must be multiples of 2^-50 within [-1, 1], so that their differences are exact.
+    It is the distance of the point to the plane times twice the area of the triangle, up to rounding. The coordinates
+    must be multiples of 2^-50 within [-1, 1], so that their differences are exact.
     """
-    # Tuples, to allocate no array in the inner loops of '_quickhull'
+    # Tuples, to allocate no array unless the exact sum is needed
     x, y, z = points[i_v1, 0], points[i_v1, 1], points[i_v1, 2]
     u = (points[i_v2, 0] - x, points[i_v2, 1] - y, points[i_v2, 2] - z)
     v = (points[i_v3, 0] - x, points[i_v3, 1] - y, points[i_v3, 2] - z)
@@ -362,7 +362,7 @@ def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: in
         prod_1, prod_2 = u[k_1] * v[k_2], u[k_2] * v[k_1]
         det += (prod_1 - prod_2) * w[k]
         magnitude += (abs(prod_1) + abs(prod_2)) * abs(w[k])
-    # The rounding errors of the determinant add up to less than 8 roundings of 2^-53 of its magnitude
+    # The rounding errors of 'det' add up to less than 8 * 2^-53 * magnitude
     if abs(det) > 8.0 * 2.0**-53 * magnitude:
         return det
 
@@ -394,12 +394,34 @@ def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: in
 def _get_farthest_face(
     points: np.ndarray, faces: np.ndarray, faces_area2: np.ndarray, faces_idx: np.ndarray, i_p: int, eps: float
 ) -> tuple[int, float]:
-    """Return the face a point lies farthest outside of among candidates, and its distance, or -1 if within 'eps'."""
-    i_best, dist_best = -1, eps
+    """Return the face whose plane a point lies farthest outside of among candidates, and its distance to this plane.
+
+    The face is -1 if the point is outside of no plane, or within 'eps' of a face whose plane it is outside of.
+    """
+    i_best, dist_best = -1, 0.0
     for i_f in faces_idx:
         side = _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i_p)
         if side > dist_best * faces_area2[i_f]:
             i_best, dist_best = i_f, side / max(faces_area2[i_f], 1e-300)
+    if i_best < 0 or dist_best > eps:
+        return i_best, dist_best
+
+    # The distance to the faces is judged rather than the distance to their planes, since a point beyond a sharp edge
+    # can be far from the hull while nearly in the plane of both faces of this edge
+    for i_f in faces_idx:
+        if _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i_p) <= 0.0:
+            continue
+        normal = np.cross(points[faces[i_f, 1]] - points[faces[i_f, 0]], points[faces[i_f, 2]] - points[faces[i_f, 0]])
+        is_above = True
+        for k in range(3):
+            start = points[faces[i_f, k]]
+            edge, rel = points[faces[i_f, (k + 1) % 3]] - start, points[i_p] - start
+            is_above &= np.cross(edge, rel) @ normal >= 0.0
+            offset = rel - min(max((rel @ edge) / (edge @ edge), 0.0), 1.0) * edge
+            if offset @ offset <= eps**2:
+                return -1, 0.0
+        if is_above:
+            return -1, 0.0
     return i_best, dist_best
 
 
@@ -407,8 +429,8 @@ def _get_farthest_face(
 def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    A point is added to the hull only if it lies outside of a face by more than 'eps'. Return no face if the points span
-    no volume within 'eps'. See '_get_plane_side' for the coordinates expected.
+    A point within 'eps' of the hull may be left out of its vertices. Return no face if the points are coplanar within
+    'eps'. See '_get_plane_side' for the coordinates expected.
     """
     n_points = len(points)
     faces_empty = np.empty((0, 3), dtype=np.int64)
@@ -485,8 +507,10 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             if dist_best > faces_far_dist[i_best]:
                 faces_far[i_best], faces_far_dist[i_best] = i, dist_best
 
-    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point.
+    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point,
+    # unless its slot is still pending from a face it replaced.
     pending = np.empty(capacity, dtype=np.int64)
+    faces_is_pending = faces_head >= 0
     n_pending = 0
     for i_f in range(4):
         if faces_head[i_f] >= 0:
@@ -504,6 +528,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         # Grow the hull to the farthest point outside a pending face
         n_pending -= 1
         i_face = pending[n_pending]
+        faces_is_pending[i_face] = False
         # A pending face may have died, and its slot been reused by a face without points
         if not faces_is_alive[i_face] or faces_far[i_face] < 0:
             continue
@@ -555,6 +580,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             for l in range(3):
                 if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
                     faces_adjacent[j_f, l] = i_f
+            assert new_by_start[a] < 0, "The horizon is not a single loop."
             new_by_start[a] = i_f
         for i_h in range(n_horizon):
             i_f = new_faces[i_h]
@@ -577,15 +603,8 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
                 if i != eye:
                     i_best, dist_best = _get_farthest_face(points, faces, faces_area2, fan_faces, i, eps)
                     if i_best >= 0:
-                        if faces_head[i_best] < 0:
-                            if n_pending == capacity:
-                                # Faces that died while pending are dropped to make room
-                                n_kept = 0
-                                for i_p in range(n_pending):
-                                    if faces_is_alive[pending[i_p]]:
-                                        pending[n_kept] = pending[i_p]
-                                        n_kept += 1
-                                n_pending = n_kept
+                        if not faces_is_pending[i_best]:
+                            faces_is_pending[i_best] = True
                             pending[n_pending] = i_best
                             n_pending += 1
                         points_next[i] = faces_head[i_best]
@@ -635,30 +654,11 @@ def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.nda
     return chain[:n_chain].copy()
 
 
-@nb.jit(nopython=True, cache=True)
-def _get_sliver_verts_mask(points: np.ndarray, faces: np.ndarray, eps: float) -> np.ndarray:
-    """Return which points are the middle vertex of a face whose vertices are collinear within 'eps'."""
-    is_middle = np.zeros(len(points), dtype=np.bool_)
-    for i_f in range(len(faces)):
-        length_max, k_max = -1.0, 0
-        for k in range(3):
-            edge = points[faces[i_f, (k + 1) % 3]] - points[faces[i_f, k]]
-            length = np.sqrt(edge @ edge)
-            if length > length_max:
-                length_max, k_max = length, k
-        a, b, c = faces[i_f, k_max], faces[i_f, (k_max + 1) % 3], faces[i_f, (k_max + 2) % 3]
-        normal = np.cross(points[b] - points[a], points[c] - points[a])
-        # The ends must stay for the middle vertex to be redundant, otherwise two nearly equal vertices would both go
-        if np.sqrt(normal @ normal) < eps * length_max and not (is_middle[a] or is_middle[b]):
-            is_middle[c] = True
-    return is_middle
-
-
 def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    A point outside of the hull by less than about 1e-10 times the extent of the points is not a vertex, and no face is
-    thinner than that. Return no face if the points span no volume.
+    No face is thinner than 1e-10 times the extent of the points. To this end, points within a few times this distance
+    of the hull may be left out of its vertices. Return no face if the points are coplanar within this distance.
     """
     # Double precision whatever the input, since the sign of '_get_plane_side' is exact only in it
     verts = np.asarray(verts, dtype=np.float64)
@@ -670,18 +670,26 @@ def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     points = np.ascontiguousarray(np.round(verts_centered / scale * 2.0**50) / 2.0**50)
 
     # A point in the middle of an edge up to rounding can end up as a vertex of a sliver, whose normal is meaningless.
-    # Such vertices are redundant, so the hull is built again without them.
-    faces = _quickhull(points, eps=HULL_RTOL)
-    while (is_middle := _get_sliver_verts_mask(points, faces, eps=HULL_RTOL)).any():
-        verts_idx = np.setdiff1d(faces, np.flatnonzero(is_middle))
+    # Such a vertex is redundant within the tolerance, so the hull is built again without it.
+    verts_idx = np.arange(len(points))
+    while True:
         faces = verts_idx[_quickhull(points[verts_idx], eps=HULL_RTOL)]
-    return faces
+        slivers = faces[get_tris_height(points[faces]) < HULL_RTOL]
+        if not len(slivers):
+            return faces
+        lengths = np.linalg.norm(points[np.roll(slivers, -1, axis=1)] - points[slivers], axis=-1)
+        redundant = set()
+        for face, k in zip(slivers, lengths.argmax(axis=1)):
+            # Skipped if an end of the edge is already left out, otherwise two nearly equal vertices would both go
+            if redundant.isdisjoint((face[k], face[(k + 1) % 3])):
+                redundant.add(face[(k + 2) % 3])
+        verts_idx = np.setdiff1d(faces, tuple(redundant))
 
 
 def get_convex_polygon(points: np.ndarray) -> np.ndarray:
     """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points."""
     scale = np.abs(points - points.mean(axis=0)).max(initial=0.0)
-    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), 1e-10 * scale)
+    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), HULL_RTOL * scale)
 
 
 def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
