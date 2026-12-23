@@ -28,6 +28,11 @@ POINT_SHADOW_TEX_SZ = 2048
 """The width and height of each face of the shadow cube map of a point light, in texels."""
 SPOT_SHADOW_TEX_SZ = 2048
 """The width and height of the shadow map of a spot light, in texels."""
+SPOT_SHADOW_NEAR = 0.01
+"""The distance from a spot light at which its shadow map starts, in meters."""
+SPOT_SHADOW_MAX_ANGLE = 60.0
+"""The half-angle in degrees past which the cone of a spot light takes the shadow maps of a point light, since the texels
+of a single map widen without bound as the cone opens to half a turn."""
 TRANSMITTANCE_TEX_SZ = 1024
 """The width and height of the map of the light that transparent surfaces let through, for a directional or a spot
 light, in texels."""

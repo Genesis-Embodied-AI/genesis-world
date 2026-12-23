@@ -173,7 +173,7 @@ class SpotLight(Light):
     inner_cone_angle : float
         The angle between the axis and the edge of the cone of full intensity, in radians.
     outer_cone_angle : float
-        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
+        The angle between the axis of the cone and its edge, in radians, up to 'SPOT_SHADOW_MAX_ANGLE' in constants.py.
     range : float | None, optional
         The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
@@ -196,6 +196,31 @@ class SpotLight(Light):
             data_format=GL_FLOAT,
         )
         self.transmittance_texture = _make_transmittance_texture(GL_FLOAT)
+
+
+class WideSpotLight(PointLight):
+    """A spot light whose cone is too wide for a single shadow map, and whose shadows are those of a point light.
+
+    Parameters
+    ----------
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
+        The luminous intensity of the light on the axis of its cone, in candela.
+    poses : (n_envs, 4, 4) float
+        The homogeneous transform from the frame of the light to that of each rendered environment.
+    inner_cone_angle : float
+        The angle between the axis and the edge of the cone of full intensity, in radians.
+    outer_cone_angle : float
+        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
+    """
+
+    def __init__(self, color, intensity, poses, inner_cone_angle, outer_cone_angle, range=None):
+        super().__init__(color, intensity, poses, range)
+        self.inner_cone_angle = inner_cone_angle
+        self.outer_cone_angle = outer_cone_angle
 
 
 class AreaLight(PointLight):

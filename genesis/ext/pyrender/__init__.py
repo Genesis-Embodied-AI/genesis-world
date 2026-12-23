@@ -6,7 +6,7 @@ still share (see LICENSE).
 
 from .camera import Camera, FisheyeCamera, OrthographicCamera, PerspectiveCamera
 from .constants import RenderFlags, TexChannels, TextAlign, ViewFlags
-from .light import AreaLight, DirectionalLight, Light, PointLight, SpotLight
+from .light import AreaLight, DirectionalLight, Light, PointLight, SpotLight, WideSpotLight
 from .material import Material
 from .mesh import Mesh
 from .node import Node
@@ -28,6 +28,7 @@ __all__ = [
     "PointLight",
     "DirectionalLight",
     "SpotLight",
+    "WideSpotLight",
     "Sampler",
     "Texture",
     "Material",

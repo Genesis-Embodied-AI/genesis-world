@@ -25,7 +25,7 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.ext import pyrender
-from genesis.ext.pyrender.constants import AreaShape
+from genesis.ext.pyrender.constants import SPOT_SHADOW_MAX_ANGLE, AreaShape
 from genesis.ext.pyrender.jit_render import JITRenderer
 from genesis.options.lights import Disc, Rectangle, Sphere, Tube
 from genesis.typing import IndexType
@@ -1178,7 +1178,9 @@ class RasterizerContext(BuildableMixin):
                 light = pyrender.PointLight(*values, options.range)
             elif isinstance(options, gs.lights.SpotLight):
                 inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
-                light = pyrender.SpotLight(*values, inner_cone_angle, outer_cone_angle, options.range)
+                is_wide = options.outer_angle > SPOT_SHADOW_MAX_ANGLE
+                spot_type = pyrender.WideSpotLight if is_wide else pyrender.SpotLight
+                light = spot_type(*values, inner_cone_angle, outer_cone_angle, options.range)
             else:
                 shape_type, scale = AREA_SHAPES[type(options.shape)]
                 dimensions = scale * options.shape.dimensions

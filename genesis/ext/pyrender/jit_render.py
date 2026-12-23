@@ -23,12 +23,13 @@ from .constants import (
     MAX_N_SHADOW_LIGHTS,
     ProgramFlags,
     RenderFlags,
+    SPOT_SHADOW_NEAR,
     TexChannels,
     TexFlags,
     UNIFORMS_NAME,
     ViewFlags,
 )
-from .light import AreaLight, DirectionalLight, PointLight, SpotLight
+from .light import AreaLight, DirectionalLight, PointLight, SpotLight, WideSpotLight
 from .numba_gl_wrapper import GLWrapper
 from .scene import CORNER_INDICES
 from .texture import Texture
@@ -683,8 +684,8 @@ class JITRenderer:
             # one set of poses stands for every environment. Then come the texels of each light, those of each
             # environment, the poses and the lattice (see 'envs_lattice_texels' for what it holds).
             # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the
-            # range (0 for a light reaching every distance), then the shadow slot (-1 for none), the shape and the area
-            # of an area light, then the dimensions of that shape.
+            # range (0 for a light reaching every distance), then the shadow slot counted over the arrays of every kind
+            # of shadow maps (-1 for none), the shape and the area of an area light, then the dimensions of that shape.
             # Per environment, one texel with its offset in the grid and the shadow maps it shares with the first one
             # (see 'envs_shared_slots'), then one texel per light with its radiance.
             # Two texels per light and set of poses: the position and the direction (-z axis of the light). Their fourth
@@ -700,16 +701,18 @@ class JITRenderer:
             envs_texels[:, 0, 3] = envs_shared_slots
             for i, node in enumerate(light_nodes):
                 light = node.light
-                lights_texels[i, 0, 0] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
+                lights_texels[i, 0, 0] = light.light_type
                 if not isinstance(light, DirectionalLight) and light.range is not None:
                     lights_texels[i, 0, 3] = light.range
-                if isinstance(light, SpotLight):
+                if isinstance(light, (SpotLight, WideSpotLight)):
+                    lights_texels[i, 0, 0] = LightType.SPOT
                     # The falloff is linear in the cosine of the angle to the axis. The bounds hold 2 * (1 - cos), the
                     # squared distance between two unit vectors at that angle, since the cosines of the angles of a
                     # narrow cone round to the same value.
                     lights_texels[i, 0, 1] = 4.0 * np.sin(0.5 * light.inner_cone_angle) ** 2
                     lights_texels[i, 0, 2] = 4.0 * np.sin(0.5 * light.outer_cone_angle) ** 2
                 if isinstance(light, AreaLight):
+                    lights_texels[i, 0, 0] = LIGHT_KIND_AREA
                     lights_texels[i, 1, 1:3] = light.shape, light.area
                     lights_texels[i, 2, :3] = light.dimensions
                 envs_texels[:, 1 + i, :3] = light.intensity[:, None] * light.color
@@ -718,7 +721,11 @@ class JITRenderer:
                 poses_texels[:, i, 1, :3] = -light.poses[:n_poses, :3, 2]
                 poses_texels[:, i, :, 3] = light.poses[:n_poses, :2, 0]
                 shadowed_idx = self.shadowed_idx_by_node.get(node)
-                lights_texels[i, 1, 0] = -1 if shadowed_idx is None else self.lights_shadow_slot[shadowed_idx]
+                lights_texels[i, 1, 0] = (
+                    -1
+                    if shadowed_idx is None
+                    else light.light_type * MAX_N_SHADOW_LIGHTS + self.lights_shadow_slot[shadowed_idx]
+                )
             blocks = (header, lights_texels, envs_texels, poses_texels, self.envs_lattice_texels)
             self.lights_texels = np.concatenate([block.reshape((-1, 4)) for block in blocks])
             self._lights_texels_revision = scene.lights_revision
@@ -763,23 +770,19 @@ class JITRenderer:
                 poses[:, :3, 3] += self.envs_offset[0]
             self.lights_pos[:, i] = poses[:, :3, 3]
             if isinstance(light, PointLight):
-                # Each face of the cube map sees a right angle of the scene from the light
-                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.1, zfar=25.0, aspect_ratio=1.0).get_projection_matrix()
+                # Each face of the cube map sees a right angle of the scene from the light. Its near plane costs no
+                # precision, since the fragments write their own depth (see mesh_depth.frag).
+                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.001, aspect_ratio=1.0).get_projection_matrix()
                 faces_view = np.tile(np.eye(4), (n_shadow_envs, 6, 1, 1))
                 faces_view[..., :3, :3] = CUBE_MAP_FACES_ROT
                 faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, self.lights_pos[:, i])
                 self.lights_matrix[:, i] = P @ faces_view
                 continue
             if isinstance(light, SpotLight):
-                # The map sees the cone with a margin, which vanishes for a wide cone: the map of a view reaching half a
-                # turn would hold nothing
+                # The map sees the cone with a margin. Its depth range ignores the bounds of the scene, which leave out
+                # the extent of a floor and grow with the grid of the environments.
                 cone_fov = 2.0 * light.outer_cone_angle
-                camera = PerspectiveCamera(
-                    yfov=max(cone_fov, min(cone_fov + np.pi / 16.0, 17.0 * np.pi / 18.0)),
-                    znear=0.01 * scene_scale,
-                    zfar=10 * scene_scale,
-                    aspect_ratio=1.0,
-                )
+                camera = PerspectiveCamera(yfov=cone_fov + np.pi / 16.0, znear=SPOT_SHADOW_NEAR, aspect_ratio=1.0)
             self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
 
         if not is_shadow_shared:
