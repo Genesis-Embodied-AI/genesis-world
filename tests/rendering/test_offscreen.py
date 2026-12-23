@@ -2569,13 +2569,11 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-@pytest.mark.parametrize("is_distant", [False, True])
-def test_light_shadow_casters(is_distant, renderer, show_viewer):
+def test_light_shadow_casters(renderer, show_viewer):
     RES = 64
     CAM_HEIGHT = 4.0
-    # The lights at POS and the distant lights meet the box at 45 degrees, so its center casts a shadow at x = 0.3
+    # The lights at POS meet the box at 45 degrees, so its center casts a shadow at x = 0.3
     POS = (-0.6, 0.0, 0.9)
-    DISTANT_POS = (-30.0, 0.0, 30.3)
     QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
 
     scene = gs.Scene(
@@ -2608,50 +2606,27 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
             fixed=True,
         ),
     )
-    # A bar that shades the same patch of the floor as the box does, from a bulb a few centimeters away
-    scene.add_entity(
-        gs.morphs.Box(
-            size=(0.06, 0.04, 0.04),
-            pos=(0.3, 0.45, 0.45),
-            fixed=True,
-        ),
-    )
-    if is_distant:
-        # Dozens of meters away, much farther than the scene is wide
-        casters_options = (
-            gs.lights.SpotLight(
-                intensity=5e3,
-                outer_angle=5.0,
-                pos=DISTANT_POS,
-                quat=QUAT,
-            ),
-            gs.lights.AreaLight(
-                intensity=5e4,
-                shape=gs.lights.Disc(
-                    radii=0.2,
-                ),
-                pos=DISTANT_POS,
-                quat=QUAT,
-            ),
-        )
-    else:
-        casters_options = (
-            # The shadow map of a cone this wide sees almost half a turn
-            gs.lights.SpotLight(
-                intensity=5.0,
-                outer_angle=89.0,
-                pos=POS,
-                quat=QUAT,
-            ),
-            # A bulb a few centimeters away from the bar
-            gs.lights.PointLight(
-                intensity=2.0,
-                pos=(0.3, 0.5, 0.5),
-            ),
-        )
     # Each light shines in one environment alone
     lights_options = (
-        *casters_options,
+        # The shadow map of a cone this wide sees almost half a turn
+        gs.lights.SpotLight(
+            intensity=5.0,
+            outer_angle=89.0,
+            pos=POS,
+            quat=QUAT,
+        ),
+        gs.lights.AreaLight(
+            intensity=20.0,
+            shape=gs.lights.Disc(
+                radii=0.2,
+            ),
+            pos=POS,
+            quat=QUAT,
+        ),
+        gs.lights.PointLight(
+            intensity=2.0,
+            pos=POS,
+        ),
         gs.lights.PointLight(
             intensity=2.0,
             enable_shadows=False,

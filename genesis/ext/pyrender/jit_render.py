@@ -22,7 +22,6 @@ from .constants import (
     MAX_N_SHADOW_LIGHTS,
     ProgramFlags,
     RenderFlags,
-    SPOT_SHADOW_NEAR,
     TexChannels,
     TexFlags,
     UNIFORMS_NAME,
@@ -689,9 +688,8 @@ class JITRenderer:
                 pose[:3, 3] += self.envs_offset[0]
             self.lights_pos[i] = pose[:3, 3]
             if isinstance(light, PointLight):
-                # Each face of the cube map sees a right angle of the scene from the light. Its near plane costs no
-                # precision, since the fragments write their own depth (see mesh_depth.frag).
-                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.001, aspect_ratio=1.0).get_projection_matrix()
+                # Each face of the cube map sees a right angle of the scene from the light
+                P = PerspectiveCamera(yfov=np.pi / 2, znear=0.1, zfar=25.0, aspect_ratio=1.0).get_projection_matrix()
                 faces_view = np.tile(np.eye(4), (6, 1, 1))
                 faces_view[:, :3, :3] = CUBE_MAP_FACES_ROT
                 faces_view[:, :3, 3] = -CUBE_MAP_FACES_ROT @ self.lights_pos[i]
@@ -699,12 +697,12 @@ class JITRenderer:
                 continue
             if isinstance(light, SpotLight):
                 # The map sees the cone with a margin, which vanishes for a wide cone: the map of a view reaching half a
-                # turn would hold nothing. Its depth range ignores the bounds of the scene, which leave out the extent of
-                # a floor and grow with the grid of the environments.
+                # turn would hold nothing
                 cone_fov = 2.0 * light.outer_cone_angle
                 camera = PerspectiveCamera(
                     yfov=max(cone_fov, min(cone_fov + np.pi / 16.0, 17.0 * np.pi / 18.0)),
-                    znear=SPOT_SHADOW_NEAR,
+                    znear=0.01 * scene_scale,
+                    zfar=10 * scene_scale,
                     aspect_ratio=1.0,
                 )
             self.lights_matrix[i, 0] = camera.get_projection_matrix() @ np.linalg.inv(pose)

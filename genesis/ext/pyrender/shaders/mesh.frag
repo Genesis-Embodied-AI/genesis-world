@@ -258,20 +258,18 @@ float PCF(sampler2DShadow shadow_map, vec3 coords){
 }
 
 // The coordinates of the fragment in the shadow map of a light, its depth moved toward the light by the bias
-vec3 shadow_coords(mat4 light_matrix, float bias)
+vec3 shadow_coords(mat4 light_matrix, float nl)
 {
     vec4 proj_coords = light_matrix * vec4(frag_position, 1.0);
     vec3 light_coords = proj_coords.xyz / proj_coords.w * 0.5 + 0.5;
-    light_coords.z -= bias;
+    light_coords.z -= max(0.001 * (1.0 - nl), 0.0001) / proj_coords.w;
     return light_coords;
 }
 
 // The share of each color of the light that reaches the fragment past the shadows and through the transparent surfaces
-vec3 planar_visibility(
-    mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float bias
-)
+vec3 planar_visibility(mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float nl)
 {
-    vec3 light_coords = shadow_coords(light_matrix, bias);
+    vec3 light_coords = shadow_coords(light_matrix, nl);
     vec4 transmittance = texture(transmittance_map, light_coords.xy);
     vec3 transmitted = light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
     return (1.0 - PCF(shadow_map, light_coords)) * transmitted;
@@ -281,9 +279,7 @@ vec3 planar_visibility(
 // falls on, which softens the edges of the shadow as the filtering of the other shadow maps does
 float point_PCF(samplerCube shadow_map, vec3 frag_to_light, float bias)
 {
-    // The distance encoded as the shadow map holds it (see mesh_depth.frag)
-    float dist_biased = length(frag_to_light) - bias;
-    float depth = dist_biased / (1.0 + dist_biased);
+    float dist = length(frag_to_light);
     vec3 axes = abs(frag_to_light);
     float major = max(axes.x, max(axes.y, axes.z));
     vec3 u = axes.x >= major ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -294,7 +290,8 @@ float point_PCF(samplerCube shadow_map, vec3 frag_to_light, float bias)
     for (int i = 0; i < 4; i++) {
         for (int j = 0; j < 4; j++) {
             vec3 offset = ((float(i) - 1.5) * u + (float(j) - 1.5) * w) * texel;
-            shadow += depth > texture(shadow_map, frag_to_light + offset).r ? 1.0 : 0.0;
+            float dis_shadow = texture(shadow_map, frag_to_light + offset).r * 25.0;
+            shadow += (dis_shadow < 24.5 && dist > dis_shadow + bias) ? 1.0 : 0.0;
         }
     }
     return shadow / 16.0;
@@ -506,7 +503,7 @@ void main()
                     directional_lights[s].light_matrix,
                     directional_lights[s].shadow_map,
                     directional_lights[s].transmittance_map,
-                    max(0.001 * (1.0 - nl), 0.0001)
+                    nl
                 );
             }
         }
@@ -516,20 +513,11 @@ void main()
             if (shadow_kind == 1 && s == shadow_slot) {
                 vec3 light_to_frag = frag_position - position;
                 // The depth compared is the distance to the center of an area light, which 'l' may point away from
-                float light_dist = length(light_to_frag);
-                float cos_light = clamp(-dot(n, light_to_frag) / light_dist, 0.01, 1.0);
-                // The texels widen with the distance, and the filter reads the distance up to 3 texels away, which the
-                // slope of the surface changes in proportion
-                float texel = 2.0 * light_dist / float(textureSize(point_lights[s].shadow_map, 0).x);
-                float slope = sqrt(1.0 - cos_light * cos_light) / cos_light;
-                float bias = max(max(0.05 * (1.0 - cos_light), 0.005), 3.0 * texel * slope);
-                // The encoding of the shadow map rounds the distance by a step growing with its square (see
-                // mesh_depth.frag)
-                bias += 2.4e-7 * (1.0 + light_dist) * (1.0 + light_dist);
+                float bias = max(0.05 * (1.0 + dot(n, normalize(light_to_frag))), 0.005);
                 float shadow = point_PCF(point_lights[s].shadow_map, light_to_frag, bias);
                 vec4 transmittance = texture(point_lights[s].transmittance_map, light_to_frag);
-                // The transmittance map holds the distance to the center of the light (see mesh_depth.frag)
-                bool is_behind = -1.0 / max(light_dist - bias, 1e-6) > transmittance.a;
+                // The transmittance map holds the depth from the center of the light, as the shadow map does
+                bool is_behind = length(light_to_frag) - bias > transmittance.a * 25.0;
                 vec3 transmitted = is_behind ? transmittance.rgb : vec3(1.0);
                 res *= (1.0 - shadow) * transmitted;
             }
@@ -538,20 +526,8 @@ void main()
 #ifdef SPOT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
             if (shadow_kind == 2 && s == shadow_slot) {
-                // The map holds the depth 1 - SPOT_SHADOW_NEAR / w, with w the distance along the axis of the light. It
-                // is linear over the map on a flat surface, which gives its change over the 2 texels that the filter
-                // reaches. The bias adds 0.2% of the distance to it.
-                mat4 light_matrix = spot_lights[s].light_matrix;
-                vec3 map_x = vec3(light_matrix[0][0], light_matrix[1][0], light_matrix[2][0]);
-                vec2 normal_map = abs((light_matrix * vec4(n, 0.0)).xy) / dot(map_x, map_x);
-                float plane_dist = max(abs(dot(n, position - frag_position)), 1e-6);
-                float reach = 2.0 * 2.0 / float(textureSize(spot_lights[s].shadow_map, 0).x);
-                float w = (light_matrix * vec4(frag_position, 1.0)).w;
-                float bias = SPOT_SHADOW_NEAR * (0.002 / w + reach * (normal_map.x + normal_map.y) / plane_dist);
-                // The rounding of the depth
-                bias += 2.4e-7;
                 res *= planar_visibility(
-                    light_matrix, spot_lights[s].shadow_map, spot_lights[s].transmittance_map, bias
+                    spot_lights[s].light_matrix, spot_lights[s].shadow_map, spot_lights[s].transmittance_map, nl
                 );
             }
         }
