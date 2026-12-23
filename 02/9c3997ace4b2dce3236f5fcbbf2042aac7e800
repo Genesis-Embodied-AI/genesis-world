@@ -1,0 +1,59 @@
+genesis/engine/entities/rigid_entity/description.py
+  s_2c23854b53b906::t_60609a0d3b28be 52,164-168,191-193,203-206,217,225,230,249-250,261-262,302,312,355,1100-1101,1103-1112,1774-1776,1786,1852-1862,1872-1879,1888-1889,1910-1911,1991-1993,2117-2120,2138
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_2c23854b53b906::t_b048a556cfafc7 2453-2455,2700-2702,3480-3481
+genesis/engine/materials/rigid.py
+  s_2c23854b53b906::t_cac59d9d40c7bb 66-69,110
+genesis/engine/solvers/kinematic_solver.py
+  s_2c23854b53b906::t_e035e79cff99b6 484,490,662,714,722,728,755-758,770
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_2c23854b53b906::t_e258367b2980be 453,459,491,495,514,520
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_2c23854b53b906::t_fd0f855c640a2c 142,149-150,155,396,1701-1702,1704,1789,1792,1794-1810,1812,2057-2060,2066-2067,2069,2071,2110
+genesis/engine/solvers/rigid/abd/forward_kinematics.py
+  s_2c23854b53b906::t_91e31e6a628489 818-819,829
+genesis/engine/solvers/rigid/abd/misc.py
+  s_2c23854b53b906::t_667bf133ebad03 360,366,392,399,593,597,611,622,638,657,676,747-749,793-795
+genesis/engine/solvers/rigid/collider/contact.py
+  s_2c23854b53b906::t_60f0d09ab85489 586-615,630-633,636-645
+genesis/engine/solvers/rigid/constraint/backward.py
+  s_2c23854b53b906::t_96fb8123b2457f 378-380,689
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_2c23854b53b906::t_61abe871cbfa25 1522,1533-1535
+genesis/engine/solvers/rigid/data.py
+  s_2c23854b53b906::t_3088338ef751cc 195-197,208-209,276-277,355-356,382-385,464
+genesis/engine/solvers/rigid/rigid_solver.py
+  s_2c23854b53b906::t_113f3262b945ff 216-222,224,239,241-242,1377-1379,1391,1416,1502-1504,2607-2611,3285-3286,3318-3333,3413-3416,3425-3427
+genesis/options/morphs.py
+  s_2c23854b53b906::t_2c264f695b32f8 1024-1035
+genesis/utils/geom.py
+  s_2c23854b53b906::t_078d27af907561 829-844,858,886,2175,2214-2245,2339,2626-2628
+genesis/utils/mesh.py
+  s_2c23854b53b906::t_818c26706dfdf3 59-60,1666,1997-2004
+genesis/utils/mjcf.py
+  s_2c23854b53b906::t_e07db9746f9e90 27-32,140-144,208-234,290,309-356,394,461-462,488-489,502-503,506-507,511-556,558-560,562-568,571-627,629-630,693-694,889-890,897-899,901-907,915-931,960-962
+pyproject.toml
+  s_2c23854b53b906::t_2d15054c2513c3 30
+tests/parsers/test_mjcf.py
+  s_2c23854b53b906::t_d6f77b08bf3b73 1-559
+tests/rigid/test_asset_loading.py
+  s_2c23854b53b906::t_e891a6655ffe06 1,94-104
+tests/utils/mujoco_parity.py
+  s_2c23854b53b906::t_acaaf8b7838b77 486-487,501,506,530-550,560,562-563,566,568,584,642-643,725
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "029c3997ace4b2dce3236f5fcbbf2042aac7e800",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
