@@ -376,7 +376,7 @@ def _selections_mask(
         and selections_envs_idx[0].ndim == 1
         and selections_envs_idx[0].device == gs.device
     ):
-        return selections_envs_idx[0]
+        return indices_to_mask(selections_envs_idx[0])[0]
     envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
     for envs_idx in selections_envs_idx:
         (envs_mask,) = indices_to_mask(envs_idx)

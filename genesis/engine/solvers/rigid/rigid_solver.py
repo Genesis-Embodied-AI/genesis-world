@@ -2050,7 +2050,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-        # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
+        # The kernels take masks and index tensors directly. A single host index can become a slice.
+        if isinstance(envs_idx, torch.Tensor):
+            (envs_idx,) = indices_to_mask(envs_idx)
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         if has_dynamic_constraints:

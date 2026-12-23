@@ -1675,7 +1675,13 @@ def test_reset(
         if not enable_mujoco_compatibility or getter in STATE_GETTERS:
             assert_equal(actual, fallen_ref)
 
-    for envs_idx in (BOOL_MASK, torch.where(BOOL_MASK)[0]):
+    for envs_idx in (
+        BOOL_MASK,
+        torch.where(BOOL_MASK)[0],
+        BOOL_MASK.repeat_interleave(repeats=2)[::2],
+        torch.arange(len(BOOL_MASK), device=gs.device)[::2],
+        slice(None, None, 2),
+    ):
         scene.reset(state=fallen_state)
         scene.reset(state=init_state, envs_idx=envs_idx)
         restored_getters = tuple(getter() for getter in GETTERS)

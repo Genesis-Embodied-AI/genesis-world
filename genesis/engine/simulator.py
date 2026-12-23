@@ -735,8 +735,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
         """Return the indices of the given parallel environments as a tensor, all of them if None.
 
-        A selection by a slice, a range, an integer or a list of contiguous indices returns a view of the indices of all
-        the environments. A scene without parallel environments takes no selection.
+        A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
+        A scene without parallel environments takes no selection.
         """
         # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
         # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
@@ -749,7 +749,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if isinstance(envs_idx, slice):
             if envs_idx.step is not None and envs_idx.step < 0:
                 return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
-            return self._envs_idx[envs_idx]
+            return self._envs_idx[envs_idx].contiguous()
         if isinstance(envs_idx, range):
             if envs_idx.step < 0:
                 return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")

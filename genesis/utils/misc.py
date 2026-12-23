@@ -841,6 +841,7 @@ def indices_to_mask(
 
     is_all_none = True
     num_tensors = 0
+    has_boolean_mask = False
     is_tensor: list[bool] = [False] * len(indices)
     for i in range(len(indices) - 1, -1, -1):
         arg = indices[i]
@@ -865,10 +866,14 @@ def indices_to_mask(
                     if isinstance(arg, torch.Tensor):
                         if not boolean_mask and arg.dtype == torch.bool:
                             arg = arg.nonzero()[:, 0]
+                        else:
+                            arg = arg.contiguous()
+                        is_bool_mask = arg.dtype == torch.bool
+                        has_boolean_mask |= is_bool_mask
                         # Reading a single-element device tensor back with '.item()' synchronizes the GPU, so keep it
                         # as an index tensor unless fancy indexing is disallowed or host numpy indexing is requested.
                         is_scalar_ = (
-                            arg.dtype != torch.bool
+                            not is_bool_mask
                             and arg.numel() == 1
                             and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
                         )
@@ -886,12 +891,11 @@ def indices_to_mask(
                             gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
                         if not is_torch_ and to_torch:
                             # Must convert masks to torch if not slice or int since torch will do it anyway.
-                            # Note that being contiguous is not required and does not affect performance.
                             # int64 is what torch indexes with: a narrower index is widened on every use, and the
                             # in-place fills these masks feed take no other width. A caller that goes on to hand its
                             # mask to a kernel pays for a second instantiation of it, this width beside the solver's.
                             arg = torch.tensor(arg, dtype=torch.int64, device=gs.device)
-                        elif is_torch_ and arg.dtype != torch.bool and keepdim and arg.ndim == 0:
+                        elif is_torch_ and keepdim and arg.ndim == 0 and arg.dtype != torch.bool:
                             arg = arg.reshape((1,))
                         is_tensor[i] = True
                         num_tensors += 1
@@ -928,7 +932,6 @@ def indices_to_mask(
             mask[i - 1], mask[i] = prev.reshape((-1, 1)), rows
             num_tensors = 0
 
-    has_boolean_mask = any([isinstance(arg, torch.Tensor) and arg.dtype == torch.bool for arg in mask])
     if num_tensors > 1 and not has_boolean_mask:
         tensor_idx = 0
         for i in range(len(mask)):
