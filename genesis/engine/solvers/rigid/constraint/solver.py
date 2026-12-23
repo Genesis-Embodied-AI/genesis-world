@@ -117,6 +117,11 @@ if TYPE_CHECKING:
 # bounded at high env counts, clamped to the scene's upper bound on concurrent above-cap islands.
 _ABOVE_CAP_WAVE_MAX = 32
 
+# ConstraintState ids whose last solve_body call left the assembled Hessian in nt_H rather than its Cholesky factor L
+# (solve_decomposed runs with write_L=False). Normal step backward rebuilds L via solve_body_replay; standalone
+# ConstraintSolver.solve() -> ConstraintSolver.backward() rebuilds L on demand before kernel_solve_adjoint_u.
+_UNFACTORED_NT_H: set[int] = set()
+
 
 class ConstraintSolver:
     def __init__(self, rigid_solver: "RigidSolver"):
@@ -202,6 +207,7 @@ class ConstraintSolver:
             if config.enable_register_tiled_mass
             else None,
         )
+        _UNFACTORED_NT_H.discard(id(self.constraint_state))
         rigid_solver.changelog.register_arrays(self.data)
         rigid_solver.changelog.register_refresh(self.reset)
 
@@ -480,6 +486,18 @@ class ConstraintSolver:
         """
         if not self._solver._requires_grad:
             gs.raise_exception("Please set `requires_grad` to True in SimOptions to enable differentiable mode.")
+
+        if self._solver_type == gs.constraint_solver.Newton and id(self.constraint_state) in _UNFACTORED_NT_H:
+            kernel_solve_init(
+                self._solver.dyn_state,
+                self._island_state,
+                self.constraint_state,
+                self._solver.rigid_info,
+                self._solver.rigid_config,
+                keep_qacc=True,
+                write_L=True,
+            )
+            _UNFACTORED_NT_H.discard(id(self.constraint_state))
 
         # 1. We first need to find a solution to A^T * u = g system.
         backward_constraint_solver.kernel_solve_adjoint_u(
@@ -5952,6 +5970,7 @@ def solve_body_replay(dyn_state, island_state, constraint_state, dyn_info, rigid
     The init factors the Hessian there, which is all the backward pass of the solve reads.
     """
     kernel_solve_init(dyn_state, island_state, constraint_state, rigid_info, rigid_config, keep_qacc=True, write_L=True)
+    _UNFACTORED_NT_H.discard(id(constraint_state))
 
 
 # The replay of a step restores the solution of the solve rather than searching for it again (see replayed_by)
@@ -6015,6 +6034,7 @@ def solve_body_monolith(dyn_state, island_state, constraint_state, dyn_info, rig
     kernel_solve_init(
         dyn_state, island_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=True
     )
+    _UNFACTORED_NT_H.discard(id(constraint_state))
     _kernel_solve_monolith(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
 

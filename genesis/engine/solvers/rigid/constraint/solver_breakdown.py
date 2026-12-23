@@ -939,10 +939,7 @@ def _kernel_solve_graph(
 
 
 @solver.solve_body.register(
-    is_compatible=lambda *args, **kwargs: (
-        not (rigid_config := solver._get_config(*args, **kwargs)).requires_grad
-        and rigid_config.prefer_decomposed_solver != 0
-    )
+    is_compatible=lambda *args, **kwargs: solver._get_config(*args, **kwargs).prefer_decomposed_solver != 0
 )
 def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
     """
@@ -958,6 +955,8 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
     single island spanning every dof, except where the solve is seeded one env per thread (see has_per_env_solve_seed
     in rigid/data.py): the seed and every factor then run one env per thread.
     """
+    if rigid_config.requires_grad and rigid_config.solver_type == gs.constraint_solver.Newton:
+        solver._UNFACTORED_NT_H.add(id(constraint_state))
     if rigid_config.enable_multiblock_island_factor:
         _kernel_solve_init_above_cap_graph(
             constraint_state.above_cap_step_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
