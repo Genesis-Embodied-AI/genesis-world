@@ -798,7 +798,7 @@ def test_batched_reset_isolation(show_viewer):
     mask = torch.arange(N_ENVS, device=gs.device) % 2 == 0
     scene.reset(envs_idx=mask)
     assert_equal(particles.get_particles_pos(envs_idx=mask), pos[mask])
-    assert_equal(particles.get_particles_vel(envs_idx=mask), 0.0)
+    assert_equal(particles.get_particles_vel(envs_idx=mask), desired=0.0)
     assert_equal(particles.get_particles_pos(envs_idx=~mask), pos_after[~mask])
     assert_equal(particles.get_particles_vel(envs_idx=~mask), vel_after[~mask])
 

@@ -387,10 +387,9 @@ class CheckpointMixin:
                         if axis is None or word is None or view.nbytes <= 4 * 1024**2 or view.shape[axis] < 2:
                             continue
                         # Compare bits once at build time. Floating-point equality would merge signed zeros.
-                        bits = view.view(word)
-                        first = bits.narrow(axis, 0, 1)
-                        if torch.equal(bits, first.expand_as(bits)):
-                            views[i] = view.narrow(axis, 0, 1)
+                        first = view.narrow(axis, start=0, length=1)
+                        if torch.equal(view.view(word), first.view(word).expand_as(view)):
+                            views[i] = first
                 # Copy the views in one call so torch can fuse compatible transfers
                 copies = [torch.empty_like(view) for view in views]
                 torch._foreach_copy_(copies, views)
