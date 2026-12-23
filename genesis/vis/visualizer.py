@@ -204,7 +204,7 @@ class Visualizer(BuildableMixin, RBC):
 
     @gs.assert_unbuilt
     def build(self):
-        self._context.build(self._scene)
+        self._context.build(self._scene, self._scene.sim.render_context.get_lights(), self._scene.env_spacing)
 
         # Setter changes, of the state of a solver or of the appearance of an entity, reach every renderer (see 'sync').
         # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), the

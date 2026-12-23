@@ -83,7 +83,7 @@ class MinimalVisualizerWrapper:
         # Create a minimal rasterizer context for camera frustum visualization (required by BatchRenderer even though
         # cameras don't render frustums)
         self._context = RasterizerContext(vis_options)
-        self._context.build(scene)
+        self._context.build(scene, scene.sim.render_context.get_lights(), scene.env_spacing)
         self._context.reset()
 
     def destroy(self) -> None:
@@ -622,7 +622,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
                 rendered_envs_idx=range(max(self.n_envs_, 1)),
             )
             self.context = RasterizerContext(vis_options)
-            self.context.build(scene)
+            self.context.build(scene, scene.sim.render_context.get_lights(), scene.env_spacing)
             self.context.reset()
             self.renderer = Rasterizer(viewer=None, context=self.context)
             self.renderer.build()
