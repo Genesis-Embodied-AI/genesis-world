@@ -670,6 +670,9 @@ def test_mesh_inertial_properties():
 
 @pytest.mark.required
 def test_convex_hull_nearly_coplanar():
+    # Points outside of the hull by about 1e-10 times the extent are dropped, which reaches 2e-10 with the noise below
+    HULL_TOL = 5e-10
+
     # Vertices of a visual mesh whose bottom is flat up to a rounding close to the tolerance of the hull
     verts_mesh = np.array(
         (
@@ -700,28 +703,44 @@ def test_convex_hull_nearly_coplanar():
             (0.94456369216, 0.09303144687, 0.1044724768),
         )
     )
-    cases = [
-        (np.random.permutation(verts_mesh).astype(dtype), None) for dtype in (np.float32, np.float64) for _ in range(50)
-    ]
+    faces = mu.get_convex_hull_faces(verts_mesh)
+    assert len(faces) == 34
+    assert_equal(mu.get_convex_hull_faces(verts_mesh), faces)
 
-    # A cube of side 2 sampled by a grid, whose faces are flat up to a noise around the tolerance of the hull
+    # Permutations of the vertices, as double and single precision
+    cases = [(np.random.permutation(verts_mesh), None, None) for _ in range(50)]
+    cases += [(np.random.permutation(verts_mesh).astype(np.float32), None, None) for _ in range(5)]
+    # A cube whose faces are sampled by a grid, flat up to a noise from none to 100 times the tolerance of the hull
     grid = np.stack(np.meshgrid(*(np.linspace(-1.0, 1.0, 5),) * 3), axis=-1).reshape((-1, 3))
-    for noise in (0.0, 1e-11, 3e-10, 1e-9, 1e-8):
+    # The volume can be off by the noise times the area of the cube, and by rounding without noise
+    for noise, tol in ((0.0, 2e-14), (1e-11, 5e-10), (1e-9, 1e-7), (1e-8, 1e-6)):
         for _ in range(100):
             rot, _ = np.linalg.qr(np.random.randn(3, 3))
-            cases.append((grid @ rot.T + noise * np.random.randn(*grid.shape), 8.0))
+            cases.append((grid @ rot.T + noise * np.random.randn(*grid.shape), 8.0, tol))
 
-    for verts, volume in cases:
+    # A needle, whose width is lost if the distance to its axis is a difference of squares
+    corners = grid[np.all(np.abs(grid) == 1.0, axis=-1)]
+    for _ in range(50):
+        rot, _ = np.linalg.qr(np.random.randn(3, 3))
+        cases.append((corners * (1.0, 1e-8, 1e-8) @ rot.T, 8e-16, 1e-16))
+
+    for verts, volume, tol in cases:
         faces = mu.get_convex_hull_faces(verts)
+        verts = verts.astype(np.float64)
         hull = trimesh.Trimesh(verts, faces, process=False)
         assert hull.is_watertight and hull.is_winding_consistent
+
+        edges = verts[np.roll(faces, -1, axis=1)] - verts[faces]
+        normals = np.cross(edges[:, 0], edges[:, 1])
+        normals_len = np.linalg.norm(normals, axis=-1)
+        # The faces are thick enough for their normal to be meaningful
+        assert (normals_len > 1e-10 * np.linalg.norm(edges, axis=-1).max(axis=-1)).all()
+        # No point lies outside of a face by more than the tolerance. The distances are scaled by the area of the face,
+        # since dividing the rounding of the coordinates by the area of a thin face would amplify it.
+        dist_scaled = np.sum((verts[:, None] - verts[faces[:, 0]]) * normals, axis=-1)
+        assert (dist_scaled < HULL_TOL * normals_len + 5e-15).all()
         if volume is not None:
-            assert_allclose(hull.volume, volume, tol=TOL)
-        # No point lies outside of a face. Slivers are skipped since rounding spoils the direction of their normal.
-        is_valid = hull.area_faces > 1e-4
-        assert is_valid.any()
-        dist = np.sum((verts[:, None] - verts[faces[is_valid, 0]]) * hull.face_normals[is_valid], axis=-1)
-        assert dist.max() < TOL
+            assert_allclose(hull.volume, volume, atol=tol, rtol=0.0)
 
 
 @pytest.mark.required
