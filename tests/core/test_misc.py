@@ -148,6 +148,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
         ),
     )
     sun.set_color((1.0, 0.0, 0.0))
+    # The whole floor stands in the view of the camera, as the Apple software renderer requires
     scene.add_entity(
         morph=gs.morphs.Plane(
             pos=(0.0, 1.0, 0.0),
