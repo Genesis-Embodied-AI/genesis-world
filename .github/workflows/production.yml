@@ -553,8 +553,9 @@ jobs:
             set -ex
             source /venv/bin/activate
 
+            # Exercise direct selection in CI. Older commits may have benchmarks elsewhere in the test suite.
             pytest --mem-monitoring-filepath "/mnt/data/artifacts/mem_test_${SLURM_JOB_NAME}.txt" \
-                   --print -m "benchmarks" ./tests
+                   --print -m "benchmarks" ${{ inputs.genesis_sha && './tests' || './tests/benchmarks' }}
 
             cat speed_test*.txt > "/mnt/data/artifacts/speed_test_${SLURM_JOB_NAME}.txt"
             if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ] ; then (
