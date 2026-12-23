@@ -11,6 +11,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.fem_entity import FEMEntity, FEMEntityDescription
 from genesis.engine.materials import FEM
 from genesis.engine.materials.FEM.elastic import (
@@ -837,6 +838,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.FEM | None",
         desc: FEMEntityDescription | None = None,
@@ -845,7 +847,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if desc is None:
             desc = FEMEntityDescription.resolve(spec, surface)
         entity = FEMEntity(
-            scene=self._sim.scene,
+            hooks=hooks,
             solver=self,
             desc=desc,
             idx=idx,

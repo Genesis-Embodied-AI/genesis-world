@@ -9,10 +9,10 @@ import genesis as gs
 from genesis.constants import STRUCTURE
 from genesis.utils.misc import broadcast_tensor
 
+from .base_entity import EntityHooks
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.mpm_solver import MPMSolver
 
 
@@ -37,8 +37,8 @@ class MPMEntity(ParticleEntity):
 
     Parameters
     ----------
-    scene : Scene
-        Scene object this entity belongs to.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The solver responsible for simulating this entity.
     desc : MPMEntityDescription
@@ -55,7 +55,7 @@ class MPMEntity(ParticleEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "MPMSolver",
         desc: MPMEntityDescription,
         particle_size: float,
@@ -63,7 +63,7 @@ class MPMEntity(ParticleEntity):
         particle_start: int,
     ) -> None:
         need_skinning = desc.spec.material.structure == STRUCTURE.TEARABLE
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, need_skinning)
 
     def _add_to_solver(self):
         super()._add_to_solver()

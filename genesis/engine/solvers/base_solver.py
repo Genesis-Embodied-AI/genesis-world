@@ -540,7 +540,7 @@ class GravityMixin(BuildableMixin):
                 torch.mps.synchronize()
             return
 
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
         gravity = broadcast_tensor(gravity, gs.tc_float, (len(envs_idx), 3), ("envs_idx", ""))
         kernel_set_gravity(gravity.contiguous(), envs_idx, self._gravity)
 
@@ -584,6 +584,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._sim = sim
         self._options = options
         self._entities: list[Entity] = gs.List()
+        self._dt: float = sim.dt
 
         # Whether the state of the solver tracks gradients, and the autograd graph of the simulator recording them
         self._requires_grad: bool = sim.options.requires_grad
@@ -648,7 +649,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
+        envs_idx_ = self.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
         if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
@@ -936,6 +937,16 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     @property
     def sim(self):
         return self._sim
+
+    @property
+    def dt(self) -> float:
+        """The duration of a step of the scene, in seconds."""
+        return self._dt
+
+    @property
+    def cur_step_global(self) -> int:
+        """Number of `scene.step()` calls, counted for the whole batch (see 'Simulator.cur_step_global')."""
+        return self._sim.cur_step_global
 
     @property
     def options(self) -> "Options":

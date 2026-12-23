@@ -1090,7 +1090,7 @@ class Planner:
         n_qs = entity.n_qs
 
         if solver.n_envs > 0:
-            envs_idx_dev = solver.sim.sanitize_envs_idx(envs_idx)
+            envs_idx_dev = solver.sanitize_envs_idx(envs_idx)
         else:
             envs_idx_dev = torch.zeros(1, dtype=gs.tc_int, device=gs.device)
         B_plan = len(envs_idx_dev)

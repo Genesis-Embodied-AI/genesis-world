@@ -351,7 +351,7 @@ class InteractiveScene:
                         # A stage names each entity it adds, so the spec of an entity of a stage drops its name
                         scene.add_stage(spec=spec.model_copy(update={"name": None}))
                     elif desc is not None:
-                        scene.sim.add_entity(desc=desc)
+                        scene._add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 for sensor_opts in self._sensors_kwargs:

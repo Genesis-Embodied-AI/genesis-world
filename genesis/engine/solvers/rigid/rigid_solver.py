@@ -14,6 +14,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.constants import link_ref_frame
 from genesis.engine.entities import DroneEntity, RigidEntity, TerrainEntity
+from genesis.engine.entities.base_entity import EntityHooks
 from genesis.engine.entities.rigid_entity import RigidGeom
 from genesis.engine.entities.rigid_entity.description import RigidEntityDescription, _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
@@ -72,6 +73,7 @@ from genesis.utils.misc import (
     get_gpu_cores_per_unit,
     get_gpu_shared_tile_sizes,
     get_last_occurrence,
+    get_para_level,
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
@@ -264,9 +266,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
+    def __init__(self, sim: "Simulator", options: RigidOptions, *, is_ipc_coupled: bool) -> None:
         super().__init__(sim, options)
 
+        self._is_ipc_coupled = is_ipc_coupled
         self._enable_collision = options.enable_collision
         self._enable_multi_contact = options.enable_multi_contact
         self._enable_mujoco_compatibility = options.enable_mujoco_compatibility
@@ -363,11 +366,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def add_entity(
         self,
         idx: int,
+        hooks: EntityHooks,
         surface: Surface | None,
         spec: "gs.entities.Rigid | None",
         desc: RigidEntityDescription | None = None,
     ) -> RigidEntity:
-        entity = super().add_entity(idx, surface, spec, desc)
+        entity = super().add_entity(idx, hooks, surface, spec, desc)
         self._geoms.extend(entity.geoms)
         self._equalities.extend(entity.equalities)
         self._n_verts += entity.n_verts
@@ -661,7 +665,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
                 for envs_idx, items in record.selections or ((None, None),):
-                    envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
+                    envs_idx = solver.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
                             links_idx = sanitize_index(
@@ -806,9 +810,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         has_scalar_seed_factor = (
             enable_tiled_island_seed and is_single_island and not enable_cooperative_constraint_kernels
         )
+        para_level = get_para_level(self.n_envs)
         # A CPU thread runs a contiguous range of environments, one after the other (see _allocate in data.py)
         enable_constraint_env_first = (
-            gs.backend == gs.cpu or enable_cooperative_constraint_kernels or self.sim.para_level < gs.PARA_LEVEL.ALL
+            gs.backend == gs.cpu or enable_cooperative_constraint_kernels or para_level < gs.PARA_LEVEL.ALL
         )
 
         # The level sweep (see func_sweep_links_by_level) syncs the lanes of a block, which the CPU does not offer, and
@@ -835,7 +840,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         rigid_config = dict(
             backend=gs.backend,
-            para_level=self.sim.para_level,
+            para_level=para_level,
             requires_grad=self.sim.options.requires_grad,
             use_hibernation=self._use_hibernation,
             batch_links_info=self._options.batch_links_info,
@@ -1230,7 +1235,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception(
                 "Links and dofs must be batched to selectively update invweight and meaninertia for some environment."
             )
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
 
         # The weights are solved at the neutral configuration, after which the kernel brings back the current one, which
         # forward kinematics has to have computed for every environment the kernel overwrites (see '_set_links_info').
@@ -1548,7 +1553,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # wrote at once (see 'untracked_launches').
     @untracked_launches()
     def substep(self):
-        from genesis.engine.couplers import IPCCoupler, SAPCoupler
+        from genesis.engine.couplers import SAPCoupler
 
         # The substep writes the state and computes what derives from it, committed once it is over, so that couplers
         # and other solvers read its arrays fresh within the substep (see 'Simulator.substep'). Derived arrays:
@@ -1600,15 +1605,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
         # its own bodies.
-        is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
-        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
+        has_ipc_rigid_coupling = self._is_ipc_coupled and self.sim.coupler.has_any_rigid_coupling
+        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or has_ipc_rigid_coupling):
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
 
         # A differentiable scene has no SAP coupler, which a scene with 'requires_grad' refuses at build
         if is_recording:
-            envs_idx = self._sim.sanitize_envs_idx(None)
+            envs_idx = self.sanitize_envs_idx(None)
             kernel_forward_kinematics_links_geoms(
                 envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1727,7 +1732,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         if self.collider._n_valid_geom_pairs == 0:
             if envs_idx is not None:
-                envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+                envs_idx = self.sanitize_envs_idx(envs_idx)
             shape = (0, 2) if self.n_envs == 0 else (self.n_envs if envs_idx is None else len(envs_idx), 0, 2)
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
         contacts = self.collider.get_contacts(
@@ -2052,7 +2057,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 torch.mps.synchronize()
         # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
         if not isinstance(envs_idx, torch.Tensor):
-            envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+            envs_idx = self.sanitize_envs_idx(envs_idx)
         if has_dynamic_constraints:
             if gs.use_zerocopy:
                 # The launches of this call record their own writes alone, so a write through a view records itself,
@@ -2145,7 +2150,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
                 is_pos_uniform = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
                 is_every_env_set = envs_idx is None or torch.equal(
-                    torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
+                    torch.sort(self.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
                 if not (is_every_env_set and is_pos_uniform):
                     gs.raise_exception(
@@ -2234,7 +2239,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 quat = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
                 is_quat_uniform = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
                 is_every_env_set = envs_idx is None or torch.equal(
-                    torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
+                    torch.sort(self.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
                 if not (is_every_env_set and is_quat_uniform):
                     gs.raise_exception(
@@ -3543,7 +3548,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The axis and its point are given in the authored link frames, which the morph offset and the inertial
         # alignment move away from the internal ones the constraint is solved in (see '_offset_world_shift'). The
         # offsets follow the sorted unique envs that 'add_dynamic_constraint' fills.
-        envs_idx_unique = torch.unique(self._sim.sanitize_envs_idx(envs_idx))
+        envs_idx_unique = torch.unique(self.sanitize_envs_idx(envs_idx))
         anchor_link_idx = link2_idx if pos is None else link1_idx
         anchor_offset_pos = _select_links_offset(self._links_offset_pos, anchor_link_idx, envs_idx_unique)[..., 0, :]
         anchor_offset_quat = _select_links_offset(self._links_offset_quat, anchor_link_idx, envs_idx_unique)[..., 0, :]
@@ -3616,6 +3621,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
+
+    @property
+    def is_ipc_coupled(self) -> bool:
+        """Whether the incremental potential contact (IPC) coupler couples the scene, known as the solver is created."""
+        return self._is_ipc_coupled
 
     @property
     def n_geoms(self) -> int:

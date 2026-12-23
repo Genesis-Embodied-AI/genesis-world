@@ -5,8 +5,6 @@ from typing import TYPE_CHECKING, overload
 import numpy as np
 import torch
 
-import trimesh
-
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
@@ -14,7 +12,7 @@ from genesis.engine.mesh import Mesh
 from genesis.engine.render_context import DynamicTextureMixin, GeomKey, LinkKey, SegmentationKeys
 from genesis.repr_base import RBC
 from genesis.typing import FArrayType
-from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch, tensor_to_array
+from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch
 
 from .description import RigidGeomDescription, RigidVisGeomDescription
 
@@ -113,58 +111,8 @@ class RigidGeom(BuildableMixin, RBC):
         sdf_grid = self.desc.mesh.get_sdf_grid(self.desc.sdf)
         return mu.sdf_grid_to_trimesh(sdf_grid.value, sdf_grid.T_mesh_to_sdf)
 
-    def visualize_sdf(
-        self,
-        pos=None,
-        T=None,
-        color=(1.0, 1.0, 0.3, 1.0),
-        show_axis=False,
-        axis_color=(1.0, 0.0, 0.0, 1.0),
-        axis_length=0.3,
-        show_boundary=False,
-        boundary_color=(0.0, 1.0, 0.0, 0.2),
-    ):
-        """
-        Visualizes the signed distance field (SDF) of the rigid geometry in the viewer.
-        """
-        if self._solver.sim.scene.viewer is None:
-            gs.raise_exception("Viewer is not available.")
-
-        if self._solver.n_envs > 0:
-            gs.raise_exception("Batched scene does not support sdf visualization.")
-
-        sdf_mesh = self.sdf_trimesh.copy()
-        sdf_mesh.visual = trimesh.visual.ColorVisuals(
-            vertex_colors=np.tile(np.array([color]), [len(sdf_mesh.vertices), 1])
-        )
-        if T is None:
-            if pos is None:
-                T = gu.trans_quat_to_T(
-                    *map(tensor_to_array, (self.get_pos(relative=False), self.get_quat(relative=False)))
-                )
-            else:
-                T = gu.trans_to_T(np.array(pos))
-        else:
-            T = np.array(T)
-        self._solver.sim.scene.draw_debug_mesh(sdf_mesh, T=T)
-
-        if show_axis:
-            axis_mesh = trimesh.creation.axis(origin_size=0.01, axis_radius=0.005, axis_length=axis_length)
-            axis_mesh.visual = trimesh.visual.ColorVisuals(
-                vertex_colors=np.tile(np.array([axis_color]), [len(axis_mesh.vertices), 1])
-            )
-            self._solver.sim.scene.draw_debug_mesh(axis_mesh, T=T)
-
-        if show_boundary:
-            sdf_grid = self.desc.mesh.get_sdf_grid(self.desc.sdf)
-            boundary_mesh = trimesh.creation.box(extents=[1, 1, 1])
-            boundary_mesh.vertices = gu.inv_transform_by_T(
-                (boundary_mesh.vertices + 0.5) * np.subtract(self.desc.sdf.n_nodes, 1), sdf_grid.T_mesh_to_sdf
-            )
-            boundary_mesh.visual = trimesh.visual.ColorVisuals(
-                vertex_colors=np.tile(np.array([boundary_color]), [len(boundary_mesh.vertices), 1])
-            )
-            self._solver.sim.scene.draw_debug_mesh(boundary_mesh, T=T)
+    def visualize_sdf(self, *args, **kwargs):
+        raise DeprecationError("This method has been removed. Please use 'scene.draw_debug_sdf(geom, ...)' instead.")
 
     @gs.assert_built
     def set_friction(self, friction):

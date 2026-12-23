@@ -1,10 +1,8 @@
 import contextlib
-import os
 import weakref
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-import numpy as np
 import torch
 
 import genesis as gs
@@ -12,18 +10,17 @@ from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
 from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
 from genesis.repr_base import RBC
-from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    DeprecationError,
     assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
     qd_to_numpy,
     qd_to_torch,
     qd_zero_grad,
-    sanitize_index,
 )
 from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
@@ -31,7 +28,6 @@ from genesis.utils.warnings import warn_once
 from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
 from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
 from .entities import HybridEntity
-from .entities.hybrid_entity import HybridEntityDescription
 from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
@@ -48,10 +44,9 @@ from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_lau
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity, EntityDescription
+    from genesis.engine.entities.base_entity import Entity, EntityDescription, EntityHooks
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.scene import Scene
-    from genesis.engine.sensors.base_sensor import Sensor
+    from genesis.engine.sensors.base_sensor import Sensor, SensorHooks
     from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
@@ -72,16 +67,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     Parameters
     ----------
-    scene : gs.Scene
-        The scene object that the simulator is associated with.
     options : SceneOptions
         Every option the scene was created with. The simulator keeps the one that configures itself and hands each
-        solver, the coupler and the visualizer the one that configures it. All of them stay reachable as
-        ``sim.scene.options``.
+        solver and the coupler the one that configures it. All of them stay reachable as ``scene.options``.
+    entities : list[Entity]
+        The entities of the scene, in the order the scene adds them.
     """
 
-    def __init__(self, scene: "Scene", options: "SceneOptions"):
-        self._scene = scene
+    def __init__(self, options: "SceneOptions", entities: "list[Entity]"):
         self._step_timer = StepTimer()
 
         # options
@@ -122,7 +115,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._is_forward_ready = True
 
         # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
+        is_ipc_coupled = isinstance(options.coupler, IPCCouplerOptions)
+        self.rigid_solver = RigidSolver(self, options.rigid, is_ipc_coupled=is_ipc_coupled)
         self.kinematic_solver = KinematicSolver(self, options.kinematic)
         self.mpm_solver = MPMSolver(self, options.mpm)
         self.sph_solver = SPHSolver(self, options.sph)
@@ -165,7 +159,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             )
 
         # entities
-        self._entities: list["Entity"] = gs.List()
+        self._entities = entities
 
         # sensors
         self._sensor_manager = SensorManager(self)
@@ -175,37 +169,32 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def add_entity(
         self,
+        hooks: "EntityHooks",
         surface: "Surface | None" = None,
         spec: "gs.entities.Spec | None" = None,
         desc: "EntityDescription | None" = None,
     ) -> "Entity":
+        """Create an entity with the solver simulating it, from its description or else from its spec and surface.
+
+        The entity takes the next index among the entities of the scene, which lists it once created.
+        """
         if desc is not None:
             spec = desc.spec
-        # FIXME: Kill this please >:( need to rework how we define HybridEntity.
-        if isinstance(spec, gs.entities.Hybrid):
-            # A hybrid entity adds its parts to the scene as entities of their own, before itself
-            if desc is None:
-                desc = HybridEntityDescription.resolve(spec, surface, self.scene.add_entity)
-            entity = HybridEntity(self.n_entities, self.scene, desc, self.get_entity)
-        else:
-            solver = next(
-                (
-                    self._solvers_by_spec_cls[spec_cls]
-                    for spec_cls in type(spec).__mro__
-                    if spec_cls in self._solvers_by_spec_cls
-                ),
-                None,
-            )
-            assert solver is not None
-            entity = solver.add_entity(self.n_entities, surface, spec, desc)
-        self._entities.append(entity)
-        self.scene._desc.entities.append(entity.desc)
-        return entity
+        solver = next(
+            (
+                self._solvers_by_spec_cls[spec_cls]
+                for spec_cls in type(spec).__mro__
+                if spec_cls in self._solvers_by_spec_cls
+            ),
+            None,
+        )
+        assert solver is not None
+        return solver.add_entity(self.n_entities, hooks, surface, spec, desc)
 
-    def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
-        sensor = self._sensor_manager.create_sensor(sensor_options, anchor)
-        self.scene._desc.sensors.append(sensor.desc)
-        return sensor
+    def add_sensor(
+        self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None", hooks: "SensorHooks"
+    ) -> "Sensor":
+        return self._sensor_manager.create_sensor(sensor_options, anchor, hooks)
 
     def read_sensors(
         self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False
@@ -233,16 +222,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        # On CPU every loop is serialized, parallelization only paying off for n_envs >= number of threads, so it is
-        # left to the user to enforce it through the environment variable 'GS_PARA_LEVEL'. On GPU, every loop of a
-        # batched scene is parallelized, and only the loops large enough to pay off otherwise.
-        if gs.backend == gs.cpu:
-            para_level = gs.PARA_LEVEL.NEVER
-        elif n_envs <= 1:
-            para_level = gs.PARA_LEVEL.PARTIAL
-        else:
-            para_level = gs.PARA_LEVEL.ALL
-        self._para_level = int(os.environ.get("GS_PARA_LEVEL", para_level))
 
         # Settled before any solver builds: a solver fills its own buffers with the interval it holds, so a rate
         # settled afterwards would leave those buffers describing an interval the loop does not run at. Whether a
@@ -689,7 +668,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         solvers_state = {
             type(system).__name__: system.get_state() for system in self._active_systems if system.is_checkpointable
         }
-        return SimState(self.scene, self.cur_step_global, solvers_state)
+        return SimState(self.cur_step_global, solvers_state)
 
     def get_entity(self, name: str | None = None, *, uid: str | None = None) -> "Entity":
         """Return the entity of the given name or short UID (see 'Scene.get_entity')."""
@@ -718,11 +697,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     # ------------------------------------------------------------------------------------
 
     @property
-    def para_level(self) -> int:
-        """The level of parallelization of the loops of the kernels (see gs.PARA_LEVEL)."""
-        return self._para_level
-
-    @property
     def _B(self) -> int:
         warn_once(self, "'Simulator._B' is deprecated. Please use 'Simulator.n_envs_' instead.")
         return self.n_envs_
@@ -731,48 +705,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     def rigid_only(self) -> bool:
         """Whether the rigid solver alone advances the physics, which lets a step skip the coupling."""
         return self._rigid_only
-
-    def sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
-        """Return the indices of the given parallel environments as a tensor, all of them if None.
-
-        A selection by a slice, a range, an integer or a list of contiguous indices returns a view of the indices of all
-        the environments. A scene without parallel environments takes no selection.
-        """
-        # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
-        # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
-        if envs_idx is None:
-            return self._envs_idx
-
-        if self.n_envs == 0:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-
-        if isinstance(envs_idx, slice):
-            if envs_idx.step is not None and envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
-            return self._envs_idx[envs_idx]
-        if isinstance(envs_idx, range):
-            if envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
-            return self._envs_idx[envs_idx]
-        if isinstance(envs_idx, (int, np.integer)):
-            if not -self.n_envs <= envs_idx < self.n_envs:
-                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
-            if envs_idx < 0:
-                envs_idx = envs_idx + self.n_envs
-            return self._envs_idx[envs_idx : envs_idx + 1]
-        if isinstance(envs_idx, (list, tuple)) and envs_idx and not isinstance(envs_idx[0], bool):
-            # A contiguous run of indices given on the host, such as the environments a renderer draws, takes the view
-            # of a slice rather than a copy of the indices on the device. A list of booleans is a mask.
-            start, n_envs = envs_idx[0], len(envs_idx)
-            if (
-                isinstance(start, (int, np.integer))
-                and 0 <= start
-                and start + n_envs <= self.n_envs
-                and list(envs_idx) == list(range(start, start + n_envs))
-            ):
-                return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
-
-        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
 
     @property
     def render_context(self) -> RenderContext:
@@ -806,8 +738,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     @property
     def scene(self):
-        """The scene object that the simulator is associated with."""
-        return self._scene
+        raise DeprecationError("This property has been removed. Please use the scene the simulator belongs to instead.")
 
     @property
     def requires_grad(self):

@@ -2,10 +2,10 @@ from typing import TYPE_CHECKING
 
 import quadrants as qd
 
+from .base_entity import EntityHooks
 from .particle_entity import ParticleEntity, ParticleEntityDescription
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.sph_solver import SPHSolver
 
 
@@ -20,8 +20,8 @@ class SPHEntity(ParticleEntity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The solver handling the simulation logic.
     desc : SPHEntityDescription
@@ -38,14 +38,14 @@ class SPHEntity(ParticleEntity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "SPHSolver",
         desc: SPHEntityDescription,
         particle_size: float,
         idx: int,
         particle_start: int,
     ) -> None:
-        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning=False)
+        super().__init__(hooks, solver, desc, particle_size, idx, particle_start, need_skinning=False)
 
     def _add_particles_to_solver(self):
         self._solver.add_particles(self.active, self._particle_start, self.material, self._particles)

@@ -13,7 +13,7 @@ from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
 
-from ..base_entity import Entity
+from ..base_entity import Entity, EntityHooks
 from .description import (
     KinematicAttachmentDescription,
     KinematicEntityDescription,
@@ -31,7 +31,6 @@ from .rigid_joint import RigidJoint
 from .rigid_link import KinematicLink, RigidLink
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
     from genesis.typing import IndexType
@@ -205,12 +204,12 @@ class KinematicEntity(DynamicTextureMixin, Entity):
 
     _description_cls = KinematicEntityDescription
 
-    def __init__(self, scene: "Scene", solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
+    def __init__(self, hooks: EntityHooks, solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
         # Set heterogeneous support before super().__init__() because _get_morph_identifier() needs it
         self._morph_heterogeneous = desc.spec.morphs[1:]
         self._is_heterogeneous = bool(self._morph_heterogeneous)
 
-        super().__init__(idx, scene, solver, desc)
+        super().__init__(idx, hooks, solver, desc)
 
         # Where this entity's links, joints and geoms begin in the solver: right after those of the entities it holds
         self._link_start: int = solver.n_links
@@ -779,7 +778,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
         if self._is_heterogeneous:
-            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+            envs_idx = self._solver.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
@@ -1522,7 +1521,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             Pose error for each target. The 6-vector is [err_pos_x, err_pos_y, err_pos_z, err_rot_x, err_rot_y,
             err_rot_z]. Only returned if `return_error` is True.
         """
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self._solver.sanitize_envs_idx(envs_idx)
 
         if self.n_dofs == 0:
             gs.raise_exception("Entity has zero dofs.")
@@ -1646,7 +1645,7 @@ class RigidEntity(KinematicEntity):
 
     _description_cls = RigidEntityDescription
 
-    def __init__(self, scene: "Scene", solver: "RigidSolver", idx: int, desc: RigidEntityDescription):
+    def __init__(self, hooks: EntityHooks, solver: "RigidSolver", idx: int, desc: RigidEntityDescription):
         self._geom_start = solver.n_geoms
         self._vert_start = solver.n_verts
         self._face_start = solver.n_faces
@@ -1660,7 +1659,7 @@ class RigidEntity(KinematicEntity):
 
         self._batch_fixed_verts: bool = desc.spec.morphs[0].batch_fixed_verts
 
-        super().__init__(scene, solver, idx, desc)
+        super().__init__(hooks, solver, idx, desc)
 
     def _add_heterogeneous_variant(self, link, v_link):
         # Add collision geometries
@@ -1723,12 +1722,9 @@ class RigidEntity(KinematicEntity):
         # (e.g. the ground plane).
         self._is_local_collision_mask = isinstance(self._morph, (gs.morphs.MJCF, gs.morphs.USD))
 
-        # Imported here since the couplers import the rigid entity package
-        from genesis.engine.couplers import IPCCoupler
-
         # Make sure that the entity is not object
         if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
+            self._solver.is_ipc_coupled
             and self.material.coup_type == "ipc_only"
             and any(l_desc.is_robot for l_desc in self._desc.links)
         ):
@@ -2049,7 +2045,7 @@ class RigidEntity(KinematicEntity):
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
         if self._is_heterogeneous and self._solver.n_envs > 0:
-            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+            envs_idx = self._solver.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
@@ -2341,13 +2337,7 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
-            and self.material.coup_type is not None
-            and self.base_link.is_fixed
-        ):
+        if self._solver.is_ipc_coupled and self.material.coup_type is not None and self.base_link.is_fixed:
             gs.raise_exception(
                 "This method is only supported by `RigidMaterial.coup_type=None` for fixed-based rigid entities."
             )
@@ -2372,13 +2362,7 @@ class RigidEntity(KinematicEntity):
             solver. The internal link origin is the authored one moved by the morph 'offset_pos' / 'offset_quat' and, on
             a free root link with 'align=True', by the inertial alignment. Defaults to True.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if (
-            isinstance(self._solver.sim.coupler, IPCCoupler)
-            and self.material.coup_type is not None
-            and self.base_link.is_fixed
-        ):
+        if self._solver.is_ipc_coupled and self.material.coup_type is not None and self.base_link.is_fixed:
             gs.raise_exception(
                 "This method is only supported by `RigidMaterial.coup_type=None` for fixed-based rigid entities."
             )
@@ -2439,9 +2423,7 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_qpos(qpos, qs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2634,9 +2616,7 @@ class RigidEntity(KinematicEntity):
             Whether to zero the velocity of all the entity's dofs. Defaults to True. This is a safety measure after a
             sudden change in entity pose.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "external_articulation":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "external_articulation":
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_dofs_position(position, dofs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
@@ -2658,9 +2638,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2680,9 +2658,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2703,9 +2679,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
@@ -2727,9 +2701,7 @@ class RigidEntity(KinematicEntity):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
-        from genesis.engine.couplers import IPCCoupler
-
-        if isinstance(self._solver.sim.coupler, IPCCoupler) and self.material.coup_type == "ipc_only":
+        if self._solver.is_ipc_coupled and self.material.coup_type == "ipc_only":
             gs.raise_exception("This method is not supported for `coup_type='ipc_only'` entities.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)

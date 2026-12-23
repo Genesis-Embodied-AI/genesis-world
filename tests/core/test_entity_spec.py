@@ -303,19 +303,20 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     out_of_range_spec.select(gs.indices.Link.named("box_baselink")).select(gs.indices.Geom.at(1)).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="selects no valid geom among 1"):
         scene.add_entity(spec=out_of_range_spec)
-    disjoint_spec = arm.spec.model_copy()
+    # The copies of the spec of the arm drop its name, which the scene refuses to give twice
+    disjoint_spec = arm.spec.model_copy(update={"name": None})
     disjoint_spec.select(gs.indices.Link.named("arm1") & gs.indices.Link.named("arm2")).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="holds no collision geom"):
         scene.add_entity(spec=disjoint_spec)
-    unknown_link_spec = arm.spec.model_copy()
+    unknown_link_spec = arm.spec.model_copy(update={"name": None})
     unknown_link_spec.select(gs.indices.Link.named("arm3")).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="links_to_keep"):
         scene.add_entity(spec=unknown_link_spec)
-    out_of_range_vgeom_spec = arm.spec.model_copy()
+    out_of_range_vgeom_spec = arm.spec.model_copy(update={"name": None})
     out_of_range_vgeom_spec.select(gs.indices.VGeom.at(2)).set_surface(gs.surfaces.Default())
     with pytest.raises(gs.GenesisException, match="selects no valid geom among 2"):
         scene.add_entity(spec=out_of_range_vgeom_spec)
-    rootless_spec = arm.spec.model_copy()
+    rootless_spec = arm.spec.model_copy(update={"name": None})
     rootless_spec.select(gs.indices.Link.named("base")).select(gs.indices.Geom.at(0)).set_friction(1.0)
     with pytest.raises(gs.GenesisException, match="holds no collision geom"):
         scene.add_entity(spec=rootless_spec)

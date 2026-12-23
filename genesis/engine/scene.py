@@ -21,7 +21,8 @@ import trimesh
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
-from genesis.engine.entities.base_entity import Entity, EntityDescription
+from genesis.engine.entities.base_entity import Entity, EntityDescription, EntityHooks
+from genesis.engine.entities.hybrid_entity import HybridEntity, HybridEntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
 from genesis.engine.materials.base import Material
@@ -38,7 +39,7 @@ from genesis.engine.render_context import (
     Shape,
     StaticMeshBatch,
 )
-from genesis.engine.sensors.base_sensor import SensorDescription
+from genesis.engine.sensors.base_sensor import Sensor, SensorDescription, SensorHooks
 from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
@@ -75,11 +76,9 @@ from genesis.utils.warnings import warn_once
 from genesis.vis import Visualizer
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.emitter import Emitter
     from genesis.engine.entities.rigid_entity import RigidEntity
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
     from genesis.options.sensors.options import SensorOptions
     from genesis.recorders import Recorder
@@ -257,13 +256,14 @@ class Scene(BuildableMixin, RBC):
             warn_once(self, "Scene.show_FPS is deprecated. Please use Scene.options.profiling.show_FPS")
             self.options.profiling.show_FPS = show_FPS
 
-        # description
+        # description, and the entities created from it in the order they were added
         self._desc = SceneDescription(options=self.options)
+        self._entities: list[Entity] = gs.List()
 
         # simulator, its components opting in the data of one another within the namespace of the scene (see Namespace)
         self._namespace = Namespace("scene")
         with namespace(self._namespace):
-            self._sim = Simulator(scene=self, options=self.options)
+            self._sim = Simulator(options=self.options, entities=self._entities)
         # The smoothed step rate the log reports, and the steps and stepping time of the sample being gathered
         self._step_rate_mean = RunningMean(alpha=self.options.profiling.FPS_tracker_alpha)
         self._n_sample_steps = 0
@@ -319,6 +319,8 @@ class Scene(BuildableMixin, RBC):
             if getattr(self, "_sim", None) is not None:
                 self._sim.destroy()
                 self._sim = None
+                # The entities hold the solvers simulating them, which hold the data of the simulator
+                self._entities.clear()
                 # The opt-in requests of the namespace hold callables bound to the components of the simulator, and the
                 # scoped render context of the scene its render context, either of which would keep the data of the
                 # simulator alive with the scene (see 'opt_in').
@@ -476,7 +478,38 @@ class Scene(BuildableMixin, RBC):
             vis.debug_vis_mode = spec._debug_vis_modes[0]
         spec = spec._held_copy(update={"vis": vis})
 
-        return self._sim.add_entity(surface, spec)
+        return self._add_entity(surface, spec)
+
+    def _add_entity(
+        self,
+        surface: Surface | None = None,
+        spec: gs.entities.Spec | None = None,
+        desc: EntityDescription | None = None,
+    ) -> "Entity":
+        """Add an entity from its description, or else from its entity spec and its resolved surface.
+
+        A hybrid entity adds its parts to the scene as entities of their own, before itself.
+        """
+        if desc is not None:
+            spec = desc.spec
+        # The name is the handle 'get_entity' resolves, and so is the short form of the uid. A duplicated name is
+        # refused before a hybrid entity adds its parts.
+        if spec.name is not None and any(entity.name == spec.name for entity in self._entities):
+            gs.raise_exception(f"Entity name '{spec.name}' already exists in scene.")
+        if isinstance(spec, gs.entities.Hybrid) and desc is None:
+            desc = HybridEntityDescription.resolve(spec, surface, self.add_entity)
+        uid = gs.UID()
+        while any(entity.uid.match(uid.short(), short_only=True) for entity in self._entities):
+            uid = gs.UID()
+        hooks = EntityHooks(uid, self.add_sensor, self.read_sensors)
+
+        if isinstance(spec, gs.entities.Hybrid):
+            entity = HybridEntity(len(self._entities), hooks, desc, self.get_entity)
+        else:
+            entity = self._sim.add_entity(hooks, surface, spec, desc)
+        self._entities.append(entity)
+        self._desc.entities.append(entity.desc)
+        return entity
 
     @overload
     def add_stage(self, *, spec: gs.entities.Kinematic) -> list[KinematicEntity]: ...
@@ -679,7 +712,8 @@ class Scene(BuildableMixin, RBC):
         if options is None:
             anchor, options = None, anchor
         if anchor is not None:
-            if (anchor if isinstance(anchor, Entity) else anchor.entity).scene is not self:
+            entity = anchor if isinstance(anchor, Entity) else anchor.entity
+            if entity.idx >= len(self._entities) or self._entities[entity.idx] is not entity:
                 gs.raise_exception("The anchor of the sensor belongs to another scene.")
             if options.model_fields_set.intersection(("entity_idx", "link_idx_local")):
                 gs.raise_exception(
@@ -697,10 +731,15 @@ class Scene(BuildableMixin, RBC):
             if options.link_idx_local >= entity.n_links:
                 gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
             anchor = entity.links[options.link_idx_local]
+        return self._add_sensor(options, anchor)
+
+    def _add_sensor(self, options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
+        """Add a sensor from its options and its anchor, which the caller checked, and record its description."""
         with namespace(self._namespace):
-            sensor = self._sim.add_sensor(options, anchor)
+            sensor = self._sim.add_sensor(options, anchor, SensorHooks(self._visualizer, self.add_recorder))
         if sensor.entity is not None:
             sensor.entity._sensors.append(sensor)
+        self._desc.sensors.append(sensor.desc)
         return sensor
 
     @gs.assert_built
@@ -1589,6 +1628,85 @@ class Scene(BuildableMixin, RBC):
         return self.draw_debug_mesh(mu.create_camera_frustum(camera, color), T=camera.transform)
 
     @gs.assert_built
+    def draw_debug_sdf(
+        self,
+        geom,
+        pos=None,
+        T=None,
+        color=(1.0, 1.0, 0.3, 1.0),
+        show_axis=False,
+        axis_color=(1.0, 0.0, 0.0, 1.0),
+        axis_length=0.3,
+        show_boundary=False,
+        boundary_color=(0.0, 1.0, 0.0, 0.2),
+    ):
+        """
+        Draws the mesh reconstructed from the signed distance field (SDF) of a rigid geom, for visualization.
+
+        The mesh is a marker drawn by the interactive viewer, at the pose of the geom unless placed otherwise. It
+        requires the interactive viewer, in a scene without parallel environments.
+
+        Parameters
+        ----------
+        geom : RigidGeom
+            The geom whose SDF is drawn.
+        pos : array_like, shape (3,) | None, optional
+            The position of the mesh in the scene. If None, the mesh is drawn at the pose of the geom. Defaults to None.
+        T : array_like, shape (4, 4) | None, optional
+            The transformation matrix of the mesh, which takes priority over `pos`. Defaults to None.
+        color : array_like, shape (4,), optional
+            The color of the mesh in RGBA format. Defaults to (1.0, 1.0, 0.3, 1.0).
+        show_axis : bool, optional
+            Whether to draw the axes of the frame of the mesh too. Defaults to False.
+        axis_color : array_like, shape (4,), optional
+            The color of the axes in RGBA format. Defaults to (1.0, 0.0, 0.0, 1.0).
+        axis_length : float, optional
+            The length of the axes. Defaults to 0.3.
+        show_boundary : bool, optional
+            Whether to draw the boundary of the grid sampling the SDF too. Defaults to False.
+        boundary_color : array_like, shape (4,), optional
+            The color of the boundary in RGBA format. Defaults to (0.0, 1.0, 0.0, 0.2).
+
+        Returns
+        -------
+        markers : tuple[genesis.engine.render_context.StaticMeshBatch, ...]
+            The created debug objects: the mesh, then the axes and the boundary when drawn.
+        """
+        if self.viewer is None:
+            gs.raise_exception("Viewer is not available.")
+        if self.n_envs > 0:
+            gs.raise_exception("Batched scene does not support sdf visualization.")
+
+        if T is None:
+            if pos is None:
+                T = gu.trans_quat_to_T(
+                    *map(tensor_to_array, (geom.get_pos(relative=False), geom.get_quat(relative=False)))
+                )
+            else:
+                T = gu.trans_to_T(np.array(pos))
+        else:
+            T = np.array(T)
+
+        meshes_color = [(geom.sdf_trimesh.copy(), color)]
+        if show_axis:
+            axis_mesh = trimesh.creation.axis(origin_size=0.01, axis_radius=0.005, axis_length=axis_length)
+            meshes_color.append((axis_mesh, axis_color))
+        if show_boundary:
+            sdf_grid = geom.desc.mesh.get_sdf_grid(geom.desc.sdf)
+            boundary_mesh = trimesh.creation.box(extents=[1, 1, 1])
+            boundary_mesh.vertices = gu.inv_transform_by_T(
+                (boundary_mesh.vertices + 0.5) * np.subtract(geom.desc.sdf.n_nodes, 1), sdf_grid.T_mesh_to_sdf
+            )
+            meshes_color.append((boundary_mesh, boundary_color))
+        markers = []
+        for mesh, mesh_color in meshes_color:
+            mesh.visual = trimesh.visual.ColorVisuals(
+                vertex_colors=np.tile(np.array([mesh_color]), [len(mesh.vertices), 1])
+            )
+            markers.append(self.draw_debug_mesh(mesh, T=T))
+        return tuple(markers)
+
+    @gs.assert_built
     def draw_debug_trajectory(self, poss, radius=0.002, color=(1.0, 0.5, 0.0, 0.8)):
         """
         Draws a trajectory as a series of connected lines in the scene for visualization.
@@ -1931,13 +2049,10 @@ class Scene(BuildableMixin, RBC):
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
         for desc in described.entities:
-            scene._sim.add_entity(desc=desc)
+            scene._add_entity(desc=desc)
         for sensor_desc in described.sensors:
             anchor = None if sensor_desc.anchor is None else sensor_desc.anchor.resolve(scene)
-            with namespace(scene._namespace):
-                sensor = scene._sim.add_sensor(sensor_desc.options, anchor)
-            if sensor.entity is not None:
-                sensor.entity._sensors.append(sensor)
+            scene._add_sensor(sensor_desc.options, anchor)
         return scene
 
     @gs.assert_built
@@ -2175,7 +2290,7 @@ class Scene(BuildableMixin, RBC):
     @property
     def entities(self) -> list["Entity"]:
         """All the entities in the scene."""
-        return self._sim.entities
+        return self._entities
 
     @property
     def sensors(self) -> list["Sensor"]:

@@ -22,27 +22,27 @@ from ..utils.mujoco_parity import (
 @pytest.mark.parametrize("model_name", ["scaled_mjcf_joint_equalities"])
 @pytest.mark.parametrize("gs_solver, gs_integrator", [(gs.constraint_solver.Newton, gs.integrator.implicitfast)])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_equality_joint(gs_sim, mj_sim, tol):
-    (entity,) = gs_sim.entities
+def test_equality_joint(gs_scene, mj_sim, tol):
+    (entity,) = gs_scene.entities
     qpos = entity.get_qpos()
     (i_unrelated_q,) = entity.get_joint("unrelated").qs_idx_local
     qpos[i_unrelated_q] = 1.0
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos=qpos, num_steps=50, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qpos=qpos, num_steps=50, tol=tol)
 
 
 @pytest.mark.parametrize("model_name", ["mimic_hinges"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_equality_joint_mimic(gs_sim, mj_sim, tol):
-    (gs_robot,) = gs_sim.entities
+def test_equality_joint_mimic(gs_scene, mj_sim, tol):
+    (gs_robot,) = gs_scene.entities
     assert gs_robot.n_equalities == 1
 
     qpos = np.array((0.0, -1.0))
     qvel = np.array((1.0, -0.3))
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos, qvel, num_steps=300, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qpos, qvel, num_steps=300, tol=tol)
 
-    (entity,) = gs_sim.entities
+    (entity,) = gs_scene.entities
     qpos = entity.get_qpos()
     assert_allclose(qpos[0], qpos[1], tol=tol)
 
@@ -54,19 +54,19 @@ def test_equality_joint_mimic(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_equality_link(gs_sim, mj_sim):
+def test_equality_link(gs_scene, mj_sim):
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
 
     # Set the time constant of the constraints on both engines to improve numerical stability
     TIME_CONSTANT = 0.02
-    for entity in gs_sim.entities:
+    for entity in gs_scene.entities:
         for equality in entity.equalities:
             equality.set_sol_params((TIME_CONSTANT, *tensor_to_array(equality.desc.sol_params)[1:]))
     mj_sim.model.eq_solref[:, 0] = TIME_CONSTANT
 
     # Randomize the initial condition for force convergence of the constraints
     np.random.seed(0)
-    qpos = np.random.rand(gs_sim.rigid_solver.n_qs) * 0.1
+    qpos = np.random.rand(gs_scene.rigid_solver.n_qs) * 0.1
 
     # Note that the world frame in which weld constraint is computed is different between Mujoco and Genesis for sites.
     # Mujoco is using site 1, whereas Genesis is using parent link frame of site 1 since it has no notion of site.
@@ -74,7 +74,7 @@ def test_equality_link(gs_sim, mj_sim):
         (mj_sim.model.eq_objtype == mujoco.mjtObj.mjOBJ_SITE) & (mj_sim.model.eq_type == mujoco.mjtEq.mjEQ_WELD)
     )
     simulate_and_check_mujoco_consistency(
-        gs_sim, mj_sim, qpos, num_steps=300, tol=1e-7, ignore_constraints=ignore_constraints
+        gs_scene, mj_sim, qpos, num_steps=300, tol=1e-7, ignore_constraints=ignore_constraints
     )
 
 
@@ -102,13 +102,13 @@ def test_equality_link(gs_sim, mj_sim):
     ],
 )
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_box_plane_dynamics(gs_sim, mj_sim, tol):
+def test_box_plane_dynamics(gs_scene, mj_sim, tol):
     cube_pos = np.array([0.0, 0.0, 0.6])
     cube_quat = np.random.rand(4)
     cube_quat /= np.linalg.norm(cube_quat)
     qpos = np.concatenate((cube_pos, cube_quat))
     qvel = np.random.rand(6) * 0.2
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos, qvel, num_steps=150, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qpos, qvel, num_steps=150, tol=tol)
 
 
 @pytest.mark.required
@@ -116,21 +116,21 @@ def test_box_plane_dynamics(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("model_name", ["free_boxes_and_slider"])
 @pytest.mark.parametrize("gs_solver, gs_integrator", [(gs.constraint_solver.Newton, gs.integrator.implicitfast)])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_mean_inertia_across_entities(gs_sim, mj_sim, tol):
+def test_mean_inertia_across_entities(gs_scene, mj_sim, tol):
     # Mujoco holds the three boxes in one model while Genesis holds one entity per box. The mean inertia the constraint
     # solver scales its tolerances by is a scene aggregate, so it must come out the same however the same bodies are
     # grouped into entities, which one entity per box is what tells apart. The sliding box carries an armature on a
     # body MuJoCo weighs by a rule of its own, so its constraint weights hold the general rule both engines settle on.
     # Each box resting on the plane is an island of its own on both sides, a thousandfold apart in mass, so each one
     # converges on its own inertia scale and the light box settles to the same rest as MuJoCo's.
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=10, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=10, tol=tol)
 
     # The runtime inertial setters derive the constraint weights and the mean inertia anew, which the model consistency
     # check then holds against the constants MuJoCo recomputes for the same change.
     set_paired_inertial_properties(
-        gs_sim, mj_sim, armature_ratio=3.0, mass_ratio=0.5, inertia_ratio=2.0, com_offset=(0.01, -0.02, 0.03)
+        gs_scene, mj_sim, armature_ratio=3.0, mass_ratio=0.5, inertia_ratio=2.0, com_offset=(0.01, -0.02, 0.03)
     )
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=10, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=10, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -138,11 +138,11 @@ def test_mean_inertia_across_entities(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_frictionloss(gs_sim, mj_sim, tol):
+def test_frictionloss(gs_scene, mj_sim, tol):
     qvel = np.array([0.7, -0.9])
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qvel=qvel, num_steps=2000, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qvel=qvel, num_steps=2000, tol=tol)
 
-    (entity,) = gs_sim.entities
+    (entity,) = gs_scene.entities
     assert_allclose(entity.get_dofs_velocity(), 0.0, tol=1e-2)
 
 
@@ -165,12 +165,12 @@ def test_frictionloss(gs_sim, mj_sim, tol):
     ],
 )
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_torsional_and_rolling_friction(gs_sim, mj_sim, tol):
+def test_torsional_and_rolling_friction(gs_scene, mj_sim, tol):
     # Sliding while spinning and rolling couples every friction axis through slip, stick, and rest. The slight
     # initial penetration makes the contact exist from the first step.
     qpos = np.array([0.0, 0.0, 0.0999, 1.0, 0.0, 0.0, 0.0])
     qvel = np.array([0.5, 0.0, 0.0, 0.0, 4.0, 3.0])
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos=qpos, qvel=qvel, num_steps=60, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qpos=qpos, qvel=qvel, num_steps=60, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -180,8 +180,8 @@ def test_torsional_and_rolling_friction(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("gjk_collision", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_simple_kinematic_chain(gs_sim, mj_sim, tol):
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=200, tol=tol)
+def test_simple_kinematic_chain(gs_scene, mj_sim, tol):
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=200, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -196,10 +196,10 @@ def test_simple_kinematic_chain(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("gjk_collision", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_walker(gs_sim, mj_sim, gjk_collision, tol):
+def test_walker(gs_scene, mj_sim, gjk_collision, tol):
     # Force numpy seed because this test is very sensitive to the initial condition
     np.random.seed(0)
-    (gs_robot,) = gs_sim.entities
+    (gs_robot,) = gs_scene.entities
     qpos = np.zeros((gs_robot.n_qs,))
     qpos[2] += 0.5
     qvel = np.random.rand(gs_robot.n_dofs) * 0.2
@@ -213,7 +213,7 @@ def test_walker(gs_sim, mj_sim, gjk_collision, tol):
     assert_allclose(gs_robot.get_dofs_position(), qpos, tol=gs.EPS)
 
     # Cannot simulate any longer because collision detection is very sensitive
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos, qvel, num_steps=90, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, qpos, qvel, num_steps=90, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -221,11 +221,11 @@ def test_walker(gs_sim, mj_sim, gjk_collision, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_one_ball_joint(gs_sim, mj_sim, tol):
+def test_one_ball_joint(gs_scene, mj_sim, tol):
     # FIXME: Mujoco is detecting collision for some reason...
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
 
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=600, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=600, tol=tol)
 
 
 @pytest.mark.required("sparse")
@@ -234,9 +234,9 @@ def test_one_ball_joint(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("gjk_collision", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_rope_ball(gs_sim, mj_sim, gs_solver, tol):
+def test_rope_ball(gs_scene, mj_sim, gs_solver, tol):
     # Make sure it is possible to set the configuration vector without failure
-    (gs_robot,) = gs_sim.entities
+    (gs_robot,) = gs_scene.entities
     qpos = gs_robot.get_dofs_position()
     gs_robot.set_dofs_position(qpos)
     assert_allclose(gs_robot.get_dofs_position(), qpos, tol=gs.EPS)
@@ -244,8 +244,8 @@ def test_rope_ball(gs_sim, mj_sim, gs_solver, tol):
     gs_robot.set_dofs_position(qpos)
     assert_allclose(gs_robot.get_dofs_position(), qpos, tol=gs.EPS)
 
-    check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=300, tol=5e-9)
+    check_mujoco_model_consistency(gs_scene, mj_sim, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=300, tol=5e-9)
 
 
 @pytest.mark.parametrize("xml_path", ["linear_deformable.urdf"])
@@ -253,18 +253,18 @@ def test_rope_ball(gs_sim, mj_sim, gs_solver, tol):
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast])
 @pytest.mark.parametrize("gjk_collision", [pytest.param(True, marks=pytest.mark.required), False])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_urdf_rope(gs_sim, mj_sim, gs_solver, xml_path):
+def test_urdf_rope(gs_scene, mj_sim, gs_solver, xml_path):
     # Must increase sol params to improve numerical stability
     sol_params = gu.default_solver_params()
     sol_params[0] = 0.02
-    gs_sim.rigid_solver.set_global_sol_params(sol_params)
+    gs_scene.rigid_solver.set_global_sol_params(sol_params)
     mj_sim.model.jnt_solref[:, 0] = sol_params[0]
     mj_sim.model.geom_solref[:, 0] = sol_params[0]
     mj_sim.model.eq_solref[:, 0] = sol_params[0]
 
     # The smooth acceleration divides chain-accumulated rounding by link masses of a tenth of a gram, putting its
     # agreement floor four decades above the working precision.
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=300, tol=6e-5)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=300, tol=6e-5)
 
 
 @pytest.mark.required("sparse")
@@ -287,13 +287,13 @@ def test_urdf_rope(gs_sim, mj_sim, gs_solver, xml_path):
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("multi_contact", [True, False])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_tet_primitive_shapes(gs_sim, mj_sim, gs_integrator, gs_solver, multi_contact, tol):
+def test_tet_primitive_shapes(gs_scene, mj_sim, gs_integrator, gs_solver, multi_contact, tol):
     # Make sure it is possible to set the configuration vector without failure
-    (gs_robot,) = gs_sim.entities
+    (gs_robot,) = gs_scene.entities
     gs_robot.set_dofs_position(gs_robot.get_dofs_position())
 
-    check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=700, tol=5e-6)
+    check_mujoco_model_consistency(gs_scene, mj_sim, tol=tol)
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=700, tol=5e-6)
 
 
 @pytest.mark.required
@@ -302,18 +302,19 @@ def test_tet_primitive_shapes(gs_sim, mj_sim, gs_integrator, gs_solver, multi_co
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("gjk_collision", [True])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_stickman(gs_sim, mj_sim, tol):
+def test_stickman(gs_scene, mj_sim, tol):
     # Make sure that the simulation is deterministic
-    (gs_robot,) = gs_sim.entities
-    gs_sim.scene.reset()
-    gs_sim.scene.step()
+    (gs_robot,) = gs_scene.entities
+    gs_scene.reset()
+    gs_scene.step()
     dofs_vel = gs_robot.get_dofs_velocity()
     for _ in range(50):
-        gs_sim.scene.reset()
-        gs_sim.scene.step()
+        gs_scene.reset()
+        gs_scene.step()
         assert_equal(gs_robot.get_dofs_velocity(), dofs_vel)
 
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=500, tol=5e-9 if gs.np_float == np.float64 else tol)
+    mujoco_tol = 5e-9 if gs.np_float == np.float64 else tol
+    simulate_and_check_mujoco_consistency(gs_scene, mj_sim, num_steps=500, tol=mujoco_tol)
 
 
 @pytest.mark.required
@@ -323,8 +324,8 @@ def test_stickman(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_general_actuator(gs_sim, mj_sim, tol):
-    (entity,) = gs_sim.entities
+def test_general_actuator(gs_scene, mj_sim, tol):
+    (entity,) = gs_scene.entities
 
     # The force range of a dof composes every bound the file states for it in the order MuJoCo clamps: for the motor
     # its control range through the gear, then its own force range, which lies past the joint-level 'actuatorfrcrange'
@@ -346,22 +347,22 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     entity.control_dofs_force(0.0, dofs_idx_local=[0])
     entity.control_dofs_velocity(0.0, dofs_idx_local=[1])
     entity.control_dofs_position(0.0, dofs_idx_local=[2])
-    ctrl_mode = gs_sim.rigid_solver.dyn_state.dofs.ctrl_mode.to_numpy()[:, 0]
+    ctrl_mode = gs_scene.rigid_solver.dyn_state.dofs.ctrl_mode.to_numpy()[:, 0]
     assert ctrl_mode[entity.dof_start + 0] == gs.CTRL_MODE.FORCE
     assert ctrl_mode[entity.dof_start + 1] == gs.CTRL_MODE.VELOCITY
     assert ctrl_mode[entity.dof_start + 2] == gs.CTRL_MODE.POSITION
 
     # control_dofs_position overrides all to POSITION
     entity.control_dofs_position([0.0, 0.0, 0.0])
-    ctrl_mode = gs_sim.rigid_solver.dyn_state.dofs.ctrl_mode.to_numpy()[:, 0]
+    ctrl_mode = gs_scene.rigid_solver.dyn_state.dofs.ctrl_mode.to_numpy()[:, 0]
     assert (ctrl_mode[entity.dof_start : entity.dof_start + 3] == gs.CTRL_MODE.POSITION).all()
 
     # Disable constraints, keep actuation enabled
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
 
     # Compare all dynamic quantities against MuJoCo with both PD and general actuators active.
-    check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
-    init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0], qvel=[0.1, -0.1, 0.0])
+    check_mujoco_model_consistency(gs_scene, mj_sim, tol=tol)
+    init_paired_simulators(gs_scene, mj_sim, qpos=[0.2, 0.1, 0.0], qvel=[0.1, -0.1, 0.0])
 
     # Both the PD joint (kp(100) * 0.3 rad = 30 N.m against its 20 N.m joint bound) and the motor (gear(5) * ctrl(1) =
     # 5 N.m raised to its 6 N.m force floor, past its 4 N.m joint bound) saturate, so the comparison exercises the clamp.
@@ -373,15 +374,15 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     mj_sim.data.qpos[:] = tensor_to_array(entity.get_qpos())
     mj_sim.data.qvel[:] = tensor_to_array(entity.get_dofs_velocity())
     mujoco.mj_step(mj_sim.model, mj_sim.data)
-    gs_sim.scene.step()
+    gs_scene.step()
 
     for _ in range(99):
-        check_mujoco_data_consistency(gs_sim, mj_sim, tol=tol, ignore_constraints=True)
+        check_mujoco_data_consistency(gs_scene, mj_sim, tol=tol, ignore_constraints=True)
 
         mj_sim.data.qpos[:] = tensor_to_array(entity.get_qpos())
         mj_sim.data.qvel[:] = tensor_to_array(entity.get_dofs_velocity())
         mujoco.mj_step(mj_sim.model, mj_sim.data)
-        gs_sim.scene.step()
+        gs_scene.step()
 
     # Validate setter/getter round-trips for actuator parameters
     entity.set_dofs_act_gain([200.0], dofs_idx_local=[1])
@@ -407,20 +408,20 @@ def test_general_actuator(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_robot_kinematics(gs_sim, mj_sim, tol):
+def test_robot_kinematics(gs_scene, mj_sim, tol):
     # Disable all constraints and actuation
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_ACTUATION
-    gs_sim.rigid_solver.dyn_state.dofs.ctrl_mode.fill(int(gs.CTRL_MODE.FORCE))
+    gs_scene.rigid_solver.dyn_state.dofs.ctrl_mode.fill(int(gs.CTRL_MODE.FORCE))
 
-    check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
+    check_mujoco_model_consistency(gs_scene, mj_sim, tol=tol)
 
-    (gs_robot,) = gs_sim.entities
+    (gs_robot,) = gs_scene.entities
     dofs_lower, dofs_upper = (tensor_to_array(dofs_limit) for dofs_limit in gs_robot.get_dofs_limit())
     for _ in range(100):
         qpos = dofs_lower + (dofs_upper - dofs_lower) * np.random.rand(gs_robot.n_qs)
-        init_paired_simulators(gs_sim, mj_sim, qpos)
-        check_mujoco_data_consistency(gs_sim, mj_sim, tol=tol)
+        init_paired_simulators(gs_scene, mj_sim, qpos)
+        check_mujoco_data_consistency(gs_scene, mj_sim, tol=tol)
 
 
 @pytest.mark.required
@@ -428,13 +429,13 @@ def test_robot_kinematics(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_setters_getters(gs_sim, mj_sim, tol):
-    solver = gs_sim.rigid_solver
+def test_setters_getters(gs_scene, mj_sim, tol):
+    solver = gs_scene.rigid_solver
     (gs_bodies_idx, _, gs_qs_idx, gs_dofs_idx, _, _), (mj_bodies_idx, _, mj_qs_idx, mj_dofs_idx, _, _) = (
-        _get_model_mappings(gs_sim, mj_sim)
+        _get_model_mappings(gs_scene, mj_sim)
     )
-    init_paired_simulators(gs_sim, mj_sim)
-    gs_sim.scene.step()
+    init_paired_simulators(gs_scene, mj_sim)
+    gs_scene.step()
     mujoco.mj_step(mj_sim.model, mj_sim.data)
 
     # The getters run forward kinematics on the state the setters wrote after a step, as 'mj_forward' does, then on the
@@ -447,7 +448,7 @@ def test_setters_getters(gs_sim, mj_sim, tol):
     mujoco.mj_forward(mj_sim.model, mj_sim.data)
     for is_stepped in (False, True):
         if is_stepped:
-            gs_sim.scene.step()
+            gs_scene.step()
             mujoco.mj_step(mj_sim.model, mj_sim.data)
         assert_allclose(solver.get_qpos()[gs_qs_idx], mj_sim.data.qpos[mj_qs_idx], tol=tol)
         assert_allclose(solver.get_dofs_velocity()[gs_dofs_idx], mj_sim.data.qvel[mj_dofs_idx], tol=tol)
@@ -459,15 +460,15 @@ def test_setters_getters(gs_sim, mj_sim, tol):
 @pytest.mark.parametrize("model_name", ["compound_joint"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
-def test_jacobian_compound_joints(gs_sim, mj_sim, tol):
-    (gs_robot,) = gs_sim.entities
+def test_jacobian_compound_joints(gs_scene, mj_sim, tol):
+    (gs_robot,) = gs_scene.entities
     end_link = gs_robot.get_link("seg2")
     end_body_id = mujoco.mj_name2id(mj_sim.model, mujoco.mjtObj.mjOBJ_BODY, "seg2")
     jacp = np.empty((3, mj_sim.model.nv), dtype=np.float64)
     jacr = np.empty((3, mj_sim.model.nv), dtype=np.float64)
 
     for qpos in ((0.0, 0.0, 0.0), (0.3, -0.5, 0.7)):
-        init_paired_simulators(gs_sim, mj_sim, qpos)
+        init_paired_simulators(gs_scene, mj_sim, qpos)
         mujoco.mj_jacBody(mj_sim.model, mj_sim.data, jacp, jacr, end_body_id)
 
         assert_allclose(gs_robot.get_jacobian(end_link), np.concatenate([jacp, jacr]), tol=tol)

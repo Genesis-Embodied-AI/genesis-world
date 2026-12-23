@@ -96,7 +96,7 @@ def build_mujoco_sim(
     return MjSim(model, data)
 
 
-def build_genesis_sim(
+def build_genesis_scene(
     xml_paths,
     gs_solver,
     gs_integrator,
@@ -192,4 +192,4 @@ def build_genesis_sim(
     # Genesis solves per island (see linesearch.py) and MuJoCo does when its islands are enabled
     mj_sim.model.opt.disableflags &= ~np.uint32(mujoco.mjtDisableBit.mjDSBL_ISLAND)
 
-    return scene.sim
+    return scene

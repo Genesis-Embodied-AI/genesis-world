@@ -18,10 +18,9 @@ from genesis.engine.materials.base import SAMPLER_PATTERN
 from genesis.options.surfaces import Surface
 from genesis.utils.misc import broadcast_tensor
 
-from .base_entity import Entity, EntityDescription
+from .base_entity import Entity, EntityDescription, EntityHooks
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.particle_solver import ParticleSolver
 
 
@@ -184,8 +183,8 @@ class ParticleEntity(Entity):
 
     Parameters
     ----------
-    scene : Scene
-        The scene object that this entity belongs to.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The physics solver responsible for simulating the entity's particles.
     desc : ParticleEntityDescription
@@ -202,7 +201,7 @@ class ParticleEntity(Entity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "ParticleSolver",
         desc: ParticleEntityDescription,
         particle_size: float,
@@ -210,7 +209,7 @@ class ParticleEntity(Entity):
         particle_start: int,
         need_skinning: bool = True,
     ) -> None:
-        super().__init__(idx, scene, solver, desc)
+        super().__init__(idx, hooks, solver, desc)
 
         self._particle_size = particle_size
         self._particle_start = particle_start
@@ -381,14 +380,14 @@ class ParticleEntity(Entity):
         """
         Activate all particles of the entity in simulation, making them eligible for updates.
         """
-        gs.logger.info(f"{self.__class__.__name__} <{self._uid}> activated.")
+        gs.logger.info(f"{self.__class__.__name__} <{self.uid}> activated.")
         self.set_active(gs.ACTIVE)
 
     def deactivate(self):
         """
         Deactivate all particles of the entity in simulation, stopping them from receiving for updates.
         """
-        gs.logger.info(f"{self.__class__.__name__} <{self._uid}> deactivated.")
+        gs.logger.info(f"{self.__class__.__name__} <{self.uid}> deactivated.")
         self.set_active(gs.INACTIVE)
 
     @gs.assert_built
@@ -495,11 +494,6 @@ class ParticleEntity(Entity):
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
-
-    @property
-    def uid(self):
-        """Unique identifier for the entity."""
-        return self._uid
 
     @property
     def idx(self):

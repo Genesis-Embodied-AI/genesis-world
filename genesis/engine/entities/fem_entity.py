@@ -19,10 +19,9 @@ from genesis.options.surfaces import Surface
 from genesis.repr_base import RBC
 from genesis.utils.misc import broadcast_tensor, unique_rows
 
-from .base_entity import Entity, EntityDescription
+from .base_entity import Entity, EntityDescription, EntityHooks
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.fem_solver import FEMSolver
 
 
@@ -246,8 +245,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
 
     Parameters
     ----------
-    scene : Scene
-        The simulation scene that this entity belongs to.
+    hooks : EntityHooks
+        The identifier of the entity and the calls of the scene adding and reading its sensors.
     solver : Solver
         The physics solver instance used for simulation.
     desc : FEMEntityDescription
@@ -266,7 +265,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
 
     def __init__(
         self,
-        scene: "Scene",
+        hooks: EntityHooks,
         solver: "FEMSolver",
         desc: FEMEntityDescription,
         idx: int,
@@ -274,12 +273,11 @@ class FEMEntity(DynamicTextureMixin, Entity):
         el_start: int = 0,
         s_start: int = 0,
     ) -> None:
-        super().__init__(idx, scene, solver, desc)
+        super().__init__(idx, hooks, solver, desc)
 
         self._v_start = v_start  # offset for vertex index of elements
         self._el_start = el_start  # offset for element index
         self._s_start = s_start  # offset for surface triangles
-        self._step_global_added = None
 
         self._vgeoms = gs.List()
         for vgeom_desc in desc.vgeoms:
@@ -438,7 +436,6 @@ class FEMEntity(DynamicTextureMixin, Entity):
             self.set_muscle_direction(muscle_direction)
 
     def _add_to_solver(self):
-        self._step_global_added = self._solver.sim.cur_step_global
         gs.logger.info(
             f"Entity {self.uid} added. class: {self.__class__.__name__}, morph: {self.morph.__class__.__name__}, "
             f"size: ({self.n_elements}, {self.n_vertices}), material: {self.material}."
