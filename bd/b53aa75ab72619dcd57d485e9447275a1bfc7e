@@ -1,0 +1,31 @@
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_7ec13f186d1d35 897
+  s_3bcc784db186a4::t_2a765647e26f37 101
+genesis/ext/pyrender/shaders/mesh_depth.frag
+  s_3bcc784db186a4::t_e2ef59211406fc 3-5
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_7ec13f186d1d35 261,265,271,274,509,541-552,554
+  s_3bcc784db186a4::t_e2ef59211406fc 270,272,526-528
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_7ec13f186d1d35 31-32
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_7ec13f186d1d35 25,707
+  s_3bcc784db186a4::t_e2ef59211406fc 702-703
+  s_3bcc784db186a4::t_2a765647e26f37 205-209
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bdb53aa75ab72619dcd57d485e9447275a1bfc7e",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
