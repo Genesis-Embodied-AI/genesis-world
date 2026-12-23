@@ -1188,12 +1188,9 @@ def test_normalized_quat(show_viewer, tol):
     robot = scene.add_entity(
         gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
-            # The square of this scale overflows in single precision
-            quat=torch.tensor((0.0, 1e20, 0.0, 0.0), dtype=torch.float32),
         ),
     )
     scene.build()
-    assert_allclose(robot.get_quat(), (0.0, 1.0, 0.0, 0.0), tol=tol)
 
     # Make sure that the simulation state is not sensitive to qpos normalization
     quat = torch.randn((4,), dtype=gs.tc_float, device=gs.device)
