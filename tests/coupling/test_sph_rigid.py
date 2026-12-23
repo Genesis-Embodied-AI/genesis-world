@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 import torch
+
 import trimesh
 
 import genesis as gs
@@ -227,8 +228,8 @@ def test_contact_impulse_balance(show_viewer):
     # All contacts must slow the box in this step without reversing it. The floor stops the squeezed drop
     assert ((-SPEED < box_vel[1:, 2]) & (box_vel[1:, 2] < 0.0)).all()
     assert drop_vel[1, 0, 2] < 0.0
-    # Projecting a penetrated particle back to the face must preserve the impulse exchanged at contact
-    # At 0.5 m/s, 1 µm/s allows two parts per million in the impulse balance even when a component vanishes.
+    # Projecting a penetrated particle back to the face must preserve the impulse exchanged at contact At 0.5 m/s, 1e-6
+    # m/s allows two parts per million in the impulse balance even when a component vanishes.
     assert_allclose(drop_vel[1, 0], drop_vel[2, 0], atol=1e-6)
     assert_allclose(box_vel[1, 2], box_vel[2, 2], atol=1e-6)
     # In the absence of a second surface the box and drop conserve their total vertical momentum
@@ -254,9 +255,9 @@ def test_contact_impulse_balance(show_viewer):
     bottom = box.get_pos()[:, 2] - 0.5 * SIDE
     assert (z < bottom).all()
     vz = drop.get_particles_vel()[:, 0, 2]
-    # At 25–35 m/s, 1e-5 m/s covers a few fp32 rounding units in the impact velocities.
+    # At 25-35 m/s, 1e-5 m/s covers a few fp32 rounding units in the impact velocities
     assert_allclose(vz[:3], box.get_vel()[:3, 2], atol=1e-5)
-    # The 10 mm gap comes from subtracting world positions, so bound the error in meters.
+    # The 10 mm gap comes from subtracting world positions, so bound the error in meters
     assert_allclose(bottom[:3] - z[:3], 0.5 * PARTICLE_SIZE, atol=1e-6)
     assert_equal(vz[3:], 0.0)
     assert_allclose(box.get_vel()[:, 2] + ratio * vz, -speed, atol=1e-5)
@@ -274,7 +275,7 @@ def test_contact_impulse_balance(show_viewer):
     vz = drop.get_particles_vel()[:, 0, 2]
     spin = box.get_ang()[:, 1]
     assert (vz < 0.0).all()
-    # The 35 m/s impact amplifies fp32 rounding in both the rebound speed and the angular impulse.
+    # The 35 m/s impact amplifies fp32 rounding in both the rebound speed and the angular impulse
     assert_allclose(vz, box.get_vel()[:, 2] - arm * spin, atol=1e-5)
     assert_allclose(spin, 6 * arm * ratio * vz / SIDE**2, atol=1e-5)
 
@@ -291,7 +292,7 @@ def test_contact_impulse_balance(show_viewer):
     z = drop.get_particles_pos()[:, :, 2] - box.get_pos()[:, 2, None]
     assert (z[:, 0] <= -0.5 * SIDE).all()
     assert (z[:, 1] >= 0.5 * SIDE).all()
-    # Opposing impulses at 5 m/s must cancel to within two parts per million of the incident speed.
+    # Opposing impulses at 5 m/s must cancel to within two parts per million of the incident speed
     assert_allclose(box.get_vel()[:, 2], 0.0, atol=1e-5)
 
     # A drop leaving the underside of a sliding box has no wall pressure to extrapolate. It must accelerate freely,
@@ -303,7 +304,7 @@ def test_contact_impulse_balance(show_viewer):
     drop.set_particles_pos(poss=[[0.0, 0.0, 2 * GAP - 0.5 * PARTICLE_SIZE]], particles_idx_local=[0])
     box.set_dofs_velocity(velocity=[SPEED, 0.0, 0.0, 0.0, 0.0, 0.0])
     scene.step()
-    # A 1 µm/s residual limits spurious wall acceleration to about 0.01% of gravity over this step.
+    # A 1e-6 m/s residual limits spurious wall acceleration to about 0.01% of gravity over this step
     assert_allclose(drop.get_particles_vel()[:, 0, :2], 0.0, atol=1e-6)
     assert_allclose(drop.get_particles_vel()[:, 0, 2], -9.81 * scene.dt, atol=1e-6)
     # Gravity acts on the liquid alone. The separating drop carries no load on the box
@@ -337,7 +338,7 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    # Different slip lengths coexist on the same boundary type, with gaps wider than the kernel support.
+    # Different slip lengths coexist on the same boundary type, with gaps wider than the kernel support
     pairs = []
     for slip_length, x in ((None, -0.26), (0.0, 0.0), (0.01, 0.26)):
         plate = scene.add_entity(
@@ -363,7 +364,7 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
     scene.build(n_envs=2 if fixed else 3)
     for plate, liquid in pairs:
         if fixed:
-            # A sample very near the wall still represents a finite volume of liquid.
+            # A sample very near the wall still represents a finite volume of liquid
             pos = liquid.get_particles_pos()
             near_mask = pos[1, :, 2] < PARTICLE_SIZE
             pos[1, near_mask, 2] = 0.01 * PARTICLE_SIZE
@@ -382,16 +383,16 @@ def test_wall_slip_momentum_transfer(fixed, show_viewer, tol):
         pos = liquid.get_particles_pos()
         near_mask = pos[0, :, 2] < PARTICLE_SIZE
         if fixed:
-            # At half a spacing the plane integral of the cubic kernel is 0.4875 / d.
+            # At half a spacing the plane integral of the cubic kernel is 0.4875 / d
             loss = 0.0
             if slip_length is not None:
                 rate = 2 * VISCOSITY * 0.4875 / (PARTICLE_SIZE * (0.5 * PARTICLE_SIZE + slip_length))
                 loss = SPEED * scene.dt * rate / (1 + scene.dt * rate)
-            # The discrete wall samples approximate the continuous plane integral, so allow 1% in the viscous loss.
+            # The discrete wall samples approximate the continuous plane integral, so allow 1% in the viscous loss
             assert_allclose(SPEED - vel[0, near_mask, 0], loss, rtol=0.01, atol=tol)
             assert_allclose(vel[0, ~near_mask, 0], SPEED, tol=tol)
 
-            # At contact the wall weight is below 1 / d and the wet half-layer is centered at d / 4.
+            # At contact the wall weight is below 1 / d and the wet half-layer is centered at d / 4
             if slip_length is None:
                 assert_allclose(vel[1, near_mask, 0], SPEED, tol=tol)
             else:
@@ -470,7 +471,7 @@ def test_drop_retention(show_viewer, tol):
     scene.build(n_envs=5)
     gap = 0.4 * SPACING
 
-    # Reversing the slide must not turn a tangent velocity into separation. A small lift must break contact.
+    # Reversing the slide must not turn a tangent velocity into separation. A small lift must break contact
     heights = torch.tensor([gap, gap, gap, SPACING, gap], dtype=gs.tc_float, device=gs.device)
     velocities = torch.tensor(
         [[SPEED, 0.0, 0.0], [-SPEED, 0.0, 0.0], [SLOW_SPEED, 0.0, 0.0], [SPEED, 0.0, 0.0], [SPEED, 0.0, SLOW_SPEED]],
@@ -499,7 +500,7 @@ def test_drop_retention(show_viewer, tol):
             spin = 6 * arm * recoil / SIDE**2
             box_vel = box.get_vel()[:, 0]
             box_ang = box.get_ang()[:, 1]
-            # The recoil is smaller than the absolute tolerance in single precision.
+            # The recoil is smaller than the absolute tolerance in single precision
             assert_allclose(box_vel[:2], [recoil, -recoil], rtol=tol)
             assert_allclose(box_ang[:2], [spin, -spin], rtol=tol)
             assert vel[2, 0] >= box_vel[2] + arm * box_ang[2] - tol
@@ -635,7 +636,7 @@ def test_rotating_wall_contact_detection(use_mesh, show_viewer):
     assert (local[:, 0] >= SIDE / 2).all()
     assert_equal(box.get_vel()[1], 0.0)
     ratio = drop.get_mass() / box.get_mass()
-    # Normalize the momentum error by box mass and limit it to one millionth of the incident speed.
+    # Normalize the momentum error by box mass and limit it to one millionth of the incident speed
     assert_allclose(
         box.get_vel()[0] + ratio[0] * drop.get_particles_vel()[0, 0], [0.0, -ratio[0].item(), 0.0], atol=1e-6
     )
@@ -693,12 +694,12 @@ def test_film_compression_onset(show_viewer, tol):
     layer = [[x, y, 0.0018] for x in OFFSETS for y in OFFSETS]
     corner = [[x, y, 0.0018] for x in (0.012, 0.0149) for y in OFFSETS]
     water.set_particles_pos(poss=[layer, layer, corner, corner])
-    # In the open corners a side face tilts five degrees toward the floor. Start outside and inside the range
-    # of a single drop. Both faces finish at the same position, over half a spacing from each particle.
+    # In the open corners a side face tilts five degrees toward the floor. Start outside and inside the range of a
+    # single drop. Both faces finish at the same position, over half a spacing from each particle.
     box.set_pos(pos=[[0.0, 0.0, 0.011], [0.0009, 0.0, 0.011]], envs_idx=[2, 3])
     box.set_quat(quat=gu.euler_to_quat(euler_xyz=(0.0, 5.0, 0.0)), envs_idx=[2, 3])
-    # The parallel gaps both exceed the unloaded layer width of 3.722 mm at midstep. Only the second plate
-    # compresses the layer before the end of the step.
+    # The parallel gaps both exceed the unloaded layer width of 3.722 mm at midstep. Only the second plate compresses
+    # the layer before the end of the step.
     box.set_dofs_velocity(
         velocity=[
             [0.0, 0.0, -0.25, 0.0, 0.0, 0.0],
@@ -713,7 +714,7 @@ def test_film_compression_onset(show_viewer, tol):
     assert_equal(vel[0, 2], -0.25)
     assert -0.5 < vel[1, 2] < 0.0
     assert_allclose(vel[2:, 0], [0.5, 0.05], tol=tol)
-    # The film forces should cancel to within 1 µm/s, two parts per million of the faster plate speed.
+    # The film forces should cancel to within 1e-6 m/s, two parts per million of the faster plate speed
     assert_allclose(water.get_particles_vel(), 0.0, atol=1e-6)
 
 
@@ -780,7 +781,7 @@ def test_fluid_rigid_momentum_conservation(show_viewer, tol):
         kinetic = 0.5 * mass * vel.square().sum(dim=-1).mean(dim=1) + plate.get_kinetic_energy()
         assert (kinetic <= (1.0 + tol) * energy).all()
     assert (plate.get_vel()[:, 2] < 0.0).all()
-    # The offset load turns the plate about y. Subtract the orbital momenta to recover its spin from I_y / m.
+    # The offset load turns the plate about y. Subtract the orbital momenta to recover its spin from I_y / m
     transferred = angular - torch.linalg.cross(water.get_particles_pos(), vel).mean(dim=1)
     spin = (mass / plate.get_mass())[:, None] * transferred - torch.linalg.cross(plate.get_pos(), plate.get_vel())
     inertia = (WIDTH**2 + (2 * SPACING) ** 2) / 12
@@ -838,7 +839,7 @@ def test_pressure_moment_arm(show_viewer):
         dtype=gs.tc_float,
         device=gs.device,
     )
-    # Raise half the patches clear of the floor and rotate them together with their boxes.
+    # Raise half the patches clear of the floor and rotate them together with their boxes
     n_patches = len(centers)
     scene.build(n_envs=2 * n_patches)
     rotating = slice(n_patches, None)
@@ -854,12 +855,12 @@ def test_pressure_moment_arm(show_viewer):
     box.set_dofs_velocity(velocity=[0.0, 0.0, 0.0, 0.25, 0.5, -0.75], envs_idx=rotating)
     scene.step()
 
-    # Each symmetric patch pushes through its center. Recover the line of action from I / m = SIDE^2 / 6.
+    # Each symmetric patch pushes through its center. Recover the line of action from I / m = SIDE^2 / 6
     vel = box.get_dofs_velocity()
     vel[rotating, 3:] -= omega
     assert (vel[:, 2] > 0.0).all()
     arm = torch.stack((-vel[:, 4], vel[:, 3]), dim=1) * (SIDE**2 / 6) / vel[:, 2:3]
-    # An absolute 1 µm bound resolves shifts below 0.04% of the spacing even for a centered patch.
+    # An absolute 1e-6 m bound resolves shifts below 0.04% of the spacing even for a centered patch
     assert_allclose(arm, centers[:, :2], atol=1e-6)
 
 
@@ -887,7 +888,7 @@ def test_contact_impulse_isolation(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    # Reverse both the rigid insertion order and the order of the two layers under the drop.
+    # Reverse both the rigid insertion order and the order of the two layers under the drop
     pairs = []
     for x in (-0.045, 0.045):
         plates = ((-0.009, 0.012), (-0.0015, SPACING))
@@ -935,20 +936,20 @@ def test_contact_impulse_isolation(show_viewer, tol):
         drop.set_particles_pos(poss=[[x, 0.0, 0.0014]], envs_idx=4)
     scene.step()
     for _, box, drop in pairs:
-        # Only the free box and the incident drop exchange momentum across the air gap.
+        # Only the free box and the incident drop exchange momentum across the air gap
         assert (drop.get_particles_pos()[:, 0, 2] <= box.get_pos()[:, 2] - SIDE / 2).all()
         ratio = drop.get_mass() / box.get_mass()
         expected = SPEED * ratio[:4] / (1.0 + ratio[:4])
-        # A relative bound checks the recoil to the same precision at each mass ratio.
+        # A relative bound checks the recoil to the same precision at each mass ratio
         assert_allclose(box.get_vel()[:4, 2], expected, rtol=tol)
-        # Subtracting the incident speed to recover the much smaller recoil loses precision.
+        # Subtracting the incident speed to recover the much smaller recoil loses precision
         assert_allclose(drop.get_particles_vel()[:4, 0, 2], expected, atol=tol * SPEED)
-        # In a filled gap the backing plate must not contribute a second squeeze impulse.
+        # In a filled gap the backing plate must not contribute a second squeeze impulse
         assert_allclose(box.get_vel()[4, 2], -0.12 / (1.0 + ratio[4]), tol=tol)
 
 
 @pytest.mark.required
-# The isolated drop and the row drain at different time scales and need different time steps.
+# The isolated drop and the row drain at different time scales and need different time steps
 @pytest.mark.parametrize("n_drops, gap, dt, rho", [(1, 0.0035, 0.0005, 10000.0), (5, 0.0042, 0.002, 917.0)])
 def test_film_drainage_energy_balance(n_drops, gap, dt, rho, show_viewer, tol):
     PARTICLE_SIZE = 0.003
@@ -1014,7 +1015,7 @@ def test_film_drainage_energy_balance(n_drops, gap, dt, rho, show_viewer, tol):
     for _ in range(20):
         scene.step()
         for _, box, drop in pairs:
-            # Twice the kinetic energy per unit box mass, including rotation about the box center.
+            # Twice the kinetic energy per unit box mass, including rotation about the box center
             box_speed_sq = box.get_vel().square().sum(dim=-1) + SIDE**2 / 6 * box.get_ang().square().sum(dim=-1)
             drop_speed_sq = drop.get_particles_vel().square().sum(dim=-1).mean(dim=-1)
             assert (box_speed_sq + (drop.get_mass() / box.get_mass()) * drop_speed_sq <= (1.0 + tol) * SPEED**2).all()
@@ -1115,7 +1116,7 @@ def test_impact_reset_and_replay_determinism(rigid_contact, show_viewer, tmp_pat
     # Resume in the middle of the impact, across a recording chunk boundary. The pressure history and the reaction on
     # the box must survive the seek.
     trajectory = gs.Scene.load_trajectory(path)
-    # The recording includes the reset state, ten steps and the final frame.
+    # The recording includes the reset state, ten steps and the final frame
     assert len(trajectory) == 12
     replay_box, *_, replay_liquid = trajectory.scene.entities
     trajectory.seek(index=-6)
@@ -1133,8 +1134,8 @@ def test_film_pressure_transmission(n_layers, dt, show_viewer, tol):
     SPACING = 0.003
     SIDE = 0.02
     SPEED = 0.2
-    # Start a single layer narrower than a free drop, with enough clearance that the particles cannot strike
-    # either plate in the first step. Only the pressure in the film can slow down the lid.
+    # Start a single layer narrower than a free drop, with enough clearance that the particles cannot strike either
+    # plate in the first step. Only the pressure in the film can slow down the lid.
     GAP = (1.125 if n_layers == 1 else n_layers) * SPACING
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -1183,33 +1184,33 @@ def test_film_pressure_transmission(n_layers, dt, show_viewer, tol):
     )
     scene.build(n_envs=4)
 
-    # Leave an air gap in the first environment. In the last, load one corner so that the torques reinforce
-    # each other. The light lid makes its angular response significant in a single step.
+    # Leave an air gap in the first environment. In the last, load one corner so that the torques reinforce each other.
+    # The light lid makes its angular response significant in a single step.
     pos = liquid.get_particles_pos()
     pos[:, :, 2] -= 0.04 - GAP / 2
     upper_mask = pos[0, :, 2] > GAP - SPACING
     pos[0, upper_mask, 0] += 0.035
     pos[0, upper_mask, 2] += 0.015
-    # Leave the outer row half a millimeter inside the lid.
+    # Leave the outer row half a millimeter inside the lid
     pos[3, :, :2] += SIDE / 2 - SPACING - 0.0005
     liquid.set_particles_pos(pos)
     speeds = (SPEED, SPEED, 0.5 * SPEED, SPEED)
     lid.set_dofs_velocity(velocity=[[0.0, 0.0, -speed, 0.0, 0.0, 0.0] for speed in speeds])
     scene.step()
 
-    # The lid supplies all the energy. Its first impulse must slow it down even if it rebounds.
+    # The lid supplies all the energy. Its first impulse must slow it down even if it rebounds
     vel = lid.get_vel()
     assert -SPEED < vel[1, 2] < SPEED
     ang = lid.get_ang()[3]
-    # Intersect the line of action with the bottom face of the lid using I / m = SIDE^2 / 6.
+    # Intersect the line of action with the bottom face of the lid using I / m = SIDE^2 / 6
     arm = (torch.stack((-ang[1], ang[0])) * (SIDE**2 / 6) - SIDE / 2 * vel[3, :2]) / (vel[3, 2] + SPEED)
-    # The pressure may shift within the three loaded rows, one spacing either side of the patch center.
+    # The pressure may shift within the three loaded rows, one spacing either side of the patch center
     assert_allclose(arm, pos[3, :, :2].mean(dim=0), atol=SPACING)
     assert_allclose(ang[0], -ang[1], tol=tol)
     assert vel[3].square().sum() + SIDE**2 / 6 * ang.square().sum() <= (1.0 + tol) * SPEED**2
 
-    # Pressure acts over the wetted area. Using the contact patch of a sphere makes the impulse quadratic in speed.
-    # The finite step changes the gap during compression, so allow 1% departure from the initial linear response.
+    # Pressure acts over the wetted area. Using the contact patch of a sphere makes the impulse quadratic in speed. The
+    # finite step changes the gap during compression, so allow 1% departure from the initial linear response.
     assert_allclose(vel[1, 2] + SPEED, 2.0 * vel[2, 2] + SPEED, rtol=0.01)
 
     # Compare at 4 ms, before the lid can reach the lower layer across the air gap
@@ -1247,7 +1248,7 @@ def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
         show_viewer=show_viewer,
     )
     if single_mesh:
-        # A joined corner has one pressure gradient but two independent contact normals.
+        # A joined corner has one pressure gradient but two independent contact normals
         corner = trimesh.creation.extrude_triangulation(
             vertices=np.array([[-0.04, -0.04], [0.18, -0.04], [0.18, 0.0], [0.0, 0.0], [0.0, 0.18], [-0.04, 0.18]]),
             faces=np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]]),
@@ -1301,7 +1302,7 @@ def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
         positions = positions.flip(0)
         expected = expected.flip(0)
 
-    # Sliding into the corner along one wall must not launch the liquid away from it.
+    # Sliding into the corner along one wall must not launch the liquid away from it
     drops.set_particles_pos(poss=[[GAP, -0.06, GAP], [GAP, 0.06, GAP]])
     drops.set_particles_vel(vels=[[-0.5, 0.2, 0.0], [0.0, -0.2, -0.5]])
     scene.step()
@@ -1313,7 +1314,7 @@ def test_multiwall_contact_resolution(single_mesh, show_viewer, tol):
     drops.set_particles_vel(vels=[[0.0, 0.2, -16.0], [0.0, 0.2, -8.0]])
     scene.step()
     assert_allclose(drops.get_particles_vel(), [[0.0, 0.2, 0.0], [0.0, 0.2, -8.0]], atol=tol)
-    # Measure contact gaps in particle diameters, independent of the wall's position in the scene.
+    # Measure contact gaps in particle diameters, independent of the wall's position in the scene
     gap_tol = tol * PARTICLE_SIZE
     assert_allclose(drops.get_particles_pos(), [[0.08, -0.0598, 0.01], [0.08, 0.0602, 0.004]], atol=gap_tol)
     scene.step()
@@ -1359,8 +1360,8 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
         ),
         show_viewer=show_viewer,
     )
-    # Compare identical primitive and mesh plates for a fast crossing, simultaneous impacts on a light plate
-    # and a drop already within the contact layer.
+    # Compare identical primitive and mesh plates for a fast crossing, simultaneous impacts on a light plate and a drop
+    # already within the contact layer.
     pairs = []
     for x, use_mesh in ((-0.1, False), (0.1, True)):
         size = (width, 0.06, 0.008)
@@ -1402,7 +1403,7 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
         pos = drop.get_particles_pos()
         pos[1, :, 0] += offset
         pos[:2, :, 2] = height
-        # The last plate and its liquid fall freely together, already within the contact layer.
+        # The last plate and its liquid fall freely together, already within the contact layer
         pos[2, :, 2] = 0.004 + 0.45 * SPACING
         drop.set_particles_pos(pos)
         drop.set_velocity(vels=(0.3, 0.0, -speed), envs_idx=slice(0, 2))
@@ -1411,7 +1412,7 @@ def test_moving_plate_impact(n_drops, rho, width, offset, height, speed, show_vi
     for plate, drop in pairs:
         mass_ratio = (drop.get_mass() / plate.get_mass())[:2]
         assert (drop.get_particles_pos()[..., 2] > plate.get_pos()[:, None, 2] + 0.004).all()
-        # In a freely falling frame gravity produces neither relative motion nor a pressure load.
+        # In a freely falling frame gravity produces neither relative motion nor a pressure load
         velocities = drop.get_particles_vel()
         plate_vel = plate.get_vel()
         velocities[..., 2] += GRAVITY * scene.dt
@@ -1471,8 +1472,8 @@ def test_wall_pressure_translation_invariance(show_viewer, tol):
     )
     scene.build(n_envs=2)
 
-    # Just inside the support radius the integrated wall volume can round to zero in float32. Translating the
-    # compressed liquid along a flat face by one particle spacing must preserve its pressure response.
+    # Just inside the support radius the integrated wall volume can round to zero in float32. Translating the compressed
+    # liquid along a flat face by one particle spacing must preserve its pressure response.
     pos = liquid.get_particles_pos()
     pos -= pos.mean(dim=1, keepdim=True)
     pos *= 0.99
@@ -1483,7 +1484,7 @@ def test_wall_pressure_translation_invariance(show_viewer, tol):
     liquid.set_particles_vel(vel)
     scene.step()
 
-    # The pressure impulse opposes compression in both environments.
+    # The pressure impulse opposes compression in both environments
     delta_vel = liquid.get_particles_vel() - vel
     assert ((delta_vel * vel).sum(dim=(1, 2)) < 0.0).all()
     assert_allclose(delta_vel[0], delta_vel[1], tol=tol)
@@ -1556,7 +1557,7 @@ def test_mesh_seam_contact_continuity(layered, show_viewer, tol):
         drop.set_particles_vel(vel)
         scene.step()
         pos[..., 2] = 0.5 * PARTICLE_SIZE
-        # Bound gaps relative to the particle diameter equally on both sides of the seam.
+        # Bound gaps relative to the particle diameter equally on both sides of the seam
         assert_allclose(drop.get_particles_pos(), pos, atol=tol * PARTICLE_SIZE)
         assert_allclose(drop.get_particles_vel(), torch.zeros_like(vel), atol=tol)
 
@@ -1616,7 +1617,7 @@ def test_plane_contact_and_film_pressure(show_viewer, tol):
 
     # Clipping the half-space to the liquid domain must leave the plane's contact normal vertical
     assert_allclose(drop.get_particles_vel()[0], 0.0, atol=tol)
-    # Scale the allowable drift by the particle diameter even far from the origin.
+    # Scale the allowable drift by the particle diameter even far from the origin
     assert_allclose(drop.get_particles_pos()[0], pos[0], atol=tol * PARTICLE_SIZE)
     # The second drop is squeezed between nearly parallel faces. The reaction must slow the box without launching it as
     # the two normals approach opposite directions.
@@ -1633,12 +1634,20 @@ def test_plane_contact_and_film_pressure(show_viewer, tol):
     box.set_dofs_velocity(velocity=[0.0, 0.0, -SPEED, 0.0, 0.0, 0.0])
     scene.step()
     box.zero_all_dofs_velocity()
+    compressed = scene.get_state()
     scene.step()
-    assert 0.0 < box.get_vel()[2] < SPEED
+    rebound = box.get_vel()
+    assert 0.0 < rebound[2] < SPEED
     box.zero_all_dofs_velocity()
     drop.set_particles_pos(poss=[[0.5 * GAP, 0.0, 0.5 * GAP]], particles_idx_local=[1])
     scene.step()
     assert_allclose(box.get_vel(), 0.0, atol=tol)
+
+    # Restoring the compressed drop and moving an unrelated one must preserve the rebound.
+    scene.reset(compressed)
+    drop.set_particles_pos(poss=pos[0], particles_idx_local=[0])
+    scene.step()
+    assert_equal(box.get_vel(), rebound)
 
 
 # On a GPU with a core per particle, the non-batched scene sums the boundaries around each particle over a subgroup of
@@ -1941,7 +1950,7 @@ def test_hibernation_wakeup(n_envs, show_viewer):
     for _ in range(10):
         scene.step()
 
-    # Sleep state has no public getter. Without checking it, a floating ball could pass without waking up.
+    # Sleep state has no public getter. Without checking it, a floating ball could pass without waking up
     is_ball_hibernated = qd_to_numpy(scene.rigid_solver.dyn_state.links.is_hibernated, transpose=True)
     assert is_ball_hibernated[..., ball.links[0].idx].all()
 

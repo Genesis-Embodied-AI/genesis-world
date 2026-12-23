@@ -19,7 +19,8 @@ def _validate_sampler(v: str) -> str:
     if not isinstance(v, str) or not SAMPLER_PATTERN.fullmatch(v):
         raise PydanticCustomError(
             "invalid_sampler",
-            "Input should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', 'regular' or 'regular-min-volume'",
+            "Input should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', 'regular' or "
+            "'regular-min-volume'",
             {"value": v},
         )
     return v

@@ -10,7 +10,7 @@ from genesis.utils.misc import qd_to_numpy, tensor_to_array
 from ..utils.assertions import assert_allclose, assert_equal
 
 
-# At 10 mm spacing, the sheared liquid in the last environment reuses the first environment's pressure buffers.
+# At 10 mm spacing, the sheared liquid in the last environment reuses the first environment's pressure buffers
 @pytest.mark.required
 @pytest.mark.parametrize("particle_size, n_envs", [(0.01, 17), (0.02, 2)])
 def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
@@ -46,24 +46,24 @@ def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
     pos = liquid.get_particles_pos()
     vel = liquid.get_particles_vel(envs_idx=n_envs - 1)[0]
     if n_envs > 2:
-        # A small pure shear preserves volume. A liquid at rest must not respond to it as compression.
+        # A small pure shear preserves volume. A liquid at rest must not respond to it as compression
         pos[1, :, 0] *= 1.01
         pos[1, :, 1] /= 1.01
         liquid.set_particles_pos(pos[1:2], envs_idx=1)
-    # Shear one quadrant in the last environment. Internal stresses must preserve the initial linear momentum.
+    # Shear one quadrant in the last environment. Internal stresses must preserve the initial linear momentum
     vel[(pos[-1, :, 0] < 0.0) & (pos[-1, :, 2] > 0.0), 0] = 1.0
     liquid.set_particles_vel(vel, envs_idx=n_envs - 1)
     gravity = -9.81
     scene.sph_solver.set_gravity(gravity=(0.0, 0.0, gravity), envs_idx=n_envs - 1)
     scene.step()
 
-    # There is no density getter. This first step samples the initial lattice before advection.
+    # There is no density getter. This first step samples the initial lattice before advection
     density = qd_to_numpy(scene.sph_solver.sph_state.particles_reordered.rho, transpose=True)[0] / liquid.material.rho
     assert 0.5 < density.mean() < 1.0
     assert density.std() < 0.1
     assert density.min() > 0.3
     assert density.max() <= 1.0
-    # The first environment now reuses the buffers left by the last. Only gravity can change the mean velocity.
+    # The first environment now reuses the buffers left by the last. Only gravity can change the mean velocity
     scene.step()
     final_vel = liquid.get_particles_vel()
     assert_equal(liquid.get_particles_pos()[:-1], pos[:-1])
@@ -76,7 +76,7 @@ def test_regular_sampler_equilibrium(particle_size, n_envs, show_viewer, tol):
 
 @pytest.mark.required
 def test_force_field_isolation(show_viewer, tol):
-    # Build identical scenes in one process. A cached step must pick up the force field added to the second scene.
+    # Build identical scenes in one process. A cached step must pick up the force field added to the second scene
     for acceleration in (0.0, 2.0):
         scene = gs.Scene(
             sim_options=gs.options.SimOptions(
@@ -221,16 +221,16 @@ def test_divergence_projection(max_iters, show_viewer, tol):
         ),
     )
     scene.build(n_envs=2)
-    # Start slightly below rest density so only the divergence solve acts.
+    # Start slightly below rest density so only the divergence solve acts
     pos = liquid.get_particles_pos() * 1.01
     liquid.set_particles_pos(pos)
     offset = pos - pos.mean(dim=1, keepdim=True)
     if max_iters == 1:
         vel = -offset * (-0.5 * (offset / PARTICLE_SIZE).square().sum(dim=-1, keepdim=True)).exp()
-        # A single projection is linear in the incoming speed while the active constraints are unchanged.
+        # A single projection is linear in the incoming speed while the active constraints are unchanged
         vel[1] /= 1024
     else:
-        # Reverse a central pressure impulse. The exact projection leaves the liquid at rest.
+        # Reverse a central pressure impulse. The exact projection leaves the liquid at rest
         center = pos[:, offset[0].square().sum(dim=-1).argmin(), :]
         offset = pos - center[:, None, :]
         distance = offset.norm(dim=-1, keepdim=True)
@@ -243,16 +243,16 @@ def test_divergence_projection(max_iters, show_viewer, tol):
     scene.step()
     projected = liquid.get_particles_vel()
     energy = projected.square().sum(dim=(1, 2)) / vel.square().sum(dim=(1, 2))
-    # The pulse speed scales with particle spacing. Use that scale even where the projection brings a particle to rest.
+    # The pulse speed scales with particle spacing. Use that scale even where the projection brings a particle to rest
     speed_tol = tol * PARTICLE_SIZE
     if max_iters == 1:
         assert (energy < 1.0).all()
         assert_allclose(projected[1] * 1024, projected[0], atol=speed_tol)
     else:
-        # A residual speed below 0.32% of the pulse leaves less than 1e-5 of its energy.
+        # A residual speed below 0.32% of the pulse leaves less than 1e-5 of its energy
         assert (energy < 1e-5).all()
 
-    # An underfilled region sees no pressure even when the neighboring environment is under compression.
+    # An underfilled region sees no pressure even when the neighboring environment is under compression
     pos[1] *= 1.5
     liquid.set_particles_pos(pos)
     liquid.set_particles_vel(vel)
@@ -313,8 +313,8 @@ def test_liquid_impact_energy_balance(show_viewer, tol):
         material=liquid.material,
     )
     scene.build(n_envs=3)
-    # Two sheets approach fast enough to close the gap in one step. The opposing particles can line up,
-    # graze one another or meet the center of a cell. Initially neither sheet stores compression energy.
+    # Two sheets approach fast enough to close the gap in one step. The opposing particles can line up, graze one
+    # another or meet the center of a cell. Initially neither sheet stores compression energy.
     pos = liquid.get_particles_pos()
     side = pos[..., 2].sign()
     offsets = pos.new_tensor([0.0, 0.25, 0.5])
@@ -326,8 +326,8 @@ def test_liquid_impact_energy_balance(show_viewer, tol):
     liquid.set_particles_vel(vel)
     energy_sheets = vel.square().sum(dim=(1, 2))
 
-    # Three drops converge along a fixed wall at the edge of the domain. The walls do no work, and the
-    # drops approach from beyond the rest spacing, so neither group can gain kinetic energy.
+    # Three drops converge along a fixed wall at the edge of the domain. The walls do no work, and the drops approach
+    # from beyond the rest spacing, so neither group can gain kinetic energy.
     row = drops.get_particles_pos()
     clearance = PARTICLE_SIZE * row.new_tensor([0.125, 0.25, 0.5])
     row[..., 0] *= GAP / PARTICLE_SIZE
@@ -341,13 +341,13 @@ def test_liquid_impact_energy_balance(show_viewer, tol):
     for i_step in range(N_STEPS):
         scene.step()
         if i_step == 0:
-            # At impact the sheets compress below rest spacing. Free flight would put them on top of each other.
+            # At impact the sheets compress below rest spacing. Free flight would put them on top of each other
             gap = 2 * (side * liquid.get_particles_pos()[..., 2]).mean(dim=1)
             assert ((gap > 0.0) & (gap < PARTICLE_SIZE)).all()
         for entity, energy in ((liquid, energy_sheets), (drops, energy_drops)):
             assert (entity.get_particles_vel().square().sum(dim=(1, 2)) <= (1.0 + tol) * energy).all()
 
-    # Both outer drops must have closed at least half the clearance to the center drop.
+    # Both outer drops must have closed at least half the clearance to the center drop
     assert (drops.get_particles_pos()[..., 0].abs() < (GAP + PARTICLE_SIZE) / 2).all()
 
 
@@ -390,7 +390,7 @@ def test_wall_pressure_work(show_viewer, tol):
     liquid.set_particles_vel(vel)
     scene.step()
     end = tensor_to_array(liquid.get_particles_vel())
-    # Velocity alone cannot check the pressure work identity. The public state omits the pressure and density source.
+    # Velocity alone cannot check the pressure work identity. The public state omits the pressure and density source
     state = scene.sph_solver.sph_state.particles_reordered
     pressure = qd_to_numpy(state.p, transpose=True)[0]
     rho = qd_to_numpy(state.rho, transpose=True)[0]
@@ -438,7 +438,7 @@ def test_surface_tension_equilibrium(show_viewer):
     )
     scene.build()
     scene.step()
-    # At rest, 1 µm/s limits spurious capillary acceleration to 0.002 m/s² over this step.
+    # At rest, 1e-6 m/s limits spurious capillary acceleration to 0.002 m/s^2 over this step
     assert_allclose(liquid.get_particles_vel(), 0.0, atol=1e-6)
 
 
@@ -465,7 +465,7 @@ def test_regular_sampler_volume(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    # The fitted grid rounds all three counts up. The default grid fits whole cells without compression.
+    # The fitted grid rounds all three counts up. The default grid fits whole cells without compression
     SIZE = (0.029, 0.029, 0.05)
     fitted = scene.add_entity(
         morph=gs.morphs.Box(
@@ -491,7 +491,8 @@ def test_regular_sampler_volume(show_viewer, tol):
     assert liquid.n_particles == 9**2 * 16
     pos = tensor_to_array(liquid.get_particles_pos())[0]
     pitch = [np.diff(np.unique(axis)).mean() for axis in pos.T]
-    # The cell volume is only 27 µL. Allow one part per million for rounding the three pitches and their product.
+    # The cell volume is only 27 microliters. Allow one part per million for rounding the three pitches and their
+    # product.
     assert_allclose(np.prod(pitch), 0.003**3, rtol=tol)
     scene.step()
     assert_equal(liquid.get_particles_vel(), 0.0)
@@ -543,7 +544,7 @@ def test_resting_liquid_stability(show_viewer):
     first_velocity = liquid.get_particles_vel(envs_idx=0)
     for _ in range(50):
         scene.step()
-        # Settling must move each particle by less than 0.1 mm per 2 ms step.
+        # Settling must move each particle by less than 0.1 mm per 2 ms step
         assert (liquid.get_particles_vel().norm(dim=-1) < 5e-2).all()
 
     # Start the first column from rest. The second keeps the pressure supporting its weight
@@ -654,12 +655,12 @@ def test_hydrostatic_pressure(liquid_width, show_viewer):
     # A late reordering of the packing drops a particle at most from its site on the cubic lattice into a hollow of the
     # close-packed layer below, by the difference of their layer spacings at the same density, in free fall.
     speed_max = np.sqrt(2.0 * GRAVITY * (1.0 - 4.0 ** (1.0 / 3.0) / np.sqrt(3.0)) * PARTICLE_SIZE)
-    # The 50-step mean for the thin column can still miss the pressure bound at step 125.
+    # The 50-step mean for the thin column can still miss the pressure bound at step 125
     for i_step in range(150):
         scene.step()
         if i_step >= 100:
             assert (liquid.get_particles_vel(envs_idx=0).norm(dim=-1) < speed_max).all()
-            # Pressure has no public getter and must be paired with the positions in the same particle order.
+            # Pressure has no public getter and must be paired with the positions in the same particle order
             particles = sph_solver.sph_state.particles_reordered
             all_pressures = qd_to_numpy(particles.p, transpose=True)
             all_positions = qd_to_numpy(particles.pos, transpose=True)
@@ -679,7 +680,7 @@ def test_hydrostatic_pressure(liquid_width, show_viewer):
             heights = all_positions[0, :, 2]
             p_bottom = pressures[heights < 0.05].mean()
             if i_step >= 130:
-                # Bound pressure oscillations to half the static load. The cycle average below checks accuracy.
+                # Bound pressure oscillations to half the static load. The cycle average below checks accuracy
                 assert_allclose(p_bottom, weight_per_area, rtol=0.5)
             p_bottoms.append(p_bottom)
             p_middles.append(pressures[(heights >= 0.2) & (heights < 0.25)].mean())
@@ -772,14 +773,14 @@ def test_wall_pressure_isolation(show_viewer, tol):
     )
     scene.build(n_envs=2)
 
-    # Six metres is one hash period. An impact in the deep pool must not affect the shallow pool sharing its columns.
+    # Six metres is one hash period. An impact in the deep pool must not affect the shallow pool sharing its columns
     deep_pool.set_particles_vel(vels=(0.0, 0.0, -1.0), envs_idx=[0])
     for _ in range(3):
         scene.step()
         velocity = shallow_pool.get_particles_vel()
         assert_allclose(velocity[0], velocity[1], tol=tol)
 
-    # The impact must have changed the deep pool itself, or equal shallow pools would tell us nothing.
+    # The impact must have changed the deep pool itself, or equal shallow pools would tell us nothing
     deep_velocity = deep_pool.get_particles_vel()
     assert (deep_velocity[0] - deep_velocity[1]).abs().max() > tol
 
@@ -816,7 +817,7 @@ def test_surface_tension_momentum_conservation(show_viewer, tol):
         ),
     )
     scene.build()
-    # Break the symmetry of the drop so an unbalanced capillary force or torque cannot cancel by symmetry.
+    # Break the symmetry of the drop so an unbalanced capillary force or torque cannot cancel by symmetry
     pos = liquid.get_particles_pos()
     pos[pos.sum(dim=1).argmax()] += PARTICLE_SIZE * pos.new_tensor([0.1, 0.2, -0.05])
     liquid.set_particles_pos(pos)
@@ -881,7 +882,7 @@ def test_surface_tension_traction(show_viewer, tol):
         for layers, height, drop in zip((1, 2), (0.012, 0.021), drops)
     ]
     scene.build(n_envs=3)
-    # A pair at one spacing, a separated pair, and an inclined pair beside a frictionless wall.
+    # A pair at one spacing, a separated pair, and an inclined pair beside a frictionless wall
     direction = np.array([0.6, 0.8, 0.0])
     offset = PARTICLE_SIZE * np.stack((0.5 * direction, 1.5 * direction, [0.0, 0.3, 0.4]))
     center = np.zeros_like(offset)
@@ -894,8 +895,8 @@ def test_surface_tension_traction(show_viewer, tol):
         masks.append((pos[..., 0] > 0) & (pos[..., 1].abs() < 2 * PARTICLE_SIZE))
     scene.step()
 
-    # Each free face transmits one surface tension across the cut, even when both share one particle layer.
-    # Measure the inward momentum of the right half away from the side edges.
+    # Each free face transmits one surface tension across the cut, even when both share one particle layer. Measure the
+    # inward momentum of the right half away from the side edges.
     for sheet, mask, density in zip(sheets, masks, DENSITIES):
         impulse = -density * PARTICLE_SIZE**3 * (sheet.get_particles_vel()[..., 0] * mask).sum(dim=1)
         assert_allclose(impulse / (DT * 4 * PARTICLE_SIZE), 2 * TENSION, tol=tol)
@@ -910,7 +911,7 @@ def test_surface_tension_traction(show_viewer, tol):
         assert_allclose(velocity[0], sign * impulse_density / density * direction, tol=tol)
         assert_allclose(velocity[1], 0.0, tol=tol)
         momentum += density * velocity[2, :2]
-    # The wall can exert a normal force but supplies no tangential impulse.
+    # The wall can exert a normal force but supplies no tangential impulse
     assert_allclose(momentum / impulse_density, 0.0, tol=tol)
 
 
@@ -957,7 +958,7 @@ def test_bulk_modulus_pressure_response(show_viewer):
         )
     ]
     scene.build(n_envs=2)
-    # The denser layout puts more than one row of neighbors in a hash cell, exercising the full pressure stencil.
+    # The denser layout puts more than one row of neighbors in a hash cell, exercising the full pressure stencil
     for liquid in liquids:
         pos = liquid.get_particles_pos()
         center = pos.mean(dim=1, keepdim=True)
@@ -967,7 +968,7 @@ def test_bulk_modulus_pressure_response(show_viewer):
     scene.step()
     speed, softer, denser = (torch.linalg.vector_norm(liquid.get_particles_vel(), dim=(1, 2)) for liquid in liquids)
     assert (speed > 0.0).all()
-    # The finite acoustic step perturbs the initial acceleration ratio, so check the half-speed law to 0.1%.
+    # The finite acoustic step perturbs the initial acceleration ratio, so check the half-speed law to 0.1%
     assert_allclose(softer, 0.5 * speed, rtol=1e-3)
     assert_allclose(denser, 0.5 * speed, rtol=1e-3)
 
@@ -1011,10 +1012,10 @@ def test_hydrostatic_equilibrium_timestep_refinement(show_viewer):
         scenes.append((scene, liquid))
 
     (coarse, water), (fine, refined_water) = scenes
-    # The first quiet interval starts around step 30, before the next rearrangement of the lattice.
+    # The first quiet interval starts around step 30, before the next rearrangement of the lattice
     for _ in range(40):
         coarse.step()
-    # Use the same settling threshold before and after refinement, about a tenth of the gravity kick per step.
+    # Use the same settling threshold before and after refinement, about a tenth of the gravity kick per step
     assert torch.linalg.vector_norm(water.get_particles_vel(), dim=-1).mean() < 0.002
     fine.reset(state=coarse.get_state())
     fine.step()
@@ -1023,8 +1024,8 @@ def test_hydrostatic_equilibrium_timestep_refinement(show_viewer):
 
 @pytest.mark.required
 def test_pressure_isolation(show_viewer):
-    # Compress only the distant pool. Interleave the indices so the inner blocks must join two
-    # existing components when we later bring the pools together.
+    # Compress only the distant pool. Interleave the indices so the inner blocks must join two existing components when
+    # we later bring the pools together.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.001,
@@ -1073,8 +1074,8 @@ def test_pressure_isolation(show_viewer):
     other_vel = right[0].get_particles_vel()
     assert other_vel[1].norm() > other_vel[0].norm()
 
-    # Connect the pools in just one environment, then pull them apart. The same initial perturbation must once
-    # again produce the isolated response, even after the pressure wave crossed the gap.
+    # Connect the pools in just one environment, then pull them apart. The same initial perturbation must once again
+    # produce the isolated response, even after the pressure wave crossed the gap.
     scene.reset()
     rest = [block.get_particles_pos() for block in blocks]
     for block, original in zip(right, rest[1::2], strict=True):

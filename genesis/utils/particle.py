@@ -3,8 +3,8 @@ import numpy as np
 import igl
 import numba as nb
 import pysplashsurf
-import trimesh
 from skimage.measure import marching_cubes
+import trimesh
 
 import genesis as gs
 
@@ -12,8 +12,22 @@ from .mesh import MESH_CACHE_MATCH_RTOL, get_ptc_cache
 
 
 def trimesh_to_particles_simple(mesh, p_size, sampler):
-    """
-    Sample the bounding box with the requested grid or random draws and keep the points inside the mesh.
+    """Sample the bounding box and keep the particle centers inside the mesh.
+
+    Parameters
+    ----------
+    mesh : trimesh.Trimesh
+        Triangle mesh enclosing the volume to sample.
+    p_size : float
+        Particle diameter in the units of the mesh.
+    sampler : str
+        'random' draws points uniformly. 'regular' fits a grid to the bounds. 'regular-min-volume' removes layers where
+        necessary to keep each cell volume at least p_size**3 within the mesh tolerance.
+
+    Returns
+    -------
+    positions : np.ndarray, shape (n_particles, 3)
+        Particle centers in the frame of the mesh.
     """
     assert sampler in ("random", "regular", "regular-min-volume")
 

@@ -150,14 +150,14 @@ def ray_triangle_edges(
     eps: float,
 ):
     """
-    Test the projected triangle in the frame from ray_projection. Return whether the origin passes the edge tests,
-    twice the signed area opposite each vertex and the vertex depths. The caller checks the distance along the ray.
+    Test whether the ray crosses the projected triangle in the frame from 'ray_projection'.
 
-    The ray is inside the triangle when its three edge tests agree in sign, a test within its own rounding bound
-    counting for either side. A ray crossing an edge shared by two triangles is therefore taken by both of them rather
-    than dropped through the surface, which is what an inside test on barycentric coordinates does whenever rounding
-    places the ray just outside both neighbours at once. The triangles are widened by the uncertainty of their own edge
-    tests, and by no more than that.
+    Return whether the origin passes the edge tests, twice the signed area opposite each vertex and the vertex depths.
+    The caller checks the distance along the ray.
+
+    The ray is inside the triangle when its three edge tests agree in sign. Each test within its rounding bound counts
+    for either side. Both triangles therefore accept a ray through a shared edge even when rounding puts the ray just
+    outside both triangles in barycentric coordinates. Each edge widens only by the uncertainty of its own test.
     """
     # Vertices relative to the ray origin, sheared so the ray becomes +Z and the edge tests become 2D. Each of the
     # three vectors below holds one projected coordinate of all three vertices.

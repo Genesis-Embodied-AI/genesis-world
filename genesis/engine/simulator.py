@@ -281,7 +281,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._substeps = substeps
         self._substep_dt = self._dt / self._substeps
 
-        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time.
+        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time
         self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
         self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
 

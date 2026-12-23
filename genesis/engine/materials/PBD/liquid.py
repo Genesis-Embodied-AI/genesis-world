@@ -12,16 +12,17 @@ if TYPE_CHECKING:
 
 class Liquid(Base["PBDParticleEntity"]):
     """
-    The liquid material class for PBD.
+    Liquid material for position-based dynamics (PBD).
 
     Parameters
     ----------
     rho : float, optional
-        The rest density of the fluid in kg/m³. Default is 1000.0.
+        The rest density of the fluid in kg/m^3. Default is 1000.0.
     sampler : str, optional
-        Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' fits a grid to the bounds.
-        'regular-min-volume' also keeps each cell at least one particle volume. 'random' draws particles uniformly.
+        The default 'pbs' relaxes particles to uniform density inside the shape and caches the result after the slower
+        first sampling. 'regular' fits a grid to the bounds, which can leave stair steps on the surface.
+        'regular-min-volume' removes layers if needed to keep each cell at least one particle volume within the mesh
+        tolerance. 'random' draws points uniformly, which can cause local density fluctuations.
     density_relaxation : float, optional
         Relaxation factor for solving the density constraint. Default is 0.2.
     viscosity_relaxation : float, optional
