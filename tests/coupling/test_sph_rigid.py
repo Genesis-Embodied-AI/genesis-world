@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 import torch
@@ -9,8 +11,23 @@ from genesis.utils.misc import qd_to_numpy
 from ..utils.assertions import assert_allclose, assert_equal
 
 
+@pytest.fixture
+def boundary_variants():
+    # The supports share a local pose. Only the third variant places a plane at the origin.
+    models = []
+    for height, shape in ((-0.075, "plane"), (0.145, "box"), (0.025, "plane"), (0.05, "plane")):
+        mjcf = ET.Element("mujoco")
+        world = ET.SubElement(mjcf, "worldbody")
+        base = ET.SubElement(world, "body", name="base", pos=f"0 0 {height}")
+        support = ET.SubElement(base, "body", name="support", pos="0 0 -0.025")
+        size = "0.1 0.1 0.01" if shape == "plane" else "0.03 0.03 0.03"
+        ET.SubElement(support, "geom", type=shape, size=size)
+        models.append(ET.tostring(mjcf, encoding="unicode"))
+    return models
+
+
 @pytest.mark.required
-def test_liquid_boundary_isolation(show_viewer, tol):
+def test_liquid_boundary_isolation(boundary_variants, show_viewer, tol):
     PARTICLE_SIZE = 0.02
     SPEED = 0.5
     scene = gs.Scene(
@@ -32,24 +49,13 @@ def test_liquid_boundary_isolation(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    # The child planes have the same local pose. Only the third variant raises its support to the origin.
-    # The last variant has no active environment from which to read its pose.
-    plane = '<geom type="plane" size="0.1 0.1 0.01"/>'
-    box = '<geom type="box" size="0.03 0.03 0.03"/>'
+    # The fourth variant has no active environment from which to read its pose.
     scene.add_entity(
         morph=tuple(
             gs.morphs.MJCF(
-                file=f"""
-                    <mujoco>
-                      <worldbody>
-                        <body name="base" pos="0 0 {height}">
-                          <body name="support" pos="0 0 -0.025">{geom}</body>
-                        </body>
-                      </worldbody>
-                    </mujoco>
-                """,
+                file=model,
             )
-            for height, geom in ((-0.075, plane), (0.145, box), (0.025, plane), (0.05, plane))
+            for model in boundary_variants
         ),
     )
     # The attached plane coincides with the domain floor only after applying its parent's translation.
