@@ -217,8 +217,11 @@ def test_insulated_heat_diffusion(show_viewer, tol):
             dt=DT,
             gravity=(0.0, 0.0, 0.0),
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.25, -0.85, 0.38),
+            camera_pos=(0.25, -0.5, 0.72),
             camera_lookat=(0.25, 0.0, 0.0),
         ),
         show_viewer=show_viewer,
@@ -227,12 +230,21 @@ def test_insulated_heat_diffusion(show_viewer, tol):
     flux = SIZE[2] * MATERIAL.density * MATERIAL.specific_heat / DT
     uniform_flux = (((flux,),),)
     checkerboard = (((flux, 0.0), (0.0, flux)), ((0.0, flux), (flux, 0.0)))
+    stripes = (((2 * flux,), (flux,), (0.0,)),) * 3
+    grids = (((1, 1, 1), uniform_flux), ((2, 2, 2), checkerboard), ((3, 3, 1), stripes))
     sensors = []
-    for i_box, (shape, heat) in enumerate((((1, 1, 1), uniform_flux), ((2, 2, 2), checkerboard))):
+    for i_box, (shape, heat) in enumerate(grids):
+        # Show the cells alone. Their top faces coincide with the box and would flicker.
         box = scene.add_entity(
-            morph=gs.morphs.Box(
-                pos=(0.5 * i_box, 0.0, 0.0),
-                size=SIZE,
+            spec=gs.entities.Rigid(
+                morph=gs.morphs.Box(
+                    pos=(0.25 * i_box, 0.0, 0.0),
+                    size=SIZE,
+                    visualization=False,
+                ),
+                vis=gs.options.EntityVisOptions(
+                    debug=False,
+                ),
             ),
         )
         sensors.append(
@@ -242,20 +254,26 @@ def test_insulated_heat_diffusion(show_viewer, tol):
                     convection_coefficient=0.0,
                     grid_size=shape,
                     heat_generation=heat,
+                    draw_debug=show_viewer,
+                    debug_temperature_range=(0.0, 4.0),
                 )
             )
         )
     scene.build(n_envs=2)
 
-    # Each source adds one degree on average. Only the alternating part diffuses between the two pulses.
+    # Each source adds one degree on average. Only the spatial variation diffuses between pulses.
     scene.step()
     scene.step()
-    uniform, patterned = sensors
+    uniform, patterned, thin = sensors
     assert_allclose(uniform.read_ground_truth(), 2.0, tol=tol)
-    k_sq = sum((torch.pi / length) ** 2 for length in SIZE)
+    kx_sq, ky_sq, kz_sq = ((torch.pi / length) ** 2 for length in SIZE)
     alpha = MATERIAL.conductivity / (MATERIAL.density * MATERIAL.specific_heat)
-    amplitude = 1.0 + 1.0 / (1.0 + DT * alpha * k_sq)
+    amplitude = 1.0 + 1.0 / (1.0 + DT * alpha * (kx_sq + ky_sq + kz_sq))
     temperatures = patterned.read_ground_truth()
     assert_allclose(temperatures.mean(dim=(1, 2, 3)), 2.0, tol=tol)
     assert_allclose(temperatures[:, 0, 0, 0], 2.0 + amplitude, tol=tol)
     assert_allclose(temperatures[:, 0, 0, 1], 2.0 - amplitude, tol=tol)
+
+    # The thin grid samples the first cosine mode along y at three cell centers, with no variation along x.
+    amplitude_y = 1.0 + 1.0 / (1.0 + DT * alpha * ky_sq)
+    assert_allclose(thin.read_ground_truth()[..., 0], (2.0 + amplitude_y, 2.0, 2.0 - amplitude_y), tol=tol)

@@ -501,6 +501,26 @@ def harmonic_mean(a, b):
     return 2 * (a * b) / (a + b)
 
 
+def rfftn(values: torch.Tensor, *, ndim: int) -> torch.Tensor:
+    """
+    Compute the fast Fourier transform of real data, keeping the nonnegative frequencies along the last axis.
+
+    Parameters
+    ----------
+    values : torch.Tensor
+        Real samples with any number of leading batch dimensions.
+    ndim : int
+        Number of trailing axes to transform.
+    """
+    dims = tuple(range(-ndim, 0))
+    if sys.platform == "win32" and values.is_cpu and ndim > 1:
+        # FIXME: pytorch/pytorch#210961 - Splitting the transform to avoid a Windows CPU crash costs one
+        # contiguous copy of the half spectrum.
+        spectrum = torch.fft.rfft(values).movedim(source=-1, destination=-ndim).contiguous()
+        return torch.fft.fftn(spectrum, dim=dims[1:]).movedim(source=-ndim, destination=-1)
+    return torch.fft.rfftn(values, dim=dims)
+
+
 def tensor_to_cpu(x):
     if isinstance(x, torch.Tensor):
         x = x.detach().cpu()
