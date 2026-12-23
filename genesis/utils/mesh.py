@@ -334,8 +334,8 @@ def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None
 
 
 @nb.jit(nopython=True, cache=True)
-def _two_product(a: float, b: float) -> tuple[float, float]:
-    """Return the product of two numbers rounded to double precision and its exact rounding error."""
+def _exact_product(a: float, b: float) -> tuple[float, float]:
+    """Return the exact product of two numbers, as the sum of its rounded value and its rounding error."""
     # Each factor is split in two halves of 26 bits, whose products are exact
     a_scaled, b_scaled = (2.0**27 + 1.0) * a, (2.0**27 + 1.0) * b
     a_high, b_high = a_scaled - (a_scaled - a), b_scaled - (b_scaled - b)
@@ -373,9 +373,9 @@ def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: in
     for k in range(3):
         k_1, k_2 = (k + 1) % 3, (k + 2) % 3
         for a, b in ((u[k_1], v[k_2]), (-u[k_2], v[k_1])):
-            prod, prod_err = _two_product(a, b)
+            prod, prod_err = _exact_product(a, b)
             for c in (prod_err, prod):
-                value, value_err = _two_product(c, w[k])
+                value, value_err = _exact_product(c, w[k])
                 for term in (value_err, value):
                     for i in range(n_terms):
                         total = term + terms[i]
