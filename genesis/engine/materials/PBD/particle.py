@@ -12,12 +12,9 @@ if TYPE_CHECKING:
 
 class Particle(Base["PBDFreeParticleEntity"]):
     """
-    Particle-based entities with no inter-particle interaction.
+    Particles that move independently of one another in the position-based dynamics (PBD) solver.
 
-    Note
-    ----
-    The position-based dynamics (PBD) solver applies only external forces to these particles, which is useful for
-    animating particles.
+    These particles are useful for animations. They respond to external forces and collide with the solver boundary.
 
     Parameters
     ----------

@@ -228,8 +228,8 @@ def test_contact_impulse_balance(show_viewer):
     # All contacts must slow the box in this step without reversing it. The floor stops the squeezed drop
     assert ((-SPEED < box_vel[1:, 2]) & (box_vel[1:, 2] < 0.0)).all()
     assert drop_vel[1, 0, 2] < 0.0
-    # Projecting a penetrated particle back to the face must preserve the impulse exchanged at contact At 0.5 m/s, 1e-6
-    # m/s allows two parts per million in the impulse balance even when a component vanishes.
+    # Projecting a particle back to the face must preserve the contact impulse. At 0.5 m/s, 1e-6 m/s allows two parts
+    # per million of the impact speed even for components near zero.
     assert_allclose(drop_vel[1, 0], drop_vel[2, 0], atol=1e-6)
     assert_allclose(box_vel[1, 2], box_vel[2, 2], atol=1e-6)
     # In the absence of a second surface the box and drop conserve their total vertical momentum
