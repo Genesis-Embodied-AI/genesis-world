@@ -1951,8 +1951,6 @@ class Scene(BuildableMixin, RBC):
             for kind in RuntimeAppearance
             if kind in kinds
         )
-        if self._lights.lights_written:
-            omitted_kinds["runtime-changed light"] = len(self._lights.lights_written)
         for kinds, report, ending in (
             (omitted_kinds, gs.logger.warning, "is exported without it, so a scene loaded from the file holds none."),
             (rejected_kinds, gs.raise_exception, "cannot be exported yet."),
@@ -1963,6 +1961,11 @@ class Scene(BuildableMixin, RBC):
                     for kind, count in sorted(kinds.items())
                 )
                 report(f"A scene holding {listing} {ending}")
+        if self._lights.lights_written:
+            gs.logger.warning(
+                f"{len(self._lights.lights_written)} light(s) changed since the scene was built. The file holds them "
+                "as they were at the build."
+            )
 
     def export(self, path: str | os.PathLike) -> None:
         """Write a portable copy of this scene to a file that anyone can open.

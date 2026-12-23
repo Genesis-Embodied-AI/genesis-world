@@ -91,8 +91,7 @@ def main():
             ),
         )
 
-    # Each light reaches its own environment alone, whose cell of the grid is wide enough for the light to fade out in.
-    # The hand points along its +z axis, and a light along its own -z axis
+    # The hand points along its +z axis, and a light along its own -z axis, so the light is turned by half a turn
     hand = franka.get_link("hand")
     arm_light = scene.add_light(
         gs.lights.SpotLight(
