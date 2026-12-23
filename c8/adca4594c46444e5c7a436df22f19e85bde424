@@ -1,0 +1,76 @@
+genesis/typing.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 31-37
+genesis/utils/misc.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 1427-1430
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_d3ef2feb49a5e1 419-420
+  s_3bcc784db186a4::t_ef972910ee6dc2 82-83,269-270,274-275,496-497,502-506,529-530
+  s_3bcc784db186a4::t_a833d48701807c 390-391
+  s_3bcc784db186a4::t_148c7ce3f6f735 451
+genesis/options/lights.py
+  s_3bcc784db186a4::t_82baddfa33f5b4 85,219-220
+  s_3bcc784db186a4::t_ef972910ee6dc2 37-39,131-132,170-172,206-210,237-238,328-337,352-359,373-380,400-409,437-447,454-462,471-472,500
+  s_3bcc784db186a4::t_d1efc123295ebd 88-89
+  s_3bcc784db186a4::t_5588f07489ccff 87
+genesis/vis/rasterizer_context.py
+  s_3bcc784db186a4::t_0141547b9e168a 1023
+  s_3bcc784db186a4::t_2a4b4b899f2a61 1054,1061-1062,1068,1070,1073,1078
+  s_3bcc784db186a4::t_ef972910ee6dc2 1053
+tests/rigid/test_serialization.py
+  s_3bcc784db186a4::t_ae0080ecff3513 98-101
+  s_3bcc784db186a4::t_0141547b9e168a 363
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_1b5a3cea6a8c93 2688-2689
+  s_3bcc784db186a4::t_ff88a3160be092 2436,2442,2447,2626,2629,2631-2632,2663,2696-2699,2768,2803-2804,2812,2841,3659
+  s_3bcc784db186a4::t_ae0080ecff3513 2690-2695,2720-2721
+genesis/options/vis.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 388-389
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_ae0080ecff3513 719-721
+  s_3bcc784db186a4::t_a5005ab117c62d 1656
+  s_3bcc784db186a4::t_ef972910ee6dc2 657,665-666,696-698,700,711,716-718,973-974,987,1650
+  s_3bcc784db186a4::t_148c7ce3f6f735 387
+  s_3bcc784db186a4::t_848a7d7d965408 631
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_0141547b9e168a 1106-1107,1112-1114,2343,2349-2350,2354
+  s_3bcc784db186a4::t_ef972910ee6dc2 627-634,646-648,654-670,674-675,697-699
+tests/core/test_misc.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 521,537
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 251,806,902
+genesis/utils/serialization.py
+  s_3bcc784db186a4::t_2a4b4b899f2a61 13
+  s_3bcc784db186a4::t_ef972910ee6dc2 838-849
+genesis/ext/pyrender/primitive.py
+  s_3bcc784db186a4::t_03bc4e1b01d10a 319-320
+  s_3bcc784db186a4::t_a833d48701807c 264
+genesis/engine/light.py
+  s_3bcc784db186a4::t_958751135b52f6 68,87
+  s_3bcc784db186a4::t_ef972910ee6dc2 12,17,23,52,65-67,71,84-86,91,93-94,116
+genesis/engine/render_context.py
+  s_3bcc784db186a4::t_0141547b9e168a 1266-1267,1746-1750,1759
+genesis/ext/pyrender/__init__.py
+  s_3bcc784db186a4::t_ef972910ee6dc2 9
+genesis/options/sensors/camera.py
+  s_3bcc784db186a4::t_2a4b4b899f2a61 151-153,183-185
+examples/rigid/wrecking_ball.py
+  s_3bcc784db186a4::t_ae0080ecff3513 178
+genesis/ext/pyrender/light.py
+  s_3bcc784db186a4::t_a833d48701807c 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c8adca4594c46444e5c7a436df22f19e85bde424",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": null
+    }
+  }
+}
