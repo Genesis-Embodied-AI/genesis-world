@@ -51,7 +51,7 @@ MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
 WT_CACHE_VERSION = 11
 # Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
-FUSE_CACHE_VERSION = 3
+FUSE_CACHE_VERSION = 4
 # Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
@@ -330,11 +330,68 @@ def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None
 
 
 @nb.jit(nopython=True, cache=True)
+def _two_product(a: float, b: float) -> tuple[float, float]:
+    """Return the product of two numbers rounded to double precision and its exact rounding error."""
+    # Each factor is split in two halves of 26 bits, whose products are exact
+    a_scaled, b_scaled = (2.0**27 + 1.0) * a, (2.0**27 + 1.0) * b
+    a_high, b_high = a_scaled - (a_scaled - a), b_scaled - (b_scaled - b)
+    a_low, b_low = a - a_high, b - b_high
+    prod = a * b
+    return prod, a_low * b_low - (((prod - a_high * b_high) - a_low * b_high) - a_high * b_low)
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: int) -> float:
+    """Return a number whose sign is exactly the side of the plane of a triangle a point lies on, positive outward.
+
+    The coordinates must be multiples of 2^-50 within [-1, 1], so that their differences are exact.
+    """
+    # Tuples, since this runs for most pairs of a point and a face and allocating arrays would dominate its cost
+    x, y, z = points[i_v1, 0], points[i_v1, 1], points[i_v1, 2]
+    u = (points[i_v2, 0] - x, points[i_v2, 1] - y, points[i_v2, 2] - z)
+    v = (points[i_v3, 0] - x, points[i_v3, 1] - y, points[i_v3, 2] - z)
+    w = (points[i_p, 0] - x, points[i_p, 1] - y, points[i_p, 2] - z)
+    det, magnitude = 0.0, 0.0
+    for k in range(3):
+        k_1, k_2 = (k + 1) % 3, (k + 2) % 3
+        prod_1, prod_2 = u[k_1] * v[k_2], u[k_2] * v[k_1]
+        det += (prod_1 - prod_2) * w[k]
+        magnitude += (abs(prod_1) + abs(prod_2)) * abs(w[k])
+    # Upper bound of the rounding error of the determinant: 8 roundings of at most 2^-53 each
+    if abs(det) > 8.0 * 2.0**-53 * magnitude:
+        return det
+
+    # Exact sum of the six triple products, as terms of increasing magnitude that do not overlap, so that the last
+    # nonzero one carries the sign. Every product and sum is split in its rounded value and its rounding error.
+    terms = np.zeros(24)
+    n_terms = 0
+    for k in range(3):
+        k_1, k_2 = (k + 1) % 3, (k + 2) % 3
+        for a, b in ((u[k_1], v[k_2]), (-u[k_2], v[k_1])):
+            prod, prod_err = _two_product(a, b)
+            for c in (prod_err, prod):
+                value, value_err = _two_product(c, w[k])
+                for term in (value_err, value):
+                    for i in range(n_terms):
+                        total = term + terms[i]
+                        term_rounded = total - terms[i]
+                        terms[i] = (term - term_rounded) + (terms[i] - (total - term_rounded))
+                        term = total
+                    terms[n_terms] = term
+                    n_terms += 1
+    for i in range(n_terms - 1, -1, -1):
+        if terms[i] != 0.0:
+            return terms[i]
+    return 0.0
+
+
+@nb.jit(nopython=True, cache=True)
 def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
     Points within 'eps' of the plane of a face count as lying on it, so the hull keeps no vertex that only bulges out of
-    a face by rounding. Return no face if the points span no volume within 'eps'.
+    a face by rounding. Return no face if the points span no volume within 'eps'. The coordinates must be multiples of
+    2^-50 within [-1, 1].
     """
     n_points = len(points)
     faces_empty = np.empty((0, 3), dtype=np.int64)
@@ -369,7 +426,10 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             i_3, dist_max = i, dist
     if i_3 < 0:
         return faces_empty
-    if (points[i_3] - points[i_0]) @ normal > 0.0:
+    side = _get_plane_side(points, i_0, i_1, i_2, i_3)
+    if side == 0.0:
+        return faces_empty
+    if side > 0.0:
         i_1, i_2 = i_2, i_1
 
     # A hull of h vertices has 2h - 4 faces and a fan of new faces is at most as large, and the slots of the faces a fan
@@ -408,7 +468,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
         i_best, dist_best = -1, eps
         for i_f in range(4):
             dist = faces_normal[i_f] @ points[i] - faces_offset[i_f]
-            if dist > dist_best:
+            if dist > dist_best and _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i) > 0.0:
                 i_best, dist_best = i_f, dist
         if i_best >= 0:
             points_next[i] = faces_head[i_best]
@@ -455,7 +515,9 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
                 j_f = faces_adjacent[i_f, k]
                 if faces_is_visible[j_f]:
                     continue
-                if faces_normal[j_f] @ points[eye] - faces_offset[j_f] > eps:
+                # The horizon is a single loop only if the visible faces are exactly those the point lies outside of. A
+                # rounded distance or a tolerance misjudges nearly coplanar faces, which leaves holes in the hull.
+                if _get_plane_side(points, faces[j_f, 0], faces[j_f, 1], faces[j_f, 2], eye) > 0.0:
                     faces_is_visible[j_f] = True
                     stack[n_stack] = j_f
                     n_stack += 1
@@ -509,7 +571,9 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
                     for i_h in range(n_horizon):
                         j_f = new_faces[i_h]
                         dist = faces_normal[j_f] @ points[i] - faces_offset[j_f]
-                        if dist > dist_best:
+                        if dist > dist_best and (
+                            _get_plane_side(points, faces[j_f, 0], faces[j_f, 1], faces[j_f, 2], i) > 0.0
+                        ):
                             i_best, dist_best = j_f, dist
                     if i_best >= 0:
                         if faces_head[i_best] < 0:
@@ -576,11 +640,14 @@ def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it. Return no face if
     the points span no volume.
     """
+    # Double precision whatever the input, since '_quickhull' relies on the rounding errors of its arithmetic
+    verts = np.asarray(verts, dtype=np.float64)
     verts_centered = verts - verts.mean(axis=0)
     scale = np.abs(verts_centered).max(initial=0.0)
     if scale <= 0.0:
         return np.empty((0, 3), dtype=np.int64)
-    return _quickhull(np.ascontiguousarray(verts_centered / scale), 1e-10)
+    # Round the coordinates to the multiples of 2^-50 expected by '_quickhull', far finer than its tolerance
+    return _quickhull(np.ascontiguousarray(np.round(verts_centered / scale * 2.0**50) / 2.0**50), 1e-10)
 
 
 def get_convex_polygon(points: np.ndarray) -> np.ndarray:

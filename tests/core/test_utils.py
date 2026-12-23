@@ -669,6 +669,62 @@ def test_mesh_inertial_properties():
 
 
 @pytest.mark.required
+def test_convex_hull_nearly_coplanar():
+    # Vertices of a visual mesh whose bottom is flat up to a rounding close to the tolerance of the hull
+    verts_mesh = np.array(
+        (
+            (3.691e-08, -0.74791587399, -0.09186994886),
+            (0.14591112272, -0.73354487162, -0.09186994886),
+            (0.28621497822, -0.69098411108, -0.09186994886),
+            (-0.51192160406, -0.7661449074, -0.09153315732),
+            (0.66443842936, -0.66443857863, -0.0894869764),
+            (0.65155262436, -0.65155273478, -0.0915331572),
+            (0.35959152457, 0.86813082664, -0.08948697701),
+            (0.35261778915, 0.85129472929, -0.09153315736),
+            (0.18331811312, 0.92160275122, -0.0894869764),
+            (0.18331811312, 0.92160275122, -0.0894869764),
+            (-0.24284871485, -0.96950743135, 0.10413568801),
+            (4.958e-08, -0.99999999163, 0.10334058509),
+            (-0.0486374285, -0.99004346409, 0.07143738655),
+            (-0.09715805554, -0.9864627611, 0.07143742541),
+            (-0.14544495423, -0.98050860264, 0.07143738655),
+            (-0.14665142449, -0.9886422113, 0.10413572687),
+            (-0.25334470296, 0.30870144231, -0.09186994833),
+            (-0.31693088153, 0.41708610704, -0.09186994852),
+            (0.1648190774, 0.54333585099, -0.09186994862),
+            (0.21657441291, 0.60953766127, -0.09186994871),
+            (0.1585658955, -0.62713438148, -0.09186994871),
+            (0.1907970123, -0.62897346747, -0.09186994873),
+            (0.09349810469, 0.64007716834, -0.09186994871),
+            (0.06442425164, 0.65411060466, -0.09186994873),
+            (0.94456369216, 0.09303144687, 0.1044724768),
+        )
+    )
+    cases = [
+        (np.random.permutation(verts_mesh).astype(dtype), None) for dtype in (np.float32, np.float64) for _ in range(50)
+    ]
+
+    # A cube of side 2 sampled by a grid, whose faces are flat up to a noise around the tolerance of the hull
+    grid = np.stack(np.meshgrid(*(np.linspace(-1.0, 1.0, 5),) * 3), axis=-1).reshape((-1, 3))
+    for noise in (0.0, 1e-11, 3e-10, 1e-9, 1e-8):
+        for _ in range(100):
+            rot, _ = np.linalg.qr(np.random.randn(3, 3))
+            cases.append((grid @ rot.T + noise * np.random.randn(*grid.shape), 8.0))
+
+    for verts, volume in cases:
+        faces = mu.get_convex_hull_faces(verts)
+        hull = trimesh.Trimesh(verts, faces, process=False)
+        assert hull.is_watertight and hull.is_winding_consistent
+        if volume is not None:
+            assert_allclose(hull.volume, volume, tol=TOL)
+        # No point lies outside of a face. Slivers are skipped since rounding spoils the direction of their normal.
+        is_valid = hull.area_faces > 1e-4
+        assert is_valid.any()
+        dist = np.sum((verts[:, None] - verts[faces[is_valid, 0]]) * hull.face_normals[is_valid], axis=-1)
+        assert dist.max() < TOL
+
+
+@pytest.mark.required
 def test_mesh_wall_thickness():
     WALL = 5e-4
     FIN = 2e-3
