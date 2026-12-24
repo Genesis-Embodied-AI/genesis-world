@@ -269,6 +269,14 @@ class Entity(BuildableMixin, RBC):
                     idx_local, *_ = np.where(idx_local)
                     is_negative_wrap_required = False
                 elif idx_local.dtype.kind in ("i", "u", "f"):
+                    if idx_local.dtype.kind == "f":
+                        in_range = (-idx_local_max <= idx_local) & (idx_local < idx_local_max)
+                        if not (in_range & (idx_local == np.trunc(idx_local))).all():
+                            gs.raise_exception(
+                                f"Expecting integer indices in [{-idx_local_max}, {idx_local_max}) for `idx_local`."
+                            )
+                        # Add offsets in integer arithmetic. A single index becomes a slice and Torch fills take int64.
+                        idx_local = idx_local.astype(np.int64)
                     is_negative_wrap_required = idx_local.dtype.kind != "u"
                     where = np.where
                 else:
