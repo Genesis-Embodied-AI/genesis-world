@@ -1268,7 +1268,9 @@ def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
     box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
     # The second step scales sliding friction by the first step's normal impulses
     scene.step()
+    speed = box.get_vel()[:, :2].norm(dim=-1)
     scene.step()
+    assert (box.get_vel()[:, :2].norm(dim=-1) < speed).all()
     scene.stop_recording()
 
     trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
