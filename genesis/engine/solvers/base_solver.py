@@ -287,7 +287,7 @@ class _StateArrays(NamedTuple):
     # Arrays copied in one operation and their zero-copy views in the same order
     items_viewed: list[ArrayItem]
     views: list[torch.Tensor]
-    # Scalars and arrays without a view require individual copies.
+    # Scalars and arrays without a view require individual copies
     items_copied: list[DataItem]
 
 
@@ -297,11 +297,12 @@ class BoundaryItems:
     def __init__(self, data: Iterator[DataItem | ConfigItem]) -> None:
         self.initial = _StateArrays([], [], [], [])
         self.replay = _StateArrays([], [], [], [])
-        # The backward pass checks gradients separately. Its reductions need a trailing axis after the environment.
+        # The backward pass checks gradients at each step. Its reductions need the environment first and at least
+        # one trailing axis. A gradient without a zero-copy view is copied for each check.
         self.grads: list[torch.Tensor] = []
         self.items_grad_copied: list[ArrayItem] = []
 
-        # 'iter_data' yields each gradient after its array. A step replay reads the array alone.
+        # 'iter_data' yields each gradient after its array. A step replay reads the array alone
         grad_names = set()
         for item in data:
             if isinstance(item, ConfigItem) or item.kind not in (DataKind.STATE, DataKind.WARM_START):
@@ -369,7 +370,7 @@ class BoundaryItems:
                         continue
                     bits = view.view(words[view.element_size()])
                     first = bits.narrow(axis, start=0, length=1)
-                    # CUDA compares through a byte per element. Limit that temporary to 4 MiB or one environment.
+                    # CUDA compares through a byte per element. Limit that temporary to 4 MiB or one environment
                     chunk = max(1, MIN_BYTES // first.numel())
                     if all(torch.equal(part, first.expand_as(part)) for part in bits.split(chunk, dim=axis)):
                         views[i] = first.view(view.dtype)
@@ -405,7 +406,15 @@ class CheckpointMixin:
         gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
 
     def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
-        """Save the state at a step boundary or a full checkpoint, including gradients and model parameters."""
+        """Return a checkpoint of the arrays this component holds, for 'load_checkpoint' to restore.
+
+        A full checkpoint holds the arrays of every kind a step reads (see 'CHECKPOINT_KINDS'), including gradients.
+        It keeps them on the device as Torch tensors when zero-copy views exist, so a save and a restore within one
+        process stay off the host. Otherwise it copies them to NumPy arrays. Static configs record the build.
+
+        A boundary checkpoint holds the state and warm starts between two steps, from which the backward pass
+        replays a recorded step. It omits gradients and stays on the device on every backend.
+        """
         if not self.is_checkpointable:
             gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
         if boundary_only:
@@ -953,7 +962,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             torch.mps.synchronize()
 
     def get_state(self) -> SystemCheckpoint:
-        # A reset restores just the arrays. Resolve invalidated guesses and expired inputs before copying them.
+        # A reset restores just the arrays. Resolve invalidated guesses and expired inputs before copying them
         self.changelog.refresh_states()
         return super().get_state()
 
@@ -962,10 +971,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
-        # Expiration applies to the batch. Consume it before restoring a pending command in selected environments.
+        # Expiration applies to the batch. Consume it before restoring a pending command in selected environments
         self.changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
         if envs_idx is not None and DataKind.WARM_START in state.kinds:
-            # Resolve pending item edits before overwriting a subset of their environments with saved warm starts.
+            # Resolve pending item edits before overwriting a subset of their environments with saved warm starts
             self.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
         super().set_state(state, envs_idx)
 

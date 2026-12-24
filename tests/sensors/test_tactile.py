@@ -1358,7 +1358,7 @@ def test_proximity_taxel_force(n_envs, show_viewer, tol):
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, -0.8, 0.6),
-            camera_lookat=(0.0, 0.0, BOX_SIZE),
+            camera_lookat=(0.0, 0.0, 1.5 * BOX_SIZE),
         ),
         show_viewer=show_viewer,
     )
@@ -1376,7 +1376,7 @@ def test_proximity_taxel_force(n_envs, show_viewer, tol):
             size=(BOX_SIZE,) * 3,
         ),
     )
-    # The two attached probes differ only in their measurement model.
+    # With radius noise disabled, the gain scales the measured force while ground truth depends on penetration
     probes = gs.sensors.ProximityTaxel(
         draw_debug=show_viewer,
         probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
@@ -1390,7 +1390,7 @@ def test_proximity_taxel_force(n_envs, show_viewer, tol):
     gained_sensor = taxel_box.add_sensor(
         options=probes.model_copy(update={"probe_gain": GAIN}),
     )
-    # A probe without an anchor stays in contact when the box lifts off.
+    # A probe without an anchor stays in contact when the box lifts off
     world_sensor = scene.add_sensor(
         options=probes.model_copy(update={"probe_local_pos": ((0.0, 0.0, BOX_SIZE - PENETRATION),)}),
     )
@@ -1414,7 +1414,7 @@ def test_proximity_taxel_force(n_envs, show_viewer, tol):
     assert_equal(force_norm, 0.0)
     assert (torch.linalg.norm(world_sensor.read_ground_truth().force, dim=-1) > tol).all()
 
-    # Rewind only the last environment. A probe left in the live environment stays out of contact.
+    # Rewind only the last environment. A probe left in the live environment stays out of contact
     scene.reset(state, envs_idx=1 if n_envs else None)
     scene.step()
     if n_envs:

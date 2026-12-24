@@ -1425,6 +1425,7 @@ def test_trajectory_replay_across_backends(n_envs, checkpoint_scene, load_trajec
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer):
+    # A checkpoint must reproduce delayed IMU samples, probe calibration and the thermal grid's response exactly
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -1507,7 +1508,8 @@ def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer):
     expected_temp = temp.read()
     expected_links_temp = temp.link_temperatures
 
-    # Resume directly after restoring through the copy path, then restore its checkpoint with zero-copy enabled.
+    # Change the model as well as the state. Resume after a copy, then restore the copy with zero-copy enabled.
+    # Pickle and file checkpoints also rebuild the sensors from the scene description.
     imu.set_bias(5.0)
     scene.reset()
     with gs.use_zerocopy.disabled():
@@ -1748,7 +1750,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
             size=(0.2, 0.2, 0.2),
         ),
     )
-    # A second box in free fall isolates the one-step force and its delayed measurement from the contact.
+    # A second box in free fall isolates the one-step force and its delayed measurement from the contact
     free_box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.3, 0.0, 0.4),
@@ -1779,7 +1781,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     state = scene.get_state()
     imu_before = imu.read()
 
-    # A fresh reset must reproduce first contact while the other environment continues to settle.
+    # A fresh reset must reproduce first contact while the other environment continues to settle
     envs_mask = torch.tensor([True, False], device=gs.device)
     first_velocity = box.get_dofs_velocity(envs_idx=0)
     scene.reset(envs_idx=envs_mask)
@@ -1787,16 +1789,17 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     assert_equal(box.get_dofs_velocity(envs_idx=0), first_velocity)
     second_velocity = box.get_dofs_velocity(envs_idx=1)
 
-    # Moving the resting box in one environment invalidates only that environment's contact warm starts.
+    # Even a long sequence of edits in one environment must preserve the other's contact warm starts
     scene.reset(state)
-    box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
+    for _ in range(40):
+        box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
     free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
     scene.step()
     scene.stop_recording()
     qpos = box.get_qpos()
     velocity = box.get_dofs_velocity()
     assert_equal(velocity[0], second_velocity[0])
-    # A force of 1 N on the 1 kg box acts for one step.
+    # A force of 1 N on the 1 kg box acts for one step
     speed = free_box.get_vel()[:, 0]
     assert_allclose(speed, scene.dt, tol=tol)
     imu_after = imu.read()
@@ -1804,7 +1807,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     scene.step()
     imu_next = imu.read()
 
-    # Capture the same edit before the force is consumed, then restore it after it has expired.
+    # Capture the same edit before the force is consumed, then restore it after it has expired
     scene.reset(state)
     box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
     free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
@@ -1816,7 +1819,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     assert_equal(box.get_dofs_velocity(), velocity)
     assert_equal(free_box.get_vel()[:, 0], speed)
 
-    # Rewind only the first environment. Its delayed samples and noise stream must follow its own clock.
+    # Rewind only the first environment. Its delayed samples and noise stream must follow its own clock
     scene.reset(pending, envs_idx=envs_mask)
     for actual, saved, live in zip(imu.read(), imu_before, imu_after, strict=True):
         assert_equal(actual[0], saved[0])
@@ -1827,7 +1830,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
         assert_equal(actual[1], live[1])
     assert_equal(free_box.get_vel()[:, 0], speed)
 
-    # The saved force has expired. Only the environment left untouched keeps the new force.
+    # The saved force has expired. Only the environment left untouched keeps the new force
     free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
     scene.reset(consumed, envs_idx=envs_mask)
     scene.step()
@@ -1858,7 +1861,7 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     assert_equal(replay_box.get_qpos(), qpos)
     assert_equal(replay_box.get_dofs_velocity(), velocity)
 
-    # The rebuilt scene has its own sensor storage.
+    # The rebuilt scene has its own sensor storage
     trajectory.scene.reset(state)
     for actual, expected in zip(trajectory.scene.sensors[0].read(), imu_before, strict=True):
         assert_equal(actual, expected)

@@ -1165,7 +1165,7 @@ class Scene(BuildableMixin, RBC):
         steps = self._sim.steps.clone()
         # The autograd nodes of the steps unroll the rollout within this backward pass (see genesis.grad.bridge).
         torch.autograd.backward(loss, *args, **kwargs)
-        # Resume the same rollout without replacing the state registered by 'reset'.
+        # Resume the same rollout without replacing the state registered by 'reset'
         self._reset(snapshot)
         self._sim.steps.copy_(steps)
         return snapshot

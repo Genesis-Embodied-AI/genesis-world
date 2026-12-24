@@ -385,7 +385,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._render_context.build(n_envs, self._active_solvers, self.sanitize_envs_idx)
         self._sensor_manager.build(n_envs)
 
-        # Arrays keep their storage after build. A fresh scene may restore a sensor before its first save.
+        # Arrays keep their storage after build. A fresh scene may restore a sensor before its first save
         for system in self.checkpoint_systems.values():
             if system.is_checkpointable:
                 system._boundary_items = BoundaryItems(system.data)

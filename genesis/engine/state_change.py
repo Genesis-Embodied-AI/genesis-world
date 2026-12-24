@@ -63,7 +63,7 @@ _N_FIXED_ENTRIES = _ANY_STATE + 1
 # The categories a commit changes in every environment, every array of the state being written (see 'ChangeLog.commit')
 _COMMIT_CHANGES = frozenset((StateChange.GEOMETRY, StateChange.DYNAMICS, _ANY_STATE))
 
-# Limit the selections retained across steps. A commit drops geometry and dynamics selections itself.
+# Limit the selections retained across steps. A commit drops geometry and dynamics selections itself
 _MAX_SELECTIONS = 32
 
 # The kinds of the arrays a change log tracks: the state, the model and what is computed from them, the derived arrays
@@ -1101,7 +1101,7 @@ class ChangeLog:
                 )
                 args = (items,)
             else:
-                # A recorded refresh retains its mask for replay. Autodiff on another tape requires a full launch.
+                # A recorded refresh retains its mask for replay. Autodiff on another tape requires a full launch
                 if recording is not None or impl.get_runtime().target_tape in (None, _LAUNCH_TRACKER):
                     mask = _selections_mask(self.n_envs, selections.values(), self._true)
                 if mask is not None and gs.backend == gs.metal:
@@ -1595,14 +1595,9 @@ class ChangeLog:
         """
         self._clock += 1
         clock = self._clock
-        # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
-        # None does.
-        if (
-            self._call_items is None
-            and isinstance(envs_idx, torch.Tensor)
-            and envs_idx.dtype != torch.bool
-            and envs_idx.numel() == self.n_envs
-        ):
+        # Kernels receive the full index tensor even in an unbatched scene. Only the canonical selection stands
+        # for None. A permutation of all environments must stay paired with the corresponding rows of items.
+        if envs_idx is not None and any(envs_idx is envs_all for envs_all in self._envs_idx_all):
             envs_idx = None
         for change in changes:
             self._versions[change] = clock

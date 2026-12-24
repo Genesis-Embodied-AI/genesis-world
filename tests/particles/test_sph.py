@@ -327,9 +327,8 @@ def test_dfsph_resting_liquid_stability(show_viewer):
             debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.5, -0.5, 0.3),
-            camera_lookat=(0.0, 0.0, 0.05),
-            camera_fov=40,
+            camera_pos=(0.5, -0.5, 0.36),
+            camera_lookat=(0.0, 0.0, 0.19),
         ),
         show_viewer=show_viewer,
     )
@@ -341,8 +340,11 @@ def test_dfsph_resting_liquid_stability(show_viewer):
         material=gs.materials.SPH.Liquid(),
     )
     drop = scene.add_entity(
-        morph=gs.morphs.Box(pos=(0.0, 0.0, 0.4), size=(0.04, 0.04, 0.04)),
-        material=gs.materials.SPH.Liquid(sampler="regular"),
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.4),
+            size=(0.04, 0.04, 0.04),
+        ),
+        material=gs.materials.SPH.Liquid(),
     )
     scene.build(n_envs=2)
 
@@ -354,11 +356,11 @@ def test_dfsph_resting_liquid_stability(show_viewer):
         scene.step()
         assert (liquid.get_particles_vel().norm(dim=-1) < 5e-2).all()
 
-    # Start the first column from rest. The second keeps the pressure supporting its weight.
+    # Start the first column from rest. The second keeps the pressure supporting its weight
     settled = scene.get_state()
     scene.reset(envs_idx=0)
-    # Editing a detached drop must neither cancel the pending reset of the first column nor disturb the second.
-    drop.set_particles_active(True)
+    # Editing a detached drop must neither cancel the pending reset of the first column nor disturb the second
+    drop.set_particles_active(False)
     scene.step()
     assert_equal(liquid.get_particles_vel(envs_idx=0), first_velocity)
     velocity = liquid.get_particles_vel(envs_idx=1)

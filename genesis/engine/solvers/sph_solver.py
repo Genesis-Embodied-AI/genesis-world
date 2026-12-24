@@ -50,7 +50,10 @@ DFSPH_ATOMIC = "dfsph_atomic"
 
 
 class SPHParticles(ParticlesState):
-    """State of the SPH particles, including the pressure carried over from the previous DFSPH density solve."""
+    """State of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
+
+    The divergence-free SPH (DFSPH) density solve carries the pressure `p` from one substep to the next.
+    """
 
     p: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
@@ -59,10 +62,12 @@ class SPHParticles(ParticlesState):
 class SPHSortedParticles(ParticlesState, kind=DataKind.SCRATCH):
     """Particles in hash cell order for the current substep.
 
-    The divergence and density solves share a diagonal factor. Their source is the positive rate of change of the
-    relative density for divergence and the predicted relative density at the end of the substep for density.
+    The divergence and density solves share the diagonal factor `dfsph_factor`. Their source `dfsph_source` is the
+    positive rate of change of the relative density for divergence and the predicted relative density at the end of
+    the substep for density.
     """
 
+    # The substep computes these at the positions it starts from, which it moves afterward
     acc: qd.Tensor = field((float, 3))
     rho: qd.Tensor = field(float)
     p: qd.Tensor = field(float)
@@ -362,7 +367,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
             solver = weakref.proxy(self)
 
             def reset_pressure(selections: tuple[Selection, ...] | None) -> None:
-                # The pressure belongs to a particle's previous neighborhood. An edit leaves disconnected pools alone.
+                # The pressure belongs to a particle's previous neighborhood. An edit leaves disconnected pools alone
                 if gs.use_zerocopy:
                     pressure = qd_to_torch(sph_state.particles.p, transpose=True, copy=False)
                 for envs_idx, items in selections or (Selection(None, None),):

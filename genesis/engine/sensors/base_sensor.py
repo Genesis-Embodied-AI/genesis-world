@@ -499,7 +499,11 @@ class SensorAttachmentInfo(Data, kind=DataKind.INFO):
 
 
 class SensorStepCounters(Data, kind=DataKind.STATE):
-    """Noise advances per environment so a partial restore can rewind one stream. Ring cursors stay shared."""
+    """Device counters for compute graph replay.
+
+    The shared ring cursors advance in lockstep with the host. Each environment has its own noise counter so a
+    partial restore can rewind its stream independently.
+    """
 
     rng_step: qd.Tensor = field(int, shape=(ENVS,))
     timeline_slot_idx: qd.Tensor = field(int, shape=())
@@ -1621,7 +1625,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             checkpoint = type(checkpoint)(arrays=arrays, configs=checkpoint.configs, kinds=checkpoint.kinds)
         items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         if self.has_ring_pipeline:
-            # A restore with zero-copy disabled may be followed by a step using the device cursors.
+            # A restore with zero-copy disabled may be followed by a step using the device cursors
             self._sync_step_counters_to_device()
             if not gs.use_zerocopy and self._has_any_qd_storage:
                 for raw, view in zip(self._gt_raws, self._gt_leaves):

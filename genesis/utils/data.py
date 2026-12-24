@@ -818,7 +818,11 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
 
 
 class DataKind(IntEnum):
-    """Classify each array or scalar by what a fresh start and a resumed step need."""
+    """Checkpoints and trajectories select the arrays and scalars yielded by 'data' by their kind.
+
+    The values a step reads before writing them must be available on entry or recomputed before use. A fresh
+    start and a resumed step differ in how they obtain warm starts.
+    """
 
     CONSTANT = 0
     """Computed once from the scene description at build time."""
@@ -830,7 +834,7 @@ class DataKind(IntEnum):
     """Initial conditions and inputs of a step. A change of geometry or dynamics leaves these values valid."""
 
     DERIVED = 3
-    """Recomputed from the model and state before use if omitted from a recording."""
+    """Recomputed from the model and state before use if omitted from a recording, up to rounding error."""
 
     SCRATCH = 4
     """Written before it is read within a step."""
