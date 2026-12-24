@@ -2713,7 +2713,7 @@ def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_vi
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
-            rendered_envs_idx=[1, 2],
+            rendered_envs_idx=[4, 5, 6, 7, 8],
             background_color=(0.0, 0.0, 0.0),
             ambient_light=(0.0, 0.0, 0.0),
         ),
@@ -2739,12 +2739,24 @@ def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_vi
             fixed=True,
         ),
     )
-    # A sheet halfway transparent, whose shadow spreads around (0.3, -0.375)
+    # A transparent sheet, whose shadow spreads around (0.3, -0.375)
     scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.2, 0.2, 0.01),
             pos=(0.0, -0.25, 0.3),
             fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(1.0, 1.0, 1.0, 0.3),
+        ),
+    )
+    # A sheet next to the light in environment 6, out of sight of the camera
+    screen = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.12, 0.5, 0.005),
+            pos=(0.0, 0.0, -1.0),
+            fixed=True,
+            batch_fixed_verts=True,
         ),
         surface=gs.surfaces.Rough(
             color=(1.0, 1.0, 1.0, 0.5),
@@ -2773,17 +2785,18 @@ def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_vi
         up=(0.0, 1.0, 0.0),
         fov=40.0,
     )
-    scene.build(n_envs=3, env_spacing=env_spacing, n_envs_per_row=3)
-    light.set_color([(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+    scene.build(n_envs=9, env_spacing=env_spacing, n_envs_per_row=9)
+    light.set_color((0.0, 1.0, 0.0))
+    light.set_color((1.0, 0.0, 0.0), envs_idx=4)
     rgb = cam.render()[0]
 
-    # The camera looks down -z in the frame of environment 1, the first one rendered, with x to the right of the image
+    # The camera looks down -z in the frame of environment 4, the first one rendered, with x to the right of the image
     # and y up it
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     x, y = coords[None, :], -coords[:, None]
-    # The shared floor takes the lights and the shadows of the first environment rendered where environments overlap
     # The mirror image of the shadow of the sheet in the first environment
     is_untinted = (np.abs(x - 0.3) < 0.05) & (np.abs(y - 0.375) < 0.05)
+    # The shared floor takes the lights and the shadows of the first environment rendered where environments overlap
     for env_y, i_channel in ((0.0, 0), (env_spacing[1], 0 if env_spacing[1] < gs.EPS else 1)):
         is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - env_y) < 0.05)
         assert (rgb[is_lit][..., i_channel] > 0).all()
@@ -2793,6 +2806,10 @@ def test_light_grid_view_shared_floor(light_type, env_spacing, renderer, show_vi
         is_tinted = (np.abs(x - 0.3) < 0.05) & (np.abs(y - env_y + 0.375) < 0.05)
         assert (rgb[is_tinted][..., i_channel] > 0).all()
         assert rgb[is_tinted].max() < rgb[is_untinted].max(axis=-1).min()
+
+    if env_spacing[1] > gs.EPS:
+        screen.set_pos((LIGHT_POS[0] - 0.15, 0.0, LIGHT_POS[2] - 0.15), envs_idx=6)
+        assert_equal(cam.render()[0], rgb)
 
 
 @pytest.mark.required

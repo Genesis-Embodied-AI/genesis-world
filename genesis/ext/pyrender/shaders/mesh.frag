@@ -257,6 +257,13 @@ vec3 compute_brdf(vec3 n, vec3 v, vec3 l,
         return color;
 }
 
+// The first and the last texels standing whole in the tile of an environment, as (min x, min y, max x, max y), for a
+// map of the given number of texels along its sides. The filters stop there, since the edge of a tile may cross a texel.
+vec4 tile_texel_bounds(vec3 tile, float size)
+{
+    return vec4(ceil(tile.xy * size / tile.z), floor((tile.xy + 1.0) * size / tile.z) - 1.0);
+}
+
 // Percentage-closer filtering over a 3x3 texel neighborhood. Each tap is one fetch: the sampler compares the reference
 // depth against the four texels around the tap and blends the outcomes bilinearly (see the depth textures in
 // texture.py), the result a fetch of each texel followed by the comparison and the blend in the shader would give. The
@@ -285,17 +292,21 @@ vec3 directional_visibility(
     if (any(lessThan(light_coords.xy, vec2(0.0))) || any(greaterThan(light_coords.xy, vec2(1.0)))) {
         return vec3(1.0);
     }
-    // The bias covers the depth that the surface spans over the filter, which grows with the size of the texels
-    light_coords.z -= max(0.001 * (1.0 - nl), 0.0001) * tile.z;
+    float size = float(textureSize(shadow_map, 0).x);
+    float bias = max(0.001 * (1.0 - nl), 0.0001);
+    if (tile.z > 1.5) {
+        // The texels of a tile are wide enough for the surface to span more depth than that over the filter, which
+        // reaches less than 3 texels away from the fragment
+        float slope = sqrt(1.0 - nl * nl) / max(nl, 0.05);
+        bias = max(bias, 3.0 * slope * tile.z / size * abs(light_matrix[2][2] / light_matrix[0][0]));
+    }
+    light_coords.z -= bias;
     light_coords.xy = (light_coords.xy + tile.xy) / tile.z;
-    vec2 half_texel = 0.5 / vec2(textureSize(shadow_map, 0));
-    vec2 coords_min = tile.xy / tile.z + half_texel;
-    vec2 coords_max = (tile.xy + 1.0) / tile.z - half_texel;
-    float shadow = PCF(shadow_map, light_coords, coords_min, coords_max);
-    half_texel = 0.5 / vec2(textureSize(transmittance_map, 0));
-    coords_min = tile.xy / tile.z + half_texel;
-    coords_max = (tile.xy + 1.0) / tile.z - half_texel;
-    vec4 transmittance = texture(transmittance_map, clamp(light_coords.xy, coords_min, coords_max));
+    vec4 bounds = (tile_texel_bounds(tile, size) + 0.5) / size;
+    float shadow = PCF(shadow_map, light_coords, bounds.xy, bounds.zw);
+    size = float(textureSize(transmittance_map, 0).x);
+    bounds = (tile_texel_bounds(tile, size) + 0.5) / size;
+    vec4 transmittance = texture(transmittance_map, clamp(light_coords.xy, bounds.xy, bounds.zw));
     vec3 transmitted = light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
     return (1.0 - shadow) * transmitted;
 }
@@ -348,10 +359,7 @@ vec3 spot_visibility(
 {
     int size = textureSize(shadow_map, 0).y;
     vec2 transmittance_size = vec2(textureSize(transmittance_map, 0));
-    // The number of texels along the sides of the tile. The filter stops at its first and last texels.
     float tile_size = float(size) / tile.z;
-    vec2 texel_min = ceil(tile.xy * tile_size);
-    vec2 texel_max = floor((tile.xy + 1.0) * tile_size) - 1.0;
     for (int i = 0; i < N_SPOT_WIDE_MAPS; i++) {
         vec4 coords = light_matrix[i] * vec4(light_to_frag, 1.0);
         if (coords.w <= 0.0 || max(abs(coords.x), abs(coords.y)) > coords.w) {
@@ -366,6 +374,7 @@ vec3 spot_visibility(
         gradient /= dot(rows[0].xyz, cross(rows[1].xyz, rows[3].xyz)) * dot(plane.xyz, light_to_frag);
         gradient *= 2.0 / tile_size;
         vec2 uv = coords.xy / coords.w * 0.5 + 0.5;
+        vec4 bounds = tile_texel_bounds(tile, float(size));
         vec2 texel_coords = (tile.xy + uv) * tile_size - 0.5;
         vec2 texel_start = floor(texel_coords) - 1.0;
         vec2 fraction = fract(texel_coords);
@@ -374,7 +383,7 @@ vec3 spot_visibility(
         float shadow = 0.0;
         for (int x = 0; x < 4; x++) {
             for (int y = 0; y < 4; y++) {
-                vec2 texel = clamp(texel_start + vec2(x, y), texel_min, texel_max);
+                vec2 texel = clamp(texel_start + vec2(x, y), bounds.xy, bounds.zw);
                 // Where the plane recedes from the light, the distance stays that of the fragment, since the objects
                 // past the edge of a surface may stand in front of its plane
                 float change = max(dot(gradient, texel - texel_coords), 0.0);
@@ -383,8 +392,8 @@ vec3 spot_visibility(
                 shadow += depth > texel_depth ? weights_x[x] * weights_y[y] : 0.0;
             }
         }
-        vec2 half_texel = vec2(0.5 / transmittance_size.y);
-        uv = clamp((tile.xy + uv) / tile.z, tile.xy / tile.z + half_texel, (tile.xy + 1.0) / tile.z - half_texel);
+        bounds = (tile_texel_bounds(tile, transmittance_size.y) + 0.5) / transmittance_size.y;
+        uv = clamp((tile.xy + uv) / tile.z, bounds.xy, bounds.zw);
         uv.x = (uv.x + float(i)) * transmittance_size.y / transmittance_size.x;
         vec4 transmittance = texture(transmittance_map, uv);
         vec3 transmitted = -TRANSMITTANCE_BIAS * plane.w / coords.w > transmittance.a ? transmittance.rgb : vec3(1.0);
@@ -409,11 +418,9 @@ vec3 point_visibility(
     vec3 w = axes.z >= dist ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
     vec3 axis = sign(light_to_frag) * (1.0 - u - w);
     vec2 uv = vec2(dot(light_to_frag, u), dot(light_to_frag, w)) / dist * 0.5 + 0.5;
-    // The number of texels along the sides of the tile in each face. The filter stops at its first and last texels,
-    // since the next face holds the distance along its own axis.
     float tile_size = size / tile.z;
-    vec2 texel_min = ceil(tile.xy * tile_size);
-    vec2 texel_max = floor((tile.xy + 1.0) * tile_size) - 1.0;
+    // The filter stops at the edges of the face too, since the next one holds the distance along its own axis
+    vec4 bounds = tile_texel_bounds(tile, size);
     vec2 texel_coords = (tile.xy + uv) * tile_size - 0.5;
     vec2 texel_start = floor(texel_coords) - 1.0;
     vec4 weights_x = filter_weights(fract(texel_coords.x));
@@ -424,7 +431,7 @@ vec3 point_visibility(
     float shadow = 0.0;
     for (int x = 0; x < 4; x++) {
         for (int y = 0; y < 4; y++) {
-            vec2 texel = clamp(texel_start + vec2(x, y), texel_min, texel_max) + 0.5;
+            vec2 texel = clamp(texel_start + vec2(x, y), bounds.xy, bounds.zw) + 0.5;
             vec2 texel_ray = texel / size * 2.0 - 1.0;
             vec3 ray = axis + texel_ray.x * u + texel_ray.y * w;
             // Where the plane recedes from the light, the distance stays that of the fragment (see 'spot_visibility')
@@ -436,8 +443,9 @@ vec3 point_visibility(
     // The filter of a face without tiles runs over its edges, where a cube map blends the next one in
     vec3 ray = light_to_frag;
     if (tile.z > 1.5) {
-        vec2 half_texel = vec2(0.5 / float(textureSize(transmittance_map, 0).x));
-        uv = clamp((tile.xy + uv) / tile.z, tile.xy / tile.z + half_texel, (tile.xy + 1.0) / tile.z - half_texel);
+        size = float(textureSize(transmittance_map, 0).x);
+        bounds = (tile_texel_bounds(tile, size) + 0.5) / size;
+        uv = clamp((tile.xy + uv) / tile.z, bounds.xy, bounds.zw);
         ray = axis + (uv.x * 2.0 - 1.0) * u + (uv.y * 2.0 - 1.0) * w;
     }
     vec4 transmittance = texture(transmittance_map, ray);
