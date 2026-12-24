@@ -185,7 +185,7 @@ class RaycastContext(SharedSensorContext):
     @property
     def collision_target(self) -> RaycastTarget | None:
         """The target of the collision geoms of the rigid solver, None without collision face."""
-        return next(iter([target for target in self.targets if not target.is_visual]), None)
+        return next((target for target in self.targets if not target.is_visual), None)
 
     def activate(self) -> None:
         """Build the targets of the scene at the first activation, and nothing at the next ones."""
@@ -276,16 +276,13 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
 
         # Sensor world-pose scratch buffers filled per step from solver_groups and pose offsets
         self.raycaster_scratch = RaycasterScratch(sizes={"raycast_sensors": self.n_sensors, "envs": self.n_envs_})
-        self._sensors_pos_buf: torch.Tensor | None = (
-            None
-            if gs.use_zerocopy
-            else torch.empty((self.n_envs_, self.n_sensors, 3), dtype=gs.tc_float, device=gs.device)
-        )
-        self._sensors_quat_buf: torch.Tensor | None = (
-            None
-            if gs.use_zerocopy
-            else torch.empty((self.n_envs_, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
-        )
+        # The graph can update all poses only when it also casts the first target and every attachment is rigid.
+        rigid_solver = self._sim.rigid_solver
+        self._pose_solver = None
+        if len(self._raycast_context.targets) == 1 and all(
+            group.solver is rigid_solver for group in self.solver_groups
+        ):
+            self._pose_solver = rigid_solver
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -300,17 +297,17 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             distances=FieldSpec(shape, elem_ndim=0),
         )
 
-    def _update_sensor_poses_torch(self) -> None:
-        offsets_pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True)
-        offsets_quat = qd_to_torch(self.attachment_info.offsets_quat, transpose=True)
+    def _cast_rays(self, n_targets: int) -> None:
+        """Compose poses, then cast all targets up to the one handled by the graph, or all of them without a graph."""
         if gs.use_zerocopy:
             sensors_pos = qd_to_torch(self.raycaster_scratch.sensors_pos, transpose=True, copy=False)
             sensors_quat = qd_to_torch(self.raycaster_scratch.sensors_quat, transpose=True, copy=False)
+            sensors_pos.copy_(qd_to_torch(self.attachment_info.offsets_pos, transpose=True))
+            sensors_quat.copy_(qd_to_torch(self.attachment_info.offsets_quat, transpose=True))
         else:
-            sensors_pos = self._sensors_pos_buf
-            sensors_quat = self._sensors_quat_buf
-        sensors_pos.copy_(offsets_pos)
-        sensors_quat.copy_(offsets_quat)
+            # The copies double as the output buffers. Each solver transforms only its own columns.
+            sensors_pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True, copy=True)
+            sensors_quat = qd_to_torch(self.attachment_info.offsets_quat, transpose=True, copy=True)
         for group in self.solver_groups:
             pos = group.solver.get_links_pos(links_idx=group.links_idx, copy=None)
             quat = group.solver.get_links_quat(links_idx=group.links_idx, copy=None)
@@ -318,8 +315,8 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 pos = pos[None]
                 quat = quat[None]
             cols = group.sensor_cols
-            sensors_pos[:, cols, :] = transform_by_trans_quat(offsets_pos[:, cols, :], pos, quat)
-            sensors_quat[:, cols, :] = transform_quat_by_quat(offsets_quat[:, cols, :], quat)
+            sensors_pos[:, cols, :] = transform_by_trans_quat(sensors_pos[:, cols, :], pos, quat)
+            sensors_quat[:, cols, :] = transform_quat_by_quat(sensors_quat[:, cols, :], quat)
         if gs.use_zerocopy:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -327,27 +324,25 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             qd_from_torch(self.raycaster_scratch.sensors_pos, sensors_pos.transpose(0, 1).contiguous())
             qd_from_torch(self.raycaster_scratch.sensors_quat, sensors_quat.transpose(0, 1).contiguous())
 
+        # The targets were already refreshed once this step by SensorManager (see RaycastContext.update)
+        targets = self._raycast_context.targets
+        for i_target in range(n_targets):
+            kernel_cast_rays(
+                self.raycaster_state,
+                self.raycaster_scratch,
+                self.raycaster_info,
+                targets[i_target],
+                eps=gs.EPS,
+                has_any_points=self._has_any_points,
+                is_merge=i_target > 0,
+                is_last=i_target == len(targets) - 1,
+            )
+
     def step(self) -> None:
         targets = self._raycast_context.targets
-        if type(self) is RaycasterSensorArray and self._can_use_qd_graph and targets:
-            rigid_solver = self._sim.rigid_solver
-            is_rigid_only = len(self.solver_groups) == 0 or (
-                len(self.solver_groups) == 1 and self.solver_groups[0].solver is rigid_solver
-            )
-            update_poses_in_graph = is_rigid_only and len(targets) == 1
-            if not update_poses_in_graph:
-                self._update_sensor_poses_torch()
-                for i_target in range(len(targets) - 1):
-                    kernel_cast_rays(
-                        self.raycaster_state,
-                        self.raycaster_scratch,
-                        self.raycaster_info,
-                        targets[i_target],
-                        eps=gs.EPS,
-                        has_any_points=self._has_any_points,
-                        is_merge=i_target > 0,
-                        is_last=False,
-                    )
+        if type(self) is RaycasterSensorArray and self._can_use_qd_graph:
+            if self._pose_solver is None:
+                self._cast_rays(len(targets) - 1)
             _kernel_raycaster_step_graph(
                 self._rng_seed,
                 self._tl_depth,
@@ -359,13 +354,13 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 self._pipe_states[1],
                 self._imp_data[1],
                 self._step_counters,
-                rigid_solver.dyn_state if update_poses_in_graph else None,
+                None if self._pose_solver is None else self._pose_solver.dyn_state,
                 self.attachment_info,
                 self.raycaster_info,
                 self._delay_info,
                 targets[-1],
                 eps=gs.EPS,
-                update_rigid_poses=update_poses_in_graph,
+                update_rigid_poses=self._pose_solver is not None,
                 has_any_points=self._has_any_points,
                 is_merge=len(targets) > 1,
                 has_rw=self.has_any_random_walk,
@@ -383,20 +378,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         super().step()
 
     def _update_raw_data(self, raw_data: RaycasterReturnType) -> None:
-        # The targets were already refreshed once this step by SensorManager (see RaycastContext.update)
-        targets = self._raycast_context.targets
-        self._update_sensor_poses_torch()
-        for i_target, target in enumerate(targets):
-            kernel_cast_rays(
-                self.raycaster_state,
-                self.raycaster_scratch,
-                self.raycaster_info,
-                target,
-                eps=gs.EPS,
-                has_any_points=self._has_any_points,
-                is_merge=i_target > 0,
-                is_last=i_target == len(targets) - 1,
-            )
+        self._cast_rays(len(self._raycast_context.targets))
         if not gs.use_zerocopy:
             for raw, leaf in zip(self._gt_raws, raw_data):
                 if raw is not None and leaf is not None:
