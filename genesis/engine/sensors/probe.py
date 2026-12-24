@@ -193,7 +193,6 @@ class ProbeSensorArrayMixin:
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
-        envs_mask = indices_to_mask(envs_idx)
         # Resample per-(env, probe) gain for probes whose sensor configured a resample range
         if self.has_any_gain_resample and self.total_n_probes > 0:
             sub = qd_to_torch(self.probes_info.gains, envs_idx, keepdim=False, transpose=True)
@@ -201,14 +200,11 @@ class ProbeSensorArrayMixin:
                 torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
                 + self.probe_gain_resample_low
             )
-            self._write_qd_field(
-                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
-            )
-            if gs.use_zerocopy and gs.backend == gs.metal:
-                torch.mps.synchronize()
-            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
+            gains = torch.where(self.probe_has_gain_resample, new_gain, sub)
+            self._set_field(gains, self.probes_info.gains, None, envs_idx)
         # Resample dead mask + values per env for affected probes.
         if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
+            envs_mask = indices_to_mask(envs_idx)
             sub_mask = self.dead_taxel_mask[envs_mask]
             rolls = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
             self.dead_taxel_mask[envs_mask] = rolls < self.dead_taxel_probability
@@ -240,7 +236,7 @@ class ProbeSensorArrayMixin:
                 value = t.reshape((t.shape[0], total_sel))
             else:
                 gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
-        self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
+        self._set_field(value, self.probes_info.gains, probe_sel, envs_idx)
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self.has_any_probe_gain = True
 

@@ -404,31 +404,24 @@ class ContactFilterArrayMixin:
 
     ``filter_links_idx`` is a ``(n_sensors, max_num_filter_links)`` table; each sensor's row lists its filter links,
     unused slots (and rows for sensors with no filter) are ``-1`` so a kernel can scan every column unconditionally.
-    ``filtered_sensor_idx`` lists the rows that declared a filter, letting the aggregation-path sensors (Contact,
-    ContactForce) skip the per-contact comparison for the unfiltered majority.
+    Without a filter on any sensor, the kernels skip the per-contact comparison.
     """
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        solver = self._sim.rigid_solver
-        rows: list[tuple[int, ...]] = []
-        filtered_sensors: list[int] = []
-        for i_s, sensor in enumerate(self._sensors):
-            filtered_links_idx = _resolve_link_selectors(solver, sensor.entity, sensor.options.filter_link_idx)
-            rows.append(filtered_links_idx)
-            if filtered_links_idx:
-                filtered_sensors.append(i_s)
-
-        max_cols = max((len(row) for row in rows), default=0)
-        max_cols = max(max_cols, 1)
+        rows = [
+            _resolve_link_selectors(self.solver, sensor.entity, sensor.options.filter_link_idx)
+            for sensor in self._sensors
+        ]
+        self.has_any_filter = any(rows)
+        max_cols = max(1, max(map(len, rows)))
         table_np = np.full((self.n_sensors, max_cols), -1, dtype=gs.np_int)
         for i_s, row in enumerate(rows):
             if row:
                 table_np[i_s, : len(row)] = row
         self.filter_info = ContactFilterInfo(sizes={"sensors": self.n_sensors, "filter_links": max_cols})
         self.filter_info.filter_links_idx.from_numpy(table_np)
-        self.has_any_filter: bool = bool(filtered_sensors)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -446,9 +439,9 @@ class ContactSensorArray(ContactFilterArrayMixin, SimpleSensorArray[ContactSenso
         return (self.contact_state.count,), (None,), (None,)
 
     def build(self, n_envs: int) -> None:
+        self.solver: "RigidSolver" = self._sensors[0].entity.solver
         super().build(n_envs)
 
-        self.solver: "RigidSolver" = self._sim.rigid_solver
         self.contact_info = ContactInfo(sizes={"sensors": self.n_sensors})
         self.contact_info.links_idx.from_numpy(np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int))
         self.contact_info.thresholds.from_numpy(
