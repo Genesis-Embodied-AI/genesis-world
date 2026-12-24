@@ -7,7 +7,7 @@ import torch
 import genesis as gs
 from genesis.utils.misc import qd_to_torch
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 from .utils import assert_grad_matches_fd, make_diff_scene_pair
 
 
@@ -28,6 +28,7 @@ def test_unconstrained_force_grad(grad_free_with_revolute, show_viewer, tol):
     force = torch.zeros((2, arm.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)
     arm.control_dofs_force(force)
     scene.step()
+    assert_equal(box.get_contacts(is_padded=True)["valid_mask"].any(dim=-1), (False, True))
     arm.get_dofs_velocity().sum().backward()
 
     # At rest, dv/df = dt M^-1 regardless of the iteration budget of the contact solver.
