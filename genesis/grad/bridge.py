@@ -27,7 +27,7 @@ import inspect
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 import torch
 from torch.autograd.function import once_differentiable
@@ -42,7 +42,7 @@ from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recor
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import qd_from_torch, qd_to_torch
+from genesis.utils.misc import qd_bind_torch_view, qd_from_torch, qd_to_torch
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import Solver
@@ -324,20 +324,6 @@ _ALL_LIVE = object()
 _LAUNCH_ARRAYS_CACHE = OwnedCache()
 
 
-_UNRESOLVED_VIEW = object()
-
-
-def _try_zerocopy_view(array: qd.Tensor | qd.Field | qd.Ndarray) -> torch.Tensor | None:
-    """Return a zero-copy torch view of `array` when supported, or None to fall back to `qd_to_torch`."""
-    if gs.use_zerocopy.is_supported:
-        try:
-            with no_read_guard():
-                return qd_to_torch(array, copy=False)
-        except (ValueError, RuntimeError, TypeError):
-            return None
-    return None
-
-
 class LaunchRecorder:
     """
     Record the kernels launched in its context as entries it can reverse, a step or the calls between two steps.
@@ -366,8 +352,9 @@ class LaunchRecorder:
         self._is_grouping = False
         # Whether the recorder is saving arrays, whose copy is a kernel launch of its own without zero-copy views
         self._is_saving = False
-        # The arrays the closed entries use, and those the open one does, by identity
-        self._arrays_used: set[int] = set()
+        # Arrays read by earlier entries that still need saving on their first overwrite in the open entry.
+        # Closing it makes all its arrays eligible again, including those it overwrote.
+        self._arrays_to_save: set[int] = set()
         self._arrays_used_by_entry: set[int] = set()
 
     def __enter__(self) -> "LaunchRecorder":
@@ -401,32 +388,13 @@ class LaunchRecorder:
             if isinstance(arg, torch.Tensor) and arg.requires_grad and arg.grad is None:
                 self._tensors_without_grad.append(arg)
         if not self._is_grouping:
-            self._arrays_used |= self._arrays_used_by_entry
+            self._arrays_to_save |= self._arrays_used_by_entry
             self._arrays_used_by_entry.clear()
+            # An explicit None skips reversal. Only an unregistered kernel defaults to autodiff.
             if kernel.func in _KERNELS_BACKWARD:
-                entry = RecordedEntry(
-                    launches=[],
-                    is_autodiff=False,
-                    backward=_KERNELS_BACKWARD[kernel.func],
-                    backward_args=args,
-                    arrays_saved=[],
-                    arrays_saved_views=[],
-                    arrays_saved_ids=set(),
-                    grad_arrays_used=set(),
-                    grad_arrays_written=set(),
-                )
+                entry = RecordedEntry(is_autodiff=False, backward=_KERNELS_BACKWARD[kernel.func], backward_args=args)
             else:
-                entry = RecordedEntry(
-                    launches=[],
-                    is_autodiff=True,
-                    backward=None,
-                    backward_args=(),
-                    arrays_saved=[],
-                    arrays_saved_views=[],
-                    arrays_saved_ids=set(),
-                    grad_arrays_used=set(),
-                    grad_arrays_written=set(),
-                )
+                entry = RecordedEntry(is_autodiff=True)
             self.entries.append(entry)
         entry = self.entries[-1]
         entry.launches.append((kernel, args))
@@ -435,7 +403,8 @@ class LaunchRecorder:
         # on the structs alone.
         key = kernel.ensure_compiled(*args)
         structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
-        launch_key = (key, *(id(struct) for struct in structs))
+        # A rebuilt scene can reuse the old structs' ids while their cached entries still exist.
+        launch_key = (key, *(weakref.ref(struct) for struct in structs))
         launch_arrays = _LAUNCH_ARRAYS_CACHE.find(launch_key)
         if launch_arrays is None:
             used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
@@ -455,9 +424,9 @@ class LaunchRecorder:
                         if is_compiled_used:
                             arrays_used.add(array_id)
                             if path in paths_written:
-                                with self.paused():
-                                    view = _try_zerocopy_view(array)
-                                arrays_written.append((array_id, array, view))
+                                # Bind storage once without refreshing the array or recording another launch.
+                                view = qd_bind_torch_view(array)
+                                arrays_written.append((array_id, array if view is None else view))
                         if array.has_grad() and (
                             is_compiled_used
                             or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
@@ -479,41 +448,36 @@ class LaunchRecorder:
                 self._arrays_used_by_entry.add(array_id)
                 is_written = (arg_meta.name,) in paths_written
                 if is_written:
-                    arrays_written = [*arrays_written, (array_id, arg, _UNRESOLVED_VIEW)]
+                    arrays_written = [*arrays_written, (array_id, arg)]
                 if arg.has_grad():
                     entry.grad_arrays_used.add(array_id)
                     if is_written:
                         entry.grad_arrays_written.add(array_id)
-        # The values saved are those the launch overwrites, as they stand (see 'no_read_guard').
-        # Batch zero-copy-backed saves into one fused `_foreach_copy_` instead of per-array copies.
-        with self.paused(), no_read_guard():
-            saved_ids = entry.arrays_saved_ids
-            batch_items = []
-            batch_views = []
-            fallback_items = []
-            for array_id, array, view in arrays_written:
-                if array_id in self._arrays_used and array_id not in saved_ids:
-                    saved_ids.add(array_id)
-                    if view is _UNRESOLVED_VIEW:
-                        view = _try_zerocopy_view(array)
-                    if view is not None:
-                        batch_items.append((array, view))
-                        batch_views.append(view)
+        # Save the value before the first write, even if several launches in this entry overwrite the same array.
+        # A partial write needs the original array as it stands (see 'no_read_guard').
+        if arrays_written and self._arrays_to_save:
+            views = []
+            arrays = []
+            for array_id, target in arrays_written:
+                if array_id in self._arrays_to_save:
+                    self._arrays_to_save.remove(array_id)
+                    if isinstance(target, torch.Tensor):
+                        entry.views[array_id] = target
+                        views.append(target)
                     else:
-                        fallback_items.append(array)
-            if batch_views:
+                        arrays.append(target)
+            if arrays:
+                with self.paused(), no_read_guard():
+                    for array in arrays:
+                        entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
+            if views:
+                copies = [torch.empty_like(view) for view in views]
                 if gs.backend == gs.metal:
                     qd.sync()
-                copies = [torch.empty_like(v) for v in batch_views]
-                torch._foreach_copy_(copies, batch_views)
+                torch._foreach_copy_(copies, views)
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
-                for (array, view), copy_t in zip(batch_items, copies):
-                    entry.arrays_saved.append((array, copy_t))
-                    entry.arrays_saved_views.append(view)
-            for array in fallback_items:
-                entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
-                entry.arrays_saved_views.append(None)
+                entry.copies.extend(copies)
         self._arrays_used_by_entry |= arrays_used
 
     @contextlib.contextmanager
@@ -533,21 +497,9 @@ class LaunchRecorder:
         `backward` is None for launches without gradient.
         """
         assert not self._is_grouping, "A block recording one entry cannot open inside another."
-        self._arrays_used |= self._arrays_used_by_entry
+        self._arrays_to_save |= self._arrays_used_by_entry
         self._arrays_used_by_entry.clear()
-        self.entries.append(
-            RecordedEntry(
-                launches=[],
-                is_autodiff=False,
-                backward=backward,
-                backward_args=args,
-                arrays_saved=[],
-                arrays_saved_views=[],
-                arrays_saved_ids=set(),
-                grad_arrays_used=set(),
-                grad_arrays_written=set(),
-            )
-        )
+        self.entries.append(RecordedEntry(is_autodiff=False, backward=backward, backward_args=args))
         self._is_grouping = True
         try:
             yield
@@ -574,7 +526,8 @@ class LaunchRecorder:
                 live_grads is None or _ALL_LIVE in live_grads or not live_grads.isdisjoint(entry.grad_arrays_written)
             )
             has_backward = is_live and (entry.is_autodiff or entry.backward is not None)
-            if is_sync_pending and has_backward:
+            # Restoring an array without a view may launch a Quadrants copy too.
+            if is_sync_pending and (has_backward or entry.arrays_saved):
                 torch.mps.synchronize()
                 is_sync_pending = False
             if has_backward:
@@ -600,42 +553,37 @@ class LaunchRecorder:
                     entry.backward(*entry.backward_args)
                 if live_grads is not None:
                     live_grads.update(entry.grad_arrays_used)
-            if entry.arrays_saved:
-                restore_views = []
-                restore_values = []
-                for (array, value), view in zip(entry.arrays_saved, entry.arrays_saved_views):
-                    if view is not None:
-                        restore_views.append(view)
-                        restore_values.append(value)
-                    else:
-                        qd_from_torch(array, value)
-                if restore_views:
-                    if gs.backend == gs.metal:
-                        qd.sync()
-                    torch._foreach_copy_(restore_views, restore_values)
-                    if gs.backend == gs.metal:
-                        is_sync_pending = True
+            for array, value in entry.arrays_saved:
+                qd_from_torch(array, value)
+            if entry.views:
+                if gs.backend == gs.metal and not is_sync_pending:
+                    qd.sync()
+                torch._foreach_copy_(list(entry.views.values()), entry.copies)
+            if entry.views or (entry.arrays_saved and gs.use_zerocopy.is_supported):
+                is_sync_pending = gs.backend == gs.metal
         if is_sync_pending:
             torch.mps.synchronize()
         return tensors_grad
 
 
-class RecordedEntry(NamedTuple):
+@dataclasses.dataclass(slots=True, eq=False)
+class RecordedEntry:
     """
     An entry of a recorded step: its launches, whether autodiff reverses them, the backward reversing them otherwise
     (None without gradient) with its arguments, the arrays it overwrites with their values before it, and the
     identities of the differentiable arrays its launches use and write.
     """
 
-    launches: list[tuple[Callable, tuple]]
     is_autodiff: bool
-    backward: Callable[..., None] | None
-    backward_args: tuple
-    arrays_saved: list[tuple[qd.Tensor | qd.Field | qd.Ndarray, torch.Tensor]]
-    arrays_saved_views: list[torch.Tensor | None]
-    arrays_saved_ids: set[int]
-    grad_arrays_used: set[int]
-    grad_arrays_written: set[int]
+    backward: Callable[..., None] | None = None
+    backward_args: tuple = ()
+    launches: list[tuple[Callable, tuple]] = dataclasses.field(default_factory=list)
+    # The views keyed by array identity and their saved values in insertion order. Arrays without a view copy alone.
+    views: dict[int, torch.Tensor] = dataclasses.field(default_factory=dict)
+    copies: list[torch.Tensor] = dataclasses.field(default_factory=list)
+    arrays_saved: list[tuple[qd.Tensor | qd.Field | qd.Ndarray, torch.Tensor]] = dataclasses.field(default_factory=list)
+    grad_arrays_used: set[int] = dataclasses.field(default_factory=set)
+    grad_arrays_written: set[int] = dataclasses.field(default_factory=set)
 
 
 def is_recording_launches() -> bool:

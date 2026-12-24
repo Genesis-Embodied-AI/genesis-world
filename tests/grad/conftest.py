@@ -98,6 +98,7 @@ def step_overwrites(backend, monkeypatch):
         arrays_saved = {
             id(array._impl if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
         }
+        arrays_saved.update(open_entry.views)
         recorder_arrays_used = arrays_used.get(recorder, set())
         is_reversible = open_entry.is_autodiff or open_entry.backward is not None
         is_copying = True
