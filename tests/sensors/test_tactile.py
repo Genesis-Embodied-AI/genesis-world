@@ -964,7 +964,9 @@ def test_taxel_crosstalk(show_viewer, tol):
     IDENTITY = ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0))
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)), show_viewer=show_viewer, show_FPS=False
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)),
+        profiling_options=gs.options.ProfilingOptions(show_FPS=False),
+        show_viewer=show_viewer,
     )
     box = scene.add_entity(gs.morphs.Box(size=(BOX_SIZE,) * 3, pos=(0.0, 0.0, BOX_SIZE / 2), fixed=True))
     scene.add_entity(

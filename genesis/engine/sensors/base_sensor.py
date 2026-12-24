@@ -754,6 +754,7 @@ def func_finalize_float_field(
 
 
 class _SensorInitArgs(NamedTuple):
+    manager: "SensorManager"
     idx: int
     anchor: "Entity | KinematicLink | None"
     array: "SensorArray"
@@ -765,6 +766,7 @@ _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_
 
 @contextmanager
 def sensor_init_args(
+    manager: "SensorManager",
     idx: int,
     anchor: "Entity | KinematicLink | None",
     array: "SensorArray",
@@ -776,6 +778,8 @@ def sensor_init_args(
 
     Parameters
     ----------
+    manager : SensorManager
+        The sensor manager exposed to sensor plugins.
     idx : int
         Index in the scene's list of sensors.
     anchor : Entity | KinematicLink | None
@@ -785,7 +789,7 @@ def sensor_init_args(
     recorder_manager : RecorderManager
         The scene's recorders, shared by every sensor.
     """
-    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(idx, anchor, array, recorder_manager))
+    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, idx, anchor, array, recorder_manager))
     try:
         yield
     finally:
@@ -929,6 +933,8 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         if init_args is None:
             gs.raise_exception(f"'{type(self).__name__}' is created by 'add_sensor' of a scene, an entity or a link.")
         self._options: OptionsT = options
+        # Sensor plugins such as Nyx use this handle during build and rendering.
+        self._manager = init_args.manager
         self._recorder_manager = init_args.recorder_manager
         self._array: ArrayT = init_args.array
         anchor = init_args.anchor

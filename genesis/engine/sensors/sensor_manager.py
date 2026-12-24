@@ -61,7 +61,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
         array = self._arrays.get(sensor_cls)
         if array is None:
             array = sensor_cls._array_cls(self._sim, self)
-        with sensor_init_args(self.n_sensors, anchor, array, self._recorder_manager):
+        with sensor_init_args(self, self.n_sensors, anchor, array, self._recorder_manager):
             sensor = sensor_cls(sensor_options)
         self._arrays[sensor_cls] = array
         array.add_sensor(sensor)

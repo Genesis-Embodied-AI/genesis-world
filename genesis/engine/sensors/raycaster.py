@@ -308,7 +308,8 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             sensors_pos.copy_(qd_to_torch(self.attachment_info.offsets_pos, transpose=True))
             sensors_quat.copy_(qd_to_torch(self.attachment_info.offsets_quat, transpose=True))
         else:
-            # The copies double as the output buffers. Each solver transforms only its own columns.
+            # Without zero-copy, reading the offsets already gives us independent storage. Each solver can transform
+            # its own columns in place. Request a copy explicitly in case views are disabled only temporarily.
             sensors_pos = qd_to_torch(self.attachment_info.offsets_pos, transpose=True, copy=True)
             sensors_quat = qd_to_torch(self.attachment_info.offsets_quat, transpose=True, copy=True)
         for group in self.solver_groups:
