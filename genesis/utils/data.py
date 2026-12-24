@@ -234,11 +234,9 @@ class FieldRef:
         self._owner, self._path, self._root = owner, path, owner if root is None else root
 
     def __getattr__(self, name):
-        member_cls = {data_field.name: data_field for data_field in _data_fields(self._owner)}[self._path[-1]].type
-        if (
-            not (isinstance(member_cls, type) and issubclass(member_cls, Data))
-            or name not in member_cls.__dataclass_fields__
-        ):
+        member = self._owner._fields[self._path[-1]]
+        member_cls = _resolve_type(member.type, self._owner)
+        if not (isinstance(member_cls, type) and issubclass(member_cls, Data)) or name not in member_cls._fields:
             raise AttributeError(f"'{'.'.join(self._path)}' has no field '{name}'.")
         return FieldRef(member_cls, (*self._path, name), self._root)
 
@@ -261,6 +259,9 @@ class _FieldSpec(NamedTuple):
     oversize_hint: str = ""
     change: IntEnum | None = None
     invalidated_by: tuple[IntEnum, ...] | None = None
+
+
+_DEFAULT_SPEC = _FieldSpec()
 
 
 def field(
@@ -446,6 +447,7 @@ class Data:
     invalidated_by: ClassVar[tuple[IntEnum, ...] | None] = None
     """The categories of change whose writes end the freshness of the arrays of the struct by default (see 'field')."""
     _shape: ClassVar[tuple | None] = None
+    _fields: ClassVar[dict[str, dataclasses.Field]]
     # The pydantic model validating the values of the struct, by the paths of its unused constants
     _values_models: ClassVar[dict[frozenset, type]] = {}
     # The names of the sizes of the struct tree, listed once (see '_size_names')
@@ -468,9 +470,10 @@ class Data:
         cls._values_models = {}
         cls._tree_size_names = None
         dataclasses.dataclass(init=False, eq=True, frozen=True)(cls)
-        for data_field in dataclasses.fields(cls):
+        cls._fields = {f.name: f for f in dataclasses.fields(cls)}
+        for name in cls._fields:
             # An instance shadows them with its arrays and members
-            setattr(cls, data_field.name, FieldRef(cls, (data_field.name,)))
+            setattr(cls, name, FieldRef(cls, (name,)))
 
     def __init__(
         self,
@@ -490,14 +493,14 @@ class Data:
         # The fields of the tree in declaration order, a member before its own fields, walking the holders with the
         # fields each has left
         nodes = []
-        pending = [((), (), None, cls.kind, () if cls._shape is None else cls._shape, iter(_data_fields(cls)))]
+        pending = [((), (), None, cls.kind, () if cls._shape is None else cls._shape, _data_fields(cls))]
         while pending:
             path, labels, kind, default_kind, shape, data_fields = pending[-1]
-            data_field = next(data_fields, None)
-            if data_field is None:
+            entry = next(data_fields, None)
+            if entry is None:
                 pending.pop()
                 continue
-            spec = data_field.metadata.get(_SPEC, _FieldSpec())
+            data_field, spec = entry
             node_path, node_labels = (*path, data_field.name), labels + spec.labels
             node_kind = spec.kind if spec.kind is not None else kind
             member = data_field.type
@@ -509,12 +512,12 @@ class Data:
             # A member takes the shape of its field, else the default of its class, else that of its holder. Its arrays
             # take the kind of its field (or of a field holding it), else the default of its class, else that of its
             # holder.
-            node_shape = next(iter([s for s in (spec.shape, member._shape) if s is not None]), shape)
+            node_shape = spec.shape if spec.shape is not None else member._shape
+            if node_shape is None:
+                node_shape = shape
             member_default_kind = member.kind if member.kind is not None else default_kind
             nodes.append(_Node(node_path, member, spec, node_kind, node_shape, node_labels))
-            pending.append(
-                (node_path, node_labels, node_kind, member_default_kind, node_shape, iter(_data_fields(member)))
-            )
+            pending.append((node_path, node_labels, node_kind, member_default_kind, node_shape, _data_fields(member)))
         paths = {node.path for node in nodes}
         leaves = [node for node in nodes if node.member is None]
 
@@ -546,7 +549,7 @@ class Data:
                             if (*scope, *item._path) not in paths:
                                 raise TypeError(f"{name}() '{table_name}' selects {item}, which is no field of it.")
                         elif item is not None and not any(
-                            [item in leaf.labels for leaf in leaves if leaf.path[: len(scope)] == scope]
+                            item in leaf.labels for leaf in leaves if leaf.path[: len(scope)] == scope
                         ):
                             raise TypeError(
                                 f"{name}() '{table_name}' selects the label {item}, which no array carries."
@@ -614,7 +617,7 @@ class Data:
                     **structs_fields[path],
                 )
                 if path:
-                    is_required = any([info.is_required() for info in values_model.model_fields.values()])
+                    is_required = any(info.is_required() for info in values_model.model_fields.values())
                     structs_fields[path[:-1]][path[-1]] = (
                         (values_model, ...) if is_required else (values_model, values_model())
                     )
@@ -627,38 +630,27 @@ class Data:
             level.update(path_values)
         values = values_model.model_validate(values_nested).model_dump()
 
-        # The members first, then the arrays in declaration order, under the struct holding each
+        # Each member precedes its own fields, so each holder already exists when its arrays are allocated.
         structs = {(): self}
-        for node in nodes:
-            if node.member is not None:
-                structs[node.path] = object.__new__(node.member)
+        held = set()
         for node in nodes:
             holder = structs[node.path[:-1]]
             if node.path in binds:
                 value = binds[node.path]
             elif node.member is not None:
-                value = structs[node.path]
+                value = structs[node.path] = object.__new__(node.member)
             else:
                 # The sizes given to the fields holding the array, or to the array itself, override those of the struct
                 node_sizes = {}
                 for depth in range(len(node.path) + 1):
                     node_sizes.update(sizes.get(node.path[:depth], {}))
                 value = _allocate(name, node, properties[node.path], node_sizes, values, requires_grad)
-            object.__setattr__(holder, node.path[-1], value)
-
-        # Quadrants assumes the arrays of a kernel argument distinct, so the structs and arrays bound may share none
-        held, pending = set(), [((), self)]
-        while pending:
-            path, struct = pending.pop()
-            for data_field in dataclasses.fields(struct):
-                value = getattr(struct, data_field.name)
-                if value is None:
-                    continue
+            # Quadrants assumes the arrays of a kernel argument are distinct, including bound arrays.
+            if value is not None:
                 if id(value) in held:
-                    raise TypeError(f"{name}() holds {'.'.join((*path, data_field.name))} twice.")
+                    raise TypeError(f"{name}() holds {'.'.join(node.path)} twice.")
                 held.add(id(value))
-                if isinstance(value, Data):
-                    pending.append(((*path, data_field.name), value))
+            object.__setattr__(holder, node.path[-1], value)
 
         entered_namespace = _ACTIVE_NAMESPACE.get()
         if entered_namespace is not None:
@@ -682,12 +674,11 @@ def _resolve_type(annotation: Any, owner: type) -> Any:
     return annotation
 
 
-def _data_fields(cls: type) -> tuple[dataclasses.Field, ...]:
-    """Return the fields of a struct, the annotations naming a struct defined later resolved in place (see Data)."""
-    data_fields = dataclasses.fields(cls)
-    for data_field in data_fields:
+def _data_fields(cls: type[Data]) -> Iterator[tuple[dataclasses.Field, _FieldSpec]]:
+    """Yield the fields of a struct with any forward references resolved in place (see Data)."""
+    for data_field in cls._fields.values():
         data_field.type = _resolve_type(data_field.type, cls)
-    return data_fields
+        yield data_field, data_field.metadata.get(_SPEC, _DEFAULT_SPEC)
 
 
 def _size_names(cls: type) -> frozenset[str]:
@@ -697,10 +688,9 @@ def _size_names(cls: type) -> frozenset[str]:
         while holders:
             holder = holders.pop()
             dims += holder._shape or ()
-            for data_field in _data_fields(holder):
+            for data_field, spec in _data_fields(holder):
                 if isinstance(data_field.type, type) and issubclass(data_field.type, Data):
                     holders.append(data_field.type)
-                spec = data_field.metadata.get(_SPEC, _FieldSpec())
                 element_shape = spec.dtype[1] if isinstance(spec.dtype, tuple) else ()
                 dims += spec.shape or ()
                 dims += element_shape if isinstance(element_shape, tuple) else (element_shape,)
@@ -898,6 +888,61 @@ class ConfigItem(NamedTuple):
     config: object
 
 
+def _iter_leaves(
+    root: object, kind: DataKind | None = None
+) -> Iterator[tuple[tuple[str, ...], Any, DataKind | None, tuple | None, IntEnum | None, tuple[IntEnum, ...] | None]]:
+    """Walk a live struct in declaration order, resolving the same fields for checkpoints and autograd.
+
+    A field overrides the enclosing field. Keep that override separate from the nearest class default so that
+    entering a member with its own default never loses an explicit kind on the enclosing field.
+    """
+    shape = type(root)._shape if isinstance(root, Data) else None
+    pending = [((), root, kind, None, shape, None, None)]
+    while pending:
+        path, value, kind, default_kind, shape, change, invalidated_by = pending.pop()
+        if isinstance(value, Data):
+            cls = type(value)
+            if cls.kind is not None:
+                default_kind = cls.kind
+            default_invalidated_by = cls.invalidated_by
+            fields = cls._fields.values()
+        elif isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor)):
+            yield path, value, default_kind if kind is None else kind, shape, change, invalidated_by
+            continue
+        elif dataclasses.is_dataclass(value):
+            fields = dataclasses.fields(value)
+            default_invalidated_by = None
+        elif isinstance(value, tuple) and "_fields" in vars(type(value)):
+            fields = value._fields
+            default_invalidated_by = None
+        else:
+            yield path, value, kind, shape, change, invalidated_by
+            continue
+
+        for data_field in reversed(fields):
+            if isinstance(data_field, str):
+                name, spec = data_field, _DEFAULT_SPEC
+            else:
+                name, spec = data_field.name, data_field.metadata.get(_SPEC, _DEFAULT_SPEC)
+            member = getattr(value, name)
+            if member is None:
+                continue
+            member_kind = kind if spec.kind is None else spec.kind
+            member_change = change if spec.change is None else spec.change
+            categories = invalidated_by if spec.invalidated_by is None else spec.invalidated_by
+            member_shape = spec.shape
+            if isinstance(member, Data):
+                # Field shape, then member class default, then enclosing shape.
+                if member_shape is None:
+                    member_shape = type(member)._shape
+            elif categories is None:
+                # A class default invalidates direct arrays only. A field policy reaches the entire member.
+                categories = default_invalidated_by
+            if member_shape is None:
+                member_shape = shape
+            pending.append(((*path, name), member, member_kind, default_kind, member_shape, member_change, categories))
+
+
 def iter_data(
     owner: object, attr: str, kind: DataKind | None = None, *, envs_axis: int | None = None
 ) -> Iterator[DataItem | ConfigItem]:
@@ -910,21 +955,17 @@ def iter_data(
     yields an item of the given kind, which a restore sets back. A static config yields a ConfigItem. `envs_axis` gives
     the environment axis of a bare array outside any struct. Anything else raises.
     """
-    # The attributes left to walk, depth first in declaration order, each with the field-override and class-default
-    # kind, its name, the category of its field, the invalidation categories it inherits, and its shape.
-    pending = [(owner, attr, kind, None, attr, None, None, None)]
-    while pending:
-        owner, attr, kind, default_kind, name, change, invalidated_by, shape = pending.pop()
-        value = getattr(owner, attr)
-        is_owner_struct = dataclasses.is_dataclass(owner) or isinstance(owner, tuple)
-        if value is None and is_owner_struct:
-            continue
+    root = getattr(owner, attr)
+    is_struct = dataclasses.is_dataclass(owner) or isinstance(owner, tuple)
+    if is_struct and root is None:
+        return
+    for path, value, item_kind, shape, change, invalidated_by in _iter_leaves(root, kind):
+        name = ".".join((attr, *path))
         if isinstance(value, Config):
             yield ConfigItem(name, value)
         elif isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor)):
-            item_kind = default_kind if kind is None else kind
             if item_kind is None:
-                gs.raise_exception(f"'{attr}' holds an array that no struct or annotation gives a kind.")
+                gs.raise_exception(f"'{name}' holds an array that no struct or annotation gives a kind.")
             # A placeholder holds none of the dimensions of its field, and a size given as () drops its own (see 'Data')
             item_envs_axis = envs_axis
             if shape is not None:
@@ -936,81 +977,19 @@ def iter_data(
             yield ArrayItem(name, item_kind, value, change, invalidated_by, item_envs_axis)
             if not isinstance(value, torch.Tensor) and value.has_grad():
                 yield ArrayItem(f"{name}.grad", item_kind, value.grad, envs_axis=item_envs_axis)
-        elif dataclasses.is_dataclass(value) or isinstance(value, tuple):
-            if isinstance(value, Data):
-                if type(value).kind is not None:
-                    default_kind = type(value).kind
-                if shape is None:
-                    shape = type(value)._shape
-            if dataclasses.is_dataclass(value):
-                members = [(field.name, field.metadata.get(_SPEC, _FieldSpec())) for field in dataclasses.fields(value)]
-            else:
-                members = [(member, _FieldSpec()) for member in value._fields]
-            for member, member_spec in reversed(members):
-                member_value = getattr(value, member)
-                is_member_array = isinstance(member_value, (qd.Tensor, qd.Field, qd.Ndarray, torch.Tensor))
-                member_kind = kind if member_spec.kind is None else member_spec.kind
-                member_change = change if member_spec.change is None else member_spec.change
-                member_invalidated_by = (
-                    invalidated_by if member_spec.invalidated_by is None else member_spec.invalidated_by
-                )
-                if member_invalidated_by is None and is_member_array and isinstance(value, Data):
-                    member_invalidated_by = type(value).invalidated_by
-                # A member takes the shape of its field, else the default of its class, else that of its holder
-                member_shape = member_spec.shape
-                if member_shape is None and isinstance(member_value, Data):
-                    member_shape = type(member_value)._shape
-                if member_shape is None:
-                    member_shape = shape
-                pending.append(
-                    (
-                        value,
-                        member,
-                        member_kind,
-                        default_kind,
-                        f"{name}.{member}",
-                        member_change,
-                        member_invalidated_by,
-                        member_shape,
-                    )
-                )
-        elif isinstance(value, (bool, int, float)) and not is_owner_struct:
-            if kind is None:
-                gs.raise_exception(f"'{attr}' holds a {type(value).__name__} that no annotation gives a kind.")
-            yield ScalarItem(name, kind, owner, attr)
+        elif not path and not is_struct and isinstance(value, (bool, int, float)):
+            if item_kind is None:
+                gs.raise_exception(f"'{name}' holds a {type(value).__name__} that no annotation gives a kind.")
+            yield ScalarItem(name, item_kind, owner, attr)
         else:
-            gs.raise_exception(f"'{attr}' holds a {type(value).__name__} where an array, a struct or a scalar stands.")
+            gs.raise_exception(f"'{name}' holds a {type(value).__name__} where an array, a struct or a scalar stands.")
 
 
 def iter_state_arrays(struct) -> Iterator[tuple[tuple[str, ...], qd.Tensor | qd.Field | qd.Ndarray]]:
-    """Yield the quadrants arrays of a struct a step may write, those of no kind INFO or CONSTANT, with their paths.
-
-    A path is the fields reaching the array from the struct. Kinds resolve as in 'iter_data'.
-    """
-    # The structs being walked, each with its path, the field-override and class-default kinds its arrays inherit, and
-    # its fields left in declaration order
-    default_kind = type(struct).kind if isinstance(struct, Data) else None
-    pending = [(struct, (), None, default_kind, iter(dataclasses.fields(struct)))]
-    while pending:
-        holder, path, kind, default_kind, fields_left = pending[-1]
-        field = next(fields_left, None)
-        if field is None:
-            pending.pop()
-            continue
-        value = getattr(holder, field.name)
-        field_kind = field.metadata.get(_SPEC, _FieldSpec()).kind
-        field_kind = kind if field_kind is None else field_kind
-        if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
-            item_kind = default_kind if field_kind is None else field_kind
-            if item_kind not in (DataKind.INFO, DataKind.CONSTANT):
-                yield (*path, field.name), value
-        elif dataclasses.is_dataclass(value):
-            member_default_kind = (
-                type(value).kind if isinstance(value, Data) and type(value).kind is not None else default_kind
-            )
-            pending.append(
-                (value, (*path, field.name), field_kind, member_default_kind, iter(dataclasses.fields(value)))
-            )
+    """Yield the quadrants arrays a step may write, with their field paths from the struct."""
+    for path, value, item_kind, _, _, _ in _iter_leaves(struct):
+        if item_kind not in (DataKind.INFO, DataKind.CONSTANT) and isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
+            yield path, value
 
 
 def check_data(items: Iterable[DataItem], values: Mapping[str, np.ndarray | torch.Tensor]) -> list[DataItem]:
