@@ -94,6 +94,7 @@ import genesis.utils.geom as gu
 
 from .camera import FisheyeCamera
 from .constants import (
+    LIGHT_KIND_AREA,
     N_SPOT_WIDE_MAPS,
     BufFlags,
     LightType,
@@ -899,6 +900,8 @@ class Renderer:
             defines["N_SPOT_WIDE_MAPS"] = N_SPOT_WIDE_MAPS
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
+            if n_shadow_slots[LIGHT_KIND_AREA] > 0:
+                defines["AREA_LIGHT_SHADOWS"] = 1
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),

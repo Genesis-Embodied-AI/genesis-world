@@ -452,6 +452,146 @@ vec3 point_visibility(
     vec3 transmitted = -TRANSMITTANCE_BIAS * plane.w / dist > transmittance.a ? transmittance.rgb : vec3(1.0);
     return (1.0 - shadow) * transmitted;
 }
+
+#ifdef AREA_LIGHT_SHADOWS
+// The number of points of an area light that look for the objects shadowing a fragment, then that measure the share of
+// the light that these hide
+const int N_SEARCH_POINTS = 32;
+const int N_FILTER_POINTS = 64;
+
+// A point of an area light as the fragment sees it, in the frame of the light, then how far it stands from the center
+// as a share of the way to the edge. Points 'pick' spread evenly over [0, 1]^2 spread evenly over the shape.
+vec4 area_point(int shape, vec3 dims, vec3 light_to_frag, vec2 pick)
+{
+    vec2 square = 2.0 * pick - 1.0;
+    vec2 disc = sqrt(pick.x) * vec2(cos(2.0 * PI * pick.y), sin(2.0 * PI * pick.y));
+    if (shape == 0) {
+        return vec4(square * dims.xy, 0.0, max(abs(square.x), abs(square.y)));
+    }
+    if (shape == 1) {
+        return vec4(disc * dims.xy, 0.0, sqrt(pick.x));
+    }
+    // The outline of a round shape faces the fragment once the shape is scaled to a unit radius
+    vec3 dir = light_to_frag / dims;
+    if (shape == 2) {
+        dir /= max(length(dir), 1e-6);
+        vec3 side = normalize(cross(dir, abs(dir.z) < 0.7 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+        return vec4(dims * (disc.x * side + disc.y * cross(dir, side)), sqrt(pick.x));
+    }
+    vec2 side = vec2(-dir.z, dir.y) / max(length(dir.yz), 1e-6);
+    return vec4(dims * vec3(square.x, square.y * side), max(abs(square.x), abs(square.y)));
+}
+
+// The distance that a ray leaving the light reaches along the axis of the face of a cube map, then the ray through the
+// center of the texel that it meets, scaled to reach 1, and the coordinates of that texel in the map
+float texel_ray(vec3 ray, vec3 tile, float size, out vec3 center_ray, out vec3 coords)
+{
+    vec3 axes = abs(ray);
+    float dist = max(axes.x, max(axes.y, axes.z));
+    vec3 u = axes.x >= dist ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 w = axes.z >= dist ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 axis = sign(ray) * (1.0 - u - w);
+    vec2 uv = vec2(dot(ray, u), dot(ray, w)) / dist * 0.5 + 0.5;
+    vec4 bounds = tile_texel_bounds(tile, size);
+    vec2 texel = clamp(floor((tile.xy + uv) * size / tile.z), bounds.xy, bounds.zw) + 0.5;
+    vec2 face_coords = (texel * tile.z / size - tile.xy) * 2.0 - 1.0;
+    center_ray = axis + face_coords.x * u + face_coords.y * w;
+    face_coords = texel / size * 2.0 - 1.0;
+    coords = axis + face_coords.x * u + face_coords.y * w;
+    return dist;
+}
+
+// Where the opaque object and the transparent one that a ray leaving the light meets in front of the surface stand, as
+// shares of the ray, 1 for none. The normal of the plane is scaled to give 1 with a point of the surface. The share of
+// the light that the transparent objects let through is returned aside.
+vec2 occluder_shares(
+    samplerCube shadow_map, samplerCube transmittance_map, vec4 plane, vec3 ray, vec3 tile, out vec3 transmitted
+)
+{
+    vec3 center_ray;
+    vec3 coords;
+    vec2 shares = vec2(1.0);
+    float dist = texel_ray(ray, tile, float(textureSize(shadow_map, 0).x), center_ray, coords);
+    float depth = texture(shadow_map, coords).r;
+    if (encoded_depth(plane.w * max(dot(plane.xyz, center_ray), 0.0)) > depth) {
+        shares.x = min(depth / (1.0 - depth) / dist, 1.0);
+    }
+    texel_ray(ray, tile, float(textureSize(transmittance_map, 0).x), center_ray, coords);
+    vec4 transmittance = texture(transmittance_map, coords);
+    if (-TRANSMITTANCE_BIAS * plane.w * max(dot(plane.xyz, center_ray), 0.0) > transmittance.a) {
+        shares.y = min(-1.0 / (transmittance.a * dist), 1.0);
+    }
+    transmitted = transmittance.rgb;
+    return shares;
+}
+
+// The same share for an area light, whose maps are those of a point light at its center. An object at a share r of the
+// way from the center of the light to the fragment hides the point s of the light when the maps hold that object along
+// the ray light_to_frag + q * s, where q = (1 - r) / r is the scale at which it sees the light. The first points look
+// for the objects around the fragment to find their mean scale, and the others spread over the light at that scale.
+vec3 area_visibility(
+    samplerCube shadow_map,
+    samplerCube transmittance_map,
+    vec4 plane,
+    vec3 light_to_frag,
+    vec3 tile,
+    mat3 light_rot,
+    int shape,
+    vec3 dims
+)
+{
+    plane.xyz /= dot(plane.xyz, light_to_frag);
+    vec3 dir = transpose(light_rot) * light_to_frag;
+    // Each pixel shifts the points, since a pattern that all of them share would show as bands. The steps between the
+    // points are those of low-discrepancy sequences, built on the powers of the inverse of a generalized golden ratio.
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec2 shift = vec2(noise, fract(61.803399 * noise));
+    vec3 transmitted;
+    float share_sum = 0.0;
+    float weight_sum = 0.0;
+    for (int i = 0; i < N_SEARCH_POINTS; i++) {
+        vec4 point = area_point(shape, dims, dir, fract(shift + (float(i) + 0.5) * vec2(0.7548777, 0.5698403)));
+        // The scales from that of an object close to the light to that of one close to the surface
+        float scale = exp2(2.7 - 8.0 * fract(noise + (float(i) + 0.5) * 0.6180340));
+        vec3 ray = light_to_frag + light_rot * point.xyz * scale;
+        vec2 shares = occluder_shares(shadow_map, transmittance_map, plane, ray, tile, transmitted);
+        for (int j = 0; j < 2; j++) {
+            if (shares[j] < 1.0) {
+                // An object seen past the edge of the light counts little, since only its surroundings may hide the
+                // light. Without it, a fragment where few points meet an object would be lit at random.
+                float excess = scale * point.w * shares[j] / (1.0 - shares[j]) - 1.0;
+                float weight = max(exp2(-8.0 * max(excess, 0.0)), 1e-3);
+                share_sum += weight * shares[j];
+                weight_sum += weight;
+            }
+        }
+    }
+    if (weight_sum <= 0.0) {
+        return vec3(1.0);
+    }
+    float mean_share = share_sum / weight_sum;
+    float scale = (1.0 - mean_share) / mean_share;
+    // The points spread over the texels too, whose steps would show in a shadow sharper than the map
+    float texel_width = 2.0 * tile.z / float(textureSize(shadow_map, 0).x) * length(light_to_frag);
+    vec3 hidden = vec3(0.0);
+    weight_sum = 0.0;
+    for (int i = 0; i < N_FILTER_POINTS; i++) {
+        vec4 point = area_point(shape, dims, dir, fract(shift + (float(i) + 0.5) * vec2(0.7548777, 0.5698403)));
+        vec3 jitter = 2.0 * fract((float(i) + 0.5) * vec3(0.8191725, 0.6710436, 0.5497005)) - 1.0;
+        vec3 ray = light_to_frag + light_rot * point.xyz * scale + jitter * texel_width;
+        vec2 shares = occluder_shares(shadow_map, transmittance_map, plane, ray, tile, transmitted);
+        // An object sees the light at a scale of its own, so it hides the point when this one lies within the light at
+        // that scale, and the points stand for a larger part of a light seen smaller. The sum of these weights divides
+        // the result, which leaves no light where every ray meets an object.
+        vec2 ratios = scale * shares / max(1.0 - shares, 1e-6);
+        vec2 weights = step(point.w * ratios, vec2(1.0)) * max(ratios * ratios, 1.0);
+        weights *= vec2(lessThan(shares, vec2(1.0)));
+        hidden += max(vec3(weights.x), weights.y * (1.0 - transmitted));
+        weight_sum += min(shares.x, shares.y) < 1.0 ? max(weights.x, weights.y) : 1.0;
+    }
+    return weight_sum > 0.0 ? 1.0 - hidden / weight_sum : vec3(1.0);
+}
+#endif
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -573,7 +713,7 @@ void main()
         int shadow_slot = int(floor(slot_shape_area_tiles.x + 0.5));
         int kind = int(kind_inner_outer_range.x + 0.5);
         vec3 position = kind == 0 ? position_x_axis.xyz : position_x_axis.xyz + grid_offset;
-        // An area light casts the shadows of a point light at its center
+        // The shadow maps of an area light are those of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
         // The tile of the environment in the shadow maps of the light
         float n_tiles = env_offset_scale > 0.5 ? slot_shape_area_tiles.w : 1.0;
@@ -686,10 +826,26 @@ void main()
 #ifdef POINT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
             if (shadow_kind == 1 && s == shadow_slot) {
+                vec4 plane = shadow_plane(n, triangle_normal, frag_position - position);
+#ifdef AREA_LIGHT_SHADOWS
+                if (kind == 3) {
+                    res *= area_visibility(
+                        point_lights[s].shadow_map,
+                        point_lights[s].transmittance_map,
+                        plane,
+                        frag_position - position,
+                        tile,
+                        light_rot,
+                        int(slot_shape_area_tiles.y + 0.5),
+                        texelFetch(lights, texel + 2).xyz
+                    );
+                    continue;
+                }
+#endif
                 res *= point_visibility(
                     point_lights[s].shadow_map,
                     point_lights[s].transmittance_map,
-                    shadow_plane(n, triangle_normal, frag_position - position),
+                    plane,
                     frag_position - position,
                     tile
                 );

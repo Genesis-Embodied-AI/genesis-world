@@ -209,7 +209,7 @@ class SpotLight(Light):
 
 
 class AreaLight(PointLight):
-    """A light emitted by a surface, whose shadows are those of a point light at its center.
+    """A light emitted by a surface, whose shadow maps are those of a point light at its center.
 
     A surface receives the light of the shape as if it all came from the point of the shape facing it. The irradiance
     there is that of an ellipse of the same projected area, which stays below pi times the luminance. It is exact on the

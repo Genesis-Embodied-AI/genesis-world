@@ -3269,6 +3269,104 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("opacity", [1.0, 0.5])
+def test_area_light_penumbra(opacity, renderer, show_viewer):
+    RES = 64
+    CAM_HEIGHT = 0.45
+    CAM_FOV = 70.0
+    LIGHT_POS = (0.0, 0.0, 1.0)
+    LIGHT_RADIUS = 0.2
+    BLADE_HEIGHT = 0.5
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            split_envs=True,
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(0.0, 0.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.0, 0.0, 0.3),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(2.0, 2.0),
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.8, 0.8, 0.8),
+        ),
+    )
+    # A blade covering x < 0, whose edge stands halfway between the light and the ground
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(1.0, 2.0, 0.002),
+            pos=(-0.5, 0.0, BLADE_HEIGHT),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(1.0, 1.0, 1.0, opacity),
+        ),
+    )
+    shapes = (
+        gs.lights.Rectangle(
+            width=2.0 * LIGHT_RADIUS,
+            height=0.2,
+        ),
+        gs.lights.Tube(
+            length=2.0 * LIGHT_RADIUS,
+            radii=0.02,
+        ),
+        gs.lights.Disc(
+            radii=LIGHT_RADIUS,
+        ),
+        gs.lights.Sphere(
+            radii=LIGHT_RADIUS,
+        ),
+    )
+    # Each light shines in one environment with its shadows, and without them in another one
+    n_envs = 2 * len(shapes)
+    for i_light in range(n_envs):
+        shape = shapes[i_light % len(shapes)]
+        scene.add_light(
+            gs.lights.AreaLight(
+                intensity=gs.lights.Lumen(10.0),
+                enable_shadows=i_light < len(shapes),
+                pos=LIGHT_POS,
+                shape=shape,
+            )
+        )
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(0.0, 0.0, CAM_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=CAM_FOV,
+    )
+    scene.build(n_envs=n_envs)
+    for i_light, light in enumerate(scene.lights):
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+
+    # The camera hangs below the blade and looks down -z, with x to the right of the image
+    srgb = cam.render()[0][..., 0] / 255.0
+    luminance = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+    visibility = (luminance[: len(shapes)] / luminance[len(shapes) :]).mean(axis=1)
+    x = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(0.5 * CAM_FOV)) / RES
+
+    # The blade hides the part of the light on one side of the line that its edge draws on it, as seen from the ground
+    line = np.clip(x * (LIGHT_POS[2] - BLADE_HEIGHT) / (BLADE_HEIGHT * LIGHT_RADIUS), -1.0, 1.0)
+    visibility_square = 0.5 * (1.0 + line)
+    visibility_disc = 1.0 - (np.arccos(line) - line * np.sqrt(1.0 - line**2)) / np.pi
+    visibility_ref = np.stack([visibility_square, visibility_square, visibility_disc, visibility_disc])
+    # The light passes through both faces of the blade
+    blade_visibility = (1.0 - opacity) ** 2
+    assert_allclose(visibility, visibility_ref + (1.0 - visibility_ref) * blade_visibility, atol=0.05)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize(
     "alpha_source, n_envs", [("color", 2), ("image_texture", 2), ("dynamic_texture", 0), ("dynamic_texture", 2)]
 )

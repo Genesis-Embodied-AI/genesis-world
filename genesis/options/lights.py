@@ -476,7 +476,8 @@ class AreaLight(PositionedLight):
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
     The rasterizer approximates the light of the shape, exactly on the axis of a disc and too bright close to a sphere,
-    and draws hard shadows cast from the center of the shape. It ignores the beam and draws no emitter.
+    and gives its shadows a slight grain where they soften. Their soft edges only account for the sides of the objects
+    that the center of the light sees. It ignores the beam and draws no emitter.
 
     Parameters
     ----------

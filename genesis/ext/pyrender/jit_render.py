@@ -712,16 +712,17 @@ class JITRenderer:
             # The kind of each light casting shadows, the slot of its shadow maps in the array of its kind, and the
             # number of slots of each kind. The arrays share the texture units of every driver with the material
             # textures, so the lights of 'Scene.shadowed_light_nodes' alone hold a slot, and the others light the scene
-            # without shadows.
+            # without shadows. An area light holds a slot among the point lights, and is counted as LIGHT_KIND_AREA too.
             self.shadowed_idx_by_node = {node: i for i, node in enumerate(shadowed_nodes)}
             # The index of each of these lights among those of the scene, which finds its texels in the shaders
             self.lights_idx = [i for i, node in enumerate(light_nodes) if node in self.shadowed_idx_by_node]
             self.lights_type = np.array([node.light.light_type for node in shadowed_nodes], np.int32)
             self.lights_shadow_slot = np.zeros(len(shadowed_nodes), np.int32)
-            self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
+            self.n_shadow_slots = np.zeros(LIGHT_KIND_AREA + 1, np.int32)
             for i, light_type in enumerate(self.lights_type):
                 self.lights_shadow_slot[i] = self.n_shadow_slots[light_type]
                 self.n_shadow_slots[light_type] += 1
+            self.n_shadow_slots[LIGHT_KIND_AREA] = sum(isinstance(node.light, AreaLight) for node in shadowed_nodes)
 
             # A header holding the number of lights, the first texel of the lattice of the environments, the first texel
             # of the poses and the number of texels from the poses of an environment to those of the next one, 0 where
