@@ -54,7 +54,7 @@ def main():
     # Base/pole rests directly on the plane.
     scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/base_pole.urdf",
+            file="urdf/tower/base_pole.urdf",
             pos=(0.0, 0.0, BASE_HEIGHT / 2),
             file_meshes_are_zup=True,
         ),
@@ -69,7 +69,7 @@ def main():
     for ring_idx in RINGS_ORDER:
         scene.add_entity(
             morph=gs.morphs.URDF(
-                file=f"tower/ring_{ring_idx + 1:02d}.urdf",
+                file=f"urdf/tower/ring_{ring_idx + 1:02d}.urdf",
                 pos=(0.0, 0.0, height + (RING_HEIGHT - 1e-4) / 2),
                 file_meshes_are_zup=True,
             ),
@@ -86,7 +86,7 @@ def main():
     # Ball caps the pole.
     scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/ball.urdf",
+            file="urdf/tower/ball.urdf",
             pos=(0.0, 0.0, height + BALL_HEIGHT),
             file_meshes_are_zup=True,
         ),

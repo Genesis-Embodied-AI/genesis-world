@@ -262,7 +262,7 @@ with lazy_imports():
     import genesis as gs
 
     from .utils.assets import (
-        get_hf_dataset,
+        get_hf_snapshots,
         get_snapshots_digest,
         get_snapshots_revision,
         mark_snapshots_pending,
@@ -1316,7 +1316,7 @@ def record_snapshots_digest(request, pattern):
     """
     tests_dir = Path(__file__).parent
     if any(fnmatch.fnmatchcase(path, pattern) for path in get_snapshots_revision()):
-        get_hf_dataset(pattern=pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=pattern, local_dir=tests_dir)
         pattern_digest = get_snapshots_digest(pattern)
     else:
         pattern_digest = {}
@@ -1345,7 +1345,7 @@ def png_snapshot(request, snapshot):
             assert path.is_file()
             path.unlink()
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
         # The image goes into a directory of its own per test, inside the one given by '--failure-artifacts-dir'. Its
         # name is shortened to keep the path within the length limit of Windows, and the digest of the full test id
         # keeps the tests sharing that prefix apart.
@@ -1380,7 +1380,7 @@ def load_trajectory_snapshot(request):
     if must_update_snapshot:
         record_snapshots_digest(request, snapshot_lock_pattern)
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
 
     def load(scene, n_envs, n_steps, show_viewer):
         if must_update_snapshot:

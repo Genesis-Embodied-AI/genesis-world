@@ -17,7 +17,6 @@ from genesis.utils.misc import tensor_to_array
 from genesis.utils.sdf import SDFInfo
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
 
@@ -83,10 +82,9 @@ def test_nonwatertight_collision(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="spacecraft.obj")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/spacecraft.obj",
+            file="meshes/spacecraft.obj",
             pos=(-0.4, 0.0, -4.0),
             euler=(90.0, 0.0, 0.0),
             scale=3.0,
@@ -482,13 +480,12 @@ def test_overlap(show_viewer, tol):
     # Two compact solid meshes barely touching along their local OBB diagonal, away from the stirrers. The
     # closing-direction penetration floor must read the true submillimetric overlap along the axis; an OBB-projection
     # bound overestimates it by up to sqrt(3) off-axis and catapults the pair apart.
-    asset_path = get_hf_dataset(pattern="apple_15/*")
     apples = []
     for i_apple in range(2):
         apples.append(
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{asset_path}/apple_15/model.xml",
+                    file="xml/apple_15/model.xml",
                     pos=(0.0, 0.5 + 0.2 * i_apple, 0.0),
                     convexify=False,
                 ),
@@ -548,13 +545,12 @@ def test_shell_crossing_recovery(show_viewer):
         ),
         show_viewer=show_viewer,
     )
-    asset_path = get_hf_dataset(pattern="cup_2/*")
     cups = []
     for i_cup in range(2):
         cups.append(
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{asset_path}/cup_2/model.xml",
+                    file="xml/cup_2/model.xml",
                     pos=(0.0, 0.0, 0.5 * i_cup),
                     convexify=False,
                 ),
@@ -1108,14 +1104,13 @@ def test_concave_slanted_wall(timestep, decimate, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
     for i in range(NUM_BOWLS):
         # Independent yaws: the collision mesh seats on a few vertices, so under one shared orientation every nested
         # pair tilts by the same small angle in the same direction and the pile arcs by the sum of those tilts.
         # Independent orientations let the tilts average out, as in a real pile of bowls.
         scene.add_entity(
             gs.morphs.Mesh(
-                file=f"{asset_path}/glb/orange_plastic_bowl.glb",
+                file="meshes/glb/orange_plastic_bowl.glb",
                 pos=(0, 0, 0.0 + i * (BOWL_THICKNESS - 0.15 * timeconst)),
                 euler=(90, 0, np.random.uniform(0.0, 360.0)),
                 convexify=False,
@@ -1168,18 +1163,16 @@ def test_mesh_repair(convexify, show_viewer, gjk_collision):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="work_table.glb")
     scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/work_table.glb",
+            file="meshes/work_table.glb",
             pos=(0.4, 0.0, -0.54),
             fixed=True,
         ),
     )
-    asset_path = get_hf_dataset(pattern="spoon.glb")
     obj = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/spoon.glb",
+            file="meshes/spoon.glb",
             pos=(0.3, 0, 0.009),
             euler=(0.0, -2.5 if convexify else 0.0, 0.0),
             convexify=convexify,
@@ -1273,10 +1266,9 @@ def test_convexify(euler, show_viewer, gjk_collision):
     for i, (asset_name, xml_file) in enumerate(
         (("mug_1", "output.xml"), ("donut_0", "output.xml"), ("cup_2", "model.xml"), ("apple_15", "model.xml"))
     ):
-        asset_path = get_hf_dataset(pattern=f"{asset_name}/*")
         obj = scene.add_entity(
             gs.morphs.MJCF(
-                file=f"{asset_path}/{asset_name}/{xml_file}",
+                file=f"xml/{asset_name}/{xml_file}",
                 pos=(OBJ_OFFSET_X * (1.5 - i), OBJ_OFFSET_Y * (i - 1.5), 0.1 if euler == (90, 0, 90) else 0.4),
             ),
             visualize_contact=True,
@@ -1559,7 +1551,7 @@ def test_many_objects_collision(convexify, show_viewer, tol):
         ),
     )
     assets = (("mug_1", "output.xml"), ("donut_0", "output.xml"), ("cup_2", "model.xml"), ("apple_15", "model.xml"))
-    asset_files = {name: f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}" for name, xml in assets}
+    asset_files = {name: f"xml/{name}/{xml}" for name, xml in assets}
     objs = []
     obj_names = []
     for i in range(80):

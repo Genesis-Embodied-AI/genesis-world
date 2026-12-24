@@ -19,6 +19,7 @@ from genesis.engine.scene import SCENE_FORMAT, description_digest
 from genesis.engine.sensors.base_sensor import EntityAnchor, FieldSpec, LinkAnchor, Sensor, SensorArray
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
+from genesis.utils.assets import get_asset_path
 from genesis.utils.data import DataKind
 from genesis.utils.misc import get_assets_dir
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
@@ -252,7 +253,7 @@ def test_export_and_load(
     stretched = scene.add_entity(
         spec=gs.entities.Rigid(
             morph=gs.morphs.Mesh(
-                file=Path(get_assets_dir()) / "meshes" / "sphere.obj",
+                file=Path(get_asset_path("meshes/sphere.obj")),
                 scale=(0.05, 0.1, 0.15),
                 pos=(60.0, 60.0, 1.0),
             ),
@@ -344,6 +345,7 @@ def test_export_and_load(
         stored = archive.read(MANIFEST_NAME).decode()
     assert str(tmp_path) not in stored
     assert str(get_assets_dir()) not in stored
+    assert str(Path(get_asset_path("meshes/sphere.obj")).parent) not in stored
     assert '"free_boxes_and_slider.xml"' in stored
     # An entity's creation uses the description its build resolved, and that description carries the geometry.
     # Genesis therefore reads the asset file once and never again.

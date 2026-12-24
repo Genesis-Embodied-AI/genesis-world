@@ -17,10 +17,10 @@ import genesis.utils.geom as gu
 import genesis.utils.gltf as gltf_utils
 import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
+from genesis.utils.assets import get_asset_path
 from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from .conftest import (
     check_gs_textures,
     check_gs_tm_meshes,
@@ -115,7 +115,7 @@ def test_morph_scale(scale, mesh_file, mesh_urdf):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("mesh_file", ["glb/combined_transform.glb", "yup_zup_coverage/cannon_y_-z.stl"])
+@pytest.mark.parametrize("mesh_file", ["meshes/glb/combined_transform.glb", "meshes/yup_zup_coverage/cannon_y_-z.stl"])
 def test_urdf_scale(mesh_urdf, show_viewer):
     SCALE_FACTOR = 2.0
 
@@ -152,11 +152,9 @@ def test_urdf_scale(mesh_urdf, show_viewer):
 def test_mesh_yup(show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
 
-    asset_path = get_hf_dataset(pattern="yup_zup_coverage/*")
-
     glb_y = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y.glb",
+            file="meshes/yup_zup_coverage/cannon_y.glb",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
@@ -164,7 +162,7 @@ def test_mesh_yup(show_viewer):
     )
     glb_z = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z.glb",
+            file="meshes/yup_zup_coverage/cannon_z.glb",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=True,
@@ -172,7 +170,7 @@ def test_mesh_yup(show_viewer):
     )
     stl_y = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.stl",
+            file="meshes/yup_zup_coverage/cannon_y_-z.stl",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
@@ -180,14 +178,14 @@ def test_mesh_yup(show_viewer):
     )
     stl_z = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z_y.stl",
+            file="meshes/yup_zup_coverage/cannon_z_y.stl",
             convexify=False,
             fixed=True,
         ),
     )
     obj_y = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.obj",
+            file="meshes/yup_zup_coverage/cannon_y_-z.obj",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
@@ -195,7 +193,7 @@ def test_mesh_yup(show_viewer):
     )
     obj_z = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z_y.obj",
+            file="meshes/yup_zup_coverage/cannon_z_y.obj",
             convexify=False,
             fixed=True,
         ),
@@ -231,7 +229,7 @@ def test_mesh_yup(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize(
     "mesh_file, file_meshes_are_zup",
-    [("yup_zup_coverage/cannon_z.glb", True), ("yup_zup_coverage/cannon_y_-z.stl", False)],
+    [("meshes/yup_zup_coverage/cannon_z.glb", True), ("meshes/yup_zup_coverage/cannon_y_-z.stl", False)],
 )
 def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
@@ -263,8 +261,8 @@ def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
 @pytest.mark.parametrize(
     "mesh_file, color",
     [
-        ("1707/base_link.stl", (255, 255, 255, 255)),
-        ("allegro_hand/meshes/visual/link_3.0.obj", (1, 1, 1, 255)),
+        ("meshes/1707/base_link.stl", (255, 255, 255, 255)),
+        ("urdf/allegro_hand/meshes/visual/link_3.0.obj", (1, 1, 1, 255)),
     ],
 )
 def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
@@ -305,8 +303,8 @@ def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
 @pytest.mark.parametrize(
     "glb_file",
     [
-        "glb/combined_srt.glb",
-        "glb/combined_transform.glb",
+        "meshes/glb/combined_srt.glb",
+        "meshes/glb/combined_transform.glb",
         "normal_accessor_zero_glb",
         "texcoord_0_accessor_zero_glb",
         "texcoord_1_accessor_zero_glb",
@@ -317,7 +315,7 @@ def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
 def test_glb_parse_geometry(request, glb_file, tol):
     # An asset-relative path resolves through the dataset. A bare name is the fixture generating the file.
     if "/" in glb_file:
-        glb_path = os.path.join(get_hf_dataset(pattern=glb_file), glb_file)
+        glb_path = get_asset_path(glb_file)
     else:
         glb_path = request.getfixturevalue(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
@@ -358,11 +356,12 @@ def test_glb_parse_geometry(request, glb_file, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("glb_file", ["glb/tycoon_draco_no_normal.glb", "glb/tycoon_with_normal_draco.glb"])
+@pytest.mark.parametrize(
+    "glb_file", ["meshes/glb/tycoon_draco_no_normal.glb", "meshes/glb/tycoon_with_normal_draco.glb"]
+)
 def test_glb_draco_missing_normals_texcoord(glb_file):
     # Normals and tex_coord are not always present in GLB files, typically for Draco-compressed ones.
-    asset_path = get_hf_dataset(pattern=glb_file)
-    glb_path = os.path.join(asset_path, glb_file)
+    glb_path = get_asset_path(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
         glb_path,
         group_by_material=False,
@@ -421,10 +420,9 @@ def test_glb_material_variants(material_variants_glb):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("glb_file", ["glb/chopper.glb"])
+@pytest.mark.parametrize("glb_file", ["meshes/glb/chopper.glb"])
 def test_glb_parse_material(glb_file):
-    asset_path = get_hf_dataset(pattern=glb_file)
-    glb_file = os.path.join(asset_path, glb_file)
+    glb_file = get_asset_path(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
         glb_file,
         group_by_material=True,
@@ -745,10 +743,9 @@ def test_2_channels_luminance_alpha_textures(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="fridge/*")
     fridge = scene.add_entity(
         gs.morphs.URDF(
-            file=f"{asset_path}/fridge/fridge.urdf",
+            file="urdf/fridge/fridge.urdf",
             fixed=True,
         )
     )
@@ -1086,14 +1083,15 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
         )
         for mjcf in two_tori_mjcfs
     ]
+    axis_path = get_asset_path("meshes/axis.obj")
+    axis_urdf = mesh_urdf.replace(axis_path, os.path.join(os.path.dirname(axis_path), "..", "meshes", "axis.obj"))
     axis = scene.add_entity(
         gs.morphs.URDF(
-            file=mesh_urdf,
+            file=axis_urdf,
         ),
     )
     scene.build()
 
-    axis_path = os.path.join(gs.utils.get_assets_dir(), "meshes", "axis.obj")
     assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
 
     cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))

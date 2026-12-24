@@ -32,7 +32,6 @@ from genesis.utils.watertighten import watertighten_mesh
 
 from ..conftest import TOL_DOUBLE
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
 
@@ -1183,7 +1182,7 @@ def test_genuine_interpenetration(show_viewer):
         convexify: [
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}",
+                    file=f"xml/{name}/{xml}",
                     convexify=convexify,
                 ),
             )

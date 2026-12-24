@@ -31,7 +31,7 @@ from genesis.options.patches import resolve_patches_fields
 from genesis.options.surfaces import DynamicVertices, Surface
 from genesis.typing import PositiveVec3FType, PositiveVec3IType
 from genesis.utils import geom as gu, gltf as gltf_utils, mesh as mu, mjcf as mju, terrain as tu, urdf as uu
-from genesis.utils.misc import get_assets_dir
+from genesis.utils.assets import get_asset_path
 
 from ..base_entity import EntityDescription
 from .inertial import (
@@ -2147,6 +2147,6 @@ class DroneEntityDescription(RigidEntityDescription):
     def _load_scene(self, morph, resolution: Resolution):
         super()._load_scene(morph, resolution)
 
-        properties = ET.parse(os.path.join(get_assets_dir(), morph.file)).getroot()[0].attrib
+        properties = ET.parse(get_asset_path(morph.file)).getroot()[0].attrib
         self.kf = float(properties["kf"])
         self.km = float(properties["km"])

@@ -9,7 +9,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.slow  # ~300s
@@ -682,17 +681,16 @@ def test_sap_rigid_rigid_hydroelastic_contact(batch_links_info, show_viewer):
             coup_friction=MU,
         ),
     )
-    asset_path = get_hf_dataset(pattern="heavy_three_joint_link.xml")
     robot_1 = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/heavy_three_joint_link.xml",
+            file="xml/heavy_three_joint_link.xml",
             pos=(-0.2, -0.26, PLANES_HEIGHT[0]),
             scale=0.3,
         ),
     )
     robot_2 = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/heavy_three_joint_link.xml",
+            file="xml/heavy_three_joint_link.xml",
             pos=(0.17, -0.26, PLANES_HEIGHT[0] + 0.1),
             euler=(0.0, 0.0, 90.0),
             scale=0.3,
@@ -1167,10 +1165,9 @@ def test_sap_fem_vs_robot(enable_lagged_friction, show_viewer):
             model="linear_corotated",
         ),
     )
-    asset_path = get_hf_dataset(pattern="cross.xml")
     robot = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/cross.xml",
+            file="xml/cross.xml",
             pos=(0.0, 0.0, PLANE_HEIGHT + 2 * SPHERE_RADIUS + 0.04),
             scale=0.5,
         ),

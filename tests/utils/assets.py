@@ -12,19 +12,15 @@ from pathlib import Path
 
 from httpcore import TimeoutException as HTTPTimeoutException
 from httpx import HTTPError as HTTPXError
-from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, snapshot_download
-from huggingface_hub.errors import LocalEntryNotFoundError
-from huggingface_hub.hf_api import RepoFile
+from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
+from huggingface_hub.errors import HfHubHTTPError, LocalEntryNotFoundError, OfflineModeIsEnabled
 from PIL import Image, UnidentifiedImageError
-from requests.exceptions import HTTPError
 
 from genesis.constants import GLTF_FORMATS, MESH_FORMATS, MJCF_FORMAT, URDF_FORMAT, USD_FORMATS
 from genesis.recorders.trajectory import TRAJECTORY_FORMAT
 
 REPOSITY_URL = "Genesis-Embodied-AI/Genesis"
 DEFAULT_BRANCH_NAME = "main"
-
-HUGGINGFACE_ASSETS_REVISION = "deffbe1685e5ce6aa289efdd541f762f1eb3353f"
 
 MESH_EXTENSIONS = (".mtl", *MESH_FORMATS, *GLTF_FORMATS, *USD_FORMATS)
 IMAGE_EXTENSIONS = (".png", ".jpg")
@@ -238,62 +234,49 @@ def get_git_commit_info(ref="HEAD"):
     return revision, timestamp
 
 
-def get_hf_dataset(
+class _SnapshotValidationError(OSError):
+    pass
+
+
+def get_hf_snapshots(
     pattern,
-    repo_name: str = "assets",
-    local_dir: str | None = None,
+    local_dir: str | os.PathLike,
     num_retry: int = 4,
     retry_delay: float = 30.0,
 ):
     assert num_retry >= 1
 
-    if repo_name == "snapshots":
-        snapshots_revision = get_snapshots_revision()
-        assert local_dir is not None
-        snapshot_paths = [path for path in snapshots_revision if fnmatch.fnmatchcase(path, pattern)]
-        if not snapshot_paths:
-            raise ValueError(f"No snapshot in '{SNAPSHOTS_LOCK_PATH}' matches '{pattern}'.")
-        # A pending snapshot exists only as the local file that '--snapshot-update' wrote
-        for path in snapshot_paths:
-            if snapshots_revision[path] == SNAPSHOTS_PENDING_REVISION and not Path(local_dir, path).is_file():
-                raise ValueError(
-                    f"Snapshot '{path}' is pending in '{SNAPSHOTS_LOCK_PATH}'. Run '--snapshot-sync' where it was "
-                    "regenerated to publish it, then again once its pull request is merged to pin it."
-                )
-        snapshot_paths = [path for path in snapshot_paths if snapshots_revision[path] != SNAPSHOTS_PENDING_REVISION]
-        # A local file the lock no longer lists would count as an unused snapshot and fail the session
-        for path in Path(local_dir).glob(pattern):
-            if path.relative_to(local_dir).as_posix() not in snapshots_revision:
-                path.unlink()
-    elif repo_name != "assets":
-        raise ValueError(f"Unsupported repository '{repo_name}'")
+    snapshots_revision = get_snapshots_revision()
+    snapshot_paths = [path for path in snapshots_revision if fnmatch.fnmatchcase(path, pattern)]
+    if not snapshot_paths:
+        raise ValueError(f"No snapshot in '{SNAPSHOTS_LOCK_PATH}' matches '{pattern}'.")
+    # A pending snapshot exists only as the local file that '--snapshot-update' wrote
+    for path in snapshot_paths:
+        if snapshots_revision[path] == SNAPSHOTS_PENDING_REVISION and not Path(local_dir, path).is_file():
+            raise ValueError(
+                f"Snapshot '{path}' is pending in '{SNAPSHOTS_LOCK_PATH}'. Run '--snapshot-sync' where it was "
+                "regenerated to publish it, then again once its pull request is merged to pin it."
+            )
+    snapshot_paths = [path for path in snapshot_paths if snapshots_revision[path] != SNAPSHOTS_PENDING_REVISION]
+    # A local file the lock no longer lists would count as an unused snapshot and fail the session
+    for path in Path(local_dir).glob(pattern):
+        if path.relative_to(local_dir).as_posix() not in snapshots_revision:
+            path.unlink()
 
     for i in range(num_retry):
         try:
-            # Try downloading the assets
-            if repo_name == "snapshots":
-                for path in snapshot_paths:
-                    hf_hub_download(
-                        repo_type="dataset",
-                        repo_id=SNAPSHOTS_REPO_ID,
-                        filename=path,
-                        revision=snapshots_revision[path],
-                        local_dir=local_dir,
-                    )
-                asset_path = local_dir
-            else:
-                asset_path = snapshot_download(
+            for path in snapshot_paths:
+                hf_hub_download(
                     repo_type="dataset",
-                    repo_id=f"Genesis-Intelligence/{repo_name}",
-                    revision=HUGGINGFACE_ASSETS_REVISION,
-                    allow_patterns=pattern,
-                    max_workers=1,
+                    repo_id=SNAPSHOTS_REPO_ID,
+                    filename=path,
+                    revision=snapshots_revision[path],
                     local_dir=local_dir,
                 )
 
             # Make sure that download was successful
             has_files = False
-            for path in Path(asset_path).glob(pattern):
+            for path in Path(local_dir).glob(pattern):
                 if not path.is_file():
                     continue
 
@@ -304,30 +287,43 @@ def get_hf_dataset(
                 has_files = True
 
                 if path.stat().st_size == 0:
-                    raise HTTPError(f"File '{path}' is empty.")
+                    raise _SnapshotValidationError(f"File '{path}' is empty.")
 
                 if path.suffix.lower() in (URDF_FORMAT, MJCF_FORMAT):
                     try:
                         ET.parse(path)
                     except ET.ParseError as e:
-                        raise HTTPError("Impossible to parse XML file.") from e
+                        raise _SnapshotValidationError("Impossible to parse XML file.") from e
                 elif path.suffix.lower() in IMAGE_EXTENSIONS:
                     try:
                         Image.open(path)
                     except UnidentifiedImageError as e:
-                        raise HTTPError("Impossible to parse Image file.") from e
+                        raise _SnapshotValidationError("Impossible to parse Image file.") from e
                 elif path.suffix.lower() in MESH_EXTENSIONS:
                     # TODO: Validating mesh files is more tricky. Ignoring them for now.
                     pass
 
             if not has_files:
-                raise HTTPError("No file downloaded.")
-        except (HTTPTimeoutException, HTTPXError, HTTPError, LocalEntryNotFoundError, FileNotFoundError, RuntimeError):
+                raise _SnapshotValidationError("No file downloaded.")
+        except (
+            HTTPTimeoutException,
+            HTTPXError,
+            HfHubHTTPError,
+            LocalEntryNotFoundError,
+            _SnapshotValidationError,
+            RuntimeError,
+        ) as err:
+            if isinstance(err, LocalEntryNotFoundError) and isinstance(err.__cause__, OfflineModeIsEnabled):
+                raise
+            if isinstance(err, HfHubHTTPError):
+                status_code = err.response.status_code if err.response is not None else None
+                if status_code is not None and status_code not in (408, 429) and status_code < 500:
+                    raise
             if i == num_retry - 1:
                 raise
-            print(f"Failed to download assets from HuggingFace dataset. Trying again in {retry_delay}s...")
+            print(f"Failed to download snapshots from HuggingFace dataset. Trying again in {retry_delay}s...")
             time.sleep(retry_delay)
         else:
             break
 
-    return asset_path
+    return local_dir

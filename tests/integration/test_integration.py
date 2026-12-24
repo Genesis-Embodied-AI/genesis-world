@@ -5,7 +5,6 @@ import genesis as gs
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.slow("gpu")  # gpu ~250s
@@ -273,10 +272,9 @@ def test_franka_panda_grasp_fem_entity(primitive_type, show_viewer):
             ),
         )
     else:  # primitive_type == "box":
-        asset_path = get_hf_dataset(pattern="meshes/cube8.obj")
         obj = scene.add_entity(
             morph=gs.morphs.Mesh(
-                file=f"{asset_path}/meshes/cube8.obj",
+                file="meshes/cube8.obj",
                 pos=(0.65, 0.0, 0.02),
                 scale=0.02,
             ),

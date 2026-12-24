@@ -38,7 +38,7 @@ class EnvironmentSphere:
         self.quat = quat
         self.surface = surface
         self.name = str(gs.UID()) if name is None else name
-        self.file_path = os.path.join(gs.utils.get_assets_dir(), file_path)
+        self.file_path = gs.utils.get_asset_path(file_path)
 
     def add_to_render(self, renderer):
         if self.surface is None:

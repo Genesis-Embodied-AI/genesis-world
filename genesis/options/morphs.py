@@ -755,10 +755,8 @@ class FileMorph(Morph):
             try:
                 ET.fromstring(file)
             except ET.ParseError:
-                abs_file = os.path.abspath(file)
-                if not os.path.exists(abs_file):
-                    abs_file = os.path.join(gs.utils.get_assets_dir(), file)
-                if not os.path.exists(abs_file):
+                abs_file = gs.utils.resolve_asset_path(file)
+                if abs_file is None:
                     gs.raise_exception(f"File not found in either current directory or assets directory: '{file}'.")
                 data["file"] = abs_file
         elif isinstance(file, (ET.Element, ET.ElementTree)):

@@ -7,7 +7,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required
@@ -50,7 +49,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
     )
 
     dual_arm_files = (fixed_base_dual_arm, fixed_base_dual_arm_high_damping)
-    asset_files = tuple(f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}" for name, xml in VARIANTS)
+    asset_files = tuple(f"xml/{name}/{xml}" for name, xml in VARIANTS)
 
     # One homogeneous reference entity per variant plus a single heterogeneous entity dispatching one variant per
     # environment, all in one scene.

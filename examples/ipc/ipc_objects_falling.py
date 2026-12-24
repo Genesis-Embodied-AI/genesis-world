@@ -8,8 +8,6 @@ with Genesis. The cloth is simulated using NeoHookeanShell constitution.
 import argparse
 import os
 
-from huggingface_hub import snapshot_download
-
 import genesis as gs
 
 
@@ -41,16 +39,9 @@ def main():
     # Cloth using Cloth material
     # Note: Using coarse grid mesh to avoid IPC thickness violations
     # The built-in cloth.obj is too dense for IPC's contact detection
-    asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="8aa8fcd60500b9f3a36c356080224bdb1be9ee59",
-        allow_patterns="IPC/grid20x20.obj",
-        max_workers=1,
-    )
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=1.5,
             pos=(0.0, 0.0, 1.0),
             euler=(120, -30, 0),

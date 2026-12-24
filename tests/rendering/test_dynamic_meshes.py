@@ -11,7 +11,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER
 from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
-from ..utils.assets import get_hf_dataset
 from .conftest import RENDERER_TYPE
 
 
@@ -213,10 +212,9 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
     )
 
     # Add PBD cloth with checker texture
-    asset_path = get_hf_dataset(pattern="uv_plane.obj")
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/uv_plane.obj",
+            file="meshes/uv_plane.obj",
             scale=0.4,
             pos=(-0.2, 0.0, 0.4),
         ),

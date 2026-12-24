@@ -18,20 +18,15 @@ with lazy_imports():
 
     import genesis as gs
     import genesis.utils.geom as gu
-    from genesis.utils.misc import get_assets_dir
+    from genesis.utils.assets import get_asset_path
     from genesis.utils.usd import UsdContext
 
     from ..utils.assertions import assert_allclose, assert_equal
-    from ..utils.assets import get_hf_dataset
 
 
 @pytest.fixture
 def mesh_path(mesh_file):
-    path = os.path.join(get_assets_dir(), mesh_file)
-    if not os.path.exists(path):
-        # Fetch the files sharing the name of the mesh, such as the material library of an OBJ
-        path = os.path.join(get_hf_dataset(pattern=f"{os.path.splitext(mesh_file)[0]}.*"), mesh_file)
-    return path
+    return get_asset_path(mesh_file)
 
 
 @pytest.fixture

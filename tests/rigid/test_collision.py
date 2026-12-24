@@ -15,7 +15,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import get_gpu_core_count, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required("sparse")
@@ -68,10 +67,9 @@ def test_plane_convex(show_viewer, tol):
 
         scene.add_entity(morph)
 
-        asset_path = get_hf_dataset(pattern="image_0000_segmented.glb")
         asset = scene.add_entity(
             gs.morphs.Mesh(
-                file=f"{asset_path}/image_0000_segmented.glb",
+                file="meshes/image_0000_segmented.glb",
                 scale=0.03196910891804585,
                 pos=(0.45184245, 0.05020455, 0.02),
                 quat=(0.51982231, 0.44427745, 0.49720965, 0.53402704),
@@ -1440,8 +1438,6 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     PRESSED_SPOT = (-3.3, 0.8)
     PRESSED_DEPTH = 0.25 * GEOM_SIZE
 
-    asset_path = get_hf_dataset(pattern="meshes/*_hull.obj")
-
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             use_gjk_collision=gjk_collision,
@@ -1483,7 +1479,7 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     # The finger is placed where the search would end on a dent.
     finger = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/meshes/inspire_finger_hull.obj",
+            file="meshes/inspire_finger_hull.obj",
             pos=(0.2282334562357352, -0.24876064442406798, -3.140536243429785),
             quat=(0.5830528595970937, 0.23922303491173352, -0.7549261541988322, 0.18140618564379823),
             decimate=False,
@@ -1492,7 +1488,7 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     )
     lamp = scene.add_entity(
         gs.morphs.Mesh(
-            file=f"{asset_path}/meshes/floor_lamp_hull.obj",
+            file="meshes/floor_lamp_hull.obj",
             pos=(-0.13053986430168152, -0.09062329679727554, -3.08468234539032),
             quat=(-0.04015674069523811, 0.15293818712234497, 0.14172174036502838, 0.9771961569786072),
         ),
@@ -1541,10 +1537,9 @@ def test_robot_scaling_primitive_collision(show_viewer):
     plane = scene.add_entity(
         gs.morphs.Plane(),
     )
-    asset_path = get_hf_dataset(pattern="cross.xml")
     robot = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/cross.xml",
+            file="xml/cross.xml",
             scale=0.5,
         ),
     )
@@ -1885,7 +1880,7 @@ def test_contact_pruning_authored_decomp(gjk_collision, show_viewer):
     pole_pos = (0.0, 0.0, BASE_HEIGHT / 2)
     pole = scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/base_pole.urdf",
+            file="urdf/tower/base_pole.urdf",
             pos=pole_pos,
             file_meshes_are_zup=True,
         ),
@@ -1903,7 +1898,7 @@ def test_contact_pruning_authored_decomp(gjk_collision, show_viewer):
         ring_yaw = 180 / N_WEDGES * (i % 2)
         ring = scene.add_entity(
             morph=gs.morphs.URDF(
-                file=f"tower/ring_{ring_idx + 1:02d}.urdf",
+                file=f"urdf/tower/ring_{ring_idx + 1:02d}.urdf",
                 pos=ring_pos,
                 euler=(0.0, 0.0, ring_yaw),
                 file_meshes_are_zup=True,
@@ -1920,7 +1915,7 @@ def test_contact_pruning_authored_decomp(gjk_collision, show_viewer):
     ball_pos = (0.0, 0.0, height + BALL_HEIGHT)
     ball = scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/ball.urdf",
+            file="urdf/tower/ball.urdf",
             pos=ball_pos,
             file_meshes_are_zup=True,
         ),
@@ -2114,11 +2109,10 @@ def test_num_contact_overflow(
         gs.morphs.Plane(),
     )
     if scene_kind == "bowls":
-        asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
         for _ in range(N_BOWLS):
             scene.add_entity(
                 gs.morphs.Mesh(
-                    file=f"{asset_path}/glb/orange_plastic_bowl.glb",
+                    file="meshes/glb/orange_plastic_bowl.glb",
                     pos=(0, 0, 0.5),
                     euler=(90, 0, 0),
                     convexify=True,
@@ -2548,7 +2542,7 @@ def test_gpu_simulation_determinism(prefer_decomposed_solver, contact_pruning_to
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/base_pole.urdf",
+            file="urdf/tower/base_pole.urdf",
             pos=(0.0, 0.0, BASE_HEIGHT / 2),
             file_meshes_are_zup=True,
         ),
@@ -2560,7 +2554,7 @@ def test_gpu_simulation_determinism(prefer_decomposed_solver, contact_pruning_to
     for i, ring_idx in enumerate(RINGS_ORDER):
         scene.add_entity(
             morph=gs.morphs.URDF(
-                file=f"tower/ring_{ring_idx + 1:02d}.urdf",
+                file=f"urdf/tower/ring_{ring_idx + 1:02d}.urdf",
                 pos=(0.0, 0.0, height + (RING_HEIGHT - 1e-4) / 2),
                 # Alternate rotational offset along z-axis to avoid lateral contacts
                 euler=(0.0, 0.0, 180 / N_WEDGES * (i % 2)),
@@ -2573,7 +2567,7 @@ def test_gpu_simulation_determinism(prefer_decomposed_solver, contact_pruning_to
         height += RING_HEIGHT - 1e-4
     ball = scene.add_entity(
         morph=gs.morphs.URDF(
-            file="tower/ball.urdf",
+            file="urdf/tower/ball.urdf",
             pos=(0.0, 0.0, height + BALL_HEIGHT),
             file_meshes_are_zup=True,
         ),
