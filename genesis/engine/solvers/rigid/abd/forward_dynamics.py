@@ -21,7 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
-from genesis.grad.bridge import register_custom_backward, reversed_with
+from genesis.grad.bridge import no_grad, register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -1541,6 +1541,9 @@ def func_refresh_links_invweight_and_meaninertia(
             )
 
 
+# These two refreshes serve get_mass_mat alone. A differentiable step always assembles its own mass matrix and
+# factor (see get_mass_mat_assembly), so only that assembly contributes to its gradient.
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_update_mass_mat(
     envs_idx: qd.types.ndarray(),
@@ -1559,6 +1562,7 @@ def kernel_update_mass_mat(
     )
 
 
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_factor_mass_mat(
     envs_idx: qd.types.ndarray(),
