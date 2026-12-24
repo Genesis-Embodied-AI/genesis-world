@@ -124,11 +124,11 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_envs):
+def test_mixed_dtype_structured_fields(counting_sensor_array, show_viewer, n_envs):
     # A custom sensor can declare heterogeneous field dtypes (uint8 RGB + float depth) via FieldSpec on a NamedTuple.
     # Hardware imperfections apply to float fields while leaving non-float fields untouched; delay and structured
     # `scene.read_sensors()` preserve each field's dtype, shape, and per-sensor slice.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class RGBDReturnType(NamedTuple):
@@ -138,7 +138,7 @@ def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_env
     class FakeRGBDOptions(SimpleSensorOptions["FakeRGBDSensor"]):
         res: tuple[int, int] = (2, 3)
 
-    class FakeRGBDSensorArray(SimpleSensorArray[FakeRGBDOptions, RGBDReturnType]):
+    class FakeRGBDSensorArray(counting_sensor_array[FakeRGBDOptions, RGBDReturnType]):
         def _get_field_specs(self, sensor):
             h, w = sensor.options.res
             return RGBDReturnType(
@@ -146,19 +146,11 @@ def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_env
                 depth=FieldSpec((h, w), dtype=gs.tc_float),
             )
 
-        def build(self, n_envs):
-            super().build(n_envs)
-            self.step_counter = 0
-
-        def reset(self, envs_idx=None):
-            super().reset(envs_idx)
-            self.step_counter = 0
-
         def _update_raw_data(self, raw_data: RGBDReturnType):
             self.step_counter += 1
             for i_s in range(self.n_sensors):
                 raw_data.rgb[:, i_s].fill_(self.step_counter + 10 * i_s)
-                raw_data.depth[:, i_s].fill_(float(self.step_counter) * 0.5 + float(i_s))
+                raw_data.depth[:, i_s].fill_(self.step_counter * 0.5 + i_s)
 
     class FakeRGBDSensor(SimpleSensor[FakeRGBDOptions, FakeRGBDSensorArray]):
         pass
@@ -215,7 +207,7 @@ def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_env
 
 
 @pytest.mark.required
-def test_pipeline_contract(sensor_types_registry, tol):
+def test_pipeline_contract(counting_sensor_array, tol):
     # Two synthetic sensor families share a single scene/build:
     #   * `FakePipelineSensor` is a vector sensor whose components each take a different
     #     (physics_imp, measured_only_imp, transform_alpha, hardware_imp) path, so GT-cleanliness, physics
@@ -225,7 +217,7 @@ def test_pipeline_contract(sensor_types_registry, tol):
     #     history=0), history-only ring, delay+history ring, sub-step delay, and jitter declared at build or
     #     enabled afterwards. Every instance shares the same per-class step counter, so they all see the same
     #     raw value at each step and the expected outputs are simple shifts / windows of that sequence.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class FakeOptions(SimpleSensorOptions["FakePipelineSensor"]):
@@ -234,28 +226,17 @@ def test_pipeline_contract(sensor_types_registry, tol):
         transform_alpha: tuple[float, ...] = (0.0,)
         hardware_imp: tuple[float, ...] = (0.0,)
 
-    class FakePipelineSensorArray(SimpleSensorArray[FakeOptions]):
+    class FakePipelineSensorArray(counting_sensor_array[FakeOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((len(sensor.options.physics_imp),), elem_ndim=0)
 
         def build(self, n_envs):
             super().build(n_envs)
             opts = self._sensors[0].options
-            self.step_counter = 0
             self.physics_imp = torch.tensor([opts.physics_imp], device=gs.device, dtype=gs.tc_float)
             self.measured_only_imp = torch.tensor([opts.measured_only_imp], device=gs.device, dtype=gs.tc_float)
             self.transform_alpha = torch.tensor([opts.transform_alpha], device=gs.device, dtype=gs.tc_float)
             self.hardware_imp = torch.tensor([opts.hardware_imp], device=gs.device, dtype=gs.tc_float)
-
-        def reset(self, envs_idx=None):
-            super().reset(envs_idx)
-            self.step_counter = 0
-
-        def _update_raw_data(self, raw_data):
-            # Same scalar raw value across all components and envs; per-component divergence is introduced by the
-            # downstream hook vectors. 1-indexed step.
-            self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
 
         def _apply_physics_imperfections(self, slot_0, timeline):
             slot_0.add_(self.physics_imp)
@@ -296,21 +277,9 @@ def test_pipeline_contract(sensor_types_registry, tol):
     class FakeSimpleOptions(SimpleSensorOptions["FakeSimpleSensor"]):
         pass
 
-    class FakeSimpleSensorArray(SimpleSensorArray[FakeSimpleOptions]):
+    class FakeSimpleSensorArray(counting_sensor_array[FakeSimpleOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((1,))
-
-        def build(self, n_envs):
-            super().build(n_envs)
-            self.step_counter = 0
-
-        def reset(self, envs_idx=None):
-            super().reset(envs_idx)
-            self.step_counter = 0
-
-        def _update_raw_data(self, raw_data):
-            self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
 
     class FakeSimpleSensor(SimpleSensor[FakeSimpleOptions, FakeSimpleSensorArray]):
         pass
@@ -448,35 +417,23 @@ def test_pipeline_contract(sensor_types_registry, tol):
 
 
 @pytest.mark.required
-def test_pipeline_contract_uint8_delay(sensor_types_registry, tol):
+def test_pipeline_contract_uint8_delay(counting_sensor_array, tol):
     # ZOH delay sampling must work on non-float return dtypes. A sensor whose `_post_process` casts a float
     # intermediate to a `uint8` return stores `uint8` snapshots in the per-class return-space ring; delay
     # sampling reads those slots verbatim (the dtype-safe ZOH default). Verifies the slot is correctly typed
     # and the delayed values match the cast of `raw[k - delay]`.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class FakeQuantizedOptions(SimpleSensorOptions["FakeQuantizedSensor"]):
         pass
 
-    class FakeQuantizedSensorArray(SimpleSensorArray[FakeQuantizedOptions]):
+    class FakeQuantizedSensorArray(counting_sensor_array[FakeQuantizedOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((1,), dtype=torch.uint8)
 
         def _get_intermediate_specs(self, sensor):
             return FieldSpec((1,), dtype=gs.tc_float)
-
-        def build(self, n_envs):
-            super().build(n_envs)
-            self.step_counter = 0
-
-        def reset(self, envs_idx=None):
-            super().reset(envs_idx)
-            self.step_counter = 0
-
-        def _update_raw_data(self, raw_data):
-            self.step_counter += 1
-            raw_data.fill_(float(self.step_counter))
 
         def _post_process(self, tensor, timeline, *, is_measured):
             return tensor.clamp(0, 255).to(torch.uint8)

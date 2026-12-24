@@ -24,12 +24,28 @@ def free_box():
 
 
 @pytest.fixture
-def sensor_types_registry():
-    """Restore the registry of sensor types after a test defining sensor types of its own, so they stay its own."""
+def counting_sensor_array():
+    """A raw sample per step, starting at one. Keep each test's sensor types local to that test."""
     # Genesis is imported once the environment of the test worker is set (see pytest_sessionstart)
+    from genesis.engine.sensors.base_sensor import DataT, OptionsT, SimpleSensorArray
     from genesis.engine.sensors.sensor_manager import SensorManager
 
     registry = dict(SensorManager.SENSOR_TYPES_MAP)
-    yield
+
+    class CountingSensorArray(SimpleSensorArray[OptionsT, DataT]):
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.step_counter = 0
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            self.step_counter = 0
+
+        def _update_raw_data(self, raw_data):
+            # All components and environments receive the same input before the sensor-specific transforms.
+            self.step_counter += 1
+            raw_data.fill_(self.step_counter)
+
+    yield CountingSensorArray
     SensorManager.SENSOR_TYPES_MAP.clear()
     SensorManager.SENSOR_TYPES_MAP.update(registry)
