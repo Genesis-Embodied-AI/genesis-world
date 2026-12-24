@@ -456,7 +456,7 @@ vec3 point_visibility(
 #ifdef AREA_LIGHT_SHADOWS
 // The number of points of an area light that look for the objects shadowing a fragment, then that measure the share of
 // the light that these hide
-const int N_SEARCH_POINTS = 32;
+const int N_SEARCH_POINTS = 48;
 const int N_FILTER_POINTS = 64;
 
 // A point of an area light as the fragment sees it, in the frame of the light, then how far it stands from the center
@@ -551,8 +551,9 @@ vec3 area_visibility(
     float weight_sum = 0.0;
     for (int i = 0; i < N_SEARCH_POINTS; i++) {
         vec4 point = area_point(shape, dims, dir, fract(shift + (float(i) + 0.5) * vec2(0.7548777, 0.5698403)));
-        // The scales from that of an object close to the light to that of one close to the surface
-        float scale = exp2(2.7 - 8.0 * fract(noise + (float(i) + 0.5) * 0.6180340));
+        // The scales go from that of an object close to the light to that of one close to the surface. An object even
+        // closer to the light casts a shadow only where it hides the middle of the light.
+        float scale = exp2(6.0 - 13.0 * fract(noise + (float(i) + 0.5) * 0.6180340));
         vec3 ray = light_to_frag + light_rot * point.xyz * scale;
         vec2 shares = occluder_shares(shadow_map, transmittance_map, plane, ray, tile, transmitted);
         for (int j = 0; j < 2; j++) {
@@ -839,16 +840,17 @@ void main()
                         int(slot_shape_area_tiles.y + 0.5),
                         texelFetch(lights, texel + 2).xyz
                     );
-                    continue;
                 }
 #endif
-                res *= point_visibility(
-                    point_lights[s].shadow_map,
-                    point_lights[s].transmittance_map,
-                    plane,
-                    frag_position - position,
-                    tile
-                );
+                if (kind == 1) {
+                    res *= point_visibility(
+                        point_lights[s].shadow_map,
+                        point_lights[s].transmittance_map,
+                        plane,
+                        frag_position - position,
+                        tile
+                    );
+                }
             }
         }
 #endif
