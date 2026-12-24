@@ -85,8 +85,8 @@ class REFRESH_POLICY(enum.Enum):
     """Refresh the items and environments reported by the registered tracker."""
 
 
-class Selection(NamedTuple):
-    """What a change reached: its environments, and the items its tagged call names (see 'ChangeLog')."""
+class ItemsMask(NamedTuple):
+    """The environments and named item indices affected by one write (see 'ChangeLog')."""
 
     envs_idx: IndexType | None
     """The environments, None for every one of them."""
@@ -107,7 +107,7 @@ class ChangeRecord:
         self,
         changes: frozenset[StateChange],
         n_envs: int,
-        selections: list[Selection | IndexType] | None,
+        selections: list[ItemsMask | IndexType] | None,
         true: torch.Tensor,
     ) -> None:
         # The categories of the changes, empty for a change of the state of no category
@@ -129,7 +129,7 @@ class ChangeRecord:
         return self._envs
 
     @property
-    def selections(self) -> tuple[Selection, ...] | None:
+    def selections(self) -> tuple[ItemsMask, ...] | None:
         """The environments and the items each change reached, as given, None for every one of them.
 
         The items are the indices the tagged call held in the arguments naming them (see 'ChangeLog'), recorded once a
@@ -139,7 +139,7 @@ class ChangeRecord:
             return None
         return tuple(
             [
-                selection if isinstance(selection, Selection) else Selection(selection, None)
+                selection if isinstance(selection, ItemsMask) else ItemsMask(selection, items=None)
                 for selection in self._selections
             ]
         )
@@ -160,7 +160,7 @@ class _Counters:
 
     def __init__(self) -> None:
         self.all_clock = 0
-        self.selections: list[Selection | IndexType] = []
+        self.selections: list[ItemsMask | IndexType] = []
         self.n_dropped = 0
         # Whether a tracker reporting the items follows the category, whose selections hold the items then
         self.is_items_reported = False
@@ -334,7 +334,7 @@ class TrackedCache:
 
 
 def _is_same_selection(selection: Any, other: Any) -> bool:
-    if isinstance(selection, Selection):
+    if isinstance(selection, ItemsMask):
         selection = selection.envs_idx
     if selection is other:
         return True
@@ -349,7 +349,7 @@ def _is_same_selection(selection: Any, other: Any) -> bool:
 
 def _selections_mask(
     n_envs: int,
-    selections: Iterable[Selection | IndexType],
+    selections: Iterable[ItemsMask | IndexType],
     true: torch.Tensor,
     base_mask: torch.Tensor | None = None,
 ) -> torch.Tensor | None:
@@ -360,7 +360,7 @@ def _selections_mask(
     # A single mask can be reused, but the union of several selections must leave the caller's mask untouched
     envs_is_changed = None
     for selection in selections:
-        envs_idx = selection.envs_idx if isinstance(selection, Selection) else selection
+        envs_idx = selection.envs_idx if isinstance(selection, ItemsMask) else selection
         if envs_idx is None:
             return None
         (envs_mask,) = indices_to_mask(envs_idx)
@@ -416,13 +416,13 @@ class _LogMark:
         self.n_selections_by_change = other.n_selections_by_change
         self.selections_version = other.selections_version
 
-    def changed_selections(self, log: "ChangeLog", changes: tuple[int, ...]) -> list[Selection | IndexType] | None:
+    def changed_selections(self, log: "ChangeLog", changes: tuple[int, ...]) -> list[ItemsMask | IndexType] | None:
         """Return selections changed since this mark for the given categories, or None for every environment."""
         if log._clock == self.clock:
             return []
         if changes == (_ANY_STATE,) and log._state_total == self.state_total:
             return []
-        selections: list[Selection | IndexType] = []
+        selections: list[ItemsMask | IndexType] = []
         for change in changes:
             counters = log._counters[change]
             if (
@@ -472,8 +472,11 @@ class _Invalidation:
                 return True
         return False
 
-    def stale_selections(self, log: "ChangeLog") -> list[Selection | IndexType] | None:
-        """Return the writes that invalidated this array, None for every item in every environment."""
+    def get_stale_mask(self, log: "ChangeLog") -> list[ItemsMask | IndexType] | None:
+        """Return the masks of stale items and environments, or None if all items in all environments are stale.
+
+        Keep the item indices until the caller decides whether to refresh individual items or entire environments.
+        """
         self._sync_commit(log)
         if self.is_all_stale:
             return None
@@ -485,21 +488,21 @@ class _Invalidation:
     def mark_fresh(self, log: "ChangeLog", envs_idx: IndexType | None, was_stale: bool) -> None:
         """Record that a write or a refresh updated this array in the given environments."""
         # Compute the remaining mask without modifying a selection or synchronizing to check whether it is empty.
-        pending = None
+        pending_mask = None
         if (
             was_stale
             and envs_idx is not None
             and _refresh_depth == 0
             and not any(envs_idx is envs_all for envs_all in log._envs_idx_all)
         ):
-            selections = self.stale_selections(log)
-            stale = None if selections is None else _selections_mask(log.n_envs, selections, log._true)
-            pending = ~_selections_mask(log.n_envs, (envs_idx,), log._true)
-            if stale is not None:
-                pending &= stale
+            selections = self.get_stale_mask(log)
+            stale_mask = None if selections is None else _selections_mask(log.n_envs, selections, log._true)
+            pending_mask = ~_selections_mask(log.n_envs, (envs_idx,), log._true)
+            if stale_mask is not None:
+                pending_mask &= stale_mask
         self.n_commits = log._n_commits
         self.is_all_stale = False
-        self.stale_mask = pending
+        self.stale_mask = pending_mask
         self.mark.update(log)
 
 
@@ -617,7 +620,7 @@ class _Production:
         They are those where a change of the given categories occurred since the production was made, and those the
         writer left pending.
         """
-        selections: list[Selection | IndexType] = []
+        selections: list[ItemsMask | IndexType] = []
         for log, log_mark in self.logs_mark.items():
             log_selections = log_mark.changed_selections(log, changes)
             if log_selections is None:
@@ -862,8 +865,8 @@ class ChangeLog:
             A tracker of item writes in this log selects TRACKED. It must ignore commits. Without a tracker, state
             fields that declare 'invalidated_by' select INVALIDATION and the others select EXPLICIT. Defaults to None.
         report_items : bool, optional
-            Pass the selections of the invalidating writes to an INVALIDATION refresh as a tuple of 'Selection',
-            preserving the items selected within each environment. Defaults to False.
+            Pass a tuple of 'ItemsMask' records to an INVALIDATION refresh so it can update just the items
+            affected by each write. Defaults to False.
         """
         refresh = _weakly_bound(refresh)
         fn, objects = _bound_objects(refresh)
@@ -1081,23 +1084,23 @@ class ChangeLog:
         else:
             # One write can invalidate several outputs of this refresh. They reference the same selection, so process
             # it once without comparing index tensors on the device.
-            selections: dict[int, Selection | IndexType] | None = {}
+            selections: dict[int, ItemsMask | IndexType] | None = {}
             for entry in state_refresh.entries:
                 invalidation = self._entries_meta[entry].invalidation
                 if not invalidation.is_stale(self):
                     continue
-                stale = invalidation.stale_selections(self)
-                if stale is None:
+                stale_mask = invalidation.get_stale_mask(self)
+                if stale_mask is None:
                     selections = None
                     break
-                selections.update((id(selection), selection) for selection in stale)
+                selections.update((id(selection), selection) for selection in stale_mask)
             if selections is None:
                 args = (None,)
             elif not selections:
                 return
             elif state_refresh.report_items:
                 items = tuple(
-                    item if isinstance(item, Selection) else Selection(item, None) for item in selections.values()
+                    item if isinstance(item, ItemsMask) else ItemsMask(item, items=None) for item in selections.values()
                 )
                 args = (items,)
             else:
@@ -1605,14 +1608,14 @@ class ChangeLog:
         if self._is_mutating:
             self._mutation_changes.update([change for change in changes if change < _ANY_STATE])
         items = self._call_items
-        items_selection = None if items is None else Selection(envs_idx, items)
+        items_mask = None if items is None else ItemsMask(envs_idx, items)
         for change in changes:
             counters = self._counters[change]
             if counters is None:
                 continue
             self._selections_version += 1
             # A category no tracker reporting the items follows keeps the environments alone
-            selection = items_selection if counters.is_items_reported else None
+            selection = items_mask if counters.is_items_reported else None
             if (envs_idx is None and selection is None) or (
                 len(counters.selections) >= _MAX_SELECTIONS and change not in _COMMIT_CHANGES
             ):

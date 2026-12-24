@@ -13,7 +13,7 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import SPHEntity
 from genesis.engine.entities.sph_entity import SPHEntityDescription
 from genesis.engine.materials import SPH
-from genesis.engine.state_change import Selection, StateChange
+from genesis.engine.state_change import ItemsMask, StateChange
 from genesis.options.solvers import SPHOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, eoa, field, is_opted_in, iter_data
@@ -366,11 +366,11 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
             sph_state = self.sph_state
             solver = weakref.proxy(self)
 
-            def reset_pressure(selections: tuple[Selection, ...] | None) -> None:
+            def reset_pressure(masks: tuple[ItemsMask, ...] | None) -> None:
                 # The pressure belongs to a particle's previous neighborhood. An edit leaves disconnected pools alone
                 if gs.use_zerocopy:
                     pressure = qd_to_torch(sph_state.particles.p, transpose=True, copy=False)
-                for envs_idx, items in selections or (Selection(None, None),):
+                for envs_idx, items in masks or ((None, None),):
                     particles_idx = None
                     if items:
                         ((_, particles_idx),) = items
