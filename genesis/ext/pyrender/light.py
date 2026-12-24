@@ -2,13 +2,16 @@
 
 from abc import ABC, abstractmethod
 
+import numpy as np
 from OpenGL.GL import GL_CLAMP_TO_BORDER, GL_FLOAT, GL_HALF_FLOAT, GL_LINEAR, GL_NEAREST, GL_UNSIGNED_SHORT
 
 from .constants import (
     DIRECTIONAL_SHADOW_TEX_SZ,
+    N_SPOT_WIDE_MAPS,
     POINT_SHADOW_TEX_SZ,
     POINT_TRANSMITTANCE_TEX_SZ,
     SPOT_SHADOW_TEX_SZ,
+    SPOT_SINGLE_MAP_MAX_ANGLE,
     TRANSMITTANCE_TEX_SZ,
     LightType,
     RenderFlags,
@@ -39,6 +42,8 @@ class Light(ABC):
     """The kind of the light (see LightType)."""
     shadow_flag: int
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
+    n_shadow_maps = 1
+    """The number of maps side by side in the shadow texture, each drawn by a pass of its own."""
 
     def __init__(self, color, intensity, poses):
         self.color = color
@@ -80,15 +85,15 @@ class Light(ABC):
         """Create the shadow map and the transmittance map of the light, which the renderer then uploads."""
 
 
-def _make_transmittance_texture(data_format):
+def _make_transmittance_texture(map_size, n_maps):
     # The tint of the light varies slowly across a transparent surface, which a coarser map holds. Beyond the map, its
-    # white border lets the light through untinted. Its alpha holds the depth of the nearest transparent surface, as the
-    # shadow map does (see the shadow texture of each light for the precision it needs).
+    # white border lets the light through untinted. Its alpha holds the depth of the nearest transparent surface (see
+    # mesh_depth.frag).
     return Texture(
-        width=TRANSMITTANCE_TEX_SZ,
-        height=TRANSMITTANCE_TEX_SZ,
+        width=n_maps * map_size,
+        height=map_size,
         source_channels=TexChannels.RGBA,
-        data_format=data_format,
+        data_format=GL_HALF_FLOAT,
         sampler=Sampler(
             mag_filter=GL_LINEAR, min_filter=GL_LINEAR, wrap_s=GL_CLAMP_TO_BORDER, wrap_t=GL_CLAMP_TO_BORDER
         ),
@@ -118,7 +123,7 @@ class DirectionalLight(Light):
             source_channels=TexChannels.DEPTH,
             data_format=GL_UNSIGNED_SHORT,
         )
-        self.transmittance_texture = _make_transmittance_texture(GL_HALF_FLOAT)
+        self.transmittance_texture = _make_transmittance_texture(TRANSMITTANCE_TEX_SZ, self.n_shadow_maps)
 
 
 class PointLight(Light):
@@ -173,7 +178,7 @@ class SpotLight(Light):
     inner_cone_angle : float
         The angle between the axis and the edge of the cone of full intensity, in radians.
     outer_cone_angle : float
-        The angle between the axis of the cone and its edge, in radians, up to 'SPOT_SHADOW_MAX_ANGLE' in constants.py.
+        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
     range : float | None, optional
         The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
@@ -186,41 +191,18 @@ class SpotLight(Light):
         self.inner_cone_angle = inner_cone_angle
         self.outer_cone_angle = outer_cone_angle
         self.range = range
+        self.n_shadow_maps = 1 if outer_cone_angle <= np.deg2rad(SPOT_SINGLE_MAP_MAX_ANGLE) else N_SPOT_WIDE_MAPS
 
     def generate_shadow_texture(self):
-        # The shadow camera of a spot light projects in perspective from a near plane close to the light (see 'Texture')
+        # The depth of a perspective projection needs the precision of a float (see 'Texture')
         self.shadow_texture = Texture(
-            width=SPOT_SHADOW_TEX_SZ,
+            width=self.n_shadow_maps * SPOT_SHADOW_TEX_SZ,
             height=SPOT_SHADOW_TEX_SZ,
             source_channels=TexChannels.DEPTH,
             data_format=GL_FLOAT,
         )
-        self.transmittance_texture = _make_transmittance_texture(GL_FLOAT)
-
-
-class WideSpotLight(PointLight):
-    """A spot light whose cone is too wide for a single shadow map, and whose shadows are those of a point light.
-
-    Parameters
-    ----------
-    color : (n_envs, 3) float
-        The RGB color of the light in linear space in each rendered environment.
-    intensity : (n_envs,) float
-        The luminous intensity of the light on the axis of its cone, in candela.
-    poses : (n_envs, 4, 4) float
-        The homogeneous transform from the frame of the light to that of each rendered environment.
-    inner_cone_angle : float
-        The angle between the axis and the edge of the cone of full intensity, in radians.
-    outer_cone_angle : float
-        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
-    range : float | None, optional
-        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
-    """
-
-    def __init__(self, color, intensity, poses, inner_cone_angle, outer_cone_angle, range=None):
-        super().__init__(color, intensity, poses, range)
-        self.inner_cone_angle = inner_cone_angle
-        self.outer_cone_angle = outer_cone_angle
+        transmittance_size = TRANSMITTANCE_TEX_SZ if self.n_shadow_maps == 1 else POINT_TRANSMITTANCE_TEX_SZ
+        self.transmittance_texture = _make_transmittance_texture(transmittance_size, self.n_shadow_maps)
 
 
 class AreaLight(PointLight):

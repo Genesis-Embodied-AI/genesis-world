@@ -1,8 +1,9 @@
 #version 330 core
 
-// A point light stores the distance d of each fragment to it in encodings without an upper bound: d / (1 + d) in its
+// A positioned light stores the distance d of each fragment in encodings without an upper bound: d / (1 + d) in its
 // shadow map, whose depth lies in [0, 1], and -1 / d in the alpha of its transmittance map, in half precision. Both
-// lose precision with the distance (see the bias in mesh.frag).
+// lose precision with the distance (see the bias in mesh.frag). A point light takes the distance to its position, and a
+// spot light the distance along the axis of the map, whose inverse is 'gl_FragCoord.w'.
 #ifdef POINT_SHADOW
 in vec3 frag_pos;
 uniform vec3 light_pos;
@@ -80,7 +81,11 @@ void main()
 #ifdef POINT_SHADOW
     float depth = -1.0 / length(frag_pos - light_pos);
 #else
+#ifdef SPOT_SHADOW
+    float depth = -gl_FragCoord.w;
+#else
     float depth = gl_FragCoord.z;
+#endif
 #endif
     frag_color = vec4(passed + transmitted, depth);
     return;
@@ -93,6 +98,9 @@ void main()
 #ifdef POINT_SHADOW
     float dist = length(frag_pos - light_pos);
     gl_FragDepth = dist / (1.0 + dist);
+#endif
+#ifdef SPOT_SHADOW
+    gl_FragDepth = 1.0 / (1.0 + gl_FragCoord.w);
 #endif
     frag_color = vec4(1.0);
 }

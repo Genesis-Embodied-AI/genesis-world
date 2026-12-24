@@ -27,17 +27,22 @@ DIRECTIONAL_SHADOW_TEX_SZ = 4096
 POINT_SHADOW_TEX_SZ = 2048
 """The width and height of each face of the shadow cube map of a point light, in texels."""
 SPOT_SHADOW_TEX_SZ = 2048
-"""The width and height of the shadow map of a spot light, in texels."""
-SPOT_SHADOW_NEAR = 0.01
-"""The distance from a spot light at which its shadow map starts, in meters."""
-SPOT_SHADOW_MAX_ANGLE = 60.0
-"""The half-angle in degrees past which the cone of a spot light takes the shadow maps of a point light, since the texels
-of a single map widen without bound as the cone opens to half a turn."""
+"""The width and height of each shadow map of a spot light, in texels."""
+SPOT_SINGLE_MAP_MAX_ANGLE = 60.0
+"""The angle between the axis and the edge of the widest cone that a single shadow map covers, in degrees. The texels of
+a map widen without bound as its cone opens to half a turn, so a wider cone takes several maps."""
+N_SPOT_WIDE_MAPS = 3
+"""The number of shadow maps covering a wider cone, side by side in one texture (see 'SPOT_WIDE_MAPS' in
+jit_render.py)."""
+SHADOW_NEAR = 0.001
+"""The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
+fragments write their own depth (see mesh_depth.frag)."""
 TRANSMITTANCE_TEX_SZ = 1024
 """The width and height of the map of the light that transparent surfaces let through, for a directional or a spot
 light, in texels."""
 POINT_TRANSMITTANCE_TEX_SZ = 512
-"""The width and height of each face of the same cube map for a point light, in texels."""
+"""The width and height of each face of the same cube map for a point light, and of each of the maps covering a wide
+spot light, in texels."""
 TEXT_PADDING = 20
 """The margin between the text and the edges of the window, in pixels."""
 FONT_SIZE = 26
@@ -250,5 +255,6 @@ class ProgramFlags:
     VERTEX_NORMALS = 2
     FACE_NORMALS = 4
     POINT_SHADOW = 8
+    SPOT_SHADOW = 16
     SHADOW = 32
     TRANSMITTANCE = 64

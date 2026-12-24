@@ -3,13 +3,24 @@
 // Structs
 ///////////////////////////////////////////////////////////////////////////////
 
-// The shadow maps of a directional or a spot light
+// The shadow map of a directional light
 struct PlanarShadow {
     sampler2DShadow shadow_map;
     // The share of each color of the light that transparent surfaces let through, and the depth of the nearest one
     sampler2D transmittance_map;
     mat4 light_matrix;
 };
+
+#ifdef SPOT_LIGHT_SHADOWS
+// The shadow maps of a spot light, side by side in each texture
+struct SpotShadow {
+    sampler2DShadow shadow_map;
+    // The share of each color of the light that transparent surfaces let through, and the distance of the nearest one
+    sampler2D transmittance_map;
+    // One per map, zero for the maps that the light lacks
+    mat4 light_matrix[N_SPOT_WIDE_MAPS];
+};
+#endif
 
 // The shadow maps of a point light
 struct CubeShadow {
@@ -77,7 +88,7 @@ uniform PlanarShadow directional_lights[MAX_DIRECTIONAL_LIGHTS];
 uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #endif
 #ifdef SPOT_LIGHT_SHADOWS
-uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
+uniform SpotShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
 // The lights of the scene, their radiance and pose in each environment, and the lattice of the environments (see the
 // layout of the texels in 'JITRenderer.set_light')
@@ -257,24 +268,58 @@ float PCF(sampler2DShadow shadow_map, vec3 coords){
 }
 
 // The coordinates of the fragment in the shadow map of a light, its depth moved toward the light by the bias
-vec3 shadow_coords(mat4 light_matrix, float bias)
+vec3 shadow_coords(mat4 light_matrix, float nl)
 {
     vec4 proj_coords = light_matrix * vec4(frag_position, 1.0);
     vec3 light_coords = proj_coords.xyz / proj_coords.w * 0.5 + 0.5;
-    light_coords.z -= bias;
+    light_coords.z -= max(0.001 * (1.0 - nl), 0.0001) / proj_coords.w;
     return light_coords;
 }
 
 // The share of each color of the light that reaches the fragment past the shadows and through the transparent surfaces
-vec3 planar_visibility(
-    mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float bias
-)
+vec3 planar_visibility(mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float nl)
 {
-    vec3 light_coords = shadow_coords(light_matrix, bias);
+    vec3 light_coords = shadow_coords(light_matrix, nl);
     vec4 transmittance = texture(transmittance_map, light_coords.xy);
     vec3 transmitted = light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
     return (1.0 - PCF(shadow_map, light_coords)) * transmitted;
 }
+
+#ifdef SPOT_LIGHT_SHADOWS
+// The same share for a spot light, read from the first of its maps that sees the fragment
+vec3 spot_visibility(
+    mat4 light_matrix[N_SPOT_WIDE_MAPS],
+    sampler2DShadow shadow_map,
+    sampler2D transmittance_map,
+    vec3 n,
+    vec3 light_to_frag
+)
+{
+    vec2 size = vec2(textureSize(shadow_map, 0));
+    // The filters of both textures stay within the map up to this share of its half-width
+    float inside = 1.0 - 2.0 * size.x / (size.y * float(textureSize(transmittance_map, 0).x));
+    for (int i = 0; i < N_SPOT_WIDE_MAPS; i++) {
+        vec4 coords = light_matrix[i] * vec4(frag_position, 1.0);
+        if (coords.w <= 0.0 || max(abs(coords.x), abs(coords.y)) > inside * coords.w) {
+            continue;
+        }
+        // The inverse of the distance along the axis of the map is linear over the map on a flat surface, which gives
+        // its change over the 2 texels that the filter reaches. The bias adds 0.2% of it.
+        mat4 rows = transpose(light_matrix[i]);
+        vec2 gradient = vec2(dot(n, cross(rows[1].xyz, rows[3].xyz)), dot(n, cross(rows[3].xyz, rows[0].xyz)));
+        gradient /= dot(rows[0].xyz, cross(rows[1].xyz, rows[3].xyz)) * max(abs(dot(n, light_to_frag)), 1e-6);
+        float inv_dist = 1.002 / coords.w + 4.0 / size.y * (abs(gradient.x) + abs(gradient.y));
+        // The depth encoded as the shadow map holds it, less its rounding (see mesh_depth.frag)
+        float depth = 1.0 / (1.0 + inv_dist) - 2.4e-7;
+        vec2 uv = coords.xy / coords.w * 0.5 + 0.5;
+        uv.x = (uv.x + float(i)) * size.y / size.x;
+        vec4 transmittance = texture(transmittance_map, uv);
+        vec3 transmitted = -inv_dist > transmittance.a ? transmittance.rgb : vec3(1.0);
+        return (1.0 - PCF(shadow_map, vec3(uv, depth))) * transmitted;
+    }
+    return vec3(1.0);
+}
+#endif
 
 // Percentage-closer filtering over the 4x4 texels around the fragment, along the axes of the face of the cube map it
 // falls on, which softens the edges of the shadow as the filtering of the other shadow maps does
@@ -422,9 +467,8 @@ void main()
             shadow_slot = -1;
         }
         vec3 position = kind == 0 ? position_x_axis.xyz : position_x_axis.xyz + grid_offset;
-        // The array of the shadow maps of the light, which are those of a point light for an area light and a wide spot
-        int shadow_kind = shadow_slot / MAX_N_SHADOW_LIGHTS;
-        shadow_slot -= shadow_kind * MAX_N_SHADOW_LIGHTS;
+        // An area light casts the shadows of a point light at its center
+        int shadow_kind = kind == 3 ? 1 : kind;
         vec3 radiance = radiance_x_axis.xyz;
         // The direction toward the light
         vec3 l = normalize(-1.0 * direction);
@@ -514,7 +558,7 @@ void main()
                     directional_lights[s].light_matrix,
                     directional_lights[s].shadow_map,
                     directional_lights[s].transmittance_map,
-                    max(0.001 * (1.0 - nl), 0.0001)
+                    nl
                 );
             }
         }
@@ -546,20 +590,12 @@ void main()
 #ifdef SPOT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
             if (shadow_kind == 2 && s == shadow_slot) {
-                // The map holds the depth 1 - SPOT_SHADOW_NEAR / w, with w the distance along the axis of the light. It
-                // is linear over the map on a flat surface, which gives its change over the 2 texels that the filter
-                // reaches. The bias adds 0.2% of the distance to it.
-                mat4 light_matrix = spot_lights[s].light_matrix;
-                vec3 map_x = vec3(light_matrix[0][0], light_matrix[1][0], light_matrix[2][0]);
-                vec2 normal_map = abs((light_matrix * vec4(n, 0.0)).xy) / dot(map_x, map_x);
-                float plane_dist = max(abs(dot(n, position - frag_position)), 1e-6);
-                float reach = 2.0 * 2.0 / float(textureSize(spot_lights[s].shadow_map, 0).x);
-                float w = (light_matrix * vec4(frag_position, 1.0)).w;
-                float bias = SPOT_SHADOW_NEAR * (0.002 / w + reach * (normal_map.x + normal_map.y) / plane_dist);
-                // The rounding of the depth
-                bias += 2.4e-7;
-                res *= planar_visibility(
-                    light_matrix, spot_lights[s].shadow_map, spot_lights[s].transmittance_map, bias
+                res *= spot_visibility(
+                    spot_lights[s].light_matrix,
+                    spot_lights[s].shadow_map,
+                    spot_lights[s].transmittance_map,
+                    n,
+                    frag_position - position
                 );
             }
         }

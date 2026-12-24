@@ -94,8 +94,7 @@ import genesis.utils.geom as gu
 
 from .camera import FisheyeCamera
 from .constants import (
-    MAX_N_SHADOW_LIGHTS,
-    SPOT_SHADOW_NEAR,
+    N_SPOT_WIDE_MAPS,
     BufFlags,
     LightType,
     ProgramFlags,
@@ -107,7 +106,7 @@ from .constants import (
 )
 from .font import FontCache
 from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
-from .light import PointLight
+from .light import DirectionalLight
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -602,14 +601,16 @@ class Renderer:
         glDrawBuffer(GL_NONE)
         glReadBuffer(GL_NONE)
         glClear(GL_DEPTH_BUFFER_BIT)
-        glViewport(0, 0, light.shadow_texture.width, light.shadow_texture.height)
         glEnable(GL_DEPTH_TEST)
         glDepthMask(GL_TRUE)
         glDepthFunc(GL_LESS)
         glDepthRange(0.0, 1.0)
         glDisable(GL_CULL_FACE)
         glDisable(GL_BLEND)
-        self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx)
+        map_width = light.shadow_texture.width // light.n_shadow_maps
+        for i_map in range(light.n_shadow_maps):
+            glViewport(i_map * map_width, 0, map_width, light.shadow_texture.height)
+            self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, i_map=i_map)
 
         # Render what transparent surfaces let through of the light into its transmittance map (see mesh_depth.frag)
         if self._transmittance_fb is None:
@@ -617,10 +618,9 @@ class Renderer:
         glBindFramebuffer(GL_FRAMEBUFFER, self._transmittance_fb)
         light.transmittance_texture._bind_as_color_attachment()
         glDrawBuffer(GL_COLOR_ATTACHMENT0)
-        glViewport(0, 0, light.transmittance_texture.width, light.transmittance_texture.height)
         # White lets the light through untinted, behind a transparent surface at the far end of the depth range, which a
-        # point light encodes as 0 (see mesh_depth.frag)
-        glClearColor(1.0, 1.0, 1.0, 0.0 if isinstance(light, PointLight) else 1.0)
+        # positioned light encodes as 0 (see mesh_depth.frag)
+        glClearColor(1.0, 1.0, 1.0, 1.0 if isinstance(light, DirectionalLight) else 0.0)
         glClear(GL_COLOR_BUFFER_BIT)
         if not self.jit.is_transparent.any():
             return
@@ -630,7 +630,10 @@ class Renderer:
         glDisable(GL_DEPTH_TEST)
         glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ONE, GL_ONE)
         glBlendEquationSeparate(GL_FUNC_ADD, GL_MIN)
-        self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, is_transmittance=True)
+        map_width = light.transmittance_texture.width // light.n_shadow_maps
+        for i_map in range(light.n_shadow_maps):
+            glViewport(i_map * map_width, 0, map_width, light.transmittance_texture.height)
+            self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, i_map=i_map, is_transmittance=True)
         glBlendEquation(GL_FUNC_ADD)
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
@@ -851,6 +854,8 @@ class Renderer:
             fragment_shader = "mesh_depth.frag"
             if program_flags & ProgramFlags.SHADOW:
                 defines["SHADOW"] = 1
+            if program_flags & ProgramFlags.SPOT_SHADOW:
+                defines["SPOT_SHADOW"] = 1
 
         # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
         # The layer that a texture array shows may change after the program is built, so a texture array always
@@ -895,10 +900,9 @@ class Renderer:
             defines["DIRECTIONAL_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_SPOT:
             defines["SPOT_LIGHT_SHADOWS"] = 1
-            defines["SPOT_SHADOW_NEAR"] = SPOT_SHADOW_NEAR
+            defines["N_SPOT_WIDE_MAPS"] = N_SPOT_WIDE_MAPS
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
-        defines["MAX_N_SHADOW_LIGHTS"] = MAX_N_SHADOW_LIGHTS
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
