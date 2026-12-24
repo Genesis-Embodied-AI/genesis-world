@@ -101,9 +101,10 @@ jobs:
       - name: Install Genesis
         shell: bash
         run: |
-          pip install ".[dev,render,usd]" pytest-repeat
+          pip install ".[dev,render,usd]"
 
-      - name: Repeat the sensor export and load test on Windows
+      - name: Replay the tests preceding the Windows sensor crash
+        shell: bash
         env:
           # Match the CPU thread count of one worker in the Windows suite
           QD_NUM_THREADS: "1"
@@ -111,9 +112,50 @@ jobs:
           OPENBLAS_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           NUMBA_NUM_THREADS: "1"
-        run: >-
-          pytest -n 0 --dev --backend cpu --count=100 -x
+        run: |
+          # The same 35 tests passed on the failing worker before both sensor export crashes.
+          cat > sensor-order.txt <<'EOF'
+          tests/rigid/test_dynamics.py::test_energy_analytical_and_conservation[approximate_implicitfast]
+          tests/rigid/test_dynamics.py::test_dofs_force_balance[signorini-resting_light_stick]
+          tests/rigid/test_dynamics.py::test_static_equilibrium[signorini-damped_pendulum_and_tilted_light_capsule]
+          tests/rigid/test_dynamics.py::test_mass_matrix_getter[Euler-False]
+          tests/rigid/test_dynamics.py::test_merged_vs_attached_entities_consistency[between-2]
+          tests/rigid/test_friction.py::test_frictionloss_advanced
+          tests/rigid/test_friction.py::test_static_friction[cpu-elliptic-2.0-3-Newton-1.0-False]
+          tests/rigid/test_friction.py::test_elliptic_cone_coulomb_isotropy[None]
+          tests/rigid/test_friction.py::test_rolling_friction_deceleration_rate[2-elliptic]
+          tests/rigid/test_friction.py::test_frictionless_contact[elliptic-convex-0]
+          tests/rigid/test_heterogeneous.py::test_physics_parity[ALL_VS_ALL]
+          tests/rigid/test_heterogeneous.py::test_morph_property_rejection
+          tests/rigid/test_islands.py::test_partition_track_changes[2]
+          tests/rigid/test_islands.py::test_dof_length_scaling_with_link_size[False]
+          tests/rigid/test_islands.py::test_sparsity[2]
+          tests/rigid/test_islands.py::test_hibernation_repartitioning[2]
+          tests/rigid/test_kinematics.py::test_double_pendulum_links_acc[Euler-CG-double_pendulum]
+          tests/rigid/test_kinematics.py::test_inverse_kinematics_local_point[2]
+          tests/rigid/test_kinematics.py::test_setters
+          tests/rigid/test_kinematics.py::test_derived_quantities_state_consistency
+          tests/rigid/test_mujoco_parity.py::test_equality_link[cpu-Euler-Newton-weld.xml]
+          tests/rigid/test_mujoco_parity.py::test_box_plane_dynamics[cpu-CG-implicitfast1-box_plan]
+          tests/rigid/test_mujoco_parity.py::test_torsional_and_rolling_friction[cpu-Newton-Euler0-sphere_plane_spin]
+          tests/rigid/test_mujoco_parity.py::test_simple_kinematic_chain[cpu-True-implicitfast-CG-chain_capsule_hinge_mesh]
+          tests/rigid/test_mujoco_parity.py::test_one_ball_joint[cpu-implicitfast-CG-xml/one_ball_joint.xml]
+          tests/rigid/test_mujoco_parity.py::test_urdf_rope[cpu-True-implicitfast-CG-linear_deformable.urdf]
+          tests/rigid/test_mujoco_parity.py::test_tet_primitive_shapes[cpu-False-Euler-Newton-xml/tet_ball.xml-True]
+          tests/rigid/test_mujoco_parity.py::test_general_actuator[cpu-Euler-CG-general_actuator]
+          tests/rigid/test_mujoco_parity.py::test_jacobian_compound_joints[Euler-CG-compound_joint]
+          tests/rigid/test_narrowphase.py::test_multi_contact_overlap_corners[4-False]
+          tests/rigid/test_narrowphase.py::test_mesh_support_exactness[64]
+          tests/rigid/test_path_planning.py::test_attached_entity_avoidance[0]
+          tests/rigid/test_serialization.py::test_export_and_load[2-free_boxes_and_slider]
+          tests/rigid/test_serialization.py::test_pickle_resume[False-0]
+          tests/rigid/test_serialization.py::test_trajectory_sparse_model_updates
           tests/rigid/test_serialization.py::test_sensors_export_and_load
+          EOF
+          for attempt in 1 2 3; do
+            echo "Replay $attempt"
+            pytest -n 0 --dev --backend cpu -x @sensor-order.txt
+          done
 
       # The image a mismatching snapshot test rendered
       - name: Upload the artifacts of the failed tests
