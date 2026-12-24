@@ -170,6 +170,8 @@ class RaycastContext(SharedSensorContext):
 
     def __init__(self, sim):
         super().__init__(sim)
+        self._rigid_solver = sim.rigid_solver
+        self._kinematic_solver = sim.kinematic_solver
         self._targets: list[RaycastTarget | RaycastWorldTarget] = []
 
     @property
@@ -192,11 +194,12 @@ class RaycastContext(SharedSensorContext):
         if self._active:
             return
         self._active = True
-        rigid_solver = self._sim.rigid_solver
-        # The collision geometry is the rigid solver's alone, while visual meshes exist on both solvers
-        visual_contexts = (rigid_solver.render_context, self._sim.kinematic_solver.render_context)
-        self._targets.extend(get_raycast_targets((rigid_solver.render_context,), is_visual=False))
-        self._targets.extend(get_raycast_targets(visual_contexts, is_visual=True))
+        # The collision geometry is the rigid solver's alone, while visual meshes exist on both solvers.
+        rigid_context = self._rigid_solver.render_context
+        self._targets.extend(get_raycast_targets((rigid_context,), is_visual=False))
+        self._targets.extend(
+            get_raycast_targets((rigid_context, self._kinematic_solver.render_context), is_visual=True)
+        )
         self.update()
 
     def update(self) -> None:
@@ -277,7 +280,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         # Sensor world-pose scratch buffers filled per step from solver_groups and pose offsets
         self.raycaster_scratch = RaycasterScratch(sizes={"raycast_sensors": self.n_sensors, "envs": self.n_envs_})
         # The graph can update all poses only when it also casts the first target and every attachment is rigid.
-        rigid_solver = self._sim.rigid_solver
+        rigid_solver = self._raycast_context._rigid_solver
         self._pose_solver = None
         if len(self._raycast_context.targets) == 1 and all(
             group.solver is rigid_solver for group in self.solver_groups
