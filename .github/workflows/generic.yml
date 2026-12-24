@@ -104,8 +104,15 @@ jobs:
           pip install ".[dev,render,usd]" pytest-repeat
 
       - name: Repeat the sensor export and load test on Windows
+        env:
+          # Match the CPU thread count of one worker in the Windows suite
+          QD_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          NUMBA_NUM_THREADS: "1"
         run: >-
-          pytest --logical --dev --backend cpu --count=100 -x --max-worker-restart=0
+          pytest -n 0 --dev --backend cpu --count=100 -x
           tests/rigid/test_serialization.py::test_sensors_export_and_load
 
       # The image a mismatching snapshot test rendered
