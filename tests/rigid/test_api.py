@@ -769,18 +769,20 @@ def test_extended_broadcasting():
 @pytest.mark.parametrize("batch_links_info", [False, True])
 @pytest.mark.parametrize("batch_joints_info", [False, True])
 @pytest.mark.parametrize("batch_dofs_info", [False, True])
-def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol):
+def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, show_viewer, tol):
     INERTIA_RATIO = 2.0
+    SOL_PARAMS = (0.1, 0.5, 0.01, 0.9, 0.1, 0.1, 1.0)
 
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
-            enable_collision=False,
             batch_links_info=batch_links_info,
             batch_joints_info=batch_joints_info,
             batch_dofs_info=batch_dofs_info,
         ),
+        vis_options=gs.options.VisOptions(debug=True),
+        show_viewer=show_viewer,
     )
-    scene.add_entity(gs.morphs.Terrain())
+    scene.add_entity(gs.morphs.Plane())
     franka = scene.add_entity(
         gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
@@ -789,20 +791,38 @@ def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol)
     scene.build(n_envs=2)
     gs_s = scene.rigid_solver
 
-    links_info = gs_s.data_manager.dyn_info.links
-    entity_idx = links_info.entity_idx.to_numpy()
-    assert entity_idx.shape == ((12, 2) if batch_links_info else (12,))
+    # Identical environments must still step alike when some of their model parameters are batched.
+    scene.step()
+    qpos = franka.get_qpos()
+    assert_allclose(qpos[0], qpos[1], tol=tol)
 
-    joints_info = gs_s.data_manager.dyn_info.joints
-    pos = joints_info.pos.to_numpy()
-    assert pos.shape == ((10, 2, 3) if batch_joints_info else (10, 3))
+    joint = franka.joints[1]
+    params = joint.get_sol_params()
+    if batch_joints_info:
+        gs_s.set_sol_params(SOL_PARAMS, envs_idx=1, joints_idx=joint.idx)
+        assert_equal(joint.get_sol_params()[0], params[0])
+        assert_allclose(gs_s.get_sol_params(envs_idx=1, joints_idx=joint.idx), SOL_PARAMS, tol=tol)
+    else:
+        with pytest.raises(gs.GenesisException, match="shared constraint parameters"):
+            gs_s.set_sol_params(SOL_PARAMS, envs_idx=1, joints_idx=joint.idx)
+        assert_equal(joint.get_sol_params(), params)
 
-    dofs_info = gs_s.data_manager.dyn_info.dofs
-    act_gain = dofs_info.act_gain.to_numpy()
-    assert act_gain.shape == ((9, 2) if batch_dofs_info else (9,))
+    # Repeating a dof must keep both bounds from its last occurrence, including on the kernel path.
+    bounds = franka.get_dofs_force_range(dofs_idx_local=(0, 1))
+    franka.set_dofs_force_range(
+        (-1.0, -2.0, -3.0), (4.0, 5.0, 6.0), dofs_idx_local=(0, 1, 0), envs_idx=1 if batch_dofs_info else None
+    )
+    lower, upper = franka.get_dofs_force_range(dofs_idx_local=(0, 1))
+    if batch_dofs_info:
+        assert_equal((lower[0], upper[0]), (bounds[0][0], bounds[1][0]))
+        lower, upper = lower[1], upper[1]
+    else:
+        with pytest.raises(gs.GenesisException, match="non-batched dofs info"):
+            franka.set_dofs_damping(1.0, envs_idx=1)
+    assert_equal((lower, upper), ((-3.0, -2.0), (6.0, 5.0)))
 
-    # Give every environment its own configuration, so that picking the wrong one cannot go unnoticed.
-    franka.set_dofs_position(np.random.rand(2, franka.n_dofs))
+    # Give the two environments different configurations so picking the wrong one cannot go unnoticed.
+    franka.set_dofs_position(0.5, dofs_idx_local=1, envs_idx=1)
 
     # Links info only has an environment dimension when batched, so `envs_idx` must be rejected otherwise.
     if batch_links_info:
@@ -831,9 +851,13 @@ def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol)
         for accessor in (gs_s.get_links_mass, gs_s.get_links_COM, gs_s.get_links_inertia, gs_s.get_links_invweight):
             with pytest.raises(gs.GenesisException, match="cannot be specified for non-batched links info"):
                 accessor(envs_idx=1)
-        for setter in (gs_s.set_links_mass, gs_s.set_links_COM, gs_s.set_links_inertia):
+        for getter, setter in (
+            (gs_s.get_links_mass, gs_s.set_links_mass),
+            (gs_s.get_links_COM, gs_s.set_links_COM),
+            (gs_s.get_links_inertia, gs_s.set_links_inertia),
+        ):
             with pytest.raises(gs.GenesisException, match="cannot be specified for non-batched links info"):
-                setter(gs_s.get_links_mass()[1] if setter is gs_s.set_links_mass else 0.0, envs_idx=1)
+                setter(getter(), envs_idx=1)
         # A shared mass has nowhere to put a value of its own per environment.
         with pytest.raises(gs.GenesisException, match="batch_links_info"):
             franka.links[1].set_mass((1.0, 2.0))
@@ -863,33 +887,6 @@ def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol)
         with np.testing.assert_raises(AssertionError):
             assert_allclose(energy[0], energy[1], tol=gs.EPS)
         assert_allclose(get_energy(envs_idx=1), energy[1], tol=gs.EPS)
-
-
-@pytest.mark.slow  # ~200s
-@pytest.mark.required
-def test_info_batching(tol):
-    scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
-            batch_links_info=True,
-            batch_joints_info=True,
-            batch_dofs_info=True,
-        ),
-        show_viewer=False,
-        show_FPS=False,
-    )
-    plane = scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    robot = scene.add_entity(
-        gs.morphs.MJCF(
-            file="xml/franka_emika_panda/panda.xml",
-        ),
-    )
-    scene.build(n_envs=2)
-
-    scene.step()
-    qposs = robot.get_qpos()
-    assert_allclose(qposs[0], qposs[1], tol=tol)
 
 
 @pytest.mark.required
