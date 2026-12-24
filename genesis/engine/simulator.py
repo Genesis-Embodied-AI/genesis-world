@@ -732,10 +732,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """Whether the rigid solver alone advances the physics, which lets a step skip the coupling."""
         return self._rigid_only
 
-    def sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
+    def sanitize_envs_idx(self, envs_idx: IndexType | None, *, boolean_mask: bool = False) -> torch.Tensor:
         """Return the indices of the given parallel environments as a tensor, all of them if None.
 
         A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
+        A kernel that accepts a boolean mask can keep it with 'boolean_mask=True' to avoid a device synchronization.
         A scene without parallel environments takes no selection.
         """
         # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
@@ -746,14 +747,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if self.n_envs == 0:
             gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
 
-        if isinstance(envs_idx, slice):
-            if envs_idx.step is not None and envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
+        if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
+            # Torch views accept strided selections. Quadrants kernels require contiguous masks and indices.
             return self._envs_idx[envs_idx].contiguous()
-        if isinstance(envs_idx, range):
-            if envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
-            return self._envs_idx[envs_idx]
         if isinstance(envs_idx, (int, np.integer)):
             if not -self.n_envs <= envs_idx < self.n_envs:
                 gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
@@ -772,7 +768,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             ):
                 return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
 
-        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
+        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx", boolean_mask=boolean_mask)
 
     @property
     def render_context(self) -> RenderContext:

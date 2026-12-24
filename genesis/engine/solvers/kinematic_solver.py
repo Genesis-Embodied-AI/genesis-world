@@ -418,6 +418,7 @@ class KinematicSolver(Solver):
             kinematics_fn, velocity_fn = kernel_masked_forward_kinematics, kernel_masked_forward_velocity
         else:
             kinematics_fn, velocity_fn = kernel_forward_kinematics, kernel_forward_velocity
+        envs_idx = envs_idx.contiguous()
         kinematics_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
         velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
 

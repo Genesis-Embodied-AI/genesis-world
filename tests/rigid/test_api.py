@@ -749,6 +749,12 @@ def test_extended_broadcasting():
     entity.set_dofs_velocity(np.array(((2.0,) * 6, (1.0,) * 6))[::-1])
     assert_allclose(entity.get_dofs_velocity(), np.array([(1.0,) * 6, (2.0,) * 6]), tol=gs.EPS)
 
+    # Apply the mask in the entity's local frame before adding its offset in the solver.
+    dofs_mask = [False, False, True, False, False, True]
+    entity.set_dofs_velocity(5.0, dofs_idx_local=dofs_mask, envs_idx=(False, True))
+    assert_equal(entity.get_dofs_velocity(), [(1.0,) * 6, (2.0, 2.0, 5.0, 2.0, 2.0, 5.0)])
+    assert_equal(entity.get_dofs_velocity(dofs_idx_local=tuple(dofs_mask)), [(1.0, 1.0), (5.0, 5.0)])
+
 
 @pytest.mark.required("sparse")
 @pytest.mark.parametrize("batch_links_info", [False, True])
@@ -1681,6 +1687,9 @@ def test_reset(
         BOOL_MASK.repeat_interleave(repeats=2)[::2],
         torch.arange(len(BOOL_MASK), device=gs.device)[::2],
         slice(None, None, 2),
+        np.array([False, True, False, True])[::-1],
+        torch.tensor([True, False, True, False]),
+        torch.tensor([-4, -2]),
     ):
         scene.reset(state=fallen_state)
         scene.reset(state=init_state, envs_idx=envs_idx)

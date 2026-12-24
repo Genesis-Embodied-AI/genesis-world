@@ -501,12 +501,35 @@ def test_morph_orientation_offset_resolution():
         (range(-2, 1), (2, 3, 0)),
         (slice(-2, None), (2, 3)),
         (slice(-1, None, -1), (3, 2, 1, 0)),
-        (np.array((False, True, False, True)), (1, 3)),
-        (torch.tensor((False, True, False, True)), (1, 3)),
     ),
 )
 def test_sanitize_index(index, expected):
     assert_equal(sanitize_index(index, -1, 4, 0, "index"), expected)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    ("mask", "expected"),
+    (
+        ([False, True, False, True], (1, 3)),
+        (np.array((True, False, True, False))[::-1], (1, 3)),
+        (torch.tensor((False, False, True, True, False, False, True, True))[::2], (1, 3)),
+        (np.array([True]), (0,)),
+        ((False,), ()),
+    ),
+)
+def test_boolean_mask_preservation(mask, expected):
+    indices = sanitize_index(mask, -1, len(mask), 0, "index")
+    assert tuple(indices.shape) == (len(expected),)
+    if expected:
+        assert_equal(indices, expected)
+    selection = sanitize_index(mask, -1, len(mask), 0, "index", boolean_mask=True)
+    assert selection.dtype == torch.bool and selection.is_contiguous()
+    assert_equal(selection, mask)
+    (view_mask,) = indices_to_mask(mask)
+    assert_equal(view_mask, selection)
+    with pytest.raises(gs.GenesisException):
+        sanitize_index(mask, len(expected) + 1, len(mask), 0, "index", boolean_mask=True)
 
 
 @pytest.mark.required
@@ -806,6 +829,13 @@ def test_solver_state_change_trackers(show_viewer):
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
     assert eager_events[1] == (StateChange.GEOMETRY, [1])
     assert_equal(geometry_tracker.pull().envs, [False, True])
+
+    # Combining selections must leave the caller's mask untouched.
+    mask = torch.tensor([True, False], device=gs.device)
+    cube.set_pos([[0.0, 0.0, 1.0]], envs_idx=mask, zero_velocity=False)
+    cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
+    assert_equal(geometry_tracker.pull().envs, [True, True])
+    assert_equal(mask, [True, False])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)
@@ -1251,10 +1281,11 @@ def test_per_env_time(show_viewer, n_envs, tol):
     scene.reset(envs_idx=(0, 2))
     assert_allclose(scene.get_time(), [0.0, N_MORE_STEPS * DT, 0.0], tol=tol)
 
-    for _ in range(N_MORE_STEPS):
-        scene.step()
-    scene.reset(envs_idx=torch.tensor((False, True, False), device=gs.device))
-    assert_allclose(scene.get_time(), [N_MORE_STEPS * DT, 0.0, N_MORE_STEPS * DT], tol=tol)
+    for i, mask in enumerate((np.array([False, True, False]), torch.tensor([False, True, False], device=gs.device)), 1):
+        for _ in range(N_MORE_STEPS):
+            scene.step()
+        scene.reset(envs_idx=mask)
+        assert_allclose(scene.get_time(), [i * N_MORE_STEPS * DT, 0.0, i * N_MORE_STEPS * DT], tol=tol)
 
 
 @pytest.mark.required

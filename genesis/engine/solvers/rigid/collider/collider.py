@@ -1184,7 +1184,8 @@ class Collider:
                 torch.mps.synchronize()
             return
 
-        if is_bool_mask:
+        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
+        if envs_idx.dtype == torch.bool:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             kernel_masked_collider_reset(
@@ -1195,7 +1196,6 @@ class Collider:
                 self._solver.rigid_config,
             )
             return
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         kernel_collider_reset(envs_idx, self.collider_state, self._solver.rigid_config)
 
     # What it writes is no result, until the next detection or step computes it anew
@@ -1213,7 +1213,7 @@ class Collider:
         # A kernel wipes the live contacts alone, while views over the contact buffers would wipe every slot of them
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+        if envs_idx.dtype == torch.bool:
             fn = kernel_masked_collider_clear
         else:
             fn = kernel_collider_clear
@@ -1305,7 +1305,7 @@ class Collider:
         else:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-            kernel_masked_detection(envs_mask, *common_args)
+            kernel_masked_detection(envs_mask.contiguous(), *common_args)
         if not is_step:
             if was_all:
                 self._is_all_detected = True
