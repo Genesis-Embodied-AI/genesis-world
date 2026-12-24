@@ -1586,11 +1586,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if record is not None:
                     if gs.use_zerocopy:
                         is_updated = qd_to_torch(self.rigid_info.is_hibernated_mass_mat_updated, copy=False)
-                        assign_indexed_tensor(is_updated, indices_to_mask(record.envs_mask), False)
+                        assign_indexed_tensor(is_updated, indices_to_mask(record.envs), False)
                         if gs.backend == gs.metal:
                             torch.mps.synchronize()
                     else:
-                        envs_idx = self._envs_idx if record.envs_mask is None else self._envs_idx[record.envs_mask]
+                        envs_idx = self._envs_idx if record.envs is None else self._envs_idx[record.envs]
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED

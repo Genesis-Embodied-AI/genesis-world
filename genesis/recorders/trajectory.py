@@ -656,7 +656,7 @@ class _InfoRecorder:
             for source in sources:
                 record = model_record if source.tracker is None else source.tracker.pull()
                 if record is not None:
-                    dirty.append((source, record.envs_mask if source.stored_envs_axis is not None else None))
+                    dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
         dirty.extend((source, None) for source in self._untracked_sources)
 
         # Resolve all sparse env masks in one bulk host transfer rather than syncing per field via torch.nonzero

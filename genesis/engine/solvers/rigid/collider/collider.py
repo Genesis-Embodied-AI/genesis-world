@@ -1225,12 +1225,12 @@ class Collider:
         self._detected_contacts_cache.clear()
         self._is_all_contacts_valid = False
         if self._is_all_detected or self._detected_envs_mask is not None:
-            if record.envs_mask is None:
+            if record.envs is None:
                 self._detected_envs_mask = None
             elif self._is_all_detected:
-                self._detected_envs_mask = ~record.envs_mask
+                self._detected_envs_mask = ~record.envs
             else:
-                self._detected_envs_mask = self._detected_envs_mask & ~record.envs_mask
+                self._detected_envs_mask = self._detected_envs_mask & ~record.envs
             self._is_all_detected = False
         return record
 

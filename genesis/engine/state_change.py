@@ -116,7 +116,7 @@ class ChangeRecord:
         self._is_envs_mask_resolved = masks is None
 
     @property
-    def envs_mask(self) -> torch.Tensor | None:
+    def envs(self) -> torch.Tensor | None:
         """Whether the changes reached each environment, on the device, None for every environment.
 
         A scene without parallel environments counts as a single one.

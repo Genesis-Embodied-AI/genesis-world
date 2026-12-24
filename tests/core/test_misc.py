@@ -788,7 +788,7 @@ def test_solver_state_change_trackers(show_viewer):
     geometry_tracker = solver.changelog.track(StateChange.GEOMETRY)
     dynamics_tracker = solver.changelog.track(StateChange.DYNAMICS)
     assert geometry_tracker.is_modified()
-    assert geometry_tracker.pull().envs_mask is None
+    assert geometry_tracker.pull().envs is None
     dynamics_tracker.pull()
     assert not geometry_tracker.is_modified()
     assert geometry_tracker.pull() is None
@@ -798,14 +798,14 @@ def test_solver_state_change_trackers(show_viewer):
     assert not dynamics_tracker.is_modified()
     record = geometry_tracker.pull()
     assert record.changes == frozenset({StateChange.GEOMETRY})
-    assert record.envs_mask is None
+    assert record.envs is None
     assert dynamics_tracker.pull() is None
     assert geometry_tracker.pull() is None
 
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
     assert eager_events[1] == (StateChange.GEOMETRY, [1])
-    assert_equal(geometry_tracker.pull().envs_mask, [False, True])
+    assert_equal(geometry_tracker.pull().envs, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)
@@ -826,7 +826,7 @@ def test_solver_state_change_trackers(show_viewer):
     assert solver.changelog.is_modified(StateChange.GEOMETRY)
     scene.step()
     assert not solver.changelog.is_modified()
-    assert geometry_tracker.pull().envs_mask is None
+    assert geometry_tracker.pull().envs is None
     dynamics_tracker.pull()
 
     # The external wrench changes INPUT alone, and leaves the quantities derived from the state as they were
@@ -856,7 +856,7 @@ def test_solver_state_change_trackers(show_viewer):
     model_tracker = solver.changelog.track(StateChange.MODEL)
     model_tracker.pull()
     scene.reset()
-    assert geometry_tracker.pull().envs_mask is None
+    assert geometry_tracker.pull().envs is None
     assert model_tracker.pull() is None
 
 
@@ -956,7 +956,7 @@ def test_changelog_refresh():
 
     # Enabling the static branch on the same kernel records the GEOMETRY write and warm-start update
     kernel_optional_write(env_0, data, write_geom=True)
-    assert_equal(geom_tracker.pull().envs_mask, [True, False, False])
+    assert_equal(geom_tracker.pull().envs, [True, False, False])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
 
@@ -1127,7 +1127,7 @@ def test_changelog_refresh():
     scratch_tracker.pull()
     item_log.add(item_data.pos, envs_idx=[0])
     item_log.restore(is_modified=False)
-    assert scratch_tracker.pull().envs_mask is None
+    assert scratch_tracker.pull().envs is None
     item_log.refresh_states()
     assert not refreshed
     item_log.add(item_data.pos, envs_idx=[1])
@@ -1135,7 +1135,7 @@ def test_changelog_refresh():
     assert not refreshed
     item_log.refresh_states(policy=REFRESH_POLICY.TRACKED)
     assert len(refreshed) == 1
-    assert_equal(refreshed[0].envs_mask, [False, True, False])
+    assert_equal(refreshed[0].envs, [False, True, False])
 
 
 @pytest.mark.required
