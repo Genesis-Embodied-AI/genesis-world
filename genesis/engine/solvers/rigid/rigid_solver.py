@@ -714,7 +714,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_refresh = kernel_masked_forward_kinematics_links_geoms
         else:
             kernel_refresh = kernel_forward_kinematics_links_geoms
-        kernel_refresh(envs_idx.contiguous(), self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        kernel_refresh(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def _resolve_broadphase_traversal(self):
         if self._options.broadphase_traversal is not None:
@@ -2021,6 +2021,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         envs_idx : None | int | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        # Prepare the selection for the kernels before the state copy synchronizes Torch on Metal. The views
+        # still take the original selection.
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
         super().set_state(state, envs_idx)
         has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
@@ -2047,32 +2050,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     assign_indexed_tensor(view, envs_mask, value)
                 n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, transpose=True, copy=False)
                 assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        # All the kernels below accept masks and share the same selection.
-        kernel_envs_idx = self._sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
+        if gs.backend == gs.metal and (not gs.use_zerocopy or has_dynamic_constraints or self._use_hibernation):
+            torch.mps.synchronize()
         if has_dynamic_constraints:
             if gs.use_zerocopy:
                 # The launches of this call record their own writes alone, so a write through a view records itself,
                 # for the trackers of the model to see the reset (see 'ChangeLog.add')
                 self.changelog.add(self.dyn_info.equalities.n_dynamic_constraints, envs_idx=envs_idx)
             else:
-                is_masked = kernel_envs_idx.dtype == torch.bool
+                is_masked = envs_idx_.dtype == torch.bool
                 kernel_reset_constraints = (
                     kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
                 )
-                kernel_reset_constraints(kernel_envs_idx, self.dyn_info, self.rigid_config)
+                kernel_reset_constraints(envs_idx_, self.dyn_info, self.rigid_config)
             if envs_idx is None:
                 self._dynamic_constraints_tracker.pull()
         if self._use_hibernation and not gs.use_zerocopy:
             kernel_reset = (
-                kernel_masked_reset_hibernation if kernel_envs_idx.dtype == torch.bool else kernel_reset_hibernation
+                kernel_masked_reset_hibernation if envs_idx_.dtype == torch.bool else kernel_reset_hibernation
             )
             kernel_reset(
-                kernel_envs_idx, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
+                envs_idx_, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-        self.collider.clear(kernel_envs_idx, reset_warm_start=False)
-        self.constraint_solver.clear(envs_idx if gs.use_zerocopy else kernel_envs_idx)
+        self.collider.clear(envs_idx_, reset_warm_start=False)
+        self.constraint_solver.clear(envs_idx if gs.use_zerocopy else envs_idx_)
         self._restart()
 
     @property

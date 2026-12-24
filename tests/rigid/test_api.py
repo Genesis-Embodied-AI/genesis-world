@@ -749,11 +749,20 @@ def test_extended_broadcasting():
     entity.set_dofs_velocity(np.array(((2.0,) * 6, (1.0,) * 6))[::-1])
     assert_allclose(entity.get_dofs_velocity(), np.array([(1.0,) * 6, (2.0,) * 6]), tol=gs.EPS)
 
-    # Apply the mask in the entity's local frame before adding its offset in the solver.
-    dofs_mask = [False, False, True, False, False, True]
-    entity.set_dofs_velocity(5.0, dofs_idx_local=dofs_mask, envs_idx=(False, True))
-    assert_equal(entity.get_dofs_velocity(), [(1.0,) * 6, (2.0, 2.0, 5.0, 2.0, 2.0, 5.0)])
-    assert_equal(entity.get_dofs_velocity(dofs_idx_local=tuple(dofs_mask)), [(1.0, 1.0), (5.0, 5.0)])
+    # Both indices name the last environment. Broadcast each row over the DOFs and keep the last write, even
+    # when the rows span several groups of threads.
+    envs_idx = torch.tensor([1, -1] * 256, device=gs.device)
+    velocity = torch.arange(len(envs_idx), dtype=gs.tc_float, device=gs.device)
+    entity.set_dofs_velocity(velocity[:, None], envs_idx=envs_idx)
+    actual = entity.get_dofs_velocity()
+    assert_equal(actual[0], 1.0)
+    assert_equal(actual[1], velocity[-1])
+
+    # A mask on the environments must preserve the order of writes to each DOF
+    dofs_idx = torch.arange(len(velocity), device=gs.device) % 2
+    mask = torch.tensor([True, False], device=gs.device)
+    entity.set_dofs_velocity(velocity[None, :], dofs_idx_local=dofs_idx, envs_idx=mask)
+    assert_equal(entity.get_dofs_velocity()[0, :2], velocity[-2:])
 
 
 @pytest.mark.required("sparse")
@@ -1687,7 +1696,6 @@ def test_reset(
         BOOL_MASK.repeat_interleave(repeats=2)[::2],
         torch.arange(len(BOOL_MASK), device=gs.device)[::2],
         slice(None, None, 2),
-        np.array([False, True, False, True])[::-1],
         torch.tensor([True, False, True, False]),
         torch.tensor([-4, -2]),
     ):

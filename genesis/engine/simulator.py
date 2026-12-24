@@ -747,8 +747,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if self.n_envs == 0:
             gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
 
+        if (
+            isinstance(envs_idx, torch.Tensor)
+            and envs_idx.ndim == 1
+            and envs_idx.dtype in (torch.int32, torch.int64)
+            and envs_idx.device == gs.device
+        ):
+            # Gathering the environment numbers wraps negative indices and produces contiguous indices in one launch
+            return self._envs_idx[envs_idx]
         if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
-            # Torch views accept strided selections. Quadrants kernels require contiguous masks and indices.
+            # A stepped slice creates a strided Torch view, but Quadrants kernels require contiguous indices
             return self._envs_idx[envs_idx].contiguous()
         if isinstance(envs_idx, (int, np.integer)):
             if not -self.n_envs <= envs_idx < self.n_envs:

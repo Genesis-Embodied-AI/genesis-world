@@ -361,15 +361,13 @@ def _selections_mask(
 
     The mask is of torch booleans, which the refreshes tell from indices by its dtype.
     """
-    # A single mask needs no copy. Accumulate any further selections in a separate buffer.
+    # A single mask can be reused, but the union of several selections must leave the caller's mask untouched
     envs_is_changed = None
     for selection in selections:
         envs_idx = selection.envs_idx if isinstance(selection, Selection) else selection
         if envs_idx is None:
             return None
         (envs_mask,) = indices_to_mask(envs_idx)
-        if isinstance(envs_mask, torch.Tensor) and envs_mask.device != true.device:
-            envs_mask = envs_mask.to(device=true.device)
         if envs_is_changed is None:
             if isinstance(envs_mask, torch.Tensor) and envs_mask.dtype == torch.bool:
                 if base_mask is not None:
@@ -382,14 +380,17 @@ def _selections_mask(
                 envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
             else:
                 envs_is_changed = base_mask.clone()
-        # Writing a scalar through an index tensor would synchronize the device.
+        # Writing a scalar through an index tensor would synchronize the device
         if not isinstance(envs_mask, torch.Tensor):
             envs_is_changed[envs_mask] = True
         elif envs_mask.dtype == torch.bool:
             envs_is_changed |= envs_mask
         else:
             envs_is_changed.index_put_((envs_mask,), true)
-    return base_mask if envs_is_changed is None else envs_is_changed
+    # A refresh kernel needs a contiguous mask before the Torch stream is synchronized on Metal
+    if envs_is_changed is None and base_mask is not None:
+        return base_mask.contiguous()
+    return envs_is_changed
 
 
 class _LogMark:

@@ -263,14 +263,14 @@ class ConstraintSolver:
                 torch.mps.synchronize()
             return
 
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
-        reset_fn = (
-            kernel_masked_constraint_solver_reset if envs_idx.dtype == torch.bool else kernel_constraint_solver_reset
-        )
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+            reset_fn = kernel_masked_constraint_solver_reset
+        else:
+            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
         reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
-    def clear(self, envs_idx):
-        """Remove the selected constraint rows, leaving their warm start intact. The kernel takes sanitized indices."""
+    def clear(self, envs_idx=None):
+        """Remove the constraint rows of the environments 'envs_idx' (None for all of them), their warm start aside."""
 
         if gs.use_zerocopy:
             envs_mask = indices_to_mask(envs_idx)
@@ -282,6 +282,8 @@ class ConstraintSolver:
                 torch.mps.synchronize()
             return
 
+        if not isinstance(envs_idx, torch.Tensor):
+            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if envs_idx.dtype == torch.bool:
             fn = kernel_masked_constraint_solver_clear
         else:

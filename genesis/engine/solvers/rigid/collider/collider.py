@@ -1184,8 +1184,7 @@ class Collider:
                 torch.mps.synchronize()
             return
 
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
-        if envs_idx.dtype == torch.bool:
+        if is_bool_mask:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             kernel_masked_collider_reset(
@@ -1196,6 +1195,7 @@ class Collider:
                 self._solver.rigid_config,
             )
             return
+        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         kernel_collider_reset(envs_idx, self.collider_state, self._solver.rigid_config)
 
     # What it writes is no result, until the next detection or step computes it anew
@@ -1213,7 +1213,7 @@ class Collider:
         # A kernel wipes the live contacts alone, while views over the contact buffers would wipe every slot of them
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        if envs_idx.dtype == torch.bool:
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
             fn = kernel_masked_collider_clear
         else:
             fn = kernel_collider_clear
@@ -1267,11 +1267,12 @@ class Collider:
                     or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_selection=envs_idx)
                     is envs_idx
                 )
-                if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-                    envs_mask = envs_idx.to(device=gs.device)
+                envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
+                if envs_idx_.dtype == torch.bool:
+                    envs_mask = envs_idx_
                 else:
                     envs_mask = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
-                    assign_indexed_tensor(envs_mask, (self._solver.sim.sanitize_envs_idx(envs_idx),), True)
+                    assign_indexed_tensor(envs_mask, (envs_idx_,), True)
             if self._detected_envs_mask is not None and not is_recording_launches():
                 envs_mask = ~self._detected_envs_mask if was_all else envs_mask & ~self._detected_envs_mask
         common_args = (
@@ -1305,7 +1306,7 @@ class Collider:
         else:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-            kernel_masked_detection(envs_mask.contiguous(), *common_args)
+            kernel_masked_detection(envs_mask, *common_args)
         if not is_step:
             if was_all:
                 self._is_all_detected = True

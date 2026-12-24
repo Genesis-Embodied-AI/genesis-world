@@ -8,7 +8,7 @@ import genesis as gs
 from genesis.engine.materials.base import Material
 from genesis.options.surfaces import Surface
 from genesis.repr_base import RBC
-from genesis.utils.misc import BuildableMixin, normalize_host_index
+from genesis.utils.misc import BuildableMixin
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
@@ -209,8 +209,6 @@ class Entity(BuildableMixin, RBC):
         return self._scene.read_sensors(envs_idx, self._idx, is_ground_truth)
 
     def _get_global_idx(self, idx_local, idx_local_max, idx_global_start=0, *, unsafe=False, batched_idx=False):
-        if isinstance(idx_local, (list, tuple, np.ndarray)):
-            idx_local = normalize_host_index(idx_local)
         if idx_local is None:
             idx_global = range(idx_global_start, idx_local_max + idx_global_start)
         elif isinstance(idx_local, (int, np.integer)):
@@ -241,7 +239,11 @@ class Entity(BuildableMixin, RBC):
                 )
             if isinstance(idx_global, range) and idx_global.step < 0:
                 idx_global = tuple(idx_global)
-        elif isinstance(idx_local, (list, tuple)) and not (batched_idx and np.ndim(idx_local) == 2):
+        elif (
+            isinstance(idx_local, (list, tuple))
+            and not (idx_local and isinstance(idx_local[0], (bool, np.bool_)))
+            and not (batched_idx and np.ndim(idx_local) == 2)
+        ):
             try:
                 idx_global = [
                     i + idx_global_start + (idx_local_max if -idx_local_max <= i < 0 else 0) for i in idx_local
