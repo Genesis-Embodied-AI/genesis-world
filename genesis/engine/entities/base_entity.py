@@ -239,7 +239,11 @@ class Entity(BuildableMixin, RBC):
                 )
             if isinstance(idx_global, range) and idx_global.step < 0:
                 idx_global = tuple(idx_global)
-        elif isinstance(idx_local, (list, tuple)) and not (batched_idx and np.ndim(idx_local) == 2):
+        elif (
+            isinstance(idx_local, (list, tuple))
+            and not (idx_local and isinstance(idx_local[0], (bool, np.bool_)))
+            and not (batched_idx and np.ndim(idx_local) == 2)
+        ):
             try:
                 idx_global = [
                     i + idx_global_start + (idx_local_max if -idx_local_max <= i < 0 else 0) for i in idx_local
@@ -259,14 +263,24 @@ class Entity(BuildableMixin, RBC):
                     is_negative_wrap_required = idx_local.dtype.is_signed
                     where = torch.where
             elif isinstance(idx_local, np.ndarray):
-                if np.issubdtype(idx_local.dtype, np.bool_):
+                if idx_local.dtype == np.bool_:
                     if idx_local.shape != (idx_local_max,):
                         gs.raise_exception(f"Boolean masks for `idx_local` must have shape ({idx_local_max},).")
                     idx_local, *_ = np.where(idx_local)
                     is_negative_wrap_required = False
-                else:
-                    is_negative_wrap_required = not np.issubdtype(idx_local.dtype, np.unsignedinteger)
+                elif idx_local.dtype.kind in ("i", "u", "f"):
+                    if idx_local.dtype.kind == "f":
+                        in_range = (-idx_local_max <= idx_local) & (idx_local < idx_local_max)
+                        if not (in_range & (idx_local == np.trunc(idx_local))).all():
+                            gs.raise_exception(
+                                f"Expecting integer indices in [{-idx_local_max}, {idx_local_max}) for `idx_local`."
+                            )
+                        # Add offsets in integer arithmetic. A single index becomes a slice and Torch fills take int64.
+                        idx_local = idx_local.astype(np.int64)
+                    is_negative_wrap_required = idx_local.dtype.kind != "u"
                     where = np.where
+                else:
+                    gs.raise_exception("Expecting a sequence of integers for `idx_local`.")
             else:
                 gs.raise_exception("Expecting integer indices for `idx_local`.")
             if is_negative_wrap_required:
