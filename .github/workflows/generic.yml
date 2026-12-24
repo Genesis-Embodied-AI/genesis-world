@@ -106,12 +106,7 @@ jobs:
       - name: Replay the tests preceding the Windows sensor crash
         shell: bash
         env:
-          # Match the CPU thread count of one worker in the Windows suite
-          QD_NUM_THREADS: "1"
-          OMP_NUM_THREADS: "1"
-          OPENBLAS_NUM_THREADS: "1"
-          MKL_NUM_THREADS: "1"
-          NUMBA_NUM_THREADS: "1"
+          MSYS2_ARG_CONV_EXCL: "--tx="
         run: |
           # The same 35 tests passed on the failing worker before both sensor export crashes.
           cat > sensor-order.txt <<'EOF'
@@ -152,9 +147,16 @@ jobs:
           tests/rigid/test_serialization.py::test_trajectory_sparse_model_updates
           tests/rigid/test_serialization.py::test_sensors_export_and_load
           EOF
+          # The suite groups every fourth test together on four workers. Interleave the four groups to restore the log order.
+          split -l 9 sensor-order.txt group-
+          paste -d '\n' group-* > parallel-order.txt
+          # Give each worker a separate Quadrants cache to prevent concurrent writes to the same entry on Windows.
           for attempt in 1 2 3; do
             echo "Replay $attempt"
-            pytest -n 0 --dev --backend cpu -x @sensor-order.txt
+            pytest -o addopts="" -v -x --import-mode=importlib --logical --dev --backend cpu \
+              --timeout=1200 -m "not (benchmarks or examples)" \
+              --dist=each --max-worker-restart=0 --tx=popen//env:QD_OFFLINE_CACHE_FILE_PATH=.cache/qd-{0..3} \
+              @parallel-order.txt
           done
 
       # The image a mismatching snapshot test rendered
