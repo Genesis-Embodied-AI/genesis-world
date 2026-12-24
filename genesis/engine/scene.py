@@ -1105,17 +1105,18 @@ class Scene(BuildableMixin, RBC):
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        if state is not None and not isinstance(state, SimState):
+            gs.raise_exception("`state` must be a SimState object.")
+        self._sim._check_envs_idx(envs_idx)
         gs.logger.debug(f"Resetting Scene ~~~<{self._uid}>~~~.")
         # The recorders finish the run first: a reset of the whole scene records the state it leaves behind, and a file
         # rotated on reset ends with it.
         if envs_idx is None:
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
+        self._reset(self._init_state if state is None else state, envs_idx=envs_idx)
         if state is not None:
-            if not isinstance(state, SimState):
-                gs.raise_exception("`state` must be a SimState object.")
             self._init_state = state
-        self._reset(self._init_state, envs_idx=envs_idx)
 
     def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
