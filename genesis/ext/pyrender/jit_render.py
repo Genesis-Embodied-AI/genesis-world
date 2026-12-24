@@ -48,24 +48,16 @@ CUBE_MAP_FACES_ROT = np.stack(
     (np.cross(_CUBE_MAP_FACES_UP, -_CUBE_MAP_FACES_DIR), _CUBE_MAP_FACES_UP, -_CUBE_MAP_FACES_DIR), axis=1
 )
 
-# The transform from the frame of a spot light to the clip space of each of the maps covering a wide cone, up to the
-# half space in front of the light. The maps look along the three edges of a cube that meet at the corner on the light,
-# the diagonal of the cube being the axis of the cone. In the frame of these edges, the point (x, y, z) belongs to the
-# map of its largest coordinate, and x + y + z >= 0 in front of the light. So the ratios of the other coordinates to the
-# largest one lie in [-2, 1], which each map covers with a margin for the filters (see 'inside' in mesh.frag). A cube
-# map would cover the cone too, with twice as many maps.
-_SPOT_WIDE_EDGES = np.array(
+# The directions, in the frame of a spot light, that the maps covering a wide cone look along: the three edges of a cube
+# that meet at the corner on the light, the diagonal of the cube being the axis of the cone. In the frame of these
+# edges, the point (x, y, z) belongs to the map of its largest coordinate. The ratios of its other coordinates to that
+# one are at most 1, and at least -2 in front of the light, where x + y + z >= 0. A cube map takes twice as many maps.
+SPOT_WIDE_EDGES = np.array(
     [
         [np.sqrt(2.0 / 3.0) * np.cos(angle), np.sqrt(2.0 / 3.0) * np.sin(angle), -np.sqrt(1.0 / 3.0)]
         for angle in np.linspace(0.0, 2.0 * np.pi, N_SPOT_WIDE_MAPS, endpoint=False)
     ]
 )
-SPOT_WIDE_MAPS = np.zeros((N_SPOT_WIDE_MAPS, 4, 4))
-SPOT_WIDE_MAPS[:, 0, :3] = (np.roll(_SPOT_WIDE_EDGES, -1, axis=0) + 0.5 * _SPOT_WIDE_EDGES) / 1.51
-SPOT_WIDE_MAPS[:, 1, :3] = (np.roll(_SPOT_WIDE_EDGES, 1, axis=0) + 0.5 * _SPOT_WIDE_EDGES) / 1.51
-SPOT_WIDE_MAPS[:, 2, :3] = _SPOT_WIDE_EDGES
-SPOT_WIDE_MAPS[:, 2, 3] = -2.0 * SHADOW_NEAR
-SPOT_WIDE_MAPS[:, 3, :3] = _SPOT_WIDE_EDGES
 
 
 class PassPrograms(NamedTuple):
@@ -792,7 +784,18 @@ class JITRenderer:
                 self.lights_matrix[:, i] = P @ faces_view
                 continue
             if light.n_shadow_maps > 1:
-                self.lights_matrix[:, i, : light.n_shadow_maps] = SPOT_WIDE_MAPS @ gu.inv_T(poses)[:, None]
+                # Each map spans the ratios of 'SPOT_WIDE_EDGES' that the cone reaches, with a margin for the filters.
+                # The lowest one, r, is on the edge of the cone where the other ratio is 1, so that the cosine of the
+                # angle of the cone is (2 + r) / sqrt(3 * (2 + r^2)).
+                k = 3.0 * np.cos(light.outer_cone_angle) ** 2
+                ratio_min = 2.0 * (k - 2.0) / (2.0 + np.sqrt(k * (6.0 - 2.0 * k)))
+                ratio_mid, ratio_half = 0.5 * (1.0 + ratio_min), 0.5 * 1.01 * (1.0 - ratio_min)
+                matrices = np.zeros((N_SPOT_WIDE_MAPS, 4, 4))
+                matrices[:, 0, :3] = (np.roll(SPOT_WIDE_EDGES, -1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / ratio_half
+                matrices[:, 1, :3] = (np.roll(SPOT_WIDE_EDGES, 1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / ratio_half
+                matrices[:, 2:, :3] = SPOT_WIDE_EDGES[:, None]
+                matrices[:, 2, 3] = -2.0 * SHADOW_NEAR
+                self.lights_matrix[:, i, : light.n_shadow_maps] = matrices @ gu.inv_T(poses)[:, None]
                 continue
             if isinstance(light, SpotLight):
                 # The map sees the cone with a margin for the filters (see 'inside' in mesh.frag)

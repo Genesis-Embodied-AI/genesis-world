@@ -3140,6 +3140,13 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
                 pos=POS,
                 quat=QUAT,
             ),
+            # A cone whose edge comes close to the wall
+            gs.lights.SpotLight(
+                intensity=5.0,
+                inner_angle=61.0,
+                outer_angle=62.0,
+                pos=POS,
+            ),
             # A bulb a few centimeters away from the bar
             gs.lights.PointLight(
                 intensity=2.0,

@@ -27,13 +27,15 @@ DIRECTIONAL_SHADOW_TEX_SZ = 4096
 POINT_SHADOW_TEX_SZ = 2048
 """The width and height of each face of the shadow cube map of a point light, in texels."""
 SPOT_SHADOW_TEX_SZ = 2048
-"""The width and height of each shadow map of a spot light, in texels."""
+"""The width and height of each shadow map of a spot light, in texels. The single map of a cone opening past 45 degrees
+is larger, so that its texels stay as fine (see 'SpotLight' in light.py)."""
 SPOT_SINGLE_MAP_MAX_ANGLE = 60.0
-"""The angle between the axis and the edge of the widest cone that a single shadow map covers, in degrees. The texels of
-a map widen without bound as its cone opens to half a turn, so a wider cone takes several maps."""
+"""The angle between the axis and the edge of the widest cone that a single shadow map covers, in degrees. A map of fine
+texels grows without bound as its cone opens to half a turn. At this angle it is as large as the maps of a wider cone
+together, which take one draw each."""
 N_SPOT_WIDE_MAPS = 3
 """The number of shadow maps covering a wider cone, side by side in one texture. The geometry of the maps fixes it (see
-'SPOT_WIDE_MAPS' in jit_render.py)."""
+'SPOT_WIDE_EDGES' in jit_render.py)."""
 SHADOW_NEAR = 0.001
 """The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
 fragments write their own depth (see mesh_depth.frag)."""

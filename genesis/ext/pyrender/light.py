@@ -194,9 +194,13 @@ class SpotLight(Light):
         self.n_shadow_maps = 1 if outer_cone_angle <= np.deg2rad(SPOT_SINGLE_MAP_MAX_ANGLE) else N_SPOT_WIDE_MAPS
 
     def generate_shadow_texture(self):
+        size = SPOT_SHADOW_TEX_SZ
+        if self.n_shadow_maps == 1:
+            # The width that a map covers grows as the tangent of the angle of the cone
+            size = int(np.ceil(size * max(np.tan(self.outer_cone_angle), 1.0)))
         self.shadow_texture = Texture(
-            width=self.n_shadow_maps * SPOT_SHADOW_TEX_SZ,
-            height=SPOT_SHADOW_TEX_SZ,
+            width=self.n_shadow_maps * size,
+            height=size,
             source_channels=TexChannels.DEPTH,
             data_format=GL_FLOAT,
         )
