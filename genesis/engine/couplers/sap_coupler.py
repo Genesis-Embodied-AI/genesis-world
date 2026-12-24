@@ -537,7 +537,9 @@ class SAPLaggedFriction(Data, kind=DataKind.STATE):
 
     n_contacts: qd.Tensor = field(int, shape=(ENVS,))
     # Sorted keys of the contact pairs, and the normal impulse of each
-    key: qd.Tensor = field(qd.u64, shape=(SAP_CONTACTS, ENVS))
+    # FIXME: quadrants#1288 - Use u64 once Quadrants can expose it to Torch by zero-copy. Casting to i64 on write
+    # and lookup preserves the sort order because all keys in an environment share their high bit.
+    key: qd.Tensor = field(qd.i64, shape=(SAP_CONTACTS, ENVS))
     normal_impulse: qd.Tensor = field(float, shape=(SAP_CONTACTS, ENVS))
 
 
@@ -1180,7 +1182,7 @@ def func_inverse_psd6(A: qd.types.matrix(6, 6), pivot_rtol: float):
     for j in qd.static(range(6)):
         pivot = A[j, j]
         for k in qd.static(range(j)):
-            pivot = pivot - L[j, k] * L[j, k]
+            pivot = pivot - L[j, k] ** 2
         if pivot > pivot_rtol * A[j, j]:
             L[j, j] = qd.sqrt(pivot)
             for i in qd.static(range(j + 1, 6)):
@@ -2640,8 +2642,9 @@ def kernel_compute_regularization(
         # the last solve of each environment sort by key (see kernel_update_vel), which a binary search looks up.
         env_shift = qd.u64(sap_info.constraints_env_shift[None])
         for i_key in range(sap_state.constraint_order.n_constraints_batch[None]):
-            key = sap_state.constraint_order.key[i_key]
-            i_b = qd.cast(key >> env_shift, gs.qd_int)
+            batch_key = sap_state.constraint_order.key[i_key]
+            i_b = qd.cast(batch_key >> env_shift, gs.qd_int)
+            key = qd.i64(batch_key)
             j_key_lo = 0
             j_key_hi = lagged_friction.n_contacts[i_b]
             for _ in range(32):
@@ -2745,7 +2748,7 @@ def kernel_update_vel(
             for i_h, handler in qd.static(enumerate(contact_handlers)):
                 if sap_info.handlers_slot_start[i_h] <= i_con and i_con < sap_info.handlers_slot_start[i_h + 1]:
                     i_con_ = i_con - sap_info.handlers_slot_start[i_h]
-                    lagged_friction.key[i_key_, i_b] = key
+                    lagged_friction.key[i_key_, i_b] = qd.i64(key)
                     lagged_friction.normal_impulse[i_key_, i_b] = handler.func_normal_impulse(i_con_)
 
 
@@ -4226,8 +4229,7 @@ def func_compute_fem_vertex(
         z = sap_state.fem_vertices.z[i_v, i_b]
         if is_free:
             sol = sap_state.fem_coarse.sol[i_e, i_b]
-            c_lin = qd.Vector([sol[0], sol[1], sol[2]])
-            c_ang = qd.Vector([sol[3], sol[4], sol[5]])
+            c_lin, c_ang = sol[:3], sol[3:]
             z = z + c_lin + c_ang.cross(offset)
         p = z + sap_state.envs.beta[i_b] * sap_state.fem_vertices.p[i_v, i_b]
         sap_state.fem_vertices.p[i_v, i_b] = p
@@ -4331,7 +4333,7 @@ def func_invert_rigid_hessian(
                 for k_d in range(i_d_start, j_d):
                     i_inv_k = sap_info.dofs_hessian_inv_start[k_d]
                     L_jk = sap_state.rigid_hessian[i_inv_k + j_d, i_b]
-                    pivot = pivot - L_jk * L_jk * sap_state.rigid_hessian[i_inv_k + k_d, i_b]
+                    pivot = pivot - L_jk**2 * sap_state.rigid_hessian[i_inv_k + k_d, i_b]
                 sap_state.rigid_hessian[i_inv_j + j_d, i_b] = pivot
                 for i_d in range(j_d + 1, i_d_end):
                     L_ij = sap_state.rigid_hessian[i_inv_j + i_d, i_b]

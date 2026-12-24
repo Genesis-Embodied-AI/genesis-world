@@ -4,18 +4,21 @@ import sys
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import av
+from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGetBufferSubData
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.ext.pyrender import OffscreenRenderer, Primitive
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.video_encoder import VideoEncoder
 
-from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER
+from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER, TOL_SINGLE
 from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
 from ..utils.misc import get_masks_mean_color, get_shown_color
 from .conftest import RENDERER_TYPE, build_planes_scene
@@ -201,7 +204,7 @@ def test_emissive_composites(base_plus_emissive_glb, show_viewer, renderer):
 
 
 @pytest.mark.required
-def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewer, png_snapshot):
+def test_dynamic_texture(base_plus_emissive_glb, translucent_box_mesh, show_viewer, png_snapshot):
     RED = (1.0, 0.0, 0.0)
     GREEN = (0.0, 1.0, 0.0)
     BLUE = (0.0, 0.0, 1.0)
@@ -281,8 +284,8 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
     )
     # An asset whose texture is translucent, out of view
     translucent_box = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(0.0, 40.0, 0.0),
             fixed=True,
         ),
@@ -368,7 +371,7 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_viewer):
+def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_mesh, show_viewer):
     RED = (1.0, 0.0, 0.0)
     GREEN = (0.0, 1.0, 0.0)
     BLUE = (0.0, 0.0, 1.0)
@@ -457,16 +460,16 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
         ),
     )
     block = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(5.0, 0.0, 0.3),
         ),
         material=gs.materials.FEM.Elastic(),
         surface=deformable_surface,
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
+        morph=gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(6.0, 0.0, 0.3),
         ),
         material=gs.materials.PBD.Elastic(),
@@ -532,7 +535,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
 
 
 @pytest.mark.required
-def test_surface_metallic_roughness(glossy_quad_obj, show_viewer):
+def test_surface_metallic_roughness(glossy_quad_mesh, show_viewer):
     GRAY = (0.3, 0.3, 0.3)
     HALF = (0.5, 0.5, 0.5)
     EMISSION = 0.02
@@ -589,8 +592,8 @@ def test_surface_metallic_roughness(glossy_quad_obj, show_viewer):
         show_viewer=show_viewer,
     )
     quad = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=glossy_quad_obj,
+        morph=gs.morphs.MeshSet(
+            files=(glossy_quad_mesh,),
             pos=(5.625, 0.0, 0.0),
             fixed=True,
         ),
@@ -2238,16 +2241,17 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_rasterizer_offset_mesh_rotation(renderer, n_envs, offset_box_obj):
+def test_rasterizer_offset_mesh_rotation(renderer, n_envs):
     scene = gs.Scene(
         renderer=renderer,
         show_viewer=False,
     )
+    box = trimesh.creation.box(extents=(0.2, 0.2, 0.2)).apply_translation((1.0, 0.0, 0.0))
     # The box stands 1 m from the origin of its mesh, so a quarter turn about the vertical axis moves it onto the y
     # axis. The camera frames it there, far from where it would stand unturned.
     scene.add_entity(
-        gs.morphs.Mesh(
-            file=offset_box_obj,
+        gs.morphs.MeshSet(
+            files=(box,),
             euler=(0.0, 0.0, 90.0),
             fixed=True,
         ),
@@ -2384,7 +2388,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
 @pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
 def test_surface_opacity_and_transmission(
-    alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_obj, renderer, show_viewer
+    alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_mesh, renderer, show_viewer
 ):
     # Alphas that 8-bit texels store exactly, so that every source gives the same opacity
     RED = (1.0, 0.0, 0.0, red_alpha_u8 / 255)
@@ -2493,16 +2497,16 @@ def test_surface_opacity_and_transmission(
     )
     # Same size and lined up along the axis the camera sits on, so that the nearer one covers the farther one
     red = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(0.6, 0.0, 0.5),
             scale=0.5,
         ),
         surface=surfaces[0],
     )
     blue = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=(-0.6, 0.0, 0.5),
             scale=0.5,
         ),
@@ -2529,8 +2533,8 @@ def test_surface_opacity_and_transmission(
         )
     )
     occluder = scene.add_entity(
-        gs.morphs.Mesh(
-            file=translucent_box_obj,
+        gs.morphs.MeshSet(
+            files=(translucent_box_mesh,),
             pos=PARKED,
             scale=0.5,
         ),
@@ -2637,6 +2641,68 @@ def test_surface_opacity_and_transmission(
     f0 = ((glass.surface.ior - 1.0) / (glass.surface.ior + 1.0)) ** 2
     transmitted = ((1.0 - f0) * GLASS_LINEAR) ** 2
     assert_allclose((floor_lit - floor_glass) / (floor_lit - floor_dark), 1.0 - transmitted, atol=0.02)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("debug", [False, True])
+def test_debug_view_transparency(debug, renderer, show_viewer):
+    OPACITY = 0.7
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            background_color=(0.0, 0.0, 0.0),
+            shadow=False,
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    slab = scene.add_entity(
+        gs.morphs.Box(
+            fixed=True,
+            size=(0.4, 0.75, 0.2),
+        ),
+    )
+    cube = scene.add_entity(
+        spec=gs.entities.Rigid(
+            morph=gs.morphs.Box(
+                pos=(0.0, 0.0, 0.05),
+                fixed=True,
+                size=(0.1, 0.1, 0.1),
+            ),
+            surface=gs.surfaces.Default(
+                color=(1.0, 0.0, 0.0),
+                opacity=OPACITY,
+            ),
+            vis=gs.options.EntityVisOptions(
+                debug=debug,
+            ),
+        ),
+    )
+    cam = scene.add_camera(res=(64, 64), pos=(0.0, -1.0, 0.45), lookat=(0.0, 0.0, 0.05), fov=45, debug=True)
+    scene.build()
+
+    # Sliding the slab underneath the cube reverses their centre depths without changing which surface is in front.
+    colors = []
+    for y in (-0.1, 0.1):
+        slab.set_pos((0.0, y, -0.1))
+        colors.append(tensor_to_array(cam.render()[0])[30:34, 30:34])
+    assert_equal(colors[0], colors[1])
+
+    # The cube must also remain visible inside the translucent collision mesh.
+    slab.set_pos((0.0, 0.1, 0.05))
+    nested = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    cube.set_pos((1.0, 0.0, 0.05))
+    slab_only = tensor_to_array(cam.render()[0])[30:34, 30:34]
+    assert (nested != slab_only).any(axis=-1).all()
+    if not debug:
+        assert (colors[0][..., :1] > colors[0][..., 1:]).all()
+        slab.set_pos((0.0, 0.1, -0.1))
+        behind = tensor_to_array(cam.render()[0])[30:34, 30:34]
+        # The rasterizer rounds the composited colour to the nearest 8-bit value.
+        assert_allclose(colors[0], (255 * OPACITY, 0, 0) + (1 - OPACITY) * behind, atol=1)
 
 
 @pytest.mark.required
@@ -2863,6 +2929,60 @@ def test_glass_tint(renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("transmission", [False, True])
+def test_double_sided_opacity(transmission, renderer, show_viewer):
+    OPACITY = 128 / 255
+    BLUE = (0.0, 0.0, 1.0)
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            shadow=False,
+            background_color=(0.0, 0.0, 0.0),
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            fixed=True,
+            size=(0.5, 0.5, 0.5),
+        ),
+        surface=gs.surfaces.Default(color=(1.0, 1.0, 1.0), double_sided=True, opacity=OPACITY),
+    )
+    # The inner box is closer to one camera and farther from the other, while staying inside the white box.
+    scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.05, 0.0, 0.0),
+            collision=False,
+            fixed=True,
+            size=(0.2, 0.2, 0.2),
+        ),
+        surface=gs.surfaces.Water(color=BLUE) if transmission else gs.surfaces.Default(color=BLUE, opacity=OPACITY),
+    )
+    # Opposite views exchange the near and far faces without changing the order of the mesh triangles.
+    # A debug camera showing the visual meshes must blend their surfaces just like a regular camera.
+    cameras = [
+        scene.add_camera(res=(64, 64), pos=(x, 0.0, 0.0), lookat=(0.0, 0.0, 0.0), fov=30, debug=debug)
+        for x, debug in ((-2.0, False), (2.0, True))
+    ]
+    scene.build()
+
+    for camera in cameras:
+        rgb, depth, *_ = camera.render(depth=True)
+        assert_equal(rgb, camera.render()[0])
+        pixels = tensor_to_array(rgb)
+        # Each wall lets the same fraction of the background through. Each blend rounds to the nearest 8-bit value.
+        assert_allclose(pixels[30:34, 20:24], 255 * (1 - (1 - OPACITY) ** 2), atol=1)
+        # The blue box must show through the white walls without changing the depth of the planar front face.
+        centre = pixels[30:34, 30:34]
+        assert (centre[..., 2] > centre[..., 0]).all()
+        # OpenGL returns single-precision depth regardless of simulation precision.
+        assert_allclose(depth[30:34, 20:34], 2.0 - 0.25, tol=TOL_SINGLE)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("roughness", [0.04, 1.0])
 def test_plane_reflection(roughness, renderer, show_viewer):
     RED = 0.8
@@ -2933,6 +3053,26 @@ def test_plane_reflection(roughness, renderer, show_viewer):
     reflectance = 0.04 * env_ab[0] + env_ab[1]
     radiance = AMBIENT * ((RED + 0.055) / 1.055) ** 2.4
     assert_allclose(floor_mirrored - floor_alone, (reflectance * radiance, 0.0, 0.0), atol=1e-4)
+
+
+@pytest.mark.required
+def test_vertex_normals():
+    # The geometry is flat, but the supplied shading normals describe a curved surface.
+    primitive = Primitive(
+        positions=[(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+        normals=[(0, 0, 1), (0.6, 0, 0.8), (0, 0.6, 0.8)],
+    )
+    context = OffscreenRenderer()
+    context.make_current()
+    try:
+        primitive._add_to_context()
+        glBindBuffer(GL_ARRAY_BUFFER, primitive.buffers_id["normal"])
+        data = glGetBufferSubData(GL_ARRAY_BUFFER, 0, primitive.normals.nbytes)
+        assert_equal(data.view(primitive.normals.dtype).reshape(primitive.normals.shape), primitive.normals)
+    finally:
+        primitive.delete()
+        context.make_uncurrent()
+        context.delete()
 
 
 @pytest.mark.required

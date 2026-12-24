@@ -1964,7 +1964,7 @@ class Scene(BuildableMixin, RBC):
 
     @gs.assert_built
     def save_checkpoint(self, path: str | os.PathLike) -> None:
-        """Write the whole state of this scene to a file, for 'load_checkpoint' to open a copy standing where it stands.
+        """Save a standalone debugging checkpoint for 'load_checkpoint' to open on any supported backend.
 
         The file holds the scene as 'export' writes it and every array of the simulation, scratch included, so the
         exact state of a failing run is kept for inspection. It is a trajectory file of one frame (see

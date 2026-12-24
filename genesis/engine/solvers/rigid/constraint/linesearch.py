@@ -149,7 +149,7 @@ def func_row_pt0_terms(
             jv = constraint_state.jv[i_row, i_b]
             efc_D = constraint_state.efc_D[i_row, i_b]
             terms.eq_linear = efc_D * (jv * Jaref)
-            terms.eq_quad = efc_D * (0.5 * jv * jv)
+            terms.eq_quad = efc_D * (0.5 * jv**2)
             terms.linear = terms.eq_linear
             terms.quad = terms.eq_quad
     if qd.static(row_kind != 1):
@@ -202,9 +202,9 @@ def func_row_alpha_terms(
             efc_D = constraint_state.efc_D[i_row, i_b]
             floss = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
-            coef_0 = efc_D * (0.5 * Jaref * Jaref)
+            coef_0 = efc_D * (0.5 * Jaref**2)
             coef_1 = efc_D * (jv * Jaref)
-            coef_2 = efc_D * (0.5 * jv * jv)
+            coef_2 = efc_D * (0.5 * jv**2)
             bound = diag * floss
             is_neg0 = Jaref <= -bound
             is_pos0 = Jaref >= bound
@@ -239,7 +239,7 @@ def func_row_alpha_terms(
                     cost_diff, dcost, d2cost = constraint_solver._func_cone_cost_diff_along_alpha(
                         rows_jv, alpha_i, cone, rigid_config
                     )
-                    terms.c0[i] = cost_diff - dcost * alpha_i + 0.5 * d2cost * alpha_i * alpha_i
+                    terms.c0[i] = cost_diff - dcost * alpha_i + 0.5 * d2cost * alpha_i**2
                     terms.c1[i] = dcost - d2cost * alpha_i
                     terms.c2[i] = 0.5 * d2cost
             if qd.static(rigid_config.enable_signorini_contact):
@@ -252,9 +252,9 @@ def func_row_alpha_terms(
             Jaref = constraint_state.Jaref[i_row, i_b]
             jv = constraint_state.jv[i_row, i_b]
             efc_D = constraint_state.efc_D[i_row, i_b]
-            coef_0 = efc_D * (0.5 * Jaref * Jaref)
+            coef_0 = efc_D * (0.5 * Jaref**2)
             coef_1 = efc_D * (jv * Jaref)
-            coef_2 = efc_D * (0.5 * jv * jv)
+            coef_2 = efc_D * (0.5 * jv**2)
             is_active0 = gs.qd_bool(Jaref < 0)
             for i in qd.static(range(3)):
                 if i < n_alphas:
@@ -293,7 +293,7 @@ def func_cone_head_kinks(
             coef_1 = coef_1 + cone.jaref[i] * rows_jv[i]
             coef_0 = coef_0 + cone.jaref[i] ** 2
         coef_0 = coef_0 - (cone.friction[i_row_start] * cone.latch / cone.efc_D[i_row_start]) ** 2
-        discriminant = coef_1 * coef_1 - coef_2 * coef_0
+        discriminant = coef_1**2 - coef_2 * coef_0
         if coef_2 > 0.0 and discriminant >= 0.0:
             # Roots root_factor / coef_2 and coef_0 / root_factor, root_factor = -(coef_1 + sign(coef_1) sqrt(disc)): a
             # tangential direction so small that coef_2 vanishes to rounding keeps its crossing near -coef_0 /
@@ -328,7 +328,7 @@ def func_dof_pt0_terms(
     if qd.static(rigid_config.enable_signorini_contact):
         linear_abs = qd.abs(p_Ma) + qd.abs(p_qf_smooth)
     return qd.Struct(
-        search_sq=p * p,
+        search_sq=p**2,
         grad_sq=constraint_state.grad[i_d, i_b] ** 2,
         linear=p_Ma - p_qf_smooth,
         quad=0.5 * p * constraint_state.mv[i_d, i_b],
@@ -346,7 +346,7 @@ def func_dof_exit_terms(i_d: int, i_b: int, constraint_state: ConstraintState, r
     grad = constraint_state.grad[i_d, i_b]
     Mgrad = constraint_state.Mgrad[i_d, i_b]
     terms = func_dof_exit_terms_zero()
-    terms.grad_sq = grad * grad
+    terms.grad_sq = grad**2
     terms.descent = grad * Mgrad
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
         search = constraint_state.search[i_d, i_b]
@@ -356,7 +356,7 @@ def func_dof_exit_terms(i_d: int, i_b: int, constraint_state: ConstraintState, r
         terms.dgrad_dot_dMgrad = dgrad * dMgrad
         terms.dgrad_dot_Mgrad = dgrad * Mgrad
         terms.d_dot_grad = search * grad
-        terms.d_sq = search * search
+        terms.d_sq = search**2
     return terms
 
 
@@ -493,7 +493,7 @@ def func_ls_state_advance(
         alpha_i = ls.alphas[i]
         coef_1 = ls.base_1 + sums_alphas.c1[i]
         coef_2 = ls.base_2 + sums_alphas.c2[i]
-        costs[i] = alpha_i * alpha_i * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
+        costs[i] = alpha_i**2 * coef_2 + alpha_i * coef_1 + sums_alphas.c0[i]
         dcosts[i] = 2.0 * alpha_i * coef_2 + coef_1
         d2costs[i] = 2.0 * coef_2
         if d2costs[i] <= 0.0:

@@ -1,4 +1,4 @@
-"""Export what Genesis holds to a file that anyone can load back, and load one back.
+"""Write and read Genesis exports.
 
 A file holds JavaScript Object Notation (JSON) and arrays, and what each value in it is comes from the type the
 loader expects: the caller says what it exported and what it is loading, and the declared types of the descriptions
@@ -718,10 +718,7 @@ def load(path: str | os.PathLike, expect: dict) -> dict:
         )
     ):
         gs.raise_exception(f"'{path}' holds a '{MANIFEST_NAME}' that is not the manifest Genesis writes.")
-    # Three differences change what the values in the file mean. A class the file holds may no longer exist, a
-    # field it holds may no longer be declared, and an enumeration member's value may have moved. A field or a
-    # member added since means nothing new: an option states which of its fields were given, and a description
-    # field left out stands at its declared default.
+    # These checks catch known schema mismatches. Passing them cannot establish compatibility across revisions.
     layout = declared_schema(expect)
     for name, written_layout in manifest["schema"].items():
         current = layout.get(name)
@@ -740,8 +737,7 @@ def load(path: str | os.PathLike, expect: dict) -> dict:
     if manifest.get("source") != source_digest():
         gs.logger.warning(
             f"'{path}' was exported by Genesis {manifest.get('genesis')} ({manifest.get('source')}) and is being "
-            f"loaded by {gs.__version__} ({source_digest()}). What the file holds still means what it says, and the "
-            "simulation it describes may run differently."
+            f"loaded by {gs.__version__} ({source_digest()}). Regenerate the export with this build."
         )
     missing = sorted(set(expect) - set(manifest["held"]))
     if missing:

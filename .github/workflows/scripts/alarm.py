@@ -6,14 +6,12 @@ Terminology/variable names:
 - the code base could be conceptually:
     - the current code under test
     - some past revision of the code, described by a git commit hash
-- there are actually multiple benchmark test suites, identified by a suite_id
-    - in this script, we are only interested in the rigid benchmark suite
 - metric: the string name of something we are measuring, such as 'runtime_fps'
 - configuration parameter: something we vary/control, such as batch_size, or env
 - config_params_str: a string like "backend=cpu-n_envs=64", which specifies specific configuration
   parameters, in string format
       - note that, two config_params_str might represent the same configuration, but be different strings,
-        because ordering of configuration parameters might be differnet
+        because the configuration parameters can appear in a different order
 - config_params_fdict: a frozen dict that represents a specific set of configuration parameters
       - by comparison with config_str, two identical config_params_fdict's always represent the same configuration
       - note that config_params_fdict's are hashable
@@ -28,21 +26,24 @@ Terminology/variable names:
 """
 
 import argparse
+from collections import defaultdict
 import csv
-import dataclasses
 import json
 import math
 import os
+from pathlib import Path
 import statistics
 import sys
-from collections import defaultdict
-from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable, TypeAlias
 
 from frozendict import frozendict
+import wandb
 from wandb.apis.public import Run
 
-import wandb
+
+SPEED_METRICS = ("compile_time", "runtime_fps", "realtime_factor")
+MEMORY_METRICS = ("max_mem_mb",)
+BenchmarkResults: TypeAlias = dict[frozendict[str, str], dict[str, float]]
 
 
 def config_params_str_to_fdict(config_params_str: str) -> frozendict[str, str]:
@@ -109,124 +110,49 @@ class SortKey:
         return key_list
 
 
-def parse_results_file(
-    results_file_path: Path, metric_keys: Iterable[str]
-) -> dict[frozendict[str, str], dict[str, float]]:
-    """
-    results file path should have lines in pipeline format, like:
-    solver=PBD | backend=cpu | n_envs=128 | compile_time=2.52 | runtime_fps=990.0 | realtime_factor=49.5
-    solver=PBD | backend=gpu | n_envs=1024 | compile_time=2.54 | runtime_fps=985.0 | realtime_factor=49.3
-    solver=MPM | backend=cpu | n_envs=64 | compile_time=2.53 | runtime_fps=988.0 | realtime_factor=49.4
+def parse_results_files(paths: Iterable[Path], metric_keys: tuple[str, ...]) -> BenchmarkResults:
+    """Collect measurements for each configuration across the files produced by benchmark workers.
 
-    This function returns a dict of dicts, something like:
-    {
-        FrozenDict({"solver": "PBD", "backend": "cpu"}): {
-            "compile_time": 2.52,
-            "runtime_fps": 990.0,
-        }
-    }
-    So:
-    - the keys of the top level dict are frozendict's representing all the key value pairs in a results row
-      EXCEPT the metric key value pairs
-    - the values are dicts where the keys are names of the metrics in metric_keys, and the values are
-      the measured value of that metric
+    Parameters
+    ----------
+    paths : Iterable[Path]
+        Text files with one pipe-delimited row per benchmark, such as
+        'solver=PBD | backend=cpu | n_envs=128 | compile_time=2.52 | runtime_fps=990.0 | realtime_factor=49.5'.
+    metric_keys : tuple[str, ...]
+        Measurement names to separate from the benchmark configuration.
 
-    Conceptually the keys are config_param_fdict's, and the values are a dictionary of metric names and
-    values.
+    Returns
+    -------
+    BenchmarkResults
+        Measurements keyed by configuration. For the example above, the key holds the solver, backend and
+        environment count when the measurements are compilation time, frame rate and real-time factor.
+        Readings with no configuration are reported on standard error and omitted.
     """
-    # easy to accidentally send a string instead of a tuple
-    assert isinstance(metric_keys, tuple)
-    results: dict[frozendict[str, str], dict[str, int | float]] = {}
-    for line in results_file_path.read_text().splitlines():
-        config_param_dict: dict[str, str] = dict(  # type: ignore
-            map(str.strip, p.split("=", 1))
-            for p in line.split("|")
-            if "=" in p  # type: ignore
-        )
-        metrics: dict[str, float | int] = {}
-        for k in metric_keys:
-            try:
-                # removes metric keys from the config param dict, and adds to the metric kv dict
-                metrics[k] = float(config_param_dict.pop(k))
-            except (ValueError, TypeError, KeyError):
-                pass
-        config_param_fdict: frozendict[str, str] = frozendict(config_param_dict)
-        results[config_param_fdict] = metrics
+    results: BenchmarkResults = {}
+    for path in sorted(paths):
+        unnamed = 0
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            params = dict(map(str.strip, part.split("=", 1)) for part in line.split("|") if "=" in part)
+            metrics = {key: float(params.pop(key)) for key in metric_keys if key in params}
+            if not metrics:
+                raise ValueError(f"No benchmark measurements in {path.name} for {params}.")
+            # All unlabelled readings would share one key and overwrite each other
+            if not params:
+                unnamed += 1
+                continue
+            results.setdefault(frozendict(params), {}).update(metrics)
+        if unnamed:
+            print(f"Skipped {unnamed} unlabelled readings in {path.name}.", file=sys.stderr)
     return results
 
 
-def fmt_num(v, is_int: bool):
-    """
-    converts number to string where:
-    - ints => displays as int
-    - floats => displays to 2 decimal places
-    """
-    if v != v:
+def fmt_num(value: int | float) -> str:
+    """Display each measurement with up to two decimals, omitting a zero fractional part."""
+    if math.isnan(value):
         return "NaN"
-    return f"{int(v):,}" if is_int else f"{v:.2f}"
-
-
-class WandbParser:
-    def __call__(
-        self,
-        benchmark_under_test: "BenchmarkRunUnderTest",
-        records_by_commit_hash: dict[str, dict[frozendict[str, str], dict[str, int | float]]],
-        config,
-        summary,
-        commit_hash: str,
-    ) -> None:
-        raise NotImplementedError()
-
-
-class WandbParserNewFormat(WandbParser):
-    def __call__(
-        self,
-        benchmark_under_test: "BenchmarkRunUnderTest",
-        records_by_commit_hash: dict[str, dict[frozendict[str, str], dict[str, int | float]]],
-        config,
-        summary,
-        commit_hash: str,
-    ) -> None:
-        for k, v in summary.items():
-            if k.startswith("_"):
-                continue
-            metric_name, _, kv_pairs_str = k.partition("-")
-            kv_pairs_fdict = config_params_str_to_fdict(kv_pairs_str)
-            records_by_commit_hash[commit_hash][kv_pairs_fdict][metric_name] = v
-
-
-class BenchmarkRunUnderTest:
-    """
-    This class contains the data about the benchmark run under test, which we will then
-    compare with historical data. This data is loaded from text files in pipe format.
-    | foo=123 | bar=456 | ...
-    """
-
-    def __init__(self, artifacts_dir: Path, metric_keys: Iterable[str], filename_glob: str) -> None:
-        """
-        metric_keys: the keys corresponding to values being measured, such as runtime_fps
-        filename_glob: how to locate the data files with the data for the benchmark run
-        under test.
-        """
-        self.result_file_paths = list(artifacts_dir.rglob(filename_glob))
-        # make sure we do actually have some current benchmark data to read
-        assert self.result_file_paths
-
-        self.metric_keys = metric_keys
-
-        # self.results is a dictionary where the keys are config_param_fdict's, and the values
-        # are dicts of metric names and values
-        self.results: dict[frozendict[str, str], dict[str, float]] = {}
-        for self.result_file_path in self.result_file_paths:
-            self.results |= parse_results_file(self.result_file_path, self.metric_keys)
-        # all the config_param_fdicts that we need to check for a 'complete set', when looking
-        # at historical data (some earlier runs might be missing some of the newer benchmark
-        # runs)
-        self.all_config_param_fdicts = frozenset(self.results.keys())
-        assert self.all_config_param_fdicts
-
-        # ordered list of the config parameter names
-        self.config_param_names = merge_string_tuples(tuple((tuple(kv.keys())) for kv in self.results.keys()))
+    return f"{value:,.2f}".removesuffix(".00")
 
 
 class Alarm:
@@ -234,10 +160,8 @@ class Alarm:
         self.max_valid_revisions = args.max_valid_revisions
         self.max_fetch_revisions = args.max_fetch_revisions
 
-        # let's just define these in one place
         self.metric_compile_time = "compile_time"
         self.metric_runtime_fps = "runtime_fps"
-        self.metric_realtime_factor = "realtime_factor"
         self.metric_max_mem_mb = "max_mem_mb"
 
         self.metrics_tol = {
@@ -256,13 +180,6 @@ class Alarm:
             self.metric_max_mem_mb: Path(args.csv_mem_path).expanduser().resolve(),
         }
 
-        self.speed_metric_keys = (
-            self.metric_compile_time,
-            self.metric_runtime_fps,
-            self.metric_realtime_factor,
-        )
-        self.mem_metric_keys = (self.metric_max_mem_mb,)  # note: make sure is a tuple
-
         self.dev_skip_speed = args.dev_skip_speed
         self.dev_allow_all_branches = args.dev_allow_all_branches
 
@@ -272,12 +189,10 @@ class Alarm:
         self.wandb_project = args.wandb_project
         self.wandb_filters = args.wandb_filters
 
-    def fetch_wandb_data(
-        self,
-        benchmark_under_test: BenchmarkRunUnderTest,
-        run_name_prefix: str | None,
-        wandb_parser: WandbParser,
-    ) -> dict[str, dict[frozendict[str, str], dict[str, float | int]]]:
+    def fetch_wandb_data(self, results: BenchmarkResults, run_name_prefix: str) -> dict[str, BenchmarkResults]:
+        # A revision is complete only when it covers every configuration and measurement in the current run
+        required = {params: metrics.keys() & self.metrics_tol.keys() for params, metrics in results.items()}
+        complete = set()
         api = wandb.Api()
         runs_iter: Iterable[Run] = api.runs(
             f"{self.wandb_entity}/{self.wandb_project}",
@@ -285,107 +200,80 @@ class Alarm:
             order="-created_at",
         )
 
-        commit_hashes = set()
-        records_by_commit_hash: dict[str, dict[frozendict[str, str], dict[str, float | int]]] = defaultdict(
-            lambda: defaultdict(dict)
-        )
-        for i, run in enumerate(runs_iter):
-            if run_name_prefix and not run.name.startswith(run_name_prefix):
+        records_by_commit_hash: dict[str, BenchmarkResults] = defaultdict(dict)
+        for run in runs_iter:
+            if not run.name.startswith(run_name_prefix) or run.state != "finished":
                 continue
 
-            # Abort if still not complete after checking enough runs.
-            # This would happen if a new benchmark has been added, and not enough past data is available yet.
-            if len(commit_hashes) == self.max_fetch_revisions:
-                break
-
-            # Early return if enough complete records have been collected
-            complete_records = [
-                benchmark_under_test.all_config_param_fdicts.issubset(record.keys())
-                for record in records_by_commit_hash.values()
-            ]
-            if sum(complete_records) == self.max_valid_revisions:
-                break
-
-            # Load config and summary, with support of legacy runs
-            summary: dict[str, Any]
-            try:
-                config, summary = run.config, run.summary  # type: ignore
-            except Exception as e:
-                print(e)
-                continue
-
+            # The W&B client can return the configuration and summary as serialized JSON
+            config = run.config
             if isinstance(config, str):
                 config = {k: v["value"] for k, v in json.loads(config).items() if not k.startswith("_")}
-            if isinstance(summary._json_dict, str):  # type: ignore
-                summary = json.loads(summary._json_dict)  # type: ignore
-
-            # Extract revision commit and branch
-            try:
-                commit_hash, branch = config["revision"].split("@", 1)
-                commit_hashes.add(commit_hash)
-            except ValueError:
-                # Ignore this run if the revision has been corrupted for some unknown reason
+            revision = config.get("revision")
+            if not isinstance(revision, str) or "@" not in revision:
                 continue
-
-            # Ignore runs associated with a commit that is not part of the official repository
+            commit_hash, branch = revision.split("@", 1)
             if not branch.startswith("Genesis-Embodied-AI/") and not self.dev_allow_all_branches:
                 continue
 
-            # Skip runs did not finish for some reason
-            if run.state != "finished":
-                continue
+            # Include all runs of the last revision in the search window
+            if commit_hash not in records_by_commit_hash and len(records_by_commit_hash) >= self.max_fetch_revisions:
+                break
 
-            # Do not store new records if the desired number of revision is already reached
-            if len(records_by_commit_hash) == self.max_valid_revisions and commit_hash not in records_by_commit_hash:
-                continue
+            summary = run.summary
+            if isinstance(summary._json_dict, str):
+                summary = json.loads(summary._json_dict)
+            record = records_by_commit_hash[commit_hash]
+            for key, value in summary.items():
+                metric, _, suffix = key.partition("-")
+                if metric in self.metrics_tol and value is not None:
+                    params = config_params_str_to_fdict(suffix)
+                    if params in required:
+                        # Runs arrive newest first and a retry can overlap an earlier run of the same revision
+                        record.setdefault(params, {}).setdefault(metric, value)
+            if all(metrics.issubset(record.get(params, ())) for params, metrics in required.items()):
+                complete.add(commit_hash)
+                if len(complete) >= self.max_valid_revisions:
+                    break
 
-            wandb_parser(
-                benchmark_under_test=benchmark_under_test,
-                records_by_commit_hash=records_by_commit_hash,
-                config=config,
-                summary=summary,
-                commit_hash=commit_hash,
-            )
-        if self.wandb_filters and not any(
-            benchmark_under_test.all_config_param_fdicts.issubset(record) for record in records_by_commit_hash.values()
-        ):
+        if self.wandb_filters and not complete:
             raise ValueError("No complete baseline matches the W&B filters.")
         return records_by_commit_hash
 
     def build_table(
         self,
-        config_param_names: tuple[str, ...],
         alias: str,
         metric: str,
-        benchmark_run_under_test: BenchmarkRunUnderTest,
-        records_by_commit_hash: dict[str, Any],
+        results: BenchmarkResults,
+        records_by_commit_hash: dict[str, BenchmarkResults],
         sign: int,
     ) -> tuple[list[str], bool, bool]:
-        # together these rows contain the text of the markdwon
         markdown_rows = []
         rows = []
         alert_found, reg_found = False, False
 
-        # the labels in the header row of the table
+        values = {params: metrics[metric] for params, metrics in results.items() if metric in metrics}
+        if not values:
+            raise ValueError(f"No {metric} measurements found in the benchmark artifacts.")
+        if len(values) < len(results):
+            print(f"Found {metric} for {len(values)} of {len(results)} configurations.", file=sys.stderr)
+        config_param_names = merge_string_tuples(tuple(tuple(params) for params in values))
         header_cells = (
             "status",
             *config_param_names,
             f"current {alias}",
-            f"baseline {alias} [last (mean ± std)] (*1)",
-            f"Δ {alias} (*2)",
+            f"baseline {alias} [last (mean \u00b1 95% margin)] (*1)",
+            f"\u0394 {alias} (*2)",
         )
         header = "| " + " | ".join(header_cells) + " |"
         align = "|:------:|" + "|".join([":---" for _ in config_param_names]) + "|---:|---:|---:|"
 
-        row_data = {}
-        for config_params_fdict in sorted(
-            benchmark_run_under_test.results.keys(), key=SortKey(config_param_names=config_param_names)
-        ):
-            value_cur = benchmark_run_under_test.results[config_params_fdict][metric]
-            is_int = isinstance(value_cur, int) or value_cur.is_integer()
-            value_repr = fmt_num(value_cur, is_int)
+        baselines = set()
+        for params in sorted(values, key=SortKey(config_param_names)):
+            value_cur = values[params]
+            value_repr = fmt_num(value_cur)
 
-            params_repr = [config_params_fdict.get(k, "-") for k in config_param_names]
+            params_repr = [params.get(k, "-") for k in config_param_names]
             row_data = {
                 **dict(zip(config_param_names, params_repr)),
                 "current": value_cur,
@@ -396,65 +284,65 @@ class Alarm:
                 "status": None,
             }
 
-            values_prev = [
-                record[config_params_fdict][metric]
-                for record in records_by_commit_hash.values()
-                if config_params_fdict in record
-            ]
+            # A configuration can have a newer compile time than frame rate
+            values_prev = []
+            for commit, record in records_by_commit_hash.items():
+                if metric in record.get(params, ()):
+                    values_prev.append(record[params][metric])
+                    baselines.add(commit)
+                    if len(values_prev) == self.max_valid_revisions:
+                        break
             if values_prev:
                 value_last = values_prev[0]
                 value_ref = statistics.fmean(values_prev)
                 delta = (value_cur - value_last) / value_last * 100.0
 
-                row_data["baseline_last"] = int(value_last) if is_int else float(value_last)
+                row_data["baseline_last"] = value_last
 
-                stats_repr = f"{fmt_num(value_last, is_int)}"
+                stats_repr = fmt_num(value_last)
                 delta_repr = f"{delta:+.1f}%"
                 if len(values_prev) >= self.max_valid_revisions:
-                    row_data["baseline_mean"] = int(value_ref) if is_int else float(value_ref)
-                    row_data["baseline_min"] = int(min(values_prev)) if is_int else float(min(values_prev))
-                    row_data["baseline_max"] = int(max(values_prev)) if is_int else float(max(values_prev))
+                    row_data["baseline_mean"] = value_ref
+                    row_data["baseline_min"] = min(values_prev)
+                    row_data["baseline_max"] = max(values_prev)
 
-                    value_ci95 = (
-                        statistics.stdev(values_prev) / math.sqrt(len(values_prev)) * 1.96
-                        if len(values_prev) > 1
-                        else math.nan
-                    )
-                    stats_repr += f" ({fmt_num(value_ref, is_int)} ± {fmt_num(value_ci95, is_int)})"
+                    if len(values_prev) > 1:
+                        value_ci95 = statistics.stdev(values_prev) / math.sqrt(len(values_prev)) * 1.96
+                        stats_repr += f" ({fmt_num(value_ref)} \u00b1 {fmt_num(value_ci95)})"
                     if sign * delta < -self.metrics_tol[metric]:
                         row_data["status"] = "regression"
 
                         delta_repr = f"**{delta_repr}**"
-                        picto = "🔴"
+                        picto = "\U0001f534"
                         reg_found = True
                     elif sign * delta > self.metrics_tol[metric]:
                         row_data["status"] = "alert"
 
                         delta_repr = f"**{delta_repr}**"
-                        picto = "⚠️"
+                        picto = "\u26a0\ufe0f"
                         alert_found = True
                     else:
                         row_data["status"] = "ok"
 
-                        picto = "✅"
+                        picto = "\u2705"
                 else:
                     row_data["status"] = "n/a"
 
-                    picto = "ℹ️"
+                    picto = "\u2139\ufe0f"
             else:
-                picto, stats_repr, delta_repr = "ℹ️", "---", "---"
+                picto, stats_repr, delta_repr = "\u2139\ufe0f", "---", "---"
 
             markdown_rows.append("| " + " | ".join((picto, *params_repr, value_repr, stats_repr, delta_repr)) + " |")
             rows.append(row_data)
 
-        blist = [f"- Commit {i}: {sha}" for i, sha in enumerate(records_by_commit_hash.keys(), 1)]
-        baseline_block = ["**Baselines considered:** " + f"**{len(records_by_commit_hash)}** commits"] + blist
+        revisions = [sha for sha in records_by_commit_hash if sha in baselines]
+        baseline_block = [f"**Baselines considered:** **{len(revisions)}** commits"]
+        baseline_block.extend(f"- Commit {i}: {sha}" for i, sha in enumerate(revisions, start=1))
 
         with self.csv_out_file_by_metric_name[metric].open("w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=row_data.keys())
-            w.writeheader()
-            for rec in rows:
-                w.writerow(rec)
+            writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+            writer.writeheader()
+            writer.writerows(rows)
 
         return [header, align] + markdown_rows + [""] + baseline_block, reg_found, alert_found
 
@@ -489,68 +377,39 @@ if __name__ == "__main__":
 
     alarm = Alarm(args=args)
 
-    results_under_test_speed = BenchmarkRunUnderTest(
-        artifacts_dir=alarm.speed_artifacts_dir, metric_keys=alarm.speed_metric_keys, filename_glob="speed_test*.txt"
-    )
-    results_under_test_mem = BenchmarkRunUnderTest(
-        artifacts_dir=alarm.mem_artifacts_dir, metric_keys=alarm.mem_metric_keys, filename_glob="mem_test*.txt"
-    )
-
-    speed_records_by_commit_hash = {}
-    if not alarm.dev_skip_speed:
-        speed_records_by_commit_hash = alarm.fetch_wandb_data(
-            benchmark_under_test=results_under_test_speed,
-            run_name_prefix="speed-",
-            wandb_parser=WandbParserNewFormat(),
-        )
-
-    mem_records_by_commit_hash = alarm.fetch_wandb_data(
-        benchmark_under_test=results_under_test_mem, run_name_prefix="mem-", wandb_parser=WandbParserNewFormat()
-    )
+    speed = parse_results_files(alarm.speed_artifacts_dir.rglob("speed_test*.txt"), SPEED_METRICS)
+    if not speed:
+        raise ValueError("No speed measurements found in the benchmark artifacts.")
+    memory_paths = list(alarm.mem_artifacts_dir.rglob("mem_test*.txt"))
+    if not memory_paths:
+        raise ValueError("No memory artifacts found.")
+    memory = parse_results_files(memory_paths, MEMORY_METRICS)
+    speed_history = {} if alarm.dev_skip_speed else alarm.fetch_wandb_data(speed, run_name_prefix="speed-")
+    memory_history = alarm.fetch_wandb_data(memory, run_name_prefix="mem-") if memory else {}
 
     reg_found, alert_found = False, False
-    table_by_metric_name: dict[str, list[str]] = {}
-    reg_found, alert_found = False, False
-    for metric, alias, sign, results_under_test_, records_by_commit_hash_ in (
-        (alarm.metric_runtime_fps, "FPS", 1, results_under_test_speed, speed_records_by_commit_hash),
-        (alarm.metric_compile_time, "compile", -1, results_under_test_speed, speed_records_by_commit_hash),
-        (alarm.metric_max_mem_mb, "memory", -1, results_under_test_mem, mem_records_by_commit_hash),
+    tables = []
+    thresholds = []
+    for metric, title, alias, sign, results, history in (
+        (alarm.metric_runtime_fps, "Runtime FPS", "FPS", 1, speed, speed_history),
+        (alarm.metric_compile_time, "Compile Time", "compile", -1, speed, speed_history),
+        (alarm.metric_max_mem_mb, "Memory usage", "memory", -1, memory, memory_history),
     ):
-        (table_by_metric_name[metric], reg_found_, alert_found_) = alarm.build_table(
-            config_param_names=results_under_test_.config_param_names,
-            alias=alias,
-            metric=metric,
-            sign=sign,
-            benchmark_run_under_test=results_under_test_,
-            records_by_commit_hash=records_by_commit_hash_,
-        )
-        reg_found |= reg_found_
-        alert_found |= alert_found_
-
-    thr_repr = ", ".join(
-        f"{alias} ± {alarm.metrics_tol[metric]:.0f}%"
-        for metric, alias in (
-            (alarm.metric_runtime_fps, "runtime"),
-            (alarm.metric_compile_time, "compile"),
-            (alarm.metric_max_mem_mb, "mem"),
-        )
-    )
+        if not results:
+            continue
+        table, regression, alert = alarm.build_table(alias, metric, results, history, sign)
+        tables.extend((f"### {title}", *table, ""))
+        thresholds.append(f"{alias} \u00b1 {alarm.metrics_tol[metric]:.0f}%")
+        reg_found |= regression
+        alert_found |= alert
 
     check_body = "\n".join(
         [
-            f"Thresholds: {thr_repr}",
+            f"Thresholds: {', '.join(thresholds)}",
             "",
-            "### Runtime FPS",
-            *table_by_metric_name[alarm.metric_runtime_fps],
-            "",
-            "### Compile Time",
-            *table_by_metric_name[alarm.metric_compile_time],
-            "",
-            "### Memory usage",
-            *table_by_metric_name[alarm.metric_max_mem_mb],
-            "",
-            f"- (*1) last: first selected baseline revision, mean/std: stats over {alarm.max_valid_revisions} selected revisions if available.",
-            "- (*2) Δ: relative difference between PR and selected baseline, i.e. (PR - baseline) / baseline * 100%.",
+            *tables,
+            f"- (*1) Last selected baseline and statistics over {alarm.max_valid_revisions} revisions when available.",
+            "- (*2) \u0394: relative difference from the selected baseline, (PR - baseline) / baseline * 100%.",
         ]
     )
 

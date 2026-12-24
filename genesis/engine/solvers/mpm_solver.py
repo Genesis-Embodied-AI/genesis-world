@@ -28,7 +28,7 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
@@ -265,7 +265,7 @@ class MPMData(Data):
                 grid_offset=tuple(solver._lower_bound_cell.tolist()),
                 particle_volume=solver._particle_volume,
                 particle_volume_scale=solver._particle_volume_scale,
-                stress_scale=-solver.substep_dt * solver._particle_volume * 4 * solver._inv_dx * solver._inv_dx,
+                stress_scale=-solver.substep_dt * solver._particle_volume * 4 * solver._inv_dx**2,
                 EPS=gs.EPS,
             )
             values = dict(mpm_info=info_values)
@@ -766,7 +766,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def load_checkpoint(
         self,
-        checkpoint: SolverCheckpoint,
+        checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
@@ -1138,9 +1138,7 @@ def func_gather_particles(
         i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
         i_t = mpm_state.tiles.active_tile_idx[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
-        cell = tile * TILE_DIM + qd.Vector(
-            [i_cell_ // (TILE_DIM * TILE_DIM), i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM]
-        )
+        cell = tile * TILE_DIM + qd.Vector([i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM])
         if i_b < B and (cell < grid_res).all():
             mass_cell = gs.qd_float(0.0)
             momentum = qd.Vector.zero(gs.qd_float, 3)

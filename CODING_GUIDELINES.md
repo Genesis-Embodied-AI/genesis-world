@@ -13,6 +13,7 @@ Two things to keep in mind throughout:
 - **Build/initialization time: maintainability first.** Scene construction and model loading run once, so clarity beats micro-optimization there, as long as performance stays reasonable. Use public APIs.
 - **Runtime hot paths: efficiency first.** Anything executed every simulation step must minimize GPU-CPU transfers and use bulk, vectorized operations.
 - **No legacy code.** Experimental subsystems carry no deprecation or backward-compatibility burden. Dead code, unused helpers, and commented-out experiments must be removed, not kept "just in case". Do not implement private helpers proactively because they "might be useful later". Add them when they are actually needed. This applies to internal code. An interface introduced for users or for external extensions (sensor and solver plugins, renderer plugins such as Nyx) is different: its consumers live outside Genesis, so parts of it are expected to be unused inside the repository on the day it lands. Such an interface is designed complete from the start, since adding a missing piece later breaks every extension written against it, while an internal helper costs nothing to add when its first caller appears. For the same reason, a change to the public API, plugin interfaces included, keeps the previous usage working through a deprecated path that warns how to migrate, unless this is structurally impossible (see the rule on deprecated code paths).
+- **Genesis exports are disposable.** Scene files, trajectories, checkpoints and other serialized data have no backward compatibility guarantee. Update readers, writers and test fixtures together. Never add a migration or a fallback for older exports. Only omit fields as specified by the current format, such as derived state in a minimal trajectory.
 
 ### 1.1 When a contribution earns its place
 
@@ -122,6 +123,7 @@ These rules cover the `@qd.kernel` and `@qd.func` of this scope, parameters incl
 - All imports live at module top level. Local imports inside functions are allowed only when strictly necessary to break a circular dependency.
 - **Imports are organised into blank-line separated groups, each sorted alphabetically**, in this order: standard library, then ubiquitous third-party libraries (`numpy`, `torch`, `tqdm`, ...), then other third-party libraries, then our own libraries (`quadrants`, ...), then `genesis` itself, absolute imports before relative ones. No tooling checks this, so it is maintained by hand.
 - **Modifying a single import means fixing all of them in that module.** Adding, removing or replacing one import obliges regrouping and re-sorting the whole import block of that file, and dropping every import that is no longer used. A hand-maintained order otherwise decays one edit at a time, and stale imports outlive the code that needed them.
+- **Use exponentiation for scalar powers** in Python and Quadrants code. Write `x**2` for a square and `(a - b) ** 3` for a cube. Use `.norm()` and `.norm_sqr()` for Quadrants vectors and matrices. When changing an expression that requires bitwise reproducibility, check the rounding on each target backend. Even a Python float square can round differently under exponentiation.
 - No temporary variable just to hold an `isinstance` result. Write `isinstance(...)` directly in the `if`.
 - **Pass an anonymous literal by keyword** so its meaning is visible at the call site: `_adaptive_params(verts, faces, aggressiveness=7)`, not a bare `7`. Positional is fine for self-named variables. This holds in every kernel and func call too (see section 9): a bare `True, True, False` tail is unreadable, so anonymous constants and everything after them go by keyword.
 
@@ -323,7 +325,7 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 - **Assert high-level observables, not internal spying.** Validate behavior through the observable contract (final poses, velocities, forces, distances, the gradients handed back to the user), and design the scene so that a broken internal mechanism shifts those observables. Do not `monkeypatch`/mock internals, or assert private flags, kernel call sequences, or rebuild counts, to check something a high-level observable already proves: a no-tunneling test asserts that the bodies hold their poses, never an internal `contact_sort_idx` identity or a `spatial_sort_supported` flag. Reaching into internals is legitimate only when (1) it genuinely patches behavior, (2) the asserted quantity is transient with no final-state equivalent (a reverse-mode backward gradient, such as `dL_dM` or a `collider.backward()` output, is the entire point of a backward-kernel unit test), or (3) it guards a validity-critical code path that the final state cannot reveal (an interactive-viewer check, or a constraint-row-count / contact-count sanity that keeps a finite-difference check from passing vacuously). Feature-contract counts (a BVH tree size) are acceptable, and call-sequence and rebuild-count assertions never are.
 - **No irrelevant assertions.** Drop any assert already implied by a stricter one nearby (a shape check before an exact full-tensor comparison, an is-not-None check before an access that would fail anyway).
 - Use `assert_allclose` / `assert_equal` from `tests/utils/assertions.py`. They handle tensors, numpy arrays, and scalars uniformly, provide extended broadcasting, and format failures with the full mismatch details. Prefer `assert_equal` for exact comparisons over framework-specific forms (`torch.equal`, `np.array_equal`).
-- **`assert_equal` asserts bit-identical results, floats included.** Use it wherever both sides run the same operations in the same order, never `assert_allclose` with `tol=gs.EPS`. Results that legitimately differ by rounding take the `tol` fixture or a measured bound.
+- **`assert_equal` asserts bit-identical results, floats included.** Use it wherever both sides run the same operations in the same order, never `assert_allclose` with `tol=gs.EPS`. Results that legitimately differ by rounding take the `tol` fixture or a measured bound. Justify each custom tolerance in a one-line comment next to the assertion, citing the physical scale or measured error.
 - **`tol=` sets both `atol` and `rtol`, so it scales with the compared magnitude.** On a quantity whose scale is fixed and far from 1 (pixel channels in `0..255`, a force in newtons), `tol=1.0` grants a 100% relative slack and the assertion passes on almost anything. Pass `atol=` explicitly there, and reserve `tol=` for quantities of order 1. Whenever an assertion is meant to catch a specific defect, prove it does by breaking the implementation on purpose and watching the test fail: an assertion that survives the bug it was written for is worse than no assertion, since it reads as coverage.
 - **Do not exclude the cases that disagree by writing their positions down.** When a test sweeps a set of configurations and compares their results, and some of them legitimately differ, express what separates them rather than listing where they sit in the sweep: a literal `[0, 1, 2, 4, 5, 6]` selecting which comparisons survive names no condition, so the reader cannot tell what causes the difference, and reordering the sweep silently compares the wrong pairs. Group the configurations by the property responsible, then bound how far the groups may differ instead of dropping the comparison between them.
 - Do not gate per-step assertions behind `float(...)`/`.item()` casts on tensor reductions. Design the scenario (for example, a warmup loop) so the assertion holds unconditionally, then assert on the full tensor with `.all()`.
@@ -361,11 +363,56 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 
 ### 12.6 Step budget and minimality
 
-- **Use the strict minimum number of steps needed to validate**, measured empirically (a criterion-trajectory probe), never guessed. When the checked quantity is floating-point-sensitive, pad by whichever is larger: `+10%` or rounding up to 50 steps (so a small count lands near 50, a large one gets `+10%`).
+- **Measure the minimum number of steps needed for the assertion to hold** by tracking the checked quantity over time. For checks sensitive to floating-point rounding, add 10% to the measured minimum, then round up. Use multiples of 10 when the measured minimum is at most 100 steps and multiples of 50 when it exceeds 100. For example, 67 steps become 80 and 120 become 150.
 - **Per-test step-horizon tiers:** under 100 steps is fine without discussion, 100-300 needs an explicit justification, and over 300 is near-prohibited and reserved for the handful (4-5 across the *entire* suite) of tests that genuinely need a long horizon. Also bound the total env-steps (`steps * n_envs`): a 500-step, 16-env settle (8000 env-steps) is unacceptable, so delete it or fit the budget. CI cost multiplies every step across the matrix.
 - **Validate the math, not scale.** One constraint proves the theory (if it works for one it works for a thousand), so no large or high-DOF scene is needed to establish correctness. A real multi-body scene (for example the bowl tower) earns its steps only when it validates something a single constraint cannot, such as end-to-end stability.
 - **Prefer floating-point-robust checks.** A single constraint-solve comparison (one step from a fixed state) is robust. A multi-step trajectory comparison *across numerically-distinct codepaths* (different solver arms or factor paths) is not: fp32 error compounds and even correct paths diverge, so cross-codepath trajectory matching is meaningless. Compare a single solve, or an analytical physical property, instead.
 - **Cross-engine consistency is the real-world-system check, and analytical closed-form checks validate the math.** Add targeted regression tests reactively, when a specific bug surfaces, never speculatively.
+
+### 12.7 Reproducing simulation failures
+
+To investigate unexpected motion, share the smallest standalone file that captures the problem. A teammate can inspect a
+CUDA run on Metal or vice versa without the original assets. Include the Genesis revision, backend, precision and the
+affected environment and frame. Keep the script and inputs to regenerate the file after format changes (see section 1).
+
+- **Scene setup** — Use `scene.export("impact.gscene")` to share the resolved geometry and configuration. Call
+  `scene = gs.Scene.load("impact.gscene")`, then `scene.build()` to start from the initial configuration. The file omits
+  the running simulation state.
+- **One failing step** — Immediately after the step, call `scene.save_checkpoint("impact.checkpoint.gstraj")`. Open it
+  with `scene = gs.Scene.load_checkpoint("impact.checkpoint.gstraj")` to inspect the result, including solver scratch
+  arrays, before stepping again. A checkpoint is a one-frame trajectory. The word `checkpoint` in the filename helps
+  distinguish it from a longer recording.
+- **A sequence of steps** — Record a trajectory to find the first bad frame or rerun the step that produced it. Use
+  `mode="exact"` and leave `hz` unset to inspect every step. Minimal mode saves space by recomputing derived quantities.
+
+All three files skip asset import and mesh preprocessing on load. To reproduce a failure in either stage, share the
+source asset and the scene construction code with the relevant options.
+
+For example, to investigate a body that jumps on impact, register the recorder before building the scene.
+
+```python
+scene.start_recording(gs.recorders.TrajectoryFile(filename="impact.gstraj", mode="exact"))
+scene.build()
+for _ in range(40):
+    scene.step()
+scene.stop_recording()
+```
+
+Suppose the second entity jumps at frame 20. After `gs.init()` on the receiving machine, compare its recorded velocity
+with the result of stepping once from frame 19 under the debugger.
+
+```python
+traj = gs.Scene.load_trajectory("impact.gstraj")
+body = traj.scene.entities[1]
+traj.seek(20)
+recorded_velocity = body.get_dofs_velocity()
+traj.seek(19)
+traj.scene.step()
+print(body.get_dofs_velocity() - recorded_velocity)
+```
+
+Seeking restores the recorded state. Stepping runs the local solver, so expect small rounding differences across
+backends. Reapply any inputs the application supplied between frames. The file does not run the original policy.
 
 ## 13. Git and pull requests
 

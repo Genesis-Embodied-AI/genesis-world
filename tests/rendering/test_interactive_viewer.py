@@ -151,14 +151,13 @@ def test_default_plugin(n_envs, tmp_path):
     pyrender_viewer.dispatch_event("on_key_press", Key._0, 0)
     # Press key with modifiers to toggle flag off
     pyrender_viewer.dispatch_event("on_key_press", Key._1, KeyMod.SHIFT | KeyMod.CTRL)
-    # Press key toggle world frame
+    # Wait for the last event. The viewer thread can still be building the frame mesh after both flags change.
     pyrender_viewer.dispatch_event("on_key_release", Key.W, 0)
 
-    wait_for_viewer_events(pyrender_viewer, lambda: flags[0] and flags[1])
+    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer.gs_context.world_frame_shown)
 
     assert flags[0], "Expected custom keybind callback to toggle flag on."
     assert flags[1], "Expected custom keybind with key modifiers to toggle flag on."
-    assert pyrender_viewer.gs_context.world_frame_shown, "Expected world frame to be shown after pressing 'W' key."
 
     # Remove the keybind and press key to verify it no longer works
     scene.viewer.remove_keybind("toggle_flag_0")

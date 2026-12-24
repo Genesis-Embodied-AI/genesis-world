@@ -32,34 +32,18 @@ uniform mat4 P;
 uniform float env_offset_scale;
 
 // Outputs
-#ifdef DOUBLE_SIDED
-    out vec3 v_frag_position;
-    #ifdef NORMAL_LOC
-    out vec3 v_frag_normal;
-    #endif
-    #ifdef TEXCOORD_0_LOC
-    out vec2 v_uv_0;
-    #endif
-    #ifdef COLOR_0_LOC
-    out vec4 v_color_multiplier;
-    #endif
-    #ifdef INST_TINT_LOC
-    flat out vec4 v_tint;
-    #endif
-#else
-    out vec3 frag_position;
-    #ifdef NORMAL_LOC
-    out vec3 frag_normal;
-    #endif
-    #ifdef TEXCOORD_0_LOC
-    out vec2 uv_0;
-    #endif
-    #ifdef COLOR_0_LOC
-    out vec4 color_multiplier;
-    #endif
-    #ifdef INST_TINT_LOC
-    flat out vec4 tint;
-    #endif
+out vec3 frag_position;
+#ifdef NORMAL_LOC
+out vec3 frag_normal;
+#endif
+#ifdef TEXCOORD_0_LOC
+out vec2 uv_0;
+#endif
+#ifdef COLOR_0_LOC
+out vec4 color_multiplier;
+#endif
+#ifdef INST_TINT_LOC
+flat out vec4 tint;
 #endif
 
 
@@ -69,25 +53,6 @@ void main()
     world_position.xyz += env_offset_scale * inst_env_offset;
     gl_Position = P * V * world_position;
 
-#ifdef DOUBLE_SIDED
-    v_frag_position = world_position.xyz;
-
-    mat4 N = transpose(inverse(M * inst_m));
-
-    #ifdef NORMAL_LOC
-        v_frag_normal = normalize(vec3(N * vec4(normal, 0.0)));
-    #endif
-
-    #ifdef TEXCOORD_0_LOC
-        v_uv_0 = texcoord_0;
-    #endif
-    #ifdef COLOR_0_LOC
-        v_color_multiplier = color_0;
-    #endif
-    #ifdef INST_TINT_LOC
-        v_tint = inst_tint;
-    #endif
-#else
     frag_position = world_position.xyz;
 
     mat4 N = transpose(inverse(M * inst_m));
@@ -105,5 +70,4 @@ void main()
     #ifdef INST_TINT_LOC
         tint = inst_tint;
     #endif
-#endif
 }

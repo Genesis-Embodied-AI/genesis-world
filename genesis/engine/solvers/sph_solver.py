@@ -508,14 +508,14 @@ def func_cubic_kernel_derivative(offset: qd.types.vector(3), support_radius: flo
 def func_cubic_kernel_radial_integral(dist: float, support_radius: float, w_norm: float):
     """Return the integral of the cubic spline smoothing kernel times r^2 from 0 to a distance."""
     dist_rel = qd.min(dist / support_radius, 1.0)
-    u_sq = dist_rel * dist_rel
+    u_sq = dist_rel**2
     u_cube = u_sq * dist_rel
     value = gs.qd_float(0.0)
     if dist_rel <= 0.5:
-        value = w_norm * (u_cube * u_cube - 1.2 * u_cube * u_sq + u_cube / 3.0)
+        value = w_norm * (u_cube**2 - 1.2 * u_cube * u_sq + u_cube / 3.0)
     else:
         value = w_norm * (0.5**6 - 1.2 * 0.5**5 + 0.5**3 / 3.0) + 2.0 * w_norm * (
-            (u_cube / 3.0 - 0.75 * u_sq * u_sq + 0.6 * u_cube * u_sq - u_cube * u_cube / 6.0)
+            (u_cube / 3.0 - 0.75 * u_sq**2 + 0.6 * u_cube * u_sq - u_cube**2 / 6.0)
             - (0.5**3 / 3.0 - 0.75 * 0.5**4 + 0.6 * 0.5**5 - 0.5**6 / 6.0)
         )
     return value * support_radius**3
@@ -568,9 +568,9 @@ def func_segment_volume(
     volume = gs.qd_float(0.0)
     volume_grad = qd.Vector.zero(gs.qd_float, 3)
     moment_gravity = qd.Vector.zero(gs.qd_float, 3)
-    corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-    corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-    corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+    corner_1 = corners[0, :]
+    corner_2 = corners[1, :]
+    corner_3 = corners[2, :]
     centroid = (corner_1 + corner_2 + corner_3) / 3.0
     if (centroid - pos).norm() < support_radius + extent:
         # The far field of the radial antiderivative is the solid angle of the segment, singular on the surface, which
@@ -602,28 +602,31 @@ def func_segment_volume(
 @qd.func
 def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), eps: float):
     """Return the distance from a point to a triangle."""
-    corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-    corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-    corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+    corner_1 = corners[0, :]
+    corner_2 = corners[1, :]
+    corner_3 = corners[2, :]
     area_normal = (corner_2 - corner_1).cross(corner_3 - corner_1)
-    normal = area_normal / qd.max(area_normal.norm(), eps)
-    pos_proj = pos - (pos - corner_1).dot(normal) * normal
+    area_normal_norm = area_normal.norm()
+    normal = area_normal / qd.max(area_normal_norm, eps)
+    signed_dist = (pos - corner_1).dot(normal)
+    pos_proj = pos - signed_dist * normal
     # The projection lies inside the triangle where it is on the inner side of its three edges, a degenerate triangle
     # having no inside
     is_inside = (
-        area_normal.norm() > eps
+        area_normal_norm > eps
         and (corner_2 - corner_1).cross(pos_proj - corner_1).dot(normal) >= 0.0
         and (corner_3 - corner_2).cross(pos_proj - corner_2).dot(normal) >= 0.0
         and (corner_1 - corner_3).cross(pos_proj - corner_3).dot(normal) >= 0.0
     )
-    dist = qd.abs((pos - corner_1).dot(normal))
+    dist = qd.abs(signed_dist)
     if not is_inside:
-        dist = gs.qd_float(1e9)
+        dist_sq = gs.qd_float(qd.math.inf)
         for i_edge in qd.static(range(3)):
-            end_1 = corner_1 if i_edge == 0 else (corner_2 if i_edge == 1 else corner_3)
-            end_2 = corner_2 if i_edge == 0 else (corner_3 if i_edge == 1 else corner_1)
-            t = qd.min(qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0)
-            dist = qd.min(dist, (pos - end_1 - t * (end_2 - end_1)).norm())
+            offset = pos - corners[i_edge, :]
+            edge = corners[(i_edge + 1) % 3, :] - corners[i_edge, :]
+            t = qd.math.clamp(offset.dot(edge) / qd.max(edge.norm_sqr(), 1e-30), 0.0, 1.0)
+            dist_sq = qd.min(dist_sq, (offset - t * edge).norm_sqr())
+        dist = qd.sqrt(dist_sq)
     return dist
 
 

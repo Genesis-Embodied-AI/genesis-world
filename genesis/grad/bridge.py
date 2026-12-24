@@ -239,6 +239,8 @@ class RolloutGraph:
 # The backward reversing the launches of a kernel, None for a kernel whose launches carry no gradient, by the Python
 # function of the kernel (see 'no_grad' and 'register_custom_backward')
 _KERNELS_BACKWARD: dict[Callable, Callable[..., None] | None] = {}
+# Argument overrides still use autodiff, including its collection of gradients for torch inputs.
+_REVERSE_ARGUMENTS: dict[Callable, dict[int, bool | int | float]] = {}
 
 
 def no_grad(kernel: Callable) -> Callable:
@@ -306,12 +308,7 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
 
     def decorator(kernel: Callable) -> Callable:
         names = list(inspect.signature(kernel.fn).parameters)
-        overwrites_by_position = {names.index(name): value for name, value in overwrites.items()}
-
-        def backward(*args):
-            kernel.grad(*[overwrites_by_position.get(i, arg) for i, arg in enumerate(args)])
-
-        _KERNELS_BACKWARD[kernel.fn] = backward
+        _REVERSE_ARGUMENTS[kernel.fn] = {names.index(name): value for name, value in overwrites.items()}
         return kernel
 
     return decorator
@@ -428,13 +425,13 @@ class LaunchRecorder:
             paths_used, paths_written = access.paths_used, access.paths_written
             # A kernel with a custom or overwritten backward (see 'reversed_with') may access differentiable arrays
             # in a static branch the forward compilation omitted from `used_argument_paths`.
-            is_custom = kernel.func in _KERNELS_BACKWARD
+            is_custom = kernel.func in _KERNELS_BACKWARD or kernel.func in _REVERSE_ARGUMENTS
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
                     for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
-                        array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                        array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
                         is_compiled_used = used_argument_paths is None or path in used_argument_paths
                         if is_compiled_used:
@@ -454,18 +451,23 @@ class LaunchRecorder:
         arrays_used, arrays_written, grad_arrays_used, grad_arrays_written, paths_written = launch_arrays
         entry.grad_arrays_used.update(grad_arrays_used)
         entry.grad_arrays_written.update(grad_arrays_written)
-        # Bare array arguments (such as 'data' in kernel_set_values) vary across launches sharing a compiled key, so
-        # their differentiable identities are tracked directly rather than cached under struct identities.
+        # A bare array argument may change on every launch with the same compiled key. Track it here without
+        # modifying the cached lists of struct members.
         for arg_meta, arg in zip(kernel.arg_metas, args):
-            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)) and arg.has_grad():
-                array_id = id(arg._unwrap() if isinstance(arg, qd.Tensor) else arg)
-                entry.grad_arrays_used.add(array_id)
-                if (arg_meta.name,) in paths_written:
-                    entry.grad_arrays_written.add(array_id)
+            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
+                array_id = id(arg._impl if isinstance(arg, qd.Tensor) else arg)
+                self._arrays_used_by_entry.add(array_id)
+                is_written = (arg_meta.name,) in paths_written
+                if is_written:
+                    arrays_written = [*arrays_written, arg]
+                if arg.has_grad():
+                    entry.grad_arrays_used.add(array_id)
+                    if is_written:
+                        entry.grad_arrays_written.add(array_id)
         # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
         with self.paused(), no_read_guard():
             for array in arrays_written:
-                array_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
                 if array_id in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
                     entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
         self._arrays_used_by_entry |= arrays_used
@@ -539,6 +541,9 @@ class LaunchRecorder:
                             for arg in args
                             if isinstance(arg, torch.Tensor) and arg.requires_grad
                         }
+                        if kernel.func in _REVERSE_ARGUMENTS:
+                            overrides = _REVERSE_ARGUMENTS[kernel.func]
+                            args = tuple(overrides.get(i, arg) for i, arg in enumerate(args))
                         kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
                         for tensor_id, leaf in leaves.items():
                             if tensor_id in tensors_grad:
@@ -770,7 +775,7 @@ class ReadOperation(Operation):
                 for item, grad in zip(self._selection, grads):
                     if grad is not None and grad.numel() > 0:
                         if isinstance(item, (qd.Tensor, qd.Field, qd.Ndarray)):
-                            live_grads.add(id(item._unwrap() if isinstance(item, qd.Tensor) else item))
+                            live_grads.add(id(item._impl if isinstance(item, qd.Tensor) else item))
                         else:
                             live_grads.add(_ALL_LIVE)
                             break

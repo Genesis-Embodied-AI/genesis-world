@@ -4,6 +4,7 @@ import pickle
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 
@@ -814,7 +815,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     read_box_pos = box.get_pos()
     read_arm_qpos = arm.get_qpos()
     if requires_grad:
-        qpos_grad = checkpoint.sim.solvers["RigidSolver"].arrays["rigid_info.qpos.grad"]
+        qpos_grad = checkpoint.sim.systems["RigidSolver"].arrays["rigid_info.qpos.grad"]
         assert_equal((qpos_grad != 0.0).any(), True)
         scene.__setstate__(checkpoint)
     for _ in range(10):
@@ -831,9 +832,10 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     assert_equal(twin_scene.entities[2].get_qpos(), read_arm_qpos)
     twin_checkpoint = twin_scene.__getstate__()
     assert_equal(twin_checkpoint.sim.steps, checkpoint.sim.steps)
-    for name, record in checkpoint.sim.solvers.items():
+    assert twin_checkpoint.sim.logs == checkpoint.sim.logs
+    for name, record in checkpoint.sim.systems.items():
         for array_name, array in record.arrays.items():
-            assert_equal(twin_checkpoint.sim.solvers[name].arrays[array_name], array)
+            assert_equal(twin_checkpoint.sim.systems[name].arrays[array_name], array)
     for _ in range(10):
         twin_scene.step()
     resumed_state = twin_scene.rigid_solver.get_state()
@@ -873,12 +875,15 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
 
     # A record names every array, so a restore raises on a missing or extra array and names the difference. A restore
     # of a record with another 'n_envs' raises and names both counts.
-    rigid = checkpoint.sim.solvers["RigidSolver"]
+    without_logs = dataclasses.replace(checkpoint.sim, logs={})
+    with pytest.raises(gs.GenesisException, match="change logs"):
+        scene.__setstate__(dataclasses.replace(checkpoint, sim=without_logs))
+    rigid = checkpoint.sim.systems["RigidSolver"]
     dropped_name, *_ = rigid.arrays
     arrays = {name: array for name, array in rigid.arrays.items() if name != dropped_name}
-    solvers = {**checkpoint.sim.solvers, "RigidSolver": dataclasses.replace(rigid, arrays=arrays)}
+    systems = {**checkpoint.sim.systems, "RigidSolver": dataclasses.replace(rigid, arrays=arrays)}
     with pytest.raises(gs.GenesisException, match=f"do not share \\['{dropped_name}'\\]"):
-        scene.__setstate__(dataclasses.replace(checkpoint, sim=dataclasses.replace(checkpoint.sim, solvers=solvers)))
+        scene.__setstate__(dataclasses.replace(checkpoint, sim=dataclasses.replace(checkpoint.sim, systems=systems)))
     with pytest.raises(gs.GenesisException, match="built with EnvironmentLayout\\(n_envs=3"):
         scene.__setstate__(dataclasses.replace(checkpoint, layout=dataclasses.replace(checkpoint.layout, n_envs=3)))
 
@@ -1229,6 +1234,54 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("disable_zerocopy", [False, True])
+def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
+    scene = gs.Scene(
+        coupler_options=gs.options.SAPCouplerOptions(),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-0.2, -0.06, 0.105),
+            camera_lookat=(0.01, -0.01, 0.02),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.025),
+            size=(0.05, 0.05, 0.05),
+        ),
+    )
+    path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+        ),
+    )
+    # The recorder must keep its build-time choice when the context ends
+    with gs.use_zerocopy.disabled() if disable_zerocopy else nullcontext():
+        scene.build(n_envs=2, env_spacing=(0.1, 0.1))
+    box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
+    # The second step scales sliding friction by the first step's normal impulses
+    scene.step()
+    speed = box.get_vel()[:, :2].norm(dim=-1)
+    scene.step()
+    assert (box.get_vel()[:, :2].norm(dim=-1) < speed).all()
+    scene.stop_recording()
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    trajectory.scene.step()
+    replay_box = trajectory.scene.entities[1]
+    assert_equal(replay_box.get_qpos(), box.get_qpos())
+    assert_equal(replay_box.get_dofs_velocity(), box.get_dofs_velocity())
+
+
+@pytest.mark.required
 def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
     N_ENVS = 64
     # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
@@ -1433,6 +1486,10 @@ def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer, tol):
     for _ in range(4):
         scene.step()
     checkpoint = scene.__getstate__()
+    for sensor in (imu, probe, temp):
+        name = type(sensor).__name__
+        assert name in checkpoint.sim.systems
+        assert name not in checkpoint.sim.logs
     scene_bytes = pickle.dumps(scene)
     checkpoint_path = tmp_path / f"sensors{TRAJECTORY_FORMAT}"
     scene.save_checkpoint(checkpoint_path)
@@ -1682,3 +1739,68 @@ def test_sensors_export_and_load(mimic_hinges, tmp_path, show_viewer):
                     assert_equal(b, a)
         else:
             assert_equal(loaded_data, orig_data)
+
+
+@pytest.mark.required
+def test_trajectory_restored_warm_start(tmp_path, show_viewer):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.264, -0.48, 0.316),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.099),
+            size=(0.2, 0.2, 0.2),
+        ),
+    )
+    path = tmp_path / f"warm{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+            mode="exact",
+        ),
+    )
+    scene.build(n_envs=2)
+    scene.step()
+    # Reset preserves the contact warm starts. Moving only the second box invalidates its own.
+    state = scene.get_state()
+    scene.reset(state=state)
+    box.set_pos((0.0, 0.0, 0.0995), envs_idx=1)
+    scene.step()
+    scene.stop_recording()
+    qpos = box.get_qpos()
+    velocity = box.get_dofs_velocity()
+
+    # Start with the same mix of stale and fresh environments for the in-memory checkpoint.
+    scene.reset(state=state)
+    box.set_pos((0.0, 0.0, 0.0995), envs_idx=1)
+    checkpoint = scene.__getstate__()
+    scene.__setstate__(checkpoint)
+    scene.step()
+    assert_equal(box.get_qpos(), qpos)
+    assert_equal(box.get_dofs_velocity(), velocity)
+
+    # An exact frame with a missing flag must fail before replay alters the scene.
+    data = path.read_bytes()
+    field = b"Simulator.RigidSolver.is_modified"
+    assert field in data
+    damaged = tmp_path / f"damaged{TRAJECTORY_FORMAT}"
+    damaged.write_bytes(data.replace(field, field[:-1] + b"_", 1))
+    with pytest.raises(gs.GenesisException, match="is_modified"):
+        Trajectory(damaged, scene=scene).seek(-2)
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    trajectory.scene.step()
+    replay_box = trajectory.scene.entities[1]
+    assert_equal(replay_box.get_qpos(), qpos)
+    assert_equal(replay_box.get_dofs_velocity(), velocity)

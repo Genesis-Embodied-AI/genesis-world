@@ -104,7 +104,7 @@ def gaussian_blur_3d(field: np.ndarray, sigma: float, active_mask: np.ndarray) -
         return
     radius = max(1, int(4.0 * sigma + 0.5))
     x = np.arange(-radius, radius + 1, dtype=field.dtype)
-    kernel = np.exp(-(x * x) / (2.0 * sigma * sigma))
+    kernel = np.exp(-(x**2) / (2.0 * sigma**2))
     kernel /= kernel.sum()
     for axis in range(3):
         # Lines padded by one more cell than the radius, so that the passes along the next axes and the central
@@ -276,12 +276,12 @@ def _extract_dual_contour_mesh(
     cell_id[cell[:, 0], cell[:, 1], cell[:, 2]] = np.arange(n_active, dtype=np.int32)
     # Global vertex owning each active cube edge of each cell (-1 for inactive edges, never read by face emission).
     cell_edge_vertex = cell_vertex_base[:, None] + _EDGE_COMPONENT[cell_config]
-    # Per-vertex owning cell, for the cell-centre regularisation and the AABB clamp below.
+    # Per-vertex owning cell, for the cell-centre regularisation and the bounds check below.
     vertex_cell = np.repeat(np.arange(n_active, dtype=np.int32), component_count)
 
     # Gather every active edge's iso-crossing (position + interpolated unit normal) along with the global vertex it
     # feeds, then accumulate the per-vertex QEF in one pass. `A` is the 3x3 outer-product sum, `b` is the (A . crossing)
-    # sum projected on the normal, `crossing_sum` is the unweighted crossing centroid (singular-system fallback) and
+    # sum projected on the normal, `crossing_sum` is the sum of the crossing positions and
     # `crossing_count` the active-edge count. Appending in cube-edge order keeps each vertex's accumulation order fixed.
     edge_vertex_parts = []
     edge_normal_parts = []
@@ -336,11 +336,15 @@ def _extract_dual_contour_mesh(
     A[:, 1, 1] += reg
     A[:, 2, 2] += reg
     b += reg * cell_center
-    fallback_center = crossing_sum / np.maximum(crossing_count[:, None], 1.0)
+    fallback_center = np.divide(
+        crossing_sum, crossing_count[:, None], out=cell_center.copy(), where=crossing_count[:, None] > 0
+    )
     pos = _batched_solve3x3(A, b, fallback_center)
-    # Clamp each vertex to its owning cell's AABB so the surface-nets-style quad emission below stays manifold.
+    # Clamping an out-of-cell solution can put vertices from adjacent cells on the same face and fold the
+    # surface during reprojection. The mean of the edge crossings lies inside the cell on a planar patch.
     cell_min = origin + cell[vertex_cell] * pitch
-    pos = np.clip(pos, cell_min, cell_min + pitch)
+    outside = ((pos < cell_min) | (pos > cell_min + pitch)).any(axis=1)
+    pos[outside] = fallback_center[outside]
     verts = np.ascontiguousarray(pos, dtype=np.float64)
 
     # Face emission. For each axis-aligned grid edge with a sign change, connect the four surrounding cells; in each
@@ -424,14 +428,14 @@ def _emit_quads(
 def _quadric_cost(q: np.ndarray, vertex: np.ndarray) -> float:
     """Quadric cost `[vertex; 1]^T Q [vertex; 1]` for the packed 10-element upper-triangular `q`."""
     return (
-        q[0] * vertex[0] * vertex[0]
+        q[0] * vertex[0] ** 2
         + 2.0 * q[1] * vertex[0] * vertex[1]
         + 2.0 * q[2] * vertex[0] * vertex[2]
         + 2.0 * q[3] * vertex[0]
-        + q[4] * vertex[1] * vertex[1]
+        + q[4] * vertex[1] ** 2
         + 2.0 * q[5] * vertex[1] * vertex[2]
         + 2.0 * q[6] * vertex[1]
-        + q[7] * vertex[2] * vertex[2]
+        + q[7] * vertex[2] ** 2
         + 2.0 * q[8] * vertex[2]
         + q[9]
     )
@@ -442,15 +446,15 @@ def _quadric_optimal_vertex(q: np.ndarray, vertex: np.ndarray) -> None:
     """Overwrite a vertex by the minimiser of a packed-10 quadric, leaving it as it is on a singular 3x3 block."""
     # Cofactor expansion in registers: the decimation loop runs millions of single solves, for which an LU
     # factorization and any array allocation cost more than the solve itself.
-    cof0 = q[4] * q[7] - q[5] * q[5]
+    cof0 = q[4] * q[7] - q[5] ** 2
     cof1 = q[2] * q[5] - q[1] * q[7]
     cof2 = q[1] * q[5] - q[2] * q[4]
     det = q[0] * cof0 + q[1] * cof1 + q[2] * cof2
     if abs(det) < 1e-12:
         return
     inv_det = 1.0 / det
-    diag_aa = q[0] * q[7] - q[2] * q[2]
-    diag_bb = q[0] * q[4] - q[1] * q[1]
+    diag_aa = q[0] * q[7] - q[2] ** 2
+    diag_bb = q[0] * q[4] - q[1] ** 2
     cross = q[1] * q[2] - q[0] * q[5]
     b0, b1, b2 = -q[3], -q[6], -q[8]
     vertex[0] = (cof0 * b0 + cof1 * b1 + cof2 * b2) * inv_det

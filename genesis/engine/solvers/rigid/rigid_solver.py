@@ -57,7 +57,7 @@ from genesis.engine.state_change import (
     scoped_kind,
     untracked_launches,
 )
-from genesis.engine.states import SolverCheckpoint
+from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
@@ -151,7 +151,6 @@ from .abd.misc import (
     func_hibernate_island_if_settled,
     get_mass_mat_assembly,
     kernel_apply_links_external_wrench,
-    kernel_apply_links_external_wrench_at_pos,
     kernel_clear_external_force,
     kernel_clear_hibernated_mass_mat_updated,
     kernel_flush_external_wrenches,
@@ -856,8 +855,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
-            # Parallelize init over (rows, envs) when envs alone don't saturate the GPU.
-            enable_parallel_init=(gs.backend != gs.cpu and (is_generic or self.n_envs <= get_gpu_core_count())),
+            # A flat row loop keeps LLVM from peeling off the first CPU environment and reassociating its dot
+            # products differently. On GPU, distribute the rows when the environments alone cannot fill the device.
+            enable_parallel_init=gs.backend == gs.cpu or is_generic or self.n_envs <= get_gpu_core_count(),
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
             enable_cooperative_constraint_kernels=enable_cooperative_constraint_kernels,
@@ -1867,6 +1867,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         force, _, _ = self._sanitize_io_variables(
             force, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True, accumulate=True
         )
+        selections = (envs_idx, links_idx)
         torque, links_idx, envs_idx = self._sanitize_io_variables(
             torque, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True, accumulate=True
         )
@@ -1875,7 +1876,40 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        if gs.use_zerocopy:
+        # Combine moments in the frame in which they were supplied. Rotating the arm and force separately before
+        # subtracting an opposing torque would leave a spurious moment even when the local wrench balances exactly.
+        if local and pos is not None:
+            torque = torque + torch.linalg.cross(pos, force)
+            pos = None
+
+        # Only the integer keys are sorted. The kernel reads each wrench directly from the original tensors.
+        orders = [None, None]
+        if gs.use_deterministic_algorithms:
+            indices = [envs_idx, links_idx]
+            for axis, selection in enumerate(selections):
+                if selection is None or isinstance(selection, (int, slice)) or len(indices[axis]) < 2:
+                    continue
+                if isinstance(selection, range) and selection.start >= 0 and selection.step > 0:
+                    continue
+                if isinstance(selection, torch.Tensor) and selection.dtype == torch.bool:
+                    continue
+                if isinstance(selection, (list, tuple, np.ndarray)):
+                    # Host selections can prove uniqueness without reading back the sanitized device indices.
+                    size = self.n_envs if axis == 0 else self.n_links
+                    if len(np.unique(np.mod(selection, size))) == len(selection):
+                        continue
+                indices[axis], orders[axis] = torch.sort(indices[axis], stable=True)
+            envs_idx, links_idx = indices
+
+        envs_order, links_order = orders
+        # Debug mode enables deterministic PyTorch operations independently of Genesis. Metal then rejects
+        # index_put_ with accumulate=True, so use the wrench kernel for that write.
+        is_kernel_required = (
+            gs.backend == gs.metal
+            and not gs.use_deterministic_algorithms
+            and torch.are_deterministic_algorithms_enabled()
+        )
+        if gs.use_zerocopy and envs_order is None and links_order is None and not is_kernel_required:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -1890,9 +1924,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             world_force = gu.transform_by_quat(force, frame_quat) if local else force
             world_torque = gu.transform_by_quat(torque, frame_quat) if local else torque
             if pos is not None:
-                # A local point is an offset from the origin of the reference frame, while a world point locates the
-                # application point on its own
-                arm = arm + gu.transform_by_quat(pos, frame_quat) if local else pos - root_COM
+                arm = pos - root_COM
             # The same link may come several times in one call, the wrenches then adding up
             envs_links_idx = (envs_idx[:, None], links_idx[None, :])
             for tensor, value in (
@@ -1900,19 +1932,42 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 (links_state.cfrc_input_ang, world_torque + torch.linalg.cross(arm, world_force, dim=-1)),
             ):
                 wrench = qd_to_torch(tensor, transpose=True, copy=False)
-                wrench.index_put_(envs_links_idx, -value, accumulate=True)
+                if gs.use_deterministic_algorithms:
+                    wrench[envs_links_idx] = wrench[envs_links_idx] - value
+                else:
+                    wrench.index_put_(envs_links_idx, -value, accumulate=True)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
 
-        if pos is None:
-            kernel_apply_links_external_wrench(
-                links_idx, envs_idx, force, torque, self.dyn_state, self.rigid_config, ref_frame, local
-            )
-        else:
-            kernel_apply_links_external_wrench_at_pos(
-                links_idx, envs_idx, pos, force, torque, self.dyn_state, self.rigid_config, ref_frame, local
-            )
+        # Even a unique selection can have pending torch writes, e.g. indices computed from a boolean mask.
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+        # Match the index dtype returned by torch.sort so all selections share the same kernel.
+        if links_order is None or envs_order is None:
+            empty_order = torch.empty(0, dtype=torch.int64, device=gs.device)
+            if links_order is None:
+                links_order = empty_order
+            if envs_order is None:
+                envs_order = empty_order
+        has_pos = pos is not None
+        if not has_pos:
+            pos = force.new_empty((0, 0, 3))
+        kernel_apply_links_external_wrench(
+            links_idx,
+            envs_idx,
+            links_order,
+            envs_order,
+            pos,
+            force,
+            torque,
+            self.dyn_state,
+            self.rigid_config,
+            ref_frame,
+            local,
+            has_pos,
+            is_backward=False,
+        )
 
     def substep_pre_coupling(self):
         if self.is_active:
@@ -1950,7 +2005,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_state(
-        self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """
         Write back the state 'get_state' returned, in some environments.
@@ -1961,13 +2016,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         Parameters
         ----------
-        state : SolverCheckpoint
+        state : SystemCheckpoint
             The state 'get_state' returned.
         envs_idx : None | int | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        # Prepare the selection for the kernels before the state copy synchronizes Torch on Metal. The views
+        # still take the original selection.
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
         super().set_state(state, envs_idx)
-        is_full_reset = envs_idx is None
         has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
         # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
@@ -1993,31 +2050,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     assign_indexed_tensor(view, envs_mask, value)
                 n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, transpose=True, copy=False)
                 assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
-        if not isinstance(envs_idx, torch.Tensor):
-            envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        if gs.backend == gs.metal and (not gs.use_zerocopy or has_dynamic_constraints or self._use_hibernation):
+            torch.mps.synchronize()
         if has_dynamic_constraints:
             if gs.use_zerocopy:
                 # The launches of this call record their own writes alone, so a write through a view records itself,
                 # for the trackers of the model to see the reset (see 'ChangeLog.add')
-                self.changelog.add(
-                    self.dyn_info.equalities.n_dynamic_constraints, envs_idx=None if is_full_reset else envs_idx
-                )
+                self.changelog.add(self.dyn_info.equalities.n_dynamic_constraints, envs_idx=envs_idx)
             else:
-                is_masked = envs_idx.dtype == torch.bool
+                is_masked = envs_idx_.dtype == torch.bool
                 kernel_reset_constraints = (
                     kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
                 )
-                kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
-            if is_full_reset:
+                kernel_reset_constraints(envs_idx_, self.dyn_info, self.rigid_config)
+            if envs_idx is None:
                 self._dynamic_constraints_tracker.pull()
         if self._use_hibernation and not gs.use_zerocopy:
-            kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
-            kernel_reset(envs_idx, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config)
-        self.collider.clear(envs_idx, reset_warm_start=False)
-        self.constraint_solver.clear(envs_idx)
+            kernel_reset = (
+                kernel_masked_reset_hibernation if envs_idx_.dtype == torch.bool else kernel_reset_hibernation
+            )
+            kernel_reset(
+                envs_idx_, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
+            )
+        self.collider.clear(envs_idx_, reset_warm_start=False)
+        self.constraint_solver.clear(envs_idx if gs.use_zerocopy else envs_idx_)
         self._restart()
 
     @property
@@ -2039,7 +2095,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 entity._last_rpm_step = -1
 
     @mutates
-    def __setstate__(self, state: SolverCheckpoint) -> None:
+    def __setstate__(self, state: SystemCheckpoint) -> None:
         super().__setstate__(state)
         self._restart()
 
@@ -3199,14 +3255,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         cinr_inertial = qd_to_torch(self.dyn_state.links.cinr_inertial, envs_idx, links_idx, transpose=True)
         cinr_pos = qd_to_torch(self.dyn_state.links.cinr_pos, envs_idx, links_idx, transpose=True)
         cinr_mass = qd_to_torch(self.dyn_state.links.cinr_mass, envs_idx, links_idx, transpose=True)
-        translational_term = cinr_mass * torch.sum(cd_vel * cd_vel, dim=-1)
+        translational_term = cinr_mass * torch.sum(cd_vel**2, dim=-1)
         coupling_term = torch.sum(cd_vel * torch.cross(cd_ang, cinr_pos, dim=-1), dim=-1)
         rotational_term = torch.sum(cd_ang * torch.matmul(cinr_inertial, cd_ang.unsqueeze(-1)).squeeze(-1), dim=-1)
         kinetic_energy = torch.sum(0.5 * (translational_term + rotational_term) + coupling_term, dim=-1)
 
         dofs_vel = qd_to_torch(self.dyn_state.dofs.vel, envs_idx, dofs_idx, transpose=True)
         armature = self.get_dofs_armature(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        kinetic_energy += 0.5 * torch.sum(armature * dofs_vel * dofs_vel, dim=-1)
+        kinetic_energy += 0.5 * torch.sum(armature * dofs_vel**2, dim=-1)
 
         return kinetic_energy[0] if self.n_envs == 0 else kinetic_energy
 
@@ -3253,7 +3309,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # energy integrates directly against it whatever the neutral configuration.
         dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
         stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos * dofs_pos, dim=-1)
+        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos**2, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]
 
@@ -4113,10 +4169,10 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
             torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
             torque_origin = torque - torch.cross(links_pos - links_root_COM, force, dim=-1)
-            force_sq = (force * force).sum(dim=-1, keepdim=True)
+            force_sq = (force**2).sum(dim=-1, keepdim=True)
             arm = torch.cross(force, torque_origin, dim=-1) / torch.clamp(force_sq, min=gs.EPS)
             torque_free = torque_origin - torch.cross(arm, force, dim=-1)
-            torque_free_sq = (torque_free * torque_free).sum(dim=-1, keepdim=True)
+            torque_free_sq = (torque_free**2).sum(dim=-1, keepdim=True)
             is_force_active = force_sq[..., 0] > gs.EPS
             is_torque_active = torque_free_sq[..., 0] > gs.EPS
             axis_pos = links_pos + arm
@@ -4271,9 +4327,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     torques_marker.up[:] = torch.cat((ups_a, -ups_a), dim=1)
                     torques_marker.radius[:] = radius.repeat(1, 4)
                     is_shown = torch.cat((is_shown_a, is_shown_a, is_shown_b, is_shown_b), dim=1)
-                    torques_marker.is_active[:] = is_shown & (
-                        (torques_marker.vec * torques_marker.vec).sum(dim=-1) > gs.EPS * gs.EPS
-                    )
+                    torques_marker.is_active[:] = is_shown & ((torques_marker.vec**2).sum(dim=-1) > gs.EPS**2)
         if torques_marker is not None:
             return (*markers, normals_marker, forces_marker, torques_marker)
         return (*markers, normals_marker, forces_marker)

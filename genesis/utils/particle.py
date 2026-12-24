@@ -21,7 +21,9 @@ def trimesh_to_particles_simple(mesh, p_size, sampler):
     # sampling advances. An entry is therefore keyed on the state the sampling starts from and holds the state it ends
     # at, which a hit restores, so that a run draws exactly what it would draw without the cache.
     random_state = np.random.get_state() if sampler == "random" else None
-    cache = get_ptc_cache(mesh.vertices, mesh.faces, p_size, sampler, random_state)
+    # A change within the mesh cache tolerance can add an entire layer to the fitted grid or change the number
+    # of random draws. Both depend on the exact sampling bounds.
+    cache = get_ptc_cache(mesh.vertices, mesh.faces, p_size, sampler, random_state, bounds=mesh.bounds)
 
     entry = cache.load()
     if entry is not None:
@@ -173,7 +175,7 @@ def _relax_volume_sampling(positions, sdf, origin, cell_size, radius, n_steps):
                     positions[i, 1] - positions[j, 1],
                     positions[i, 2] - positions[j, 2],
                 )
-                density += _cubic_spline_kernel(np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z), support_radius)
+                density += _cubic_spline_kernel(np.sqrt(d_x**2 + d_y**2 + d_z**2), support_radius)
             densities[i] = mass * density
 
         # Cohesion and adhesion, then the inverse diagonal of the pressure system of divergence-free SPH
@@ -187,7 +189,7 @@ def _relax_volume_sampling(positions, sdf, origin, cell_size, radius, n_steps):
                     positions[i, 1] - positions[j, 1],
                     positions[i, 2] - positions[j, 2],
                 )
-                dist = np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z)
+                dist = np.sqrt(d_x**2 + d_y**2 + d_z**2)
                 if dist > dist_min:
                     cohesion_scale = cohesion * mass / densities[j] * (dist - diameter)
                     cohesion_scale *= _cubic_spline_kernel(dist, support_radius) / dist
@@ -198,17 +200,17 @@ def _relax_volume_sampling(positions, sdf, origin, cell_size, radius, n_steps):
                     grad_x += grad_scale * d_x / dist
                     grad_y += grad_scale * d_y / dist
                     grad_z += grad_scale * d_z / dist
-                    grad_sqr_sum += grad_scale * grad_scale
+                    grad_sqr_sum += grad_scale**2
             sdf_dist, sdf_grad_x, sdf_grad_y, sdf_grad_z = _interpolate_sdf(sdf, origin, cell_size, positions[i])
             if sdf_dist < support_radius:
                 adhesion_scale = adhesion * mass / densities[i] * sdf_dist
                 adhesion_scale *= _cubic_spline_kernel(abs(sdf_dist), support_radius)
-                adhesion_scale /= np.sqrt(sdf_grad_x * sdf_grad_x + sdf_grad_y * sdf_grad_y + sdf_grad_z * sdf_grad_z)
+                adhesion_scale /= np.sqrt(sdf_grad_x**2 + sdf_grad_y**2 + sdf_grad_z**2)
                 corr_x -= adhesion_scale * sdf_grad_x
                 corr_y -= adhesion_scale * sdf_grad_y
                 corr_z -= adhesion_scale * sdf_grad_z
             corrs[i, 0], corrs[i, 1], corrs[i, 2] = corr_x, corr_y, corr_z
-            grad_sqr_sum += grad_x * grad_x + grad_y * grad_y + grad_z * grad_z
+            grad_sqr_sum += grad_x**2 + grad_y**2 + grad_z**2
             factors[i] = -1.0 / grad_sqr_sum if grad_sqr_sum > eps else 0.0
 
         # One pressure iteration of divergence-free SPH towards the rest density
@@ -222,7 +224,7 @@ def _relax_volume_sampling(positions, sdf, origin, cell_size, radius, n_steps):
                     positions[i, 1] - positions[j, 1],
                     positions[i, 2] - positions[j, 2],
                 )
-                dist = np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z)
+                dist = np.sqrt(d_x**2 + d_y**2 + d_z**2)
                 if dist > dist_min and abs(k_sum) > eps:
                     pressure_scale = k_sum * volume * _cubic_spline_kernel_derivative(dist, support_radius) / dist
                     corrs[i, 0] += pressure_scale * d_x
@@ -239,7 +241,7 @@ def _relax_volume_sampling(positions, sdf, origin, cell_size, radius, n_steps):
             sdf_dist, sdf_grad_x, sdf_grad_y, sdf_grad_z = _interpolate_sdf(sdf, origin, cell_size, positions[i])
             if sdf_dist < radius:
                 projection_scale = radius - sdf_dist
-                projection_scale /= np.sqrt(sdf_grad_x * sdf_grad_x + sdf_grad_y * sdf_grad_y + sdf_grad_z * sdf_grad_z)
+                projection_scale /= np.sqrt(sdf_grad_x**2 + sdf_grad_y**2 + sdf_grad_z**2)
                 positions[i, 0] += projection_scale * sdf_grad_x
                 positions[i, 1] += projection_scale * sdf_grad_y
                 positions[i, 2] += projection_scale * sdf_grad_z
@@ -461,7 +463,7 @@ def _rasterize_spheres(positions, radii, voxel_size, band):
             # Only the voxels within reach of the sphere are visited, row by row of the disk it cuts in the slab
             reach = radii[i_p] + band
             dx = x - positions[i_p, 0]
-            reach_yz_sqr = reach * reach - dx * dx
+            reach_yz_sqr = reach**2 - dx**2
             if reach_yz_sqr < 0.0:
                 continue
             reach_yz = np.sqrt(reach_yz_sqr)
@@ -469,12 +471,12 @@ def _rasterize_spheres(positions, radii, voxel_size, band):
             i_y_max = min(int(np.floor((positions[i_p, 1] + reach_yz - origin[1]) / voxel_size)), shape[1] - 1)
             for i_y in range(i_y_min, i_y_max + 1):
                 dy = origin[1] + i_y * voxel_size - positions[i_p, 1]
-                reach_z = np.sqrt(max(reach_yz_sqr - dy * dy, 0.0))
+                reach_z = np.sqrt(max(reach_yz_sqr - dy**2, 0.0))
                 i_z_min = max(int(np.ceil((positions[i_p, 2] - reach_z - origin[2]) / voxel_size)), 0)
                 i_z_max = min(int(np.floor((positions[i_p, 2] + reach_z - origin[2]) / voxel_size)), shape[2] - 1)
                 for i_z in range(i_z_min, i_z_max + 1):
                     dz = origin[2] + i_z * voxel_size - positions[i_p, 2]
-                    dist = np.sqrt(dx * dx + dy * dy + dz * dz) - radii[i_p]
+                    dist = np.sqrt(dx**2 + dy**2 + dz**2) - radii[i_p]
                     if dist < sdf[i_x, i_y, i_z]:
                         sdf[i_x, i_y, i_z] = max(dist, -band)
     return sdf, origin
@@ -538,7 +540,7 @@ def _cubic_spline_kernel(dist, support_radius):
     q = dist / support_radius
     scale = 8.0 / (np.pi * support_radius**3)
     if q <= 0.5:
-        return scale * (6.0 * (q - 1.0) * q * q + 1.0)
+        return scale * (6.0 * (q - 1.0) * q**2 + 1.0)
     if q <= 1.0:
         return 2.0 * scale * (1.0 - q) ** 3
     return 0.0
@@ -583,7 +585,7 @@ def _find_neighbors(points, queries, support_radius):
                     d_x = queries[i_q, 0] - points_sorted[i_s, 0]
                     d_y = queries[i_q, 1] - points_sorted[i_s, 1]
                     d_z = queries[i_q, 2] - points_sorted[i_s, 2]
-                    if d_x * d_x + d_y * d_y + d_z * d_z < support_radius * support_radius:
+                    if d_x**2 + d_y**2 + d_z**2 < support_radius**2:
                         if i_pass == 1:
                             neighbors_idx[neighbors_start[i_q] + n_neighbors] = points_order[i_s]
                         n_neighbors += 1
@@ -637,8 +639,8 @@ def _advect_foams(
                 d_x = foams_pos[i_f, 0] - points_sorted[i_s, 0]
                 d_y = foams_pos[i_f, 1] - points_sorted[i_s, 1]
                 d_z = foams_pos[i_f, 2] - points_sorted[i_s, 2]
-                dist_sqr = d_x * d_x + d_y * d_y + d_z * d_z
-                if dist_sqr < support_radius * support_radius:
+                dist_sqr = d_x**2 + d_y**2 + d_z**2
+                if dist_sqr < support_radius**2:
                     weight = _cubic_spline_kernel(np.sqrt(dist_sqr), support_radius)
                     i_p = points_order[i_s]
                     fluid_vel_x += weight * velocities[i_p, 0]
@@ -660,7 +662,7 @@ def _advect_foams(
             for bound_dist in (foams_pos[i_f, k] - lower_bound[k], upper_bound[k] - foams_pos[i_f, k]):
                 cap = 1.0 - abs(bound_dist) / support_radius
                 if is_corrected and cap > 0.0:
-                    n_neighbors += int(np.ceil(n_neighbors * cap * cap * (np.pi / 3.0) * (3.0 - cap)))
+                    n_neighbors += int(np.ceil(n_neighbors * cap**2 * (np.pi / 3.0) * (3.0 - cap)))
 
         # 3.2: spray moves ballistically. The damping by a factor 0.9 per time step stands for air drag.
         if n_neighbors < 6:
@@ -717,7 +719,7 @@ def _compute_emission_potentials(positions, velocities, support_radius, particle
                 positions[i, 1] - positions[j, 1],
                 positions[i, 2] - positions[j, 2],
             )
-            density += _cubic_spline_kernel(np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z), support_radius)
+            density += _cubic_spline_kernel(np.sqrt(d_x**2 + d_y**2 + d_z**2), support_radius)
         densities[i] = particle_mass * density
 
     # Normals only matter near the free surface, which a particle with many neighbors is far from
@@ -733,13 +735,13 @@ def _compute_emission_potentials(positions, velocities, support_radius, particle
                 positions[i, 1] - positions[j, 1],
                 positions[i, 2] - positions[j, 2],
             )
-            dist = np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z)
+            dist = np.sqrt(d_x**2 + d_y**2 + d_z**2)
             if dist > eps:
                 scale = particle_mass / densities[j] * _cubic_spline_kernel_derivative(dist, support_radius) / dist
                 n_x -= scale * d_x
                 n_y -= scale * d_y
                 n_z -= scale * d_z
-        norm = np.sqrt(n_x * n_x + n_y * n_y + n_z * n_z)
+        norm = np.sqrt(n_x**2 + n_y**2 + n_z**2)
         if norm > eps:
             normals[i, 0], normals[i, 1], normals[i, 2] = n_x / norm, n_y / norm, n_z / norm
 
@@ -753,7 +755,7 @@ def _compute_emission_potentials(positions, velocities, support_radius, particle
                 positions[i, 1] - positions[j, 1],
                 positions[i, 2] - positions[j, 2],
             )
-            dist = np.sqrt(d_x * d_x + d_y * d_y + d_z * d_z)
+            dist = np.sqrt(d_x**2 + d_y**2 + d_z**2)
             if dist <= eps:
                 continue
             d_x, d_y, d_z = d_x / dist, d_y / dist, d_z / dist
@@ -763,7 +765,7 @@ def _compute_emission_potentials(positions, velocities, support_radius, particle
                 velocities[i, 1] - velocities[j, 1],
                 velocities[i, 2] - velocities[j, 2],
             )
-            v_norm = np.sqrt(v_x * v_x + v_y * v_y + v_z * v_z)
+            v_norm = np.sqrt(v_x**2 + v_y**2 + v_z**2)
             if v_norm > 1e-6:
                 trapped_air[i] += weight * v_norm * (1.0 - (v_x * d_x + v_y * d_y + v_z * d_z) / v_norm)
             else:

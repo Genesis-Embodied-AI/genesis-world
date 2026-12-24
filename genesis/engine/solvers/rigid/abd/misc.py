@@ -5,9 +5,9 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidConfig, RigidInfo
-from genesis.grad.bridge import no_grad
+from genesis.grad.bridge import no_grad, reversed_with
 from genesis.utils.data import eoa
-from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
+from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take, func_count_equal_keys
 
 
 @qd.func
@@ -727,15 +727,15 @@ def kernel_init_geom_fields(
     geoms_vert_end: qd.types.ndarray(),
     geoms_face_end: qd.types.ndarray(),
     geoms_edge_end: qd.types.ndarray(),
-    geoms_pos: qd.types.ndarray(),
-    geoms_center: qd.types.ndarray(),
-    geoms_quat: qd.types.ndarray(),
+    geoms_pos: qd.types.ndarray(element_dim=1),
+    geoms_center: qd.types.ndarray(element_dim=1),
+    geoms_quat: qd.types.ndarray(element_dim=1),
     geoms_type: qd.types.ndarray(),
     geoms_friction: qd.types.ndarray(),
     geoms_friction_torsional: qd.types.ndarray(),
     geoms_friction_rolling: qd.types.ndarray(),
-    geoms_sol_params: qd.types.ndarray(),
-    geoms_data: qd.types.ndarray(),
+    geoms_sol_params: qd.types.ndarray(element_dim=1),
+    geoms_data: qd.types.ndarray(element_dim=1),
     geoms_is_convex: qd.types.ndarray(),
     geoms_needs_coup: qd.types.ndarray(),
     geoms_contype: qd.types.ndarray(),
@@ -753,16 +753,12 @@ def kernel_init_geom_fields(
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g in range(n_geoms):
-        for i in qd.static(range(3)):
-            dyn_info.geoms.pos[i_g][i] = geoms_pos[i_g, i]
-            dyn_info.geoms.center[i_g][i] = geoms_center[i_g, i]
-
-        for i in qd.static(range(4)):
-            dyn_info.geoms.quat[i_g][i] = geoms_quat[i_g, i]
-
-        for i in qd.static(range(7)):
-            dyn_info.geoms.data[i_g][i] = geoms_data[i_g, i]
-            dyn_info.geoms.sol_params[i_g][i] = geoms_sol_params[i_g, i]
+        geom_data = geoms_data[i_g]
+        dyn_info.geoms.pos[i_g] = geoms_pos[i_g]
+        dyn_info.geoms.center[i_g] = geoms_center[i_g]
+        dyn_info.geoms.quat[i_g] = geoms_quat[i_g]
+        dyn_info.geoms.data[i_g] = geom_data
+        dyn_info.geoms.sol_params[i_g] = geoms_sol_params[i_g]
 
         dyn_info.geoms.vert_start[i_g] = geoms_vert_start[i_g]
         dyn_info.geoms.vert_end[i_g] = geoms_vert_end[i_g]
@@ -793,47 +789,33 @@ def kernel_init_geom_fields(
 
         dyn_info.geoms.is_fixed[i_g] = geoms_is_fixed[i_g]
 
-        # Compute the corners of the AABB of the geom in its own frame (geoms_AABB0).
-        # Beware the ordering the this corners is critical and MUST NOT be changed as this order is used elsewhere in
-        # the codebase, e.g. overlap estimation between two convex geometries using there bounding boxes. For
-        # primitives, use exact analytical AABB bounds rather than tessellated mesh vertices, which are inscribed in
-        # the true surface. Using the mesh AABB would shrink the box and cause broadphase to false-negative shallow
-        # penetrations.
-        aabb_min = gu.qd_vec3(qd.math.inf)
-        aabb_max = gu.qd_vec3(-qd.math.inf)
+        # Inscribed mesh vertices underestimate the bounds of curved primitives and can hide shallow contacts.
         geom_type = geoms_type[i_g]
+        aabb_min = gu.qd_vec3(qd.math.inf)
+        aabb_max = -aabb_min
         if geom_type == gs.GEOM_TYPE.SPHERE:
-            radius = geoms_data[i_g, 0]
-            aabb_min = qd.Vector([-radius, -radius, -radius], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, radius], dt=gs.qd_float)
+            aabb_max = gu.qd_vec3(geom_data[0])
+            aabb_min = -aabb_max
         elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-            radius_x = geoms_data[i_g, 0]
-            radius_y = geoms_data[i_g, 1]
-            radius_z = geoms_data[i_g, 2]
-            aabb_min = qd.Vector([-radius_x, -radius_y, -radius_z], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius_x, radius_y, radius_z], dt=gs.qd_float)
-        elif geom_type == gs.GEOM_TYPE.CAPSULE:
-            radius = geoms_data[i_g, 0]
-            half_length = 0.5 * geoms_data[i_g, 1]
-            aabb_min = qd.Vector([-radius, -radius, -(half_length + radius)], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, half_length + radius], dt=gs.qd_float)
-        elif geom_type == gs.GEOM_TYPE.CYLINDER:
-            radius = geoms_data[i_g, 0]
-            half_length = 0.5 * geoms_data[i_g, 1]
-            aabb_min = qd.Vector([-radius, -radius, -half_length], dt=gs.qd_float)
-            aabb_max = qd.Vector([radius, radius, half_length], dt=gs.qd_float)
+            aabb_max = geom_data[:3]
+            aabb_min = -aabb_max
+        elif geom_type == gs.GEOM_TYPE.CAPSULE or geom_type == gs.GEOM_TYPE.CYLINDER:
+            radius = geom_data[0]
+            half_length = 0.5 * geom_data[1]
+            if geom_type == gs.GEOM_TYPE.CAPSULE:
+                half_length += radius
+            aabb_max = gs.qd_vec3(radius, radius, half_length)
+            aabb_min = -aabb_max
         else:
             for i_v in range(geoms_vert_start[i_g], geoms_vert_end[i_g]):
                 aabb_min = qd.min(aabb_min, dyn_info.verts.init_pos[i_v])
                 aabb_max = qd.max(aabb_max, dyn_info.verts.init_pos[i_v])
-        rigid_info.geoms_AABB0[i_g, 0] = qd.Vector([aabb_min[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 1] = qd.Vector([aabb_min[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 2] = qd.Vector([aabb_min[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 3] = qd.Vector([aabb_min[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 4] = qd.Vector([aabb_max[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 5] = qd.Vector([aabb_max[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 6] = qd.Vector([aabb_max[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
-        rigid_info.geoms_AABB0[i_g, 7] = qd.Vector([aabb_max[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
+
+        # Overlap estimation relies on lexicographic corner order, with z varying fastest.
+        bounds = qd.Matrix.rows([aabb_min, aabb_max])
+        for i_x, i_y, i_z in qd.static(qd.ndrange(2, 2, 2)):
+            i_corner = 4 * i_x + 2 * i_y + i_z
+            rigid_info.geoms_AABB0[i_g, i_corner] = gs.qd_vec3(bounds[i_x, 0], bounds[i_y, 1], bounds[i_z, 2])
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g, i_b in qd.ndrange(
@@ -909,58 +891,62 @@ def kernel_init_equality_fields(
 # --------------------------------------------------------------------------------------
 
 
+# Differentiating a sum gives each term the same adjoint. Reverse the individual contributions directly so the
+# backward pass needs no stack for the variable-length runs.
+@reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_apply_links_external_wrench(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    force: qd.types.ndarray(),
-    torque: qd.types.ndarray(),
+    links_order: qd.types.ndarray(),
+    envs_order: qd.types.ndarray(),
+    pos: qd.types.ndarray(element_dim=1),
+    force: qd.types.ndarray(element_dim=1),
+    torque: qd.types.ndarray(element_dim=1),
     dyn_state: DynState,
     rigid_config: qd.template(),
     ref: qd.template(),
     local: qd.template(),
+    has_pos: qd.template(),
+    is_backward: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_l_, i_b_ in qd.ndrange(
         links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
     ):
-        force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-        torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-        func_apply_link_external_wrench(
-            links_idx[i_l_],
-            envs_idx[i_b_],
-            qd.Vector.zero(gs.qd_float, 3),
-            force_i,
-            torque_i,
-            dyn_state,
-            ref,
-            local,
-            has_pos=False,
-        )
-
-
-@qd.kernel(fastcache=True)
-def kernel_apply_links_external_wrench_at_pos(
-    links_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    pos: qd.types.ndarray(),
-    force: qd.types.ndarray(),
-    torque: qd.types.ndarray(),
-    dyn_state: DynState,
-    rigid_config: qd.template(),
-    ref: qd.template(),
-    local: qd.template(),
-):
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l_, i_b_ in qd.ndrange(
-        links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.cfrc_input_vel))
-    ):
-        pos_i = qd.Vector([pos[i_b_, i_l_, 0], pos[i_b_, i_l_, 1], pos[i_b_, i_l_, 2]], dt=gs.qd_float)
-        force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
-        torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
-        func_apply_link_external_wrench(
-            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, local, has_pos=True
-        )
+        i_l, i_b = links_idx[i_l_], envs_idx[i_b_]
+        # An empty permutation keeps the input order and gives each entry its own writer.
+        j_l_, j_b_ = i_l_, i_b_
+        n_links, n_envs = 1, 1
+        if links_order.shape[0] > 0:
+            j_l_ = links_order[i_l_]
+            if qd.static(not is_backward):
+                n_links = func_count_equal_keys(i_l_, links_idx)
+        if envs_order.shape[0] > 0:
+            j_b_ = envs_order[i_b_]
+            if qd.static(not is_backward):
+                n_envs = func_count_equal_keys(i_b_, envs_idx)
+        if n_links > 0 and n_envs > 0:
+            point = qd.Vector.zero(gs.qd_float, 3)
+            if qd.static(has_pos):
+                point = pos[j_b_, j_l_]
+            force_sum = force[j_b_, j_l_]
+            torque_sum = torque[j_b_, j_l_]
+            if qd.static(not is_backward):
+                # One writer per (link, environment). Sum about the first application point so that opposing forces
+                # retain their small moment even far from the center of mass.
+                for i_entry in range(1, n_links * n_envs):
+                    if links_order.shape[0] > 0:
+                        j_l_ = links_order[i_l_ + i_entry % n_links]
+                    if envs_order.shape[0] > 0:
+                        j_b_ = envs_order[i_b_ + i_entry // n_links]
+                    force_j = force[j_b_, j_l_]
+                    torque_j = torque[j_b_, j_l_]
+                    if qd.static(has_pos):
+                        torque_j = torque_j + (pos[j_b_, j_l_] - point).cross(force_j)
+                    force_sum = force_sum + force_j
+                    torque_sum = torque_sum + torque_j
+            func_apply_link_external_wrench(i_l, i_b, point, force_sum, torque_sum, dyn_state, ref, local, has_pos)
 
 
 @qd.func
@@ -1000,18 +986,14 @@ def func_add_external_wrench(
 @qd.kernel(fastcache=True)
 def kernel_flush_external_wrenches(links_state: LinksState):
     """Add the exact sums of the external wrenches of the links to them, and empty the sums for the next substep."""
-    for i_l, i_b in qd.ndrange(*links_state.pos.shape):
-        frc_ang = qd.Vector.zero(gs.qd_float, 3)
-        frc_vel = qd.Vector.zero(gs.qd_float, 3)
-        # A runtime loop over the components keeps a single inlined copy of the bin reads
-        for i in range(6):
-            term = func_exact_sum_take(6 * i_l + i, i_b, links_state.cfrc_external_sums)
-            if i < 3:
-                frc_ang[i % 3] = term
-            else:
-                frc_vel[i % 3] = term
-        links_state.cfrc_external_ang[i_l, i_b] = links_state.cfrc_external_ang[i_l, i_b] + frc_ang
-        links_state.cfrc_external_vel[i_l, i_b] = links_state.cfrc_external_vel[i_l, i_b] + frc_vel
+    # Each slot owns one component. Read its bins in order, in parallel with the other five components of the link
+    for i_s, i_b in qd.ndrange(*links_state.cfrc_external_sums.slots_nonfinite.shape):
+        i_l, i = i_s // 6, i_s % 6
+        term = func_exact_sum_take(i_s, i_b, links_state.cfrc_external_sums)
+        if i < 3:
+            links_state.cfrc_external_ang[i_l, i_b][i] = links_state.cfrc_external_ang[i_l, i_b][i] + term
+        else:
+            links_state.cfrc_external_vel[i_l, i_b][i - 3] = links_state.cfrc_external_vel[i_l, i_b][i - 3] + term
 
 
 @qd.kernel(fastcache=True)
@@ -1058,30 +1040,18 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     force_world = force
     torque_world = torque
-    offset_world = pos
-    if qd.static(ref == gs.link_ref_frame.link_COM):
-        if qd.static(local):
-            inertial_quat = dyn_state.links.inertial_quat[i_l, i_b]
-            force_world = gu.qd_transform_by_quat(force, inertial_quat)
-            torque_world = gu.qd_transform_by_quat(torque, inertial_quat)
-            if qd.static(has_pos):
-                offset_world = gu.qd_transform_by_quat(pos, inertial_quat)
-        arm = dyn_state.links.inertial_pos[i_l, i_b]
-    if qd.static(ref == gs.link_ref_frame.link_origin):
-        if qd.static(local):
-            quat = dyn_state.links.quat[i_l, i_b]
-            force_world = gu.qd_transform_by_quat(force, quat)
-            torque_world = gu.qd_transform_by_quat(torque, quat)
-            if qd.static(has_pos):
-                offset_world = gu.qd_transform_by_quat(pos, quat)
-        arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+    if qd.static(local):
+        quat = dyn_state.links.quat[i_l, i_b]
+        if qd.static(ref == gs.link_ref_frame.link_COM):
+            quat = dyn_state.links.inertial_quat[i_l, i_b]
+        force_world = gu.qd_transform_by_quat(force, quat)
+        torque_world = gu.qd_transform_by_quat(torque, quat)
     if qd.static(has_pos):
-        # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
-        # world point already locates the application point and makes the reference frame irrelevant.
-        if qd.static(local):
-            arm = arm + offset_world
-        else:
-            arm = pos - dyn_state.links.root_COM[i_l, i_b]
+        arm = pos - dyn_state.links.root_COM[i_l, i_b]
+    elif qd.static(ref == gs.link_ref_frame.link_COM):
+        arm = dyn_state.links.inertial_pos[i_l, i_b]
+    elif qd.static(ref == gs.link_ref_frame.link_origin):
+        arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
 
     # The same link may come several times in one call, the wrenches then adding up
     qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, i_b], force_world)

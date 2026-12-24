@@ -45,7 +45,7 @@ from .base_sensor import (
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
-    from genesis.engine.states.solvers import SolverCheckpoint
+    from genesis.engine.states.solvers import SystemCheckpoint
 
     from .sensor_manager import SensorManager
 
@@ -222,7 +222,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
 
     def load_checkpoint(
         self,
-        checkpoint: "SolverCheckpoint",
+        checkpoint: "SystemCheckpoint",
         *,
         boundary_only: bool = False,
         envs_idx: IndexType | None = None,

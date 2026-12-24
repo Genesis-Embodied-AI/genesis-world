@@ -648,39 +648,9 @@ def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
 
 
 @qd.func
-def func_get_particles_mean_vel(
+def func_get_particles_momentum(
     i_b: int,
     pos: qd.types.vector(3),
-    particles: ParticlesState,
-    hash_grid: SpatialHashGrid,
-    half_size: float,
-    n_cells: int,
-):
-    """
-    Return the mean velocity of the sorted particles of a solver within a cube around a position, and their count.
-
-    The cube is centered at `pos` with half side `half_size`. The particles are searched for among the cells of the hash
-    grid of the solver, `n_cells` along each axis from the one holding the lowest corner of the cube.
-    """
-    base = func_hash_wrap_cell(func_hash_pos_to_cell(pos - half_size, hash_grid), hash_grid)
-    vel_sum = qd.Vector.zero(gs.qd_float, 3)
-    n_particles = 0
-    n_cells_distinct = func_count_distinct_cells(n_cells, hash_grid)
-    for offset in qd.grouped(qd.ndrange(n_cells_distinct[0], n_cells_distinct[1], n_cells_distinct[2])):
-        i_s = func_hash_cell_to_slot(base + offset, hash_grid)
-        i_p_start = hash_grid.slots_particle_start[i_s, i_b]
-        for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
-            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size:
-                vel_sum += particles.vel[i_p_, i_b]
-                n_particles += 1
-    return vel_sum / qd.max(n_particles, 1), n_particles
-
-
-@qd.func
-def func_add_particles_momentum(
-    i_b: int,
-    pos: qd.types.vector(3),
-    momentum: qd.types.vector(3),
     particles_is_moved: qd.Tensor,
     particles: ParticlesState,
     hash_grid: SpatialHashGrid,
@@ -689,9 +659,42 @@ def func_add_particles_momentum(
     n_cells: int,
 ):
     """
-    Add a momentum to the sorted particles of a solver in a cube around a position (see func_get_particles_mean_vel).
+    Return the total momentum and mass of the selected particles within a cube around a position.
 
-    Each particle that `particles_is_moved` selects gains the velocity `momentum` over its mass.
+    The cube is centered at `pos` with half side `half_size`. The particles are searched for among the cells of the hash
+    grid of the solver, `n_cells` along each axis from the one holding the lowest corner of the cube.
+    """
+    base = func_hash_wrap_cell(func_hash_pos_to_cell(pos - half_size, hash_grid), hash_grid)
+    momentum = qd.Vector.zero(gs.qd_float, 3)
+    mass = gs.qd_float(0.0)
+    n_cells_distinct = func_count_distinct_cells(n_cells, hash_grid)
+    for offset in qd.grouped(qd.ndrange(n_cells_distinct[0], n_cells_distinct[1], n_cells_distinct[2])):
+        i_s = func_hash_cell_to_slot(base + offset, hash_grid)
+        i_p_start = hash_grid.slots_particle_start[i_s, i_b]
+        for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
+            if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
+                i_p = hash_grid.particles_idx[i_p_, i_b]
+                mass_i = particles_info.mass[i_p]
+                momentum = momentum + mass_i * particles.vel[i_p_, i_b]
+                mass = mass + mass_i
+    return momentum, mass
+
+
+@qd.func
+def func_add_particles_velocity(
+    i_b: int,
+    pos: qd.types.vector(3),
+    dv: qd.types.vector(3),
+    particles_is_moved: qd.Tensor,
+    particles: ParticlesState,
+    hash_grid: SpatialHashGrid,
+    half_size: float,
+    n_cells: int,
+):
+    """
+    Add a velocity to the selected particles in the cube of func_get_particles_momentum.
+
+    A common velocity change divides the impulse in proportion to each particle's mass.
     """
     base = func_hash_wrap_cell(func_hash_pos_to_cell(pos - half_size, hash_grid), hash_grid)
     n_cells_distinct = func_count_distinct_cells(n_cells, hash_grid)
@@ -700,8 +703,7 @@ def func_add_particles_momentum(
         i_p_start = hash_grid.slots_particle_start[i_s, i_b]
         for i_p_ in range(i_p_start, i_p_start + hash_grid.slots_n_particles[i_s, i_b]):
             if qd.abs(pos - particles.pos[i_p_, i_b]).max() < half_size and particles_is_moved[i_p_, i_b]:
-                i_p = hash_grid.particles_idx[i_p_, i_b]
-                particles.vel[i_p_, i_b] = particles.vel[i_p_, i_b] + momentum / particles_info.mass[i_p]
+                particles.vel[i_p_, i_b] = particles.vel[i_p_, i_b] + dv
 
 
 @qd.kernel(fastcache=True)

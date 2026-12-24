@@ -180,7 +180,7 @@ vec3 get_normal()
     vec3 t = (tex_dy.t * pos_dx - tex_dx.t * pos_dy) / uv_det;
     vec3 b = (tex_dx.s * pos_dy - tex_dy.s * pos_dx) / uv_det;
 #ifdef NORMAL_LOC
-    vec3 ng = normalize(frag_normal);
+    vec3 ng = normalize(gl_FrontFacing ? frag_normal : -frag_normal);
 #else
     vec3 ng = cross(pos_dx, pos_dy);
 #endif
@@ -192,7 +192,7 @@ vec3 get_normal()
 #else
 
 #ifdef NORMAL_LOC
-    return frag_normal;
+    return gl_FrontFacing ? frag_normal : -frag_normal;
 #else
     return normalize(cam_pos - frag_position);
 #endif

@@ -149,10 +149,10 @@ def func_trajectory_cost(
                     q = qpos_cols[i_q, i_c, i_w]
                     if i_w < n_knots - 1:
                         vel = qpos_cols[i_q, i_c, i_w + 1] - q
-                        cost = cost + w_vel * vel * vel
+                        cost = cost + w_vel * vel**2
                     if 1 <= i_w < n_knots - 1:
                         acc = qpos_cols[i_q, i_c, i_w - 1] - 2.0 * q + qpos_cols[i_q, i_c, i_w + 1]
-                        cost = cost + w_acc * acc * acc
+                        cost = cost + w_acc * acc**2
                     if 1 <= i_w < n_knots - 2:
                         jerk = (
                             qpos_cols[i_q, i_c, i_w + 2]
@@ -160,19 +160,19 @@ def func_trajectory_cost(
                             + 3.0 * q
                             - qpos_cols[i_q, i_c, i_w - 1]
                         )
-                        cost = cost + w_jerk * jerk * jerk
+                        cost = cost + w_jerk * jerk**2
                     lim = func_dof_limit(i_q, i_b, dyn_info, planner_info, rigid_config)
                     over = q - lim[1]
                     under = lim[0] - q
                     if over > 0.0:
-                        cost = cost + w_lim * over * over
+                        cost = cost + w_lim * over**2
                     if under > 0.0:
-                        cost = cost + w_lim * under * under
+                        cost = cost + w_lim * under**2
                     ref = (
                         planner_info.qpos_start[i_q, i_b]
                         + (planner_info.qpos_goal[i_q, i_b] - planner_info.qpos_start[i_q, i_b]) * frac
                     )
-                    cost = cost + w_posture * (q - ref) * (q - ref)
+                    cost = cost + w_posture * (q - ref) ** 2
 
             if planner_info.has_pose_goal[None] and i_w == n_knots - 1:
                 cost = cost + func_pose_cost(
@@ -388,7 +388,7 @@ def func_seed_trajectories_from_rrt(
                                     planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg + 1]
                                     - planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg]
                                 )
-                                d_sq = d_sq + diff * diff
+                                d_sq = d_sq + diff**2
                             total = total + qd.sqrt(d_sq)
 
                         for i_q in range(n_qs):
@@ -411,7 +411,7 @@ def func_seed_trajectories_from_rrt(
                                         planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg + 1]
                                         - planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg]
                                     )
-                                    d_sq = d_sq + diff * diff
+                                    d_sq = d_sq + diff**2
                                 acc = acc + qd.sqrt(d_sq) * qd.cast(n_extra, gs.qd_float) / qd.max(total, 1e-9)
                                 n_sub = gs.qd_int(qd.floor(acc)) - n_placed
                                 if i_seg == n_path - 2:
@@ -444,7 +444,7 @@ def func_seed_trajectories_from_rrt(
                                             planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg + 1]
                                             - planner_state.rrt.path[i_q, i_tree_sel, i_slot, i_seg]
                                         )
-                                        seg_len = seg_len + diff * diff
+                                        seg_len = seg_len + diff**2
                                     seg_len = qd.sqrt(seg_len)
                                     if i_seg < n_path - 2 and s_cum + seg_len < s_tgt:
                                         s_cum = s_cum + seg_len
@@ -617,7 +617,7 @@ def func_optimize(
                                     for i_q in range(n_qs):
                                         y_val = planner_state.traj.dgrad_hist[i_h, i_q, i_c, i_w]
                                         dot_sy = dot_sy + planner_state.traj.dqpos_hist[i_h, i_q, i_c, i_w] * y_val
-                                        dot_yy = dot_yy + y_val * y_val
+                                        dot_yy = dot_yy + y_val**2
                             if qd.static(BLOCK_DIM > 1):
                                 dot_sy = su.qd_block_sum(dot_sy, LOG2_BLOCK_DIM)
                                 dot_yy = su.qd_block_sum(dot_yy, LOG2_BLOCK_DIM)

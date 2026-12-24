@@ -327,7 +327,8 @@ def get_device(backend: gs.constants.backend, device_idx: int | None = None):
         if os.environ.get("GS_TORCH_FORCE_CPU_DEVICE") != "1":
             if not torch.backends.mps.is_available():
                 gs.raise_exception("Torch device 'mps' not available.")
-            device = torch.device("mps")
+            # Torch tensors report 'mps:0', which compares unequal to the unindexed device
+            device = torch.device("mps", 0)
     else:
         cpu_info = cpuinfo.get_cpu_info()
         device_name = next(filter(None, map(cpu_info.get, ("brand_raw", "hardware_raw", "vendor_id_raw"))))
@@ -501,6 +502,26 @@ def harmonic_mean(a, b):
     return 2 * (a * b) / (a + b)
 
 
+def rfftn(values: torch.Tensor, *, ndim: int) -> torch.Tensor:
+    """
+    Compute the fast Fourier transform of real data, keeping the nonnegative frequencies along the last axis.
+
+    Parameters
+    ----------
+    values : torch.Tensor
+        Real samples with any number of leading batch dimensions.
+    ndim : int
+        Number of trailing axes to transform.
+    """
+    dims = tuple(range(-ndim, 0))
+    if sys.platform == "win32" and values.is_cpu and ndim > 1:
+        # FIXME: pytorch/pytorch#210961 - Splitting the transform to avoid a Windows CPU crash costs one
+        # contiguous copy of the half spectrum.
+        spectrum = torch.fft.rfft(values).movedim(source=-1, destination=-ndim).contiguous()
+        return torch.fft.fftn(spectrum, dim=dims[1:]).movedim(source=-ndim, destination=-1)
+    return torch.fft.rfftn(values, dim=dims)
+
+
 def tensor_to_cpu(x):
     if isinstance(x, torch.Tensor):
         x = x.detach().cpu()
@@ -639,8 +660,8 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     s_row, s_col = (spacing, spacing) if isinstance(spacing, numbers.Number) else spacing
     rows = (np.arange(n_rows, dtype=float) - n_rows // 2) * s_row
     cols = (np.arange(n_cols, dtype=float) - n_cols // 2) * s_col
-    g_row = np.exp(-(rows**2) / (2.0 * sigma * sigma))
-    g_col = np.exp(-(cols**2) / (2.0 * sigma * sigma))
+    g_row = np.exp(-(rows**2) / (2.0 * sigma**2))
+    g_col = np.exp(-(cols**2) / (2.0 * sigma**2))
     kernel = np.outer(g_row, g_col)
     return kernel / kernel.sum()
 
@@ -787,6 +808,16 @@ def has_display() -> bool:
         return False
 
 
+def sanitize_index_sequence(index: list | tuple | np.ndarray) -> list | tuple | np.ndarray:
+    """Give boolean sequences a mask dtype and copy reversed numpy views, which Torch cannot wrap."""
+    if isinstance(index, np.ndarray):
+        if index.ndim and min(index.strides) < 0:
+            return index.copy()
+    elif index and isinstance(index[0], (bool, np.bool_)):
+        return np.array(index)
+    return index
+
+
 def indices_to_mask(
     *indices: Any,
     keepdim: bool = True,
@@ -819,74 +850,88 @@ def indices_to_mask(
     """
     mask: list[slice | int | torch.Tensor] = []
 
-    is_all_none = True
-    num_tensors = 0
-    is_tensor: list[bool] = [False] * len(indices)
+    tensor_axes: list[int] = []
+    has_boolean_mask = False
     for i in range(len(indices) - 1, -1, -1):
         arg = indices[i]
         if arg is None:
-            if is_all_none:
+            if not mask:
                 continue
             arg = slice(None)
+        elif (arg_type := type(arg)) is slice:
+            pass
+        elif arg_type is range:
+            arg = slice(arg.start, arg.stop, arg.step)
+        elif arg_type is int:
+            if keepdim:
+                # The last row has no next index to stop at, so its slice runs to the end. `slice(-1, 0)` is empty.
+                arg = slice(arg, arg + 1 if arg != -1 else None)
         else:
-            is_all_none = False
-            if (arg_type := type(arg)) is slice:
-                pass
-            elif arg_type is range:
-                arg = slice(arg.start, arg.stop, arg.step)
-            elif arg_type is int:
-                if keepdim:
-                    # The last row has no next index to stop at, so its slice runs to the end: `slice(-1, 0)` would
-                    # name nothing at all.
-                    arg = slice(arg, arg + 1 if arg != -1 else None)
-            else:  # np.ndarray, torch.tensor, list, tuple, np.int32...
-                try:
-                    is_torch_, is_numpy_ = False, False
-                    if isinstance(arg, torch.Tensor):
-                        if not boolean_mask and arg.dtype == torch.bool:
-                            arg = arg.nonzero()[:, 0]
-                        # Reading a single-element device tensor back with '.item()' synchronizes the GPU, so keep it
-                        # as an index tensor unless fancy indexing is disallowed or host numpy indexing is requested.
-                        is_scalar_ = (
-                            arg.dtype != torch.bool
-                            and arg.numel() == 1
-                            and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+            if isinstance(arg, torch.Tensor):
+                dtype = arg.dtype
+                is_bool = dtype == torch.bool
+                if is_bool and not boolean_mask:
+                    arg = arg.nonzero()[:, 0]
+                    is_bool = False
+                # Reading a single device index with '.item()' synchronizes the GPU. Keep it on the device unless
+                # fancy indexing is disallowed or host NumPy indexing is requested.
+                is_scalar = (
+                    not is_bool and arg.numel() == 1 and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+                )
+                if is_scalar:
+                    arg = arg.item()
+                else:
+                    # The same index must work with 'index_fill_', which accepts int64 indices only
+                    if to_torch and (arg.device != gs.device or dtype == torch.int32):
+                        arg = arg.to(
+                            device=gs.device, dtype=torch.int64 if dtype == torch.int32 else None, non_blocking=True
                         )
-                        is_torch_ = True
-                    elif isinstance(arg, np.ndarray):
-                        is_scalar_ = arg.size == 1
-                        is_numpy_ = True
-                    else:
-                        is_scalar_ = len(arg) == 1 and not isinstance(arg[0], (list, tuple, np.ndarray, torch.Tensor))
-                    if is_scalar_:
-                        idx = arg.item() if is_torch_ or is_numpy_ else arg[0]
-                        arg = slice(idx, idx + 1 if idx != -1 else None)
-                    else:
-                        if not allow_fancy:
-                            gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
-                        if not is_torch_ and to_torch:
-                            # Must convert masks to torch if not slice or int since torch will do it anyway.
-                            # Note that being contiguous is not required and does not affect performance.
-                            # int64 is what torch indexes with: a narrower index is widened on every use, and the
-                            # in-place fills these masks feed take no other width. A caller that goes on to hand its
-                            # mask to a kernel pays for a second instantiation of it, this width beside the solver's.
-                            arg = torch.tensor(arg, dtype=torch.int64, device=gs.device)
-                        elif is_torch_ and arg.dtype != torch.bool and keepdim and arg.ndim == 0:
-                            arg = arg.reshape((1,))
-                        is_tensor[i] = True
-                        num_tensors += 1
-                except TypeError:
-                    # Try casting to int if 'len' is undefined.
-                    # Dealing with this fairly unusual use-case in try-except to avoid slowing down the hot path.
-                    arg = int(arg)
-                    if keepdim:
-                        arg = slice(arg, arg + 1 if arg != -1 else None)
+                    if keepdim and not is_bool and arg.ndim == 0:
+                        arg = arg[None]
+            elif isinstance(arg, (list, tuple, np.ndarray)):
+                arg = sanitize_index_sequence(arg)
+                if isinstance(arg, np.ndarray):
+                    is_bool = arg.dtype == np.bool_
+                    if is_bool and not boolean_mask:
+                        arg = arg.nonzero()[0]
+                        is_bool = False
+                    is_scalar = not is_bool and arg.size == 1
+                else:
+                    is_bool = False
+                    is_scalar = len(arg) == 1 and not isinstance(arg[0], (list, tuple, np.ndarray, torch.Tensor))
+                if is_scalar:
+                    arg = arg.item() if isinstance(arg, np.ndarray) else arg[0]
+                elif to_torch:
+                    # Pack host indices before transfer so Torch can copy them without synchronizing. Kernels
+                    # take contiguous indices at the solver's integer width through 'sanitize_index'.
+                    arg = np.ascontiguousarray(arg, dtype=None if is_bool else np.int64)
+                    arg = torch.from_numpy(arg).to(device=gs.device, non_blocking=True)
+            else:
+                # NumPy integer scalars also name one row
+                arg = int(arg)
+                if keepdim:
+                    arg = slice(arg, arg + 1 if arg != -1 else None)
+                mask.insert(0, arg)
+                continue
+            if is_scalar:
+                arg = slice(arg, arg + 1 if arg != -1 else None)
+            else:
+                if not allow_fancy:
+                    gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
+                tensor_axes.append(i)
+                has_boolean_mask = has_boolean_mask or is_bool
         mask.insert(0, arg)
 
     # A row of entries per entry of the previous index pairs both indices, the previous one broadcast along the rows
-    for i in range(1, len(mask) if pair_rows else 0):
-        if is_tensor[i] and np.ndim(mask[i]) == 2:
-            rows = mask[i] if isinstance(mask[i], torch.Tensor) else np.asarray(mask[i])
+    if pair_rows:
+        for i in reversed(tensor_axes):
+            if i == 0:
+                continue
+            rows = mask[i]
+            if not to_torch and not isinstance(rows, (torch.Tensor, np.ndarray)):
+                rows = np.asarray(rows)
+            if rows.ndim != 2:
+                continue
             if len(rows) == 1:
                 mask[i] = rows[0]
                 continue
@@ -897,28 +942,25 @@ def indices_to_mask(
             elif isinstance(prev, int):
                 prev = (prev,)
             if isinstance(rows, torch.Tensor):
-                prev = torch.as_tensor(prev, device=rows.device)
+                if not isinstance(prev, torch.Tensor):
+                    prev = torch.as_tensor(prev, device=rows.device)
                 if prev.dtype == torch.bool:
                     prev = prev.nonzero()[:, 0]
             else:
                 prev = np.asarray(prev)
                 if prev.dtype == np.bool_:
                     prev = prev.nonzero()[0]
-            assert num_tensors == 1 + is_tensor[i - 1]
+            assert len(tensor_axes) == 1 + (i - 1 in tensor_axes)
             mask[i - 1], mask[i] = prev.reshape((-1, 1)), rows
-            num_tensors = 0
+            return tuple(mask)
 
-    has_boolean_mask = any([isinstance(arg, torch.Tensor) and arg.dtype == torch.bool for arg in mask])
-    if num_tensors > 1 and not has_boolean_mask:
-        tensor_idx = 0
-        for i in range(len(mask)):
-            if is_tensor[i]:
-                if not isinstance(mask[i], (torch.Tensor, np.ndarray)):
-                    gs.raise_exception("Multi-dimensional masking only supported for 'to_torch=True'.")
-                shape = [1] * num_tensors
-                shape[tensor_idx] = -1
-                mask[i] = mask[i].reshape(shape)
-                tensor_idx += 1
+    if len(tensor_axes) > 1 and not has_boolean_mask:
+        for tensor_idx, i in enumerate(reversed(tensor_axes)):
+            if not to_torch and not isinstance(mask[i], (torch.Tensor, np.ndarray)):
+                gs.raise_exception("Multi-dimensional masking only supported for 'to_torch=True'.")
+            shape = [1] * len(tensor_axes)
+            shape[tensor_idx] = -1
+            mask[i] = mask[i].reshape(shape)
 
     return tuple(mask)
 
@@ -996,7 +1038,7 @@ def qd_to_torch(
     if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
 
     # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
@@ -1079,7 +1121,7 @@ def qd_to_numpy(
     if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
 
     # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
@@ -1127,7 +1169,7 @@ def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
     as is, its memory belonging to the program, which 'qd.reset' frees.
     """
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
     if isinstance(value, qd.Ndarray):
         qd.lang.impl.get_runtime().prog.delete_ndarray(value.arr)
         value._reset()
@@ -1316,7 +1358,7 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     qd_zero_grad).
     """
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        value = value._impl
     if gs.use_zerocopy.is_supported and (isinstance(value, qd.Ndarray) or bool(value.shape)):
         view = qd_to_torch(value, copy=False)
         # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
@@ -1407,7 +1449,10 @@ def sanitize_index(
     max_size: int,
     dim: int,
     name: str,
+    *,
+    boolean_mask: bool = False,
 ) -> torch.Tensor:
+    """Return contiguous indices for one axis, keeping a mask on request when the selected count is unconstrained."""
     is_bool_mask = False
     is_negative_wrap_required = False
     if index is None:
@@ -1423,15 +1468,13 @@ def sanitize_index(
             elif index[0] < 0 or index[-1] < 0:
                 index = tuple(index)
                 is_negative_wrap_required = True
-    elif isinstance(index, (list, tuple, torch.Tensor)):
-        is_bool_mask = isinstance(index, torch.Tensor) and index.dtype == torch.bool
+    elif isinstance(index, torch.Tensor):
+        is_bool_mask = index.dtype == torch.bool
         is_negative_wrap_required = not is_bool_mask
-    elif isinstance(index, np.ndarray):
-        is_bool_mask = np.issubdtype(index.dtype, np.bool_)
+    elif isinstance(index, (list, tuple, np.ndarray)):
+        index = sanitize_index_sequence(index)
+        is_bool_mask = isinstance(index, np.ndarray) and index.dtype == np.bool_
         is_negative_wrap_required = not is_bool_mask
-        # See broadcast_tensor for arrays with negative strides
-        if any(stride < 0 for stride in index.strides):
-            index = index.copy()
     else:
         gs.raise_exception(f"Expecting integer indices for `{name}`.")
 
@@ -1446,7 +1489,9 @@ def sanitize_index(
     if index.dtype == torch.bool:
         if index.ndim != 1 or len(index) != max_size:
             gs.raise_exception(f"Boolean masks for `{name}` must have shape ({max_size},).")
-        index = torch.as_tensor(torch.where(index)[0], dtype=gs.tc_int, device=gs.device)
+        # A kernel accepting a mask can skip the count of selected entries, which synchronizes the device
+        if not boolean_mask or expected_size != -1:
+            index = torch.as_tensor(torch.where(index)[0], dtype=gs.tc_int, device=gs.device)
 
     ndim = index.ndim
     if ndim == 0:
@@ -1475,21 +1520,30 @@ def sanitize_index(
     return index.contiguous()
 
 
-def get_last_occurrence(index: torch.Tensor) -> torch.Tensor:
+def get_last_occurrence(index: torch.Tensor, axis_size: int | None = None) -> torch.Tensor:
     """
     Return the position of the last entry holding the same index as each entry, along the last axis of an index tensor.
 
     The positions are computed on the device of the index, without synchronizing it. A write given an index several
-    times leaves the value of its last occurrence.
+    times leaves the value of its last occurrence. With 'axis_size', an entry counted from the end of the axis
+    and its positive index name the same row.
     """
-    n_entries = index.shape[-1]
+    # Wrap only for the comparison. The write must still report an index outside the array.
+    if axis_size is not None:
+        index = index.remainder(axis_size)
+        # A table of last positions avoids sorting when it fits in the space of the sorted indices and their order.
+        # For a sparse selection its size would grow with the whole axis, even for a handful of entries.
+        if axis_size <= 2 * index.shape[-1]:
+            last = torch.full((*index.shape[:-1], axis_size), -1, device=index.device)
+            positions = torch.arange(index.shape[-1], device=index.device).expand_as(index)
+            last.scatter_reduce_(-1, index, positions, reduce="amax")
+            return last.gather(-1, index)
+    # Search in the original order. The right edge of a run in the stable sort points to its last occurrence.
+    # 'searchsorted' expects contiguous inputs, including when a caller moved the indexed axis to the end.
+    index = index.contiguous()
     index_sorted, order = torch.sort(index, dim=-1, stable=True)
-    is_last_sorted = torch.ones_like(index_sorted, dtype=torch.bool)
-    is_last_sorted[..., :-1] = index_sorted[..., 1:] != index_sorted[..., :-1]
-    # The sort is stable, so the last entry of each run of equal indices is their last occurrence
-    positions = torch.arange(n_entries, device=index.device).expand_as(order)
-    run_last = torch.where(is_last_sorted, positions, n_entries).flip(-1).cummin(-1).values.flip(-1)
-    return torch.empty_like(order).scatter_(-1, order, order.gather(-1, run_last))
+    ends = torch.searchsorted(index_sorted, index, right=True)
+    return order.gather(-1, ends - 1)
 
 
 def drop_repeated_index(
@@ -1512,7 +1566,10 @@ def drop_repeated_index(
             return index, tensors
         n_dims = index_input.ndim
     elif isinstance(index_input, (list, tuple, np.ndarray)):
-        n_dims = np.ndim(index_input)
+        index_input = np.asarray(index_input)
+        if index_input.dtype == np.bool_ or index_input.size < 2:
+            return index, tensors
+        n_dims = index_input.ndim
     else:
         return index, tensors
     if n_dims > 1:
@@ -1529,21 +1586,6 @@ def drop_repeated_index(
     positions = positions.to(device=index.device)
     tensors_kept = tuple([None if tensor is None else tensor.index_select(axis, positions) for tensor in tensors])
     return index.index_select(-1, positions), tensors_kept
-
-
-def sanitize_indices(
-    indices: Sequence[int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None],
-    expected_shape: Sequence[int],
-    max_shape: Sequence[int],
-    dim_names: tuple[str, ...] | list[str],
-) -> tuple[torch.Tensor, ...]:
-    indices_: list[torch.Tensor] = []
-    expected_shape = list(expected_shape)
-    for i, dim_idx in enumerate(indices):
-        dim_idx = sanitize_index(dim_idx, expected_shape[i], max_shape[i], i, dim_names[i])
-        expected_shape[i] = len(dim_idx)
-        indices_.append(dim_idx)
-    return tuple(indices_)
 
 
 def broadcast_tensor(
@@ -1568,6 +1610,8 @@ def broadcast_tensor(
     tensor_ = torch.as_tensor(tensor, dtype=dtype, device=gs.device)
 
     tensor_shape = tensor_.shape
+    if tensor_shape == tuple(expected_shape):
+        return tensor_
     tensor_ndim = len(tensor_shape)
     expected_ndim = len(expected_shape)
 
@@ -1628,14 +1672,16 @@ def sanitize_indexed_tensor(
     dim_names: tuple[str, ...] | list[str],
     skip_allocation: bool = False,
 ) -> tuple[torch.Tensor | None, tuple[torch.Tensor, ...]]:
-    indices_ = sanitize_indices(indices, expected_shape, max_shape, dim_names)
+    indices_ = tuple(
+        sanitize_index(index, expected_shape[i], max_shape[i], i, dim_names[i]) for i, index in enumerate(indices)
+    )
 
     is_preallocated = tensor is not None
     if is_preallocated or not skip_allocation:
         expected_shape = [*map(len, indices_), *expected_shape[len(indices_) :]]
         tensor = broadcast_tensor(tensor, dtype, expected_shape, dim_names).contiguous()
 
-    return tensor, tuple(indices_)
+    return tensor, indices_
 
 
 def get_indexed_shape(tensor_shape, indices):
@@ -1651,7 +1697,8 @@ def get_indexed_shape(tensor_shape, indices):
         raise IndexError("Only one ellipsis (...) is allowed")
 
     # Compute the broadcasted shape of all tensor indices
-    broadcast_shape = torch.broadcast_shapes(*[idx.shape for idx in indices if isinstance(idx, torch.Tensor)])
+    shapes = [idx.shape for idx in indices if isinstance(idx, torch.Tensor)]
+    broadcast_shape = shapes[0] if len(shapes) == 1 else torch.broadcast_shapes(*shapes)
 
     # Build output shape
     output_shape = []
@@ -1717,59 +1764,76 @@ def assign_indexed_tensor(
     # entries on the device and read the count back, which synchronizes the host. Integers and an ellipsis trailing the
     # selected axes leave the position of these axes in the selection unchanged.
     masked_axes: list[int] = []
-    has_boolean_mask = False
+    boolean_axes: list[int] = []
+    indexed_axes: list[int] = []
     is_tail = False
+    has_slice = False
+    selection = None
     for axis, index in enumerate(indices):
         if isinstance(index, slice):
-            continue
-        if not is_tail and isinstance(index, torch.Tensor) and index.ndim == 1:
+            has_slice = has_slice or index != slice(None)
+        elif not is_tail and isinstance(index, torch.Tensor) and index.ndim == 1:
             masked_axes.append(axis)
-            has_boolean_mask = has_boolean_mask or index.dtype == torch.bool
-        elif index is Ellipsis or isinstance(index, int):
+            if index.dtype == torch.bool:
+                boolean_axes.append(axis)
+            else:
+                indexed_axes.append(axis)
+        elif index is Ellipsis or type(index) is int:
             is_tail = True
         else:
-            has_boolean_mask = False
             break
-    selection = None
-    if has_boolean_mask and not isinstance(tensor, np.ndarray):
-        selection = tensor[tuple([slice(None) if isinstance(index, torch.Tensor) else index for index in indices])]
-        boolean_axes = [axis for axis in masked_axes if indices[axis].dtype == torch.bool]
-        if not is_value_scalar:
-            # The entries of a value of the rank of the selection, or omitting every axis up to the last masked one,
-            # follow from its shape alone. Any other value is broadcast against the number of selected entries by
-            # indexing, which takes the indices of several axes broadcast against each other.
-            value_shape = np.shape(value)
-            value_offset = selection.ndim - len(value_shape)
-            is_value_explicit = value_offset == 0 or value_offset > boolean_axes[-1]
-            for axis, size in enumerate(value_shape, value_offset):
-                if axis not in boolean_axes:
-                    n_entries = len(indices[axis]) if axis in masked_axes else selection.shape[axis]
-                    is_value_explicit = is_value_explicit and size in (1, n_entries)
-            if not is_value_explicit:
+    else:
+        if isinstance(tensor, torch.Tensor) and (boolean_axes or (is_value_scalar and len(indexed_axes) <= 1)):
+            selection = tensor
+            if is_tail or has_slice:
+                selection = tensor[
+                    tuple([slice(None) if isinstance(index, torch.Tensor) else index for index in indices])
+                ]
+            # A scalar fills the sliced view directly, or just its selected rows. Advanced indexing would stage a
+            # device scalar and a scatter for the same write.
+            if not boolean_axes:
+                if not indexed_axes:
+                    selection.fill_(value)
+                    return
+                axis = indexed_axes[0]
+                if indices[axis].dtype == torch.int64:
+                    selection.index_fill_(axis, indices[axis], value)
+                    return
                 selection = None
-                if len(masked_axes) > 1:
-                    masked_indices = indices_to_mask(*[indices[axis] for axis in masked_axes], boolean_mask=False)
-                    indices = list(indices)
-                    for axis, index in zip(masked_axes, masked_indices):
-                        indices[axis] = index
-                    indices = tuple(indices)
+
+    if selection is not None and not is_value_scalar:
+        # The entries of a value of the rank of the selection, or omitting every axis up to the last masked one,
+        # follow from its shape alone. Any other value is broadcast against the number of selected entries by
+        # indexing, which takes the indices of several axes broadcast against each other.
+        value_shape = np.shape(value)
+        value_offset = selection.ndim - len(value_shape)
+        is_value_explicit = value_offset == 0 or value_offset > boolean_axes[-1]
+        for axis, size in enumerate(value_shape, value_offset):
+            if axis not in boolean_axes:
+                n_entries = len(indices[axis]) if axis in masked_axes else selection.shape[axis]
+                is_value_explicit = is_value_explicit and size in (1, n_entries)
+        if not is_value_explicit:
+            selection = None
+            if len(masked_axes) > 1:
+                masked_indices = indices_to_mask(*[indices[axis] for axis in masked_axes], boolean_mask=False)
+                indices = list(indices)
+                for axis, index in zip(masked_axes, masked_indices):
+                    indices[axis] = index
+                indices = tuple(indices)
     if isinstance(tensor, np.ndarray):
         value = torch.as_tensor(value)
     elif selection is not None:
         # The entries of the axes selected by indices are gathered, written through the masks, then scattered back,
         # which keeps the cost of the write proportional to the number of indices.
-        indexed_axes = [axis for axis in masked_axes if indices[axis].dtype != torch.bool]
-        axes_index = [indices[axis].to(device=selection.device) for axis in indexed_axes]
         subselections = [selection]
-        for axis, index in zip(indexed_axes, axes_index):
-            subselections.append(subselections[-1][(*(slice(None),) * axis, index)])
+        for axis in indexed_axes:
+            subselections.append(subselections[-1][(*(slice(None),) * axis, indices[axis])])
         subselection = subselections[-1]
         axes_mask: list[torch.Tensor] = []
         for axis in boolean_axes:
             spread = [1] * selection.ndim
             spread[axis] = -1
-            # A mask given on the host selects on the device of the tensor
-            axes_mask.append(indices[axis].to(device=selection.device).view(spread))
+            axes_mask.append(indices[axis].view(spread))
         mask = functools.reduce(torch.logical_and, axes_mask)
         if is_value_scalar:
             subselection.masked_fill_(mask, value)
@@ -1784,9 +1848,13 @@ def assign_indexed_tensor(
                 if indices[axis].dtype == torch.bool and broadcast_shape[axis] not in (1, selection.shape[axis]):
                     expanded_shape[axis] = broadcast_shape[axis]
                     compact_masks.append(axes_mask[boolean_axes.index(axis)])
-            # An index given several times writes the value of one of its occurrences, which one being undefined.
-            # Keeping the last one, as below, would cost more than the rest of the write.
             value = broadcast_tensor(value, selection.dtype, broadcast_shape, dim_names)
+            # Give repeated rows the same value before scattering back through the index. Do this while the
+            # masked axes still hold only their selected entries.
+            for axis in indexed_axes:
+                if value.shape[axis] > 1:
+                    positions = get_last_occurrence(indices[axis], selection.shape[axis])
+                    value = value.index_select(axis, positions)
             if compact_masks:
                 value = value.expand(expanded_shape)
                 compact_mask = functools.reduce(torch.logical_and, compact_masks)
@@ -1801,22 +1869,10 @@ def assign_indexed_tensor(
             if len(compact_masks) < len(boolean_axes):
                 torch.where(mask, value, subselection, out=subselection)
         for i in range(len(indexed_axes) - 1, -1, -1):
-            subselections[i][(*(slice(None),) * indexed_axes[i], axes_index[i])] = subselections[i + 1]
+            axis = indexed_axes[i]
+            subselections[i][(*(slice(None),) * axis, indices[axis])] = subselections[i + 1]
         return
-    # A single value written over a selection of one axis has faster forms than advanced indexing, which stages an
-    # index tensor and a scatter that dominate a write this small: the buffer is filled whole when every axis is taken
-    # whole, and a selection of rows fills through the rows.
     elif is_value_scalar:
-        axes = [axis for axis, index in enumerate(indices) if not (isinstance(index, slice) and index == slice(None))]
-        if not axes:
-            tensor.fill_(value)
-            return
-        if len(axes) == 1:
-            axis = axes[0]
-            index = indices[axis]
-            if isinstance(index, torch.Tensor) and index.ndim == 1 and index.dtype == torch.int64:
-                tensor.index_fill_(axis, index, value)
-                return
         # Assigning a Python scalar through a device index tensor stages a host scalar and synchronizes the device
         if tensor.device.type != "cpu" and any([isinstance(index, torch.Tensor) for index in indices]):
             value = torch.full((), value, dtype=tensor.dtype, device=tensor.device)
@@ -1852,12 +1908,15 @@ def assign_indexed_tensor(
             if is_value_scalar and not rows_axes_and_shapes:
                 continue
             index = indices[axis].reshape(index_shape)
-            positions = get_last_occurrence(index.movedim(block_axis, -1)).movedim(-1, block_axis)
+            positions = get_last_occurrence(index.movedim(block_axis, -1), tensor.shape[axis]).movedim(-1, block_axis)
             if not is_value_scalar:
-                # An index may live on another device than the values, which a scatter accepts and a gather does not
-                positions_shape = (1,) * block_start + index_shape + (1,) * (value.ndim - block_start - block_ndim)
-                positions_value = positions.reshape(positions_shape).to(device=value.device)
-                value = torch.take_along_dim(value, positions_value, dim=block_start + block_axis)
+                if block_ndim == 1:
+                    value = value.index_select(block_start, positions)
+                else:
+                    positions_shape = (1,) * block_start + index_shape + (1,) * (value.ndim - block_start - block_ndim)
+                    value = torch.take_along_dim(
+                        value, positions.reshape(positions_shape), dim=block_start + block_axis
+                    )
             for other_axis, other_shape in rows_axes_and_shapes:
                 other_index = indices[other_axis].reshape(other_shape)
                 indices[other_axis] = torch.take_along_dim(other_index, positions, dim=block_axis)

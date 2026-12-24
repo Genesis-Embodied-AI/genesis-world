@@ -135,7 +135,7 @@ def test_frictionloss_advanced(show_viewer, tol):
         pytest.param(gs.gpu, "noslip", 2.0, 3, gs.constraint_solver.Newton, 1.0, False, marks=pytest.mark.required),
     ],
 )
-def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, show_viewer, asset_tmp_path):
+def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, show_viewer):
     # A stack of n_boxes floating boxes is pressed sideways against a fixed wall and must stay static. Both mechanisms
     # that suppress friction creep are exercised: noslip (pyramidal cone with noslip post-iterations) and the elliptic
     # cone (high tangential impedance). Regularized friction alone lets the stack slide slowly under a sustained push.
@@ -175,14 +175,13 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
     for i in range(n_boxes + 1):
         box_size = (scale, scale * (1 + TAPER * (2 - i)), scale * (1 + TAPER * (2 - i)))
         if mesh_boxes:
-            mesh_path = str(asset_tmp_path / f"static_friction_box_{scale}_{i}.obj")
-            trimesh.creation.box(extents=box_size).export(mesh_path, file_type="obj")
-            morph = gs.morphs.Mesh(
-                file=mesh_path,
+            mesh = trimesh.creation.box(extents=box_size)
+            morph = gs.morphs.MeshSet(
+                files=(mesh,),
                 fixed=(i == 0),
             )
-            kinematic_morph = gs.morphs.Mesh(
-                file=mesh_path,
+            kinematic_morph = gs.morphs.MeshSet(
+                files=(mesh,),
                 pos=(i * scale, 0, 0),
             )
         else:
@@ -246,7 +245,7 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
     # proves nothing that the holding phase does not. The rest force of a contact is f(d) = k * imp(d)^2 * d / ((1 -
     # imp(d)) * inv_w) with the translation-only inverse weight, and friction still bootstraps at the first step.
     timeconst, dampratio, dmin, dmax, width, mid, power = tensor_to_array(floating_boxes[0].geoms[0].get_sol_params())
-    k_stiff = 1.0 / (dmax * dmax * timeconst * timeconst * dampratio * dampratio)
+    k_stiff = 1.0 / (dmax**2 * timeconst**2 * dampratio**2)
     push = -SAFETY_FACTOR * force_x
     inv_mass = [1.0 / masses[k] + (1.0 / masses[k - 1] if k > 0 else 0.0) for k in range(n_boxes)]
     corner_z = [0.5 * scale * (1 + TAPER * (1 - j)) for j in range(n_boxes)]
@@ -271,7 +270,7 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
 
     x_off, theta = [0.0], [0.0]
     for j in range(n_boxes):
-        hi = width + 0.5 * push * (1.0 - dmax) * inv_mass[j] / (k_stiff * dmax * dmax)
+        hi = width + 0.5 * push * (1.0 - dmax) * inv_mass[j] / (k_stiff * dmax**2)
         pens = [
             brentq(rest_force_error, 0.0, hi, args=(inv_mass[j], target))
             for target in (0.5 * (push - corner_diff[j]), 0.5 * (push + corner_diff[j]))

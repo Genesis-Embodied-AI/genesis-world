@@ -59,7 +59,7 @@ def _func_exact_mesh_sd_and_normal(
 
     i_tree = meshes_trees.instances_tree_idx[i_gb]
     if i_tree >= 0 and collider_info.mesh_pseudonormals.geoms_refine_mode[i_gb] != int(MESH_REFINE_MODE.NONE):
-        best_dist_sq = radius_max * radius_max
+        best_dist_sq = radius_max**2
         i_f_best = -1
         best_region = int(TRI_REGION.FACE)
         best_closest = qd.Vector.zero(gs.qd_float, 3)
@@ -496,7 +496,7 @@ def _func_eval_sub_candidate(
     BACKFACE_COS_MAX = qd.static(0.5)
 
     EPS = rigid_info.EPS[None]
-    vert_dedup_sq = (1e-4 * phase.diag_ja) * (1e-4 * phase.diag_ja)
+    vert_dedup_sq = (1e-4 * phase.diag_ja) ** 2
     hit = qd.Struct(
         i_cone=-1,
         pen=gs.qd_float(0.0),
@@ -713,13 +713,13 @@ def _func_eval_sub_candidate(
         is_valid = True
 
     if is_valid and sub_sd < 0.0 and tri.normal.dot(sub_normal_b) < BACKFACE_COS_MAX:
-        # Reject candidates on flat internal tessellation seams against smooth primitives whose descent points into
-        # the coplanar neighbor triangle, preventing internal-edge normal tilt.
+        # The interior of a planar patch includes the seams between its coplanar triangles.
+        # Only a true edge or vertex can support a normal tilted away from the face.
         is_flat_seam_artifact = False
-        if (
-            not phase.is_smooth_ja
-            and _func_is_smooth_primitive(dyn_info.geoms.type[phase.j_gb])
-            and collider_info.mesh_pseudonormals.geoms_refine_mode[phase.j_ga] != int(MESH_REFINE_MODE.NONE)
+        refine_mode = collider_info.mesh_pseudonormals.geoms_refine_mode[phase.j_ga]
+        is_flat_patch = phase.is_polyhedral_pair and refine_mode == int(MESH_REFINE_MODE.FLAT)
+        if not phase.is_smooth_ja and (
+            is_flat_patch or (not phase.is_polyhedral_pair and refine_mode != int(MESH_REFINE_MODE.NONE))
         ):
             fv_a = dyn_info.faces.verts_idx[i_f]
             face_n_a = triangle_face_normal(
@@ -735,17 +735,29 @@ def _func_eval_sub_candidate(
             )
             area2 = -(tri.v2 - tri.v0).dot((tri.v1 - tri.v0).cross(tri.normal))
             if area2 > EPS:
+                is_face = True
                 for i_edge in range(3):
                     va_e = tri.v0 if i_edge == 0 else (tri.v1 if i_edge == 1 else tri.v2)
                     vb_e = tri.v1 if i_edge == 0 else (tri.v2 if i_edge == 1 else tri.v0)
                     edge_v = vb_e - va_e
                     out_in_plane = edge_v.cross(tri.normal)
-                    if (
-                        face_n_a.dot(collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]) > COPLANAR_SEAM_COS
-                        and -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2
-                        and sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm()
-                    ):
-                        is_flat_seam_artifact = True
+                    if -(sub_pos_b - va_e).dot(out_in_plane) < 1e-3 * area2:
+                        edge_n = collider_info.mesh_pseudonormals.edges_pnormal[i_f_pn, i_edge]
+                        if is_flat_patch:
+                            # A shallow crease can be the only support. Scale the normal difference by the triangle
+                            # altitude (area2 / edge length) so narrow triangles do not amplify vertex roundoff.
+                            # Allow for rounding both endpoints and the two independently computed normals.
+                            height_tol = 4.0 * EPS * phase.diag_ja
+                            if (face_n_a - edge_n).norm_sqr() * area2**2 > edge_v.norm_sqr() * height_tol**2:
+                                is_face = False
+                        elif face_n_a.dot(edge_n) > COPLANAR_SEAM_COS:
+                            if sub_normal_b.dot(out_in_plane) < -1e-3 * edge_v.norm():
+                                is_flat_seam_artifact = True
+                # A tilted face has no stationary point inside a planar patch.
+                # The reverse query checks the opposing vertices and edges.
+                if is_flat_patch and is_face:
+                    # For opposing unit normals, the squared sum is twice the error in alignment.
+                    is_flat_seam_artifact = (tri.normal + sub_normal_b).norm_sqr() > 2.0 * EPS
 
         if not is_flat_seam_artifact:
             hit = _func_map_hit_to_cone(sub_pos_b, sub_sd, sub_normal_b, phase)
@@ -2438,7 +2450,7 @@ def _func_accumulate_refined_slot(
     else:
         i_quad = (1 if hit.proj_u >= 0.0 else 0) * 2 + (1 if hit.proj_v >= 0.0 else 0)
         i_slot = hit.i_cone * 4 + i_quad
-        w_hit = hit.pen * hit.pen
+        w_hit = hit.pen**2
         # Center weighted sums on pos_a so fp32 sums stay translation-invariant
         pos_rel = hit.pos - pos_a
         slots.data[i_slot, CONTACT_SLOT.W] = slots.data[i_slot, CONTACT_SLOT.W] + w_hit

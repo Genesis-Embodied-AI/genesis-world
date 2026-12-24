@@ -21,13 +21,13 @@ import time
 from typing import Any, NamedTuple
 
 from frozendict import frozendict
-import plotly.colors as pc
-import plotly.graph_objects as go
+from plotly.colors import qualitative
+from plotly.graph_objects import Scatter
 from plotly.subplots import make_subplots
 import wandb
 from wandb_gql import gql
 
-from alarm import config_params_str_to_fdict
+from alarm import MEMORY_METRICS, SPEED_METRICS, config_params_str_to_fdict, parse_results_files
 
 CACHE_SCHEMA_VERSION = 2
 WATERMARK_OVERLAP_HOURS = 4
@@ -315,20 +315,8 @@ def _parse_local_artifacts(
     if artifacts_dir is None or not artifacts_dir.exists():
         return {}
     out: dict[str, dict[str, float]] = defaultdict(dict)
-    for path in sorted(artifacts_dir.rglob(glob_pattern)):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            params_raw: dict[str, str] = {}
-            for part in line.split("|"):
-                if "=" in part:
-                    k, v = part.split("=", 1)
-                    params_raw[k.strip()] = v.strip()
-            if not params_raw:
-                continue
-            metrics = {m: float(params_raw.pop(m)) for m in metric_keys if m in params_raw}
-            if not metrics:
-                continue
-            params_raw.pop("realtime_factor", None)
-            out[_canonical_benchmark_key(frozendict(params_raw))].update(metrics)
+    for params, metrics in parse_results_files(artifacts_dir.rglob(glob_pattern), metric_keys).items():
+        out[_canonical_benchmark_key(params)].update(metrics)
     return out
 
 
@@ -401,7 +389,7 @@ def build_plotly_html(
             k for k in bench_keys if any(pts and pts[-1].timestamp >= cutoff for pts in series.get(k, {}).values())
         ]
 
-    palette = pc.qualitative.Dark24 + pc.qualitative.Light24 + pc.qualitative.Alphabet
+    palette = qualitative.Dark24 + qualitative.Light24 + qualitative.Alphabet
     color_by_bench = {k: palette[i % len(palette)] for i, k in enumerate(bench_keys)}
 
     fig = make_subplots(
@@ -456,7 +444,7 @@ def build_plotly_html(
                     for p, y, d in zip(pts, ys, deltas)
                 ]
                 fig.add_trace(
-                    go.Scatter(
+                    Scatter(
                         x=xs,
                         y=ys,
                         mode="lines+markers",
@@ -488,7 +476,7 @@ def build_plotly_html(
                 pr_val_r = round(pr_val, 2) if not is_int else round(pr_val)
                 pr_pct = round((pr_val - base) / abs(base) * 100.0, 2)
                 fig.add_trace(
-                    go.Scatter(
+                    Scatter(
                         x=[pr_x],
                         y=[pr_val_r],
                         mode="markers",
@@ -609,9 +597,7 @@ def build_plotly_html(
         full_html=True,
         config={"displaylogo": False, "responsive": True},
     )
-    print(
-        f"Wrote Plotly report ({len(bench_keys)} benchmarks) to {output_path} ({output_path.stat().st_size / 1024:.1f} KB)"
-    )
+    print(f"Wrote {len(bench_keys)} benchmarks to {output_path} ({output_path.stat().st_size / 1024:.1f} KiB)")
 
 
 def main() -> None:
@@ -630,11 +616,9 @@ def main() -> None:
     cache = fetch_and_update_cache(entity, args.wandb_project, args.cache_path, args.wandb_filters)
 
     pr_results: dict[str, dict[str, float]] = defaultdict(dict)
-    for bench_key, m in _parse_local_artifacts(
-        args.speed_artifacts_dir, "speed_test*.txt", ("runtime_fps", "compile_time")
-    ).items():
+    for bench_key, m in _parse_local_artifacts(args.speed_artifacts_dir, "speed_test*.txt", SPEED_METRICS).items():
         pr_results[bench_key].update(m)
-    for bench_key, m in _parse_local_artifacts(args.mem_artifacts_dir, "mem_test*.txt", ("max_mem_mb",)).items():
+    for bench_key, m in _parse_local_artifacts(args.mem_artifacts_dir, "mem_test*.txt", MEMORY_METRICS).items():
         pr_results[bench_key].update(m)
 
     series, labels = _build_series(cache, args.repo_dir)

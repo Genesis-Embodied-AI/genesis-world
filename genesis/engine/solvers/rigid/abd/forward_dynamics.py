@@ -680,7 +680,7 @@ def func_factor_mass_tree_tiled(
                     if i_d_ < n_dofs_block:
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (denom * denom)
+                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / denom**2
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()
 
@@ -2123,7 +2123,10 @@ def func_midpoint_free_link(
     r_mid = qd.Vector.zero(gs.qd_float, 3)
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
-    r_norm = gs.qd_float(-1.0)
+    r_norm_sq = gs.qd_float(-1.0)
+    tau_com_norm = gs.qd_float(0.0)
+    if qd.static(not is_backward):
+        tau_com_norm = tau_com.norm()
     n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
@@ -2136,14 +2139,17 @@ def func_midpoint_free_link(
             r = r - com.cross(aug_vel_mat @ a_origin)
         is_accepted = True
         is_converged = False
+        r_try_norm_sq = gs.qd_float(0.0)
         if qd.static(not is_backward):
-            is_accepted = r_norm < 0.0 or r.norm() < r_norm
+            r_try_norm_sq = r.norm_sqr()
+            is_accepted = r_norm_sq < 0.0 or r_try_norm_sq < r_norm_sq
         if is_accepted:
             w_mid = w_try
             r_mid = r
             if qd.static(not is_backward):
-                r_norm = r.norm()
-                is_converged = r_norm < tol * (1.0 + half_dt_inv * momentum.norm())
+                r_norm_sq = r_try_norm_sq
+                threshold = tol * (tau_com_norm + half_dt_inv * momentum.norm())
+                is_converged = r_norm_sq <= threshold**2
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
@@ -2192,7 +2198,7 @@ def func_midpoint_free_link(
             a_rel = alpha.cross(com) + w_mid.cross(w_mid.cross(com))
             a_com = mass_inv_mat @ (force + mass * gravity + aug_vel_mat @ a_rel)
         rhs = a_com + half_dt_inv * v_com
-        denom = half_dt_inv * half_dt_inv + w_mid.dot(w_mid)
+        denom = half_dt_inv**2 + w_mid.dot(w_mid)
         v_com_mid = (half_dt_inv * rhs + (w_mid.dot(rhs) / half_dt_inv) * w_mid - w_mid.cross(rhs)) / denom
         v_mid = v_com_mid - w_mid.cross(com)
         v_next = 2.0 * v_mid - v

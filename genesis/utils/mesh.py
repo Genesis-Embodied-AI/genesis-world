@@ -49,9 +49,9 @@ if TYPE_CHECKING:
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
-WT_CACHE_VERSION = 10
+WT_CACHE_VERSION = 11
 # Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
-FUSE_CACHE_VERSION = 2
+FUSE_CACHE_VERSION = 3
 # Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
@@ -227,10 +227,10 @@ def get_faces_inner(
     e0 = tris[:, 1] - tris[:, 0]
     e1 = tris[:, 2] - tris[:, 1]
     e2 = tris[:, 0] - tris[:, 2]
-    max_e2 = np.maximum(np.maximum((e0 * e0).sum(axis=1), (e1 * e1).sum(axis=1)), (e2 * e2).sum(axis=1))
+    max_e2 = np.maximum(np.maximum((e0**2).sum(axis=1), (e1**2).sum(axis=1)), (e2**2).sum(axis=1))
     both_mask = (
         (areas2 < 2.0 * (10.0 * res) ** 2)
-        | (areas2 * areas2 < (0.1 * res) ** 2 * max_e2)
+        | (areas2**2 < (0.1 * res) ** 2 * max_e2)
         | (w_out < -0.5)
         | (w_in > 1.5)
         | (w_in - w_out < 0.15)
@@ -859,7 +859,7 @@ def _cast_rays_bvh(
             continue
         shear_x, shear_y, shear_z = ray_dir[kx] / ray_dir[kz], ray_dir[ky] / ray_dir[kz], 1.0 / ray_dir[kz]
         # The direction is floored only to keep its inverse finite (see 'ray_aabb_intersection' in raycast_qd.py)
-        dir_inv = np.where(ray_dir < 0.0, -1.0, 1.0) / np.maximum(np.abs(ray_dir), eps * eps)
+        dir_inv = np.where(ray_dir < 0.0, -1.0, 1.0) / np.maximum(np.abs(ray_dir), eps**2)
 
         dist_min = np.inf
         nodes_stack[0] = 0
@@ -901,8 +901,8 @@ def _cast_rays_bvh(
                 y_1 = tris[i_t, 1, ky] - start[ky] - shear_y * along_1
                 y_2 = tris[i_t, 2, ky] - start[ky] - shear_y * along_2
                 area_0, area_1, area_2 = y_1 * x_2 - x_1 * y_2, y_2 * x_0 - x_2 * y_0, y_0 * x_1 - x_0 * y_1
-                norm_x = math.sqrt(x_0 * x_0 + x_1 * x_1 + x_2 * x_2)
-                norm_y = math.sqrt(y_0 * y_0 + y_1 * y_1 + y_2 * y_2)
+                norm_x = math.sqrt(x_0**2 + x_1**2 + x_2**2)
+                norm_y = math.sqrt(y_0**2 + y_1**2 + y_2**2)
                 area_bound = 2.0 * eps * norm_x * norm_y
                 has_neg = area_0 < -area_bound or area_1 < -area_bound or area_2 < -area_bound
                 has_pos = area_0 > area_bound or area_1 > area_bound or area_2 > area_bound
@@ -1613,7 +1613,7 @@ def convex_decompose(mesh, coacd_options):
 
 # 512 MiB of processed collision geometry. Sized by the geometry footprint actually retained (vertices and faces of
 # the cached meshes), so a few large assets or many small ones are both bounded without an arbitrary entry count.
-_COLLISION_GEOMS_CACHE = SizeCappedCache(max_bytes=512 * 1024 * 1024)
+_COLLISION_GEOMS_CACHE = SizeCappedCache(max_bytes=512 * 1024**2)
 
 
 def postprocess_collision_geoms(
@@ -3413,8 +3413,8 @@ def get_cvx_cache(verts, faces, coacd_options):
     return MeshCache(get_cvx_cache_dir(), "cvx", verts, faces, coacd_options.__dict__, coacd_version)
 
 
-def get_ptc_cache(verts, faces, p_size, sampler, random_state):
-    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION)
+def get_ptc_cache(verts, faces, p_size, sampler, random_state, *, bounds=None):
+    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION, bounds)
 
 
 def get_tet_cache(verts, faces, tet_cfg):

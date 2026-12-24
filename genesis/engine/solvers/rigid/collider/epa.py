@@ -274,7 +274,7 @@ def func_epa_horizon(
     flat_tol_factor = gs.qd_float(0.0)
     if rounding_eps > 0.0:
         v_added_support_norm_sq = gjk_state.polytope_verts_support_norm_sq[i_v_added, i_wk]
-        plane_tol_factor = rounding_eps * rounding_eps
+        plane_tol_factor = rounding_eps**2
         flat_tol_factor = 48.0 * plane_tol_factor
 
     # Initialize the stack by inserting the nearest face, packed as (face_idx << 2) | edge_idx
@@ -318,7 +318,7 @@ def func_epa_horizon(
                 # bounded by their sums of squares as (a + b)^2 <= 2 (a^2 + b^2) and
                 # (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound by at most root twelve.
                 plane_norm_sq = v_added_support_norm_sq + gjk_state.polytope_verts_support_norm_sq[i_v0, i_wk]
-                if signed_dist * signed_dist <= plane_tol_factor * plane_norm_sq:
+                if signed_dist**2 <= plane_tol_factor * plane_norm_sq:
                     i_v1 = (verts >> (i_edge << 3)) & 0xFF
                     i_v2 = (verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
                     edge_1 = gjk_state.polytope_verts.mink[i_v1, i_wk] - v_added
@@ -1303,7 +1303,7 @@ def func_safe_attach_face_to_polytope(
 
         face_scale_sq = v1.norm_sqr() + v2.norm_sqr() + v3.norm_sqr()
         orient_tol_sq = gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None] ** 2 * face_scale_sq
-        if orient_abs_max * orient_abs_max <= qd.max(gjk_info.FLOAT_MIN_SQ[None], orient_tol_sq):
+        if orient_abs_max**2 <= qd.max(gjk_info.FLOAT_MIN_SQ[None], orient_tol_sq):
             for i_v in range(n_verts_init, n_verts):
                 if i_v != i_v1 and i_v != i_v2 and i_v != i_v3:
                     orient = normal.dot(gjk_state.polytope_verts.mink[i_v, i_wk] - face_center)
@@ -1320,7 +1320,7 @@ def func_safe_attach_face_to_polytope(
         # between the face normal and the vertices of the polytope face, clamped to zero so a tilted face whose plane
         # passes past the origin cannot inflate depth_lo and cause subsequent true faces to be rejected.
         dist_min = qd.max(qd.min(qd.min(normal.dot(v1), normal.dot(v2)), normal.dot(v3)), 0.0)
-        dist_sq_min = dist_min * dist_min
+        dist_sq_min = dist_min**2
         gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq_min
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = -1  # No map index yet
 

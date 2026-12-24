@@ -297,7 +297,7 @@ def func_plane_geom_signed_distance(
     elif geom_type == gs.GEOM_TYPE.CYLINDER:
         axis_z = gu.qd_transform_by_quat(gs.qd_vec3(0.0, 0.0, 1.0), g_quat)
         cos_a = qd.abs(axis_z.dot(n_world))
-        sin_a = qd.sqrt(qd.max(1.0 - cos_a * cos_a, 0.0))
+        sin_a = qd.sqrt(qd.max(1.0 - cos_a**2, 0.0))
         sd = d_center - geom_data[0] * sin_a - 0.5 * geom_data[1] * cos_a
     else:
         n_local = gu.qd_transform_by_quat(n_world, gu.qd_inv_quat(g_quat))
@@ -429,8 +429,7 @@ def func_geom_world_signed_distance(
     sd = gs.qd_float(qd.math.inf)
 
     if planner_world.geoms_is_plane[i_gw]:
-        obs_data = dyn_info.geoms.data[i_g_obs]
-        plane_normal = gs.qd_vec3(obs_data[0], obs_data[1], obs_data[2])
+        plane_normal = dyn_info.geoms.data[i_g_obs][:3]
         sd = func_plane_geom_signed_distance(i_g_robot, g_pos, g_quat, obs_pos, obs_quat, plane_normal, dyn_info)
     elif planner_world.geoms_is_convex[i_gw]:
         sd = func_convex_pair_signed_distance(
@@ -497,10 +496,8 @@ def func_world_bsphere_lower_bound(
     else:
         lo = planner_world.geoms_aabb_min[i_gw, i_b]
         hi = planner_world.geoms_aabb_max[i_gw, i_b]
-        dx = qd.max(qd.max(lo[0] - center[0], center[0] - hi[0]), 0.0)
-        dy = qd.max(qd.max(lo[1] - center[1], center[1] - hi[1]), 0.0)
-        dz = qd.max(qd.max(lo[2] - center[2], center[2] - hi[2]), 0.0)
-        sd_lb = qd.sqrt(dx * dx + dy * dy + dz * dz) - radius - margin
+        delta = qd.max(qd.max(lo - center, center - hi), 0.0)
+        sd_lb = delta.norm() - radius - margin
     return sd_lb
 
 
@@ -1281,7 +1278,7 @@ def func_knot_cost_gradient(
             g_acc_jerk = gs.qd_float(0.0)
             if i_w < n_knots - 1:
                 vel_next = planner_state.traj.qpos[i_q, i_c, i_w + 1] - q
-                cost = cost + w_vel * vel_next * vel_next
+                cost = cost + w_vel * vel_next**2
                 g_acc_jerk = g_acc_jerk - 2.0 * w_vel * vel_next
             if i_w > 0:
                 vel_prev = q - planner_state.traj.qpos[i_q, i_c, i_w - 1]
@@ -1296,7 +1293,7 @@ def func_knot_cost_gradient(
                     )
                     coeff = gs.qd_float(-2.0 if dw == 0 else 1.0)
                     if dw == 0:
-                        cost = cost + w_acc * acc * acc
+                        cost = cost + w_acc * acc**2
                     g_acc_jerk = g_acc_jerk + 2.0 * w_acc * acc * coeff
             for dw in qd.static(range(-1, 3)):
                 i_wc = i_w - dw
@@ -1314,22 +1311,22 @@ def func_knot_cost_gradient(
                         coeff = -3.0
                     elif dw == 0:
                         coeff = 3.0
-                        cost = cost + w_jerk * jerk * jerk
+                        cost = cost + w_jerk * jerk**2
                     g_acc_jerk = g_acc_jerk + 2.0 * w_jerk * jerk * coeff
             lim = func_dof_limit(i_q, i_b, dyn_info, planner_info, rigid_config)
             over = q - lim[1]
             under = lim[0] - q
             if over > 0.0:
-                cost = cost + w_lim * over * over
+                cost = cost + w_lim * over**2
                 g_acc_jerk = g_acc_jerk + 2.0 * w_lim * over
             if under > 0.0:
-                cost = cost + w_lim * under * under
+                cost = cost + w_lim * under**2
                 g_acc_jerk = g_acc_jerk - 2.0 * w_lim * under
             ref = (
                 planner_info.qpos_start[i_q, i_b]
                 + (planner_info.qpos_goal[i_q, i_b] - planner_info.qpos_start[i_q, i_b]) * frac
             )
-            cost = cost + w_posture * (q - ref) * (q - ref)
+            cost = cost + w_posture * (q - ref) ** 2
             g_acc_jerk = g_acc_jerk + 2.0 * w_posture * (q - ref)
             planner_state.traj.grad[i_q, i_c, i_w] = planner_state.traj.grad[i_q, i_c, i_w] + g_acc_jerk
 
