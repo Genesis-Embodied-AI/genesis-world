@@ -923,7 +923,7 @@ class ContactDepthProbeSensorArray(
         if (
             type(self) is ContactDepthProbeSensorArray
             and self._can_use_qd_graph
-            and not self.has_any_hysteresis
+            and not self._hysteresis
             and not self.has_any_dead_taxel
         ):
             solver = self.solver

@@ -1,6 +1,6 @@
 import dataclasses
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -14,10 +14,10 @@ import genesis.utils.geom as gu
 from genesis.engine.bvh import BVHPackedTrees, build_packed_bvh
 from genesis.engine.render_context import Shape
 from genesis.engine.state_change import StateChange
-from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin, SensorOptions
+from genesis.options.sensors.options import ProbeSensorOptionsMixin, ProbesWithNormalSensorOptionsMixin, SensorOptions
 from genesis.typing import IndexType
 from genesis.utils.data import ENVS, ArrayItem, ConfigItem, Data, DataItem, DataKind, field, opt_in
-from genesis.utils.misc import gaussian_crosstalk_kernel, indices_to_mask
+from genesis.utils.misc import assign_indexed_tensor, gaussian_crosstalk_kernel, indices_to_mask
 from genesis.utils.sdf import SDFInfo
 
 from .base_sensor import TIMELINE_DEPTH
@@ -25,22 +25,10 @@ from .probe import PROBES
 from .raycaster import RaycastContext
 
 if TYPE_CHECKING:
-    from genesis.utils.raycast_qd import CandidateGeoms, ClosestQuery
+    from genesis.utils.raycast_qd import ClosestQuery
 
 
 _GRID_TOL = 1.0e-5  # Tolerance for grid-regularity / orthogonality / normal-uniformity checks.
-
-
-def next_pow2(n: int) -> int:
-    """
-    Smallest power of 2 >= ``n`` (1 if ``n == 0``).
-    """
-    if n <= 1:
-        return 1
-    p = 1
-    while p < n:
-        p *= 2
-    return p
 
 
 # ==================== BVH helpers (shared by point-cloud and triangle-mesh sensors) ====================
@@ -144,134 +132,62 @@ class BVHMetadata:
         self.trees_aabb_max.clear()
 
 
-# ============================ FFT helpers ============================
+class ProbeGrid(NamedTuple):
+    """The mean tangent frame and spacing of a probe grid, in link coordinates."""
+
+    tangent_u: np.ndarray
+    tangent_v: np.ndarray
+    normal: np.ndarray
+    spacing: tuple[float, float]
+    is_regular: bool
 
 
-def build_grid_fft_state(
-    meta_entries: list[NamedTuple],
-    fft_sizes: list[tuple[int, int]],
-    conv_kernel_builder: Callable[[NamedTuple, tuple[int, int]], torch.Tensor],
-    batch_size: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Build stacked complex ``rfft2`` kernels and per-step real buffer for all grid-FFT sensors at once."""
-    if not meta_entries:
-        return (
-            torch.empty((0, 0, 0, 0), dtype=torch.complex64, device=gs.device),
-            torch.empty((0, 0, 0, 0), dtype=gs.tc_float, device=gs.device),
-        )
-    # Use at least 2*n - 1 (rounded up to next power of 2 by caller) so linear convolution has zero circular
-    # wraparound even for slow-decaying first-moment kernels.
-    max_n = (max(s[0] for s in fft_sizes), max(s[1] for s in fft_sizes))
-    kernels_stacked = torch.stack([conv_kernel_builder(m, max_n) for m in meta_entries], dim=0)
-    n_grid = len(meta_entries)
-    fft_buffer = torch.zeros((batch_size, n_grid, max_n[0], max_n[1]), dtype=gs.tc_float, device=gs.device)
-    return kernels_stacked, fft_buffer
+def get_probe_grid(options: ProbeSensorOptionsMixin) -> ProbeGrid | None:
+    """Fit a grid for spatial crosstalk and elastomer dilation. A flat or degenerate layout has no grid."""
+    grid = np.array(options.probe_local_pos, dtype=gs.np_float)
+    if grid.ndim != 3:
+        return None
+    ny, nx, _ = grid.shape
+    if ny < 2 or nx < 2:
+        return None
 
-
-def expand_probe_normals(normals: np.ndarray, n_probes: int, probe_shape: tuple[int, ...]) -> np.ndarray:
-    """Broadcast ``normals`` to a flat ``(n_probes, 3)`` array.
-
-    Accepts a single shared normal of shape ``(3,)``, a grid-shaped ``(*probe_shape, 3)`` array, or an already-flat
-    ``(n_probes, 3)``. Any other shape raises.
-    """
-    normals = np.asarray(normals, dtype=gs.np_float)
-    if normals.ndim == 1:
-        return np.broadcast_to(normals, (n_probes, 3)).copy()
-    if normals.shape == (*probe_shape, 3):
-        return normals.reshape(n_probes, 3).copy()
-    if normals.shape == (n_probes, 3):
-        return normals.copy()
-    gs.raise_exception(
-        "probe_local_normal must be one normal or match probe_local_pos shape. "
-        f"Got normal shape {normals.shape} for probe shape {probe_shape}."
-    )
-
-
-def normalize_grid_probe_layout(
-    probe_pos: np.ndarray, probe_normals: np.ndarray | None, is_grid: bool
-) -> tuple[np.ndarray, np.ndarray, bool, bool, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Validate a probe layout and extract grid-FFT metadata when the layout qualifies.
-
-    Returns ``(flat_positions, flat_normals, use_grid_fft, is_grid_regular, grid_normal, tangent_u, tangent_v,
-    grid_spacing)``.
-    """
-    probe_shape = probe_pos.shape[:-1]
-    flat = probe_pos.reshape(-1, 3)
-    derive_normal = probe_normals is None
-    if derive_normal:
-        normals = np.zeros((flat.shape[0], 3), dtype=gs.np_float)
-    else:
-        normals = expand_probe_normals(probe_normals, flat.shape[0], probe_shape)
-        normal_norms = np.linalg.norm(normals, axis=1)
-        if np.any(normal_norms < gs.EPS):
+    # Average all adjacent steps to tolerate local jitter.
+    step_u = np.diff(grid, axis=1).mean(axis=(0, 1))
+    step_v = np.diff(grid, axis=0).mean(axis=(0, 1))
+    spacing_u = float(np.linalg.norm(step_u))
+    spacing_v = float(np.linalg.norm(step_v))
+    if min(spacing_u, spacing_v) < gs.EPS:
+        return None
+    tangent_u, tangent_v = step_u / spacing_u, step_v / spacing_v
+    if isinstance(options, ProbesWithNormalSensorOptionsMixin):
+        # The options accept one normal, a flat list, or the grid shape and validate the count.
+        normals = np.array(options.probe_local_normal, dtype=gs.np_float).reshape(-1, 3)
+        lengths = np.linalg.norm(normals, axis=1, keepdims=True)
+        if np.any(lengths < gs.EPS):
             gs.raise_exception("probe_local_normal entries must be non-zero.")
-        normals = normals / normal_norms[:, None]
+        normals /= lengths
+        normal = normals.mean(axis=0)
+        length = np.linalg.norm(normal)
+        normal = normal / length if length >= gs.EPS else normals[0]
+        uniform = np.all(normals @ normal >= 1.0 - _GRID_TOL)
+    else:
+        normal = np.cross(tangent_u, tangent_v)
+        length = np.linalg.norm(normal)
+        if length < gs.EPS:
+            return None
+        normal /= length
+        uniform = True
 
-    use_grid_fft = False
-    is_grid_regular = False
-    grid_normal = np.zeros(3, dtype=gs.np_float)
-    tangent_u = np.zeros(3, dtype=gs.np_float)
-    tangent_v = np.zeros(3, dtype=gs.np_float)
-    grid_spacing = np.zeros(2, dtype=gs.np_float)
-
-    if is_grid:
-        if len(probe_shape) != 2:
-            gs.raise_exception("Grid probe_local_pos must have shape (ny, nx, 3).")
-        ny, nx = int(probe_shape[0]), int(probe_shape[1])
-        if nx >= 2 and ny >= 2:
-            grid = probe_pos.reshape(ny, nx, 3)
-            # Averaged step vectors across all adjacent pairs along each axis -- robust to local jitter.
-            avg_step_u = (grid[:, 1:, :] - grid[:, :-1, :]).reshape(-1, 3).mean(axis=0)
-            avg_step_v = (grid[1:, :, :] - grid[:-1, :, :]).reshape(-1, 3).mean(axis=0)
-            spacing_u = float(np.linalg.norm(avg_step_u))
-            spacing_v = float(np.linalg.norm(avg_step_v))
-            if spacing_u >= gs.EPS and spacing_v >= gs.EPS:
-                tangent_u_candidate = (avg_step_u / spacing_u).astype(gs.np_float)
-                tangent_v_candidate = (avg_step_v / spacing_v).astype(gs.np_float)
-                if derive_normal:
-                    cross = np.cross(tangent_u_candidate, tangent_v_candidate)
-                    cross_norm = float(np.linalg.norm(cross))
-                    normal_candidate = (cross / cross_norm).astype(gs.np_float) if cross_norm >= gs.EPS else cross
-                    normals[:] = normal_candidate
-                    normals_are_uniform = True
-                else:
-                    avg_normal = normals.mean(axis=0)
-                    normal_norm = float(np.linalg.norm(avg_normal))
-                    if normal_norm < gs.EPS:
-                        normal_candidate = normals[0].astype(gs.np_float, copy=False)
-                    else:
-                        normal_candidate = (avg_normal / normal_norm).astype(gs.np_float)
-                    normals_are_uniform = bool(np.all(normals @ normal_candidate >= 1.0 - _GRID_TOL))
-                axes_are_orthogonal = abs(float(tangent_u_candidate @ tangent_v_candidate)) <= _GRID_TOL
-                axes_in_plane = (
-                    abs(float(tangent_u_candidate @ normal_candidate)) <= _GRID_TOL
-                    and abs(float(tangent_v_candidate @ normal_candidate)) <= _GRID_TOL
-                )
-                expected = (
-                    grid[0, 0]
-                    + np.arange(nx, dtype=gs.np_float)[None, :, None] * avg_step_u[None, None, :]
-                    + np.arange(ny, dtype=gs.np_float)[:, None, None] * avg_step_v[None, None, :]
-                )
-                is_regular = bool(np.max(np.linalg.norm(grid - expected, axis=-1)) <= _GRID_TOL)
-
-                use_grid_fft = True
-                is_grid_regular = normals_are_uniform and axes_are_orthogonal and axes_in_plane and is_regular
-                grid_normal = normal_candidate
-                tangent_u = tangent_u_candidate
-                tangent_v = tangent_v_candidate
-                grid_spacing = np.array((spacing_u, spacing_v), dtype=gs.np_float)
-
-    return (
-        flat.astype(gs.np_float, copy=False),
-        normals.astype(gs.np_float, copy=False),
-        use_grid_fft,
-        is_grid_regular,
-        grid_normal.astype(gs.np_float, copy=False),
-        tangent_u.astype(gs.np_float, copy=False),
-        tangent_v.astype(gs.np_float, copy=False),
-        grid_spacing.astype(gs.np_float, copy=False),
+    expected = grid[0, 0] + np.arange(nx, dtype=gs.np_float)[:, None] * step_u
+    expected = expected + np.arange(ny, dtype=gs.np_float)[:, None, None] * step_v
+    is_regular = (
+        uniform
+        and abs(np.dot(tangent_u, tangent_v)) <= _GRID_TOL
+        and abs(np.dot(tangent_u, normal)) <= _GRID_TOL
+        and abs(np.dot(tangent_v, normal)) <= _GRID_TOL
+        and np.linalg.norm(grid - expected, axis=-1).max() <= _GRID_TOL
     )
+    return ProbeGrid(tangent_u, tangent_v, normal, (spacing_u, spacing_v), bool(is_regular))
 
 
 # ============================ Contact depth query mode (SDF vs raycast) ============================
@@ -300,7 +216,6 @@ class ContactDepthQueryArrayMixin:
                 )
             mode = req
         self.contact_depth_query: str = mode or "sdf"
-        self.candidate_geoms: "CandidateGeoms | None" = None
         self.closest_query: "ClosestQuery | None" = None
         if self.contact_depth_query == "raycast":
             self._raycast_context = self._manager.get_context(RaycastContext)
@@ -322,6 +237,16 @@ class ContactDepthQuerySensorMixin:
 # ============================ ViscoelasticHysteresis ============================
 
 
+class _Hysteresis(NamedTuple):
+    """The Maxwell element of one floating-point field and its two previous values."""
+
+    field_idx: int
+    strength: torch.Tensor
+    alpha: torch.Tensor
+    xi: torch.Tensor
+    prev_input: torch.Tensor
+
+
 class ViscoelasticHysteresisArrayMixin:
     """
     Array mixin implementing viscoelastic hysteresis (single Maxwell element, equilibrium gain normalized to 1).
@@ -335,280 +260,175 @@ class ViscoelasticHysteresisArrayMixin:
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        strengths: list[float] = []
-        alphas: list[float] = []
-        self.has_any_hysteresis = False
-        for sensor in self._sensors:
-            strength = float(sensor.options.hysteresis_strength)
-            tau = float(sensor.options.hysteresis_tau)
-            alpha = math.exp(-self._dt / tau) if tau > 0.0 else 0.0
-            strengths.append(strength)
-            alphas.append(alpha)
-            if strength > 0.0 and tau > 0.0:
-                self.has_any_hysteresis = True
-
-        if self.has_any_hysteresis:
-            sensors_strength = torch.tensor(strengths, dtype=gs.tc_float, device=gs.device)
-            sensors_alpha = torch.tensor(alphas, dtype=gs.tc_float, device=gs.device)
-            strength_leaves: list[torch.Tensor | None] = []
-            alpha_leaves: list[torch.Tensor | None] = []
-            xi_leaves: list[torch.Tensor | None] = []
-            prev_leaves: list[torch.Tensor | None] = []
-            for lay in self._intermediate_layouts:
-                if lay.total_count == 0 or not lay.dtype.is_floating_point:
-                    strength_leaves.append(None)
-                    alpha_leaves.append(None)
-                    xi_leaves.append(None)
-                    prev_leaves.append(None)
-                    continue
-                trailing = (1,) * len(lay.elem_shape)
-                strength_leaves.append(
-                    sensors_strength[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
+        self._hysteresis: list[_Hysteresis] = []
+        strengths = [sensor.options.hysteresis_strength for sensor in self._sensors]
+        if not any(strengths):
+            return
+        # A nonzero strength requires a positive relaxation time, checked by the sensor options.
+        alphas = [
+            math.exp(-self._dt / sensor.options.hysteresis_tau) if strength else 0.0
+            for sensor, strength in zip(self._sensors, strengths, strict=True)
+        ]
+        strength_by_sensor = torch.tensor(strengths, dtype=gs.tc_float, device=gs.device)
+        alpha_by_sensor = torch.tensor(alphas, dtype=gs.tc_float, device=gs.device)
+        for i, layout in enumerate(self._intermediate_layouts):
+            if layout.total_count and layout.dtype.is_floating_point:
+                shape = (1, layout.total_count, *(1,) * len(layout.elem_shape))
+                xi = torch.zeros(
+                    (self.n_envs_, layout.total_count, *layout.elem_shape), dtype=layout.dtype, device=gs.device
                 )
-                alpha_leaves.append(
-                    sensors_alpha[lay.elem_sensor_idx].to(dtype=lay.dtype).reshape(1, lay.total_count, *trailing)
+                self._hysteresis.append(
+                    _Hysteresis(
+                        field_idx=i,
+                        strength=strength_by_sensor[layout.elem_sensor_idx].view(shape),
+                        alpha=alpha_by_sensor[layout.elem_sensor_idx].view(shape),
+                        xi=xi,
+                        prev_input=torch.zeros_like(xi),
+                    )
                 )
-                xi_leaves.append(
-                    torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
-                )
-                prev_leaves.append(
-                    torch.zeros((self.n_envs_, lay.total_count, *lay.elem_shape), dtype=lay.dtype, device=gs.device)
-                )
-            self.viscoelastic_strength_row: tuple[torch.Tensor | None, ...] = tuple(strength_leaves)
-            self.viscoelastic_alpha_row: tuple[torch.Tensor | None, ...] = tuple(alpha_leaves)
-            self.viscoelastic_xi: tuple[torch.Tensor | None, ...] = tuple(xi_leaves)
-            self.viscoelastic_prev_input: tuple[torch.Tensor | None, ...] = tuple(prev_leaves)
-        else:
-            self.viscoelastic_strength_row = ()
-            self.viscoelastic_alpha_row = ()
-            self.viscoelastic_xi = ()
-            self.viscoelastic_prev_input = ()
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
-        if self.has_any_hysteresis:
-            names = self._int_data_cls._fields if self._int_data_cls is not None else ("",)
-            for field_name, xi, prev in zip(names, self.viscoelastic_xi, self.viscoelastic_prev_input):
-                if xi is not None:
-                    suffix = f".{field_name}" if field_name else ""
-                    yield ArrayItem(f"viscoelastic_xi{suffix}", DataKind.STATE, xi, envs_axis=0)
-                    yield ArrayItem(f"viscoelastic_prev_input{suffix}", DataKind.STATE, prev, envs_axis=0)
+        for state in self._hysteresis:
+            suffix = f".{self._int_data_cls._fields[state.field_idx]}" if self._int_data_cls is not None else ""
+            yield ArrayItem(f"viscoelastic_xi{suffix}", DataKind.STATE, state.xi, envs_axis=0)
+            yield ArrayItem(f"viscoelastic_prev_input{suffix}", DataKind.STATE, state.prev_input, envs_axis=0)
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
-        if self.has_any_hysteresis:
+        if self._hysteresis:
             envs_mask = indices_to_mask(envs_idx)
-            for xi, prev in zip(self.viscoelastic_xi, self.viscoelastic_prev_input):
-                if xi is not None:
-                    xi[envs_mask] = 0.0
-                    prev[envs_mask] = 0.0
+            for state in self._hysteresis:
+                assign_indexed_tensor(state.xi, envs_mask, 0.0)
+                assign_indexed_tensor(state.prev_input, envs_mask, 0.0)
 
     def _apply_transform(self, data, timeline, *, is_measured: bool) -> None:
         super()._apply_transform(data, timeline, is_measured=is_measured)
-        if not is_measured or not self.has_any_hysteresis:
-            return
-        for leaf, xi, prev, alpha, strength in zip(
-            self._unwrap(data),
-            self.viscoelastic_xi,
-            self.viscoelastic_prev_input,
-            self.viscoelastic_alpha_row,
-            self.viscoelastic_strength_row,
-        ):
-            if leaf is None or xi is None:
-                continue
-            xi.mul_(alpha)
-            xi.add_(leaf).sub_(prev)
-            prev.copy_(leaf)
-            leaf.addcmul_(xi, strength)
+        if is_measured and self._hysteresis:
+            fields = self._unwrap(data)
+            for state in self._hysteresis:
+                value = fields[state.field_idx]
+                state.xi.mul_(state.alpha).add_(value).sub_(state.prev_input)
+                state.prev_input.copy_(value)
+                value.addcmul_(state.xi, state.strength)
 
 
 # ============================ Spatial crosstalk ============================
 
 
-class CrosstalkMeta(NamedTuple):
-    """
-    Per-sensor spatial-crosstalk layout record for one grid-shaped taxel sensor.
+class _Crosstalk(NamedTuple):
+    """One sensor's slice of the shared probe array and its spatial filters."""
 
-    ``g_ny``/``g_nx`` are the grid dims; ``probe_start`` locates the sensor in the shared probe arrays;
-    ``n_groups`` selects how the per-group kernels map onto the 6 force/torque channels (see
-    ``apply_spatial_crosstalk``).
-    """
-
-    g_ny: int
-    g_nx: int
-    probe_start: int
-    n_groups: int
+    probes: slice
+    shape: tuple[int, int]
+    normal: torch.Tensor
+    kernels: tuple[torch.Tensor, ...]
 
 
-def _depthwise_kernel(kernel_2d: torch.Tensor, n_channels: int) -> torch.Tensor:
-    """Shape an ``(kh, kw)`` kernel into the ``(n_channels, 1, kh, kw)`` weight a depthwise ``F.conv2d`` needs."""
-    return kernel_2d.view(1, 1, *kernel_2d.shape).repeat(n_channels, 1, 1, 1)
-
-
-def _conv_crosstalk(field: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
-    """Same-size depthwise 2D convolution: ``kernel`` is ``(C, 1, kh, kw)`` matching ``field``'s channel count."""
-    n_channels = field.shape[1]
+def _conv_crosstalk(values: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
+    """Apply one depthwise kernel per channel without changing the grid size."""
     padding = (kernel.shape[2] // 2, kernel.shape[3] // 2)
-    return F.conv2d(field, kernel.to(field.dtype), groups=n_channels, padding=padding)
+    return F.conv2d(values, kernel, groups=values.shape[1], padding=padding)
 
 
-def build_crosstalk_kernels(
-    options, grid_spacing: torch.Tensor, device: torch.device, dtype: torch.dtype
-) -> tuple[list[torch.Tensor], int]:
+def build_crosstalk_kernels(options, grid_spacing: tuple[float, float]) -> tuple[torch.Tensor, ...]:
+    """Build the depthwise filters for one sensor.
+
+    One kernel acts on all six channels. Two separate normal force from shear and torque. Three filter
+    normal force, shear, and torque independently. An explicit kernel keeps its original gain.
     """
-    Build the per-group depthwise crosstalk kernels for one sensor from its options.
-
-    With an explicit ``crosstalk_kernel`` of shape ``(N, M)`` -> 1 group, ``(2, N, M)`` -> 2 groups
-    (normal | shear+torque), ``(3, N, M)`` -> 3 groups (normal | shear | torque); the array is used as-is.
-    Otherwise the Gaussian path builds a single ``(1 - strength) * delta + strength * gaussian`` kernel sized from
-    ``crosstalk_sigma`` and the grid spacing. Per-group channel counts: 1-group -> [6] (raw force+torque),
-    2-group -> [1, 6], 3-group -> [1, 3, 3]. Returns ``(kernels, n_groups)``.
-    """
-    explicit = options.crosstalk_kernel
-    if explicit is not None:
-        arr = np.asarray(explicit, dtype=gs.np_float)
-        planes = [arr] if arr.ndim == 2 else [arr[i] for i in range(arr.shape[0])]
-        group_sums = [float(p.sum()) for p in planes]
-        if any(abs(s - 1.0) > 1e-3 for s in group_sums):
+    if options.crosstalk_kernel is not None:
+        planes = np.array(options.crosstalk_kernel, dtype=gs.np_float)
+        if planes.ndim == 2:
+            planes = planes[None]
+        sums = planes.sum(axis=(1, 2))
+        if np.any(np.abs(sums - 1.0) > 1e-3):
             gs.logger.warning(
-                f"crosstalk_kernel group sums {[round(s, 4) for s in group_sums]} are not ~1; total measured force "
+                f"crosstalk_kernel group sums {[round(s, 4) for s in sums.tolist()]} are not ~1; total measured force "
                 "is not conserved (sum > 1 amplifies, sum < 1 attenuates). Normalize each group to sum 1 unless this "
                 "is intentional."
             )
-        base = [torch.as_tensor(p, dtype=dtype, device=device) for p in planes]
-        n_groups = len(planes)
     else:
-        sigma = float(options.crosstalk_sigma)
-        strength = float(options.crosstalk_strength)
-        spacing_u = float(grid_spacing[0].item())
-        spacing_v = float(grid_spacing[1].item())
-        r_v = max(1, int(math.ceil(3.0 * sigma / spacing_v)))
-        r_u = max(1, int(math.ceil(3.0 * sigma / spacing_u)))
+        spacing_u, spacing_v = grid_spacing
+        sigma = options.crosstalk_sigma
+        strength = options.crosstalk_strength
+        r_u = max(1, math.ceil(3.0 * sigma / spacing_u))
+        r_v = max(1, math.ceil(3.0 * sigma / spacing_v))
         gaussian = gaussian_crosstalk_kernel(2 * r_v + 1, 2 * r_u + 1, sigma, spacing=(spacing_v, spacing_u))
         kernel = strength * gaussian
-        kernel[r_v, r_u] += 1.0 - strength  # identity blend folded into the center (self) tap
-        base = [torch.as_tensor(kernel, dtype=dtype, device=device)]
-        n_groups = 1
+        kernel[r_v, r_u] += 1.0 - strength  # Fold the identity term into the center tap.
+        planes = kernel[None]
 
-    channels = {1: [6], 2: [1, 6], 3: [1, 3, 3]}[n_groups]
-    return [_depthwise_kernel(k, c) for k, c in zip(base, channels)], n_groups
-
-
-def apply_spatial_crosstalk(
-    crosstalk_meta: list["CrosstalkMeta"],
-    crosstalk_kernels: list[list[torch.Tensor]],
-    crosstalk_normals: list[torch.Tensor],
-    data: NamedTuple,
-    probe_radii: torch.Tensor,
-) -> None:
-    """
-    Apply per-sensor grid spatial crosstalk to the structured ``(force, torque)`` fields (measured branch), mutating
-    ``data.force`` and ``data.torque`` (each ``(B, total_n_probes, 3)``) in place.
-    """
-    B = data.force.shape[0]
-    for meta, kernels, normal in zip(crosstalk_meta, crosstalk_kernels, crosstalk_normals):
-        n_probes = meta.g_ny * meta.g_nx
-        p0 = meta.probe_start
-        p1 = p0 + n_probes
-        # Fields are probe-major (iy * nx + ix) with 3 inner components; reshape to (B, ny, nx, 3) -> (B, 3, ny, nx).
-        force = data.force[:, p0:p1].reshape(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
-        torque = data.torque[:, p0:p1].reshape(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
-
-        if meta.n_groups == 1:
-            field_in = torch.cat((force, torque), dim=1).contiguous()  # (B, 6, ny, nx)
-            blurred = _conv_crosstalk(field_in, kernels[0])
-            force_out, torque_out = blurred[:, 0:3], blurred[:, 3:6]
-        else:
-            n = normal.view(1, 3, 1, 1)
-            f_normal = (force * n).sum(dim=1, keepdim=True)  # (B, 1, ny, nx): scalar normal force
-            f_shear = force - f_normal * n  # (B, 3, ny, nx): tangential force
-            f_normal_out = _conv_crosstalk(f_normal.contiguous(), kernels[0])
-            if meta.n_groups == 2:
-                rest = torch.cat((f_shear, torque), dim=1).contiguous()  # (B, 6, ny, nx): shear + torque
-                rest_out = _conv_crosstalk(rest, kernels[1])
-                f_shear_out, torque_out = rest_out[:, 0:3], rest_out[:, 3:6]
-            else:
-                f_shear_out = _conv_crosstalk(f_shear.contiguous(), kernels[1])
-                torque_out = _conv_crosstalk(torque.contiguous(), kernels[2])
-            force_out = f_normal_out * n + f_shear_out
-
-        # Zero inactive filler probes (probe_radius == 0): the blur leaks neighbor signal into their cells.
-        active = (probe_radii[p0:p1] > 0.0).to(force_out.dtype)
-        active = active.view(1, 1, meta.g_ny, meta.g_nx)
-        force_out = force_out * active
-        torque_out = torque_out * active
-
-        # Inverse of the build permute: (B, 3, ny, nx) -> (B, ny, nx, 3) -> (B, ny*nx, 3).
-        data.force[:, p0:p1] = force_out.permute(0, 2, 3, 1).reshape(B, n_probes, 3)
-        data.torque[:, p0:p1] = torque_out.permute(0, 2, 3, 1).reshape(B, n_probes, 3)
+    # Depthwise conv2d expects weights of shape (channels, 1, height, width).
+    channels = {1: (6,), 2: (1, 6), 3: (1, 3, 3)}[len(planes)]
+    weights = torch.as_tensor(planes, device=gs.device, dtype=gs.tc_float)
+    return tuple(weight.repeat(n, 1, 1, 1) for weight, n in zip(weights, channels, strict=True))
 
 
 class SpatialCrosstalkArrayMixin:
-    """Array mixin adding grid spatial crosstalk to a taxel sensor on the measured branch."""
+    """Apply spatial crosstalk to the measured force and torque on each grid."""
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        self.crosstalk_meta: list[CrosstalkMeta] = []
-        self.crosstalk_kernels: list[list[torch.Tensor]] = []
-        self.crosstalk_normals: list[torch.Tensor] = []
-        self.has_any_crosstalk = False
-        for i_s, sensor in enumerate(self._sensors):
-            if sensor.options.is_crosstalk_enabled and sensor._use_grid_crosstalk:
-                kernels, n_groups = build_crosstalk_kernels(
-                    sensor.options, sensor._grid_spacing, gs.device, gs.tc_float
-                )
-                self.crosstalk_meta.append(
-                    CrosstalkMeta(
-                        g_ny=int(sensor._probe_layout_shape[0]),
-                        g_nx=int(sensor._probe_layout_shape[1]),
-                        probe_start=self._sensor_probe_start_list[i_s],
-                        n_groups=n_groups,
+        self._crosstalk: list[_Crosstalk] = []
+        for sensor, probes in zip(self._sensors, self._intermediate_layouts[0].sensor_slices, strict=True):
+            grid = sensor._probe_grid
+            if grid is not None:
+                self._crosstalk.append(
+                    _Crosstalk(
+                        probes=probes,
+                        shape=sensor._probe_layout_shape,
+                        normal=torch.as_tensor(grid.normal, device=gs.device).view(1, 3, 1, 1),
+                        kernels=build_crosstalk_kernels(sensor.options, grid.spacing),
                     )
                 )
-                self.crosstalk_kernels.append(kernels)
-                self.crosstalk_normals.append(sensor._grid_normal.to(dtype=gs.tc_float))
-                self.has_any_crosstalk = True
 
     def _apply_transform(self, data, timeline, *, is_measured: bool) -> None:
         super()._apply_transform(data, timeline, is_measured=is_measured)
-        if not is_measured or not self.has_any_crosstalk:
+        if not is_measured:
             return
-        apply_spatial_crosstalk(
-            self.crosstalk_meta,
-            self.crosstalk_kernels,
-            self.crosstalk_normals,
-            data,
-            self.probe_radii,
-        )
+        for probes, shape, normal, kernels in self._crosstalk:
+            # From probe-major (iy * nx + ix) to the channel-first grids expected by conv2d.
+            force = data.force[:, probes].unflatten(1, shape).movedim(-1, 1)
+            torque = data.torque[:, probes].unflatten(1, shape).movedim(-1, 1)
+            if len(kernels) == 1:
+                blurred = _conv_crosstalk(torch.cat((force, torque), dim=1), kernels[0])
+                force_out, torque_out = blurred.split(3, dim=1)
+            else:
+                projection = (force * normal).sum(dim=1, keepdim=True)
+                shear = force - projection * normal
+                normal_out = _conv_crosstalk(projection, kernels[0])
+                if len(kernels) == 2:
+                    blurred = _conv_crosstalk(torch.cat((shear, torque), dim=1), kernels[1])
+                    shear_out, torque_out = blurred.split(3, dim=1)
+                else:
+                    shear_out = _conv_crosstalk(shear, kernels[1])
+                    torque_out = _conv_crosstalk(torque, kernels[2])
+                force_out = normal_out * normal + shear_out
+
+            # Filler probes cannot receive their neighbors' blurred signal.
+            active = (self.probe_radii[probes] > 0.0).view(1, 1, *shape)
+            force.copy_(force_out * active)
+            torque.copy_(torque_out * active)
 
 
 class SpatialCrosstalkSensorMixin:
-    """Handle mixin validating the grid layout for spatial crosstalk at construction."""
+    """Validate the grid at construction only for sensors that use spatial crosstalk."""
 
     def __init__(self, options: SensorOptions):
         super().__init__(options)
-        sensor_name = type(self).__name__
-        is_grid = len(self._probe_layout_shape) == 2
-        has_normal = isinstance(options, ProbesWithNormalSensorOptionsMixin)
-        probe_normals = options.probe_local_normal if has_normal else None
-        _, _, use_grid, is_regular, grid_normal, _, _, grid_spacing = normalize_grid_probe_layout(
-            np.asarray(options.probe_local_pos, dtype=gs.np_float),
-            None if probe_normals is None else np.asarray(probe_normals, dtype=gs.np_float),
-            is_grid,
-        )
-        self._use_grid_crosstalk = use_grid
-        self._grid_normal = torch.tensor(grid_normal, dtype=gs.tc_float, device=gs.device)
-        self._grid_spacing = torch.tensor(grid_spacing, dtype=gs.tc_float, device=gs.device)
+        self._probe_grid = None
         if options.is_crosstalk_enabled:
-            if not use_grid:
+            self._probe_grid = get_probe_grid(options)
+            if self._probe_grid is None:
                 gs.raise_exception(
-                    f"{sensor_name} crosstalk requires a 2D grid-shaped probe_local_pos (shape (ny, nx, 3) with "
+                    f"{type(self).__name__} crosstalk requires a 2D grid-shaped probe_local_pos (shape (ny, nx, 3) with "
                     f"ny, nx >= 2 and non-degenerate spacing); got shape {tuple(self._probe_layout_shape)}."
                 )
-            if not is_regular:
+            if not self._probe_grid.is_regular:
                 gs.logger.warning(
-                    f"{sensor_name} crosstalk grid is not strictly regular (uniform spacing, uniform normals, "
+                    f"{type(self).__name__} crosstalk grid is not strictly regular (uniform spacing, uniform normals, "
                     "orthogonal tangents); crosstalk will use averaged spacing and normal as a best-fit approximation."
                 )
 

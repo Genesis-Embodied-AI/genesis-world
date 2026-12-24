@@ -741,7 +741,6 @@ def test_filler_probes_radius_zero(show_viewer, tol, n_envs):
             **kinematic_kwargs,
         )
     )
-    assert elastomer_grid._use_grid_fft
     scene.build(n_envs=n_envs)
     scene.step()
 
@@ -1483,7 +1482,6 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    assert not dilate_sensor._is_grid and not dilate_sensor._use_grid_fft
 
     scene.build(n_envs=n_envs)
     scene.step()
@@ -1662,8 +1660,6 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    assert elastomer_grid_sensor._is_grid and elastomer_grid_sensor._use_grid_fft
-    assert not elastomer_sensor._is_grid and not elastomer_sensor._use_grid_fft
     assert_allclose(elastomer_sensor.probe_local_pos, elastomer_grid_sensor.probe_local_pos, tol=gs.EPS)
 
     scene.build(n_envs=n_envs)

@@ -124,10 +124,10 @@ class TriangleMeshBVH(BVHMetadata):
     # The closest-point query of the probes of the class, built with the trees
     closest_query: ClosestTriangle | None = None
 
-    def append_sensor(self, track_link_idx: np.ndarray, solver: "RigidSolver") -> None:
+    def append_sensor(self, tracked_links_idx: tuple[int, ...], solver: "RigidSolver") -> None:
         """Append the trees of one sensor, one per tracked link with triangles, in the frame of that link."""
         links_idx, trees_aabb_min, trees_aabb_max = [], [], []
-        for link_idx in track_link_idx.tolist():
+        for link_idx in tracked_links_idx:
             geoms_mesh = get_geoms_mesh(solver.links[link_idx], prefer_visual=False)
             if not geoms_mesh:
                 continue
@@ -142,7 +142,7 @@ class TriangleMeshBVH(BVHMetadata):
     def build_closest_query(self, n_probes: int, n_envs: int) -> None:
         """Build the trees and their triangles and the closest-point query of the probes of the class."""
         self.build()
-        triangles = TreeTriangles(sizes=dict(tree_triangles=sum([len(verts) for verts in self.trees_tri_verts])))
+        triangles = TreeTriangles(sizes=dict(tree_triangles=sum(len(verts) for verts in self.trees_tri_verts)))
         if self.trees_tri_verts:
             triangles.verts.from_numpy(np.concatenate(self.trees_tri_verts))
         self.trees_tri_verts.clear()
@@ -344,7 +344,7 @@ class SurfaceDistanceProbeSensorArray(
             tracked_links_idx = _resolve_link_selectors(self.solver, sensor.entity, sensor.options.track_link_idx)
             # Build the per-(sensor, tracked-link) triangle BVH in link-local frame. Rigid links do not deform,
             # so this is a one-shot scene-build cost; per-step queries traverse the static structure.
-            self.bvh.append_sensor(np.asarray(tracked_links_idx, dtype=gs.np_int), self.solver)
+            self.bvh.append_sensor(tracked_links_idx, self.solver)
 
         self.bvh.build_closest_query(self.total_n_probes, self.n_envs_)
 
