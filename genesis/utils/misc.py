@@ -327,7 +327,8 @@ def get_device(backend: gs.constants.backend, device_idx: int | None = None):
         if os.environ.get("GS_TORCH_FORCE_CPU_DEVICE") != "1":
             if not torch.backends.mps.is_available():
                 gs.raise_exception("Torch device 'mps' not available.")
-            device = torch.device("mps")
+            # Torch tensors report 'mps:0', which compares unequal to the unindexed device
+            device = torch.device("mps", 0)
     else:
         cpu_info = cpuinfo.get_cpu_info()
         device_name = next(filter(None, map(cpu_info.get, ("brand_raw", "hardware_raw", "vendor_id_raw"))))

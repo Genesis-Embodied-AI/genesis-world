@@ -263,14 +263,16 @@ class Entity(BuildableMixin, RBC):
                     is_negative_wrap_required = idx_local.dtype.is_signed
                     where = torch.where
             elif isinstance(idx_local, np.ndarray):
-                if np.issubdtype(idx_local.dtype, np.bool_):
+                if idx_local.dtype == np.bool_:
                     if idx_local.shape != (idx_local_max,):
                         gs.raise_exception(f"Boolean masks for `idx_local` must have shape ({idx_local_max},).")
                     idx_local, *_ = np.where(idx_local)
                     is_negative_wrap_required = False
-                else:
-                    is_negative_wrap_required = not np.issubdtype(idx_local.dtype, np.unsignedinteger)
+                elif idx_local.dtype.kind in ("i", "u"):
+                    is_negative_wrap_required = idx_local.dtype.kind == "i"
                     where = np.where
+                else:
+                    gs.raise_exception("Expecting a sequence of integers for `idx_local`.")
             else:
                 gs.raise_exception("Expecting integer indices for `idx_local`.")
             if is_negative_wrap_required:
