@@ -969,7 +969,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 has_above_cap_newton = (
                     self.n_dofs > island_tile_cap_last
                     and enable_cooperative_constraint_kernels
-                    and not self._requires_grad
                     and self._options.constraint_solver == gs.constraint_solver.Newton
                 )
                 enable_multiblock_island_factor = has_above_cap_newton and (
