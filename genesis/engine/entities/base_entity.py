@@ -268,8 +268,8 @@ class Entity(BuildableMixin, RBC):
                         gs.raise_exception(f"Boolean masks for `idx_local` must have shape ({idx_local_max},).")
                     idx_local, *_ = np.where(idx_local)
                     is_negative_wrap_required = False
-                elif idx_local.dtype.kind in ("i", "u"):
-                    is_negative_wrap_required = idx_local.dtype.kind == "i"
+                elif idx_local.dtype.kind in ("i", "u", "f"):
+                    is_negative_wrap_required = idx_local.dtype.kind != "u"
                     where = np.where
                 else:
                     gs.raise_exception("Expecting a sequence of integers for `idx_local`.")
