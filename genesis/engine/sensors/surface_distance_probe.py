@@ -155,8 +155,9 @@ class SurfaceDistanceState(Data, kind=DataKind.STATE):
 
     ground_truth_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
     measured_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
-    nearest_positions_gt: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
-    nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
+    # Both points are part of the last reading. A caller can read them immediately after a restore, before stepping.
+    nearest_positions_gt: qd.Tensor = field((float, 3), shape=(PROBES, ENVS))
+    nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS))
 
 
 @qd.func

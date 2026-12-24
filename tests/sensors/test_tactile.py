@@ -13,12 +13,12 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
+def test_surface_distance_probe(show_viewer, tol, n_envs):
     SPHERE_RADIUS = 0.05
     BOX_SIZE = 0.1
     DISTANCE = 0.15
     MAX_RANGE = 10.0
-    N_SETTLE = 5
+    N_SETTLE = 10
     # Overlap of the untracked distractor sphere into the box's +y face. With zero gravity the contact pushes the
     # free box a few mm along -y over the settle steps, so the box-mounted probes move and the sensor is validated
     # against the live box pose rather than a static analytic value.
@@ -48,24 +48,24 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         name="box",
     )
     # Tracked objects
-    sphere1 = scene.add_entity(
+    near_sphere = scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, DISTANCE),
         ),
-        name="sphere1",
+        name="near_sphere",
     )
-    sphere2 = scene.add_entity(
+    far_sphere = scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, DISTANCE * 2.0),
         ),
-        name="sphere2",
+        name="far_sphere",
     )
     # Untracked distractor whose surface overlaps the box +y face by DISTRACTOR_PENETRATION (see above); the contact
     # pushes the free box centrally, so it only translates (no torque). It is also closer to the probes than either
     # tracked sphere, so a bug that ignored track_link_idx and measured every link would change the reading.
-    sphere3 = scene.add_entity(
+    scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, BOX_SIZE / 2.0 + SPHERE_RADIUS - DISTRACTOR_PENETRATION, 0.0),
@@ -73,21 +73,21 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
     )
 
     # A sensor attached to no entity sits in the world frame, its probe above the top of the second sphere
-    world_dist_sensor = scene.add_sensor(
+    world_probe = scene.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=((0.0, 0.0, DISTANCE * 2.0 + SPHERE_RADIUS + WORLD_GAP),),
             probe_radius=MAX_RANGE,
-            track_link_idx=gs.indices.Entity.named("sphere2"),
+            track_link_idx=gs.indices.Entity.named("far_sphere"),
         )
     )
-    box_to_spheres_dist_sensor = box.add_sensor(
+    box_probe = box.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=BOX_PROBE_POS,
             probe_radius=MAX_RANGE,
-            track_link_idx=gs.indices.Entity.named("sphere1", "sphere2"),
+            track_link_idx=gs.indices.Entity.named("near_sphere", "far_sphere"),
         )
     )
-    sphere_to_box_dist_sensor = sphere1.add_sensor(
+    sphere_probe = near_sphere.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=SPHERE_PROBE_POS,
             probe_radius=MAX_RANGE,
@@ -106,69 +106,44 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
     # The overlapping distractor should have pushed the box clear of the origin, exercising the moving-probe path.
     assert (box.get_pos()[..., 1] < -MESH_TOL).all(), "the penetrating distractor should push the box along -y"
 
-    box_prox_data = box_to_spheres_dist_sensor.read()
-    sphere_prox_noisy_data = sphere_to_box_dist_sensor.read()
-    sphere_prox_data = sphere_to_box_dist_sensor.read_ground_truth()
+    assert_allclose(world_probe.read_ground_truth(), WORLD_GAP, tol=MESH_TOL)
+    assert (torch.abs(sphere_probe.read() - sphere_probe.read_ground_truth()) > tol).any()
 
-    # Both box probes see sphere1, the nearest tracked sphere. Each probe's reported distance must equal the distance
-    # from its LIVE world position (box pose applied to the local probe) to the reported nearest point (exact), and
-    # that point must lie on sphere1's meshed surface -- validating the moving-probe path without an analytic value.
-    box_pos = box.get_pos()
-    box_quat = box.get_quat()
-    nearest = box_to_spheres_dist_sensor.nearest_points
-    sphere1_center = torch.as_tensor((0.0, 0.0, DISTANCE), dtype=box_pos.dtype, device=box_pos.device)
-    for i, probe_local in enumerate(BOX_PROBE_POS):
-        offset = torch.as_tensor(probe_local, dtype=box_pos.dtype, device=box_pos.device).broadcast_to(box_pos.shape)
-        probe_world = box_pos + gu.transform_by_quat(offset, box_quat)
-        assert_allclose(box_prox_data[..., i], torch.linalg.norm(nearest[..., i, :] - probe_world, dim=-1), tol=tol)
-        assert_allclose(torch.linalg.norm(nearest[..., i, :] - sphere1_center, dim=-1), SPHERE_RADIUS, tol=MESH_TOL)
-    # The box drifts only in y, so the box face directly under the sphere-mounted probe stays put and the gap holds.
-    assert_allclose(sphere_prox_data, DISTANCE, tol=tol)
-    assert_allclose(world_dist_sensor.read_ground_truth(), WORLD_GAP, tol=MESH_TOL)
-    with np.testing.assert_raises(AssertionError):
-        assert_allclose(sphere_prox_noisy_data, sphere_prox_data, tol=tol)
+    # Move the first sphere beyond the second. Both box probes must switch to the new nearest surface.
+    for sphere, height in ((near_sphere, DISTANCE), (far_sphere, DISTANCE * 3)):
+        if sphere is far_sphere:
+            near_sphere.set_pos((0.0, 0.0, height))
+            scene.step()
 
-    # Move sphere1 out of reach; sphere2 becomes the nearest tracked sphere for the box probes.
-    sphere1_pos = np.array((0.0, 0.0, DISTANCE * 3.0))
-    sphere1.set_pos(sphere1_pos)
-    scene.step()
+        # Measure from each probe's current world position. The box drifts along y, leaving the height of its
+        # upper face and hence the vertical gap to the sphere-mounted probe unchanged.
+        probes_world = gu.transform_by_trans_quat(
+            box_probe.probe_local_pos, box.get_pos()[..., None, :], box.get_quat()[..., None, :]
+        )
+        nearest = box_probe.nearest_points
+        distance = box_probe.read()
+        assert_allclose(distance, torch.linalg.norm(nearest - probes_world, dim=-1), tol=tol)
+        assert_allclose(
+            torch.linalg.norm(nearest - sphere.get_pos()[..., None, :], dim=-1), SPHERE_RADIUS, tol=MESH_TOL
+        )
+        assert_allclose(sphere_probe.read_ground_truth(), height, tol=tol)
 
-    box_pos = box.get_pos()
-    box_quat = box.get_quat()
-    box_prox_data = box_to_spheres_dist_sensor.read()
-    nearest = box_to_spheres_dist_sensor.nearest_points
-    sphere2_center = torch.as_tensor((0.0, 0.0, DISTANCE * 2.0), dtype=box_pos.dtype, device=box_pos.device)
-    for i, probe_local in enumerate(BOX_PROBE_POS):
-        offset = torch.as_tensor(probe_local, dtype=box_pos.dtype, device=box_pos.device).broadcast_to(box_pos.shape)
-        probe_world = box_pos + gu.transform_by_quat(offset, box_quat)
-        assert_allclose(box_prox_data[..., i], torch.linalg.norm(nearest[..., i, :] - probe_world, dim=-1), tol=tol)
-        assert_allclose(torch.linalg.norm(nearest[..., i, :] - sphere2_center, dim=-1), SPHERE_RADIUS, tol=MESH_TOL)
-    assert_allclose(sphere_to_box_dist_sensor.read_ground_truth(), DISTANCE * 3.0, tol=tol)
-
-    # Move the box far below everything: both sensors go out of range, reporting MAX_RANGE with the nearest point
-    # pinned to the probe's own world position.
+    state = scene.get_state()
+    # Beyond the range limit, the nearest point stays at the probe's own world position.
     box.set_pos((0.0, 0.0, -MAX_RANGE))
     scene.step()
-
-    box_pos = box.get_pos()
-    box_quat = box.get_quat()
-    assert_allclose(box_to_spheres_dist_sensor.read_ground_truth(), MAX_RANGE, tol=tol)
-    assert_allclose(sphere_to_box_dist_sensor.read_ground_truth(), MAX_RANGE, tol=tol)
-    for i, probe_local in enumerate(BOX_PROBE_POS):
-        offset = torch.as_tensor(probe_local, dtype=box_pos.dtype, device=box_pos.device).broadcast_to(box_pos.shape)
-        probe_world = box_pos + gu.transform_by_quat(offset, box_quat)
-        assert_allclose(
-            box_to_spheres_dist_sensor.nearest_points[..., i, :],
-            probe_world,
-            tol=tol,
-            err_msg="When out of range, points should be the probe position in world frame",
+    for probe, entity in ((box_probe, box), (sphere_probe, near_sphere)):
+        probes_world = gu.transform_by_trans_quat(
+            probe.probe_local_pos, entity.get_pos()[..., None, :], entity.get_quat()[..., None, :]
         )
-    assert_allclose(
-        sphere_to_box_dist_sensor.nearest_points,
-        np.array(SPHERE_PROBE_POS) + sphere1_pos,
-        tol=tol,
-        err_msg="When out of range, points should be the probe position in world frame",
-    )
+        assert_allclose(probe.read_ground_truth(), MAX_RANGE, tol=tol)
+        assert_allclose(probe.nearest_points, probes_world, tol=tol)
+
+    # A restored distance and its nearest point must agree before the next sensor update.
+    scene.reset(state)
+    assert_equal(box_probe.read(), distance)
+    assert_equal(box_probe.nearest_points, nearest)
+    assert_equal(box_probe.nearest_points_ground_truth, nearest)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
