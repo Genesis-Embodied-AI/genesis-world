@@ -12,6 +12,29 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
 
 
 @pytest.mark.required
+def test_unconstrained_force_grad(grad_free_with_revolute, show_viewer, tol):
+    # The arm forms a free island in both environments. Only the second environment has a contact to solve.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0), requires_grad=True),
+        rigid_options=gs.options.RigidOptions(constraint_solver=gs.constraint_solver.Newton, iterations=1),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    arm = scene.add_entity(gs.morphs.MJCF(file=grad_free_with_revolute, pos=(0.0, 0.0, 1.0)))
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(1.0, 0.0, 1.0)))
+    scene.build(n_envs=2)
+    box.set_pos((1.0, 0.0, 0.099), envs_idx=1)
+
+    force = torch.zeros((2, arm.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    arm.control_dofs_force(force)
+    scene.step()
+    arm.get_dofs_velocity().sum().backward()
+
+    # At rest, dv/df = dt M^-1 regardless of the iteration budget of the contact solver.
+    assert_allclose(arm.get_mass_mat() @ (force.grad[..., None] / scene.dt), 1.0, tol=tol)
+
+
+@pytest.mark.required
 @pytest.mark.debug(False)
 def test_joint_limit_grad(grad_slider_limit, precision, show_viewer):
     # Forward: the slider limit must actually bound the cart (it drifts freely when the constraint is off).

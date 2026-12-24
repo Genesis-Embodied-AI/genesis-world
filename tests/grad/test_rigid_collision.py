@@ -1,4 +1,5 @@
 import xml.etree.ElementTree as ET
+from functools import partial
 
 import numpy as np
 import pytest
@@ -608,11 +609,11 @@ def test_contact_detection_jacobian():
 @pytest.mark.required
 @pytest.mark.precision("64")
 @pytest.mark.debug(False)
-def test_constraint_solver_backward(monkeypatch):
+def test_constraint_solver_backward():
     # Engine modules resolve gs dtypes at import time, which requires gs.init: import after initialization
     from genesis.engine.solvers.rigid.abd.island import kernel_build_islands
     from genesis.engine.solvers.rigid.abd.misc import FORWARD_STATUS
-    from genesis.engine.solvers.rigid.constraint.solver import kernel_solve_init, solve_body
+    from genesis.engine.solvers.rigid.constraint.solver import solve_body
     from genesis.engine.solvers.rigid.rigid_solver import kernel_step_1
 
     # fp64 is required: the parameter-side inputs (aref, efc_D, jac, mass) move the loss by far less than its own
@@ -669,28 +670,6 @@ def test_constraint_solver_backward(monkeypatch):
     top_box.set_pos((10, -14, 0.49))
     franka.set_qpos([-1.0124, 1.5559, 1.3662, -1.6878, -1.5799, 1.7757, 1.4602, 0.04, 0.04])
 
-    def constraint_solver_resolve():
-        kernel_solve_init(
-            rigid_solver.dyn_state,
-            rigid_solver.island_state,
-            constraint_solver.constraint_state,
-            rigid_solver.rigid_info,
-            rigid_solver.rigid_config,
-            keep_qacc=False,
-            write_L=True,
-        )
-        solve_body(
-            rigid_solver.dyn_state,
-            rigid_solver.island_state,
-            constraint_solver.constraint_state,
-            rigid_solver.dyn_info,
-            rigid_solver.rigid_info,
-            rigid_solver.rigid_config,
-            constraint_solver._n_iterations,
-        )
-
-    monkeypatch.setattr(constraint_solver, "resolve", constraint_solver_resolve)
-
     kernel_step_1(
         rigid_solver.dyn_state,
         rigid_solver.island_state,
@@ -710,7 +689,19 @@ def test_constraint_solver_backward(monkeypatch):
         rigid_solver.rigid_config,
     )
     constraint_solver.add_inequality_constraints()
-    constraint_solver.resolve()
+    # Each finite difference must start from the same warm start. Run the solve alone, since resolve() also
+    # publishes the acceleration as the starting point of the next solve.
+    solve = partial(
+        solve_body,
+        rigid_solver.dyn_state,
+        rigid_solver.island_state,
+        constraint_solver.constraint_state,
+        rigid_solver.dyn_info,
+        rigid_solver.rigid_info,
+        rigid_solver.rigid_config,
+        constraint_solver._n_iterations,
+    )
+    solve()
 
     def compute_loss(input_mass, input_jac, input_aref, input_efc_D, input_force):
         rigid_solver.rigid_info.mass_mat.from_numpy(input_mass)
@@ -720,7 +711,7 @@ def test_constraint_solver_backward(monkeypatch):
         rigid_solver.dyn_state.dofs.qf_smooth.from_numpy(input_force)
         updated_acc_smooth = np.linalg.solve(input_mass[..., 0], input_force[..., 0])
         rigid_solver.dyn_state.dofs.acc_smooth.from_numpy(updated_acc_smooth[..., None])
-        constraint_solver.resolve()
+        solve()
         # Collapse to a Python scalar right away: the reduction reads a zero-copy view of qacc, and a deferred
         # evaluation (MPS is lazy) would otherwise run only after the next call overwrites the buffer in place.
         return float(((qd_to_torch(constraint_solver.qacc) - target_qacc) ** 2).mean())

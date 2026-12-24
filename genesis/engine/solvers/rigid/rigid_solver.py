@@ -867,8 +867,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_constraint_env_first=enable_constraint_env_first,
         )
 
-        # Prefer the monolith solver on CPU (always faster there, perf dispatch is a waste of effort)
-        if gs.backend == gs.cpu:
+        # The monolith is faster on CPU. Only Newton supports a differentiable decomposed solve.
+        if gs.backend == gs.cpu or (
+            self._requires_grad and self._options.constraint_solver != gs.constraint_solver.Newton
+        ):
             rigid_config["prefer_decomposed_solver"] = 0
 
         # Per-DOF mass-block bounds (see dofs_mass_block_start in rigid/data.py), computed here because the tiled
