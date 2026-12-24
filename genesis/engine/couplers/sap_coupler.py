@@ -536,8 +536,8 @@ class SAPLaggedFriction(Data, kind=DataKind.STATE):
     """The contact pairs of the last SAP solve of each environment, whose normal impulses scale the next friction."""
 
     n_contacts: qd.Tensor = field(int, shape=(ENVS,))
-    # Quadrants can export i64 keys to Torch. All keys of an environment share their high bit, so the signed order
-    # within each environment matches the unsigned order of the batch.
+    # Sorted contact keys and their normal impulses. Quadrants can export i64 keys to Torch. All keys of an
+    # environment share their high bit, so signed and unsigned comparisons give the same order within it.
     key: qd.Tensor = field(qd.i64, shape=(SAP_CONTACTS, ENVS))
     normal_impulse: qd.Tensor = field(float, shape=(SAP_CONTACTS, ENVS))
 

@@ -862,7 +862,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         # whole (see '_read_frame').
         self._frame_views: list[np.ndarray | torch.Tensor] | None = None
         self._staging: torch.Tensor | None = None
-        # Without bool(), 'and' would keep the mutable ZeroCopyMode when zero-copy is disabled at build.
+        # Without bool(), 'and' would keep the mutable ZeroCopyMode when zero-copy is disabled at build
         # FIXME: quadrants#970 - a 0-d field has no zero-copy view
         has_frame_views = bool(gs.use_zerocopy) and all(field.shape for field in self._fields[: len(arrays)])
         # See DEVICE_ENCODED_FRAME_BYTES

@@ -1234,6 +1234,52 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("disable_zerocopy", [False, True])
+def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
+    scene = gs.Scene(
+        coupler_options=gs.options.SAPCouplerOptions(),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-0.2, -0.06, 0.105),
+            camera_lookat=(0.01, -0.01, 0.02),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.025),
+            size=(0.05, 0.05, 0.05),
+        ),
+    )
+    path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+        ),
+    )
+    # The recorder must keep its build-time choice when the context ends
+    with gs.use_zerocopy.disabled() if disable_zerocopy else nullcontext():
+        scene.build(n_envs=2, env_spacing=(0.1, 0.1))
+    box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
+    # The second step scales sliding friction by the first step's normal impulses
+    scene.step()
+    scene.step()
+    scene.stop_recording()
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    trajectory.scene.step()
+    replay_box = trajectory.scene.entities[1]
+    assert_equal(replay_box.get_qpos(), box.get_qpos())
+    assert_equal(replay_box.get_dofs_velocity(), box.get_dofs_velocity())
+
+
+@pytest.mark.required
 def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
     N_ENVS = 64
     # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
@@ -1756,49 +1802,3 @@ def test_trajectory_restored_warm_start(tmp_path, show_viewer):
     replay_box = trajectory.scene.entities[1]
     assert_equal(replay_box.get_qpos(), qpos)
     assert_equal(replay_box.get_dofs_velocity(), velocity)
-
-
-@pytest.mark.required
-@pytest.mark.parametrize("disable_zerocopy", [False, True])
-def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
-    scene = gs.Scene(
-        coupler_options=gs.options.SAPCouplerOptions(),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.6, -0.6, 0.4),
-            camera_lookat=(0.2, 0.0, 0.0),
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.05, 0.05, 0.05),
-            pos=(0.0, 0.0, 0.025),
-        ),
-        material=gs.materials.Rigid(
-            friction=0.1,
-        ),
-    )
-    path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
-    scene.start_recording(
-        gs.recorders.TrajectoryFile(
-            filename=str(path),
-        ),
-    )
-    # Restoring zero-copy after build must leave the recorder on the path it prepared.
-    with gs.use_zerocopy.disabled() if disable_zerocopy else nullcontext():
-        scene.build(n_envs=2)
-    box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
-    # The first step establishes contact. The second scales sliding friction by the first step's normal impulses.
-    scene.step()
-    scene.step()
-    scene.stop_recording()
-
-    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
-    trajectory.seek(-2)
-    trajectory.scene.step()
-    replay_box = trajectory.scene.entities[1]
-    assert_equal(replay_box.get_qpos(), box.get_qpos())
-    assert_equal(replay_box.get_dofs_velocity(), box.get_dofs_velocity())
