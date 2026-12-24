@@ -1663,27 +1663,6 @@ def broadcast_tensor(
     return tensor_
 
 
-def sanitize_indexed_tensor(
-    tensor: "np.typing.ArrayLike | None",
-    dtype: torch.dtype,
-    indices: Sequence[int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None],
-    expected_shape: tuple[int, ...] | list[int],
-    max_shape: tuple[int, ...] | list[int],
-    dim_names: tuple[str, ...] | list[str],
-    skip_allocation: bool = False,
-) -> tuple[torch.Tensor | None, tuple[torch.Tensor, ...]]:
-    indices_ = tuple(
-        sanitize_index(index, expected_shape[i], max_shape[i], i, dim_names[i]) for i, index in enumerate(indices)
-    )
-
-    is_preallocated = tensor is not None
-    if is_preallocated or not skip_allocation:
-        expected_shape = [*map(len, indices_), *expected_shape[len(indices_) :]]
-        tensor = broadcast_tensor(tensor, dtype, expected_shape, dim_names).contiguous()
-
-    return tensor, indices_
-
-
 def get_indexed_shape(tensor_shape, indices):
     """Compute the resulting shape after advanced indexing without performing the operation."""
     ndim = len(tensor_shape)

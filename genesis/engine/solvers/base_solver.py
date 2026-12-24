@@ -50,7 +50,7 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_numpy,
     qd_to_torch,
-    sanitize_indexed_tensor,
+    sanitize_index,
 )
 
 
@@ -684,52 +684,41 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
+        # Sanitize the environments once. The change log recognizes the full index tensor by identity so an
+        # explicit permutation of every environment stays paired with its rows of item indices.
         envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
-        if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
-            dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
-            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
+        is_per_env = is_batched and batched_idx and np.ndim(inputs_idx) == 2
+        axis = 1 if is_batched and (n_envs > 0 or is_per_env) else 0
+        if is_per_env:
+            inputs_idx_ = broadcast_tensor(
+                inputs_idx, gs.tc_int, (len(envs_idx_), -1), ("envs_idx", idx_name)
+            ).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
             is_valid_negative = (-input_size <= inputs_idx_) & (inputs_idx_ < 0)
             inputs_idx_ = torch.where(is_valid_negative, inputs_idx_ + input_size, inputs_idx_)
-            tensor_ = None
-            if tensor is not None or not skip_allocation:
-                tensor_shape = (*inputs_idx_.shape, *element_shape)
-                tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
-            if is_overwrite:
+        else:
+            inputs_idx_ = sanitize_index(inputs_idx, -1, input_size, axis, idx_name)
+
+        tensor_ = None
+        if tensor is not None or not skip_allocation:
+            tensor_shape = (inputs_idx_.shape[-1], *element_shape)
+            dim_names = (idx_name,) + ("",) * len(element_shape)
+            if axis == 1:
+                tensor_shape = (len(envs_idx_), *tensor_shape)
+                dim_names = ("envs_idx", *dim_names)
+            tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
+
+        if is_overwrite:
+            if is_per_env:
                 envs_idx_, (tensor_, inputs_idx_) = drop_repeated_index(
                     envs_idx, envs_idx_, (tensor_, inputs_idx_), axis=0, max_size=n_envs
                 )
-                inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
-            return tensor_, inputs_idx_, envs_idx_
-
-        if n_envs == 0 or not is_batched:
-            tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
-                tensor,
-                dtype,
-                (inputs_idx,),
-                (-1, *element_shape),
-                (input_size, *element_shape),
-                (idx_name, *["" for _ in element_shape]),
-                skip_allocation=skip_allocation,
-            )
-        else:
-            tensor_, (envs_idx_, inputs_idx_) = sanitize_indexed_tensor(
-                tensor,
-                dtype,
-                (envs_idx_, inputs_idx),
-                (-1, -1, *element_shape),
-                (n_envs, input_size, *element_shape),
-                ("envs_idx", idx_name, *["" for _ in element_shape]),
-                skip_allocation=skip_allocation,
-            )
-            if is_overwrite:
+            elif axis == 1:
                 envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
-        if is_overwrite:
-            axis = 1 if n_envs > 0 and is_batched else 0
             inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
-        if batched_idx:
+        if batched_idx and not is_per_env:
             inputs_idx_ = inputs_idx_.expand(len(envs_idx_), -1).contiguous()
             if tensor_ is not None and n_envs == 0:
                 tensor_ = tensor_[None]
