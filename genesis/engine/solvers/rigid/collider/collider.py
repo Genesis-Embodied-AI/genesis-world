@@ -1233,7 +1233,7 @@ class Collider:
         was_all = True
         is_all_covered = False
         if not is_step:
-            prev_all_valid = self._is_all_contacts_valid
+            is_all_covered = self._is_all_contacts_valid
             record = self._detected_tracker.pull()
             if record is not None:
                 self._detected_contacts_cache.clear()
@@ -1252,21 +1252,15 @@ class Collider:
             if was_all:
                 is_all_covered = True
             else:
-                is_all_covered = (
-                    (
-                        prev_all_valid
-                        and (
-                            record is None
-                            or (
-                                record.selections is not None
-                                and all(sel.envs_idx is envs_idx for sel in record.selections)
-                            )
-                        )
+                if is_all_covered and record is not None:
+                    masks = record.masks
+                    is_all_covered = masks is not None and all(mask.envs_idx is envs_idx for mask in masks)
+                if not is_all_covered:
+                    is_all_covered = (
+                        self._solver.changelog.is_fresh(self.collider_state.n_contacts)
+                        or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_envs_idx=envs_idx)
+                        is envs_idx
                     )
-                    or self._solver.changelog.is_fresh(self.collider_state.n_contacts)
-                    or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_selection=envs_idx)
-                    is envs_idx
-                )
                 envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
                 if envs_idx_.dtype == torch.bool:
                     envs_mask = envs_idx_

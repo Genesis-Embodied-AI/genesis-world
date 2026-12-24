@@ -222,7 +222,6 @@ class SPHConfig(Config):
 
 class SPHSolver(ParticleSolver):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.SPH
-    items_args = ("particles_idx",)
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
@@ -395,7 +394,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
                 if gs.use_zerocopy and gs.backend == gs.metal:
                     torch.mps.synchronize()
 
-            self.changelog.register_refresh(reset_pressure, report_items=True)
+            self.changelog.register_refresh(reset_pressure, track_item_indices=True)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------

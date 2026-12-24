@@ -842,15 +842,15 @@ def test_solver_state_change_trackers(show_viewer):
 
     # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
     # one of them
-    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, report_items=True)
-    assert items_tracker.pull().selections is None
+    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, track_item_indices=True)
+    assert items_tracker.pull().masks is None
     cube.set_dofs_position([0.5], dofs_idx_local=[2], envs_idx=[1])
-    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().selections
+    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().masks
     assert name == "dofs_idx"
     assert_equal(envs_idx, [1])
     assert_equal(dofs_idx, [cube.dof_start + 2])
     scene.step()
-    assert items_tracker.pull().selections is None
+    assert items_tracker.pull().masks is None
 
     # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
     model_tracker = solver.changelog.track(StateChange.MODEL)
@@ -1106,7 +1106,7 @@ def test_changelog_refresh():
         kernel_masked_clear_warm_start(all_envs_mask, item_data)
 
     items_refresh_tracker = Tracker(
-        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, report_items=True
+        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, track_item_indices=True
     )
     item_log.register_refresh(refresh_item_warm_start, tracker=items_refresh_tracker)
     scratch_tracker = item_log.track(item_data.scratch)

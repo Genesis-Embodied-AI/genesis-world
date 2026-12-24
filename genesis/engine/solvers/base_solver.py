@@ -748,9 +748,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        envs_idx_all = (self._envs_idx, self._sim.sanitize_envs_idx(None))
         self.changelog = ChangeLog(
-            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self.items_args
+            self.n_envs_, envs_idx=envs_idx_all, run_refresh=run_refresh, items_args=self.items_args
         )
         if self.requires_grad and self.is_active:
             self._error_reports = {

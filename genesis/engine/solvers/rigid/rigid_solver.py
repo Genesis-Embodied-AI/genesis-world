@@ -654,13 +654,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 """Wake up the entities, with their hibernated islands, holding the links some writes reached.
 
                 The record tells the environments and the links, dofs or configuration entries each write named (see
-                'ChangeRecord.selections'), a write naming none of them reaching every link. A write reaches the links
+                'ChangeRecord.masks'), a write naming none of them reaching every link. A write reaches the links
                 holding what it names and their kinematic subtrees, which it moves. The step acts on awake links alone,
                 so a state written to a sleeping link counts once it wakes, before the next step reads it. A write also
                 wakes the links resting on or constrained to the links it reaches, which would stay asleep where they
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
-                for envs_idx, items in record.selections or ((None, None),):
+                for envs_idx, items in record.masks or ((None, None),):
                     envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
@@ -699,7 +699,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 StateChange.DYNAMICS,
                 StateChange.INPUT,
                 follow_commits=False,
-                report_items=True,
+                track_item_indices=True,
             )
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)

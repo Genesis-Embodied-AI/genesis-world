@@ -106,6 +106,8 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
     mass at build time, which the accessors read and write.
     """
 
+    items_args: ClassVar[tuple[str, ...]] = ("particles_idx",)
+
     def __init__(self, sim: "Simulator", options: MPMOptions | PBDOptions | SPHOptions) -> None:
         super().__init__(sim, options)
 
