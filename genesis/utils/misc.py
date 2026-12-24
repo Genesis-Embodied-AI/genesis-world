@@ -28,6 +28,7 @@ from quadrants.lang import kernel_impl
 from quadrants.lang._fast_caching import src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 from quadrants.lang._quadrants_callable import QuadrantsCallable
+from quadrants.lang.field import ScalarField, _can_zerocopy_field
 from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
 from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
@@ -953,16 +954,14 @@ _TORCH_VIEWS = OwnedCache()
 _NUMPY_VIEWS = OwnedCache()
 
 
-def _maybe_transpose(tc, value, transpose):
-    if not transpose or len(value.shape) <= 1:
-        return tc
-    return tc.movedim(len(value.shape) - 1, 0)
-
-
-def _maybe_transpose_np(arr, value, transpose):
-    if not transpose or len(value.shape) <= 1:
-        return arr
-    return np.moveaxis(arr, len(value.shape) - 1, 0)
+def _maybe_transpose[T: (torch.Tensor, np.ndarray)](
+    array: T, source: qd.Tensor | qd.Field | qd.Ndarray, transpose: bool
+) -> T:
+    # The environment axis precedes the component axes of a vector or matrix.
+    if not transpose or len(source.shape) <= 1:
+        return array
+    axis = len(source.shape) - 1
+    return array.movedim(axis, 0) if isinstance(array, torch.Tensor) else np.moveaxis(array, axis, 0)
 
 
 def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
@@ -1001,14 +1000,13 @@ def qd_bind_torch_view(
     views = _TORCH_VIEWS.find(key)
     if views is None:
         array = value._impl if isinstance(value, qd.Tensor) else value
-        # Quadrants exposes no layout to identify interleaved members of an AOS field before exporting them.
-        # FIXME: quadrants#970 - a 0-d field also has no zero-copy view.
-        try:
-            tensor = array.to_torch(copy=False)
-        except (ValueError, RuntimeError, TypeError):
-            if required:
-                raise
+        # Interleaved struct fields cannot be exported individually. Let Quadrants diagnose a required view.
+        # FIXME: quadrants#970 - a 0-d scalar field also has no zero-copy view.
+        if not required and not _can_zerocopy_field(
+            array, is_scalar=isinstance(array, ScalarField), is_ndarray=isinstance(array, qd.Ndarray)
+        ):
             return None
+        tensor = array.to_torch(copy=False)
         views = _ArrayViews(tensor, _maybe_transpose(tensor, array, True))
         if isinstance(value, qd.Tensor):
             _TORCH_VIEWS.own(value, key, views)
@@ -1099,7 +1097,7 @@ def qd_to_numpy(
         if tensor is not None:
             # Numpy views are read-only. Only writes through torch views participate in change tracking.
             native = tensor.numpy()
-            env_first = _maybe_transpose_np(native, value, True)
+            env_first = _maybe_transpose(native, value, True)
             native.flags.writeable = env_first.flags.writeable = False
             views = _ArrayViews(native, env_first)
             if isinstance(value, qd.Tensor):
@@ -1110,7 +1108,7 @@ def qd_to_numpy(
     if views is None:
         if isinstance(value, qd.Tensor):
             value = value._impl
-        array = _maybe_transpose_np(value.to_numpy(), value, transpose)
+        array = _maybe_transpose(value.to_numpy(), value, transpose)
     else:
         array = views.env_first if transpose else views.native
         if copy:

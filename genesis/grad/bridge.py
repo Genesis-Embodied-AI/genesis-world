@@ -340,12 +340,13 @@ class LaunchRecorder:
     It stands for the autodiff tape of Quadrants, whose kernels hand it every forward launch before running it.
     Every launch is one entry, reversed by the autodiff of its kernel, unless it runs in a block opened by 'entry',
     whose launches form one entry. An entry is reversed at the values it left, as the autodiff of Quadrants expects,
-    then the arrays it overwrote are restored, so that every entry before it is reversed at the values it left too.
-    Before each launch, the recorder saves the arrays of the state the launch writes that an earlier entry uses: the
-    writes come from the source of the kernel (see 'get_accessed_paths'), narrowed to the struct members its compiled
-    form uses, and the uses of the earlier entries from their compiled form. A backward pass follows the convention of
-    autodiff, consuming the adjoint of the values a launch wrote and clearing it. In its context, the accessors take
-    their kernel path, equivalent by contract to their view path, whose writes it cannot see (see 'ZeroCopyMode').
+    then the recorder restores the values needed to reverse the preceding entries.
+    Before each launch, the recorder saves the arrays it writes that an earlier entry needs for its reversal. Writes
+    come from the source of the kernel (see 'get_accessed_paths'), narrowed to the members its compiled form uses.
+    For a kernel declared with 'reversed_with', the compiled reverse variant determines which members to preserve.
+    A backward pass follows the autodiff convention of consuming and clearing the adjoints of the values a launch
+    wrote. In the recorder's context, accessors take their kernel path, equivalent by contract to their view path,
+    whose writes the recorder cannot see (see 'ZeroCopyMode').
     """
 
     # The autodiff tape of Quadrants reads it at every launch, and refuses the kernels captured as graphs when it holds
@@ -433,14 +434,15 @@ class LaunchRecorder:
                         path = (arg_meta.name, *path)
                         array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
-                        if reverse_paths is None or path in reverse_paths:
+                        used_in_reverse = reverse_paths is None or path in reverse_paths
+                        if used_in_reverse:
                             arrays_used.add(array_id)
                         if path in paths_written and (used_argument_paths is None or path in used_argument_paths):
                             # Bind storage once without refreshing the array or recording another launch.
                             view = qd_bind_torch_view(array)
                             arrays_written.append((array_id, array if view is None else view))
                         if array.has_grad() and (
-                            array_id in arrays_used
+                            used_in_reverse
                             or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
                         ):
                             grad_arrays_used.add(array_id)
@@ -527,7 +529,7 @@ class LaunchRecorder:
     @untracked_launches()
     def reverse(self, start: int = 0, stop: int | None = None) -> dict[int, torch.Tensor]:
         """
-        Run the backward pass of the entries in reverse order, which leaves the arrays as they were before them.
+        Run the entries in reverse order, restoring the arrays each backward pass needs.
 
         `start` and `stop` bound the entries reversed, all of them by default. Returns the gradients the reversal gives
         the torch tensors tracking gradients the launches take, by identity of the tensor.
@@ -556,7 +558,9 @@ class LaunchRecorder:
                             if isinstance(arg, torch.Tensor) and arg.requires_grad
                         }
                         args = _get_reverse_args(kernel, args)
-                        kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
+                        if leaves:
+                            args = tuple(leaves.get(id(arg), arg) for arg in args)
+                        kernel.grad(*args)
                         for tensor_id, leaf in leaves.items():
                             if tensor_id in tensors_grad:
                                 tensors_grad[tensor_id] = tensors_grad[tensor_id] + leaf.grad
