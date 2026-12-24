@@ -536,8 +536,9 @@ class SAPLaggedFriction(Data, kind=DataKind.STATE):
     """The contact pairs of the last SAP solve of each environment, whose normal impulses scale the next friction."""
 
     n_contacts: qd.Tensor = field(int, shape=(ENVS,))
-    # FIXME: quadrants#1288 - A zero-copy Torch view costs a cast to i64 on write and lookup. Signed comparisons
-    # preserve the order of the contact keys because all keys in an environment share their high bit.
+    # Sorted keys of the contact pairs, and the normal impulse of each
+    # FIXME: quadrants#1288 - Use u64 once Quadrants can expose it to Torch by zero-copy. Casting to i64 on write
+    # and lookup preserves the sort order because all keys in an environment share their high bit.
     key: qd.Tensor = field(qd.i64, shape=(SAP_CONTACTS, ENVS))
     normal_impulse: qd.Tensor = field(float, shape=(SAP_CONTACTS, ENVS))
 
