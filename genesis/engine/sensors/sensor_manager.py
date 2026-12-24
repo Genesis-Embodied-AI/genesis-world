@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.states import SystemCheckpoint
+    from genesis.recorders.recorder_manager import RecorderManager
 
 
 class SensorManager(BuildableMixin, BatchedMixin):
@@ -38,8 +39,9 @@ class SensorManager(BuildableMixin, BatchedMixin):
         cls.SENSOR_TYPES_MAP[options_cls] = sensor_cls
         _sensor_types_namespace.get_id(options_cls)
 
-    def __init__(self, sim: "Simulator"):
+    def __init__(self, sim: "Simulator", recorder_manager: "RecorderManager"):
         self._sim = sim
+        self._recorder_manager = recorder_manager
         self._step_timer = sim.step_timer
         self._sensors: list[Sensor] = []
         self._arrays: dict[type[Sensor], SensorArray] = {}
@@ -59,11 +61,13 @@ class SensorManager(BuildableMixin, BatchedMixin):
         array = self._arrays.get(sensor_cls)
         if array is None:
             array = sensor_cls._array_cls(self._sim, self)
-        with sensor_init_args(self, anchor, array):
+        with sensor_init_args(self.n_sensors, anchor, array, self._recorder_manager):
             sensor = sensor_cls(sensor_options)
         self._arrays[sensor_cls] = array
         array.add_sensor(sensor)
         self._sensors.append(sensor)
+        if sensor.entity is not None:
+            sensor.entity._sensors.append(sensor)
         return sensor
 
     @staticmethod

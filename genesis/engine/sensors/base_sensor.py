@@ -1,4 +1,5 @@
 import math
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SystemCheckpoint
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
+    from genesis.recorders.recorder_manager import RecorderManager
 
     from .sensor_manager import SensorManager
 
@@ -752,9 +754,10 @@ def func_finalize_float_field(
 
 
 class _SensorInitArgs(NamedTuple):
-    manager: "SensorManager"
+    idx: int
     anchor: "Entity | KinematicLink | None"
     array: "SensorArray"
+    recorder_manager: "RecorderManager"
 
 
 _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_args", default=None)
@@ -762,9 +765,10 @@ _SENSOR_INIT_ARGS: ContextVar[_SensorInitArgs | None] = ContextVar("sensor_init_
 
 @contextmanager
 def sensor_init_args(
-    manager: "SensorManager",
+    idx: int,
     anchor: "Entity | KinematicLink | None",
     array: "SensorArray",
+    recorder_manager: "RecorderManager",
 ) -> Iterator[None]:
     """Provide the constructor of the sensor created within the block with the arguments its manager owns.
 
@@ -772,14 +776,16 @@ def sensor_init_args(
 
     Parameters
     ----------
-    manager : SensorManager
-        The manager the sensor belongs to.
+    idx : int
+        Index in the scene's list of sensors.
     anchor : Entity | KinematicLink | None
         The entity the sensor is attached to, or the link of an entity, None for a static sensor.
     array : SensorArray
         The array owning the tensors of every sensor of the class.
+    recorder_manager : RecorderManager
+        The scene's recorders, shared by every sensor.
     """
-    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(manager, anchor, array))
+    token = _SENSOR_INIT_ARGS.set(_SensorInitArgs(idx, anchor, array, recorder_manager))
     try:
         yield
     finally:
@@ -923,7 +929,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         if init_args is None:
             gs.raise_exception(f"'{type(self).__name__}' is created by 'add_sensor' of a scene, an entity or a link.")
         self._options: OptionsT = options
-        self._manager: "SensorManager" = init_args.manager
+        self._recorder_manager = init_args.recorder_manager
         self._array: ArrayT = init_args.array
         anchor = init_args.anchor
         entity = anchor if anchor is None or isinstance(anchor, Entity) else anchor.entity
@@ -937,11 +943,10 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
                 f"{type(self).__name__} attaches to a {entity_cls_names}, and entity '{entity.name}' is a "
                 f"{type(entity).__name__}."
             )
-        # The index of the entity the sensor is attached to, -1 for a static sensor. The entity itself is looked up as
-        # it is used, so that the sensor does not keep it alive (see 'entity').
-        self._entity_idx: int = -1 if entity is None else entity.idx
+        # The entity owns its attached sensors. A handle must not keep the entity alive after the scene is destroyed.
+        self._entity_ref = None if entity is None else weakref.ref(entity)
         # Scene-wide ordinal insertion index (matches `scene.sensors[sensor.idx] is sensor`, like `Entity.idx`).
-        self._idx: int = self._manager.n_sensors
+        self._idx: int = init_args.idx
         # Per-array ordinal insertion index (matches `array.sensors[sensor.idx_local] is sensor`, like
         # `Entity.idx_local`).
         self._idx_local: int = self._array.n_sensors
@@ -978,12 +983,13 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
     @property
     def entity_idx(self) -> int:
         """The index of the entity the sensor is attached to among the entities of the scene, -1 for a static sensor."""
-        return self._entity_idx
+        entity = self.entity
+        return -1 if entity is None else entity.idx
 
     @property
     def entity(self) -> "Entity | None":
         """The entity the sensor is attached to, None for a static sensor."""
-        return None if self._entity_idx < 0 else self._manager.sim.entities[self._entity_idx]
+        return None if self._entity_ref is None else self._entity_ref()
 
     def destroy(self) -> None:
         self._is_built = False
@@ -1005,7 +1011,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
 
         To preprocess data before recording, call ``scene.add_recorder`` directly with a custom data function.
         """
-        return self._manager.sim.scene.add_recorder(self.read, rec_options)
+        return self._recorder_manager.add_recorder(self.read, rec_options)
 
 
 class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin, RBC, Generic[OptionsT, DataT]):
@@ -2140,20 +2146,18 @@ class LinkAttachedSensorMixin:
         link = _SENSOR_INIT_ARGS.get().anchor
         if isinstance(link, Entity):
             link = link.base_link
-        self._link_idx: int = -1 if link is None else link.idx
+        self._link_ref = None if link is None else weakref.ref(link)
 
     @property
     def link_idx(self) -> int:
         """The index of the link the sensor is attached to among the links of its solver, -1 for a static sensor."""
-        return self._link_idx
+        link = self.link
+        return -1 if link is None else link.idx
 
     @property
     def link(self) -> "KinematicLink | None":
         """The link the sensor is attached to, None for a static sensor."""
-        if self._entity_idx < 0:
-            return None
-        entity = self._manager.sim.entities[self._entity_idx]
-        return entity.links[self._link_idx - entity.link_start]
+        return None if self._link_ref is None else self._link_ref()
 
 
 class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):

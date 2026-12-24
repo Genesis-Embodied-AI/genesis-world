@@ -55,11 +55,11 @@ from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.scene import Scene
+    from genesis.engine.scene import Scene, SceneDescription
     from genesis.engine.sensors.base_sensor import Sensor
-    from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
+    from genesis.recorders.recorder_manager import RecorderManager
 
 
 def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
@@ -79,17 +79,19 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     ----------
     scene : gs.Scene
         The scene object that the simulator is associated with.
-    options : SceneOptions
-        Every option the scene was created with. The simulator keeps the one that configures itself and hands each
-        solver, the coupler and the visualizer the one that configures it. All of them stay reachable as
-        ``sim.scene.options``.
+    desc : SceneDescription
+        The options that configure each system and the descriptions of the entities and sensors as they are added.
+    recorder_manager : RecorderManager
+        The scene's recorders, shared with the sensors.
     """
 
-    def __init__(self, scene: "Scene", options: "SceneOptions"):
+    def __init__(self, scene: "Scene", desc: "SceneDescription", recorder_manager: "RecorderManager"):
         self._scene = scene
+        self._desc = desc
         self._step_timer = StepTimer()
 
         # options
+        options = desc.options
         self.options = options.sim
 
         self._dt: float = self.options.dt
@@ -173,7 +175,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._entities: list["Entity"] = gs.List()
 
         # sensors
-        self._sensor_manager = SensorManager(self)
+        self._sensor_manager = SensorManager(self, recorder_manager)
 
         # The visual data of the scene, to which the components of the scene add their scoped context as they build
         self._render_context = RenderContext(options.vis.debug)
@@ -204,12 +206,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             assert solver is not None
             entity = solver.add_entity(self.n_entities, surface, spec, desc)
         self._entities.append(entity)
-        self.scene._desc.entities.append(entity.desc)
+        self._desc.entities.append(entity.desc)
         return entity
 
     def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
         sensor = self._sensor_manager.create_sensor(sensor_options, anchor)
-        self.scene._desc.sensors.append(sensor.desc)
+        self._desc.sensors.append(sensor.desc)
         return sensor
 
     def read_sensors(

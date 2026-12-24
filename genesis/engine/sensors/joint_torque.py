@@ -48,7 +48,7 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, JointTorqueSensorArray]
         # Resolve the DOFs here, every DOF of the entity by default, and keep them local to the entity whose first DOF
         # may move until the scene builds.
         dofs_selector = gs.indices.Dof.all() if self._options.dofs_idx_local is None else self._options.dofs_idx_local
-        with gs.indices.scope(self._manager.sim.rigid_solver), gs.indices.scope(self.entity):
+        with gs.indices.scope(self.entity.solver), gs.indices.scope(self.entity):
             dofs_idx = dofs_selector.resolve()
         if not dofs_idx:
             gs.raise_exception(f"{type(self).__name__} selects no DOF of entity '{self.entity.name}'.")
