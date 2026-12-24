@@ -332,7 +332,7 @@ def _write_scalars(scalars: list[ScalarItem], scalars_fields: list[FrameField], 
 
     A frame is laid out once, so a scalar whose type changed since raises.
     """
-    for item, field in zip(scalars, scalars_fields):
+    for item, field in zip(scalars, scalars_fields, strict=True):
         buffer[field.offset : field.offset + field.nbytes] = _scalar_bytes(item, field)
 
 
@@ -583,11 +583,14 @@ class _InfoRecorder:
         }
         scalars = [item for item in all_items if isinstance(item, ScalarItem) and item.kind in INFO_KINDS]
         self._scalar_entries = [
-            (len(array_fields) + i, item, field) for i, (item, field) in enumerate(zip(scalars, scalar_fields))
+            (len(array_fields) + i, item, field)
+            for i, (item, field) in enumerate(zip(scalars, scalar_fields, strict=True))
         ]
         owners = sim.checkpoint_systems
         solver_names = {type(solver).__name__ for solver in sim.active_solvers}
-        owner_sources: dict[str, list[InfoFieldSource]] = {name: [] for name in owners}
+        owner_sources: dict[str, list[InfoFieldSource]] = {
+            name: [] for name, owner in owners.items() if isinstance(owner, TrackableMixin)
+        }
         self._untracked_sources: list[InfoFieldSource] = []
         for i_field, field in enumerate(array_fields):
             if not field.nbytes:
@@ -598,8 +601,8 @@ class _InfoRecorder:
                 data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy and item.array.shape else None
             )
             owner_name = field.name.split(".", 1)[0]
-            owner = owners.get(owner_name)
-            if owner is not None and isinstance(owner, TrackableMixin):
+            if owner_name in owner_sources:
+                owner = owners[owner_name]
                 stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else None
                 # Solvers track per-array writes; sensor arrays track coarse MODEL changes on their changelog.
                 tracker = (
@@ -610,12 +613,17 @@ class _InfoRecorder:
                 owner_sources[owner_name].append(InfoFieldSource(i_field, field, item, tracker, view, stored_envs_axis))
             else:
                 self._untracked_sources.append(InfoFieldSource(i_field, field, item, None, view, None))
-        # Gate per-array checks behind each trackable owner's coarse MODEL tracker so unchanged steps pay one compare
-        self._solvers_sources = [
-            (owner.changelog.track(StateChange.MODEL), owner_sources[name])
-            for name, owner in owners.items()
-            if isinstance(owner, TrackableMixin)
-        ]
+        # Most model parameters report MODEL. Some, such as a geometry's local pose, report GEOMETRY instead.
+        # Watch those arrays directly so an ordinary change of configuration does not trigger a scan of all fields.
+        self._tracked_sources = []
+        for name, sources in owner_sources.items():
+            extra_arrays = [
+                source.item.array
+                for source in sources
+                if source.tracker is not None and source.item.change not in (None, StateChange.MODEL)
+            ]
+            tracker = owners[name].changelog.track(StateChange.MODEL, *extra_arrays)
+            self._tracked_sources.append((tracker, sources))
         self._compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
         self._state: np.ndarray | None = None
         self._n_patches = 0
@@ -627,7 +635,7 @@ class _InfoRecorder:
         if not self.size:
             return None
         if i_frame == 0:
-            for model_tracker, sources in self._solvers_sources:
+            for model_tracker, sources in self._tracked_sources:
                 model_tracker.pull()
                 for source in sources:
                     if source.tracker is not None:
@@ -638,10 +646,10 @@ class _InfoRecorder:
             for _, item, field in self._scalar_entries:
                 info[field.offset : field.offset + field.nbytes] = _scalar_bytes(item, field)
             return InfoUpdate(i_frame, info)
-        if not any(model_tracker.is_modified() for model_tracker, _ in self._solvers_sources):
+        if not any(model_tracker.is_modified() for model_tracker, _ in self._tracked_sources):
             return None
         dirty: list[tuple[InfoFieldSource, torch.Tensor | None]] = []
-        for model_tracker, sources in self._solvers_sources:
+        for model_tracker, sources in self._tracked_sources:
             model_record = model_tracker.pull()
             if model_record is None:
                 continue
@@ -690,7 +698,8 @@ class _InfoRecorder:
                 device_parts.append(part)
                 device_meta.append((source.i_field, stored_axis, envs_idx_u32, part.numel()))
             else:
-                arr = data_to_array(item.array)
+                # A full row can alias a CPU tensor until the compression thread reads it. np.take owns its result.
+                arr = data_to_array(item.array, copy=True if envs_idx_i32 is None else None)
                 if envs_idx_i32 is not None:
                     arr = np.take(arr, envs_idx_i32, axis=item.envs_axis)
                 data = np.ascontiguousarray(arr.transpose(field.axes)).reshape(-1).view(np.uint8)

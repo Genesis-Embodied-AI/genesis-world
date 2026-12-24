@@ -288,6 +288,9 @@ class _StateArrays:
     """The arrays in a snapshot, grouped by how to copy them."""
 
     items: list[DataItem] = dataclasses.field(default_factory=list)
+    items_batched: list[ArrayItem] = dataclasses.field(default_factory=list)
+    # A mask broadcasts over leading dimensions. Arrays with the same number of trailing dimensions share it.
+    views_batched: dict[int, dict[str, torch.Tensor]] = dataclasses.field(default_factory=dict)
     # Copy all device views in one operation. Scalars and arrays without a view require individual copies.
     views: dict[str, torch.Tensor] = dataclasses.field(default_factory=dict)
     items_copied: list[DataItem] = dataclasses.field(default_factory=list)
@@ -342,6 +345,11 @@ class BoundaryItems:
                     group.items_copied.append(item)
                 else:
                     group.views[item.name] = view
+                if isinstance(item, ArrayItem) and item.envs_axis is not None:
+                    group.items_batched.append(item)
+                    if view is not None:
+                        n_trailing = view.ndim - item.envs_axis - 1
+                        group.views_batched.setdefault(n_trailing, {})[item.name] = view
         check_state_refreshes(self.replay.items)
 
     def save(self, *, initial: bool = False) -> SystemCheckpoint:
@@ -360,9 +368,7 @@ class BoundaryItems:
                 MIN_BYTES = 4 * 1024**2
                 words = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
                 views = views.copy()
-                for item in group.items:
-                    if not isinstance(item, ArrayItem) or item.envs_axis is None:
-                        continue
+                for item in group.items_batched:
                     view = views.get(item.name)
                     if view is None or view.nbytes <= MIN_BYTES or view.element_size() not in words:
                         continue
@@ -490,25 +496,27 @@ class CheckpointMixin:
             envs_mask = torch.zeros(self.n_envs_, dtype=torch.bool, device=gs.device)
             assign_indexed_tensor(envs_mask, (index,), value=True)
 
-        # Shared arrays and scalars keep their values. Only report writes to the arrays that have an environment axis.
-        restored = []
-        items_copied = []
-        arrays = {}
-        for item in group.items:
-            if not isinstance(item, ArrayItem) or item.envs_axis is None:
-                continue
-            target = group.views.get(item.name)
-            if target is None:
-                # A field without a view is copied back whole, its other environments as they stand.
-                target = data_to_array(item.array, to_torch=True, copy=True)
-                items_copied.append(item)
-                arrays[item.name] = target
-            mask = (slice(None),) * item.envs_axis + (envs_mask,)
-            assign_indexed_tensor(target, mask, checkpoint.arrays[item.name])
-            restored.append(item)
-        if items_copied:
-            fill_data(items_copied, arrays)
-        return restored
+        # Both sides of a boundary copy have the same shape, including a broadcast initial state.
+        for n_trailing, views in group.views_batched.items():
+            mask = envs_mask.view(-1, *(1,) * n_trailing)
+            for name, view in views.items():
+                torch.where(mask, checkpoint.arrays[name], view, out=view)
+
+        # A field without a view is copied back whole, its other environments as they stand.
+        if group.items_copied:
+            items_copied = []
+            arrays = {}
+            for item in group.items_copied:
+                if isinstance(item, ArrayItem) and item.envs_axis is not None:
+                    target = data_to_array(item.array, to_torch=True, copy=True)
+                    mask = (slice(None),) * item.envs_axis + (envs_mask,)
+                    assign_indexed_tensor(target, mask, checkpoint.arrays[item.name])
+                    items_copied.append(item)
+                    arrays[item.name] = target
+            if items_copied:
+                fill_data(items_copied, arrays)
+        # Shared arrays and scalars keep their values. Only report writes to the batched arrays.
+        return group.items_batched
 
     def get_state(self) -> SystemCheckpoint:
         """Return the state the component holds between two steps, for 'set_state' to restore."""
@@ -754,9 +762,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        envs_idx_all = (self._envs_idx, self._sim.sanitize_envs_idx(None))
         self.changelog = ChangeLog(
-            self.n_envs_, envs_idx=envs_idx_all, run_refresh=run_refresh, items_args=self.items_args
+            self.n_envs_,
+            envs_idx=self._envs_idx,
+            run_refresh=run_refresh,
+            on_model_change=self._rollout_graph.invalidate if self.requires_grad else None,
+            items_args=self.items_args,
         )
         if self.requires_grad and self.is_active:
             self._error_reports = {

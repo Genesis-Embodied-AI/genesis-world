@@ -46,8 +46,6 @@ from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import Solver
-    from genesis.engine.state_change import StateChange
-    from genesis.typing import IndexType
 
 
 class Operation:
@@ -205,12 +203,11 @@ class RolloutGraph:
         if self._requires_grad and not self._is_running_operation:
             increment_version(self._state_handle)
 
-    def invalidate(self, change: "StateChange | None" = None, **indices: "IndexType | None") -> None:
-        """
-        Invalidate every operation of the rollout, for a change of the model, which alters the replay of every step.
+    def invalidate(self) -> None:
+        """Invalidate the whole rollout when a solver edits the model that every step would replay with.
 
-        The simulator subscribes this method to the changes of the model of the differentiable solvers (see
-        'Simulator.build'), whose Subscriber callbacks take these arguments.
+        The change log calls this during the write. Backward may follow immediately, and Torch checks a node's
+        saved tensors before its code runs.
         """
         if self._requires_grad and not self._is_running_operation:
             increment_version(self._model_handle)

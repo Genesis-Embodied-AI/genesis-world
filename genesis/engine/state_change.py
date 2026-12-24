@@ -477,12 +477,7 @@ class _Invalidation:
         """Record that a write or a refresh updated this array in the given environments."""
         # Leave the caller's indices untouched and avoid synchronizing to check whether any environments remain.
         pending_mask = None
-        if (
-            was_stale
-            and envs_idx is not None
-            and _refresh_depth == 0
-            and not any(envs_idx is envs_all for envs_all in log._envs_idx_all)
-        ):
+        if was_stale and envs_idx is not None and _refresh_depth == 0 and envs_idx is not log._envs_idx_all:
             masks = self.get_stale_masks(log)
             stale_envs_mask = None if masks is None else _get_envs_mask(log.n_envs, masks, log._true)
             pending_mask = ~_get_envs_mask(log.n_envs, (envs_idx,), log._true)
@@ -702,12 +697,14 @@ class ChangeLog:
     ----------
     n_envs : int
         Number of parallel environments, or one for an unbatched scene.
-    envs_idx : Iterable[torch.Tensor], optional
-        Index tensors known to select every environment. The log recognizes them by identity without reading the device.
-        Defaults to ().
+    envs_idx : torch.Tensor | None, optional
+        The owner's indices of all environments. Recognizing this tensor by identity avoids a device read.
+        Defaults to None.
     run_refresh : Callable[[Callable[[torch.Tensor | None], None], torch.Tensor | None], None] | None, optional
         Run a refresh on the selected environments, for example to record it as one operation in a differentiable
         rollout. Defaults to None to call the refresh directly.
+    on_model_change : Callable[[], None] | None, optional
+        Called on a model edit, including an INFO array that changes the geometry. Defaults to None.
     items_args : tuple[str, ...], optional
         Names of tagged method arguments that select items. A write without any of these arguments reaches all items.
         Defaults to ().
@@ -717,12 +714,14 @@ class ChangeLog:
         self,
         n_envs: int,
         *,
-        envs_idx: Iterable[torch.Tensor] = (),
+        envs_idx: torch.Tensor | None = None,
         run_refresh: Callable[[Callable[[torch.Tensor | None], None], torch.Tensor | None], None] | None = None,
+        on_model_change: Callable[[], None] | None = None,
         items_args: tuple[str, ...] = (),
     ) -> None:
         self.n_envs = n_envs
         self._run_refresh = run_refresh
+        self._on_model_change = on_model_change
         self._items_args = items_args
         # The innermost tagged setter names the environments and items together on both write paths (see 'mutates').
         self._is_tracking_item_indices = False
@@ -752,7 +751,7 @@ class ChangeLog:
         self._commit_production: _Production | None = None
         self._commit_productions: dict[tuple[int, ...], _Production] = {}
         self._commit_mark = _LogMark()
-        self._envs_idx_all = tuple(envs_idx)
+        self._envs_idx_all = envs_idx
         self._derived_refreshes: list[_DerivedRefresh] = []
         self._state_refreshes: list[_StateRefresh] = []
         self._n_state_refreshes_marked = 0
@@ -990,19 +989,22 @@ class ChangeLog:
                         return True
         return False
 
+    def _resolve_items(self, items: tuple[StateChange | Any, ...]) -> tuple[list[int], tuple[int, ...]]:
+        """Separate change categories from the arrays registered with this log."""
+        changes, entries = [], []
+        for item in items:
+            if isinstance(item, StateChange):
+                changes.append(int(item))
+            elif (tracked := _get_tracked_entry(item)) is not None and tracked[0] is self:
+                entries.append(tracked[1])
+        return changes, tuple(entries)
+
     def _get_state_refreshes(self, items: tuple[StateChange | Any, ...]) -> tuple[_StateRefresh, ...]:
         # Only requests by category repeat at each step. Caching arrays here would keep them alive.
-        is_by_category = all([isinstance(item, StateChange) for item in items])
+        is_by_category = all(isinstance(item, StateChange) for item in items)
         if is_by_category and (cached := self._state_refreshes_by_changes.get(items)) is not None:
             return cached
-        changes = {item for item in items if isinstance(item, StateChange)}
-        entries = {
-            tracked[1]
-            for item in items
-            if not isinstance(item, StateChange)
-            and (tracked := _get_tracked_entry(item)) is not None
-            and tracked[0] is self
-        }
+        changes, entries = self._resolve_items(items)
         refreshes = tuple(
             refresh
             for refresh in self._state_refreshes
@@ -1310,7 +1312,7 @@ class ChangeLog:
     ) -> None:
         """Record the dependencies of a write to derived arrays, keeping skipped environments pending."""
         # A refresh covers every stale environment. A full write also replaces every previous computation.
-        if envs_idx is None or _refresh_depth > 0 or any(envs_idx is envs_all for envs_all in self._envs_idx_all):
+        if envs_idx is None or _refresh_depth > 0 or envs_idx is self._envs_idx_all:
             production = _Production(sources)
             for log, entries in logs_entries.items():
                 for entry in entries:
@@ -1395,7 +1397,7 @@ class ChangeLog:
         array without environments being written whole.
         """
         # A step launches its kernels over every environment, which this plain loop serves at no extra cost
-        if envs_idx is None or any(envs_idx is envs_all for envs_all in self._envs_idx_all):
+        if envs_idx is None or envs_idx is self._envs_idx_all:
             for entry in entries:
                 meta = self._entries_meta[entry]
                 meta.production = None
@@ -1479,14 +1481,7 @@ class ChangeLog:
             a tracker reads the change: the caller must never write them in place afterward, which corrupts the
             record. Defaults to None.
         """
-        changes = [int(item) for item in items if isinstance(item, StateChange)]
-        entries = tuple(
-            tracked[1]
-            for item in items
-            if not isinstance(item, StateChange)
-            and (tracked := _get_tracked_entry(item)) is not None
-            and tracked[0] is self
-        )
+        changes, entries = self._resolve_items(items)
         if not entries:
             if changes:
                 self._record(*changes, envs_idx=envs_idx)
@@ -1505,6 +1500,7 @@ class ChangeLog:
         entries_meta = self._entries_meta
         entries_state = tuple(entry for entry in entries if entries_meta[entry].kind not in _COMPUTED_KINDS)
         changes = {entries_meta[entry].change for entry in entries_state if entries_meta[entry].change is not None}
+        is_model = any(entries_meta[entry].kind == DataKind.INFO for entry in entries_state)
         entries_sources = tuple(entry for entry in entries_state if entries_meta[entry].is_source)
         entries_computed = tuple(entry for entry in entries if entries_meta[entry].kind in _COMPUTED_KINDS)
         # A tagged method can take a branch that skips some outputs. Only confirmed writes clear invalidations.
@@ -1512,7 +1508,7 @@ class ChangeLog:
         if not inferred:
             entries_dependent = tuple(entry for entry in entries_state if entries_meta[entry].invalidation is not None)
         return _LogWrite(
-            weakref.ref(self), entries, entries_computed, entries_dependent, tuple(changes), entries_sources
+            weakref.ref(self), entries, entries_computed, entries_dependent, tuple(changes), entries_sources, is_model
         )
 
     def _record_write(
@@ -1526,15 +1522,15 @@ class ChangeLog:
             }
         else:
             stale_entries = ()
-        if extra_changes:
-            self._record(*extra_changes, envs_idx=envs_idx)
         # Maintenance writes normalize state without invalidating the arrays derived from it.
         if _refresh_depth > 0:
-            entries, changes = write.entries_computed, ()
+            entries, changes, is_model = write.entries_computed, (), False
         else:
-            entries, changes = write.entries, write.changes
-        if entries:
-            envs_idx = self._record(*changes, *entries, envs_idx=envs_idx)
+            entries, changes, is_model = write.entries, write.changes, write.is_model
+        if extra_changes:
+            changes = (*changes, *extra_changes)
+        if entries or changes:
+            envs_idx = self._record(*changes, *entries, envs_idx=envs_idx, is_model=is_model)
         if write.entries_sources and _refresh_depth == 0:
             writes = self._source_writes.get(write.entries_sources)
             if writes is None:
@@ -1559,17 +1555,20 @@ class ChangeLog:
             if invalidation.pending_envs_mask is not None:
                 self._invalidations_applied_at = -1
 
-    def _record(self, *changes: int, envs_idx: IndexType | None = None) -> IndexType | None:
+    def _record(self, *changes: int, envs_idx: IndexType | None = None, is_model: bool = False) -> IndexType | None:
         """Record a change of some categories and tracked arrays in some environments, all of them for None.
 
         The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
         follows only bumps its version, its environments and items left unresolved.
         """
+        # A local pose changes GEOMETRY alone but is still part of the model a backward pass needs.
+        if self._on_model_change is not None and (is_model or StateChange.MODEL in changes):
+            self._on_model_change()
         self._clock += 1
         clock = self._clock
         # Kernels receive the full index tensor even in an unbatched scene. Only the canonical index tensor stands
         # for None. A permutation of all environments must stay paired with the corresponding rows of items.
-        if envs_idx is not None and any(envs_idx is envs_all for envs_all in self._envs_idx_all):
+        if envs_idx is self._envs_idx_all:
             envs_idx = None
         for change in changes:
             self._versions[change] = clock
@@ -1910,6 +1909,7 @@ class _LogWrite:
     entries_dependent: tuple[int, ...]
     changes: tuple[int, ...]
     entries_sources: tuple[int, ...]
+    is_model: bool
     # New productions can add source sets after registration. Resolve them again only when the count changes.
     n_source_sets: int = -1
     source_sets: tuple[_SourceSet, ...] = ()
@@ -2234,7 +2234,7 @@ def _get_method_writes(
     """Return what a call of a tagged method on an object writes."""
     written = _resolve_paths(get_accessed_paths(method, owner).paths_written, {self_name: owner})
     writes, state_refreshes = _get_write_effects(written, written, inferred=True)
-    is_model = any([written_log._entries_meta[entry].kind == DataKind.INFO for written_log, entry in written])
+    is_model = any(write.is_model for write in writes)
     logs_items_params = []
     for log in dict.fromkeys((owner_log, *(log for log, _ in written))):
         items_params = tuple((name, i_arg_by_name.get(name, -1)) for name in log._items_args if name in param_names)
@@ -2407,8 +2407,8 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                 if solver.is_recording:
                     if has_tracked_tensor((*args, *kwargs.values())):
                         gs.raise_exception("Gradients with respect to model parameters are not supported.")
-                    # Model writes invalidate the rollout graph via StateChange.MODEL. Suppress recording inside the
-                    # call so internal refreshes do not append nodes that the same call invalidates.
+                    # The change log invalidates the rollout on a model write. Do not record internal refreshes
+                    # as nodes the same call invalidates.
                     with torch.no_grad():
                         return run_recording(self, *args, **kwargs)
                 return run_recording(self, *args, **kwargs)
