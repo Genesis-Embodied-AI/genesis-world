@@ -642,18 +642,14 @@ class _InfoRecorder:
             return None
         dirty: list[tuple[InfoFieldSource, torch.Tensor | None]] = []
         for model_tracker, sources in self._solvers_sources:
-            if not model_tracker.is_modified():
-                continue
             model_record = model_tracker.pull()
+            if model_record is None:
+                continue
             for source in sources:
-                if source.tracker is not None:
-                    record = source.tracker.pull()
-                    if record is not None:
-                        dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
-                else:
-                    dirty.append((source, model_record.envs if source.stored_envs_axis is not None else None))
-        for source in self._untracked_sources:
-            dirty.append((source, None))
+                record = model_record if source.tracker is None else source.tracker.pull()
+                if record is not None:
+                    dirty.append((source, record.envs_mask if source.stored_envs_axis is not None else None))
+        dirty.extend((source, None) for source in self._untracked_sources)
 
         # Resolve all sparse env masks in one bulk host transfer rather than syncing per field via torch.nonzero
         masks = [envs for _, envs in dirty if envs is not None]

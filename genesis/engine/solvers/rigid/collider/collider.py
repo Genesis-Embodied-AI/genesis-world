@@ -24,7 +24,14 @@ from genesis.engine.bvh import PackedInstances, get_meshes_trees
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import StateChange, TrackedCache, no_read_guard, scoped_kind, untracked_launches
+from genesis.engine.state_change import (
+    ChangeRecord,
+    StateChange,
+    TrackedCache,
+    no_read_guard,
+    scoped_kind,
+    untracked_launches,
+)
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
@@ -1227,6 +1234,23 @@ class Collider:
             reset_warm_start,
         )
 
+    def _invalidate_detected_contacts(self) -> ChangeRecord | None:
+        """Discard cached contacts in the environments changed since the last detection or query."""
+        record = self._detected_tracker.pull()
+        if record is None:
+            return None
+        self._detected_contacts_cache.clear()
+        self._is_all_contacts_valid = False
+        if self._is_all_detected or self._detected_envs_mask is not None:
+            if record.envs_mask is None:
+                self._detected_envs_mask = None
+            elif self._is_all_detected:
+                self._detected_envs_mask = ~record.envs_mask
+            else:
+                self._detected_envs_mask = self._detected_envs_mask & ~record.envs_mask
+            self._is_all_detected = False
+        return record
+
     def detection(self, envs_idx=None, *, is_step: bool = True) -> None:
         # The step launches the same graph (see RigidSolver.substep).
         envs_mask = None
@@ -1234,18 +1258,7 @@ class Collider:
         is_all_covered = False
         if not is_step:
             is_all_covered = self._is_all_contacts_valid
-            record = self._detected_tracker.pull()
-            if record is not None:
-                self._detected_contacts_cache.clear()
-                self._is_all_contacts_valid = False
-                if record.envs is None:
-                    self._is_all_detected = False
-                    self._detected_envs_mask = None
-                elif self._is_all_detected:
-                    self._is_all_detected = False
-                    self._detected_envs_mask = ~record.envs
-                elif self._detected_envs_mask is not None:
-                    self._detected_envs_mask = self._detected_envs_mask & ~record.envs
+            record = self._invalidate_detected_contacts()
             if self._is_all_detected and not is_recording_launches():
                 return
             was_all = envs_idx is None or is_recording_launches() or self._solver.n_envs_ == 1
@@ -1256,10 +1269,8 @@ class Collider:
                     masks = record.masks
                     is_all_covered = masks is not None and all(mask.envs_idx is envs_idx for mask in masks)
                 if not is_all_covered:
-                    is_all_covered = (
-                        self._solver.changelog.is_fresh(self.collider_state.n_contacts)
-                        or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_envs_idx=envs_idx)
-                        is envs_idx
+                    is_all_covered = self._solver.changelog.is_stale_mask_covered(
+                        self.collider_state.n_contacts, envs_idx
                     )
                 envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
                 if envs_idx_.dtype == torch.bool:
@@ -1334,21 +1345,10 @@ class Collider:
         alone are None after a change of the velocities or a detection, until the next step.
         """
         is_partial = envs_idx is not None
-        envs_selection = envs_idx
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        if force_update and len(envs_idx) > 0:
-            self._solver._detect_collision(envs_selection)
-        if (record := self._detected_tracker.pull()) is not None:
-            self._detected_contacts_cache.clear()
-            self._is_all_contacts_valid = False
-            if record.envs is None:
-                self._is_all_detected = False
-                self._detected_envs_mask = None
-            elif self._is_all_detected:
-                self._is_all_detected = False
-                self._detected_envs_mask = ~record.envs
-            elif self._detected_envs_mask is not None:
-                self._detected_envs_mask = self._detected_envs_mask & ~record.envs
+        envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx)
+        if force_update and len(envs_idx_) > 0:
+            self._solver._detect_collision(envs_idx)
+        self._invalidate_detected_contacts()
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
         # buffers avoids caching and cloning full-capacity tensors). Partial reads gather only 'envs_idx' directly.
@@ -1360,38 +1360,31 @@ class Collider:
         for keys, cache in self._contacts_caches:
             if keys is _CONTACT_POINT_KEYS and (force_update or self._is_all_contacts_valid):
                 results = self._detected_contacts_cache if not is_partial and self._is_all_contacts_valid else {}
-            elif force_update and len(envs_idx) > 0:
+            elif force_update and len(envs_idx_) > 0:
                 results = None
             else:
-                results = cache.get(envs_idx if is_partial else None)
+                results = cache.get(envs_idx_ if is_partial else None)
                 if results is None and keys is _CONTACT_POINT_KEYS and self._detected_envs_mask is not None:
-                    envs_stale = self._solver.changelog.envs_stale(self.collider_state.n_contacts)
-                    if not is_partial:
-                        envs_remaining = ~self._detected_envs_mask
-                        if envs_stale is not None:
-                            envs_remaining = envs_remaining & envs_stale
-                        if not envs_remaining.any():
-                            results = self._detected_contacts_cache
-                    else:
-                        envs_remaining = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
-                        assign_indexed_tensor(envs_remaining, (envs_idx,), True)
-                        envs_remaining &= ~self._detected_envs_mask
-                        if envs_stale is not None:
-                            envs_remaining &= envs_stale
-                        if not envs_remaining.any():
-                            results = {}
+                    stale_envs_mask = self._solver.changelog.get_stale_envs_mask(self.collider_state.n_contacts)
+                    remaining_envs_mask = ~self._detected_envs_mask
+                    if stale_envs_mask is not None:
+                        remaining_envs_mask &= stale_envs_mask
+                    if is_partial:
+                        remaining_envs_mask = remaining_envs_mask[envs_idx_]
+                    if not remaining_envs_mask.any():
+                        results = {} if is_partial else self._detected_contacts_cache
             if results is None:
                 contacts_results.append(None)
             elif not use_cache or layout not in results:
                 if width is None:
                     if is_padded:
                         width = self.collider_state.contact_sort_idx.shape[0]
-                    elif len(envs_idx) == 0:
+                    elif len(envs_idx_) == 0:
                         width = 0
                     else:
                         with no_read_guard():
                             n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-                        n_contacts_sel = n_contacts_all[envs_idx] if is_partial else n_contacts_all
+                        n_contacts_sel = n_contacts_all[envs_idx_] if is_partial else n_contacts_all
                         width = int(n_contacts_sel.max().item())
                 if n_contacts_sel is None and (
                     (is_padded and keys is _CONTACT_POINT_KEYS)
@@ -1399,9 +1392,9 @@ class Collider:
                 ):
                     with no_read_guard():
                         n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-                    n_contacts_sel = n_contacts_all[envs_idx] if is_partial else n_contacts_all
+                    n_contacts_sel = n_contacts_all[envs_idx_] if is_partial else n_contacts_all
                 fields_data, launched = self._get_contacts_fields(
-                    keys, is_partial, envs_idx, n_contacts_sel, width, *layout
+                    keys, is_partial, envs_idx_, n_contacts_sel, width, *layout
                 )
                 needs_metal_sync = needs_metal_sync or launched
                 if use_cache:

@@ -1758,11 +1758,12 @@ def test_reset(
     scene.reset(state=fallen_state)
     scene.reset(state=init_state, envs_idx=[0])
     box.set_dofs_position(box.get_dofs_position(envs_idx=[0]), envs_idx=[0])
-    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
-    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
+    solver = scene.rigid_solver
+    assert solver.changelog.has_stale_state(solver.collider.collider_state.contact_cache.normal)
+    assert solver.changelog.has_stale_state(solver.constraint_solver.constraint_state.qacc_ws)
     scene.step()
-    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
-    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
+    assert not solver.changelog.has_stale_state(solver.collider.collider_state.contact_cache.normal)
+    assert not solver.changelog.has_stale_state(solver.constraint_solver.constraint_state.qacc_ws)
 
 
 @pytest.mark.required

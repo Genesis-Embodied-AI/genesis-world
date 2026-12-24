@@ -788,7 +788,7 @@ def test_solver_state_change_trackers(show_viewer):
     geometry_tracker = solver.changelog.track(StateChange.GEOMETRY)
     dynamics_tracker = solver.changelog.track(StateChange.DYNAMICS)
     assert geometry_tracker.is_modified()
-    assert geometry_tracker.pull().envs is None
+    assert geometry_tracker.pull().envs_mask is None
     dynamics_tracker.pull()
     assert not geometry_tracker.is_modified()
     assert geometry_tracker.pull() is None
@@ -798,14 +798,14 @@ def test_solver_state_change_trackers(show_viewer):
     assert not dynamics_tracker.is_modified()
     record = geometry_tracker.pull()
     assert record.changes == frozenset({StateChange.GEOMETRY})
-    assert record.envs is None
+    assert record.envs_mask is None
     assert dynamics_tracker.pull() is None
     assert geometry_tracker.pull() is None
 
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
     assert eager_events[1] == (StateChange.GEOMETRY, [1])
-    assert_equal(geometry_tracker.pull().envs, [False, True])
+    assert_equal(geometry_tracker.pull().envs_mask, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)
@@ -826,7 +826,7 @@ def test_solver_state_change_trackers(show_viewer):
     assert solver.changelog.is_modified(StateChange.GEOMETRY)
     scene.step()
     assert not solver.changelog.is_modified()
-    assert geometry_tracker.pull().envs is None
+    assert geometry_tracker.pull().envs_mask is None
     dynamics_tracker.pull()
 
     # The external wrench changes INPUT alone, and leaves the quantities derived from the state as they were
@@ -856,7 +856,7 @@ def test_solver_state_change_trackers(show_viewer):
     model_tracker = solver.changelog.track(StateChange.MODEL)
     model_tracker.pull()
     scene.reset()
-    assert geometry_tracker.pull().envs is None
+    assert geometry_tracker.pull().envs_mask is None
     assert model_tracker.pull() is None
 
 
@@ -956,7 +956,7 @@ def test_changelog_refresh():
 
     # Enabling the static branch on the same kernel records the GEOMETRY write and warm-start update
     kernel_optional_write(env_0, data, write_geom=True)
-    assert_equal(geom_tracker.pull().envs, [True, False, False])
+    assert_equal(geom_tracker.pull().envs_mask, [True, False, False])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
 
@@ -1008,28 +1008,28 @@ def test_changelog_refresh():
 
     # Saving an exact frame applies per-environment invalidations and leaves expired inputs available for inspection.
     write_array(data.command, sentinel)
-    changelog.mark_stale(StateChange.INPUT)
+    changelog.mark_state_stale(StateChange.INPUT)
     changelog.add(data.pos, envs_idx=[1])
     changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
-    assert not changelog.is_stale(data.warm_start)
+    assert not changelog.has_stale_state(data.warm_start)
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
-    assert changelog.is_stale(StateChange.INPUT)
+    assert changelog.has_stale_state(StateChange.INPUT)
     assert_equal(qd_to_torch(data.command), sentinel)
 
     # Clearing the input must leave later invalidations pending for the next unfiltered refresh.
     changelog.add(data.pos, envs_idx=[2])
     changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
-    assert not changelog.is_stale(StateChange.INPUT)
+    assert not changelog.has_stale_state(StateChange.INPUT)
     assert_equal(qd_to_torch(data.command), 0.0)
-    assert changelog.is_stale(data.warm_start)
+    assert changelog.has_stale_state(data.warm_start)
     changelog.refresh_states()
-    assert not changelog.is_stale(data.warm_start)
+    assert not changelog.has_stale_state(data.warm_start)
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 0.0])
 
     # Marking an array explicitly selects every environment and preserves its registered policy.
-    changelog.mark_stale(data.warm_start)
+    changelog.mark_state_stale(data.warm_start)
     changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
-    assert changelog.is_stale(data.warm_start)
+    assert changelog.has_stale_state(data.warm_start)
     changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
     assert_equal(qd_to_torch(data.warm_start), 0.0)
 
@@ -1057,8 +1057,7 @@ def test_changelog_refresh():
     changelog.add(data.vel, envs_idx=[1])
     assert not changelog.is_fresh(data.chained)
 
-    # Querying envs_stale and passing the returned mask to a manual masked kernel clears pending staleness on the host
-    # without registering a refresh, while a partial subset leaves the remaining stale environments pending.
+    # A partial launch leaves the skipped environments pending. Applying the remaining mask refreshes them.
     manual_data = _DummyData(sizes={ENVS: N_ENVS})
     manual_log = ChangeLog(N_ENVS)
     manual_log.register_arrays(iter_data(SimpleNamespace(data=manual_data), "data"))
@@ -1068,30 +1067,45 @@ def test_changelog_refresh():
     write_array(manual_data.vel, torch.tensor([10.0, 20.0, 30.0], dtype=gs.tc_float, device=gs.device))
     manual_log.add(manual_data.pos, envs_idx=[0, 2])
     assert qd_to_torch(manual_data.derived) is None
-    envs_stale = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale, [True, False, True])
+    stale_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(stale_envs_mask, [True, False, True])
     env_0_mask = torch.tensor([True, False, False], dtype=torch.bool, device=gs.device)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
     kernel_refresh_derived(env_0_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
     assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
-    envs_stale_rem = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale_rem, [False, False, True])
+    remaining_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(remaining_envs_mask, [False, False, True])
     if gs.backend == gs.metal:
         torch.mps.synchronize()
-    kernel_refresh_derived(envs_stale_rem, manual_data)
+    kernel_refresh_derived(remaining_envs_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived)
     assert_equal(qd_to_torch(manual_data.derived), [10.0, 2.0, 30.0])
 
     manual_log.add(manual_data.pos, envs_idx=[1])
-    envs_stale_1 = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale_1, [False, True, False])
+    env_1_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(env_1_mask, [False, True, False])
     if gs.backend == gs.metal:
         torch.mps.synchronize()
-    kernel_refresh_derived(envs_stale_1, manual_data)
+    kernel_refresh_derived(env_1_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived)
     assert_equal(qd_to_torch(manual_data.derived), [10.0, 20.0, 30.0])
+
+    # Independent derived writes must keep separate dependency clocks, even across a checkpoint restore.
+    manual_log.add(manual_data.chained)
+    manual_log.add(manual_data.pos, envs_idx=[0])
+    manual_log.add(manual_data.vel, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[0])
+    assert not manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[1])
+    manual_log.add(manual_data.derived)
+    assert not manual_log.is_fresh(manual_data.chained)
+    manual_log.add(manual_data.derived, manual_data.chained, envs_idx=[0])
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[1])
+    assert not manual_log.is_fresh(manual_data.chained, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.vel,), envs_idx=[1])
+    manual_log.restore(is_modified=False)
+    assert manual_log.is_fresh(manual_data.chained)
 
     # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
     item_data = _DummyData(sizes={ENVS: N_ENVS})
@@ -1113,7 +1127,7 @@ def test_changelog_refresh():
     scratch_tracker.pull()
     item_log.add(item_data.pos, envs_idx=[0])
     item_log.restore(is_modified=False)
-    assert scratch_tracker.pull().envs is None
+    assert scratch_tracker.pull().envs_mask is None
     item_log.refresh_states()
     assert not refreshed
     item_log.add(item_data.pos, envs_idx=[1])
@@ -1121,7 +1135,7 @@ def test_changelog_refresh():
     assert not refreshed
     item_log.refresh_states(policy=REFRESH_POLICY.TRACKED)
     assert len(refreshed) == 1
-    assert_equal(refreshed[0].envs, [False, True, False])
+    assert_equal(refreshed[0].envs_mask, [False, True, False])
 
 
 @pytest.mark.required

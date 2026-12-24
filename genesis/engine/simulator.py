@@ -477,14 +477,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     solver,
                     lambda solver: solver.changelog.is_modified(),
                 )
-        # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_stale')
+        # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_state_stale')
         if DataKind.STATE in kinds:
             for solver in self._active_solvers:
                 yield ScalarItem(
                     f"Simulator.{type(solver).__name__}.is_input_stale",
                     DataKind.STATE,
                     solver,
-                    lambda solver: solver.changelog.is_stale(StateChange.INPUT),
+                    lambda solver: solver.changelog.has_stale_state(StateChange.INPUT),
                 )
 
     def __getstate__(self) -> SimulatorCheckpoint:
@@ -495,7 +495,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             log.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
             logs[type(solver).__name__] = ChangeLogCheckpoint(
                 is_modified=log.is_modified(),
-                is_input_stale=log.is_stale(StateChange.INPUT),
+                is_input_stale=log.has_stale_state(StateChange.INPUT),
             )
         return SimulatorCheckpoint(
             steps=self._steps.clone(),
@@ -542,7 +542,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
             )
             if saved.is_input_stale:
-                solver.changelog.mark_stale(StateChange.INPUT)
+                solver.changelog.mark_state_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -593,7 +593,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                         self.rigid_solver.changelog.refresh_states()
                         self.rigid_solver.substep()
                         self._cur_substep_global += 1
-                self.rigid_solver.changelog.mark_stale(StateChange.INPUT)
+                self.rigid_solver.changelog.mark_state_stale(StateChange.INPUT)
             elif self._rollout_graph.is_recording:
                 self._rollout_graph.record_step(StepOperation(self))
             else:
@@ -617,7 +617,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 self._cur_substep_global += 1
         # The inputs held over the step, which the next write or read of them puts back first
         for solver in self._active_solvers:
-            solver.changelog.mark_stale(StateChange.INPUT)
+            solver.changelog.mark_state_stale(StateChange.INPUT)
 
     def _reverse(
         self, substep_start: int, steps_start: torch.Tensor, checkpoints: list[SystemCheckpoint], record: ReplayRecord

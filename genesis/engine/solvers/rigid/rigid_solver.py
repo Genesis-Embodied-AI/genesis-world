@@ -639,7 +639,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.register_refresh(refresh_mass_mat)
         self.changelog.register_refresh(refresh_mass_mat_factor)
         # The external wrench applied to the links holds over the next step, then stays as the step left it until the
-        # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
+        # next write of it or the next step clears it (see 'ChangeLog.mark_state_stale')
         self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
@@ -1586,11 +1586,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if record is not None:
                     if gs.use_zerocopy:
                         is_updated = qd_to_torch(self.rigid_info.is_hibernated_mass_mat_updated, copy=False)
-                        assign_indexed_tensor(is_updated, indices_to_mask(record.envs), False)
+                        assign_indexed_tensor(is_updated, indices_to_mask(record.envs_mask), False)
                         if gs.backend == gs.metal:
                             torch.mps.synchronize()
                     else:
-                        envs_idx = self._envs_idx if record.envs is None else self._envs_idx[record.envs]
+                        envs_idx = self._envs_idx if record.envs_mask is None else self._envs_idx[record.envs_mask]
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
@@ -4152,9 +4152,8 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     markers.append(marker)
         else:
             markers += link_frames
-        # The arrows show the external wrench of the links as it stands, that of the last step until the next
-        # application or step (see 'ChangeLog.mark_stale'). It is about the center of mass of the kinematic tree of each
-        # link, stored negated (see func_apply_link_external_wrench).
+        # Until the next application or step, the arrows show the last step's wrench (see 'ChangeLog.mark_state_stale').
+        # Each link stores the negated wrench about its tree's center of mass (see 'func_apply_link_external_wrench').
         if solver.options.vis.external_forces and (
             self._external_forces_marker is not None
             or self._external_torques_marker is not None
