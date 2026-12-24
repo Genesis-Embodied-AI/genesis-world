@@ -33,8 +33,9 @@ from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
 
 import genesis as gs
-from genesis.typing import is_sequence
+from genesis.typing import IndexType, is_sequence
 
+from .cache import OwnedCache
 
 LOGGER = logging.getLogger(__name__)
 
@@ -544,10 +545,8 @@ def data_to_array(data, *, to_torch: bool = False, copy: bool | None = None):
             data = data.clone()
         return data if to_torch else tensor_to_array(data)
     if isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray)):
-        # The data is copied as it stands. The module tracking the arrays imports this one, hence the local import.
-        from genesis.engine.state_change import no_read_guard
-
-        with no_read_guard():
+        # The data is copied as it stands. Look up state_change at call time since it imports this module.
+        with gs.engine.state_change.no_read_guard():
             return qd_to_torch(data, copy=copy) if to_torch else qd_to_numpy(data, copy=copy)
     if isinstance(data, np.ndarray):
         return data
@@ -943,16 +942,15 @@ def indices_to_mask(
     return tuple(mask)
 
 
-def _reset_ndarray_with_views(ndarray):
-    """Drop the views 'qd_to_torch' and 'qd_to_numpy' cached on an ndarray, then reset it.
+class _ArrayViews[T](NamedTuple):
+    native: T
+    env_first: T
 
-    A view of an ndarray holds the ndarray through its DLPack capsule, which the garbage collector cannot see, so the
-    cached views would keep the ndarray alive for good. This replaces the reset of an ndarray caching views, which
-    'qd.reset' runs on every ndarray left and 'qd_destroy_data' on its own.
-    """
-    for name in ("_reset", "_tc", "_T_tc", "_np", "_T_np"):
-        vars(ndarray).pop(name, None)
-    ndarray._reset()
+
+# A DLPack view keeps the underlying ndarray alive, so only its tensor wrapper can own the view. A rebuild can
+# temporarily retain entries after the wrapper dies, when another tensor may already have reused its id.
+_TORCH_VIEWS = OwnedCache()
+_NUMPY_VIEWS = OwnedCache()
 
 
 def _maybe_transpose(tc, value, transpose):
@@ -987,11 +985,41 @@ def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
     return out[mask]
 
 
+def qd_bind_torch_view(
+    value: qd.Tensor | qd.Field | qd.Ndarray, *, transpose: bool = False, required: bool = False
+) -> torch.Tensor | None:
+    """Bind the storage of a Quadrants array for batched copies, returning None when it has no view.
+
+    Binding reads no values, so it neither refreshes a stale array nor synchronizes the device. Callers using
+    these views synchronize once per batch in each direction on Metal. Use qd_to_torch for a read.
+    """
+    if not gs.use_zerocopy.is_supported:
+        if required:
+            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.use_zerocopy=False'.")
+        return None
+    key = weakref.ref(value)
+    views = _TORCH_VIEWS.find(key)
+    if views is None:
+        array = value._impl if isinstance(value, qd.Tensor) else value
+        # Quadrants exposes no layout to identify interleaved members of an AOS field before exporting them.
+        # FIXME: quadrants#970 - a 0-d field also has no zero-copy view.
+        try:
+            tensor = array.to_torch(copy=False)
+        except (ValueError, RuntimeError, TypeError):
+            if required:
+                raise
+            return None
+        views = _ArrayViews(tensor, _maybe_transpose(tensor, array, True))
+        if isinstance(value, qd.Tensor):
+            _TORCH_VIEWS.own(value, key, views)
+    return views.env_first if transpose else views.native
+
+
 # TODO: The fixed cost of each call dominates the getters reading small arrays, which a dedicated pass should cut down.
 def qd_to_torch(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
-    col_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
+    row_mask: IndexType | None = None,
+    col_mask: IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -1004,57 +1032,24 @@ def qd_to_torch(
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
         col_mask (optional): Columns to extract from batch dimension after transpose if requested.
         keepdim (bool): Whether to keep all dimensions even if masks are integers.
-        transpose (bool): Whether move to front the first non-batch dimension.
-        copy (bool, optional): Wether to enforce returning a copy no matter what. None to avoid copy if possible
+        transpose (bool): Whether to move the environment dimension to the front.
+        copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
         without raising an exception if not.
     """
     # A read with 'copy=False' is a handle on the memory, whose values its holder reads later, so it always goes on. Any
-    # other read returns None while an environment it reads is neither fresh nor refreshable. The module tracking the
-    # arrays imports this one, hence the local import.
-    from genesis.engine.state_change import maybe_refresh
-
-    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+    # other read returns None while an environment it reads is neither fresh nor refreshable.
+    if not gs.engine.state_change.maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
-    if isinstance(value, qd.Tensor):
-        value = value._impl
-
-    # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
-    is_copy = False
-    if not gs.use_zerocopy.is_supported:
-        # Transpose if necessary and requested.
-        # Note that it is worth transposing here before slicing, as it preserve row-major memory alignment in case of
-        # advanced masking, which would spare computation later on if expected from the user.
-        if copy is False:
-            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.use_zerocopy=False'.")
-        # See the copy of a zero-copy view below. 'contiguous' would return as is a transposed view already laid out
-        # contiguously (size-1 dimensions), which the autograd graph refuses to write in place once a node returns it.
+    tensor = qd_bind_torch_view(value, transpose=transpose, required=copy is False)
+    if tensor is None:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
+        # Transpose before slicing so advanced indexing writes a row-major result. A clone gives the autograd
+        # graph independent storage even when the transpose leaves a size-one dimension contiguous.
         tensor = _maybe_transpose(value.to_torch(device=gs.device), value, transpose)
         tensor = tensor.clone(memory_format=torch.contiguous_format)
-        is_copy = True
     else:
-        try:
-            tensor = value._T_tc if transpose else value._tc
-            is_copy = False
-        except AttributeError:
-            try:
-                tc = value.to_torch(copy=False)
-            except (ValueError, RuntimeError, TypeError):
-                if copy is False:
-                    raise
-                # See the copy without zero-copy support above
-                tensor = _maybe_transpose(value.to_torch(device=gs.device), value, transpose)
-                tensor = tensor.clone(memory_format=torch.contiguous_format)
-                is_copy = True
-            else:
-                value._tc = tc
-                value._T_tc = _maybe_transpose(tc, value, True)
-                if isinstance(value, qd.Ndarray):
-                    value._reset = functools.partial(_reset_ndarray_with_views, value)
-                tensor = value._T_tc if transpose else value._tc
-                is_copy = False
-
-    if not is_copy:
         # FIXME: DLPack may return old values on Apple Metal if sync is not systematically called manually
         if gs.backend == gs.metal:
             qd.sync()
@@ -1069,8 +1064,8 @@ def qd_to_torch(
 
 def qd_to_numpy(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
-    col_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
+    row_mask: IndexType | None = None,
+    col_mask: IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -1083,8 +1078,8 @@ def qd_to_numpy(
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
         col_mask (optional): Columns to extract from batch dimension after transpose if requested.
         keepdim (bool, optional): Whether to keep all dimensions even if masks are integers.
-        transpose (bool, optional): Whether move to front the first non-batch dimension.
-        copy (bool, optional): Wether to enforce returning a copy no matter what. None to avoid copy if possible
+        transpose (bool, optional): Whether to move the environment dimension to the front.
+        copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
         without raising an exception if not.
     """
     # A read from the device goes through 'qd_to_torch', which guards it
@@ -1094,49 +1089,32 @@ def qd_to_numpy(
         tensor = qd_to_torch(value, row_mask, col_mask, keepdim, transpose)
         return None if tensor is None else tensor_to_array(tensor)
     # See 'qd_to_torch' for the reads returning None
-    from genesis.engine.state_change import maybe_refresh
-
-    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+    if not gs.engine.state_change.maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
-    if isinstance(value, qd.Tensor):
-        value = value._impl
 
-    # Try efficient shortcut first and only fallback to standard branching if necessary.
+    key = weakref.ref(value)
+    views = _NUMPY_VIEWS.find(key)
+    if views is None:
+        tensor = qd_bind_torch_view(value, required=copy is False)
+        if tensor is not None:
+            # Numpy views are read-only. Only writes through torch views participate in change tracking.
+            native = tensor.numpy()
+            env_first = _maybe_transpose_np(native, value, True)
+            native.flags.writeable = env_first.flags.writeable = False
+            views = _ArrayViews(native, env_first)
+            if isinstance(value, qd.Tensor):
+                _NUMPY_VIEWS.own(value, key, views)
+
+    # Transpose before slicing so advanced indexing writes a row-major result.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
-    if not gs.use_zerocopy.is_supported:
-        # Transpose if necessary and requested.
-        # Note that it is worth transposing here before slicing, as it preserve row-major memory alignment in case of
-        # advanced masking, which would spare computation later on if expected from the user.
-        if copy is False:
-            gs.raise_exception("Specifying 'copy=False' is not supported if 'gs.use_zerocopy=False'.")
+    if views is None:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
         array = _maybe_transpose_np(value.to_numpy(), value, transpose)
-        is_copy = True
     else:
-        try:
-            array = value._T_np if transpose else value._np
-            is_copy = False
-        except AttributeError:
-            try:
-                tc = value.to_torch(copy=False)
-            except (RuntimeError, TypeError, ValueError):
-                if copy is False:
-                    raise
-                array = _maybe_transpose_np(value.to_numpy(), value, transpose)
-                is_copy = True
-            else:
-                # A numpy view is read-only, the arrays being written through torch views alone, which the change logs
-                # follow (see 'genesis.engine.state_change').
-                value._np = tc.numpy()
-                value._T_np = _maybe_transpose(tc, value, True).numpy()
-                value._np.flags.writeable = value._T_np.flags.writeable = False
-                if isinstance(value, qd.Ndarray):
-                    value._reset = functools.partial(_reset_ndarray_with_views, value)
-                array = value._T_np if transpose else value._np
-                is_copy = False
-
-    if copy and not is_copy:
-        array = array.copy()
-
+        array = views.env_first if transpose else views.native
+        if copy:
+            array = array.copy()
     return _apply_masks(array, value, row_mask, col_mask, keepdim, copy, to_torch=False)
 
 
@@ -1147,6 +1125,8 @@ def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
     as is, its memory belonging to the program, which 'qd.reset' frees.
     """
     if isinstance(value, qd.Tensor):
+        _TORCH_VIEWS.release(value)
+        _NUMPY_VIEWS.release(value)
         value = value._impl
     if isinstance(value, qd.Ndarray):
         qd.lang.impl.get_runtime().prog.delete_ndarray(value.arr)
@@ -1335,19 +1315,20 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     `torch.mps.synchronize()` once after a batch of writes, before the next quadrants kernel reads the values (see
     qd_zero_grad).
     """
-    if isinstance(value, qd.Tensor):
-        value = value._impl
-    if gs.use_zerocopy.is_supported and (isinstance(value, qd.Ndarray) or bool(value.shape)):
-        view = qd_to_torch(value, copy=False)
-        # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
-        # which a unified-memory GPU counts as device memory
-        if tensor.device.type == "cpu" and tensor.shape == view.shape and view.ndim > 0:
-            n_rows = max(2**24 // max(view[0].numel(), 1), 1)
+    view = qd_bind_torch_view(value)
+    if view is not None:
+        if gs.backend == gs.metal:
+            qd.sync()
+        # Only a large host-to-device transfer needs chunks to bound the staging buffer on a unified-memory GPU.
+        if tensor.numel() > 2**24 and tensor.is_cpu and not view.is_cpu and tensor.shape == view.shape:
+            n_rows = max(2**24 // view[0].numel(), 1)
             for i_row in range(0, view.shape[0], n_rows):
                 view[i_row : i_row + n_rows].copy_(tensor[i_row : i_row + n_rows])
         else:
             view.copy_(tensor)
     else:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
         value.from_torch(tensor.to(to_pytorch_type(value.dtype)))
 
 
@@ -1384,28 +1365,42 @@ def qd_add_grad(value: qd.Tensor, grad: torch.Tensor) -> None:
         qd_from_torch(value_grad, data)
 
 
-def qd_zero_grad(values: Iterable[qd.Tensor | qd.Field | qd.Ndarray]) -> None:
-    """Zero the `.grad` buffer of every given Quadrants array that has one.
+class GradBuffers:
+    """The adjoints to clear together, bound once for arrays whose storage is fixed at build."""
 
-    The buffers with a zero-copy torch view are zeroed together by one fused in-place `zero_()`, a memset on the
-    underlying device memory, the others through `.fill`. The writes are left unsynchronized so that a caller can batch
-    them with others under a single flush: on Metal, call `torch.mps.synchronize()` after the batch and before the next
-    quadrants kernel reads the buffers (see set_base_links_quat).
+    def __init__(self, values: Iterable[qd.Tensor | qd.Field | qd.Ndarray]) -> None:
+        self.views: list[torch.Tensor] = []
+        self.arrays: list[qd.Tensor | qd.Field | qd.Ndarray] = []
+        for value in values:
+            if value.has_grad():
+                grad = value.grad
+                view = qd_bind_torch_view(grad)
+                if view is None:
+                    self.arrays.append(grad)
+                else:
+                    self.views.append(view)
+
+
+@qd.kernel(fastcache=True)
+def _kernel_zero_grad(grad: qd.Tensor):
+    for I in qd.grouped(grad):
+        grad[I] = 0.0
+
+
+def qd_zero_grad(values: Iterable[qd.Tensor | qd.Field | qd.Ndarray] | GradBuffers) -> None:
+    """Zero the adjoints of the given arrays, in one batch for all those with zero-copy views.
+
+    Pass a GradBuffers to reuse the same views. On Metal, call torch.mps.synchronize() after the batch and before
+    the next Quadrants kernel reads the buffers (see set_base_links_quat).
     """
-    grad_views = []
-    for value in values:
-        if value.has_grad():
-            if gs.use_zerocopy.is_supported:
-                try:
-                    grad_views.append(qd_to_torch(value.grad, copy=False))
-                except ValueError:
-                    # A member of an AOS struct field is interleaved with the others, so it has no zero-copy view, and
-                    # Quadrants exposes no layout to test beforehand (see 'fill_data' in genesis/utils/data.py)
-                    value.grad.fill(0.0)
-            else:
-                value.grad.fill(0.0)
-    if grad_views:
-        torch._foreach_zero_(grad_views)
+    if not isinstance(values, GradBuffers):
+        values = GradBuffers(values)
+    for grad in values.arrays:
+        _kernel_zero_grad(grad)
+    if values.views:
+        if gs.backend == gs.metal:
+            qd.sync()
+        torch._foreach_zero_(values.views)
 
 
 def get_own_annotations(cls: type) -> dict[str, Any]:
