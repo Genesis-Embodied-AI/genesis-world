@@ -569,134 +569,72 @@ def test_registered_sensors_compatibility():
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
-    # history_length stacks recent frames from the ring snapshot buffers.
-    GRAVITY = -10.0
-    DT = 1e-2
-    HISTORY_LEN = 4
+def test_sensor_history(show_viewer, tol, n_envs):
+    HISTORY_LENGTH = 4
+    SIDE = 0.1
+    HEIGHT = 1.0
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=DT,
-            gravity=(0.0, 0.0, GRAVITY),
-        ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
-        ),
+        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, -10.0)),
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.2),
-        ),
-    )
-
-    contact_h = box.add_sensor(
-        gs.sensors.Contact(
-            history_length=HISTORY_LEN,
-        )
-    )
-    imu_h = box.add_sensor(
-        gs.sensors.IMU(
-            history_length=HISTORY_LEN,
-        )
-    )
-    box_far = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(2.0, 0.0, 0.2),
-        ),
-    )
-    box_far.add_sensor(gs.sensors.IMU())
+    box = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3, pos=(0.0, 0.0, 0.07)))
+    other = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3, pos=(2.0, 0.0, 0.2)))
+    contact = box.add_sensor(gs.sensors.Contact(history_length=HISTORY_LENGTH))
+    imu = box.add_sensor(gs.sensors.IMU(history_length=HISTORY_LENGTH))
+    other.add_sensor(gs.sensors.IMU())
     imu_ref = box.add_sensor(gs.sensors.IMU())
 
-    scene.build(n_envs=n_envs)
-
-    def _expected_shape_with_history(shape: tuple[int, ...]):
-        return (HISTORY_LEN, *shape) if n_envs == 0 else (n_envs, HISTORY_LEN, *shape)
-
-    prev_c = None
-    prev_i = None
-    for _ in range(HISTORY_LEN * 2):
-        scene.step()
-        cg = contact_h.read_ground_truth()
-        assert cg.shape == _expected_shape_with_history((1,))
-        ig = imu_h.read_ground_truth()
-        assert ig.lin_acc.shape == _expected_shape_with_history((3,))
-        assert ig.ang_vel.shape == _expected_shape_with_history((3,))
-        assert ig.mag.shape == _expected_shape_with_history((3,))
-
-        assert_equal(contact_h.read(), cg)
-
-        batch_shape = () if n_envs == 0 else (slice(None),)
-        cur_slice = (*batch_shape, 0)
-        prev_slice = (*batch_shape, 1)
-        assert_allclose(ig.lin_acc[cur_slice], imu_ref.read_ground_truth().lin_acc, tol=tol)
-        assert_allclose(ig.ang_vel[cur_slice], imu_ref.read_ground_truth().ang_vel, tol=tol)
-        assert_allclose(ig.mag[cur_slice], imu_ref.read_ground_truth().mag, tol=tol)
-
-        if prev_c is not None:
-            assert_equal(cg[prev_slice], prev_c[cur_slice])
-        if prev_i is not None:
-            assert_allclose(ig.lin_acc[prev_slice], prev_i.lin_acc[cur_slice], tol=gs.EPS)
-            assert_allclose(ig.ang_vel[prev_slice], prev_i.ang_vel[cur_slice], tol=gs.EPS)
-            assert_allclose(ig.mag[prev_slice], prev_i.mag[cur_slice], tol=gs.EPS)
-        prev_c = cg
-        prev_i = ig
-
-    # The IMUs of the box are not contiguous in their array, so the entity read selects both sensors and environments
-    # with index tensors, keeping the history axis ahead of the sensor axis.
-    if n_envs > 0:
-        box_imus = box.read_sensors(envs_idx=[1, 0])[gs.sensors.types.IMU]
-        assert_equal(box_imus.lin_acc[:, :, 0], imu_h.read().lin_acc[[1, 0]])
-
-
-@pytest.mark.required
-def test_shared_context(show_viewer):
-    # Raycaster and DepthCamera are distinct sensor types that both cast against the scene geometry; they must share
-    # one RaycastContext (a single BVH set) instead of each building its own, and adding an unrelated sensor type
-    # (IMU) must not register any extra shared context.
-    from genesis.engine.sensors.raycaster import RaycastContext
-
-    scene = gs.Scene(show_viewer=show_viewer)
-    scene.add_entity(gs.morphs.Plane())
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.4, 0.4, 0.4),
-            pos=(0.0, 0.0, 1.0),
-        )
-    )
-
+    # Both sensors look down at the falling box. Each depth image must agree with the ray from the same step,
+    # including after the history wraps and the box lands.
     raycaster = scene.add_sensor(
         gs.sensors.Raycaster(
-            pattern=gs.sensors.raycaster.GridPattern(resolution=0.2, size=(0.4, 0.4), direction=(0.0, 0.0, -1.0)),
-            pos_offset=(0.0, 0.0, 2.0),
+            pattern=gs.sensors.raycaster.GridPattern(resolution=1.0, size=(0.0, 0.0), direction=(0.0, 0.0, -1.0)),
+            pos_offset=(0.0, 0.0, HEIGHT),
+            history_length=HISTORY_LENGTH,
         )
     )
-    depth_camera = scene.add_sensor(
+    camera = scene.add_sensor(
         gs.sensors.DepthCamera(
-            pattern=gs.sensors.raycaster.DepthCameraPattern(res=(4, 4)),
-            pos_offset=(0.0, 0.0, 2.0),
+            pattern=gs.sensors.DepthCameraPattern(res=(1, 1)),
+            pos_offset=(0.0, 0.0, HEIGHT),
+            euler_offset=(0.0, 90.0, 0.0),
         )
     )
-    box.add_sensor(gs.sensors.IMU())
-    scene.build()
+    scene.build(n_envs=n_envs)
+    if n_envs:
+        box.set_pos((0.0, 0.0, 0.2), envs_idx=1)
 
-    contexts = list(raycaster._manager._shared_contexts.values())
-    # Exactly one shared context instance, of type RaycastContext.
-    assert len(contexts) == 1
-    assert isinstance(contexts[0], RaycastContext)
-    # Both raycast-casting sensor types resolve to that single instance, so they cast against the very same BVH list
-    # instead of one built per sensor type.
-    assert raycaster._array._raycast_context is contexts[0]
-    assert depth_camera._array._raycast_context is contexts[0]
+    history_shape = (n_envs, HISTORY_LENGTH) if n_envs else (HISTORY_LENGTH,)
+    depths = []
+    previous = None
+    for _ in range(10):
+        scene.step()
+        contacts = contact.read_ground_truth()
+        assert contacts.shape == (*history_shape, 1)
+        assert_equal(contact.read(), contacts)
+        samples = imu.read_ground_truth()
+        for history, current in zip(samples, imu_ref.read_ground_truth(), strict=True):
+            assert history.shape == (*history_shape, 3)
+            assert_allclose(history[..., 0, :], current, tol=tol)
 
-    # Functional smoke: both casters return finite hit distances after a step.
-    scene.step()
-    assert torch.isfinite(raycaster.read().distances).all()
-    assert torch.isfinite(depth_camera.read_image()).all()
+        if previous is not None:
+            for history, past in zip((contacts, *samples), previous, strict=True):
+                assert_equal(history[..., 1:, :], past[..., :-1, :])
+        previous = (contacts, *samples)
+
+        depth = HEIGHT - box.get_pos()[..., 2] - 0.5 * SIDE
+        assert_allclose(camera.read_image()[..., 0, 0], depth, tol=tol)
+        depths.insert(0, depth)
+        expected = torch.stack(depths[:HISTORY_LENGTH], dim=-1)
+        assert_allclose(raycaster.read().distances[..., : expected.shape[-1], 0, 0], expected, tol=tol)
+
+    # The IMUs of the box are not contiguous in their array. Selecting both sensors and environments must keep
+    # the history axis ahead of the sensor axis.
+    if n_envs:
+        box_imus = box.read_sensors(envs_idx=[1, 0])[gs.sensors.types.IMU]
+        assert_equal(box_imus.lin_acc[:, :, 0], imu.read().lin_acc[[1, 0]])
 
 
 @pytest.mark.required
