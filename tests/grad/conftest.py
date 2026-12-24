@@ -119,8 +119,13 @@ def step_overwrites(backend, monkeypatch):
                     if check_write:
                         writes_untracked.add(f"{launches[0][0].func.__name__} writes {path}")
         is_copying = False
+        if not is_reversible:
+            return
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
+            if open_entry.is_autodiff and kernel.func in bridge._REVERSE_ARGUMENTS:
+                args = bridge._get_reverse_args(kernel, args)
+                kernel = kernel.grad
             recorder_arrays_used.update(
                 id(array._impl if isinstance(array, qd.Tensor) else array)
                 for _, array in iter_arrays_used(kernel, args)
