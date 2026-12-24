@@ -15,6 +15,7 @@ from genesis.engine.force_fields import ForceField, ForceFields
 from genesis.engine.state_change import (
     REFRESH_POLICY,
     ChangeLog,
+    ItemsMask,
     TrackableMixin,
     check_state_refreshes,
     mutates,
@@ -687,13 +688,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         # Sanitize the environments once. The change log recognizes the full index tensor by identity so an
         # explicit permutation of every environment stays paired with its rows of item indices.
         envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
+        n_rows = len(envs_idx_)
 
         is_per_env = is_batched and batched_idx and np.ndim(inputs_idx) == 2
         axis = 1 if is_batched and (n_envs > 0 or is_per_env) else 0
         if is_per_env:
-            inputs_idx_ = broadcast_tensor(
-                inputs_idx, gs.tc_int, (len(envs_idx_), -1), ("envs_idx", idx_name)
-            ).contiguous()
+            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (n_rows, -1), ("envs_idx", idx_name)).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
             is_valid_negative = (-input_size <= inputs_idx_) & (inputs_idx_ < 0)
             inputs_idx_ = torch.where(is_valid_negative, inputs_idx_ + input_size, inputs_idx_)
@@ -705,17 +705,22 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             tensor_shape = (inputs_idx_.shape[-1], *element_shape)
             dim_names = (idx_name,) + ("",) * len(element_shape)
             if axis == 1:
-                tensor_shape = (len(envs_idx_), *tensor_shape)
+                tensor_shape = (n_rows, *tensor_shape)
                 dim_names = ("envs_idx", *dim_names)
             tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
 
         if is_overwrite:
-            if is_per_env:
-                envs_idx_, (tensor_, inputs_idx_) = drop_repeated_index(
-                    envs_idx, envs_idx_, (tensor_, inputs_idx_), axis=0, max_size=n_envs
+            if axis == 1:
+                envs_idx_, (tensor_, rows) = drop_repeated_index(
+                    envs_idx, envs_idx_, (tensor_, inputs_idx_ if is_per_env else None), axis=0, max_size=n_envs
                 )
-            elif axis == 1:
-                envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
+                if rows is not None:
+                    inputs_idx_ = rows
+                # Only the last row of a repeated environment takes effect. Keep its indices with it, before
+                # duplicate items within a row become the kernel's -1 sentinel.
+                if len(envs_idx_) < n_rows and (mask := self.changelog._write_mask) is not None:
+                    items = mask.items if rows is None or mask.items is None else ((idx_name, rows),)
+                    self.changelog._write_mask = ItemsMask(envs_idx_, items)
             inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
         if batched_idx and not is_per_env:

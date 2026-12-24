@@ -359,8 +359,13 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     # Start the first column from rest. The second keeps the pressure supporting its weight
     settled = scene.get_state()
     scene.reset(envs_idx=0)
-    # Editing a detached drop must neither cancel the pending reset of the first column nor disturb the second
-    drop.set_particles_active(False)
+    # A repeated environment keeps only its last row. Editing the detached drop must leave the reset of the
+    # first column pending and the pressure of the second intact.
+    scene.sph_solver.set_particles_active(
+        False,
+        particles_idx=((liquid.particle_start,), (drop.particle_start,), (drop.particle_start,)),
+        envs_idx=(1, 1, 0),
+    )
     scene.step()
     assert_equal(liquid.get_particles_vel(envs_idx=0), first_velocity)
     velocity = liquid.get_particles_vel(envs_idx=1)

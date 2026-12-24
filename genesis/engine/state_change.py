@@ -132,8 +132,8 @@ class ChangeRecord:
     def masks(self) -> tuple[ItemsMask, ...] | None:
         """The masks of the recorded writes, or None for all items in all environments.
 
-        Each mask keeps the environment indices as given. With 'track_item_indices', it also keeps the named
-        indices from the setter, such as 'particles_idx'. A write without item indices covers all items.
+        With 'track_item_indices', the environment indices stay paired with the named item indices from the
+        setter, such as 'particles_idx'. A write without item indices covers all items.
         """
         if self._masks is None:
             return None
@@ -737,9 +737,9 @@ class ChangeLog:
         self.n_envs = n_envs
         self._run_refresh = run_refresh
         self._items_args = items_args
-        # Only the innermost tagged call names the items that a write reaches (see 'mutates').
+        # The innermost tagged setter names the environments and items together on both write paths (see 'mutates').
         self._is_tracking_item_indices = False
-        self._call_items: tuple[tuple[str, IndexType], ...] | None = None
+        self._write_mask: ItemsMask | None = None
         # Each version is the clock at the last write. A commit stamps one clock for all its entries (see 'commit').
         self._versions = [0] * _N_FIXED_ENTRIES
         self._clock = 0
@@ -756,7 +756,6 @@ class ChangeLog:
         self._commit_counters = [self._counters[_ANY_STATE]]
         # The outermost tagged call notifies subscribers once for all nested changes.
         self._subscribers: list[Subscriber] = []
-        self._is_mutating = False
         self._mutation_changes: set[int] = set()
         self._entries_meta: list[_ArrayMeta | None] = [None] * _N_FIXED_ENTRIES
         self._source_entries: tuple[int, ...] = ()
@@ -1599,10 +1598,15 @@ class ChangeLog:
             envs_idx = None
         for change in changes:
             self._versions[change] = clock
-        # The categories a tagged method changed, which its outermost call notifies to the subscribers (see 'mutates')
-        if self._is_mutating:
-            self._mutation_changes.update([change for change in changes if change < _ANY_STATE])
-        items = self._call_items
+        items = None
+        if self._write_mask is not None and _refresh_depth == 0:
+            if self._subscribers:
+                self._mutation_changes.update([change for change in changes if change < _ANY_STATE])
+            # A kernel can receive a new tensor for the same environments. Keep the caller's tensor so the
+            # next read can recognize it without a device synchronization. Host indices are already resolved.
+            if envs_idx is not None and isinstance(self._write_mask.envs_idx, torch.Tensor):
+                envs_idx = self._write_mask.envs_idx
+            items = self._write_mask.items
         items_mask = envs_idx if items is None else ItemsMask(envs_idx, items)
         for change in changes:
             counters = self._counters[change]
@@ -2280,8 +2284,6 @@ class untracked_launches:
 class _MethodWrites(NamedTuple):
     """What a call of a tagged method on one object writes, resolved once per object (see 'mutates')."""
 
-    owner_log: "weakref.ref[ChangeLog]"
-    """The change log of the trackable owning the method."""
     writes: tuple[_LogWrite, ...]
     """The arrays the kernels the method names may write, by change log."""
     is_model: bool
@@ -2319,12 +2321,10 @@ def _method_writes(
         }
     )
     logs_items_params = []
-    for log in {owner_log: None, **{log: None for log, _ in written}}:
-        # A call naming none of the items reaches every one of them, whichever items the calls around it name
-        if log._items_args:
-            items_params = tuple((name, i_arg_by_name.get(name, -1)) for name in log._items_args if name in param_names)
-            logs_items_params.append((weakref.ref(log), items_params))
-    return _MethodWrites(weakref.ref(owner_log), tuple(writes), is_model, state_refreshes, tuple(logs_items_params))
+    for log in dict.fromkeys((owner_log, *(log for log, _ in written))):
+        items_params = tuple((name, i_arg_by_name.get(name, -1)) for name in log._items_args if name in param_names)
+        logs_items_params.append((weakref.ref(log), items_params))
+    return _MethodWrites(tuple(writes), is_model, state_refreshes, tuple(logs_items_params))
 
 
 class scoped_kind:
@@ -2433,47 +2433,46 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                     log = log_ref()
                     if log is not None:
                         log._refresh_state(log._state_refreshes[state_refresh_idx])
-            writes = method_writes.writes
             # The arrays the launches of the call write are recorded as they launch, so that the derived arrays a later
             # launch of the call computes stay fresh. A call launching no kernel writing a change log took the path
             # writing its arrays through zero-copy views, whose writes the kernels it names stand for as it returns.
-            writes = [(log, write) for write in writes if (log := write.log()) is not None]
-            n_recorded_launches = [log._n_recorded_launches for log, _ in writes]
-            # The change logs written and that of the trackable, whose subscribers the outermost tagged call of each
-            # calls back once with every category recorded in between, by launches and restores included.
-            logs_outermost = []
-            for log in [method_writes.owner_log(), *[write_log for write_log, _ in writes]]:
-                if log is not None and not log._is_mutating:
-                    log._is_mutating = True
-                    log._mutation_changes.clear()
-                    logs_outermost.append(log)
+            writes = [
+                (log, write, log._n_recorded_launches)
+                for write in method_writes.writes
+                if (log := write.log()) is not None
+            ]
             n_args = len(args)
             envs_idx = args[i_envs] if 0 <= i_envs < n_args else kwargs.get("envs_idx")
-            # The items a call reaches are named by its arguments, whichever path its writes take, those of the
-            # innermost tagged call standing for the calls around it, recorded once a tracker reports them (see
-            # 'ChangeLog._record')
-            logs_call_items = []
+            # The innermost setter supplies the mask. Only the outermost one notifies subscribers of all the
+            # changes made by nested calls, launches and restores.
+            previous_masks = []
             for log_ref, items_params in method_writes.logs_items_params:
                 log = log_ref()
-                if log is not None and log._is_tracking_item_indices:
-                    logs_call_items.append((log, log._call_items))
-                    items = []
+                if log is None:
+                    continue
+                previous_masks.append((log, log._write_mask))
+                if log._write_mask is None:
+                    log._mutation_changes.clear()
+                items = None
+                if log._is_tracking_item_indices and items_params:
+                    indices = []
                     for name, i_arg in items_params:
                         item_value = args[i_arg] if 0 <= i_arg < n_args else kwargs.get(name)
                         if item_value is not None:
-                            items.append((name, item_value))
-                    log._call_items = tuple(items) or None
+                            indices.append((name, item_value))
+                    items = tuple(indices) or None
+                log._write_mask = ItemsMask(envs_idx, items)
             try:
                 result = method(self, *args, **kwargs)
-                for (log, write), n_records in zip(writes, n_recorded_launches):
+                for log, write, n_records in writes:
                     if log._n_recorded_launches == n_records:
                         log._record_write(write, envs_idx)
             finally:
-                for log in logs_outermost:
-                    log._is_mutating = False
-                for log, call_items in logs_call_items:
-                    log._call_items = call_items
-            for log in logs_outermost:
+                for log, previous_mask in previous_masks:
+                    log._write_mask = previous_mask
+            for log, previous_mask in previous_masks:
+                if previous_mask is not None:
+                    continue
                 for subscriber in log._subscribers:
                     for changed in log._mutation_changes & subscriber.to:
                         subscriber.notify(changed, envs_idx=envs_idx)
