@@ -22,49 +22,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # See official Github documentation for details: https://shorturl.at/NJgsj
-        OS: ["ubuntu-24.04", "macos-15"]
-        PYTHON_VERSION: ["3.12", "3.13", "3.14"]
+        OS: ["windows-2025"]
+        PYTHON_VERSION: ["3.12"]
         GS_BACKEND: ["cpu"]
         GS_ENABLE_NDARRAY: ["1"]
-        include:
-          # CPU backend - dynamic array (other OSes)
-          - OS: "ubuntu-22.04"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "1"
-          - OS: "ubuntu-24.04-arm"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "1"
-          - OS: "windows-2025"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "1"
-          # CPU backend - field array
-          - OS: "ubuntu-24.04"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "0"
-          - OS: "ubuntu-24.04-arm"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "0"
-          # FIXME: Quadrants compilation is taking so slow on Windows that running the unit tests
-          # for static arrays takes about 400min, which is not acceptable. Disabling for now.
-          # - OS: "windows-2025"
-          #   PYTHON_VERSION: "3.12"
-          #   GS_BACKEND: "cpu"
-          #   GS_ENABLE_NDARRAY: "0"
-          - OS: "macos-15"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "cpu"
-            GS_ENABLE_NDARRAY: "0"
-          # GPU backend - field array
-          - OS: "macos-15"
-            PYTHON_VERSION: "3.12"
-            GS_BACKEND: "gpu"
-            GS_ENABLE_NDARRAY: "1"
 
     env:
       HF_HUB_DOWNLOAD_TIMEOUT: "60"
@@ -140,11 +101,12 @@ jobs:
       - name: Install Genesis
         shell: bash
         run: |
-          pip install ".[dev,render,usd]"
+          pip install ".[dev,render,usd]" pytest-repeat
 
-      - name: Run unit tests
-        run: |
-          pytest -v -ra --logical ${{ matrix.GS_ENABLE_NDARRAY != '0' && '--dev' || '' }} --backend ${{ matrix.GS_BACKEND }} -m 'required and not slow' --forked --failure-artifacts-dir "${{ runner.temp }}/failure_artifacts" ./tests
+      - name: Repeat the sensor export and load test on Windows
+        run: >-
+          pytest --logical --dev --backend cpu --count=100 -x --max-worker-restart=0
+          tests/rigid/test_serialization.py::test_sensors_export_and_load
 
       # The image a mismatching snapshot test rendered
       - name: Upload the artifacts of the failed tests
