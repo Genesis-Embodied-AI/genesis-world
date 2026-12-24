@@ -41,7 +41,6 @@ from .base_sensor import (
     func_sensor_link_pose,
     func_sensor_link_vel,
 )
-from .kinematic_tactile import TaxelSample
 from .probe import (
     PROBES,
     ProbesInfo,
@@ -54,8 +53,9 @@ from .tactile_shared import (
     ContactDepthQueryArrayMixin,
     ContactDepthQuerySensorMixin,
     SensorTrees,
-    SpatialCrosstalkArrayMixin,
     SpatialCrosstalkSensorMixin,
+    TaxelSensorArrayMixin,
+    TaxelState,
     ViscoelasticHysteresisArrayMixin,
     build_grid_fft_state,
     get_geoms_mesh,
@@ -320,14 +320,6 @@ class ProximityTaxelInfo(Data, kind=DataKind.CONSTANT):
     density_scale: qd.Tensor = field(float, shape=(SENSORS, ENVS))
 
 
-class ProximityTaxelState(Data, kind=DataKind.STATE):
-    """Ground-truth and measured taxel timelines plus measured signal amplitude for debug contact markers."""
-
-    ground_truth_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
-    measured_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
-    taxel_signal: qd.Tensor = field(float, shape=(PROBES, ENVS), kind=DataKind.DERIVED)
-
-
 class ElastomerState(Data, kind=DataKind.STATE):
     """Ground-truth 3D marker displacement timeline of an elastomer taxel array."""
 
@@ -411,8 +403,7 @@ class ProximityPoints:
                     point_pressure = radii[i_r] - dist
                     if point_pressure > 0.0:
                         pressure[i_r] = pressure[i_r] + point_pressure
-                        for i in qd.static(range(3)):
-                            moment[i_r, i] = moment[i_r, i] + point_pressure * offset_link[i]
+                        moment[i_r, :] = moment[i_r, :] + point_pressure * offset_link
                 self.sums.pressure[i_query, i_b] = pressure
                 self.sums.moment[i_query, i_b] = moment
         return bound
@@ -424,7 +415,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
     i_slot: int,
     rng_seed: int,
     rng_step: qd.Tensor,
-    proximity_state: ProximityTaxelState,
+    taxel_state: TaxelState,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
     probes_info: ProbesInfo,
@@ -434,9 +425,9 @@ def _kernel_point_cloud_proximity_taxel_bvh(
     eps: float,
 ):
     total_n_probes = probes_info.positions.shape[0]
-    B = proximity_state.ground_truth_timeline.force.shape[2]
+    B = taxel_state.ground_truth_timeline.force.shape[2]
 
-    for i_p, i_b in qd.ndrange(total_n_probes, B, axes=qd.static(eoa(proximity_state.ground_truth_timeline.force))):
+    for i_p, i_b in qd.ndrange(total_n_probes, B, axes=qd.static(eoa(taxel_state.ground_truth_timeline.force))):
         i_s = probes_info.probes_sensor_idx[i_p]
         i_l_sensor = attachment_info.links_idx[i_s]
         sensor_pos, sensor_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
@@ -447,20 +438,18 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         dens = proximity_info.density_scale[i_s, i_b]
 
         probe_pos_local = probes_info.positions[i_p]
-        probe_pos = sensor_pos + gu.qd_transform_by_quat(probe_pos_local, sensor_quat)
+        probe_pos = gu.qd_transform_by_trans_quat(probe_pos_local, sensor_pos, sensor_quat)
         v_tax, sensor_ang = func_sensor_link_vel(i_l_sensor, i_b, probe_pos, dyn_state.links)
 
         normal_local = probes_info.normals[i_p]
         normal_world = gu.qd_transform_by_quat(normal_local, sensor_quat)
-        normal_norm = qd.sqrt(normal_world.dot(normal_world)) + eps
+        normal_norm = normal_world.norm() + eps
         normal = normal_world / normal_norm
 
         radius_gt = probes_info.radii[i_p]
-        probe_radius_noise = probes_info.radii_noise[i_p]
-        has_noised_radius = probe_radius_noise > eps
-        radius_m = radius_gt
-        if has_noised_radius:
-            radius_m = func_noised_probe_radius(i_p, i_b, radius_gt, probe_radius_noise, rng_seed, rng_step[i_b], eps)
+        radius_m = func_noised_probe_radius(
+            i_p, i_b, radius_gt, probes_info.radii_noise[i_p], rng_seed, rng_step[i_b], eps
+        )
 
         pressure_sum = qd.Vector.zero(gs.qd_float, 2)
         omega_w = qd.Vector.zero(gs.qd_float, 2)
@@ -499,61 +488,33 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             pressure = proximity_query.sums.pressure[i_p, i_b]
             moment = proximity_query.sums.moment[i_p, i_b]
             for i_r in qd.static(range(2)):
-                moment_world = gu.qd_transform_by_quat(
-                    qd.Vector([moment[i_r, 0], moment[i_r, 1], moment[i_r, 2]]), track_quat
-                )
+                moment_world = gu.qd_transform_by_quat(moment[i_r, :], track_quat)
                 pressure_vel_rel = pressure[i_r] * v_rel0 + track_ang.cross(moment_world)
                 pressure_vel_t = pressure_vel_rel - normal * pressure_vel_rel.dot(normal)
                 pressure_sum[i_r] = pressure_sum[i_r] + pressure[i_r]
                 omega_w[i_r] = omega_w[i_r] + pressure[i_r] * omega_c
-                for i in qd.static(range(3)):
-                    pressure_vel_sum[i_r, i] = pressure_vel_sum[i_r, i] + pressure_vel_t[i]
-        pressure_sum_gt, pressure_sum_m = pressure_sum[0], pressure_sum[1]
-        omega_w_gt, omega_w_m = omega_w[0], omega_w[1]
-        pressure_vel_sum_gt = qd.Vector([pressure_vel_sum[0, 0], pressure_vel_sum[0, 1], pressure_vel_sum[0, 2]])
-        pressure_vel_sum_m = qd.Vector([pressure_vel_sum[1, 0], pressure_vel_sum[1, 1], pressure_vel_sum[1, 2]])
+                pressure_vel_sum[i_r, :] = pressure_vel_sum[i_r, :] + pressure_vel_t
 
-        # Penetration-weighted average of the spin rate over contacts; the per-probe gain cancels in the ratio, so
-        # this uses the pre-gain accumulators.
-        omega_n_gt = gs.qd_float(0.0)
-        if pressure_sum_gt > eps:
-            omega_n_gt = omega_w_gt / pressure_sum_gt
-        omega_n_m = gs.qd_float(0.0)
-        if pressure_sum_m > eps:
-            omega_n_m = omega_w_m / pressure_sum_m
-
-        # Apply the per-(env, probe) gain to the measured accumulators; force is linear in them, so this scales it.
-        gain_m = probes_info.gains[i_p, i_b]
-        pressure_sum_m_gained = pressure_sum_m * gain_m
-        pressure_vel_sum_m_gained = pressure_vel_sum_m * gain_m
-
-        proximity_state.taxel_signal[i_p, i_b] = pressure_sum_m_gained
-
-        # Lever arm from the sensor link origin to the taxel, in world frame.
+        # Both radii see the same spring and shear law. Gain scales the measured force, but cancels
+        # from the penetration-weighted average spin that gives the twisting moment.
         lever_world = probe_pos - sensor_pos
-
-        force_world_gt = stiffness_i * dens * pressure_sum_gt * normal
-        if shear_coupling_i > eps:
-            force_world_gt = force_world_gt + shear_coupling_i * dens * pressure_vel_sum_gt
-        torque_world_gt = lever_world.cross(force_world_gt) - normal * (twist_scalar_i * omega_n_gt)
-
-        force_world_measured = stiffness_i * dens * pressure_sum_m_gained * normal
-        if shear_coupling_i > eps:
-            force_world_measured = force_world_measured + shear_coupling_i * dens * pressure_vel_sum_m_gained
-        torque_world_measured = lever_world.cross(force_world_measured) - normal * (twist_scalar_i * omega_n_m)
-
-        proximity_state.ground_truth_timeline.force[i_slot, i_p, i_b] = gu.qd_inv_transform_by_quat(
-            force_world_gt, sensor_quat
-        )
-        proximity_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = gu.qd_inv_transform_by_quat(
-            torque_world_gt, sensor_quat
-        )
-        proximity_state.measured_timeline.force[i_slot, i_p, i_b] = gu.qd_inv_transform_by_quat(
-            force_world_measured, sensor_quat
-        )
-        proximity_state.measured_timeline.torque[i_slot, i_p, i_b] = gu.qd_inv_transform_by_quat(
-            torque_world_measured, sensor_quat
-        )
+        for i_r in range(2):
+            omega_n = 0.0
+            if pressure_sum[i_r] > eps:
+                omega_n = omega_w[i_r] / pressure_sum[i_r]
+            gain = 1.0 if i_r == 0 else probes_info.gains[i_p, i_b]
+            force_world = stiffness_i * dens * (pressure_sum[i_r] * gain) * normal
+            if shear_coupling_i > eps:
+                force_world = force_world + shear_coupling_i * dens * (pressure_vel_sum[i_r, :] * gain)
+            torque_world = lever_world.cross(force_world) - normal * (twist_scalar_i * omega_n)
+            force = gu.qd_inv_transform_by_quat(force_world, sensor_quat)
+            torque = gu.qd_inv_transform_by_quat(torque_world, sensor_quat)
+            if i_r == 0:
+                taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = force
+                taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = torque
+            else:
+                taxel_state.measured_timeline.force[i_slot, i_p, i_b] = force
+                taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque
 
 
 class PointCloudTactileArrayMixin:
@@ -680,28 +641,13 @@ class ProximityTaxelReturnType(NamedTuple):
 
 
 class ProximityTaxelSensorArray(
-    ViscoelasticHysteresisArrayMixin,
-    SpatialCrosstalkArrayMixin,
+    TaxelSensorArrayMixin,
     PointCloudTactileArrayMixin,
     ProbesWithNormalSensorArrayMixin,
     RigidSensorArrayMixin,
     SimpleSensorArray[ProximityTaxelOptions, ProximityTaxelReturnType],
 ):
     """Array of spherical point-cloud taxels: per-taxel force and torque in link-local frame vs tracked meshes."""
-
-    is_checkpointable: bool = True
-
-    def _build_field_storage(self):
-        self.proximity_state = ProximityTaxelState(
-            sizes={
-                "timeline_depth": self._tl_depth,
-                "probes": self._intermediate_layouts[0].total_count,
-                "envs": self.n_envs_,
-            }
-        )
-        gt = self.proximity_state.ground_truth_timeline
-        m = self.proximity_state.measured_timeline
-        return (None, None), (gt.force, gt.torque), (m.force, m.torque)
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -726,20 +672,10 @@ class ProximityTaxelSensorArray(
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         yield from iter_data(self, "proximity_info")
-        # Timeline fields are already yielded via SensorArray.data.
-        for item in iter_data(self, "proximity_state"):
-            if item.name == "proximity_state.taxel_signal":
-                yield item
 
     def _get_field_specs(self, sensor: Sensor) -> ProximityTaxelReturnType:
         spec = FieldSpec((*sensor._probe_layout_shape, 3), elem_ndim=1)
         return ProximityTaxelReturnType(force=spec, torque=spec)
-
-    def reset(self, envs_idx: IndexType | None = None) -> None:
-        super().reset(envs_idx)
-        self._fill_qd_field(self.proximity_state.taxel_signal, envs_idx, 0.0)
-        if gs.use_zerocopy and gs.backend == gs.metal:
-            torch.mps.synchronize()
 
     def _update_current_timestep_data(
         self, ground_truth_slot_0: ProximityTaxelReturnType, measured_slot_0: ProximityTaxelReturnType
@@ -749,7 +685,7 @@ class ProximityTaxelSensorArray(
             i_slot,
             self._rng_seed,
             self._step_counters.rng_step,
-            self.proximity_state,
+            self.taxel_state,
             self.solver.dyn_state,
             self.attachment_info,
             self.probes_info,
@@ -758,27 +694,7 @@ class ProximityTaxelSensorArray(
             self.proximity_query,
             eps=gs.EPS,
         )
-        if gs.use_zerocopy:
-            if gs.backend == gs.metal:
-                qd.sync()
-        else:
-            for raw, leaf in zip(self._gt_tl_raws, ground_truth_slot_0):
-                leaf.copy_(qd_to_torch(raw, None, i_slot, keepdim=False, transpose=True))
-            for raw, leaf in zip(self._m_tl_raws, measured_slot_0):
-                leaf.copy_(qd_to_torch(raw, None, i_slot, keepdim=False, transpose=True))
-
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
-        if not markers:
-            self._debug_probes_sel, _ = self._resolve_probes_sel(tuple(self._debug_sensors_idx))
-        taxel_signal = qd_to_torch(self.proximity_state.taxel_signal, envs_idx, self._debug_probes_sel, transpose=True)
-        # The forces follow the configuration and the relative velocities
-        invalidated_by = {
-            self.solver: (StateChange.GEOMETRY, StateChange.DYNAMICS),
-            self: (StateChange.MODEL,),
-        }
-        return self._update_probes_markers(
-            markers, envs_idx, is_contact=taxel_signal >= gs.EPS, invalidated_by=invalidated_by
-        )
+        self._read_probe_timelines(ground_truth_slot_0, measured_slot_0)
 
 
 class ProximityTaxelSensor(

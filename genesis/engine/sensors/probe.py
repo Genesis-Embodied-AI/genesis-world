@@ -214,6 +214,18 @@ class ProbeSensorArrayMixin:
             )
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
+    def _read_probe_timelines(
+        self, ground_truth: torch.Tensor | tuple[torch.Tensor, ...], measured: torch.Tensor | tuple[torch.Tensor, ...]
+    ) -> None:
+        """Make both slots written by the probe kernel available to the Torch transforms."""
+        if gs.use_zerocopy:
+            if gs.backend == gs.metal:
+                qd.sync()
+            return
+        for fields, values in ((self._gt_tl_raws, ground_truth), (self._m_tl_raws, measured)):
+            for raw, value in zip(fields, self._unwrap(values), strict=True):
+                value.copy_(qd_to_torch(raw, None, self._tl_cursor.idx, keepdim=False, transpose=True))
+
     def _resolve_probes_sel(self, resolved_sensors: tuple[int, ...]) -> tuple[slice | list[int], int]:
         sel, total = _select_layout_elems(self._intermediate_layouts[0], resolved_sensors)
         return slice(0, 0) if sel is None else sel, total

@@ -186,11 +186,7 @@ def _func_surface_distance_probe_bvh(
         probe_pos = gu.qd_transform_by_trans_quat(probes_info.positions[i_p], link_pos, link_quat)
 
         radius_gt = probes_info.radii[i_p]
-        radius_m = radius_gt
-        if probes_info.radii_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(
-                i_p, i_b, radius_gt, probes_info.radii_noise[i_p], rng_seed, rng_step, eps
-            )
+        radius_m = func_noised_probe_radius(i_p, i_b, radius_gt, probes_info.radii_noise[i_p], rng_seed, rng_step, eps)
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_pos
@@ -400,7 +396,6 @@ class SurfaceDistanceProbeSensorArray(
         super().step()
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
-        i_slot = self._tl_cursor.idx
         _kernel_surface_distance_probe_bvh(
             self._rng_seed,
             self.surface_state,
@@ -412,16 +407,7 @@ class SurfaceDistanceProbeSensorArray(
             self.bvh.closest_query,
             eps=gs.EPS,
         )
-        if gs.use_zerocopy:
-            if gs.backend == gs.metal:
-                qd.sync()
-        else:
-            ground_truth_slot_0.copy_(
-                qd_to_torch(self.surface_state.ground_truth_timeline, None, i_slot, keepdim=False, transpose=True)
-            )
-            measured_slot_0.copy_(
-                qd_to_torch(self.surface_state.measured_timeline, None, i_slot, keepdim=False, transpose=True)
-            )
+        self._read_probe_timelines(ground_truth_slot_0, measured_slot_0)
 
     def get_nearest_points(
         self,

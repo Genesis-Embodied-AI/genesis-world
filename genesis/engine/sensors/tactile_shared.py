@@ -1,6 +1,6 @@
+import dataclasses
 import math
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -12,12 +12,16 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.bvh import BVHPackedTrees, build_packed_bvh
+from genesis.engine.render_context import Shape
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin, SensorOptions
 from genesis.typing import IndexType
-from genesis.utils.data import ArrayItem, ConfigItem, DataItem, DataKind, opt_in
+from genesis.utils.data import ENVS, ArrayItem, ConfigItem, Data, DataItem, DataKind, field, opt_in
 from genesis.utils.misc import gaussian_crosstalk_kernel, indices_to_mask
 from genesis.utils.sdf import SDFInfo
 
+from .base_sensor import TIMELINE_DEPTH
+from .probe import PROBES
 from .raycaster import RaycastContext
 
 if TYPE_CHECKING:
@@ -72,7 +76,7 @@ def get_geoms_mesh(link, prefer_visual: bool) -> list[tuple[object, np.ndarray, 
     return geoms_mesh
 
 
-@dataclass(eq=True, kw_only=False, frozen=True)
+@dataclasses.dataclass(frozen=True)
 class SensorTrees:
     """The trees of the sensors of a class, as one traversal-kernel argument (see BVHMetadata)."""
 
@@ -82,7 +86,7 @@ class SensorTrees:
     trees: BVHPackedTrees
 
 
-@dataclass
+@dataclasses.dataclass
 class BVHMetadata:
     """
     The trees over the static elements of one sensor class, each over the elements of a tracked link in its local frame.
@@ -94,12 +98,12 @@ class BVHMetadata:
     Per-sensor slice into the trees: ``trees[sensors_tree_start[s] : sensors_tree_start[s] + sensors_n_trees[s]]``
     """
 
-    _sensors_tree_start_list: list[int] = field(default_factory=list)
-    _sensors_n_trees_list: list[int] = field(default_factory=list)
-    _trees_link_idx_list: list[int] = field(default_factory=list)
+    _sensors_tree_start_list: list[int] = dataclasses.field(default_factory=list)
+    _sensors_n_trees_list: list[int] = dataclasses.field(default_factory=list)
+    _trees_link_idx_list: list[int] = dataclasses.field(default_factory=list)
     # The boxes of the elements of every tree in the order of the rows of the payload tables, until the trees are built
-    trees_aabb_min: list[np.ndarray] = field(default_factory=list)
-    trees_aabb_max: list[np.ndarray] = field(default_factory=list)
+    trees_aabb_min: list[np.ndarray] = dataclasses.field(default_factory=list)
+    trees_aabb_max: list[np.ndarray] = dataclasses.field(default_factory=list)
     # Materialized tensors and traversal-kernel argument, built once all sensors have been appended
     sensors_tree_start: torch.Tensor | None = None
     sensors_n_trees: torch.Tensor | None = None
@@ -607,3 +611,46 @@ class SpatialCrosstalkSensorMixin:
                     f"{sensor_name} crosstalk grid is not strictly regular (uniform spacing, uniform normals, "
                     "orthogonal tangents); crosstalk will use averaged spacing and normal as a best-fit approximation."
                 )
+
+
+class TaxelSample(Data):
+    """Force and torque 3-vectors of a taxel array."""
+
+    force: qd.Tensor = field((float, 3))
+    torque: qd.Tensor = field((float, 3))
+
+
+class TaxelState(Data, kind=DataKind.STATE):
+    """Ground-truth and measured force and torque timelines shared by both taxel models."""
+
+    ground_truth_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
+    measured_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
+
+
+class TaxelSensorArrayMixin(ViscoelasticHysteresisArrayMixin, SpatialCrosstalkArrayMixin):
+    """Use the ground-truth force for contact markers, including immediately after a state restore."""
+
+    is_checkpointable: bool = True
+
+    def _build_field_storage(self):
+        self.taxel_state = TaxelState(
+            sizes={
+                "timeline_depth": self._tl_depth,
+                "probes": self._intermediate_layouts[0].total_count,
+                "envs": self.n_envs_,
+            }
+        )
+        gt = self.taxel_state.ground_truth_timeline
+        m = self.taxel_state.measured_timeline
+        return (None, None), (gt.force, gt.torque), (m.force, m.torque)
+
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
+        force = self.read(self._debug_sensors_idx, envs_idx, is_ground_truth=True, copy=None).force
+        # The forces follow the contacts and the poses of the configuration, and the relative velocities
+        invalidated_by = {
+            self.solver: (StateChange.GEOMETRY, StateChange.DYNAMICS),
+            self: (StateChange.MODEL,),
+        }
+        return self._update_probes_markers(
+            markers, envs_idx, is_contact=torch.linalg.norm(force, dim=-1) >= gs.EPS, invalidated_by=invalidated_by
+        )
