@@ -702,17 +702,17 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     pitch in the same units as ``sigma`` (a scalar, or ``(row_spacing, col_spacing)`` for an anisotropic grid);
     default ``1.0`` measures ``sigma`` in taxel cells.
     """
-    if n_rows % 2 == 0 or n_cols % 2 == 0:
-        raise_exception(
-            f"gaussian_crosstalk_kernel requires odd n_rows, n_cols (center tap); got ({n_rows}, {n_cols})."
-        )
-    if sigma <= 0.0:
-        raise_exception(f"gaussian_crosstalk_kernel requires sigma > 0; got {sigma}.")
+    if not all(isinstance(n, numbers.Integral) and n > 0 and n % 2 for n in (n_rows, n_cols)):
+        raise_exception(f"Gaussian kernel dimensions must be positive odd integers. Got ({n_rows}, {n_cols}).")
+    if not math.isfinite(sigma) or sigma <= 0.0:
+        raise_exception(f"Gaussian kernel sigma must be finite and positive. Got {sigma}.")
     s_row, s_col = (spacing, spacing) if isinstance(spacing, numbers.Number) else spacing
+    if not (math.isfinite(s_row) and math.isfinite(s_col)):
+        raise_exception(f"Gaussian kernel spacing must be finite. Got {spacing}.")
     rows = (np.arange(n_rows, dtype=float) - n_rows // 2) * s_row
     cols = (np.arange(n_cols, dtype=float) - n_cols // 2) * s_col
-    g_row = np.exp(-(rows**2) / (2.0 * sigma**2))
-    g_col = np.exp(-(cols**2) / (2.0 * sigma**2))
+    g_row = np.exp(-0.5 * (rows / sigma) ** 2)
+    g_col = np.exp(-0.5 * (cols / sigma) ** 2)
     kernel = np.outer(g_row, g_col)
     return kernel / kernel.sum()
 

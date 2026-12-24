@@ -476,11 +476,13 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         # Both radii see the same spring and shear law. Gain scales the measured force, but cancels
         # from the penetration-weighted average spin that gives the twisting moment.
         lever_world = probe_pos - sensor_pos
-        for i_r in range(2):
+        probe_gain = probes_info.gains[i_p, i_b]
+        is_measured_equal_gt = radius_m == radius_gt and probe_gain == 1.0
+        for i_r in range(1 if is_measured_equal_gt else 2):
             omega_n = 0.0
             if pressure_sum[i_r] > eps:
                 omega_n = omega_w[i_r] / pressure_sum[i_r]
-            gain = 1.0 if i_r == 0 else probes_info.gains[i_p, i_b]
+            gain = 1.0 if i_r == 0 else probe_gain
             force_world = stiffness_i * dens * (pressure_sum[i_r] * gain) * normal
             if shear_coupling_i > eps:
                 force_world = force_world + shear_coupling_i * dens * (pressure_vel_sum[i_r, :] * gain)
@@ -490,7 +492,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             if i_r == 0:
                 taxel_state.ground_truth_timeline.force[i_slot, i_p, i_b] = force
                 taxel_state.ground_truth_timeline.torque[i_slot, i_p, i_b] = torque
-            else:
+            if i_r == 1 or is_measured_equal_gt:
                 taxel_state.measured_timeline.force[i_slot, i_p, i_b] = force
                 taxel_state.measured_timeline.torque[i_slot, i_p, i_b] = torque
 

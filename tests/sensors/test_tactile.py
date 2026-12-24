@@ -1,3 +1,4 @@
+from functools import partial
 from itertools import product
 
 import numpy as np
@@ -951,279 +952,126 @@ def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
 
 
 @pytest.mark.required
-def test_kinematic_taxel_crosstalk(show_viewer):
-    # Crosstalk smears the measured force across grid neighbors (GT unchanged) and preserves total normal force,
-    # whether configured via a Gaussian (crosstalk_strength/sigma) or an explicit per-group kernel.
-    # crosstalk_strength=0 and an identity kernel are both the exact no-crosstalk path, and a grid layout matches a
-    # flat one at the same probes.
+def test_taxel_crosstalk(show_viewer, tol):
+    # Both sensor models observe the same localized indentation. Crosstalk redistributes the measured force
+    # over neighboring probes without changing the ground truth.
     BOX_SIZE = 0.2
-    PROBE_RADIUS = 0.02
-    SPACING = 0.03
     SPHERE_RADIUS = 0.025
-    BOX_BOTTOM_Z = 0.05
-    CROSSTALK_STRENGTH = 0.6
-    CROSSTALK_SIGMA = SPACING
-    BLUR_KERNEL = [[0.03, 0.07, 0.03], [0.07, 0.60, 0.07], [0.03, 0.07, 0.03]]  # sums to 1 (conservative)
-    IDENTITY_KERNEL = [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]
-
-    ny, nx = 5, 5
-    grid_positions = np.zeros((ny, nx, 3), dtype=gs.np_float)
-    for i_y in range(ny):
-        for i_x in range(nx):
-            grid_positions[i_y, i_x] = ((i_x - 2) * SPACING, (i_y - 2) * SPACING, BOX_SIZE / 2)
+    SPACING = 0.03
+    SIDE = 5
+    CENTER = SIDE // 2
+    BLUR = ((0.03, 0.07, 0.03), (0.07, 0.60, 0.07), (0.03, 0.07, 0.03))
+    IDENTITY = ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0))
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
-        ),
-        show_viewer=show_viewer,
+        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)), show_viewer=show_viewer, show_FPS=False
     )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
-            pos=(0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE / 2),
-            fixed=True,
-        )
-    )
-    sphere = scene.add_entity(
-        gs.morphs.Sphere(
-            radius=SPHERE_RADIUS,
-            pos=(0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE + SPHERE_RADIUS - 0.010),
-            fixed=False,
-        )
+    box = scene.add_entity(gs.morphs.Box(size=(BOX_SIZE,) * 3, pos=(0.0, 0.0, BOX_SIZE / 2), fixed=True))
+    scene.add_entity(
+        gs.morphs.Sphere(radius=SPHERE_RADIUS, pos=(0.0, 0.0, BOX_SIZE + SPHERE_RADIUS - 0.01)), name="sphere"
     )
 
-    common = dict(
-        probe_radius=PROBE_RADIUS,
+    axis = (np.arange(SIDE) - CENTER) * SPACING
+    grid = np.empty((SIDE, SIDE, 3), dtype=gs.np_float)
+    grid[..., 0] = axis
+    grid[..., 1] = axis[:, None]
+    grid[..., 2] = BOX_SIZE / 2
+    kinematic = partial(
+        gs.sensors.KinematicTaxel,
+        probe_local_pos=grid,
+        probe_radius=0.02,
         normal_stiffness=100.0,
         normal_damping=0.0,
         shear_scalar=0.0,
         twist_scalar=0.0,
     )
-    plain = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            **common,
-        )
-    )
-    crosstalk = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_strength=CROSSTALK_STRENGTH,
-            crosstalk_sigma=CROSSTALK_SIGMA,
-            **common,
-        )
-    )
-    # crosstalk_strength=0 must reproduce the no-crosstalk path exactly, even with a non-zero sigma.
-    crosstalk_off = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_strength=0.0,
-            crosstalk_sigma=0.05,
-            **common,
-        )
-    )
-    # Same probes laid out flat: per-probe GT must match the grid layout.
-    flat = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.reshape(-1, 3).tolist(),
-            **common,
-        )
-    )
-    ck_id = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_kernel=IDENTITY_KERNEL,
-            **common,
-        )
-    )
-    ck_blur = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_kernel=BLUR_KERNEL,
-            **common,
-        )
-    )
-    ck_normal = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_kernel=[BLUR_KERNEL, IDENTITY_KERNEL],
-            **common,
-        )
-    )
-    ck_shear = box.add_sensor(
-        gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(),
-            crosstalk_kernel=[IDENTITY_KERNEL, BLUR_KERNEL],
-            **common,
-        )
-    )
-
-    scene.build(n_envs=0)
-    sphere.set_pos((0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE + SPHERE_RADIUS - 0.010))
-    scene.step()
-
-    plain_meas_force = plain.read().force
-    crosstalk_meas_force = crosstalk.read().force
-    plain_gt_force = plain.read_ground_truth().force
-    crosstalk_gt_force = crosstalk.read_ground_truth().force
-
-    # GT branch is untouched by crosstalk.
-    assert_allclose(crosstalk_gt_force, plain_gt_force, tol=gs.EPS)
-
-    # Plain measured equals GT (no transforms enabled on plain sensor).
-    assert_allclose(plain_meas_force, plain_gt_force, tol=gs.EPS)
-
-    plain_force_mag = torch.linalg.norm(plain_meas_force, dim=-1)
-    i_y_c, i_x_c = (plain_force_mag == plain_force_mag.max()).nonzero(as_tuple=False)[0].tolist()
-    assert (i_y_c, i_x_c) == (ny // 2, nx // 2)
-
-    crosstalk_force_mag = torch.linalg.norm(crosstalk_meas_force, dim=-1)
-    # Center magnitude on crosstalk sensor is reduced vs plain (energy redistributed).
-    assert crosstalk_force_mag[i_y_c, i_x_c] < plain_force_mag[i_y_c, i_x_c]
-    # A probe outside the contact patch (2 spacings from center) was ~zero on plain; crosstalk leaks force there.
-    plain_far = plain_force_mag[0, 0].item()
-    crosstalk_far = crosstalk_force_mag[0, 0].item()
-    assert plain_far < 1e-4, f"far probe should be ~zero on plain sensor (got {plain_far})"
-    assert crosstalk_far > 1e-4, f"far probe should pick up crosstalk leakage (got {crosstalk_far})"
-
-    # Total Fz across the grid is preserved up to Gaussian-tail leakage past the output slice boundary.
-    plain_total_fz = plain_meas_force[..., 2].sum().item()
-    crosstalk_total_fz = crosstalk_meas_force[..., 2].sum().item()
-    assert np.isclose(plain_total_fz, crosstalk_total_fz, rtol=5e-2, atol=1e-5), (
-        f"plain={plain_total_fz}, crosstalk={crosstalk_total_fz}"
-    )
-
-    # crosstalk_strength=0 is the exact no-crosstalk path (even with a non-zero sigma).
-    assert_allclose(crosstalk_off.read().force, plain_meas_force, tol=gs.EPS)
-    assert_allclose(crosstalk_off.read().torque, plain.read().torque, tol=gs.EPS)
-
-    # A grid layout produces the same per-probe GT as a flat layout at the identical positions.
-    flat_gt = flat.read_ground_truth()
-    assert_allclose(plain_gt_force.reshape(-1, 3), flat_gt.force, tol=gs.EPS)
-    assert_allclose(plain.read_ground_truth().torque.reshape(-1, 3), flat_gt.torque, tol=gs.EPS)
-
-    plain_fz = plain_meas_force[..., 2]
-
-    # An identity kernel is an exact no-op, and crosstalk never touches the GT branch.
-    assert_allclose(ck_id.read().force, plain_meas_force, tol=1e-6)
-    assert_allclose(ck_blur.read_ground_truth().force, plain_gt_force, tol=gs.EPS)
-
-    # The (N, M) blur reduces the contact peak and leaks force to probes that read ~zero on the plain sensor.
-    plain_zero = plain_force_mag < 1e-4
-    assert plain_zero.any()
-    blur_mag = torch.linalg.norm(ck_blur.read().force, dim=-1)
-    assert blur_mag[2, 2] < plain_force_mag[2, 2]
-    assert (blur_mag[plain_zero] > 1e-4).any()
-    assert np.isclose(plain_fz.sum().item(), ck_blur.read().force[..., 2].sum().item(), rtol=5e-2, atol=1e-5)
-
-    # 2-group [normal, shear]: contact force is pure normal (Fz), so the normal kernel governs it. A normal-blur
-    # spreads Fz (peak down, leaks into previously-zero probes); a shear-blur leaves Fz identical (the shear
-    # component is ~zero here).
-    normal_fz = ck_normal.read().force[..., 2]
-    shear_fz = ck_shear.read().force[..., 2]
-    assert normal_fz[2, 2].abs() < plain_fz[2, 2].abs()
-    assert (normal_fz.abs()[plain_zero] > 1e-4).any()
-    assert_allclose(shear_fz, plain_fz, tol=1e-6)
-
-
-@pytest.mark.required
-def test_gaussian_crosstalk_kernel_helper():
-    # gaussian_crosstalk_kernel: L1-normalized (conservative), symmetric, center-peaked, rejects even dims.
-    kernel = gaussian_crosstalk_kernel(5, 5, sigma=1.0)
-    assert kernel.shape == (5, 5)
-    assert np.isclose(kernel.sum(), 1.0)
-    assert np.allclose(kernel, kernel.T)  # isotropic on a square grid -> symmetric
-    assert kernel[2, 2] == kernel.max()  # center is the self (peak) tap
-    assert kernel[2, 2] < 1.0  # a conservative kernel shares the peak with neighbors (center < 1)
-    assert gaussian_crosstalk_kernel(5, 5, sigma=2.0)[2, 2] < kernel[2, 2]  # wider sigma spreads more
-    # anisotropic pitch: a larger step on the row axis makes row neighbors lighter than column neighbors.
-    kernel_aniso = gaussian_crosstalk_kernel(5, 5, sigma=1.0, spacing=(2.0, 1.0))
-    assert kernel_aniso[1, 2] < kernel_aniso[2, 1]
-    for bad in [(4, 5), (5, 4)]:
-        with pytest.raises(Exception):
-            gaussian_crosstalk_kernel(*bad, sigma=1.0)
-
-
-@pytest.mark.required
-def test_proximity_taxel_crosstalk(show_viewer):
-    # ProximityTaxel crosstalk smears the measured force across grid neighbors (peak down, leakage) with GT untouched.
-    BOX_SIZE = 0.2
-    SPACING = 0.03
-    SPHERE_RADIUS = 0.03
-    BOX_BOTTOM_Z = 0.05
-    PROBE_RADIUS = 0.04
-
-    ny, nx = 5, 5
-    grid_positions = np.zeros((ny, nx, 3), dtype=gs.np_float)
-    for i_y in range(ny):
-        for i_x in range(nx):
-            grid_positions[i_y, i_x] = ((i_x - 2) * SPACING, (i_y - 2) * SPACING, BOX_SIZE / 2)
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
-        ),
-        show_viewer=show_viewer,
-    )
-    box = scene.add_entity(
-        gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
-            pos=(0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE / 2),
-            fixed=True,
-        )
-    )
-    sphere = scene.add_entity(
-        gs.morphs.Sphere(
-            radius=SPHERE_RADIUS,
-            pos=(0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE + SPHERE_RADIUS - 0.012),
-            fixed=True,
-        ),
-        name="sphere",
-    )
-    common = dict(
-        probe_local_pos=grid_positions.tolist(),
+    proximity = partial(
+        gs.sensors.ProximityTaxel,
+        probe_local_pos=grid,
         probe_local_normal=(0.0, 0.0, 1.0),
-        probe_radius=PROBE_RADIUS,
+        probe_radius=0.04,
         track_link_idx=gs.indices.Entity.named("sphere"),
         n_sample_points=3000,
         stiffness=100.0,
         shear_coupling=0.0,
     )
-    plain = box.add_sensor(
-        gs.sensors.ProximityTaxel(
-            **common,
-        )
-    )
-    crosstalk = box.add_sensor(
-        gs.sensors.ProximityTaxel(
-            crosstalk_kernel=[[0.03, 0.07, 0.03], [0.07, 0.60, 0.07], [0.03, 0.07, 0.03]],
-            **common,
-        )
-    )
+    plain = box.add_sensor(kinematic())
+    blurred = box.add_sensor(kinematic(crosstalk_kernel=BLUR))
+    point_cloud = box.add_sensor(proximity())
+    blurred_point_cloud = box.add_sensor(proximity(crosstalk_kernel=BLUR))
+    gaussian = box.add_sensor(kinematic(crosstalk_strength=0.6, crosstalk_sigma=SPACING))
+    disabled = box.add_sensor(kinematic(crosstalk_strength=0.0, crosstalk_sigma=0.05))
+    flat = box.add_sensor(kinematic(probe_local_pos=grid.reshape(-1, 3)))
+    identity = box.add_sensor(kinematic(crosstalk_kernel=IDENTITY))
+    normal = box.add_sensor(kinematic(crosstalk_kernel=(BLUR, IDENTITY)))
+    shear = box.add_sensor(kinematic(crosstalk_kernel=(IDENTITY, BLUR)))
 
-    scene.build(n_envs=0)
+    scene.build()
     scene.step()
 
-    plain_f = plain.read().force
-    plain_mag = torch.linalg.norm(plain_f, dim=-1)
-    # The localized sphere indent must give a peaked field with some ~zero probes, else there is nothing to smear.
-    i_y_c, i_x_c = (plain_mag == plain_mag.max()).nonzero(as_tuple=False)[0].tolist()
-    assert (i_y_c, i_x_c) == (ny // 2, nx // 2)
-    plain_zero = plain_mag < 1e-4
-    assert plain_zero.any()
+    for sensor, filtered in ((plain, blurred), (point_cloud, blurred_point_cloud)):
+        force = sensor.read().force
+        assert_equal(force, sensor.read_ground_truth().force)
+        assert_equal(filtered.read_ground_truth().force, force)
+        magnitude = torch.linalg.vector_norm(force, dim=-1)
+        assert magnitude[CENTER, CENTER] == magnitude.max()
+        outside = magnitude < 1e-4
+        assert outside.any()
+        spread = torch.linalg.vector_norm(filtered.read().force, dim=-1)
+        assert spread[CENTER, CENTER] < magnitude[CENTER, CENTER]
+        assert (spread[outside] > 1e-4).any()
 
-    # GT branch untouched; measured peak reduced; previously-zero probes pick up leakage.
-    assert_allclose(crosstalk.read_ground_truth().force, plain.read_ground_truth().force, tol=gs.EPS)
-    ck_mag = torch.linalg.norm(crosstalk.read().force, dim=-1)
-    assert ck_mag[i_y_c, i_x_c] < plain_mag[i_y_c, i_x_c]
-    assert (ck_mag[plain_zero] > 1e-4).any()
+    reading = plain.read()
+    # Zero strength remains a no-op even with a nonzero sigma. A unit center tap has the same effect.
+    for sensor in (disabled, identity):
+        assert_allclose(sensor.read().force, reading.force, tol=tol)
+        assert_allclose(sensor.read().torque, reading.torque, tol=tol)
+    # The same probes in a flat list report the same ground truth as the grid.
+    truth = plain.read_ground_truth()
+    flat_truth = flat.read_ground_truth()
+    assert_equal(flat_truth.force, truth.force.reshape(-1, 3))
+    assert_equal(flat_truth.torque, truth.torque.reshape(-1, 3))
+
+    # The Gaussian tail reaches the corner two spacings away on each axis.
+    magnitude = torch.linalg.vector_norm(reading.force, dim=-1)
+    gaussian_force = gaussian.read().force
+    gaussian_magnitude = torch.linalg.vector_norm(gaussian_force, dim=-1)
+    assert_equal(gaussian.read_ground_truth().force, truth.force)
+    assert gaussian_magnitude[CENTER, CENTER] < magnitude[CENTER, CENTER]
+    assert magnitude[0, 0] < 1e-4 < gaussian_magnitude[0, 0]
+
+    # The finite grid loses at most 5% of the total normal force beyond its edges.
+    normal_force = reading.force[..., 2]
+    blurred_force = blurred.read().force[..., 2]
+    for force_z in (gaussian_force[..., 2], blurred_force):
+        assert_allclose(force_z.sum(), normal_force.sum(), rtol=0.05)
+
+    # Only the normal filter affects a purely normal load. Filtering shear alone leaves it unchanged.
+    assert_allclose(normal.read().force[..., 2], blurred_force, tol=tol)
+    assert_allclose(shear.read().force[..., 2], normal_force, tol=tol)
+
+
+@pytest.mark.required
+def test_gaussian_crosstalk_kernel(tol):
+    kernel = gaussian_crosstalk_kernel(5, 5, sigma=1.0)
+    assert kernel.shape == (5, 5)
+    assert_allclose(kernel.sum(), 1.0, tol=tol)
+    assert_equal(kernel, kernel.T)
+    assert kernel[2, 2] == kernel.max() < 1.0
+    assert gaussian_crosstalk_kernel(5, 5, sigma=2.0)[2, 2] < kernel[2, 2]
+    # Increasing the pitch in one direction reduces the weight of the neighbors along it.
+    anisotropic = gaussian_crosstalk_kernel(5, 5, sigma=1.0, spacing=(2.0, 1.0))
+    assert anisotropic[1, 2] < anisotropic[2, 1]
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    ("n_rows", "n_cols", "sigma"),
+    ((4, 5, 1.0), (5, 4, 1.0), (-1, 5, 1.0), (3, 5, 0.0), (3, 5, np.nan)),
+)
+def test_invalid_gaussian_crosstalk_kernel(n_rows, n_cols, sigma):
+    with pytest.raises(gs.GenesisException):
+        gaussian_crosstalk_kernel(n_rows, n_cols, sigma)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])

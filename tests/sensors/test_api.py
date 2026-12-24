@@ -341,7 +341,7 @@ def test_pipeline_contract(counting_sensor_array, tol):
     # `set_jitter` enables jitter on a sensor built without it, so the ring reservation keys off the delay.
     # `s_late_jitter` holds the class's deepest delay, so its sampling is what wraps if the extra slot is missing.
     s_late_jitter.set_jitter(DT)
-    with pytest.raises(Exception, match="read delay"):
+    with pytest.raises(gs.GenesisException, match="read delay"):
         s_baseline.set_jitter(DT)
 
     n_steps = 8
