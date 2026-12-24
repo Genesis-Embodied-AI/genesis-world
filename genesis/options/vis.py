@@ -312,9 +312,11 @@ class VisOptions(Options):
         one image per rendered environment, stacked along a leading dimension, each drawn from the same viewpoint and
         lit by the lights of its environment, at the cost of one render per environment. Merged, a camera returns one
         image of the whole grid from a viewpoint bound to one environment, which is cheaper and shows the environments
-        next to each other, each lit by its own lights, where some environments may miss some shadows. This is only an
-        option for Rasterizer, and applies to the scene cameras, those showing the debug representation included. Camera
-        sensors and BatchRender always render the environments split. Defaults to False.
+        next to each other, each lit by its own lights. The shadows of a light whose pose varies across the environments
+        get coarser as the square root of their number there, and so do those of a point, spot or area light as soon as
+        ``env_spacing`` moves the environments apart. This is only an option for Rasterizer, and applies to the scene
+        cameras, those showing the debug representation included. Camera sensors and BatchRender always render the
+        environments split. Defaults to False.
     background_color : tuple of float, shape (3,)
         The color of the scene background.
     ambient_light : tuple of float, shape (3,)

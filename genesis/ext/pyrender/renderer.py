@@ -811,9 +811,11 @@ class Renderer:
         defines = {}
 
         if program_flags & ProgramFlags.POINT_SHADOW:
-            vertex_shader = "point_shadow.vert"
+            vertex_shader = "mesh_depth.vert"
             fragment_shader = "mesh_depth.frag"
             geometry_shader = "point_shadow.geom"
+            defines["SHADOW"] = 1
+            defines["POINT_SHADOW"] = 1
             defines["POSITIONED_SHADOW"] = 1
         elif (
             program_flags & ProgramFlags.USE_MATERIAL

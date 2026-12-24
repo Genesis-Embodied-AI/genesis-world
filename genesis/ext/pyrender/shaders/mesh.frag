@@ -8,6 +8,8 @@ struct DirectionalShadow {
     sampler2DShadow shadow_map;
     // The share of each color of the light that transparent surfaces let through, and the depth of the nearest one
     sampler2D transmittance_map;
+    // The place that the map looks at, from which 'light_matrix' takes the frame of the light to the map
+    vec3 center;
     mat4 light_matrix;
 };
 
@@ -96,7 +98,7 @@ uniform SpotShadow spot_lights[MAX_SPOT_LIGHTS];
 // layout of the texels in 'JITRenderer.set_light')
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
-// the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one.
+// the lights of the environment of each instance, and their shadows in the tile of that environment in each map.
 uniform int lights_row;
 // 1 in a pass drawing the environments side by side, which places the lights where each environment is drawn
 uniform float env_offset_scale;
@@ -257,26 +259,45 @@ vec3 compute_brdf(vec3 n, vec3 v, vec3 l,
 
 // Percentage-closer filtering over a 3x3 texel neighborhood. Each tap is one fetch: the sampler compares the reference
 // depth against the four texels around the tap and blends the outcomes bilinearly (see the depth textures in
-// texture.py), the result a fetch of each texel followed by the comparison and the blend in the shader would give.
-float PCF(sampler2DShadow shadow_map, vec3 coords){
+// texture.py), the result a fetch of each texel followed by the comparison and the blend in the shader would give. The
+// taps stay between the bounds of the tile of the environment.
+float PCF(sampler2DShadow shadow_map, vec3 coords, vec2 coords_min, vec2 coords_max){
     vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
     float result = 0.0;
     for(int x=-1; x<=1; x++){
         for(int y=-1; y<=1; y++){
-            result += texture(shadow_map, coords + vec3(vec2(x, y) * texel_size, 0.0));
+            vec2 tap = clamp(coords.xy + vec2(x, y) * texel_size, coords_min, coords_max);
+            result += texture(shadow_map, vec3(tap, coords.z));
         }
     }
     return result / 9.0;
 }
 
-// The share of each color of the light that reaches the fragment past the shadows and through the transparent surfaces
-vec3 directional_visibility(mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, float nl)
+// The share of each color of the light that reaches the fragment past the shadows and through the transparent surfaces.
+// The fragment is given in the frame of the light, and the tile of its environment in the map as its column, its row
+// and the number of tiles along the sides of the map.
+vec3 directional_visibility(
+    mat4 light_matrix, sampler2DShadow shadow_map, sampler2D transmittance_map, vec3 light_to_frag, float nl, vec3 tile
+)
 {
-    vec3 light_coords = (light_matrix * vec4(frag_position, 1.0)).xyz * 0.5 + 0.5;
-    light_coords.z -= max(0.001 * (1.0 - nl), 0.0001);
-    vec4 transmittance = texture(transmittance_map, light_coords.xy);
+    vec3 light_coords = (light_matrix * vec4(light_to_frag, 1.0)).xyz * 0.5 + 0.5;
+    // Every shadow lies within the map (see 'set_light' in jit_render.py)
+    if (any(lessThan(light_coords.xy, vec2(0.0))) || any(greaterThan(light_coords.xy, vec2(1.0)))) {
+        return vec3(1.0);
+    }
+    // The bias covers the depth that the surface spans over the filter, which grows with the size of the texels
+    light_coords.z -= max(0.001 * (1.0 - nl), 0.0001) * tile.z;
+    light_coords.xy = (light_coords.xy + tile.xy) / tile.z;
+    vec2 half_texel = 0.5 / vec2(textureSize(shadow_map, 0));
+    vec2 coords_min = tile.xy / tile.z + half_texel;
+    vec2 coords_max = (tile.xy + 1.0) / tile.z - half_texel;
+    float shadow = PCF(shadow_map, light_coords, coords_min, coords_max);
+    half_texel = 0.5 / vec2(textureSize(transmittance_map, 0));
+    coords_min = tile.xy / tile.z + half_texel;
+    coords_max = (tile.xy + 1.0) / tile.z - half_texel;
+    vec4 transmittance = texture(transmittance_map, clamp(light_coords.xy, coords_min, coords_max));
     vec3 transmitted = light_coords.z > transmittance.a ? transmittance.rgb : vec3(1.0);
-    return (1.0 - PCF(shadow_map, light_coords)) * transmitted;
+    return (1.0 - shadow) * transmitted;
 }
 
 // The weights of 4 texels in a row, for a fragment at the given fraction of the way from the second to the third. The
@@ -314,21 +335,26 @@ float encoded_depth(float inv_dist)
 }
 
 #ifdef SPOT_LIGHT_SHADOWS
-// The same share for a spot light, read from the first of its maps that sees the fragment
+// The same share for a spot light, read from the first of its maps that sees the fragment. The plane is given in the
+// frame of the light too.
 vec3 spot_visibility(
     mat4 light_matrix[N_SPOT_WIDE_MAPS],
     sampler2D shadow_map,
     sampler2D transmittance_map,
     vec4 plane,
-    vec3 light_to_frag
+    vec3 light_to_frag,
+    vec3 tile
 )
 {
-    ivec2 size = textureSize(shadow_map, 0);
-    // The filters of both textures stay within the map up to this share of its half-width
-    float inside = 1.0 - 2.0 / float(textureSize(transmittance_map, 0).y);
+    int size = textureSize(shadow_map, 0).y;
+    vec2 transmittance_size = vec2(textureSize(transmittance_map, 0));
+    // The number of texels along the sides of the tile. The filter stops at its first and last texels.
+    float tile_size = float(size) / tile.z;
+    vec2 texel_min = ceil(tile.xy * tile_size);
+    vec2 texel_max = floor((tile.xy + 1.0) * tile_size) - 1.0;
     for (int i = 0; i < N_SPOT_WIDE_MAPS; i++) {
-        vec4 coords = light_matrix[i] * vec4(frag_position, 1.0);
-        if (coords.w <= 0.0 || max(abs(coords.x), abs(coords.y)) > inside * coords.w) {
+        vec4 coords = light_matrix[i] * vec4(light_to_frag, 1.0);
+        if (coords.w <= 0.0 || max(abs(coords.x), abs(coords.y)) > coords.w) {
             continue;
         }
         // The inverse of the distance along the axis of the map is linear over the map on a plane, and this is its
@@ -338,25 +364,29 @@ vec3 spot_visibility(
             dot(plane.xyz, cross(rows[1].xyz, rows[3].xyz)), dot(plane.xyz, cross(rows[3].xyz, rows[0].xyz))
         );
         gradient /= dot(rows[0].xyz, cross(rows[1].xyz, rows[3].xyz)) * dot(plane.xyz, light_to_frag);
-        gradient *= 2.0 / float(size.y);
+        gradient *= 2.0 / tile_size;
         vec2 uv = coords.xy / coords.w * 0.5 + 0.5;
-        vec2 texel_coords = uv * float(size.y) - 0.5;
-        ivec2 texel_start = ivec2(floor(texel_coords)) + ivec2(i * size.y - 1, -1);
+        vec2 texel_coords = (tile.xy + uv) * tile_size - 0.5;
+        vec2 texel_start = floor(texel_coords) - 1.0;
         vec2 fraction = fract(texel_coords);
         vec4 weights_x = filter_weights(fraction.x);
         vec4 weights_y = filter_weights(fraction.y);
         float shadow = 0.0;
         for (int x = 0; x < 4; x++) {
             for (int y = 0; y < 4; y++) {
+                vec2 texel = clamp(texel_start + vec2(x, y), texel_min, texel_max);
                 // Where the plane recedes from the light, the distance stays that of the fragment, since the objects
                 // past the edge of a surface may stand in front of its plane
-                float change = max(dot(gradient, vec2(x, y) - 1.0 - fraction), 0.0);
+                float change = max(dot(gradient, texel - texel_coords), 0.0);
                 float depth = encoded_depth(plane.w * (1.0 / coords.w + change));
-                float texel_depth = texelFetch(shadow_map, texel_start + ivec2(x, y), 0).r;
+                float texel_depth = texelFetch(shadow_map, ivec2(texel) + ivec2(i * size, 0), 0).r;
                 shadow += depth > texel_depth ? weights_x[x] * weights_y[y] : 0.0;
             }
         }
-        vec4 transmittance = texture(transmittance_map, vec2((uv.x + float(i)) * float(size.y) / float(size.x), uv.y));
+        vec2 half_texel = vec2(0.5 / transmittance_size.y);
+        uv = clamp((tile.xy + uv) / tile.z, tile.xy / tile.z + half_texel, (tile.xy + 1.0) / tile.z - half_texel);
+        uv.x = (uv.x + float(i)) * transmittance_size.y / transmittance_size.x;
+        vec4 transmittance = texture(transmittance_map, uv);
         vec3 transmitted = -TRANSMITTANCE_BIAS * plane.w / coords.w > transmittance.a ? transmittance.rgb : vec3(1.0);
         return (1.0 - shadow) * transmitted;
     }
@@ -365,8 +395,11 @@ vec3 spot_visibility(
 #endif
 
 #ifdef POINT_LIGHT_SHADOWS
-// The same share for a point light, read from the face of its cube maps that sees the fragment
-vec3 point_visibility(samplerCube shadow_map, samplerCube transmittance_map, vec4 plane, vec3 light_to_frag)
+// The same share for a point light, read from the face of its cube maps that sees the fragment. The faces look along
+// the axes of the environment, in which the fragment and the plane are given.
+vec3 point_visibility(
+    samplerCube shadow_map, samplerCube transmittance_map, vec4 plane, vec3 light_to_frag, vec3 tile
+)
 {
     float size = float(textureSize(shadow_map, 0).x);
     vec3 axes = abs(light_to_frag);
@@ -375,7 +408,13 @@ vec3 point_visibility(samplerCube shadow_map, samplerCube transmittance_map, vec
     vec3 u = axes.x >= dist ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 w = axes.z >= dist ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
     vec3 axis = sign(light_to_frag) * (1.0 - u - w);
-    vec2 texel_coords = (vec2(dot(light_to_frag, u), dot(light_to_frag, w)) / dist * 0.5 + 0.5) * size - 0.5;
+    vec2 uv = vec2(dot(light_to_frag, u), dot(light_to_frag, w)) / dist * 0.5 + 0.5;
+    // The number of texels along the sides of the tile in each face. The filter stops at its first and last texels,
+    // since the next face holds the distance along its own axis.
+    float tile_size = size / tile.z;
+    vec2 texel_min = ceil(tile.xy * tile_size);
+    vec2 texel_max = floor((tile.xy + 1.0) * tile_size) - 1.0;
+    vec2 texel_coords = (tile.xy + uv) * tile_size - 0.5;
     vec2 texel_start = floor(texel_coords) - 1.0;
     vec4 weights_x = filter_weights(fract(texel_coords.x));
     vec4 weights_y = filter_weights(fract(texel_coords.y));
@@ -385,16 +424,23 @@ vec3 point_visibility(samplerCube shadow_map, samplerCube transmittance_map, vec
     float shadow = 0.0;
     for (int x = 0; x < 4; x++) {
         for (int y = 0; y < 4; y++) {
-            // The filter stops at the edge of the face, since the next one holds the distance along its own axis
-            vec2 texel = (clamp(texel_start + vec2(x, y), 0.0, size - 1.0) + 0.5) / size * 2.0 - 1.0;
-            vec3 ray = axis + texel.x * u + texel.y * w;
+            vec2 texel = clamp(texel_start + vec2(x, y), texel_min, texel_max) + 0.5;
+            vec2 texel_ray = texel / size * 2.0 - 1.0;
+            vec3 ray = axis + texel_ray.x * u + texel_ray.y * w;
             // Where the plane recedes from the light, the distance stays that of the fragment (see 'spot_visibility')
-            float inv_dist = max(dot(inv_dist_rates, vec3(1.0, texel)), 1.0 / dist);
+            float inv_dist = max(dot(inv_dist_rates, vec3(1.0, (texel / tile_size - tile.xy) * 2.0 - 1.0)), 1.0 / dist);
             float depth = encoded_depth(plane.w * inv_dist);
             shadow += depth > texture(shadow_map, ray).r ? weights_x[x] * weights_y[y] : 0.0;
         }
     }
-    vec4 transmittance = texture(transmittance_map, light_to_frag);
+    // The filter of a face without tiles runs over its edges, where a cube map blends the next one in
+    vec3 ray = light_to_frag;
+    if (tile.z > 1.5) {
+        vec2 half_texel = vec2(0.5 / float(textureSize(transmittance_map, 0).x));
+        uv = clamp((tile.xy + uv) / tile.z, tile.xy / tile.z + half_texel, (tile.xy + 1.0) / tile.z - half_texel);
+        ray = axis + (uv.x * 2.0 - 1.0) * u + (uv.y * 2.0 - 1.0) * w;
+    }
+    vec4 transmittance = texture(transmittance_map, ray);
     vec3 transmitted = -TRANSMITTANCE_BIAS * plane.w / dist > transmittance.a ? transmittance.rgb : vec3(1.0);
     return (1.0 - shadow) * transmitted;
 }
@@ -506,31 +552,33 @@ void main()
     }
     int env_texel = 1 + 3 * n_lights + row * (1 + n_lights);
     int poses_texel = header.z + row * header.w;
-    vec4 offset_shared_slots = texelFetch(lights, env_texel);
-    vec3 grid_offset = env_offset_scale * offset_shared_slots.xyz;
-    int shared_slots = int(offset_shared_slots.w + 0.5);
+    vec3 grid_offset = env_offset_scale * texelFetch(lights, env_texel).xyz;
     for (int i = 0; i < n_lights; i++) {
         int texel = 1 + 3 * i;
         vec4 kind_inner_outer_range = texelFetch(lights, texel);
-        vec4 slot_shape_area = texelFetch(lights, texel + 1);
+        vec4 slot_shape_area_tiles = texelFetch(lights, texel + 1);
         vec4 radiance_x_axis = texelFetch(lights, env_texel + 1 + i);
         vec4 position_x_axis = texelFetch(lights, poses_texel + 2 * i);
         vec4 direction_x_axis = texelFetch(lights, poses_texel + 2 * i + 1);
         vec3 direction = direction_x_axis.xyz;
         float range = kind_inner_outer_range.w;
-        int shadow_slot = int(floor(slot_shape_area.x + 0.5));
+        int shadow_slot = int(floor(slot_shape_area_tiles.x + 0.5));
         int kind = int(kind_inner_outer_range.x + 0.5);
-        // The shadow maps are drawn from where the light stands in the environment of 'lights_row', and hold for the
-        // environments sharing them alone
-        if (row != lights_row && shadow_slot >= 0 && (kind != 0 || (shared_slots >> shadow_slot & 1) == 0)) {
-            shadow_slot = -1;
-        }
         vec3 position = kind == 0 ? position_x_axis.xyz : position_x_axis.xyz + grid_offset;
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
+        // The tile of the environment in the shadow maps of the light
+        float n_tiles = env_offset_scale > 0.5 ? slot_shape_area_tiles.w : 1.0;
+        vec3 tile = vec3(0.0, 0.0, n_tiles);
+        if (n_tiles > 1.5) {
+            tile.xy = vec2(row % int(n_tiles), row / int(n_tiles));
+        }
         vec3 radiance = radiance_x_axis.xyz;
+        vec3 z_axis = -direction;
+        vec3 x_axis = vec3(position_x_axis.w, direction_x_axis.w, radiance_x_axis.w);
+        mat3 light_rot = mat3(x_axis, cross(z_axis, x_axis), z_axis);
         // The direction toward the light
-        vec3 l = normalize(-1.0 * direction);
+        vec3 l = normalize(z_axis);
         float dist = 0.0;
         if (kind == 0) {
             sky += 0.5 * radiance * max(-direction.z, 0.0) / PI;
@@ -540,11 +588,8 @@ void main()
             // to the point. Dividing by sqrt((d^2 + a^2) * (d^2 + b^2)) rather than the squared distance d^2, a and b
             // being the semi-axes of an ellipse of that area, keeps the irradiance below pi times the luminance, its
             // value next to an infinite emitting plane, and makes it exact on the axis of a disc or an ellipse.
-            vec3 z_axis = -direction;
-            vec3 x_axis = vec3(position_x_axis.w, direction_x_axis.w, radiance_x_axis.w);
-            mat3 light_rot = mat3(x_axis, cross(z_axis, x_axis), z_axis);
             vec3 p = transpose(light_rot) * (frag_position - position);
-            int shape = int(slot_shape_area.y + 0.5);
+            int shape = int(slot_shape_area_tiles.y + 0.5);
             vec3 dims = texelFetch(lights, texel + 2).xyz;
             vec3 closest = vec3(0.0);
             if (shape == 0) {
@@ -566,7 +611,7 @@ void main()
             vec2 axes_sq;
             if (shape <= 1) {
                 float cos_u = max(-u.z, 0.0);
-                area_seen = slot_shape_area.z * cos_u;
+                area_seen = slot_shape_area_tiles.z * cos_u;
                 axes_sq = (shape == 0 ? 4.0 / PI : 1.0) * dims.xy * dims.xy * cos_u;
             } else if (shape == 2) {
                 area_seen = PI * dims.x * dims.y * dims.z * length(u / dims);
@@ -618,11 +663,14 @@ void main()
 #ifdef DIRECTIONAL_LIGHT_SHADOWS
         for (int s = 0; s < MAX_DIRECTIONAL_LIGHTS; s++) {
             if (shadow_kind == 0 && s == shadow_slot) {
+                vec3 center = directional_lights[s].center + (n_tiles > 1.5 ? grid_offset : vec3(0.0));
                 res *= directional_visibility(
                     directional_lights[s].light_matrix,
                     directional_lights[s].shadow_map,
                     directional_lights[s].transmittance_map,
-                    nl
+                    transpose(light_rot) * (frag_position - center),
+                    nl,
+                    tile
                 );
             }
         }
@@ -634,7 +682,8 @@ void main()
                     point_lights[s].shadow_map,
                     point_lights[s].transmittance_map,
                     shadow_plane(n, triangle_normal, frag_position - position),
-                    frag_position - position
+                    frag_position - position,
+                    tile
                 );
             }
         }
@@ -642,12 +691,15 @@ void main()
 #ifdef SPOT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_SPOT_LIGHTS; s++) {
             if (shadow_kind == 2 && s == shadow_slot) {
+                vec4 plane = shadow_plane(n, triangle_normal, frag_position - position);
+                plane.xyz = transpose(light_rot) * plane.xyz;
                 res *= spot_visibility(
                     spot_lights[s].light_matrix,
                     spot_lights[s].shadow_map,
                     spot_lights[s].transmittance_map,
-                    shadow_plane(n, triangle_normal, frag_position - position),
-                    frag_position - position
+                    plane,
+                    transpose(light_rot) * (frag_position - position),
+                    tile
                 );
             }
         }

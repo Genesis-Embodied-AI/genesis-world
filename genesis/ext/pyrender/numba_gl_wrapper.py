@@ -71,6 +71,7 @@ class GLWrapper:
             ("glBufferData", (GLvoid, GLenum, GLsizeiptr, GLvoidp, GLenum)),
             ("glBufferSubData", (GLvoid, GLenum, GLintptr, GLsizeiptr, GLvoidp)),
             ("glVertexAttribPointer", (GLvoid, GLuint, GLint, GLenum, GLboolean, GLsizei, GLvoidp)),
+            ("glVertexAttribDivisor", (GLvoid, GLuint, GLuint)),
         ):
             dll = GL.platform.PLATFORM.GL
             func_type = GL.platform.PLATFORM.functionTypeFor(dll)(*signature)

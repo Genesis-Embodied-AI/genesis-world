@@ -150,6 +150,7 @@ LIGHTS_UNIFORM = ("directional_lights", "point_lights", "spot_lights")
 LIGHT_FIELDS = (
     "shadow_map",
     "transmittance_map",
+    "center",
     "light_matrix",
 )
 """The fields of the uniform of the shadow maps of a light that the compiled passes set."""
@@ -181,6 +182,8 @@ UNIFORMS_NAME = (
     "material.base_color_texture",
     "material.metallic_roughness_texture",
     "material.occlusion_texture",
+    "light_idx",
+    "light_center",
     "light_matrix",
     "base_color_factor",
     "transmission_factor",
