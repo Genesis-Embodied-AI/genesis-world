@@ -32,14 +32,14 @@ SPOT_SINGLE_MAP_MAX_ANGLE = 60.0
 """The angle between the axis and the edge of the widest cone that a single shadow map covers, in degrees. The texels of
 a map widen without bound as its cone opens to half a turn, so a wider cone takes several maps."""
 N_SPOT_WIDE_MAPS = 3
-"""The number of shadow maps covering a wider cone, side by side in one texture (see 'SPOT_WIDE_MAPS' in
-jit_render.py)."""
+"""The number of shadow maps covering a wider cone, side by side in one texture. The geometry of the maps fixes it (see
+'SPOT_WIDE_MAPS' in jit_render.py)."""
 SHADOW_NEAR = 0.001
 """The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
 fragments write their own depth (see mesh_depth.frag)."""
 TRANSMITTANCE_TEX_SZ = 1024
-"""The width and height of the map of the light that transparent surfaces let through, for a directional or a spot
-light, in texels."""
+"""The width and height of the map of the light that transparent surfaces let through, for a directional light or a spot
+light with a single map, in texels."""
 POINT_TRANSMITTANCE_TEX_SZ = 512
 """The width and height of each face of the same cube map for a point light, and of each of the maps covering a wide
 spot light, in texels."""
@@ -180,7 +180,6 @@ UNIFORMS_NAME = (
     "material.metallic_roughness_texture",
     "material.occlusion_texture",
     "light_matrix",
-    "light_pos",
     "base_color_factor",
     "transmission_factor",
     "ior",

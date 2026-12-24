@@ -3039,7 +3039,7 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
     SHELF_HEIGHT = 0.3
     # The lights at POS and the distant lights meet the box at 45 degrees, so its center casts a shadow at x = 0.3
     POS = (-0.6, 0.0, 0.9)
-    DISTANT_POS = (-30.0, 0.0, 30.3)
+    DISTANT_POS = (-20.0, 0.0, 20.3)
     QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
 
     scene = gs.Scene(
@@ -3098,12 +3098,27 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
             fixed=True,
         ),
     )
+    # A ball whose smooth normals differ from those of its triangles, which every light reaches unobstructed
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.05,
+            pos=(-0.5, -0.8, SHELF_HEIGHT + 0.05),
+            fixed=True,
+        ),
+    )
+    # The spot light comes first in both cases
     if is_distant:
         # Dozens of meters away, much farther than the scene is wide
         casters_options = (
             gs.lights.SpotLight(
                 intensity=5e3,
                 outer_angle=5.0,
+                pos=DISTANT_POS,
+                quat=QUAT,
+            ),
+            gs.lights.SpotLight(
+                intensity=5e3,
+                outer_angle=89.0,
                 pos=DISTANT_POS,
                 quat=QUAT,
             ),
@@ -3134,33 +3149,20 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
                 intensity=2.0,
                 pos=(-0.8, -0.8, SHELF_HEIGHT + 0.2),
             ),
+            # A wide panel between the floor and the box, whose light the floor receives unobstructed
+            gs.lights.AreaLight(
+                intensity=0.3,
+                shape=gs.lights.Rectangle(
+                    width=3.0,
+                    height=3.0,
+                ),
+                pos=(0.0, 0.0, 0.19),
+            ),
         )
-    # Each light shines in one environment alone
+    # Each light shines in one environment alone, and without shadows in another one
     lights_options = (
         *casters_options,
-        gs.lights.PointLight(
-            intensity=2.0,
-            enable_shadows=False,
-            pos=POS,
-        ),
-        # A wide panel between the floor and the box, whose light the floor receives unobstructed
-        gs.lights.AreaLight(
-            intensity=0.3,
-            shape=gs.lights.Rectangle(
-                width=3.0,
-                height=3.0,
-            ),
-            pos=(0.0, 0.0, 0.19),
-        ),
-        gs.lights.AreaLight(
-            intensity=0.3,
-            enable_shadows=False,
-            shape=gs.lights.Rectangle(
-                width=3.0,
-                height=3.0,
-            ),
-            pos=(0.0, 0.0, 0.19),
-        ),
+        *(options.model_copy(update={"enable_shadows": False}) for options in casters_options),
     )
     n_envs = len(lights_options)
     for options in lights_options:
@@ -3175,32 +3177,43 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
     scene.build(n_envs=n_envs)
     for i_light, light in enumerate(scene.lights):
         light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
-    rgb = cam.render()[0]
+    rgb, rgb_unshadowed = np.split(cam.render()[0], 2)
 
     # The camera looks down -z with x to the right of the image and y up it
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     is_shadow, is_lit = ((np.abs(coords[None, :] - x) < 0.05) & (np.abs(coords[:, None]) < 0.05) for x in (0.3, -0.4))
-    # The shadow of the wall starts at its foot, on the shelf that the camera sees closer than the floor
+    # The camera sees the shelf, the wall and the ball closer than the floor
     coords_shelf = coords * (CAM_HEIGHT - SHELF_HEIGHT) / CAM_HEIGHT
+    is_ball = np.hypot(coords_shelf[None, :] + 0.5, coords_shelf[:, None] - 0.8) < 0.04
+    # The shadow of the wall starts at its foot
     is_wall_shadow = (np.abs(coords_shelf[None, :] - 0.02) < 0.015) & (np.abs(coords_shelf[:, None] - 0.8) < 0.1)
-    has_shadows = np.array([options.enable_shadows for options in lights_options])
-    is_panel = np.array(
+    is_panel = np.array([options.pos[2] < 0.2 for options in casters_options])
+    is_bulb_low = np.array([options.pos[1] < 0.0 for options in casters_options])
+    # From a distance, the wall is thinner than the texels of the maps that cover a wide angle
+    is_wall_shaded = np.array(
         [
-            isinstance(options, gs.lights.AreaLight) and isinstance(options.shape, gs.lights.Rectangle)
-            for options in lights_options
+            options.pos[0] < 0.0
+            and (not is_distant or (isinstance(options, gs.lights.SpotLight) and options.outer_angle < 60.0))
+            for options in casters_options
         ]
     )
-    is_bulb_low = np.array([options.pos[1] < 0.0 for options in lights_options])
-    assert (rgb[:, is_lit] > 0).all()
-    assert_equal(rgb[has_shadows & ~is_panel & ~is_bulb_low][:, is_shadow], 0)
-    assert (rgb[~has_shadows][:, is_shadow] > 0).all()
-    assert_equal(*rgb[is_panel])
-    if not is_distant:
-        assert_equal(rgb[is_bulb_low][:, is_wall_shadow], 0)
-        # The top and the bottom of the box bound its shadow under the cone, sharp to a pixel
-        row = rgb[0, RES // 2]
-        assert_equal(row[(coords > 0.13) & (coords < 0.63)], 0)
-        assert (row[(coords > 0.69) & (coords < 1.2)] > 0).all()
+
+    # The surfaces that the light reaches unobstructed are as bright as without shadows
+    assert (rgb_unshadowed[:, is_lit] > 0).all()
+    assert_equal(rgb[:, is_lit | is_ball], rgb_unshadowed[:, is_lit | is_ball])
+    assert_equal(rgb[is_panel], rgb_unshadowed[is_panel])
+    assert (rgb_unshadowed[:, is_shadow] > 0).all()
+    assert_equal(rgb[~is_panel & ~is_bulb_low][:, is_shadow], 0)
+    assert (rgb_unshadowed[is_wall_shaded][:, is_wall_shadow] > 0).all()
+    assert_equal(rgb[is_wall_shaded][:, is_wall_shadow], 0)
+
+    # The spot light draws the edge that the top of the box casts sharp to a pixel. The box hides the other edge.
+    light_x, _, light_z = casters_options[0].pos
+    edge = light_x + (0.1 - light_x) * light_z / (light_z - 0.4)
+    pixel_size = coords[1] - coords[0]
+    row = rgb[0, RES // 2]
+    assert_equal(row[(coords > 0.13) & (coords < edge - pixel_size)], 0)
+    assert (row[(coords > edge + pixel_size) & (coords < 1.2)] > 0).all()
 
 
 @pytest.mark.required
@@ -3209,7 +3222,7 @@ def test_light_shadow_casters(is_distant, renderer, show_viewer):
     "alpha_source, n_envs", [("color", 2), ("image_texture", 2), ("dynamic_texture", 0), ("dynamic_texture", 2)]
 )
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
-@pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
+@pytest.mark.parametrize("light_type", ["directional", "point", "spot", "wide_spot"])
 def test_surface_opacity_and_transmission(
     alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_mesh, renderer, show_viewer
 ):
@@ -3246,7 +3259,7 @@ def test_surface_opacity_and_transmission(
             intensity=255.0,
             pos=(3.3, 2.7, 5.9),
             quat=gu.R_to_quat(gu.z_up_to_R(np.array((1.0, 1.0, 2.0)))),
-            outer_angle=30.0,
+            outer_angle=30.0 if light_type == "spot" else 80.0,
         )
 
     scene = gs.Scene(

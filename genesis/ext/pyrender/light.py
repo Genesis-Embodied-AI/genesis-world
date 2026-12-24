@@ -43,7 +43,7 @@ class Light(ABC):
     shadow_flag: int
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
     n_shadow_maps = 1
-    """The number of maps side by side in the shadow texture, each drawn by a pass of its own."""
+    """The number of maps side by side in each texture of the light, each drawn by a pass of its own."""
 
     def __init__(self, color, intensity, poses):
         self.color = color
@@ -194,7 +194,6 @@ class SpotLight(Light):
         self.n_shadow_maps = 1 if outer_cone_angle <= np.deg2rad(SPOT_SINGLE_MAP_MAX_ANGLE) else N_SPOT_WIDE_MAPS
 
     def generate_shadow_texture(self):
-        # The depth of a perspective projection needs the precision of a float (see 'Texture')
         self.shadow_texture = Texture(
             width=self.n_shadow_maps * SPOT_SHADOW_TEX_SZ,
             height=SPOT_SHADOW_TEX_SZ,

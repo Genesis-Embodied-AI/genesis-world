@@ -24,10 +24,8 @@ from OpenGL.GL import (
     GL_RG,
     GL_RGB,
     GL_RGB16F,
-    GL_RGB32F,
     GL_RGBA,
     GL_RGBA16F,
-    GL_RGBA32F,
     GL_TEXTURE_2D,
     GL_TEXTURE_2D_ARRAY,
     GL_TEXTURE_BORDER_COLOR,
@@ -168,9 +166,9 @@ class Texture:
         fmt = self._gl_format
         # A 16-bit depth texture halves what sampling a shadow map reads, which is what bounds the cost of the shadow
         # comparisons at the default map size, and its quantization stays below the depth bias of those comparisons
-        # wherever the depth is linear. A float depth texture serves a perspective projection, which packs the depth of
-        # whatever lies far from its near plane close to 1. A 24-bit depth texture receives the depth buffer of a
-        # framebuffer, whose format a copy must match.
+        # wherever the depth is linear. A float depth texture serves the shadow maps of the positioned lights, which
+        # pack the distances of whatever lies far from the light close to 1 (see mesh_depth.frag). A 24-bit depth
+        # texture receives the depth buffer of a framebuffer, whose format a copy must match.
         if fmt == GL_DEPTH_COMPONENT:
             return {GL_UNSIGNED_SHORT: GL_DEPTH_COMPONENT16, GL_UNSIGNED_INT: GL_DEPTH_COMPONENT24}.get(
                 self.data_format, GL_DEPTH_COMPONENT32F
@@ -178,8 +176,6 @@ class Texture:
         # An unsized format would let the driver store floats at 8 bits per channel
         if self.data_format == GL_HALF_FLOAT:
             return GL_RGBA16F if fmt == GL_RGBA else GL_RGB16F
-        if self.data_format == GL_FLOAT and fmt in (GL_RGBA, GL_RGB):
-            return GL_RGBA32F if fmt == GL_RGBA else GL_RGB32F
         return fmt
 
     def set_layers(self, layers_idx: np.ndarray, images: np.ndarray) -> None:
@@ -268,12 +264,12 @@ class Texture:
         glTexParameteri(self.tex_type, GL_TEXTURE_WRAP_T, self.sampler.wrap_t)
         border_color = np.full((4,), fill_value=255, dtype=np.uint8)
         # A texture of floating-point values reads its border as given, while the others scale it to [0, 1]
-        if fmt == GL_DEPTH_COMPONENT or self.data_format in (GL_FLOAT, GL_HALF_FLOAT):
+        if fmt == GL_DEPTH_COMPONENT or self.data_format == GL_HALF_FLOAT:
             border_color = np.ones((4,), dtype=np.float32)
         glTexParameterfv(self.tex_type, GL_TEXTURE_BORDER_COLOR, border_color)
 
-        if fmt == GL_DEPTH_COMPONENT:
-            # A depth texture is a shadow map read through a sampler2DShadow: a fetch compares the fragment depth
+        if fmt == GL_DEPTH_COMPONENT and self.data_format == GL_UNSIGNED_SHORT:
+            # A 16-bit depth texture is a shadow map read through a sampler2DShadow: a fetch compares the fragment depth
             # against the texels and blends the comparisons bilinearly, further from the light counting as shadowed.
             # The border depth of 1.0 leaves fragments beyond the map lit.
             glTexParameteri(self.tex_type, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE)

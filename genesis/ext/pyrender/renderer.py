@@ -607,10 +607,7 @@ class Renderer:
         glDepthRange(0.0, 1.0)
         glDisable(GL_CULL_FACE)
         glDisable(GL_BLEND)
-        map_width = light.shadow_texture.width // light.n_shadow_maps
-        for i_map in range(light.n_shadow_maps):
-            glViewport(i_map * map_width, 0, map_width, light.shadow_texture.height)
-            self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, i_map=i_map)
+        self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx)
 
         # Render what transparent surfaces let through of the light into its transmittance map (see mesh_depth.frag)
         if self._transmittance_fb is None:
@@ -630,10 +627,7 @@ class Renderer:
         glDisable(GL_DEPTH_TEST)
         glBlendFuncSeparate(GL_DST_COLOR, GL_ZERO, GL_ONE, GL_ONE)
         glBlendEquationSeparate(GL_FUNC_ADD, GL_MIN)
-        map_width = light.transmittance_texture.width // light.n_shadow_maps
-        for i_map in range(light.n_shadow_maps):
-            glViewport(i_map * map_width, 0, map_width, light.transmittance_texture.height)
-            self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, i_map=i_map, is_transmittance=True)
+        self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx, is_transmittance=True)
         glBlendEquation(GL_FUNC_ADD)
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
@@ -820,7 +814,7 @@ class Renderer:
             vertex_shader = "point_shadow.vert"
             fragment_shader = "mesh_depth.frag"
             geometry_shader = "point_shadow.geom"
-            defines["POINT_SHADOW"] = 1
+            defines["POSITIONED_SHADOW"] = 1
         elif (
             program_flags & ProgramFlags.USE_MATERIAL
             and not flags & RenderFlags.DEPTH_ONLY
@@ -855,7 +849,7 @@ class Renderer:
             if program_flags & ProgramFlags.SHADOW:
                 defines["SHADOW"] = 1
             if program_flags & ProgramFlags.SPOT_SHADOW:
-                defines["SPOT_SHADOW"] = 1
+                defines["POSITIONED_SHADOW"] = 1
 
         # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
         # The layer that a texture array shows may change after the program is built, so a texture array always

@@ -52,7 +52,8 @@ CUBE_MAP_FACES_ROT = np.stack(
 # half space in front of the light. The maps look along the three edges of a cube that meet at the corner on the light,
 # the diagonal of the cube being the axis of the cone. In the frame of these edges, the point (x, y, z) belongs to the
 # map of its largest coordinate, and x + y + z >= 0 in front of the light. So the ratios of the other coordinates to the
-# largest one lie in [-2, 1], which each map covers with a margin for its filter.
+# largest one lie in [-2, 1], which each map covers with a margin for the filters (see 'inside' in mesh.frag). A cube
+# map would cover the cone too, with twice as many maps.
 _SPOT_WIDE_EDGES = np.array(
     [
         [np.sqrt(2.0 / 3.0) * np.cos(angle), np.sqrt(2.0 / 3.0) * np.sin(angle), -np.sqrt(1.0 / 3.0)]
@@ -175,7 +176,6 @@ U_MATERIAL_BASE_COLOR_LAYER = UNIFORMS_NAME.index("material.base_color_layer")
 U_MATERIAL_EMISSIVE_LAYER = UNIFORMS_NAME.index("material.emissive_layer")
 U_MATERIAL_TEXTURES = UNIFORMS_NAME.index("material.normal_texture")
 U_LIGHT_MATRIX = UNIFORMS_NAME.index("light_matrix")
-U_LIGHT_POS = UNIFORMS_NAME.index("light_pos")
 U_BASE_COLOR_FACTOR = UNIFORMS_NAME.index("base_color_factor")
 U_TRANSMISSION_FACTOR = UNIFORMS_NAME.index("transmission_factor")
 U_IOR = UNIFORMS_NAME.index("ior")
@@ -190,7 +190,7 @@ U_LIGHT_LIGHT_MATRIX = LIGHT_FIELDS.index("light_matrix")
 
 @nb.jit(nopython=True, cache=True)
 def set_uniform_matrix_4fv(loc, value, gl):
-    gl.glUniformMatrix4fv(loc, 1, GL_TRUE, address_to_ptr(value.ctypes.data))
+    gl.glUniformMatrix4fv(loc, value.size // 16, GL_TRUE, address_to_ptr(value.ctypes.data))
 
 
 @nb.jit(nopython=True, cache=True)
@@ -252,8 +252,7 @@ def bind_lighting(
             gl.glUniform1i(uniforms_loc[u + U_LIGHT_TRANSMITTANCE_MAP], active_texture + 1)
             if light_type != LightType_POINT:
                 n_matrices = N_SPOT_WIDE_MAPS if light_type == LightType_SPOT else 1
-                matrices_ptr = address_to_ptr(light_matrix[i].ctypes.data)
-                gl.glUniformMatrix4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], n_matrices, GL_TRUE, matrices_ptr)
+                set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i, :n_matrices], gl)
             active_texture += 2
 
     # Every light, read from a buffer texture (see 'JITRenderer.set_light')
@@ -750,7 +749,6 @@ class JITRenderer:
         # The environments whose shadow cameras differ, the first one standing for all of them where the lights casting
         # shadows have the same poses, and in the grid
         n_shadow_envs = 1 if is_grid or self._is_shadows_pose_shared else n_envs
-        self.lights_pos = np.zeros((n_shadow_envs, len(shadowed_nodes), 3), np.float32)
         self.shadow_map = np.zeros(len(shadowed_nodes), np.int32)
         self.transmittance_map = np.zeros(len(shadowed_nodes), np.int32)
         # The view-projection matrix of the shadow camera of each light holding a shadow slot in each of these
@@ -785,22 +783,21 @@ class JITRenderer:
                 camera = OrthographicCamera(xmag=radius, ymag=radius, znear=0.01 * scene_scale, zfar=10 * scene_scale)
             elif is_grid:
                 poses[:, :3, 3] += self.envs_offset[0]
-            self.lights_pos[:, i] = poses[:, :3, 3]
             if isinstance(light, PointLight):
                 # Each face of the cube map sees a right angle of the scene from the light
                 P = PerspectiveCamera(yfov=np.pi / 2, znear=SHADOW_NEAR, aspect_ratio=1.0).get_projection_matrix()
                 faces_view = np.tile(np.eye(4), (n_shadow_envs, 6, 1, 1))
                 faces_view[..., :3, :3] = CUBE_MAP_FACES_ROT
-                faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, self.lights_pos[:, i])
+                faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, poses[:, :3, 3])
                 self.lights_matrix[:, i] = P @ faces_view
                 continue
             if light.n_shadow_maps > 1:
                 self.lights_matrix[:, i, : light.n_shadow_maps] = SPOT_WIDE_MAPS @ gu.inv_T(poses)[:, None]
                 continue
             if isinstance(light, SpotLight):
-                # The map sees the cone with a margin
-                cone_fov = 2.0 * light.outer_cone_angle
-                camera = PerspectiveCamera(yfov=cone_fov + np.pi / 16.0, znear=SHADOW_NEAR, aspect_ratio=1.0)
+                # The map sees the cone with a margin for the filters (see 'inside' in mesh.frag)
+                yfov = 2.0 * np.arctan(1.01 * np.tan(light.outer_cone_angle))
+                camera = PerspectiveCamera(yfov=yfov, znear=SHADOW_NEAR, aspect_ratio=1.0)
             self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
 
         if not is_shadow_shared:
@@ -1480,8 +1477,6 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.float32[:, :, :],
-                nb.float32[:],
-                nb.boolean,
                 nb.boolean,
                 nb.boolean[:],
                 nb.boolean[:],
@@ -1515,8 +1510,6 @@ class JITRenderer:
             n_instances,
             n_indices,
             light_matrix,
-            light_pos,
-            is_point,
             is_transmittance,
             is_marker,
             is_transparent,
@@ -1552,14 +1545,7 @@ class JITRenderer:
                 if pid != last_pid:
                     gl.glUseProgram(pid)
 
-                    # A point light renders the six faces of its cube map at once (see point_shadow.geom)
-                    if is_point:
-                        gl.glUniformMatrix4fv(
-                            uniforms_loc[i_p, U_LIGHT_MATRIX], 6, GL_TRUE, address_to_ptr(light_matrix.ctypes.data)
-                        )
-                        set_uniform_3fv(uniforms_loc[i_p, U_LIGHT_POS], light_pos, gl)
-                    else:
-                        set_uniform_matrix_4fv(uniforms_loc[i_p, U_LIGHT_MATRIX], light_matrix[0], gl)
+                    set_uniform_matrix_4fv(uniforms_loc[i_p, U_LIGHT_MATRIX], light_matrix, gl)
                     gl.glUniform1f(uniforms_loc[i_p, U_ENV_OFFSET_SCALE], env_offset_scale)
 
                     last_pid = pid
@@ -1831,8 +1817,8 @@ class JITRenderer:
             )
         self.n_indices[is_hidden] = n_indices_hidden
 
-    def shadow_mapping_pass(self, renderer, light_node, flags, env_idx=-1, i_map=0, is_transmittance=False):
-        """Render the shadow map of a light, the depth seen from it or for a point light its distance to the scene.
+    def shadow_mapping_pass(self, renderer, light_node, flags, env_idx=-1, is_transmittance=False):
+        """Render the shadow maps of a light, or its transmittance maps (see mesh_depth.frag for what they hold).
 
         Parameters
         ----------
@@ -1844,54 +1830,56 @@ class JITRenderer:
             The render flags of the pass.
         env_idx : int, optional
             The environment drawn, -1 for all of them. Defaults to -1.
-        i_map : int, optional
-            The map drawn, among the 'Light.n_shadow_maps' of the light. Defaults to 0.
         is_transmittance : bool, optional
-            Whether the pass renders the transmittance map of the light rather than its shadow map. Defaults to False.
+            Whether the pass renders the transmittance maps of the light rather than its shadow maps. Defaults to False.
         """
+        light = light_node.light
         i_shadowed = self.shadowed_idx_by_node[light_node]
-        is_point = light_node.light.light_type == LightType.POINT
+        is_point = light.light_type == LightType.POINT
         program_flags = ProgramFlags.POINT_SHADOW if is_point else ProgramFlags.SHADOW
-        if light_node.light.light_type == LightType.SPOT:
+        if light.light_type == LightType.SPOT:
             program_flags |= ProgramFlags.SPOT_SHADOW
         if is_transmittance:
             program_flags |= ProgramFlags.TRANSMITTANCE
         programs = self.load_programs(renderer, flags, program_flags)
         self.gen_func_ptr()
         shadow_env_idx = min(max(env_idx, 0), len(self.lights_matrix) - 1)
+        size = (light.transmittance_texture if is_transmittance else light.shadow_texture).height
+        # A single draw covers the six faces of the cube map of a point light (see point_shadow.geom)
+        n_matrices = 6 if is_point else 1
         with self._culled(env_idx):
-            self._shadow_mapping_pass(
-                self.vao_id,
-                *programs,
-                self.pose,
-                self.mode,
-                self.n_instances,
-                self.n_indices,
-                self.lights_matrix[shadow_env_idx, i_shadowed, i_map:],
-                self.lights_pos[shadow_env_idx, i_shadowed],
-                is_point,
-                is_transmittance,
-                self.is_marker,
-                self.is_transparent,
-                self.is_env_filtered,
-                env_idx,
-                self.instances_start,
-                self.inst_attr_start,
-                self.inst_tint_buffer_id,
-                self.env_active,
-                0.0 if is_env_pass(flags) else 1.0,
-                self.is_env_instanced,
-                self.instances_buffer if self.instances_buffer is not None else 0,
-                self.env_offset_buffer if self.env_offset_buffer is not None else 0,
-                self.tex_flags,
-                self.textures,
-                self.base_color_factor,
-                self.transmission_factor,
-                self.ior,
-                self.texture_layers,
-                self.texture_layers_idx,
-                self.gl.wrapper_instance,
-            )
+            for i_map in range(light.n_shadow_maps):
+                GL.glViewport(i_map * size, 0, size, size)
+                self._shadow_mapping_pass(
+                    self.vao_id,
+                    *programs,
+                    self.pose,
+                    self.mode,
+                    self.n_instances,
+                    self.n_indices,
+                    self.lights_matrix[shadow_env_idx, i_shadowed, i_map : i_map + n_matrices],
+                    is_transmittance,
+                    self.is_marker,
+                    self.is_transparent,
+                    self.is_env_filtered,
+                    env_idx,
+                    self.instances_start,
+                    self.inst_attr_start,
+                    self.inst_tint_buffer_id,
+                    self.env_active,
+                    0.0 if is_env_pass(flags) else 1.0,
+                    self.is_env_instanced,
+                    self.instances_buffer if self.instances_buffer is not None else 0,
+                    self.env_offset_buffer if self.env_offset_buffer is not None else 0,
+                    self.tex_flags,
+                    self.textures,
+                    self.base_color_factor,
+                    self.transmission_factor,
+                    self.ior,
+                    self.texture_layers,
+                    self.texture_layers_idx,
+                    self.gl.wrapper_instance,
+                )
 
     def update_texture_layers(self, primitives) -> None:
         """Copy the texture array layers each rendered environment of some primitives samples, for the next render pass.
