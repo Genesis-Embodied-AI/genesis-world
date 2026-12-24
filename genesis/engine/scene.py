@@ -199,6 +199,11 @@ class Scene(BuildableMixin, RBC):
         scene's ``options`` here creates a scene from what that scene was created with.
     """
 
+    # Destruction also runs when construction stopped before a component was created.
+    _sim: "Simulator | None" = None
+    _visualizer: Visualizer | None = None
+    _recorder_manager: RecorderManager | None = None
+
     def __init__(
         self,
         sim_options: SimOptions | None = None,
@@ -305,18 +310,18 @@ class Scene(BuildableMixin, RBC):
 
         # The recorders are the first to go, and a failure they raise leaves nothing of the scene alive behind it
         try:
-            if getattr(self, "_recorder_manager", None) is not None and self._recorder_manager.is_recording:
+            if self._recorder_manager is not None and self._recorder_manager.is_recording:
                 self.stop_recording()
         finally:
-            if getattr(self, "_recorder_manager", None) is not None:
+            if self._recorder_manager is not None:
                 self._recorder_manager.destroy()
             self._recorder_manager = None
 
-            if getattr(self, "_visualizer", None) is not None:
+            if self._visualizer is not None:
                 self._visualizer.destroy()
                 self._visualizer = None
 
-            if getattr(self, "_sim", None) is not None:
+            if self._sim is not None:
                 self._sim.destroy()
                 self._sim = None
                 # The opt-in requests of the namespace hold callables bound to the components of the simulator, and the

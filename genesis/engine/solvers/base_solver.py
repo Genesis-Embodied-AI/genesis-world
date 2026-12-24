@@ -1,6 +1,6 @@
 import functools
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from enum import IntFlag
 from typing import TYPE_CHECKING, ClassVar, NamedTuple, overload
 
@@ -516,11 +516,7 @@ class CheckpointMixin:
         The state is restored exactly as saved, the errors the component flagged for these environments included.
         """
         # The selection reaches the zero-copy views of the state as it came (see 'load_checkpoint')
-        n_envs = self.n_envs
-        if n_envs == 0 and envs_idx is not None:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-        if isinstance(envs_idx, (int, np.integer)) and not -n_envs <= envs_idx < n_envs:
-            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-n_envs}, {n_envs}).")
+        self._check_envs_idx(envs_idx)
         self.load_checkpoint(state, boundary_only=True, envs_idx=envs_idx)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -567,9 +563,8 @@ class GravityMixin(BuildableMixin):
         """
         if self._gravity is None:
             gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
-        # Indices are not checked on purpose: deciding to raise means reading a comparison back from the device, which
-        # syncs, and this may run every step.
         if gs.use_zerocopy:
+            self._check_envs_idx(envs_idx)
             envs_mask = indices_to_mask(envs_idx)
             gravity_t = qd_to_torch(self._gravity, transpose=True, copy=False)
             assign_indexed_tensor(gravity_t, envs_mask, gravity)
@@ -577,7 +572,7 @@ class GravityMixin(BuildableMixin):
                 torch.mps.synchronize()
             return
 
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
         gravity = broadcast_tensor(gravity, gs.tc_float, (len(envs_idx), 3), ("envs_idx", ""))
         kernel_set_gravity(gravity.contiguous(), envs_idx, self._gravity)
 
@@ -597,6 +592,7 @@ class GravityMixin(BuildableMixin):
         """
         if self._gravity is None:
             gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
+        self._check_envs_idx(envs_idx)
         gravity = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
         return gravity[0] if self.n_envs == 0 else gravity
 
@@ -687,7 +683,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         is_overwrite = tensor is not None and not accumulate
         # Sanitize the environments once. The change log recognizes the full index tensor by identity so an
         # explicit permutation of every environment stays paired with its rows of item indices.
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
+        envs_idx_ = self.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
         n_rows = len(envs_idx_)
 
         is_per_env = is_batched and batched_idx and np.ndim(inputs_idx) == 2
@@ -910,10 +906,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         """
         n_envs = self.n_envs
         if gs.use_zerocopy:
-            if n_envs == 0 and envs_idx is not None:
-                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-            if isinstance(envs_idx, (int, np.integer)) and not -n_envs <= envs_idx < n_envs:
-                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-n_envs}, {n_envs}).")
+            self._check_envs_idx(envs_idx)
             view = qd_to_torch(data, transpose=is_batched, copy=False)
             if not is_batched:
                 mask = indices_to_mask(idx)

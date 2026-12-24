@@ -661,7 +661,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
                 for envs_idx, items in record.masks or ((None, None),):
-                    envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
+                    envs_idx = solver.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
                             links_idx = sanitize_index(
@@ -1230,7 +1230,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception(
                 "Links and dofs must be batched to selectively update invweight and meaninertia for some environment."
             )
-        envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        envs_idx = self.sanitize_envs_idx(envs_idx)
 
         # The weights are solved at the neutral configuration, after which the kernel brings back the current one, which
         # forward kinematics has to have computed for every environment the kernel overwrites (see '_set_links_info').
@@ -1608,7 +1608,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # A differentiable scene has no SAP coupler, which a scene with 'requires_grad' refuses at build
         if is_recording:
-            envs_idx = self._sim.sanitize_envs_idx(None)
+            envs_idx = self._envs_idx
             kernel_forward_kinematics_links_geoms(
                 envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1727,7 +1727,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         if self.collider._n_valid_geom_pairs == 0:
             if envs_idx is not None:
-                envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+                envs_idx = self.sanitize_envs_idx(envs_idx)
             shape = (0, 2) if self.n_envs == 0 else (self.n_envs if envs_idx is None else len(envs_idx), 0, 2)
             return torch.full(shape, -1, dtype=gs.tc_int, device=gs.device)
         contacts = self.collider.get_contacts(
@@ -2023,7 +2023,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         # Prepare the selection for the kernels before the state copy synchronizes Torch on Metal. The views
         # still take the original selection.
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
+        envs_idx_ = self.sanitize_envs_idx(envs_idx, boolean_mask=True)
         super().set_state(state, envs_idx)
         has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
@@ -2146,7 +2146,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
                 is_pos_uniform = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
                 is_every_env_set = envs_idx is None or torch.equal(
-                    torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
+                    torch.sort(self.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
                 if not (is_every_env_set and is_pos_uniform):
                     gs.raise_exception(
@@ -2235,7 +2235,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 quat = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
                 is_quat_uniform = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
                 is_every_env_set = envs_idx is None or torch.equal(
-                    torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
+                    torch.sort(self.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
                 if not (is_every_env_set and is_quat_uniform):
                     gs.raise_exception(
@@ -2908,10 +2908,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         is_relative = relative and not self._links_offset_pos_is_identity[idx].all()
         # See 'KinematicSolver.get_links_vel'
         if gs.use_zerocopy or self.is_recording:
-            if self.n_envs == 0 and envs_idx is not None:
-                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-            if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
-                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+            self._check_envs_idx(envs_idx)
             links_state = self.dyn_state.links
             if not is_relative:
                 links_acc = self._read_data(links_state.acc_lin, envs_idx, links_idx, copy=copy)
@@ -2957,10 +2954,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         contact forces anew. The forces of every link are computed once between two changes of the contacts, and shared
         by the reads asking for no copy.
         """
-        if self.n_envs == 0 and envs_idx is not None:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
-            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+        self._check_envs_idx(envs_idx)
         tensor = self.collider.get_links_net_contact_force(envs_idx)
         if tensor is None:
             return None
@@ -3544,7 +3538,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The axis and its point are given in the authored link frames, which the morph offset and the inertial
         # alignment move away from the internal ones the constraint is solved in (see '_offset_world_shift'). The
         # offsets follow the sorted unique envs that 'add_dynamic_constraint' fills.
-        envs_idx_unique = torch.unique(self._sim.sanitize_envs_idx(envs_idx))
+        envs_idx_unique = torch.unique(self.sanitize_envs_idx(envs_idx))
         anchor_link_idx = link2_idx if pos is None else link1_idx
         anchor_offset_pos = _select_links_offset(self._links_offset_pos, anchor_link_idx, envs_idx_unique)[..., 0, :]
         anchor_offset_quat = _select_links_offset(self._links_offset_quat, anchor_link_idx, envs_idx_unique)[..., 0, :]

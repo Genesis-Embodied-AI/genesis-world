@@ -1246,7 +1246,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Resolve field layouts in insertion order and allocate buffers, rings, and delay tables."""
         super().build(n_envs)
         self._dt = self._sim.dt
-        self._envs_idx = torch.arange(self.n_envs_, dtype=gs.tc_int, device=gs.device)
         self.changelog = ChangeLog(self.n_envs_)
 
         # Keep sensors in insertion order; record per-entity index groups as a contiguous slice whenever possible.
@@ -1672,12 +1671,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         # The readings sample the sensors as they stand (see 'Shape.invalidated_by')
         self.changelog.commit()
 
-    def _check_envs_idx(self, envs_idx: IndexType | None) -> None:
-        if self.n_envs == 0 and envs_idx is not None:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
-            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
-
     def _resolve_sensors_idx(self, sensors_idx: IndexType | None) -> tuple[int, ...]:
         """Resolve ``sensors_idx`` to a tuple of validated sensor indices in ``[0, n_sensors)``."""
         n_sensors = self.n_sensors
@@ -1708,20 +1701,13 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._check_envs_idx(envs_idx)
         self._fill_caches(envs_idx, self._reset_value)
 
-    def _sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
-        """Sanitize an environment selection into a 1-D device index tensor without reaching up to the simulator."""
-        if envs_idx is None:
-            return self._envs_idx
-        self._check_envs_idx(envs_idx)
-        return sanitize_index(envs_idx, -1, self.n_envs_, 0, "envs_idx")
-
     def _fill_qd_field(self, target: qd.Tensor, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
         """Fill a per-environment Quadrants field through its zero-copy view or a kernel."""
         if gs.use_zerocopy:
             view = qd_to_torch(target, transpose=True, copy=False)
             assign_indexed_tensor(view, indices_to_mask(envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_field_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1733,7 +1719,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             view = qd_to_torch(target, transpose=True, copy=False).transpose(0, 1)
             assign_indexed_tensor(view, indices_to_mask(None, envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_ring_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1909,7 +1895,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             items_idx_san = torch.tensor([idx % n_items], dtype=gs.tc_int, device=gs.device)
         else:
             items_idx_san = sanitize_index(items_idx, -1, n_items, 0, "sensors_idx")
-        return items_idx_san, self._sanitize_envs_idx(envs_idx), is_scalar_item
+        return items_idx_san, self.sanitize_envs_idx(envs_idx), is_scalar_item
 
     @staticmethod
     def _write_torch_field(
@@ -2196,11 +2182,6 @@ class LinkPoseSensorMixin(LinkAttachedSensorMixin, BuildableMixin):
     """Handle of a link-attached sensor exposing pose-offset setters."""
 
     @gs.assert_built
-    @property
-    def data(self) -> Iterator[DataItem | ConfigItem]:
-        yield from super().data
-        yield from iter_data(self, "attachment_info")
-
     def set_pos_offset(self, pos_offset: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
         self._array.set_pos_offset(pos_offset, self._idx_local, envs_idx)
 
