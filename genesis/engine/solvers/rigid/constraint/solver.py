@@ -475,13 +475,12 @@ class ConstraintSolver:
     def backward(self):
         """Adjoint solve of the constraint force computation.
 
-        The caller must pre-populate the upstream gradients `constraint_state.qacc_grad` and `dyn_state.dofs.force.grad`
-        (see RigidSolver._constraint_force_grad).
+        Consume the gradients of acceleration and force, accumulate those of the smooth force and mass matrix,
+        and leave the row gradients for the reverse of the constraint assembly.
         """
         if not self._solver._requires_grad:
             gs.raise_exception("Please set `requires_grad` to True in SimOptions to enable differentiable mode.")
 
-        # 1. We first need to find a solution to A^T * u = g system.
         backward_constraint_solver.kernel_solve_adjoint_u(
             self._solver.dyn_state,
             self._island_state,
@@ -489,10 +488,8 @@ class ConstraintSolver:
             self._solver.rigid_info,
             self._solver.rigid_config,
         )
-
-        # 2. Using the solution u, we can compute the gradients of the input variables.
         backward_constraint_solver.kernel_compute_gradients(
-            self.constraint_state, self._solver.rigid_info, self._solver.rigid_config
+            self._solver.dyn_state, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config
         )
 
 
@@ -2657,9 +2654,8 @@ def func_assemble_factor_solve_tiled_per_island(
     L stays in the shared tile sh_L (local island indices). rhs/out are global, reached through dofs_idx. block.sync
     fences the staging before the cooperative factor and the result before the caller's termination test.
 
-    write_L persists L from sh_L back into the island's nt_H block, needed when a later step reads L from nt_H rather
-    than re-factoring (the monolith's incremental rank-1 iterations). The decomposed graph re-factors every iteration
-    so it leaves write_L False and keeps nt_H holding the raw Hessian.
+    write_L persists L from sh_L in the island's nt_H block for the monolith's incremental rank-1 updates and
+    for adjoint refinement. The decomposed graph keeps the raw Hessian there and factors it in each iteration.
     """
     TILE_DIM = qd.static(tile_size)
     LOG2_TILE_DIM = qd.static(TILE_DIM.bit_length() - 1)
@@ -3397,8 +3393,8 @@ def func_island_tiled_factor_solve_all(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    skip_above_cap: qd.template(),
     write_L: bool,
-    skip_above_cap: qd.template() = False,
 ):
     """Barrier-free per-island factor + solve over the compact (env, island) work-list, one launch per island size
     class (see island_tile_caps).
@@ -4385,7 +4381,8 @@ def func_cholesky_solve_per_island(
     island whose dofs are one ascending run (see dof_range_start in IslandState) solves its block by offset; the others
     go through the dof list, confined to the skyline envelope of their rows on the CPU skyline path. The dense block
     read relies on the direct assembly zeroing the block below the envelope (see func_hessian_direct_per_island). The
-    forward solve passes grad and Mgrad, the adjoint solve qacc_grad and bw_u (kernel_solve_adjoint_u in backward.py).
+    forward solve passes grad and Mgrad. The adjoint uses bw_r and bw_p to solve for a correction to bw_u (see
+    kernel_solve_adjoint_u in backward.py).
     """
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
@@ -5121,8 +5118,9 @@ def func_update_constraint_per_env(
     Under skip_settled_islands the pass walks the rows and dofs of the islands still moving through the island lists
     (rows_idx, dofs_idx, see IslandSolve and IslandState), by offset where a list holds consecutive indices: an island
     that stands still (see is_improved in IslandSolve) keeps its values, its Jaref being frozen, and its rows show no
-    flip to the incremental factor, whose changed-row scan runs per moving island. The seed and replay walk the environment's plain ranges, as does a scene with
-    a single island per environment (see is_single_island)."""
+    flip to the incremental factor, whose changed-row scan runs per moving island. The seed and replay walk the
+    environment's plain ranges, as does a scene with a single island per environment (see is_single_island).
+    """
     n_rows = constraint_state.n_rows[i_b]
     walk_islands = qd.static(skip_settled_islands and not rigid_config.is_single_island)
     n_islands = 1
@@ -5599,8 +5597,8 @@ def func_solve_init_pre(
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    skip_above_cap: qd.template(),
     write_L: bool,
-    skip_above_cap: qd.template() = False,
 ):
     # write_L is the one thing the two solve arms ask differently of this init, at runtime so that the kernel compiles
     # once for both: the monolith reads L back from nt_H in its incremental iterations, so its seed persists the
@@ -5698,8 +5696,8 @@ def func_solve_init_pre(
                 constraint_state,
                 rigid_info,
                 rigid_config,
+                skip_above_cap,
                 write_L,
-                skip_above_cap=skip_above_cap,
             )
     else:
         # Where the solve is seeded one env per thread (see has_per_env_solve_seed in rigid/data.py), the factor, the
@@ -5747,8 +5745,8 @@ def func_solve_init_post(
         and not rigid_config.enable_mujoco_compatibility
         and not rigid_config.has_per_env_solve_seed
     ):
-        # The certificate consumes the seed gradient, so the per-env seed certifies on its own (see
-        # func_solve_seed_per_env). The differentiable path keeps its full iteration trace.
+        # The certificate uses the seed gradient, so func_solve_seed_per_env checks its own seed.
+        # A differentiable forward solve first tests convergence after a line search.
         # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively.
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
             BLOCK_DIM = qd.static(32)
@@ -5794,8 +5792,7 @@ def func_solve_init_post(
             else:
                 constraint_state.is_improved[i_b] = False
 
-    # An island free of constraints starts from its unconstrained acceleration, its exact solution, so it stands still
-    # from the seed on, the seed having factored its block for the backward pass.
+    # A free island starts at its exact solution, the unconstrained acceleration.
     qd.loop_config(name="settle_free_islands", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
         is_improved_any = False
@@ -5817,7 +5814,9 @@ def kernel_solve_init(
     rigid_config: qd.template(),
     write_L: bool,
 ):
-    func_solve_init_pre(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L)
+    func_solve_init_pre(
+        dyn_state, island_state, constraint_state, rigid_info, rigid_config, skip_above_cap=False, write_L=write_L
+    )
     func_solve_init_post(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L)
 
 

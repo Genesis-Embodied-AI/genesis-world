@@ -824,8 +824,8 @@ def _func_solve_iter_pre(
             constraint_state,
             rigid_info,
             rigid_config,
+            skip_above_cap,
             write_L=False,
-            skip_above_cap=skip_above_cap,
         )
 
 
@@ -861,8 +861,8 @@ def _kernel_solve_init_above_cap_graph(
         constraint_state,
         rigid_info,
         rigid_config,
-        write_L=False,
         skip_above_cap=True,
+        write_L=False,
     )
     _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
     while qd.graph.do_while(above_cap_step_left):

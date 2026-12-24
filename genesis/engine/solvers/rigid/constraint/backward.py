@@ -24,7 +24,8 @@ def kernel_solve_adjoint_u(
     Intuitively, [u] is a sensitivity vector that translates the upstream gradient dL/dqacc into the primal space.
     The Newton adjoint factors A on the final active set and solves L L^T u = g. CG applies A directly.
 
-    Specifically, A = M + J^T * diag(D) * J, where M = mass matrix, J = Jacobian, diag(D) = diagonal matrix of efc_D.
+    Specifically, A = M + J^T * diag(D) * J, where M is the mass matrix and J and D are the Jacobian and efc_D
+    restricted to the active rows.
     The gradient g sums the one of the acceleration and the direct one of the constraint forces: efc_force is
     -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force). The total force
     the solve writes sums J^T * efc_force (see kernel_resolve_post), so dL/defc_force first takes J * dL/dforce.
@@ -52,9 +53,7 @@ def kernel_solve_adjoint_u(
                 Jaref_grad = -constraint_state.efc_D[i_row, i_b] * efc_force_grad
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                    qd.atomic_add(
-                        constraint_state.qacc_grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad
-                    )
+                    qd.atomic_add(dyn_state.dofs.acc.grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad)
 
     # The monolith updates a factor in nt_H, the decomposed solver keeps a Hessian there, and replay restores
     # only qacc. Assemble the adjoint at the final active set in all three cases.
@@ -67,12 +66,13 @@ def kernel_solve_adjoint_u(
         if qd.static(USE_TILED):
             solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
             solver.func_island_tiled_factor_solve_all(
-                constraint_state.qacc_grad,
+                dyn_state.dofs.acc.grad,
                 constraint_state.bw_u,
                 island_state,
                 constraint_state,
                 rigid_info,
                 rigid_config,
+                skip_above_cap=False,
                 write_L=True,
             )
         else:
@@ -88,7 +88,7 @@ def kernel_solve_adjoint_u(
                 # The constraint solve skips this environment. Its adjoint uses the same mass factor as the
                 # unconstrained acceleration, independently of the iteration budget of the constraint solve.
                 func_solve_mass_per_env(
-                    i_b, constraint_state.qacc_grad, constraint_state.bw_u, dyn_state, rigid_info, rigid_config
+                    i_b, dyn_state.dofs.acc.grad, constraint_state.bw_u, dyn_state, rigid_info, rigid_config
                 )
                 max_iters = 0
             else:
@@ -102,7 +102,7 @@ def kernel_solve_adjoint_u(
         r_sq = gs.qd_float(0.0)
         if max_iters > 0:
             for i_d in range(n_dofs):
-                g_i = constraint_state.qacc_grad[i_d, i_b]
+                g_i = dyn_state.dofs.acc.grad[i_d, i_b]
                 if qd.static(not USE_TILED):
                     constraint_state.bw_r[i_d, i_b] = g_i
                 if qd.static(not IS_NEWTON):
@@ -160,7 +160,7 @@ def kernel_solve_adjoint_u(
             if qd.static(IS_NEWTON):
                 r_sq_next = gs.qd_float(0.0)
                 for i_d in range(n_dofs):
-                    r_i = constraint_state.qacc_grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
+                    r_i = dyn_state.dofs.acc.grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
                     constraint_state.bw_r[i_d, i_b] = r_i
                     r_sq_next = r_sq_next + r_i**2
                 if r_sq_next <= r_sq_target:
@@ -190,7 +190,12 @@ def kernel_solve_adjoint_u(
 
 
 @qd.kernel(fastcache=True)
-def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def kernel_compute_gradients(
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
     r"""
     Compute gradients of the loss with respect to the input variables to this solver. Note that we use the intermediate
     adjoint vector [u] computed in [kernel_solve_adjoint_u] to compute these gradients.
@@ -207,17 +212,26 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
     B = constraint_state.bw_u.shape[1]
     n_dofs = constraint_state.bw_u.shape[0]
 
-    # The adjoint of the mass matrix is read whole (see kernel_accumulate_constraint_solver_grads), so it is cleared
-    # whole before the mass blocks are written
-    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, B):
-        constraint_state.M_grad[i_d, j_d, i_b] = gs.qd_float(0.0)
+    # The solve writes the total force qf_smooth + J^T efc_force. Midpoint integration reads it on free
+    # links eligible for that update (see func_is_midpoint_eligible). Its gradient has already reached
+    # efc_force in kernel_solve_adjoint_u and also adds directly to the smooth force.
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
+        u = constraint_state.bw_u[i_d, i_b]
+        dyn_state.dofs.qf_smooth.grad[i_d, i_b] = (
+            dyn_state.dofs.qf_smooth.grad[i_d, i_b] + u + dyn_state.dofs.force.grad[i_d, i_b]
+        )
+        dyn_state.dofs.acc.grad[i_d, i_b] = 0.0
+        dyn_state.dofs.force.grad[i_d, i_b] = 0.0
 
-    # force: u
-    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(constraint_state.force_grad))):
-        constraint_state.force_grad[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
+        # M is symmetric and only entries inside its mass blocks can vary.
+        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+            M_grad_ij = -u * constraint_state.qacc[j_d, i_b]
+            M_grad_ji = -constraint_state.bw_u[j_d, i_b] * constraint_state.qacc[i_d, i_b]
+            rigid_info.mass_mat.grad[i_d, j_d, i_b] = (
+                rigid_info.mass_mat.grad[i_d, j_d, i_b] + (M_grad_ij + M_grad_ji) * 0.5
+            )
 
-    # Stride lanes per env over the active row count n_rows[i_b] rather than the full padded row capacity,
-    # avoiding millions of idle threads when max_constraint_rows >> n_rows.
+    # Walk the rows present in this environment. Even inactive rows need their gradients cleared.
     N_LANES = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
     for i_b, tid in qd.ndrange(B, N_LANES):
         n_rows = constraint_state.n_rows[i_b]
@@ -225,83 +239,28 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             i_row = i_chunk_ * N_LANES + tid
             if i_row < n_rows:
                 # Ju, and Jaref = J qacc - aref
-                bw_Ju = gs.qd_float(0.0)
+                Ju = gs.qd_float(0.0)
                 Jqacc = gs.qd_float(0.0)
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                    bw_Ju += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
+                    Ju += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
                     Jqacc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.qacc[i_d, i_b]
                 Jaref = Jqacc - constraint_state.aref[i_row, i_b]
                 # y = D \odot Jaref
                 y = constraint_state.efc_D[i_row, i_b] * Jaref
-                constraint_state.bw_Ju[i_row, i_b] = bw_Ju
 
                 is_active = constraint_state.is_active[i_row, i_b] != 0
                 # aref: Ju \odot D, D: -Ju \odot Jaref, the gradient of efc_force adding to Ju
-                bw_Ju_force = bw_Ju + constraint_state.efc_force.grad[i_row, i_b]
-                aref_grad = constraint_state.efc_D[i_row, i_b] * bw_Ju_force
+                Ju_force = Ju + constraint_state.efc_force.grad[i_row, i_b]
+                aref_grad = constraint_state.efc_D[i_row, i_b] * Ju_force
                 constraint_state.aref_grad[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
-                constraint_state.efc_D_grad[i_row, i_b] = -bw_Ju_force * Jaref if is_active else gs.qd_float(0.0)
+                constraint_state.efc_D_grad[i_row, i_b] = -Ju_force * Jaref if is_active else gs.qd_float(0.0)
                 # J: -[u * y^T + qacc * (D \odot (Ju))^T]
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                     jac_grad = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * aref_grad)
                     constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
                 constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
-
-    # M: -u * qacc^T, over the mass blocks the forward reads (see dofs_mass_block_start in rigid/data.py): an entry
-    # outside them is structurally zero and moves nothing, so its gradient is zero.
-    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(constraint_state.M_grad))):
-        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
-            M_grad_ij = -constraint_state.bw_u[i_d, i_b] * constraint_state.qacc[j_d, i_b]
-            M_grad_ji = -constraint_state.bw_u[j_d, i_b] * constraint_state.qacc[i_d, i_b]
-            constraint_state.M_grad[i_d, j_d, i_b] = (M_grad_ij + M_grad_ji) * 0.5  # symmetrize
-
-
-@qd.kernel(fastcache=True)
-def kernel_load_qacc_grad_from_acc_grad(
-    dyn_state: DynState, constraint_state: ConstraintState, rigid_config: qd.template()
-):
-    """Copy the acc grad into constraint_state.qacc_grad (the input buffer consumed by kernel_solve_adjoint_u) and
-    zero the source grad so the downstream implicit-function-theorem path does not re-consume it.
-    """
-    qd.loop_config(
-        name="kernel_load_qacc_grad_from_acc_grad", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    )
-    for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
-        constraint_state.qacc_grad[i_d, i_b] = dyn_state.dofs.acc.grad[i_d, i_b]
-        dyn_state.dofs.acc.grad[i_d, i_b] = gs.qd_float(0.0)
-
-
-@qd.kernel(fastcache=True)
-def kernel_accumulate_constraint_solver_grads(
-    dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
-):
-    """
-    Fold the adjoint outputs of the constraint solve into the adjoints of the smooth force and the mass matrix.
-
-    The smooth acceleration and the solve read the smooth force from qf_smooth (see func_compute_qacc), so its adjoint
-    lands there, along with that of the total force the solve writes (see 'RigidSolver._constraint_force_grad'), which
-    is consumed.
-    """
-    B = dyn_state.dofs.qf_smooth.shape[1]
-    n_dofs = dyn_state.dofs.qf_smooth.shape[0]
-    qd.loop_config(
-        name="kernel_accumulate_constraint_solver_grads",
-        serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
-    )
-    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
-        dyn_state.dofs.qf_smooth.grad[i_d, i_b] = (
-            dyn_state.dofs.qf_smooth.grad[i_d, i_b]
-            + constraint_state.force_grad[i_d, i_b]
-            + dyn_state.dofs.force.grad[i_d, i_b]
-        )
-        dyn_state.dofs.force.grad[i_d, i_b] = gs.qd_float(0.0)
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, B):
-        rigid_info.mass_mat.grad[i_d, j_d, i_b] = (
-            rigid_info.mass_mat.grad[i_d, j_d, i_b] + constraint_state.M_grad[i_d, j_d, i_b]
-        )
 
 
 # ---------------------------------------------------------------------------

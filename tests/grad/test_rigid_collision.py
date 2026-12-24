@@ -9,7 +9,7 @@ import trimesh
 import genesis as gs
 from genesis.utils import set_random_seed
 from genesis.utils.geom import R_to_quat
-from genesis.utils.misc import qd_to_numpy, qd_to_torch, qd_zero_grad, tensor_to_array
+from genesis.utils.misc import qd_from_torch, qd_to_numpy, qd_to_torch, qd_zero_grad, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -729,15 +729,17 @@ def test_constraint_solver_backward():
 
     output_qacc = qd_to_torch(constraint_solver.qacc, copy=True).requires_grad_(True)
     loss = ((output_qacc - target_qacc) ** 2).mean()
-    qacc_grad = tensor_to_array(torch.autograd.grad(loss, output_qacc)[0])
-    constraint_solver.constraint_state.qacc_grad.from_numpy(qacc_grad)
+    (acc_grad,) = torch.autograd.grad(loss, output_qacc)
+    qd_from_torch(rigid_solver.dyn_state.dofs.acc.grad, acc_grad)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     constraint_solver.backward()
 
-    M_grad = qd_to_numpy(constraint_solver.constraint_state.M_grad)
+    M_grad = qd_to_numpy(rigid_solver.rigid_info.mass_mat.grad)
     jac_grad = qd_to_numpy(constraint_solver.constraint_state.jac_grad)
     aref_grad = qd_to_numpy(constraint_solver.constraint_state.aref_grad)
     efc_D_grad = qd_to_numpy(constraint_solver.constraint_state.efc_D_grad)
-    force_grad = qd_to_numpy(constraint_solver.constraint_state.force_grad)
+    force_grad = qd_to_numpy(rigid_solver.dyn_state.dofs.qf_smooth.grad)
 
     # The solver relies on the structural zeros of the Jacobian (outside row supports) and mass matrix (outside blocks):
     # some paths read rows whole rather than through the support lists. The adjoint differentiates the structurally

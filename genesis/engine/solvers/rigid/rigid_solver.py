@@ -171,8 +171,6 @@ from .collider.collider import Collider
 # Importing the decomposed solve registers it with solve_body (see solver_breakdown.py)
 from .constraint import solver_breakdown
 from .constraint.backward import (
-    kernel_accumulate_constraint_solver_grads,
-    kernel_load_qacc_grad_from_acc_grad,
     kernel_manual_add_contact_constraints_bw,
     kernel_manual_add_equality_constraints_bw,
     kernel_manual_add_frictionloss_constraints_bw,
@@ -280,8 +278,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._box_box_detection = options.box_box_detection
         self._requires_grad = self._sim.options.requires_grad
 
-        # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see the
-        # use_hibernation option).
+        # Every link participates in the adjoint, including links at rest (see the use_hibernation option).
         self._use_hibernation = options.use_hibernation and not self._requires_grad
         self._is_mass_mat_reusable = False
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
@@ -1741,40 +1738,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
 
-        `qacc_grad` is seeded from `acc.grad`, the adjoint solve runs, its outputs are folded back into the autodiff
-        grad fields, then the constraint-row assembly is reversed.
+        The adjoint solve consumes the gradients of the acceleration and total force. Its row gradients then
+        propagate through each type of constraint.
         """
-        constraint_state = self.constraint_solver.constraint_state
-        if gs.use_zerocopy:
-            acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
-            qacc_grad = qd_to_torch(constraint_state.qacc_grad, copy=False)
-            qacc_grad.copy_(acc_grad)
-            acc_grad.zero_()
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
-        # The solve writes the total force, the smooth force plus J^T efc_force, which the midpoint integration alone
-        # reads, on the free links that no contact and no connect, weld or screw equality involves (see
-        # func_is_midpoint_eligible). Its adjoint joins that of the smooth force, and reaches the constraint forces in
-        # the adjoint solve (see kernel_solve_adjoint_u).
-        if gs.use_zerocopy:
-            dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
-            qf_smooth_grad = qd_to_torch(self.dyn_state.dofs.qf_smooth.grad, copy=False)
-            force_grad = qd_to_torch(constraint_state.force_grad, copy=False)
-            qf_smooth_grad.add_(force_grad).add_(dofs_force_grad)
-            dofs_force_grad.zero_()
-            mass_mat_grad = qd_to_torch(self.rigid_info.mass_mat.grad, copy=False)
-            M_grad = qd_to_torch(constraint_state.M_grad, copy=False)
-            mass_mat_grad.add_(M_grad)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            kernel_accumulate_constraint_solver_grads(
-                self.dyn_state, constraint_state, self.rigid_info, self.rigid_config
-            )
-
+        constraint_state = self.constraint_solver.constraint_state
         kernel_manual_add_equality_constraints_bw(
             self.dyn_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
         )
