@@ -537,7 +537,9 @@ class SAPLaggedFriction(Data, kind=DataKind.STATE):
 
     n_contacts: qd.Tensor = field(int, shape=(ENVS,))
     # Sorted keys of the contact pairs, and the normal impulse of each
-    key: qd.Tensor = field(qd.u64, shape=(SAP_CONTACTS, ENVS))
+    # FIXME: quadrants#1288 - Use u64 once Quadrants can expose it to Torch by zero-copy. Casting to i64 on write
+    # and lookup preserves the sort order because all keys in an environment share their high bit.
+    key: qd.Tensor = field(qd.i64, shape=(SAP_CONTACTS, ENVS))
     normal_impulse: qd.Tensor = field(float, shape=(SAP_CONTACTS, ENVS))
 
 
@@ -2640,8 +2642,9 @@ def kernel_compute_regularization(
         # the last solve of each environment sort by key (see kernel_update_vel), which a binary search looks up.
         env_shift = qd.u64(sap_info.constraints_env_shift[None])
         for i_key in range(sap_state.constraint_order.n_constraints_batch[None]):
-            key = sap_state.constraint_order.key[i_key]
-            i_b = qd.cast(key >> env_shift, gs.qd_int)
+            batch_key = sap_state.constraint_order.key[i_key]
+            i_b = qd.cast(batch_key >> env_shift, gs.qd_int)
+            key = qd.i64(batch_key)
             j_key_lo = 0
             j_key_hi = lagged_friction.n_contacts[i_b]
             for _ in range(32):
@@ -2745,7 +2748,7 @@ def kernel_update_vel(
             for i_h, handler in qd.static(enumerate(contact_handlers)):
                 if sap_info.handlers_slot_start[i_h] <= i_con and i_con < sap_info.handlers_slot_start[i_h + 1]:
                     i_con_ = i_con - sap_info.handlers_slot_start[i_h]
-                    lagged_friction.key[i_key_, i_b] = key
+                    lagged_friction.key[i_key_, i_b] = qd.i64(key)
                     lagged_friction.normal_impulse[i_key_, i_b] = handler.func_normal_impulse(i_con_)
 
 
