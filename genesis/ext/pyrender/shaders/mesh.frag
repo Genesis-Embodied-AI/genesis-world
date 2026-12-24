@@ -258,7 +258,7 @@ vec3 compute_brdf(vec3 n, vec3 v, vec3 l,
 }
 
 // The first and the last texels standing whole in the tile of an environment, as (min x, min y, max x, max y), for a
-// map of the given number of texels along its sides. The filters stop there, since the edge of a tile may cross a texel.
+// map of the given size. The filters stop there, since the edge of a tile may cross a texel.
 vec4 tile_texel_bounds(vec3 tile, float size)
 {
     return vec4(ceil(tile.xy * size / tile.z), floor((tile.xy + 1.0) * size / tile.z) - 1.0);
