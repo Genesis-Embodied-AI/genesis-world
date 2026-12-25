@@ -749,6 +749,21 @@ def test_extended_broadcasting():
     entity.set_dofs_velocity(np.array(((2.0,) * 6, (1.0,) * 6))[::-1])
     assert_allclose(entity.get_dofs_velocity(), np.array([(1.0,) * 6, (2.0,) * 6]), tol=gs.EPS)
 
+    # Both indices name the last environment. Broadcast each row over the DOFs and keep the last write, even
+    # when the rows span several groups of threads.
+    envs_idx = torch.tensor([1, -1] * 256, device=gs.device)
+    velocity = torch.arange(len(envs_idx), dtype=gs.tc_float, device=gs.device)
+    entity.set_dofs_velocity(velocity[:, None], envs_idx=envs_idx)
+    actual = entity.get_dofs_velocity()
+    assert_equal(actual[0], 1.0)
+    assert_equal(actual[1], velocity[-1])
+
+    # A mask on the environments must preserve the order of writes to each DOF
+    dofs_idx = torch.arange(len(velocity), device=gs.device) % 2
+    mask = torch.tensor([True, False], device=gs.device)
+    entity.set_dofs_velocity(velocity[None, :], dofs_idx_local=dofs_idx, envs_idx=mask)
+    assert_equal(entity.get_dofs_velocity()[0, :2], velocity[-2:])
+
 
 @pytest.mark.required("sparse")
 @pytest.mark.parametrize("batch_links_info", [False, True])
@@ -1675,7 +1690,15 @@ def test_reset(
         if not enable_mujoco_compatibility or getter in STATE_GETTERS:
             assert_equal(actual, fallen_ref)
 
-    for envs_idx in (BOOL_MASK, torch.where(BOOL_MASK)[0]):
+    for envs_idx in (
+        BOOL_MASK,
+        torch.where(BOOL_MASK)[0],
+        BOOL_MASK.repeat_interleave(repeats=2)[::2],
+        torch.arange(len(BOOL_MASK), device=gs.device)[::2],
+        slice(None, None, 2),
+        torch.tensor([True, False, True, False]),
+        torch.tensor([-4, -2]),
+    ):
         scene.reset(state=fallen_state)
         scene.reset(state=init_state, envs_idx=envs_idx)
         restored_getters = tuple(getter() for getter in GETTERS)

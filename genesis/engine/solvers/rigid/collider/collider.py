@@ -1267,11 +1267,12 @@ class Collider:
                     or self._solver.changelog.envs_stale(self.collider_state.n_contacts, excluded_selection=envs_idx)
                     is envs_idx
                 )
-                if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-                    envs_mask = envs_idx.to(device=gs.device)
+                envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
+                if envs_idx_.dtype == torch.bool:
+                    envs_mask = envs_idx_
                 else:
                     envs_mask = torch.zeros((self._solver.n_envs_,), dtype=torch.bool, device=gs.device)
-                    assign_indexed_tensor(envs_mask, (self._solver.sim.sanitize_envs_idx(envs_idx),), True)
+                    assign_indexed_tensor(envs_mask, (envs_idx_,), True)
             if self._detected_envs_mask is not None and not is_recording_launches():
                 envs_mask = ~self._detected_envs_mask if was_all else envs_mask & ~self._detected_envs_mask
         common_args = (

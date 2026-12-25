@@ -361,33 +361,36 @@ def _selections_mask(
 
     The mask is of torch booleans, which the refreshes tell from indices by its dtype.
     """
-    selections_envs_idx = [
-        selection.envs_idx if isinstance(selection, Selection) else selection for selection in selections
-    ]
-    if not selections_envs_idx:
-        return base_mask
-    if any([envs_idx is None for envs_idx in selections_envs_idx]):
-        return None
-    if (
-        base_mask is None
-        and len(selections_envs_idx) == 1
-        and isinstance(selections_envs_idx[0], torch.Tensor)
-        and selections_envs_idx[0].dtype == torch.bool
-        and selections_envs_idx[0].ndim == 1
-        and selections_envs_idx[0].device == gs.device
-    ):
-        return selections_envs_idx[0]
-    envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
-    for envs_idx in selections_envs_idx:
+    # A single mask can be reused, but the union of several selections must leave the caller's mask untouched
+    envs_is_changed = None
+    for selection in selections:
+        envs_idx = selection.envs_idx if isinstance(selection, Selection) else selection
+        if envs_idx is None:
+            return None
         (envs_mask,) = indices_to_mask(envs_idx)
-        # The environments are set in place, a write of a scalar through an index tensor synchronizing the device
+        if envs_is_changed is None:
+            if isinstance(envs_mask, torch.Tensor) and envs_mask.dtype == torch.bool:
+                if base_mask is not None:
+                    envs_is_changed = base_mask | envs_mask
+                    continue
+                if envs_mask.shape == (n_envs,):
+                    base_mask = envs_mask
+                    continue
+            if base_mask is None:
+                envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
+            else:
+                envs_is_changed = base_mask.clone()
+        # Writing a scalar through an index tensor would synchronize the device
         if not isinstance(envs_mask, torch.Tensor):
             envs_is_changed[envs_mask] = True
         elif envs_mask.dtype == torch.bool:
             envs_is_changed |= envs_mask
         else:
             envs_is_changed.index_put_((envs_mask,), true)
-    return envs_is_changed if base_mask is None else base_mask | envs_is_changed
+    # A refresh kernel needs a contiguous mask before the Torch stream is synchronized on Metal
+    if envs_is_changed is None and base_mask is not None:
+        return base_mask.contiguous()
+    return envs_is_changed
 
 
 class _LogMark:

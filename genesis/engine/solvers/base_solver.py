@@ -819,7 +819,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         """
         is_single = isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray))
         fields = (data,) if is_single else tuple(data)
-        copy = True if self.is_recording else copy
+        # Only the rollout needs a snapshot of the whole field when a getter selects a few environments
+        is_recording = self.is_recording
+        is_copy_deferred = copy and gs.use_zerocopy and not is_recording and (envs_idx is not None or idx is not None)
+        if is_recording:
+            copy = True
+        elif is_copy_deferred:
+            copy = None
         tensors = [qd_to_torch(field, transpose=is_batched, copy=copy) for field in fields]
         # The arrays are read whole, so the read guard of 'qd_to_torch' checks every environment of an array, while the
         # environments read alone count.
@@ -834,7 +840,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                     qd_to_torch(field, transpose=is_batched, copy=copy) if tensor is None else tensor
                     for field, tensor in zip(fields, tensors)
                 ]
-        if self.is_recording:
+        if is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
         allow_fancy = copy is not False
@@ -843,6 +849,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         else:
             mask = indices_to_mask(idx, allow_fancy=allow_fancy)
         tensors = [tensor[mask] for tensor in tensors]
+        if is_copy_deferred:
+            # Advanced indexing already copied the selection. Basic slicing still aliases the solver
+            if not any(isinstance(index, torch.Tensor) for index in mask):
+                tensors = [tensor.clone(memory_format=torch.contiguous_format) for tensor in tensors]
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
         return tensors[0] if is_single else tensors
 
     def _write_data(
