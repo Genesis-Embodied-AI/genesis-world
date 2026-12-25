@@ -57,13 +57,13 @@ def kernel_solve_adjoint_u(
 
     # The monolith updates a factor in nt_H, the decomposed solver keeps a Hessian there, and replay restores
     # only qacc. Assemble the adjoint at the final active set in all three cases.
-    IS_NEWTON = qd.static(rigid_config.solver_type == gs.constraint_solver.Newton)
-    USE_TILED = qd.static(
-        IS_NEWTON and rigid_config.enable_tiled_island_seed and not rigid_config.has_scalar_seed_factor
+    is_newton = qd.static(rigid_config.solver_type == gs.constraint_solver.Newton)
+    is_tiled_newton = qd.static(
+        is_newton and rigid_config.enable_tiled_island_seed and not rigid_config.has_scalar_seed_factor
     )
-    if qd.static(IS_NEWTON):
+    if qd.static(is_newton):
         solver.func_group_rows_by_island(island_state, constraint_state, rigid_config)
-        if qd.static(USE_TILED):
+        if qd.static(is_tiled_newton):
             solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
             solver.func_island_tiled_factor_solve_all(
                 dyn_state.dofs.acc.grad,
@@ -83,7 +83,7 @@ def kernel_solve_adjoint_u(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b in range(B):
         max_iters = rigid_info.iterations[None]
-        if qd.static(IS_NEWTON):
+        if qd.static(is_newton):
             if constraint_state.n_rows[i_b] == 0:
                 # The constraint solve skips this environment. Its adjoint uses the same mass factor as the
                 # unconstrained acceleration, independently of the iteration budget of the constraint solve.
@@ -94,7 +94,7 @@ def kernel_solve_adjoint_u(
             else:
                 # The tiled factorization already solved the first right-hand side. Only a shifted factor
                 # needs refinement against the unregularized Hessian.
-                max_iters = 0 if qd.static(USE_TILED) else 1
+                max_iters = 0 if qd.static(is_tiled_newton) else 1
                 for i_island in range(island_state.n_islands[i_b]):
                     if constraint_state.island.is_factor_shifted[i_island, i_b]:
                         max_iters = qd.max(rigid_info.iterations[None], 2)
@@ -103,9 +103,9 @@ def kernel_solve_adjoint_u(
         if max_iters > 0:
             for i_d in range(n_dofs):
                 g_i = dyn_state.dofs.acc.grad[i_d, i_b]
-                if qd.static(not USE_TILED):
+                if qd.static(not is_tiled_newton):
                     constraint_state.bw_r[i_d, i_b] = g_i
-                if qd.static(not IS_NEWTON):
+                if qd.static(not is_newton):
                     constraint_state.bw_u[i_d, i_b] = 0.0
                     constraint_state.bw_p[i_d, i_b] = g_i
                 r_sq = r_sq + g_i**2
@@ -113,9 +113,12 @@ def kernel_solve_adjoint_u(
         # A relative stopping target prevents early exit on tiny upstream gradients.
         r_sq_target = r_sq * rigid_info.EPS[None] ** 2
         for i_iter in range(max_iters):
-            if qd.static(IS_NEWTON):
+            if qd.static(is_newton):
                 # Refine u <- u + (L L^T)^-1 (g - A u) to remove shift bias on resolved modes.
-                if qd.static(not USE_TILED) or i_iter > 0:
+                is_solve_needed = True
+                if qd.static(is_tiled_newton):
+                    is_solve_needed = i_iter > 0
+                if is_solve_needed:
                     for i_island in range(island_state.n_islands[i_b]):
                         solver.func_cholesky_solve_per_island(
                             i_b,
@@ -157,7 +160,7 @@ def kernel_solve_adjoint_u(
                             constraint_state.bw_Ap[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * DJp
                         )
 
-            if qd.static(IS_NEWTON):
+            if qd.static(is_newton):
                 r_sq_next = gs.qd_float(0.0)
                 for i_d in range(n_dofs):
                     r_i = dyn_state.dofs.acc.grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
