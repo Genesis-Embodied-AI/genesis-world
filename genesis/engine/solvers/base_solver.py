@@ -43,6 +43,7 @@ from genesis.utils.data import (
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    _qd_bind_torch_view,
     assign_indexed_tensor,
     broadcast_tensor,
     data_to_array,
@@ -311,33 +312,22 @@ class BoundaryItems:
         for item in data:
             if isinstance(item, ConfigItem) or item.kind not in (DataKind.STATE, DataKind.WARM_START):
                 continue
+            view = None
             if isinstance(item, ArrayItem):
                 if item.name in grad_names:
                     continue
-                if not isinstance(item.array, torch.Tensor) and item.array.has_grad():
-                    grad_names.add(f"{item.name}.grad")
-                    grad = None
-                    if gs.use_zerocopy.is_supported:
-                        try:
-                            grad = qd_to_torch(item.array.grad, transpose=True, copy=False)
-                        except ValueError:
-                            # See 'fill_data'
-                            pass
-                    if grad is None:
-                        self.items_grad_copied.append(item)
-                    else:
-                        self.grads.append(grad[..., None])
-            view = None
-            if isinstance(item, ArrayItem) and gs.use_zerocopy.is_supported:
                 if isinstance(item.array, torch.Tensor):
-                    if item.array.device == gs.device:
+                    if gs.use_zerocopy.is_supported and item.array.device == gs.device:
                         view = item.array
                 else:
-                    try:
-                        view = qd_to_torch(item.array, copy=False)
-                    except ValueError:
-                        # A member of a struct field may have no zero-copy view (see 'fill_data')
-                        pass
+                    view = _qd_bind_torch_view(item.array)
+                    if item.array.has_grad():
+                        grad_names.add(f"{item.name}.grad")
+                        grad = _qd_bind_torch_view(item.array.grad, transpose=True)
+                        if grad is None:
+                            self.items_grad_copied.append(item)
+                        else:
+                            self.grads.append(grad[..., None])
             for group in (self.initial, self.replay) if item.kind == DataKind.STATE else (self.replay,):
                 group.items.append(item)
                 if view is None:
