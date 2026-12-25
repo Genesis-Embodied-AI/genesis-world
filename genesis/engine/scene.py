@@ -1542,16 +1542,18 @@ class Scene(BuildableMixin, RBC):
             radius = solver.particle_radius
         if radius <= 0.0:
             gs.raise_exception("The tracer radius must be positive.")
-        indices = sanitize_index(particles_idx_local, -1, entity.n_particles, 0, "particles_idx_local")
+        indices = sanitize_index(
+            particles_idx_local, expected_size=-1, max_size=entity.n_particles, dim=0, name="particles_idx_local"
+        )
         if ((indices < 0) | (indices >= entity.n_particles)).any():
             gs.raise_exception("Particle index out of range for this entity.")
         (particles_idx,) = indices_to_mask(indices + entity.particle_start)
         with self._visualizer.viewer_lock:
             return self._render_context.add(
                 Points(
-                    ArrayRef(solver._particles_pos, particles_idx),
-                    radius,
-                    tuple(color),
+                    pos=ArrayRef(solver._particles_pos, particles_idx),
+                    radius=radius,
+                    color=tuple(color),
                     is_active=ArrayRef(solver._particles_is_active, particles_idx),
                     invalidated_by={solver: (StateChange.GEOMETRY,)},
                 )

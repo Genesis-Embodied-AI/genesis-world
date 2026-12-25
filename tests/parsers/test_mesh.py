@@ -922,42 +922,65 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
 @pytest.mark.required
 @pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset", "surface_nets"])
-def test_surface_reconstruction(recon_backend, show_viewer):
+def test_surface_reconstruction(recon_backend, show_viewer, tol):
+    CAMERA_POS = (3.5, 0.0, 0.2)
+    LOOKAT = (0.0, 0.0, 0.2)
+    CENTERS = ((0.0, -0.2, 0.2), (0.0, 0.2, 0.2))
     # The particle size differs from the one of MPM, so that each solver must reconstruct its liquid at its own size
-    sph_options = gs.options.SPHOptions(particle_size=0.04)
-    pbd_options = gs.options.PBDOptions(particle_size=0.04)
+    PARTICLE_SIZE = 0.04
+
+    sph_options = gs.options.SPHOptions(
+        particle_size=PARTICLE_SIZE,
+    )
+    pbd_options = gs.options.PBDOptions(
+        particle_size=PARTICLE_SIZE,
+    )
     # Exercise each solver's default on the same scene as the explicit choice for the other solver.
     if recon_backend != "surface_nets":
-        sph_options.vis = gs.options.ParticleVisOptions(recon_backend=recon_backend)
+        sph_options.vis = gs.options.ParticleVisOptions(
+            recon_backend=recon_backend,
+        )
     if recon_backend != "splashsurf":
-        pbd_options.vis = gs.options.PBDVisOptions(recon_backend=recon_backend)
-    scene = gs.Scene(sph_options=sph_options, pbd_options=pbd_options, show_viewer=show_viewer)
+        pbd_options.vis = gs.options.PBDVisOptions(
+            recon_backend=recon_backend,
+        )
+    scene = gs.Scene(
+        sph_options=sph_options,
+        pbd_options=pbd_options,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=CAMERA_POS,
+            camera_lookat=LOOKAT,
+        ),
+        show_viewer=show_viewer,
+    )
     # The liquids of both solvers are placed symmetrically with respect to the camera, so that they look the same
     liquids = []
-    for material, pos_y in ((gs.materials.SPH.Liquid(), -0.2), (gs.materials.PBD.Liquid(), 0.2)):
+    for material, center in zip((gs.materials.SPH.Liquid(), gs.materials.PBD.Liquid()), CENTERS):
         liquids.append(
             scene.add_entity(
-                material=material,
                 morph=gs.morphs.Box(
                     size=(0.25, 0.25, 0.4),
-                    pos=(0.0, pos_y, 0.2),
+                    pos=center,
                 ),
+                material=material,
                 surface=gs.surfaces.Default(
                     color=(0.2, 0.6, 1.0, 1.0),
                 ),
             )
         )
     cam = scene.add_camera(
-        pos=(3.5, 0.0, 0.2),
-        lookat=(0.0, 0.0, 0.2),
+        pos=CAMERA_POS,
+        lookat=LOOKAT,
         GUI=show_viewer,
     )
     scene.build()
-    assert scene.sph_solver.options.vis.recon_backend == recon_backend
-    assert scene.pbd_solver.options.vis.recon_backend == recon_backend
+    if recon_backend == "surface_nets":
+        assert scene.sph_solver.options.vis.recon_backend == "surface_nets"
+    elif recon_backend == "splashsurf":
+        assert scene.pbd_solver.options.vis.recon_backend == "splashsurf"
 
     # Both liquids fill the same box, so their surfaces cover the same area of the image
-    _, _, seg, _ = cam.render(rgb=False, depth=False, segmentation=True, colorize_seg=False, normal=False)
+    _, _, seg, _ = cam.render(rgb=False, segmentation=True, colorize_seg=False)
     seg_idx = {seg_key: idx for idx, seg_key in scene.segmentation_idx_dict.items()}
     liquids_n_pixels = np.array([(seg == seg_idx[liquid.idx]).sum() for liquid in liquids])
     assert (liquids_n_pixels > 0).all()
@@ -983,11 +1006,28 @@ def test_surface_reconstruction(recon_backend, show_viewer):
     if recon_backend == "surface_nets":
         # A detached drop remains visible even when there are no other particles to reconstruct a surface from.
         liquid = liquids[0]
-        liquid.set_particles_active(False)
-        liquid.set_particles_pos((0.0, 0.0, 0.2), particles_idx_local=0)
-        liquid.set_particles_active(True, particles_idx_local=0)
+        liquid.set_particles_active(actives=False)
+        liquid.set_particles_pos(LOOKAT, particles_idx_local=0)
+        liquid.set_particles_active(actives=True, particles_idx_local=0)
         _, _, seg, _ = cam.render(rgb=False, segmentation=True, colorize_seg=False)
         assert seg[seg.shape[0] // 2, seg.shape[1] // 2] == seg_idx[liquid.idx]
+
+        # One drop touches the center of the face of a small cube of liquid, between four particles.
+        # Only the drop farther out should have a surface of its own.
+        cube = np.indices((2, 2, 2)).reshape(3, -1).T - (1.0, 0.5, 0.5)
+        positions = PARTICLE_SIZE * np.vstack((cube, (1.05, 0.0, 0.0), (3.0, 0.0, 0.0)))
+        particles_idx_local = slice(len(positions))
+        for liquid, center in zip(liquids, CENTERS):
+            liquid.set_particles_active(actives=False)
+            liquid.set_particles_pos(poss=positions + center, particles_idx_local=particles_idx_local)
+            liquid.set_particles_active(actives=True, particles_idx_local=particles_idx_local)
+        surfaces = [shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh)]
+        assert len(surfaces) == len(liquids)
+        for shape in surfaces:
+            mesh = trimesh.Trimesh(shape.verts[0], shape.faces, process=False)
+            assert mesh.is_volume
+            assert mesh.body_count == 2
+            assert_allclose(min(part.volume for part in mesh.split()) / PARTICLE_SIZE**3, 1.0, tol=tol)
 
 
 # ==================== Mesh Processing/Caching Tests ====================

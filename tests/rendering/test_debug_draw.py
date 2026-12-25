@@ -870,11 +870,11 @@ def test_debug_particle_tracking(renderer):
     scene.build(n_envs=2)
 
     # Both markers start on the left. In the second environment one particle moves right and the other disappears.
-    liquid.set_particles_pos([(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
-    scene.draw_debug_particles(liquid, [1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
+    liquid.set_particles_pos(poss=[(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
+    scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
     before, *_ = cam.render()
-    liquid.set_particles_pos((0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
-    liquid.set_particles_active(False, particles_idx_local=5, envs_idx=1)
+    liquid.set_particles_pos(poss=(0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
+    liquid.set_particles_active(actives=False, particles_idx_local=5, envs_idx=1)
     after, *_ = cam.render()
 
     for rgb, right in ((before, False), (after, True)):

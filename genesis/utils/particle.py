@@ -3,6 +3,7 @@ from math import floor
 import numpy as np
 
 import igl
+import manifold3d
 import numba as nb
 import pysplashsurf
 from skimage.measure import marching_cubes
@@ -423,11 +424,12 @@ def particles_to_mesh(positions, radius, backend):
     if backend == "surface_nets":
         # A particle represents a cube two radii across. Draw a detached drop at its actual position, scaling
         # the tessellated sphere to that volume so its size stays constant as it crosses the sampling grid.
-        isolated = _isolated_particles(positions, diameter=2.0 * radius * np.cbrt(6.0 / np.pi))
+        sphere = create_ellipsoid(radii=1.0, subdivisions=2, color=None)
+        drop_radius = 2.0 * radius / np.cbrt(sphere.volume)
+        isolated = _isolated_particles(positions, diameter=2.0 * drop_radius)
         drops = positions[isolated]
         if len(drops):
-            sphere = create_ellipsoid(1.0, subdivisions=2, color=None)
-            offsets = sphere.vertices * (2.0 * radius / np.cbrt(sphere.volume))
+            offsets = sphere.vertices * drop_radius
             drop_vertices = (drops[:, None, :] + offsets).reshape(-1, 3)
             first = np.arange(len(drops)) * len(offsets)
             drop_faces = (sphere.faces + first[:, None, None]).reshape(-1, 3)
@@ -439,8 +441,16 @@ def particles_to_mesh(positions, radius, backend):
         faces = contour.triangulate_quads(*quads, inside, vertices)
         vertices *= radius
         if len(drops):
-            faces = np.concatenate((faces, drop_faces + len(vertices)))
-            vertices = np.concatenate((vertices, drop_vertices))
+            # The surface can extend between several particles beyond their individual spheres. Join the drops
+            # to the liquid so that a drop touching it creates a single interface for refraction.
+            liquid = manifold3d.Manifold(manifold3d.Mesh64(vertices, faces))
+            droplets = manifold3d.Manifold(manifold3d.Mesh64(drop_vertices, drop_faces.astype(np.uint64)))
+            union = liquid + droplets
+            if union.status() != manifold3d.Error.NoError:
+                gs.raise_exception(f"Failed to join the drops to the liquid surface ({union.status()}).")
+            mesh = union.to_mesh64()
+            # Torch needs writable vertex storage for the render mesh. Mesh64 exposes a read-only view.
+            vertices, faces = mesh.vert_properties.copy(), mesh.tri_verts
         return trimesh.Trimesh(vertices, faces, process=False)
 
     if backend == "levelset":
@@ -582,7 +592,7 @@ def _surface_nets(points):
     configs = []
     samples = []
     cell_blend = []
-    crossings = []
+    n_crossings = 0
     # The halo shrinks at each stage. The final field includes the upper corner of the last cell.
     density = np.empty((BLOCK_SIZE + 7, BLOCK_SIZE + 7, BLOCK_SIZE + 7), dtype=points.dtype)
     nearest = np.empty_like(density)
@@ -628,7 +638,7 @@ def _surface_nets(points):
             field[x, y, z] = -(raw[x + 1, y + 1, z + 1] * (1 - t) + t * average)
 
         # Keep the samples of surface cells alone. Two cells that share a face may be in different blocks.
-        active, rows = contour.find_active_cells(field, 0.0, resolve_saddles=True)
+        active, rows = contour.find_active_cells(field, level=0.0, resolve_saddles=True)
         for i, config in enumerate(rows):
             ix, iy, iz = active[i]
             cell = (ox + ix, oy + iy, oz + iz)
@@ -639,10 +649,9 @@ def _surface_nets(points):
                 samples.append(field[ix + dx, iy + dy, iz + dz])
                 weight = max(weight, blend[ix + dx + 1, iy + dy + 1, iz + dz + 1])
             cell_blend.append(weight)
-            for axis in range(3):
-                edge = incident_edges[axis][0]
-                if contour.EDGE_COMPONENT[config, edge] >= 0:
-                    crossings.append((cell, axis, field[ix, iy, iz] < 0.0))
+            for edges in incident_edges:
+                if contour.EDGE_COMPONENT[config, edges[0]] >= 0:
+                    n_crossings += 1
 
     # If both cells join all four crossings of their common face, the mesh would have four triangles
     # sharing one edge. Split both loops on that face. This only separates components, so a single
@@ -690,19 +699,27 @@ def _surface_nets(points):
 
     # The four cells around a crossing see it on different cube edges. In each, use the vertex of the
     # component containing that edge.
-    quads = np.empty((4, len(crossings)), dtype=np.intp)
-    inside = np.empty(len(crossings), dtype=np.bool_)
-    for i, (cell, axis, start_inside) in enumerate(crossings):
+    quads = np.empty((4, n_crossings), dtype=np.intp)
+    inside = np.empty(n_crossings, dtype=np.bool_)
+    i_quad = 0
+    for cell, i in cells.items():
         x, y, z = cell
-        ux, uy, uz = axes[(axis + 1) % 3]
-        vx, vy, vz = axes[(axis + 2) % 3]
-        adjacent = (cell, (x - ux, y - uy, z - uz), (x - ux - vx, y - uy - vy, z - uz - vz), (x - vx, y - vy, z - vz))
-        for j in range(4):
-            k = cells[adjacent[j]]
-            edge = incident_edges[axis][j]
-            config = configs[k]
-            quads[j, i] = start[k] + contour.EDGE_COMPONENT[config, edge]
-        inside[i] = start_inside
+        for axis, edges in enumerate(incident_edges):
+            if contour.EDGE_COMPONENT[configs[i], edges[0]] < 0:
+                continue
+            ux, uy, uz = axes[(axis + 1) % 3]
+            vx, vy, vz = axes[(axis + 2) % 3]
+            adjacent = (
+                cell,
+                (x - ux, y - uy, z - uz),
+                (x - ux - vx, y - uy - vy, z - uz - vz),
+                (x - vx, y - vy, z - vz),
+            )
+            for j, edge in enumerate(edges):
+                k = cells[adjacent[j]]
+                quads[j, i_quad] = start[k] + contour.EDGE_COMPONENT[configs[k], edge]
+            inside[i_quad] = samples[8 * i] < 0.0
+            i_quad += 1
 
     # Include the diagonal neighbors to avoid favoring grid-aligned surfaces. The first thirteen offsets visit
     # each pair once, updating both vertices.
