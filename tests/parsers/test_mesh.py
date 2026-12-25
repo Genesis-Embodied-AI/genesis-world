@@ -924,21 +924,14 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 @pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset", "surface_nets"])
 def test_surface_reconstruction(recon_backend, show_viewer):
     # The particle size differs from the one of MPM, so that each solver must reconstruct its liquid at its own size
-    scene = gs.Scene(
-        sph_options=gs.options.SPHOptions(
-            particle_size=0.04,
-            vis=gs.options.ParticleVisOptions(
-                recon_backend=recon_backend,
-            ),
-        ),
-        pbd_options=gs.options.PBDOptions(
-            particle_size=0.04,
-            vis=gs.options.PBDVisOptions(
-                recon_backend=recon_backend,
-            ),
-        ),
-        show_viewer=show_viewer,
-    )
+    sph_options = gs.options.SPHOptions(particle_size=0.04)
+    pbd_options = gs.options.PBDOptions(particle_size=0.04)
+    # Exercise each solver's default on the same scene as the explicit choice for the other solver.
+    if recon_backend != "surface_nets":
+        sph_options.vis = gs.options.ParticleVisOptions(recon_backend=recon_backend)
+    if recon_backend != "splashsurf":
+        pbd_options.vis = gs.options.PBDVisOptions(recon_backend=recon_backend)
+    scene = gs.Scene(sph_options=sph_options, pbd_options=pbd_options, show_viewer=show_viewer)
     # The liquids of both solvers are placed symmetrically with respect to the camera, so that they look the same
     liquids = []
     for material, pos_y in ((gs.materials.SPH.Liquid(), -0.2), (gs.materials.PBD.Liquid(), 0.2)):
