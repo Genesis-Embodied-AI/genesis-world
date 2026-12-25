@@ -122,6 +122,7 @@ class TimeBasedMixin:
         super().__init__(sim, options)
         self._substeps = max(1, round(sim.dt / options.dt)) if "dt" in options.model_fields_set else sim.substeps
         self._substep_dt = sim.dt / self._substeps
+        self._sim_state: SimulatorState | None = None
 
     @property
     def substep_dt(self):

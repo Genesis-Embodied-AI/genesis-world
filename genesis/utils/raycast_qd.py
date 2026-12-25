@@ -140,8 +140,8 @@ def ray_projection(ray_dir: qd.types.vector(3), eps: float):
 
 
 @qd.func
-def ray_triangle_intersection(
-    axes: qd.types.vector(3),
+def ray_triangle_edges(
+    axes: qd.types.vector(3, dtype=qd.i32),
     ray_start: qd.types.vector(3),
     shear: qd.types.vector(3),
     v0: qd.types.vector(3),
@@ -150,21 +150,15 @@ def ray_triangle_intersection(
     eps: float,
 ):
     """
-    Watertight ray-triangle intersection in the ray frame produced by ray_projection.
+    Test whether the ray crosses the projected triangle in the frame from 'ray_projection'.
 
-    The ray is inside the triangle when its three edge tests agree in sign, a test within its own rounding bound
-    counting for either side. A ray crossing an edge shared by two triangles is therefore taken by both of them rather
-    than dropped through the surface, which is what an inside test on barycentric coordinates does whenever rounding
-    places the ray just outside both neighbours at once. The triangles are widened by the uncertainty of their own edge
-    tests, and by no more than that.
+    Return whether the origin passes the edge tests, twice the signed area opposite each vertex and the vertex depths.
+    The caller checks the distance along the ray.
 
-    Returns
-    -------
-    hit_distance : gs.qd_float
-        Distance along the ray to the intersection, -1.0 if the ray misses the triangle.
+    The ray is inside the triangle when its three edge tests agree in sign. Each test within its rounding bound counts
+    for either side. Both triangles therefore accept a ray through a shared edge even when rounding puts the ray just
+    outside both triangles in barycentric coordinates. Each edge widens only by the uncertainty of its own test.
     """
-    hit_distance = gs.qd_float(-1.0)
-
     # Vertices relative to the ray origin, sheared so the ray becomes +Z and the edge tests become 2D. Each of the
     # three vectors below holds one projected coordinate of all three vertices.
     verts_rel = qd.Matrix.cols([v0 - ray_start, v1 - ray_start, v2 - ray_start])
@@ -182,6 +176,24 @@ def ray_triangle_intersection(
     edge_bound = 2.0 * eps * verts_x.norm() * verts_y.norm()
 
     is_crossing = not ((edge_areas < -edge_bound).any() and (edge_areas > edge_bound).any())
+    return is_crossing, edge_areas, verts_z
+
+
+@qd.func
+def ray_triangle_intersection(
+    axes: qd.types.vector(3, dtype=qd.i32),
+    ray_start: qd.types.vector(3),
+    shear: qd.types.vector(3),
+    v0: qd.types.vector(3),
+    v1: qd.types.vector(3),
+    v2: qd.types.vector(3),
+    eps: float,
+):
+    """
+    Return the forward distance to the triangle in the frame produced by ray_projection, or -1.0 on a miss.
+    """
+    hit_distance = gs.qd_float(-1.0)
+    is_crossing, edge_areas, verts_z = ray_triangle_edges(axes, ray_start, shear, v0, v1, v2, eps)
     det = edge_areas.sum()
     if is_crossing and det != 0.0:
         # A zero determinant means the ray runs within the triangle plane, where it has no single crossing point.

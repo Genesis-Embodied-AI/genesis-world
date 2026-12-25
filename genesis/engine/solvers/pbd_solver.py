@@ -421,7 +421,7 @@ class PBDSolver(ParticleSolver):
     def substep_pre_coupling(self):
         if not self.is_active:
             return
-        kernel_apply_external_force(self._sim.sim_state, self.pbd_state, self.pbd_info, self._force_fields)
+        kernel_apply_external_force(self._sim_state, self.pbd_state, self.pbd_info, self._force_fields)
 
         # The constraints of the topology need no spatial hashing
         if self._n_edges > 0:

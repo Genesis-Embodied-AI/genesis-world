@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 class Base(Material["SPHEntity"]):
     """
-    The base class of SPH materials.
+    Base class for smoothed particle hydrodynamics (SPH) materials.
 
     Note
     ----
@@ -19,9 +19,10 @@ class Base(Material["SPHEntity"]):
     Parameters
     ----------
     sampler : str, optional
-        Particle sampler. Defaults to 'pbs', which relaxes the particles to a uniform density inside the shape, at the
-        cost of a slower first sampling of each shape, cached afterwards. 'regular' places them on a grid, which leaves
-        the surface stair-stepped. 'random' draws them uniformly, which leaves local density fluctuations.
+        The default 'pbs' relaxes particles to uniform density inside the shape and caches the result after the slower
+        first sampling. 'regular' fits a grid to the bounds, which can leave stair steps on the surface.
+        'regular-min-volume' removes layers if needed to keep each cell at least one particle volume within the mesh
+        tolerance. 'random' draws points uniformly, which can cause local density fluctuations.
     """
 
     structure: ClassVar[STRUCTURE] = STRUCTURE.AMORPHOUS
