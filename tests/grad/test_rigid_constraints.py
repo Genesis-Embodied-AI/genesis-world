@@ -15,13 +15,36 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
 def test_unconstrained_force_grad(grad_free_with_revolute, show_viewer, tol):
     # The arm forms a free island in both environments. Only the second environment has a contact to solve.
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0), requires_grad=True),
-        rigid_options=gs.options.RigidOptions(constraint_solver=gs.constraint_solver.Newton, iterations=1),
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            gravity=(0.0, 0.0, 0.0),
+            requires_grad=True,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            constraint_solver=gs.constraint_solver.Newton,
+            iterations=1,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.6, -2.2, 1.65),
+            camera_lookat=(0.5, 0.0, 0.55),
+        ),
         show_viewer=show_viewer,
     )
-    scene.add_entity(gs.morphs.Plane())
-    arm = scene.add_entity(gs.morphs.MJCF(file=grad_free_with_revolute, pos=(0.0, 0.0, 1.0)))
-    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2), pos=(1.0, 0.0, 1.0)))
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(
+            file=grad_free_with_revolute,
+            pos=(0.0, 0.0, 1.0),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(1.0, 0.0, 1.0),
+        ),
+    )
     scene.build(n_envs=2)
     box.set_pos((1.0, 0.0, 0.099), envs_idx=1)
 
