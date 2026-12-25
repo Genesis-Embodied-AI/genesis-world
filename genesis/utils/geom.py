@@ -637,7 +637,7 @@ def qd_transform_pos_quat_by_trans_quat(pos, quat, t_trans, t_quat):
 
 
 @qd.func
-def qd_transform_pos_quat_grad_t_quat(
+def qd_transform_pos_quat_by_trans_quat_grad_t_quat(
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
     t_quat: qd.types.vector(4),

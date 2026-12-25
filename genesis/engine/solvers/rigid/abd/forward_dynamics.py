@@ -2230,12 +2230,15 @@ def func_midpoint_free_links(
     is_backward: qd.template(),
 ):
     """Run the midpoint integration of every awake free link eligible for it (see func_midpoint_free_link)."""
+    # Only the root of a moving tree can be a standalone free link
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.is_hibernated))):
-        is_awake = True
-        if qd.static(rigid_config.use_hibernation):
-            is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
-        if is_awake:
+    for i_t, i_b in qd.ndrange(
+        rigid_info.trees_root_idx.shape[0],
+        dyn_state.links.pos.shape[1],
+        axes=qd.static(eoa(dyn_state.links.is_hibernated)),
+    ):
+        if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
+            i_l = rigid_info.trees_root_idx[i_t]
             if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                 func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
@@ -2264,9 +2267,8 @@ def func_integrate(
 
     # Standalone free links advance with the implicit midpoint rule under the velocity-implicit integrators. It gives
     # their acceleration, from which the velocity advances as for any other DOF, while their position advances with the
-    # midpoint velocity. Omit the solve when the model cannot use it. Keep the position update below the
-    # same for every model, since specializing its quaternion arithmetic can change rounding even on other links.
-    if qd.static(dyn_state.links.midpoint_ang is not None):
+    # midpoint velocity.
+    if qd.static(rigid_config.integrator != gs.integrator.Euler):
         func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)

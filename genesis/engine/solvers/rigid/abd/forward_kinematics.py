@@ -256,10 +256,10 @@ def func_COM_link(i_l, i_b, dyn_state: DynState, dyn_info: DynInfo, rigid_info: 
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_rl = dyn_info.links.root_idx[I_l]
     root_COM = dyn_state.links.root_COM[i_rl, i_b]
-    # The root already holds its center of mass (see func_COM_root_sum). Other links read it concurrently.
+    # The root already holds its center of mass (see func_COM_root_sum). Other links read it concurrently
     if i_l != i_rl:
         dyn_state.links.root_COM[i_l, i_b] = root_COM
-    # The root sum consumed the world positions. Shift each inertial frame to the center of mass.
+    # The root sum consumed the world positions. Shift each inertial frame to the center of mass
     dyn_state.links.inertial_pos[i_l, i_b] = dyn_state.links.inertial_pos[i_l, i_b] - root_COM
     (
         dyn_state.links.cinr_inertial[i_l, i_b],
@@ -664,7 +664,7 @@ def func_update_geoms(
     for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         i_l = dyn_info.geoms.link_idx[i_g]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        # Geoms outside the active variant include the padding slot of a scene without geoms (see n_geoms_).
+        # Geoms outside the active variant include the padding slot of a scene without geoms (see n_geoms_)
         is_placed = (
             not dyn_info.geoms.is_fixed[i_g] and dyn_info.links.geom_start[I_l] <= i_g < dyn_info.links.geom_end[I_l]
         )
@@ -802,7 +802,7 @@ def func_update_acc_link(
 
     cacc_vel = qd.Vector.zero(gs.qd_float, 3)
     cacc_ang = qd.Vector.zero(gs.qd_float, 3)
-    # A root has no moving parent, even when attached to a static link (see root_idx in rigid/data.py).
+    # A root has no moving parent, even when attached to a static link (see root_idx in rigid/data.py)
     is_root = i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l
     if qd.static(update_cacc):
         if not is_root:
@@ -820,7 +820,7 @@ def func_update_acc_link(
         cacc_ang = dyn_state.links.cdd_ang[i_pl, i_b]
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
-        # Both passes propagate the bias cdofdot * qvel. The solved acceleration also includes cdof * qacc.
+        # Both passes propagate the bias cdofdot * qvel. The solved acceleration also includes cdof * qacc
         cacc_vel = cacc_vel + dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
         cacc_ang = cacc_ang + dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
         if qd.static(update_cacc):

@@ -749,18 +749,6 @@ class RigidData(Data):
                 n_equalities=solver.n_equalities,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )
-        # A free joint must be at the root and occupy its mass block alone. The constraints that can still
-        # disqualify it vary from step to step (see func_is_midpoint_eligible).
-        use_midpoint = (
-            is_dynamic
-            and config.integrator != gs.integrator.Euler
-            and any(
-                joint.type == gs.JOINT_TYPE.FREE
-                and joint.link.parent_idx == -1
-                and solver._dofs_mass_block_end[joint.dof_start] == joint.dof_end
-                for joint in solver.joints
-            )
-        )
         if is_dynamic and not solver._links_offset_pos_is_identity.all():
             opt_in(RigidData.dyn_state.links.acc_quat)
             opt_in(RigidData.dyn_state.links.acc_cd_ang)
@@ -780,7 +768,7 @@ class RigidData(Data):
                 level_sweep=not (is_dynamic and config.enable_level_sweep),
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
-                midpoint=not use_midpoint,
+                midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
                 backward=not solver._requires_grad,
                 kinematics=max_entity_dofs == 0,
                 hibernation=not config.use_hibernation,

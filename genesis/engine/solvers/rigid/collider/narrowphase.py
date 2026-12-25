@@ -4344,17 +4344,6 @@ def func_narrowphase_convex_vs_convex(
 
 
 @qd.kernel(fastcache=True)
-def kernel_get_dependent_contact_end(collider_state: ColliderState):
-    """Bound the reverse sweep of contacts that depend on another contact of the pair."""
-    for i_b in range(collider_state.n_contacts.shape[0]):
-        i_c_end = 0
-        for i_c in range(collider_state.n_contacts[i_b]):
-            if collider_state.diff_contact_input.ref_idx[i_c, i_b] != i_c:
-                i_c_end = i_c + 1
-        collider_state.dependent_contact_end[i_b] = i_c_end
-
-
-@qd.kernel(fastcache=True)
 def kernel_narrowphase_diff_convex_vs_convex(
     dyn_state: DynState,
     collider_state: ColliderState,
@@ -4432,13 +4421,18 @@ def kernel_narrowphase_diff_convex_vs_convex(
                         errno,
                     )
 
-    # The reverse of a perturbed contact runs before the reference it depends on. Bounding the loop
-    # itself spares the stack of the perturbed detection in environments with only reference contacts.
+    # The reverse of a perturbed contact runs before the reference it depends on. Skip a leading reference in
+    # each lane so that a lane with only that contact needs no autodiff stack for the perturbed detection.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_b, i_lane in qd.ndrange(collider_state.active_links_idx.shape[1], N_LANES):
-        for i_chunk_ in range((collider_state.dependent_contact_end[i_b] + N_LANES - 1) // N_LANES):
+        n_contacts = collider_state.n_contacts[i_b]
+        n_chunks = (n_contacts + N_LANES - 1) // N_LANES
+        i_chunk_start = n_chunks
+        if i_lane < n_contacts:
+            i_chunk_start = 1 if collider_state.diff_contact_input.ref_idx[i_lane, i_b] == i_lane else 0
+        for i_chunk_ in range(i_chunk_start, n_chunks):
             i_c = i_chunk_ * N_LANES + i_lane
-            if i_c < collider_state.dependent_contact_end[i_b]:
+            if i_c < n_contacts:
                 i_c0 = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == i_c0
                 i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
