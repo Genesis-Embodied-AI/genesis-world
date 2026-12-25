@@ -818,7 +818,14 @@ def _func_solve_iter_pre(
         solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config, patch=True)
         solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
         solver.func_island_tiled_factor_solve_all(
-            island_state, constraint_state, rigid_info, rigid_config, write_L=False, skip_above_cap=skip_above_cap
+            constraint_state.grad,
+            constraint_state.Mgrad,
+            island_state,
+            constraint_state,
+            rigid_info,
+            rigid_config,
+            skip_above_cap,
+            write_L=False,
         )
 
 
@@ -854,9 +861,8 @@ def _kernel_solve_init_above_cap_graph(
         constraint_state,
         rigid_info,
         rigid_config,
-        keep_qacc=False,
-        write_L=False,
         skip_above_cap=True,
+        write_L=False,
     )
     _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
     while qd.graph.do_while(above_cap_step_left):
@@ -939,10 +945,7 @@ def _kernel_solve_graph(
 
 
 @solver.solve_body.register(
-    is_compatible=lambda *args, **kwargs: (
-        not (rigid_config := solver._get_config(*args, **kwargs)).requires_grad
-        and rigid_config.prefer_decomposed_solver != 0
-    )
+    is_compatible=lambda *args, **kwargs: solver._get_config(*args, **kwargs).prefer_decomposed_solver != 0
 )
 def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
     """
@@ -976,9 +979,7 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
         return
 
     # The graph maintains the assembled Hessian in nt_H, so the seed leaves it there (write_L=False).
-    solver.kernel_solve_init(
-        dyn_state, island_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=False
-    )
+    solver.kernel_solve_init(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L=False)
     if _n_iterations <= 0:
         return
     _kernel_solve_graph(

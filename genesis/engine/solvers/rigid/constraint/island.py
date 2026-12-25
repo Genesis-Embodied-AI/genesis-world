@@ -138,10 +138,10 @@ def func_group_rows_by_island_per_env(
                     qd.atomic_add(constraint_state.island.row_slices.next_idx[i_island, i_b], 1)
                 qd.simt.block.sync()
 
-    # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
-    # the backward pass reads. It stands still from the seed on (see kernel_solve_init in solver.py). Where the solve
-    # factors its islands by size class, each awake island is listed in its class work-list here. A hibernated island,
-    # or an environment with no rows, is left off the lists and skipped for the whole step.
+    # In a constrained environment every awake island needs a factor, even a free island whose forward solve
+    # stops at the seed, since its adjoint still needs the mass block. Group them by size for the tiled factor.
+    # Hibernated islands and environments without rows stay off the lists. In the latter the adjoint reuses the
+    # mass factor directly (see kernel_solve_adjoint_u).
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
         if i_island < n_islands:
