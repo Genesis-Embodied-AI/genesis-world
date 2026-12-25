@@ -1056,8 +1056,15 @@ class Scene(BuildableMixin, RBC):
 
             # Building the scene, its warmup step, visualizer, and recorders stay outside the rollout graph
             with torch.no_grad():
-                # reset state
-                self._reset()
+                # On a fresh reset the configuration invalidates the omitted warm starts. Sensors initialize their
+                # caches and sample their own calibration.
+                solvers = {
+                    type(system).__name__: system._boundary_items.save(initial=True)
+                    for system in (*self._sim.active_solvers, self._sim.coupler)
+                    if system.is_checkpointable
+                }
+                self._init_state = SimState(self, self._sim.cur_step_global, solvers)
+                self._restart()
 
                 gs.logger.info("Compiling simulation kernels...")
                 self._sim.step()
@@ -1069,8 +1076,7 @@ class Scene(BuildableMixin, RBC):
                         "manually following 'scene.build' and every call to 'scene.reset()', otherwise stepping will "
                         f"fail with: {e}"
                     )
-                self._sim.reset(self._init_state)
-                self._restart()
+                self._reset(self._init_state)
 
                 # visualizer
                 gs.logger.info("Building visualizer...")
@@ -1095,32 +1101,26 @@ class Scene(BuildableMixin, RBC):
         ----------
         state : SimState | None
             The state to reset the scene to. If None, the scene will be reset to its initial state.
-            If this is given, the scene's registerered initial state will be updated to this state.
+            A supplied state becomes the new initial state, including its warm starts and sensor readings.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        if state is not None and not isinstance(state, SimState):
+            gs.raise_exception("`state` must be a SimState object.")
+        self._sim._check_envs_idx(envs_idx)
         gs.logger.debug(f"Resetting Scene ~~~<{self._uid}>~~~.")
         # The recorders finish the run first: a reset of the whole scene records the state it leaves behind, and a file
         # rotated on reset ends with it.
         if envs_idx is None:
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
-        self._reset(state, envs_idx=envs_idx)
+        self._reset(self._init_state if state is None else state, envs_idx=envs_idx)
+        if state is not None:
+            self._init_state = state
 
-    def _reset(self, state: SimState | None = None, *, envs_idx: IndexType | None = None, keep_init: bool = False):
+    def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
-            if self._is_built:
-                if state is None:
-                    state = self._init_state
-                else:
-                    assert isinstance(state, SimState), "state must be a SimState object"
-                    # keep_init=True restores the state while leaving the registered init untouched, so a later bare
-                    # reset() still rewinds to the true initial state.
-                    if not keep_init:
-                        self._init_state = state
-                self._sim.reset(state, envs_idx)
-            else:
-                self._init_state = self._sim.get_state()
+            self._sim.reset(state, envs_idx)
             self._restart()
 
     def _restart(self, refresh_viewer=True):
@@ -1166,9 +1166,8 @@ class Scene(BuildableMixin, RBC):
         steps = self._sim.steps.clone()
         # The autograd nodes of the steps unroll the rollout within this backward pass (see genesis.grad.bridge).
         torch.autograd.backward(loss, *args, **kwargs)
-        # keep_init semantics: see _reset. Restoring the snapshot puts the physics back where the forward pass left
-        # it, and the clocks snapshotted above with it.
-        self._reset(snapshot, keep_init=True)
+        # Resume the same rollout without replacing the state registered by 'reset'
+        self._reset(snapshot)
         self._sim.steps.copy_(steps)
         return snapshot
 
@@ -1177,8 +1176,10 @@ class Scene(BuildableMixin, RBC):
         """
         Returns the current state of the scene, which 'reset' restores.
 
-        It holds what every solver steps from, as a copy outside of the autograd graph of a differentiable rollout. The
-        getters of the entities query the state with gradients.
+        This copy lives outside the autograd graph. It includes valid solver and coupler warm starts, delayed sensor
+        samples and the noise streams of checkpointable sensors. Reset restarts the clock in the selected environments
+        and keeps the current model parameters. Components with no checkpoint support run their usual reset.
+        Use a checkpoint to restore the clock and model too. For values with gradients, use the entity getters.
 
         Returns
         -------

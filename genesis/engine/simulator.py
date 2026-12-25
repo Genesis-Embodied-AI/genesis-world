@@ -37,6 +37,7 @@ from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 from .solvers.base_solver import (
+    BoundaryItems,
     CheckpointMixin,
     ErrnoMixin,
     GravityMixin,
@@ -45,7 +46,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -343,16 +344,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities, self.mpm_solver, self.rigid_solver)
             self._rigid_mpm_hybrid.build()
 
-        # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
-        # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a
-        # backward pass may follow it with no other call, and torch checks the saved tensors of a node before its code
-        # runs. The state of a solver tracking no gradient stays outside the graph.
-        for solver in self._active_solvers:
-            if solver.requires_grad:
-                solver.changelog.subscribe(
-                    Subscriber(frozenset((StateChange.MODEL,)), callback=self._rollout_graph.invalidate)
-                )
-
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
         # by identity in case an array is bound into multiple structs (see 'destroy').
         self._grad_buffers = GradBuffers(
@@ -377,6 +368,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # The sensors build after the render context, since some of them read it as they build
         self._render_context.build(n_envs, self._active_solvers, self.sanitize_envs_idx)
         self._sensor_manager.build(n_envs)
+
+        # Arrays keep their storage after build. A fresh scene may restore a sensor before its first save
+        for system in self.checkpoint_systems.values():
+            if system.is_checkpointable:
+                system._boundary_items = BoundaryItems(system.data)
 
         self._is_built = True
 
@@ -416,7 +412,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if system.is_checkpointable:
                 system.set_state(state.solvers[type(system).__name__], envs_idx)
         assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
-        self._sensor_manager.reset(envs_idx=envs_idx)
+        self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
         self._restart(envs_idx)
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
@@ -687,11 +683,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     # ------------------------------------------------------------------------------------
 
     def get_state(self) -> SimState:
-        """Return the state the simulation stands in, for 'reset' to restore (see 'Solver.get_state')."""
-        solvers_state = {
+        """Save the state of all checkpointable systems between steps."""
+        solvers = {
             type(system).__name__: system.get_state() for system in self._active_systems if system.is_checkpointable
         }
-        return SimState(self.scene, self.cur_step_global, solvers_state)
+        sensors = {
+            name: array.get_state() for name, array in self._sensor_manager.arrays.items() if array.is_checkpointable
+        }
+        return SimState(self.scene, self.cur_step_global, solvers, sensors)
 
     def get_entity(self, name: str | None = None, *, uid: str | None = None) -> "Entity":
         """Return the entity of the given name or short UID (see 'Scene.get_entity')."""
@@ -926,16 +925,17 @@ class StepOperation(Operation):
         for solver in self._sim._active_solvers:
             if not solver.requires_grad:
                 continue
-            grads = [
-                *solver._boundary_items.grads,
-                *[
-                    qd_to_torch(item.array.grad, transpose=True)[..., None]
-                    for item in solver._boundary_items.items_grad_copied
-                ],
-            ]
+            boundary = solver._boundary_items
+            grads = boundary.grads
+            if boundary.items_grad_copied:
+                grads = grads + [
+                    qd_to_torch(item.array.grad, transpose=True)[..., None] for item in boundary.items_grad_copied
+                ]
             if grads:
-                envs_finite = torch.stack([grad.isfinite().all(dim=tuple(range(1, grad.ndim))) for grad in grads])
-                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
+                # The maximum absolute value propagates NaN and both signs of infinity without overflowing.
+                # Reduce each gradient first so a single finiteness check covers every array of the step.
+                peaks = torch.stack([grad.abs().amax(dim=tuple(range(1, grad.ndim))) for grad in grads])
+                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~peaks.isfinite().all(dim=0))
             solver.check_errno(
                 blocking=False, context=f"Backward pass of step {self._substep_start // self._sim._substeps}"
             )

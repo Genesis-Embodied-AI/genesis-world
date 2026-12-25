@@ -155,24 +155,22 @@ class SurfaceDistanceState(Data, kind=DataKind.STATE):
 
     ground_truth_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
     measured_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
-    nearest_positions_gt: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
-    nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS), kind=DataKind.DERIVED)
+    # Both points are part of the last reading. A caller can read them immediately after a restore, before stepping.
+    nearest_positions_gt: qd.Tensor = field((float, 3), shape=(PROBES, ENVS))
+    nearest_positions_measured: qd.Tensor = field((float, 3), shape=(PROBES, ENVS))
 
 
 @qd.func
 def _func_surface_distance_probe_bvh(
-    i_slot_in: int,
     rng_seed: int,
-    rng_step_in: int,
     surface_state: SurfaceDistanceState,
-    counters: qd.template(),
+    counters: SensorStepCounters,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
     probes_info: ProbesInfo,
     bvh: SensorTrees,
     closest_query: qd.template(),
     eps: float,
-    use_counters: qd.template(),
 ):
     """Find the closest point of the tracked triangles to each probe in every environment, within its radius."""
     for i_p, i_b in qd.ndrange(
@@ -180,11 +178,8 @@ def _func_surface_distance_probe_bvh(
         surface_state.ground_truth_timeline.shape[2],
         axes=qd.static(eoa(surface_state.ground_truth_timeline)),
     ):
-        i_slot = i_slot_in
-        rng_step = rng_step_in
-        if qd.static(use_counters):
-            i_slot = counters.tl_idx[None]
-            rng_step = counters.rng_step[None]
+        i_slot = counters.tl_idx[None]
+        rng_step = counters.rng_step[i_b]
         i_s = probes_info.probes_sensor_idx[i_p]
         i_l_sensor = attachment_info.links_idx[i_s]
         link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
@@ -239,10 +234,9 @@ def _func_surface_distance_probe_bvh(
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def _kernel_surface_distance_probe_bvh(
-    i_slot: int,
     rng_seed: int,
-    rng_step: int,
     surface_state: SurfaceDistanceState,
+    counters: SensorStepCounters,
     dyn_state: DynState,
     attachment_info: SensorAttachmentInfo,
     probes_info: ProbesInfo,
@@ -251,18 +245,15 @@ def _kernel_surface_distance_probe_bvh(
     eps: float,
 ):
     _func_surface_distance_probe_bvh(
-        i_slot,
         rng_seed,
-        rng_step,
         surface_state,
-        None,
+        counters,
         dyn_state,
         attachment_info,
         probes_info,
         bvh,
         closest_query,
         eps=eps,
-        use_counters=False,
     )
 
 
@@ -294,9 +285,7 @@ def _kernel_surface_distance_step_graph(
     """Run the full SurfaceDistanceProbe step (BVH query, imperfections, rings, delay) as one compute graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_surface_distance_probe_bvh(
-        0,
         rng_seed,
-        0,
         surface_state,
         counters,
         dyn_state,
@@ -305,7 +294,6 @@ def _kernel_surface_distance_step_graph(
         bvh,
         closest_query,
         eps=eps,
-        use_counters=True,
     )
     func_finalize_float_field(
         0,
@@ -414,10 +402,9 @@ class SurfaceDistanceProbeSensorArray(
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         i_slot = self._tl_cursor.idx
         _kernel_surface_distance_probe_bvh(
-            i_slot,
             self._rng_seed,
-            self._rng_step,
             self.surface_state,
+            self._step_counters,
             self.solver.dyn_state,
             self.attachment_info,
             self.probes_info,

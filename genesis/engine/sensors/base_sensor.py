@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
 
 import numpy as np
@@ -339,7 +339,7 @@ def _view_4d_contiguous(tensor: torch.Tensor, is_env_first: bool) -> torch.Tenso
 def _kernel_apply_hardware_imperfections(
     i_field: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step: qd.Tensor,
     leaf: qd.types.ndarray(ndim=3),
     rw: qd.types.ndarray(ndim=3),
     cur_rw: qd.types.ndarray(ndim=3),
@@ -364,11 +364,13 @@ def _kernel_apply_hardware_imperfections(
             val = leaf[i_0, i_1, i_c]
             k3_base = (i_field * 0x10000 + i_e * n_comp + i_c) << 3
             if qd.static(has_rw):
-                rw_val = cur_rw[i_0, i_1, i_c] + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 3) * rw[i_0, i_1, i_c]
+                rw_val = (
+                    cur_rw[i_0, i_1, i_c] + qd_hash_randn(rng_seed, rng_step[i_b], i_b, k3_base | 3) * rw[i_0, i_1, i_c]
+                )
                 cur_rw[i_0, i_1, i_c] = rw_val
                 val = val + rw_val
             if qd.static(has_noise):
-                val = val + qd_hash_randn(rng_seed, rng_step, i_b, k3_base | 4) * noise[i_0, i_1, i_c]
+                val = val + qd_hash_randn(rng_seed, rng_step[i_b], i_b, k3_base | 4) * noise[i_0, i_1, i_c]
             if qd.static(has_bias):
                 val = val + bias[i_0, i_1, i_c]
             if qd.static(has_res):
@@ -382,7 +384,7 @@ def _kernel_apply_hardware_imperfections(
 def _kernel_apply_delay(
     cur_idx: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step: qd.Tensor,
     ring: qd.types.ndarray(ndim=4),
     out: qd.types.ndarray(ndim=3),
     delays_ts: qd.types.ndarray(ndim=2),
@@ -404,8 +406,8 @@ def _kernel_apply_delay(
         i_s = i_e if qd.static(is_uniform) else elem_sensor_idx[i_e]
         delay = delays_ts[i_b, i_s] if qd.static(delays_env_first) else delays_ts[i_s, i_b]
         if qd.static(has_jitter):
-            u0 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 1)
-            u1 = qd_hash01(rng_seed, rng_step, i_b, (i_s << 3) | 2)
+            u0 = qd_hash01(rng_seed, rng_step[i_b], i_b, (i_s << 3) | 1)
+            u1 = qd_hash01(rng_seed, rng_step[i_b], i_b, (i_s << 3) | 2)
             jit = jitter_ts[i_b, i_s] if qd.static(delays_env_first) else jitter_ts[i_s, i_b]
             delay = int(gs.qd_float(delay) + u0 * jit + u1)
         i_slot = (cur_idx - delay) % depth
@@ -497,9 +499,13 @@ class SensorAttachmentInfo(Data, kind=DataKind.INFO):
 
 
 class SensorStepCounters(Data, kind=DataKind.STATE):
-    """Device-resident step and ring cursors kept in lockstep with host cursors for compute-graph replay."""
+    """Device counters for compute graph replay.
 
-    rng_step: qd.Tensor = field(int, shape=())
+    The shared ring cursors advance in lockstep with the host. Each environment has its own noise counter so a
+    partial restore can rewind its stream independently.
+    """
+
+    rng_step: qd.Tensor = field(int, shape=(ENVS,))
     tl_idx: qd.Tensor = field(int, shape=())
     ret_idx: qd.Tensor = field(int, shape=())
 
@@ -567,27 +573,35 @@ class BoolFieldPipelineState(Data, kind=DataKind.STATE):
 
 
 @qd.kernel(fastcache=True)
-def _kernel_set_step_counters(rng_step: int, tl_idx: int, ret_idx: int, counters: SensorStepCounters):
-    """Write host step counters into the device counter struct."""
-    for _ in range(1):
-        counters.rng_step[None] = rng_step
-        counters.tl_idx[None] = tl_idx
-        counters.ret_idx[None] = ret_idx
+def _kernel_set_step_counters(
+    i_slot_timeline: int,
+    i_slot_return: int,
+    counters: SensorStepCounters,
+    advance_rng: bool,
+):
+    """Copy the ring cursors. Only a step advances the noise streams, which a restore copied separately."""
+    for i_b in range(counters.rng_step.shape[0]):
+        if advance_rng:
+            counters.rng_step[i_b] = counters.rng_step[i_b] + 1
+        if i_b == 0:
+            counters.tl_idx[None] = i_slot_timeline
+            counters.ret_idx[None] = i_slot_return
 
 
 @qd.func
 def func_advance_step_counters(
     counters: SensorStepCounters,
-    tl_depth: int,
-    ret_depth: int,
+    timeline_depth: int,
+    return_depth: int,
     has_ret_ring: qd.template(),
 ):
     """Advance device-resident RNG step and ring cursors at the start of a sensor compute graph."""
-    for _ in range(1):
-        counters.rng_step[None] = counters.rng_step[None] + 1
-        counters.tl_idx[None] = (counters.tl_idx[None] + 1) % tl_depth
-        if qd.static(has_ret_ring):
-            counters.ret_idx[None] = (counters.ret_idx[None] + 1) % ret_depth
+    for i_b in range(counters.rng_step.shape[0]):
+        counters.rng_step[i_b] = counters.rng_step[i_b] + 1
+        if i_b == 0:
+            counters.tl_idx[None] = (counters.tl_idx[None] + 1) % timeline_depth
+            if qd.static(has_ret_ring):
+                counters.ret_idx[None] = (counters.ret_idx[None] + 1) % return_depth
 
 
 @qd.func
@@ -694,7 +708,7 @@ def func_finalize_float_field(
 ):
     """Fuse timeline sync, readout imperfections, return-ring push, and delay sampling in one pass."""
     for i_e, i_b in qd.ndrange(gt.shape[0], gt.shape[1], axes=qd.static(eoa(gt))):
-        rng_step = counters.rng_step[None]
+        rng_step = counters.rng_step[i_b]
         tl_idx = counters.tl_idx[None]
         v_gt = gt[i_e, i_b]
         v_m = v_gt
@@ -1014,7 +1028,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._sensors: list[Sensor] = []
         self._reset_value: float | torch.Tensor = 0.0
         self._rng_seed: int = 0
-        self._rng_step: int = 0
         self._needs_metal_sync: bool = False
         self._step_counters: SensorStepCounters | None = None
         self._delay_info: SensorDelayInfo | None = None
@@ -1151,7 +1164,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             _kernel_apply_delay(
                 cur_idx,
                 self._rng_seed,
-                self._rng_step,
+                self._step_counters.rng_step,
                 ring_v,
                 out_v,
                 delays_v,
@@ -1233,7 +1246,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Resolve field layouts in insertion order and allocate buffers, rings, and delay tables."""
         super().build(n_envs)
         self._dt = self._sim.dt
-        self._envs_idx = torch.arange(self.n_envs_, dtype=gs.tc_int, device=gs.device)
         self.changelog = ChangeLog(self.n_envs_)
 
         # Keep sensors in insertion order; record per-entity index groups as a contiguous slice whenever possible.
@@ -1314,8 +1326,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         has_ret_rings = delay_depth > 1 or max_history > 0 or is_post_process_overridden
         self._ret_depth = max(delay_depth, max_history, 2 if is_post_process_overridden else 1) if has_ret_rings else 0
         self._ret_cursor: RingCursor | None = RingCursor() if has_ret_rings else None
-        if gs.use_zerocopy:
-            self._step_counters = SensorStepCounters(sizes={})
+        self._step_counters = SensorStepCounters(sizes={ENVS: n_envs_})
         n_int_fields = len(self._intermediate_layouts)
         qd_storage = self._build_field_storage()
         if qd_storage is None:
@@ -1489,7 +1500,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             self._ret_views_3d = ()
         self._history_idx = torch.arange(max_history, device=gs.device, dtype=torch.int32)
         self._rng_seed = int(torch.randint(0, 2**31 - 1, (), dtype=torch.int64).item())
-        self._rng_step = 0
+        self._step_counters.rng_step.fill(0)
         self._sync_step_counters_to_device()
 
     def _iter_field_items(
@@ -1514,7 +1525,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         if not self.has_ring_pipeline:
             return
         yield ScalarItem("rng_seed", DataKind.INFO, self, "_rng_seed")
-        yield ScalarItem("rng_step", DataKind.STATE, self, "_rng_step")
+        yield ArrayItem("rng_step", DataKind.STATE, self._step_counters.rng_step, envs_axis=0)
         yield ArrayItem("delays_ts", DataKind.CONSTANT, self.delays_ts, envs_axis=0)
         yield ArrayItem("jitter_ts", DataKind.INFO, self.jitter_ts, envs_axis=0)
         yield ScalarItem("has_any_jitter", DataKind.INFO, self, "has_any_jitter")
@@ -1561,14 +1572,11 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             qd.sync()
             self._needs_metal_sync = False
 
-    def _sync_step_counters_to_device(self) -> None:
-        if self._step_counters is None:
-            return
-        ret_idx = -1 if self._ret_cursor is None else self._ret_cursor.idx
-        _kernel_set_step_counters(self._rng_step, self._tl_cursor.idx, ret_idx, self._step_counters)
+    def _sync_step_counters_to_device(self, *, advance_rng: bool = False) -> None:
+        return_slot_idx = -1 if self._ret_cursor is None else self._ret_cursor.idx
+        _kernel_set_step_counters(self._tl_cursor.idx, return_slot_idx, self._step_counters, advance_rng)
 
     def _advance_host_counters(self) -> None:
-        self._rng_step += 1
         self._tl_cursor.idx = (self._tl_cursor.idx + 1) % self._tl_depth
         if self._ret_cursor is not None:
             self._ret_cursor.idx = (self._ret_cursor.idx + 1) % self._ret_depth
@@ -1599,26 +1607,30 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
     ) -> list[DataItem]:
         self._sync_metal_after_graph()
         if boundary_only and envs_idx is not None and self.has_ring_pipeline:
-            # Align saved ring slots with the live shared cursor so partial-env restores preserve other envs' ordering.
-            arrays = dict(checkpoint.arrays)
-            tl_shift = (self._tl_cursor.idx - int(arrays["timeline_cursor"].item())) % self._tl_depth
-            if tl_shift:
-                for name, arr in arrays.items():
-                    if name.startswith(("ground_truth_timeline", "measured_timeline")):
-                        arrays[name] = torch.roll(arr, shifts=tl_shift, dims=0)
-            if self._m_ret_rings is not None:
-                assert self._ret_cursor is not None
-                ret_shift = (self._ret_cursor.idx - int(arrays["return_timeline_cursor"].item())) % self._ret_depth
-                if ret_shift:
-                    for name, arr in arrays.items():
-                        if name.startswith(("ground_truth_return_timeline", "measured_return_timeline")):
-                            arrays[name] = torch.roll(arr, shifts=ret_shift, dims=0)
-            checkpoint = type(checkpoint)(arrays=arrays, configs=checkpoint.configs, kinds=checkpoint.kinds)
+            # Each pair of rings shares a cursor across environments. Move the saved slots into the live order
+            # so that restoring one environment leaves the others at their current delay.
+            arrays = checkpoint.arrays
+            for timeline, cursor, depth in (
+                ("timeline", self._tl_cursor, self._tl_depth),
+                ("return_timeline", self._ret_cursor, self._ret_depth),
+            ):
+                if cursor is None:
+                    continue
+                shift = (cursor.idx - arrays[f"{timeline}_cursor"].item()) % depth
+                if shift:
+                    if arrays is checkpoint.arrays:
+                        arrays = arrays.copy()
+                    prefixes = (f"ground_truth_{timeline}", f"measured_{timeline}")
+                    for name, array in arrays.items():
+                        if name.startswith(prefixes):
+                            arrays[name] = torch.roll(array, shifts=shift, dims=0)
+            if arrays is not checkpoint.arrays:
+                checkpoint = replace(checkpoint, arrays=arrays)
         items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
         if self.has_ring_pipeline:
-            if gs.use_zerocopy:
-                self._sync_step_counters_to_device()
-            elif self._has_any_qd_storage:
+            # A restore with zero-copy disabled may be followed by a step using the device cursors
+            self._sync_step_counters_to_device()
+            if not gs.use_zerocopy and self._has_any_qd_storage:
                 for raw, view in zip(self._gt_raws, self._gt_leaves):
                     if raw is not None and view is not None:
                         src = view.squeeze(-1) if view.ndim > len(raw.shape) else view
@@ -1635,10 +1647,10 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
     def step(self) -> None:
         """Advance the sensors of this type by one simulation step."""
         if self.has_ring_pipeline:
-            self._rng_step += 1
             # Timeline rings rotate before `_update_cache` so slot 0 is a fresh write slot and slot 1 holds the previous
             # step for `_apply_transform` recurrence. Both rings share their cursor, so one rotation advances both.
             self._tl_cursor.idx = (self._tl_cursor.idx + 1) % self._tl_depth
+            self._sync_step_counters_to_device(advance_rng=True)
             self._update_cache()
             if self._m_ret_rings is not None:
                 # Return-space rings rotate AFTER `_post_process` so `timeline.at(0)` holds the previous step's
@@ -1662,12 +1674,6 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
                 self._apply_delay(self._measured_return_timeline, self._return_cache)
         # The readings sample the sensors as they stand (see 'Shape.invalidated_by')
         self.changelog.commit()
-
-    def _check_envs_idx(self, envs_idx: IndexType | None) -> None:
-        if self.n_envs == 0 and envs_idx is not None:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
-            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
 
     def _resolve_sensors_idx(self, sensors_idx: IndexType | None) -> tuple[int, ...]:
         """Resolve ``sensors_idx`` to a tuple of validated sensor indices in ``[0, n_sensors)``."""
@@ -2504,7 +2510,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
             _kernel_apply_hardware_imperfections(
                 i_field,
                 self._rng_seed,
-                self._rng_step,
+                self._step_counters.rng_step,
                 leaf_v,
                 rw_v,
                 cur_rw_v,

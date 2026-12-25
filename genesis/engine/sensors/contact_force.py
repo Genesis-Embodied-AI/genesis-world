@@ -156,7 +156,7 @@ def _func_finalize_contact_field(
     for i_s, i_b in qd.ndrange(
         contact_state.count.shape[0], contact_state.count.shape[1], axes=qd.static(eoa(contact_state.count))
     ):
-        rng_step = counters.rng_step[None]
+        rng_step = counters.rng_step[i_b]
         tl_idx = counters.tl_idx[None]
         ret_idx = counters.ret_idx[None]
         ret_depth = bool_state.m_ring.shape[0]
@@ -314,7 +314,7 @@ def _func_finalize_contact_force_field(
         contact_force_state.force.shape[1],
         axes=qd.static(eoa(contact_force_state.force)),
     ):
-        rng_step = counters.rng_step[None]
+        rng_step = counters.rng_step[i_b]
         tl_idx = counters.tl_idx[None]
         ret_idx = counters.ret_idx[None]
         ret_depth = pipe_state.m_ring.shape[0]

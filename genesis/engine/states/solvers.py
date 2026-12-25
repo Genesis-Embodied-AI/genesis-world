@@ -52,13 +52,21 @@ class SimState(RBC):
     """
     The state a simulation stands in between two steps, which 'Scene.reset' restores.
 
-    It holds the state of each checkpointable solver and coupler under its class name, and the step count.
+    It holds the step count and the state of each checkpointable solver, coupler and sensor array. The private
+    build snapshot leaves sensor initialization to the sensors' reset routines.
     """
 
-    def __init__(self, scene: "Scene", s_global: int, solvers: dict[str, SystemCheckpoint]) -> None:
+    def __init__(
+        self,
+        scene: "Scene",
+        s_global: int,
+        solvers: dict[str, SystemCheckpoint],
+        sensors: dict[str, SystemCheckpoint] | None = None,
+    ) -> None:
         self._scene = scene
         self._s_global = s_global
         self._solvers = solvers
+        self._sensors = sensors
 
     @property
     def scene(self) -> "Scene":
@@ -72,3 +80,8 @@ class SimState(RBC):
     def solvers(self) -> dict[str, SystemCheckpoint]:
         """Each checkpointable solver and coupler keyed by class name."""
         return self._solvers
+
+    @property
+    def sensors(self) -> dict[str, SystemCheckpoint] | None:
+        """Sensor arrays keyed by sensor type, or None to run each sensor's reset routine."""
+        return self._sensors

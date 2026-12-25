@@ -842,15 +842,15 @@ def test_solver_state_change_trackers(show_viewer):
 
     # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
     # one of them
-    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, report_items=True)
-    assert items_tracker.pull().selections is None
+    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, track_item_indices=True)
+    assert items_tracker.pull().masks is None
     cube.set_dofs_position([0.5], dofs_idx_local=[2], envs_idx=[1])
-    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().selections
+    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().masks
     assert name == "dofs_idx"
     assert_equal(envs_idx, [1])
     assert_equal(dofs_idx, [cube.dof_start + 2])
     scene.step()
-    assert items_tracker.pull().selections is None
+    assert items_tracker.pull().masks is None
 
     # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
     model_tracker = solver.changelog.track(StateChange.MODEL)
@@ -867,7 +867,9 @@ def test_changelog_refresh():
     class _DummyData(Data):
         pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
         vel: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.DYNAMICS)
-        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
         derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
         scratch: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.SCRATCH)
         chained: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
@@ -1055,8 +1057,7 @@ def test_changelog_refresh():
     changelog.add(data.vel, envs_idx=[1])
     assert not changelog.is_fresh(data.chained)
 
-    # Querying envs_stale and passing the returned mask to a manual masked kernel clears pending staleness on the host
-    # without registering a refresh, while a partial subset leaves the remaining stale environments pending.
+    # A partial launch leaves the skipped environments pending. Applying the remaining mask refreshes them.
     manual_data = _DummyData(sizes={ENVS: N_ENVS})
     manual_log = ChangeLog(N_ENVS)
     manual_log.register_arrays(iter_data(SimpleNamespace(data=manual_data), "data"))
@@ -1066,30 +1067,45 @@ def test_changelog_refresh():
     write_array(manual_data.vel, torch.tensor([10.0, 20.0, 30.0], dtype=gs.tc_float, device=gs.device))
     manual_log.add(manual_data.pos, envs_idx=[0, 2])
     assert qd_to_torch(manual_data.derived) is None
-    envs_stale = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale, [True, False, True])
+    stale_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(stale_envs_mask, [True, False, True])
     env_0_mask = torch.tensor([True, False, False], dtype=torch.bool, device=gs.device)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
     kernel_refresh_derived(env_0_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
     assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
-    envs_stale_rem = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale_rem, [False, False, True])
+    remaining_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(remaining_envs_mask, [False, False, True])
     if gs.backend == gs.metal:
         torch.mps.synchronize()
-    kernel_refresh_derived(envs_stale_rem, manual_data)
+    kernel_refresh_derived(remaining_envs_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived)
     assert_equal(qd_to_torch(manual_data.derived), [10.0, 2.0, 30.0])
 
     manual_log.add(manual_data.pos, envs_idx=[1])
-    envs_stale_1 = manual_log.envs_stale(manual_data.derived)
-    assert_equal(envs_stale_1, [False, True, False])
+    env_1_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(env_1_mask, [False, True, False])
     if gs.backend == gs.metal:
         torch.mps.synchronize()
-    kernel_refresh_derived(envs_stale_1, manual_data)
+    kernel_refresh_derived(env_1_mask, manual_data)
     assert manual_log.is_fresh(manual_data.derived)
     assert_equal(qd_to_torch(manual_data.derived), [10.0, 20.0, 30.0])
+
+    # Independent derived writes must keep separate dependency clocks, even across a checkpoint restore.
+    manual_log.add(manual_data.chained)
+    manual_log.add(manual_data.pos, envs_idx=[0])
+    manual_log.add(manual_data.vel, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[0])
+    assert not manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[1])
+    manual_log.add(manual_data.derived)
+    assert not manual_log.is_fresh(manual_data.chained)
+    manual_log.add(manual_data.derived, manual_data.chained, envs_idx=[0])
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[1])
+    assert not manual_log.is_fresh(manual_data.chained, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.vel,), envs_idx=[1])
+    manual_log.restore(is_modified=False)
+    assert manual_log.is_fresh(manual_data.chained)
 
     # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
     item_data = _DummyData(sizes={ENVS: N_ENVS})
@@ -1104,7 +1120,7 @@ def test_changelog_refresh():
         kernel_masked_clear_warm_start(all_envs_mask, item_data)
 
     items_refresh_tracker = Tracker(
-        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, report_items=True
+        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, track_item_indices=True
     )
     item_log.register_refresh(refresh_item_warm_start, tracker=items_refresh_tracker)
     scratch_tracker = item_log.track(item_data.scratch)
@@ -1127,7 +1143,9 @@ def test_changelog_trackable_release():
     ENVS = Size("envs")
 
     class _DummyData(Data):
-        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
 
     @qd.kernel
     def kernel_write_warm_start(envs_idx: qd.Tensor, data: _DummyData):

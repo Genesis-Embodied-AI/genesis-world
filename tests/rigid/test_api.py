@@ -1685,6 +1685,10 @@ def test_reset(
     # derives them from itself.
     STATE_GETTERS = (scene.rigid_solver.get_qpos, scene.rigid_solver.get_dofs_velocity, box.get_dofs_velocity)
     scene.reset(state=fallen_state)
+    # A rejected reset must leave the previous default state intact.
+    with pytest.raises(gs.GenesisException, match="envs_idx"):
+        scene.reset(state=init_state, envs_idx=scene.n_envs)
+    scene.reset()
     fallen_restored_getters = tuple(getter() for getter in GETTERS)
     for getter, actual, fallen_ref in zip(GETTERS, fallen_restored_getters, fallen_getters):
         if not enable_mujoco_compatibility or getter in STATE_GETTERS:

@@ -1,8 +1,9 @@
+import dataclasses
 import functools
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from enum import IntFlag
-from typing import TYPE_CHECKING, ClassVar, NamedTuple, overload
+from typing import TYPE_CHECKING, ClassVar, overload
 
 import numpy as np
 import torch
@@ -12,7 +13,16 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.force_fields import ForceField, ForceFields
-from genesis.engine.state_change import ChangeLog, TrackableMixin, mutates, no_read_guard, untracked_launches
+from genesis.engine.state_change import (
+    REFRESH_POLICY,
+    ChangeLog,
+    ItemsMask,
+    TrackableMixin,
+    check_state_refreshes,
+    mutates,
+    no_read_guard,
+    untracked_launches,
+)
 from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
 from genesis.repr_base import RBC
@@ -25,7 +35,6 @@ from genesis.utils.data import (
     Data,
     DataItem,
     DataKind,
-    ScalarItem,
     copy_data,
     eoa,
     field,
@@ -34,6 +43,7 @@ from genesis.utils.data import (
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    _qd_bind_torch_view,
     assign_indexed_tensor,
     broadcast_tensor,
     data_to_array,
@@ -43,7 +53,7 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_numpy,
     qd_to_torch,
-    sanitize_indexed_tensor,
+    sanitize_index,
 )
 
 
@@ -273,36 +283,116 @@ class ErrnoMixin:
                 gs.raise_exception(message if context is None else f"{context}: {message}")
 
 
-class BoundaryItems(NamedTuple):
-    """The items a boundary checkpoint holds, listed once by the solver (see 'Solver.save_checkpoint')."""
+@dataclasses.dataclass(slots=True)
+class _StateArrays:
+    """The arrays in a snapshot, grouped by how to copy them."""
 
-    # Every item the checkpoint holds
-    items: list[DataItem]
-    # The items copied at once, in the order of their views
-    items_viewed: list[ArrayItem]
-    # The zero-copy views of the arrays copied at once
-    views: list[torch.Tensor]
-    # The items copied one by one: the scalars, and the arrays without a view
-    items_copied: list[DataItem]
-    # The zero-copy views of the gradients of the arrays, which a backward pass checks at every step, the environment
-    # first with a trailing axis that gives every view one to reduce over
-    grads: list[torch.Tensor]
-    # The items whose gradient has no view, copied at every check
-    items_grad_copied: list[ArrayItem]
+    items: list[DataItem] = dataclasses.field(default_factory=list)
+    items_batched: list[ArrayItem] = dataclasses.field(default_factory=list)
+    # A mask broadcasts over leading dimensions. Arrays with the same number of trailing dimensions share it.
+    views_batched: dict[int, dict[str, torch.Tensor]] = dataclasses.field(default_factory=dict)
+    # Copy all device views in one operation. Scalars and arrays without a view require individual copies.
+    views: dict[str, torch.Tensor] = dataclasses.field(default_factory=dict)
+    items_copied: list[DataItem] = dataclasses.field(default_factory=list)
+
+
+class BoundaryItems:
+    """Bind the views once after build. A fresh reset and a replay share the views of the state."""
+
+    def __init__(self, data: Iterator[DataItem | ConfigItem]) -> None:
+        self.initial = _StateArrays()
+        self.replay = _StateArrays()
+        # The backward pass checks gradients at each step. Its reductions need the environment first and at least
+        # one trailing axis. A gradient without a zero-copy view is copied for each check.
+        self.grads: list[torch.Tensor] = []
+        self.items_grad_copied: list[ArrayItem] = []
+
+        # 'iter_data' yields each gradient after its array. A step replay reads the array alone
+        grad_names = set()
+        for item in data:
+            if isinstance(item, ConfigItem) or item.kind not in (DataKind.STATE, DataKind.WARM_START):
+                continue
+            view = None
+            if isinstance(item, ArrayItem):
+                if item.name in grad_names:
+                    continue
+                if isinstance(item.array, torch.Tensor):
+                    if gs.use_zerocopy.is_supported and item.array.device == gs.device:
+                        view = item.array
+                else:
+                    view = _qd_bind_torch_view(item.array)
+                    if item.array.has_grad():
+                        grad_names.add(f"{item.name}.grad")
+                        grad = _qd_bind_torch_view(item.array.grad, transpose=True)
+                        if grad is None:
+                            self.items_grad_copied.append(item)
+                        else:
+                            self.grads.append(grad[..., None])
+            for group in (self.initial, self.replay) if item.kind == DataKind.STATE else (self.replay,):
+                group.items.append(item)
+                if view is None:
+                    group.items_copied.append(item)
+                else:
+                    group.views[item.name] = view
+                if isinstance(item, ArrayItem) and item.envs_axis is not None:
+                    group.items_batched.append(item)
+                    if view is not None:
+                        n_trailing = view.ndim - item.envs_axis - 1
+                        group.views_batched.setdefault(n_trailing, {})[item.name] = view
+        check_state_refreshes(self.replay.items)
+
+    def save(self, *, initial: bool = False) -> SystemCheckpoint:
+        """Copy the state on the device. Only the private build snapshot omits warm starts and may share storage."""
+        kinds = frozenset((DataKind.STATE,)) if initial else frozenset((DataKind.STATE, DataKind.WARM_START))
+        group = self.initial if initial else self.replay
+        views = group.views
+        arrays = {}
+        if views:
+            # The views read the arrays as the last kernel left them once it is done (see qd_to_torch)
+            if gs.backend == gs.metal:
+                qd.sync()
+            if initial:
+                # Only the private reset snapshot is read-only. Broadcasting small arrays costs more in lost
+                # copy fusion than it saves on reset. Compare integer words so even signed zeros stay distinct.
+                MIN_BYTES = 4 * 1024**2
+                words = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+                views = views.copy()
+                for item in group.items_batched:
+                    view = views.get(item.name)
+                    if view is None or view.nbytes <= MIN_BYTES or view.element_size() not in words:
+                        continue
+                    axis = item.envs_axis
+                    if view.shape[axis] < 2:
+                        continue
+                    bits = view.view(words[view.element_size()])
+                    first = bits.narrow(axis, start=0, length=1)
+                    # CUDA compares through a byte per element. Limit that temporary to 4 MiB or one environment
+                    chunk = max(1, MIN_BYTES // first.numel())
+                    if all(torch.equal(part, first.expand_as(part)) for part in bits.split(chunk, dim=axis)):
+                        views[item.name] = first.view(view.dtype)
+            arrays = {name: torch.empty_like(view) for name, view in views.items()}
+            torch._foreach_copy_(list(arrays.values()), list(views.values()))
+            # The copy reads the arrays on the torch stream, before the next kernel writes them (see qd_zero_grad)
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            if initial:
+                for name, view in group.views.items():
+                    if views[name] is not view:
+                        arrays[name] = arrays[name].expand_as(view)
+        arrays.update(copy_data(group.items_copied, to_torch=True))
+        return SystemCheckpoint(arrays=arrays, configs={}, kinds=kinds)
 
 
 class CheckpointMixin:
     """The checkpoint of a component whose whole state lives in its declared data, which it walks through 'data'.
 
     A component sets `is_checkpointable` to declare that its 'data' holds its whole state, every entry point of the
-    protocol raising otherwise. Mixed into every solver and every coupler. The activation of the force fields of the
-    scene, shared by every solver, is a control of the scene outside the state of any of them.
+    protocol raising otherwise. Solvers, couplers and sensor arrays use this protocol. The scene controls which
+    force fields are active across all solvers.
     """
 
     # Whether the arrays 'data' yields hold the whole state of the component, which a checkpoint then restores exactly
     is_checkpointable: bool = False
-    # The items and views of the boundary checkpoints, built by the first one, which comes after the build, and valid
-    # from then on since the arrays are never reallocated, which spares walking the structs at every step
     _boundary_items: BoundaryItems | None = None
 
     @property
@@ -313,84 +403,29 @@ class CheckpointMixin:
         gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
 
     def save_checkpoint(self, *, boundary_only: bool = False) -> SystemCheckpoint:
-        """
-        Return a checkpoint of the arrays this component holds, for 'load_checkpoint' to restore.
+        """Return a checkpoint of the arrays this component holds, for 'load_checkpoint' to restore.
 
-        A full checkpoint holds the arrays of every kind a step reads (see 'CHECKPOINT_KINDS'), a boundary checkpoint
-        those of the state alone (see 'DataKind.STATE'). A full checkpoint copies them with their gradients where they
-        live: on the device as torch tensors when zero-copy views exist, which keeps a save and a restore within one
-        process off the host, and as numpy arrays otherwise. A boundary checkpoint holds the state at the boundary of
-        two steps alone, from which the backward pass of a recorded step replays it: no gradient, on the device whatever
-        the backend.
+        A full checkpoint holds the arrays of every kind a step reads (see 'CHECKPOINT_KINDS'), including gradients.
+        It keeps them on the device as Torch tensors when zero-copy views exist, so a save and a restore within one
+        process stay off the host. Otherwise it copies them to NumPy arrays. Static configs record the build.
+
+        A boundary checkpoint holds the state and warm starts between two steps, from which the backward pass
+        replays a recorded step. It omits gradients and stays on the device on every backend.
         """
         if not self.is_checkpointable:
             gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
-        arrays = {}
-        kinds = frozenset((DataKind.STATE,)) if boundary_only else CHECKPOINT_KINDS
         if boundary_only:
-            if self._boundary_items is None:
-                # The gradients ('iter_data' names each one after its array) hold nothing a replay reads
-                self._boundary_items = BoundaryItems(
-                    items=[], items_viewed=[], views=[], items_copied=[], grads=[], items_grad_copied=[]
-                )
-                grad_names = set()
-                for item in self.data:
-                    if isinstance(item, ConfigItem) or item.kind != DataKind.STATE:
-                        continue
-                    if isinstance(item, ArrayItem):
-                        if item.name in grad_names:
-                            continue
-                        if not isinstance(item.array, torch.Tensor) and item.array.has_grad():
-                            grad_names.add(f"{item.name}.grad")
-                            grad = None
-                            if gs.use_zerocopy.is_supported:
-                                try:
-                                    grad = qd_to_torch(item.array.grad, transpose=True, copy=False)
-                                except ValueError:
-                                    # See 'fill_data'
-                                    pass
-                            if grad is None:
-                                self._boundary_items.items_grad_copied.append(item)
-                            else:
-                                self._boundary_items.grads.append(grad[..., None])
-                    self._boundary_items.items.append(item)
-                    if isinstance(item, ScalarItem) or not gs.use_zerocopy.is_supported:
-                        self._boundary_items.items_copied.append(item)
-                        continue
-                    if isinstance(item.array, torch.Tensor):
-                        if item.array.device != gs.device:
-                            self._boundary_items.items_copied.append(item)
-                            continue
-                        view = item.array
-                    else:
-                        try:
-                            view = qd_to_torch(item.array, copy=False)
-                        except ValueError:
-                            # A member of a struct field may have no zero-copy view (see 'fill_data')
-                            self._boundary_items.items_copied.append(item)
-                            continue
-                    self._boundary_items.items_viewed.append(item)
-                    self._boundary_items.views.append(view)
-            if self._boundary_items.views:
-                # One fused copy of every array with a view, rather than one launch each
-                copies = [torch.empty_like(view) for view in self._boundary_items.views]
-                # The views read the arrays as the last kernel left them once it is done (see qd_to_torch)
-                if gs.backend == gs.metal:
-                    qd.sync()
-                torch._foreach_copy_(copies, self._boundary_items.views)
-                # The copy reads the arrays on the torch stream, before the next kernel writes them (see qd_zero_grad)
-                if gs.backend == gs.metal:
-                    torch.mps.synchronize()
-                arrays.update(zip([item.name for item in self._boundary_items.items_viewed], copies))
-            items = self._boundary_items.items_copied
-        else:
-            items = [item for item in self.data if not isinstance(item, ConfigItem) and item.kind in kinds]
-        arrays.update(copy_data(items, to_torch=boundary_only or gs.use_zerocopy.is_supported))
-        # The static configs are provenance, which a boundary checkpoint never leaving the process does without
+            return self._boundary_items.save()
+
         configs = {}
-        if not boundary_only:
-            configs = {item.name: item.config for item in self.data if isinstance(item, ConfigItem)}
-        return SystemCheckpoint(arrays=arrays, configs=configs, kinds=kinds)
+        items = []
+        for item in self.data:
+            if isinstance(item, ConfigItem):
+                configs[item.name] = item.config
+            elif item.kind in CHECKPOINT_KINDS:
+                items.append(item)
+        arrays = copy_data(items, to_torch=gs.use_zerocopy.is_supported)
+        return SystemCheckpoint(arrays=arrays, configs=configs, kinds=CHECKPOINT_KINDS)
 
     def load_checkpoint(
         self,
@@ -422,52 +457,58 @@ class CheckpointMixin:
         """
         if not self.is_checkpointable:
             gs.raise_exception(f"{type(self).__name__} cannot be checkpointed yet: its state lives outside its data.")
-        assert boundary_only or envs_idx is None
-        if boundary_only:
-            # The arrays with a view are written back in one fused copy, from the copies 'save_checkpoint' made of them
-            # in this process, which spares checking them against the scene
-            items_mask = {}
-            if envs_idx is not None:
-                # The saved arrays are written back whole through a mask of the selected environments along each
-                # array's environment axis, which spares reading their count back from the device.
-                envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
-                assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), value=True)
-                for item in self._boundary_items.items:
-                    if isinstance(item, ArrayItem) and item.envs_axis is not None:
-                        mask = [slice(None)] * len(item.array.shape)
-                        mask[item.envs_axis] = envs_mask
-                        items_mask[item.name] = tuple(mask)
-            if self._boundary_items.views:
-                # The writes wait for the last kernel to be done with the arrays (see qd_to_torch)
-                if gs.backend == gs.metal:
-                    qd.sync()
-                values = [checkpoint.arrays[item.name] for item in self._boundary_items.items_viewed]
-                if envs_idx is None:
-                    torch._foreach_copy_(self._boundary_items.views, values)
-                else:
-                    for item, view, value in zip(self._boundary_items.items_viewed, self._boundary_items.views, values):
-                        if item.name in items_mask:
-                            assign_indexed_tensor(view, items_mask[item.name], value)
-            items = self._boundary_items.items_copied
-            if envs_idx is not None:
-                # Non-batched scalars and tensors shared across all environments stay untouched on partial-env restore.
-                items = [item for item in items if isinstance(item, ArrayItem) and item.envs_axis is not None]
-            arrays = {item.name: checkpoint.arrays[item.name] for item in items}
-            if envs_idx is not None:
-                # The arrays without a view are written whole, their other environments as they stand
-                for item in items:
-                    if isinstance(item, ArrayItem) and item.name in items_mask:
-                        array = data_to_array(item.array, to_torch=True, copy=True)
-                        assign_indexed_tensor(array, items_mask[item.name], arrays[item.name])
-                        arrays[item.name] = array
-        else:
+        if not boundary_only:
+            assert envs_idx is None
             items = [item for item in self.data if not isinstance(item, ConfigItem) and item.kind in checkpoint.kinds]
-            arrays = checkpoint.arrays
-        fill_data(items, arrays)
-        return self._boundary_items.items if boundary_only else items
+            fill_data(items, checkpoint.arrays)
+            return items
+
+        boundary = self._boundary_items
+        group = boundary.replay if DataKind.WARM_START in checkpoint.kinds else boundary.initial
+        if group.views and gs.backend == gs.metal:
+            qd.sync()
+
+        if envs_idx is None:
+            # A boundary snapshot comes from this build, so the views can be written back in one fused copy.
+            if group.views:
+                torch._foreach_copy_(list(group.views.values()), [checkpoint.arrays[name] for name in group.views])
+            if group.items_copied:
+                arrays = {item.name: checkpoint.arrays[item.name] for item in group.items_copied}
+                fill_data(group.items_copied, arrays)
+            return group.items
+
+        # Use the same mask on the source and destination, without reading the number of selected rows from the device.
+        (index,) = indices_to_mask(envs_idx)
+        if isinstance(index, torch.Tensor) and index.dtype == torch.bool:
+            envs_mask = index
+        else:
+            envs_mask = torch.zeros(self.n_envs_, dtype=torch.bool, device=gs.device)
+            assign_indexed_tensor(envs_mask, (index,), value=True)
+
+        # Both sides of a boundary copy have the same shape, including a broadcast initial state.
+        for n_trailing, views in group.views_batched.items():
+            mask = envs_mask.view(-1, *(1,) * n_trailing)
+            for name, view in views.items():
+                torch.where(mask, checkpoint.arrays[name], view, out=view)
+
+        # A field without a view is copied back whole, its other environments as they stand.
+        if group.items_copied:
+            items_copied = []
+            arrays = {}
+            for item in group.items_copied:
+                if isinstance(item, ArrayItem) and item.envs_axis is not None:
+                    target = data_to_array(item.array, to_torch=True, copy=True)
+                    mask = (slice(None),) * item.envs_axis + (envs_mask,)
+                    assign_indexed_tensor(target, mask, checkpoint.arrays[item.name])
+                    items_copied.append(item)
+                    arrays[item.name] = target
+            if items_copied:
+                fill_data(items_copied, arrays)
+        # Shared arrays and scalars keep their values. Only report writes to the batched arrays.
+        return group.items_batched
 
     def get_state(self) -> SystemCheckpoint:
-        """Return the state the component holds between two steps, for 'set_state' to restore (see 'DataKind.STATE')."""
+        """Return the state the component holds between two steps, for 'set_state' to restore."""
         return self.save_checkpoint(boundary_only=True)
 
     def set_state(
@@ -479,11 +520,7 @@ class CheckpointMixin:
         The state is restored exactly as saved, the errors the component flagged for these environments included.
         """
         # The selection reaches the zero-copy views of the state as it came (see 'load_checkpoint')
-        n_envs = self.n_envs
-        if n_envs == 0 and envs_idx is not None:
-            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-        if isinstance(envs_idx, (int, np.integer)) and not -n_envs <= envs_idx < n_envs:
-            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-n_envs}, {n_envs}).")
+        self._check_envs_idx(envs_idx)
         self.load_checkpoint(state, boundary_only=True, envs_idx=envs_idx)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -648,52 +685,45 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
+        # Sanitize the environments once. The change log recognizes the full index tensor by identity so an
+        # explicit permutation of every environment stays paired with its rows of item indices.
         envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
+        n_rows = len(envs_idx_)
 
-        if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
-            dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
-            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
+        is_per_env = is_batched and batched_idx and np.ndim(inputs_idx) == 2
+        axis = 1 if is_batched and (n_envs > 0 or is_per_env) else 0
+        if is_per_env:
+            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (n_rows, -1), ("envs_idx", idx_name)).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
             is_valid_negative = (-input_size <= inputs_idx_) & (inputs_idx_ < 0)
             inputs_idx_ = torch.where(is_valid_negative, inputs_idx_ + input_size, inputs_idx_)
-            tensor_ = None
-            if tensor is not None or not skip_allocation:
-                tensor_shape = (*inputs_idx_.shape, *element_shape)
-                tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
-            if is_overwrite:
-                envs_idx_, (tensor_, inputs_idx_) = drop_repeated_index(
-                    envs_idx, envs_idx_, (tensor_, inputs_idx_), axis=0, max_size=n_envs
-                )
-                inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
-            return tensor_, inputs_idx_, envs_idx_
-
-        if n_envs == 0 or not is_batched:
-            tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
-                tensor,
-                dtype,
-                (inputs_idx,),
-                (-1, *element_shape),
-                (input_size, *element_shape),
-                (idx_name, *["" for _ in element_shape]),
-                skip_allocation=skip_allocation,
-            )
         else:
-            tensor_, (envs_idx_, inputs_idx_) = sanitize_indexed_tensor(
-                tensor,
-                dtype,
-                (envs_idx_, inputs_idx),
-                (-1, -1, *element_shape),
-                (n_envs, input_size, *element_shape),
-                ("envs_idx", idx_name, *["" for _ in element_shape]),
-                skip_allocation=skip_allocation,
-            )
-            if is_overwrite:
-                envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
+            inputs_idx_ = sanitize_index(inputs_idx, -1, input_size, axis, idx_name)
+
+        tensor_ = None
+        if tensor is not None or not skip_allocation:
+            tensor_shape = (inputs_idx_.shape[-1], *element_shape)
+            dim_names = (idx_name,) + ("",) * len(element_shape)
+            if axis == 1:
+                tensor_shape = (n_rows, *tensor_shape)
+                dim_names = ("envs_idx", *dim_names)
+            tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
+
         if is_overwrite:
-            axis = 1 if n_envs > 0 and is_batched else 0
+            if axis == 1:
+                envs_idx_, (tensor_, rows) = drop_repeated_index(
+                    envs_idx, envs_idx_, (tensor_, inputs_idx_ if is_per_env else None), axis=0, max_size=n_envs
+                )
+                if rows is not None:
+                    inputs_idx_ = rows
+                # Only the last row of a repeated environment takes effect. Keep its indices with it, before
+                # duplicate items within a row become the kernel's -1 sentinel.
+                if len(envs_idx_) < n_rows and (mask := self.changelog._write_mask) is not None:
+                    items = mask.items if rows is None or mask.items is None else ((idx_name, rows),)
+                    self.changelog._write_mask = ItemsMask(envs_idx_, items)
             inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
-        if batched_idx:
+        if batched_idx and not is_per_env:
             inputs_idx_ = inputs_idx_.expand(len(envs_idx_), -1).contiguous()
             if tensor_ is not None and n_envs == 0:
                 tensor_ = tensor_[None]
@@ -723,9 +753,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        envs_idx_all = (self._envs_idx, self._sim.sanitize_envs_idx(None))
         self.changelog = ChangeLog(
-            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self.items_args
+            self.n_envs_,
+            envs_idx=envs_idx_all,
+            run_refresh=run_refresh,
+            on_model_change=self._rollout_graph.invalidate if self.requires_grad else None,
+            items_args=self.items_args,
         )
         if self.requires_grad and self.is_active:
             self._error_reports = {
@@ -925,11 +959,22 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
 
+    def get_state(self) -> SystemCheckpoint:
+        # A reset restores just the arrays. Resolve invalidated guesses and expired inputs before copying them
+        self.changelog.refresh_states()
+        return super().get_state()
+
     @mutates
     def set_state(
         self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
+        # Expire old commands before copying saved ones. A partial write of warm starts also needs to resolve
+        # pending edits to individual items in the other environments.
+        if envs_idx is not None and DataKind.WARM_START in state.kinds:
+            self.changelog.refresh_states(before_partial_write=True)
+        else:
+            self.changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
         super().set_state(state, envs_idx)
 
     @mutates

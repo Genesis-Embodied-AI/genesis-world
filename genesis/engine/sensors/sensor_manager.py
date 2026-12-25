@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities import Entity
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
+    from genesis.engine.states import SystemCheckpoint
 
 
 class SensorManager(BuildableMixin, BatchedMixin):
@@ -158,14 +159,17 @@ class SensorManager(BuildableMixin, BatchedMixin):
         self._arrays.clear()
         self._sensors.clear()
 
-    def reset(self, envs_idx: IndexType | None = None) -> None:
+    def reset(self, envs_idx: IndexType | None = None, *, state: dict[str, "SystemCheckpoint"] | None = None) -> None:
         if not self._arrays:
             return
         # A reset may change otherwise-static geometry, so a context rebuilds before any array reads it again
         for context in self._shared_contexts.values():
             context.reset(envs_idx)
-        for array in self._arrays.values():
-            array.reset(envs_idx)
+        for sensor_cls, array in self._arrays.items():
+            if state is not None and array.is_checkpointable:
+                array.set_state(state[sensor_cls.__name__], envs_idx)
+            else:
+                array.reset(envs_idx)
 
     def step(self) -> None:
         # Each shared context is refreshed once per step, before the arrays read it

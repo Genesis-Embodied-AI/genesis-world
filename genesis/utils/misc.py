@@ -275,6 +275,14 @@ class BatchedMixin:
         self.n_envs_ = max(1, n_envs)
         self._envs_idx = torch.arange(self.n_envs_, dtype=gs.tc_int, device=gs.device)
 
+    def _check_envs_idx(self, envs_idx: gs.typing.IndexType | None) -> None:
+        if envs_idx is None:
+            return
+        if self.n_envs == 0:
+            raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+            raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+
 
 def with_lock(method):
     """Acquire ``self._lock`` before running the wrapped method."""
@@ -1666,27 +1674,6 @@ def broadcast_tensor(
         gs.raise_exception_from(msg_err, e)
 
     return tensor_
-
-
-def sanitize_indexed_tensor(
-    tensor: "np.typing.ArrayLike | None",
-    dtype: torch.dtype,
-    indices: Sequence[int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None],
-    expected_shape: tuple[int, ...] | list[int],
-    max_shape: tuple[int, ...] | list[int],
-    dim_names: tuple[str, ...] | list[str],
-    skip_allocation: bool = False,
-) -> tuple[torch.Tensor | None, tuple[torch.Tensor, ...]]:
-    indices_ = tuple(
-        sanitize_index(index, expected_shape[i], max_shape[i], i, dim_names[i]) for i, index in enumerate(indices)
-    )
-
-    is_preallocated = tensor is not None
-    if is_preallocated or not skip_allocation:
-        expected_shape = [*map(len, indices_), *expected_shape[len(indices_) :]]
-        tensor = broadcast_tensor(tensor, dtype, expected_shape, dim_names).contiguous()
-
-    return tensor, indices_
 
 
 def get_indexed_shape(tensor_shape, indices):

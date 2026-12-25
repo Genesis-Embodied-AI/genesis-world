@@ -145,6 +145,7 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         assert_allclose(torch.linalg.norm(nearest[..., i, :] - sphere2_center, dim=-1), SPHERE_RADIUS, tol=MESH_TOL)
     assert_allclose(sphere_to_box_dist_sensor.read_ground_truth(), DISTANCE * 3.0, tol=tol)
 
+    state = scene.get_state()
     # Move the box far below everything: both sensors go out of range, reporting MAX_RANGE with the nearest point
     # pinned to the probe's own world position.
     box.set_pos((0.0, 0.0, -MAX_RANGE))
@@ -169,6 +170,11 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         tol=tol,
         err_msg="When out of range, points should be the probe position in world frame",
     )
+
+    # Distances and nearest points are both available immediately after restoring the last reading.
+    scene.reset(state)
+    assert_equal(box_to_spheres_dist_sensor.read(), box_prox_data)
+    assert_equal(box_to_spheres_dist_sensor.nearest_points, nearest)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -1377,7 +1383,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
         gs.sensors.ProximityTaxel(
             probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
             probe_radius=0.06,
-            probe_radius_noise=0.1,
+            probe_radius_noise=0.01,
             probe_local_normal=(0.0, 0.0, -1.0),
             track_link_idx=gs.indices.Entity.named("support"),
             n_sample_points=600,
@@ -1416,7 +1422,10 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     )
 
     scene.build(n_envs=n_envs)
+    state = scene.get_state()
     scene.step()
+    measured = sensor.read().force
+    assert (measured.norm(dim=-1) > tol).all()
 
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
     assert (force_norm > tol).all()
@@ -1432,6 +1441,13 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
     assert_allclose(force_norm, 0.0, tol=gs.EPS)
+
+    # Replay the noisy radius in one environment while the other stays out of contact.
+    scene.reset(state, envs_idx=1 if n_envs else None)
+    scene.step()
+    if n_envs:
+        measured[0] = 0.0
+    assert_equal(sensor.read().force, measured)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
