@@ -21,8 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
-from genesis.grad.bridge import register_custom_backward
-from genesis.utils.cache import OwnedCache
+from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -32,12 +31,7 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
-from .manual_bw import (
-    kernel_manual_compute_qacc_bw,
-    kernel_manual_forward_dynamics_without_qacc_bw,
-    kernel_manual_integrate_bw,
-    kernel_manual_update_acc_bw,
-)
+from .manual_bw import kernel_manual_compute_qacc_bw
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
@@ -109,16 +103,16 @@ def func_forward_dynamics(
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
-@register_custom_backward(kernel_manual_update_acc_bw)
 @qd.kernel(fastcache=True)
 def kernel_update_acc(
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_backward: qd.template(),
 ):
-    func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=is_backward)
+    # The recorder sees the writes of every branch of the level sweep, including forward kinematics. Walking
+    # the roots here lets it skip this reverse pass when the loss reads link poses but no accelerations.
+    func_update_acc_by_root(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True)
 
 
 @qd.func
@@ -1837,20 +1831,30 @@ def func_update_acc(
             update_cacc=update_cacc,
         )
     else:
-        qd.loop_config(name="update_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_r, i_b in qd.ndrange(
-            rigid_info.roots_link_idx.shape[0],
-            dyn_state.dofs.ctrl_mode.shape[1],
-            axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
-        ):
-            i_rl = rigid_info.roots_link_idx[i_r]
-            i_l_end = rigid_info.links_root_end[i_rl]
-            for i_l in range(i_rl, i_l_end):
-                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                if dyn_info.links.root_idx[I_l] == i_rl and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
-                    func_update_acc_link(
-                        i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc, is_backward
-                    )
+        func_update_acc_by_root(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc)
+
+
+@qd.func
+def func_update_acc_by_root(
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    update_cacc: qd.template(),
+):
+    """Propagate bias or solved accelerations from the root to each link, parents before children."""
+    qd.loop_config(name="update_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_r, i_b in qd.ndrange(
+        rigid_info.roots_link_idx.shape[0],
+        dyn_state.dofs.ctrl_mode.shape[1],
+        axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
+    ):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l in range(i_rl, i_l_end):
+            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+            if dyn_info.links.root_idx[I_l] == i_rl and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
+                func_update_acc_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc)
 
 
 @qd.func
@@ -2260,8 +2264,9 @@ def func_integrate(
 
     # Standalone free links advance with the implicit midpoint rule under the velocity-implicit integrators. It gives
     # their acceleration, from which the velocity advances as for any other DOF, while their position advances with the
-    # midpoint velocity.
-    if qd.static(rigid_config.integrator != gs.integrator.Euler):
+    # midpoint velocity. Omit the solve when the model cannot use it. Keep the position update below the
+    # same for every model, since specializing its quaternion arithmetic can change rounding even on other links.
+    if qd.static(dyn_state.links.midpoint_ang is not None):
         func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -2417,41 +2422,7 @@ def kernel_compute_smooth_qacc(
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
-_STANDALONE_FREE_LINK_CACHE = OwnedCache()
-
-
-def register_standalone_free_link(dyn_info: DynInfo, rigid_info: RigidInfo, has_standalone_free_link: bool) -> None:
-    """Register host-computed midpoint-integration eligibility at build time (avoids device sync in backward)."""
-    key = (id(dyn_info), id(rigid_info))
-    _STANDALONE_FREE_LINK_CACHE.own(dyn_info, key, has_standalone_free_link)
-    _STANDALONE_FREE_LINK_CACHE.own(rigid_info, key, has_standalone_free_link)
-
-
-def _has_standalone_free_link(dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config) -> bool:
-    """Return True if the scene has any standalone 6-DOF free link eligible for midpoint integration."""
-    if rigid_config.batch_links_info or rigid_config.batch_joints_info:
-        return True
-    key = (id(dyn_info), id(rigid_info))
-    cached = _STANDALONE_FREE_LINK_CACHE.find(key)
-    if cached is not None:
-        return cached
-    # Conservative fallback if kernel_integrate is reversed outside a built RigidSolver
-    return True
-
-
-def reverse_integrate(dyn_state, dyn_info, rigid_info, rigid_config):
-    """Reverse kernel_integrate via the manual kernel on the standard fast path, else via Quadrants autodiff."""
-    if (
-        rigid_config.integrator == gs.integrator.approximate_implicitfast
-        and not rigid_config.use_hibernation
-        and not _has_standalone_free_link(dyn_info, rigid_info, rigid_config)
-    ):
-        kernel_manual_integrate_bw(dyn_state, dyn_info, rigid_info, rigid_config)
-    else:
-        kernel_integrate.grad(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
-
-
-@register_custom_backward(reverse_integrate)
+@reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_integrate(
     dyn_state: DynState,
@@ -2464,17 +2435,7 @@ def kernel_integrate(
     func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
-def reverse_forward_dynamics_without_qacc(dyn_state, island_state, dyn_info, rigid_info, rigid_config):
-    """Reverse kernel_forward_dynamics_without_qacc via the atomic-free manual kernel when hibernation is off."""
-    if not rigid_config.use_hibernation:
-        kernel_manual_forward_dynamics_without_qacc_bw(dyn_state, dyn_info, rigid_info, rigid_config)
-    else:
-        kernel_forward_dynamics_without_qacc.grad(
-            dyn_state, island_state, dyn_info, rigid_info, rigid_config, is_backward=True
-        )
-
-
-@register_custom_backward(reverse_forward_dynamics_without_qacc)
+@reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_forward_dynamics_without_qacc(
     dyn_state: DynState,

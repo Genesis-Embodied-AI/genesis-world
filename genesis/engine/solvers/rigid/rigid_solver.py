@@ -135,7 +135,6 @@ from .abd.forward_dynamics import (
     kernel_update_mass_mat,
     kernel_update_qacc_from_qvel_delta,
     kernel_update_qvel,
-    register_standalone_free_link,
 )
 from .abd.forward_kinematics import (
     func_forward_velocity,
@@ -1080,20 +1079,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Gravity lives with the rigid arrays, which the kernels read, so that array is the one handed over to hold it.
         self._build_gravity(self.rigid_info.gravity)
 
-        has_standalone_free_link = self.rigid_config.batch_links_info or self.rigid_config.batch_joints_info
-        if not has_standalone_free_link:
-            for link in self.links:
-                if (
-                    link.n_dofs == 6
-                    and link.parent_idx == -1
-                    and len(link.joints) > 0
-                    and link.joints[0].type == gs.JOINT_TYPE.FREE
-                    and int(self._dofs_mass_block_end[link.dof_start]) <= link.dof_end
-                ):
-                    has_standalone_free_link = True
-                    break
-        register_standalone_free_link(self.dyn_info, self.rigid_info, has_standalone_free_link)
-
     def _sanitize_joint_sol_params(self, sol_params):
         return _sanitize_sol_params(sol_params, self._sol_min_timeconst, self._sol_default_timeconst)
 
@@ -1637,7 +1622,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             else:
                 self._compute_constraint_force()
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
-            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+            kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
             kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
             )

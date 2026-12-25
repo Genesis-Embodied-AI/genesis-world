@@ -291,7 +291,7 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
     # of a target selects its setter, and the free joint drives its rotation from Euler angle targets. A plain target
     # finally overwrites those of the free joint, while the hinge keeps its last tracked one. Between steps, the loss
     # reads the forces and the acceleration of the dofs over the last step, the control force depending on the targets
-    # directly.
+    # directly. The final acceleration of the arm also depends on the motion of its free parent.
     pair = make_diff_scene_pair(
         grad_free_with_revolute,
         n_envs=n_envs,
@@ -334,7 +334,8 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
 
     def loss_fn(scene, entity):
         dofs_readings.append(entity.get_dofs_control_force())
-        return (entity.get_dofs_position() ** 2).sum() + sum([value.sum() for value in dofs_readings])
+        arm_acc = entity.get_links_acc()[..., -1, :]
+        return (entity.get_dofs_position() ** 2).sum() + sum(value.sum() for value in dofs_readings) + arm_acc.sum()
 
     assert_grad_matches_fd(
         pair,
