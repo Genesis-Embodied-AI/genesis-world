@@ -484,8 +484,9 @@ class ParticleVisOptions(Options):
     recon_backend : str, optional
         How the surface of the entities whose material draws one is reconstructed from their particles. 'splashsurf'
         extracts a smooth and finely tessellated surface from the density of the particles. 'levelset' wraps the union
-        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'openvdb' is a
-        deprecated alias of 'levelset'. Defaults to 'splashsurf'.
+        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'surface_nets'
+        fits a smooth mesh to the density on a sparse grid and draws isolated drops as spheres of the same volume.
+        'openvdb' is a deprecated alias of 'levelset'. Defaults to 'splashsurf'.
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
@@ -494,7 +495,7 @@ class ParticleVisOptions(Options):
     """
 
     boundary: StrictBool = False
-    recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
+    recon_backend: Literal["splashsurf", "levelset", "surface_nets"] = "splashsurf"
     n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")

@@ -1,3 +1,5 @@
+from math import floor
+
 import numpy as np
 
 import igl
@@ -8,7 +10,8 @@ import trimesh
 
 import genesis as gs
 
-from .mesh import MESH_CACHE_MATCH_RTOL, get_ptc_cache
+from . import contour
+from .mesh import MESH_CACHE_MATCH_RTOL, create_ellipsoid, get_ptc_cache
 
 
 def trimesh_to_particles_simple(mesh, p_size, sampler):
@@ -412,10 +415,36 @@ def shell_to_particles(p_size=0.01, pos=(0.0, 0.0, 0.0), inner_radius=0.5, outer
 
 
 def particles_to_mesh(positions, radius, backend):
-    """Reconstruct the surface of a set of particles sharing one radius, with the 'levelset' or 'splashsurf' backend."""
-    assert backend in ("levelset", "splashsurf")
+    """Reconstruct the surface of a set of particles sharing one radius (see 'ParticleVisOptions')."""
+    assert backend in ("levelset", "splashsurf", "surface_nets")
     if len(positions) == 0:
         return trimesh.Trimesh(vertices=np.zeros((0, 3)), faces=np.zeros((0, 3)))
+
+    if backend == "surface_nets":
+        # A particle represents a cube two radii across. Draw a detached drop at its actual position, scaling
+        # the tessellated sphere to that volume so its size stays constant as it crosses the sampling grid.
+        isolated = _isolated_particles(positions, diameter=2.0 * radius * np.cbrt(6.0 / np.pi))
+        drops = positions[isolated]
+        if len(drops):
+            sphere = create_ellipsoid(1.0, subdivisions=2, color=None)
+            offsets = sphere.vertices * (2.0 * radius / np.cbrt(sphere.volume))
+            drop_vertices = (drops[:, None, :] + offsets).reshape(-1, 3)
+            first = np.arange(len(drops)) * len(offsets)
+            drop_faces = (sphere.faces + first[:, None, None]).reshape(-1, 3)
+            if len(drops) == len(positions):
+                return trimesh.Trimesh(drop_vertices, drop_faces, process=False)
+            positions = positions[~isolated]
+
+        vertices, quads, inside, has_pinch = _surface_nets(positions / radius)
+        faces = contour.triangulate_quads(*quads, inside, vertices)
+        if has_pinch:
+            src_idx, faces = contour.split_nonmanifold_edges(faces)
+            vertices = vertices[src_idx]
+        vertices *= radius
+        if len(drops):
+            faces = np.concatenate((faces, drop_faces + len(vertices)))
+            vertices = np.concatenate((vertices, drop_vertices))
+        return trimesh.Trimesh(vertices, faces, process=False)
 
     if backend == "levelset":
         sphere_radius = 2.0 * radius
@@ -448,6 +477,254 @@ def particles_to_mesh(positions, radius, backend):
     mesh = trimesh.Trimesh(mesh_with_data.mesh.vertices, mesh_with_data.mesh.triangles, process=False)
     gs.logger.debug(f"[splashsurf]: reconstruct vertices: {mesh.vertices.shape}, {mesh.faces.shape}")
     return mesh
+
+
+@nb.jit(nopython=True, cache=True)
+def _isolated_particles(points, diameter):
+    """Find particles whose volume-equivalent sphere does not overlap any other one."""
+    heads = {}
+    links = np.empty(len(points), dtype=np.intp)
+    for i, (x, y, z) in enumerate(points):
+        cell = (floor(x / diameter), floor(y / diameter), floor(z / diameter))
+        links[i] = heads[cell] if cell in heads else -1
+        heads[cell] = i
+    isolated = np.ones(len(points), dtype=np.bool_)
+    for (ix, iy, iz), head in heads.items():
+        i = head
+        while i != -1:
+            x, y, z = points[i]
+            for dx, dy, dz in np.ndindex(3, 3, 3):
+                cell = (ix + dx - 1, iy + dy - 1, iz + dz - 1)
+                j = heads[cell] if cell in heads else -1
+                while j != -1:
+                    if i != j:
+                        u, v, w = points[j]
+                        if (x - u) ** 2 + (y - v) ** 2 + (z - w) ** 2 <= diameter**2:
+                            isolated[i] = False
+                            break
+                    j = links[j]
+                if not isolated[i]:
+                    break
+            i = links[i]
+    return isolated
+
+
+@nb.jit(nopython=True, cache=True)
+def _sample_surface_field(density, nearest, field, blend):
+    """Correct the half-density contour for curvature and for the lack of support on thin sheets and filaments."""
+    # The poly6 kernel has support radius four in grid units. Account for the mean trilinear interpolation error
+    # (one twelfth of the Laplacian) at the radius of a sphere with the volume of one particle.
+    radius_sq = (3.0 / (32.0 * np.pi)) ** (2.0 / 3.0)
+    radius_sq += (0.5 - (2.0 / 3.0) * radius_sq / (1.0 - radius_sq)) / 16.0
+    threshold = 315.0 / (512.0 * np.pi) * (1.0 - radius_sq) ** 3
+    # Integrating poly6 over a line or a plane of particles gives the two peaks between which we turn on
+    # smoothing. At lower densities, averaging over neighboring samples would erase thin streams.
+    line_peak = 9.0 / (8.0 * np.pi)
+    sheet_peak = 315.0 / 512.0
+    grad = np.empty(3, dtype=density.dtype)
+    diagonal = np.empty_like(grad)
+    mixed = np.empty_like(grad)
+    offsets = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    for ix, iy, iz in np.ndindex(field.shape):
+        x, y, z = ix + 2, iy + 2, iz + 2
+        center = density[x, y, z]
+        value = center - 0.5
+        peak = center
+        if center > 0.0:
+            # At a curved interface, correct for the first-order bias of the kernel integral. Its second
+            # moment along either tangent is h**2 / 10. Sample the derivatives one particle spacing apart.
+            for i, (ux, uy, uz) in enumerate(offsets):
+                j = (i + 1) % 3
+                vx, vy, vz = offsets[j]
+                x0, y0, z0 = x - ux, y - uy, z - uz
+                x1, y1, z1 = x + ux, y + uy, z + uz
+                lo, hi = density[x0, y0, z0], density[x1, y1, z1]
+                peak = max(peak, lo, hi)
+                grad[i] = (hi - lo) / 4.0
+                diagonal[i] = (lo + hi - 2.0 * center) / 4.0
+                diff_hi = density[x1 + vx, y1 + vy, z1 + vz] - density[x1 - vx, y1 - vy, z1 - vz]
+                diff_lo = density[x0 + vx, y0 + vy, z0 + vz] - density[x0 - vx, y0 - vy, z0 - vz]
+                mixed[i] = (diff_hi - diff_lo) / 16.0
+            norm_sq = np.dot(grad, grad)
+            if norm_sq > 0.0:
+                # Project the Hessian onto the tangent plane. The three off-diagonal entries each occur twice.
+                trace_scaled = 0.0
+                for i in range(3):
+                    j = (i + 1) % 3
+                    trace_scaled += diagonal[i] * (norm_sq - grad[i] ** 2) - 2.0 * mixed[i] * grad[i] * grad[j]
+                value -= 16.0 / 20.0 * trace_scaled / norm_sq
+            # A single layer peaks at 315/512. Below that density, retain at least the contour of the
+            # nearest particle. Fade out that bound as the neighborhood fills.
+            sparse = min(1.0, max(0.0, (1.0 - peak) / (1.0 - sheet_peak)))
+            value += sparse * max(3.0 * (nearest[x, y, z] - threshold) - value, 0.0)
+        support = min(1.0, max(0.0, (peak - line_peak) / (sheet_peak - line_peak)))
+        blend[ix, iy, iz] = support**2 * (3.0 - 2.0 * support)
+        field[ix, iy, iz] = value
+
+
+@nb.jit(nopython=True, cache=True)
+def _surface_nets(points):
+    """Fit the surface net to particle positions in units of the particle radius.
+
+    The lattice spacing is one particle radius. Each block owns the cells and edges starting inside it. The
+    stencil reaches four lattice steps for the kernel, two for its derivatives and one for the binomial
+    filter. Bin each particle in the blocks its stencil reaches. Only the surface cells need global indices,
+    so empty space between pools costs no memory and cells across block boundaries share their vertices.
+    """
+    BLOCK_SIZE = 16
+    heads = {}
+    links = []
+    for i, (x, y, z) in enumerate(points):
+        for ix in range((floor(x) - 7) // BLOCK_SIZE, (floor(x) + 7) // BLOCK_SIZE + 1):
+            for iy in range((floor(y) - 7) // BLOCK_SIZE, (floor(y) + 7) // BLOCK_SIZE + 1):
+                for iz in range((floor(z) - 7) // BLOCK_SIZE, (floor(z) + 7) // BLOCK_SIZE + 1):
+                    block = (ix, iy, iz)
+                    links.append((i, heads[block] if block in heads else -1))
+                    heads[block] = len(links) - 1
+    cells = {}
+    vertices = []
+    crossings = []
+    coverage = []
+    strength = []
+    # The halo shrinks at each stage. The final field includes the upper corner of the last cell.
+    density = np.empty((BLOCK_SIZE + 7, BLOCK_SIZE + 7, BLOCK_SIZE + 7), dtype=points.dtype)
+    nearest = np.empty_like(density)
+    field = np.empty((BLOCK_SIZE + 1, BLOCK_SIZE + 1, BLOCK_SIZE + 1), dtype=points.dtype)
+    raw = np.empty((BLOCK_SIZE + 3, BLOCK_SIZE + 3, BLOCK_SIZE + 3), dtype=points.dtype)
+    blend = np.empty_like(raw)
+    along_x = np.empty((BLOCK_SIZE + 1, BLOCK_SIZE + 3, BLOCK_SIZE + 3), dtype=points.dtype)
+    along_xy = np.empty((BLOCK_SIZE + 1, BLOCK_SIZE + 1, BLOCK_SIZE + 3), dtype=points.dtype)
+    point = np.empty(3, dtype=points.dtype)
+    axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    # Cube edge numbers in the four cells around each outgoing x, y or z edge, in positive winding order
+    incident_edges = ((0, 2, 6, 4), (3, 7, 5, 1), (8, 9, 10, 11))
+    for (bx, by, bz), link in heads.items():
+        ox, oy, oz = bx * BLOCK_SIZE, by * BLOCK_SIZE, bz * BLOCK_SIZE
+        # Deposit the poly6 kernel times the volume of one particle, in the same order on both sides of a seam
+        density[:] = 0.0
+        nearest[:] = 0.0
+        while link != -1:
+            i, link = links[link]
+            x = points[i, 0] - ox + 3
+            y = points[i, 1] - oy + 3
+            z = points[i, 2] - oz + 3
+            for ix in range(max(0, floor(x) - 3), min(BLOCK_SIZE + 7, floor(x) + 5)):
+                for iy in range(max(0, floor(y) - 3), min(BLOCK_SIZE + 7, floor(y) + 5)):
+                    dist_xy_sq = (ix - x) ** 2 + (iy - y) ** 2
+                    if dist_xy_sq >= 16.0:
+                        continue
+                    for iz in range(max(0, floor(z) - 3), min(BLOCK_SIZE + 7, floor(z) + 5)):
+                        dist_sq = dist_xy_sq + (iz - z) ** 2
+                        weight = 315.0 / (512.0 * np.pi) * max(0.0, 1.0 - dist_sq / 16.0) ** 3
+                        density[ix, iy, iz] += weight
+                        nearest[ix, iy, iz] = max(nearest[ix, iy, iz], weight)
+        _sample_surface_field(density, nearest, raw, blend)
+
+        # A separable (1, 2, 1) filter suppresses ripples at the lattice spacing in the bulk
+        for x, y, z in np.ndindex(along_x.shape):
+            along_x[x, y, z] = raw[x, y, z] + 2 * raw[x + 1, y, z] + raw[x + 2, y, z]
+        for x, y, z in np.ndindex(along_xy.shape):
+            along_xy[x, y, z] = along_x[x, y, z] + 2 * along_x[x, y + 1, z] + along_x[x, y + 2, z]
+        for x, y, z in np.ndindex(field.shape):
+            average = (along_xy[x, y, z] + 2 * along_xy[x, y, z + 1] + along_xy[x, y, z + 2]) / 64.0
+            t = blend[x + 1, y + 1, z + 1]
+            field[x, y, z] = -(raw[x + 1, y + 1, z + 1] * (1 - t) + t * average)
+
+        # Average the crossings of each connected part of the surface separately. A single vertex for a cell
+        # where two sheets meet would connect all four sides to the same edge.
+        active, configs = contour.find_active_cells(field, 0.0)
+        for i in range(len(active)):
+            ix, iy, iz = active[i]
+            config = configs[i]
+            cell = (ox + ix, oy + iy, oz + iz)
+            cells[cell] = (len(vertices), config)
+            for axis in range(3):
+                edge = incident_edges[axis][0]
+                if contour.EDGE_COMPONENT[config, edge] >= 0:
+                    crossings.append((cell, axis, (config & 1) != 0))
+            weight = 0.0
+            for dx, dy, dz in np.ndindex(2, 2, 2):
+                weight = max(weight, blend[ix + dx + 1, iy + dy + 1, iz + dz + 1])
+            for group in range(contour.N_COMPONENTS[config]):
+                point[:] = 0.0
+                count = 0
+                for edge in range(12):
+                    if contour.EDGE_COMPONENT[config, edge] != group:
+                        continue
+                    a, b = contour.EDGE_ENDPOINTS[edge]
+                    ux, uy, uz = contour.CORNERS[a]
+                    vx, vy, vz = contour.CORNERS[b]
+                    lo = field[ix + ux, iy + uy, iz + uz]
+                    hi = field[ix + vx, iy + vy, iz + vz]
+                    t = lo / (lo - hi)
+                    for d in range(3):
+                        point[d] += (1.0 - t) * contour.CORNERS[a, d] + t * contour.CORNERS[b, d]
+                    count += 1
+                point /= count
+                # A corner is sqrt(3)/2 from the center. A cell grazed at a single corner has zero influence.
+                centered = point - 0.5
+                coverage.append(1.0 - 4.0 / 3.0 * np.dot(centered, centered))
+                vertices.append((cell[0] + point[0], cell[1] + point[1], cell[2] + point[2]))
+                strength.append(weight)
+
+    # The four cells around a crossing see it on different cube edges. In each, use the vertex of the
+    # component containing that edge.
+    quads = np.empty((4, len(crossings)), dtype=np.intp)
+    inside = np.empty(len(crossings), dtype=np.bool_)
+    for i, (cell, axis, start_inside) in enumerate(crossings):
+        x, y, z = cell
+        ux, uy, uz = axes[(axis + 1) % 3]
+        vx, vy, vz = axes[(axis + 2) % 3]
+        adjacent = (cell, (x - ux, y - uy, z - uz), (x - ux - vx, y - uy - vy, z - uz - vz), (x - vx, y - vy, z - vz))
+        for j in range(4):
+            base, config = cells[adjacent[j]]
+            edge = incident_edges[axis][j]
+            quads[j, i] = base + contour.EDGE_COMPONENT[config, edge]
+        inside[i] = start_inside
+
+    # Include the diagonal neighbors to avoid favoring grid-aligned surfaces. The first thirteen offsets visit
+    # each pair once, updating both vertices.
+    weights = np.ones(len(vertices), dtype=points.dtype)
+    neighbors = []
+    offsets = [(u - 1, v - 1, w - 1) for u, v, w in np.ndindex(3, 3, 3) if (u, v, w) < (1, 1, 1)]
+    has_pinch = False
+    for (x, y, z), (base, config) in cells.items():
+        # Two cells that each route four crossings of their common face through one vertex share an edge
+        # twice. Only those meshes need to separate the two fans of triangles after triangulation.
+        if not has_pinch:
+            for axis, (ux, uy, uz) in enumerate(axes):
+                if contour.PINCHED_FACES[config, 2 * axis]:
+                    _, neighbor_config = cells[x - ux, y - uy, z - uz]
+                    if contour.PINCHED_FACES[neighbor_config, 2 * axis + 1]:
+                        has_pinch = True
+                        break
+        for dx, dy, dz in offsets:
+            other = x + dx, y + dy, z + dz
+            if other in cells:
+                other_base, other_config = cells[other]
+                distance_weight = 1.0 / (1.0 + dx**2 + dy**2 + dz**2)
+                for i in range(base, base + contour.N_COMPONENTS[config]):
+                    for j in range(other_base, other_base + contour.N_COMPONENTS[other_config]):
+                        wi, wj = coverage[i] * distance_weight, coverage[j] * distance_weight
+                        neighbors.append((i, j, wi, wj))
+                        weights[i] += wj
+                        weights[j] += wi
+
+    # Taubin's alternating passes remove lattice steps without steadily shrinking the liquid
+    result = np.array(vertices)
+    scratch = np.empty_like(result)
+    for i_pass in range(10):
+        rate = 0.63 if i_pass % 2 == 0 else -0.65
+        scratch[:] = 0.0
+        for i, j, wi, wj in neighbors:
+            for axis in range(3):
+                delta = result[j, axis] - result[i, axis]
+                scratch[i, axis] += wj * delta
+                scratch[j, axis] -= wi * delta
+        for i in range(len(vertices)):
+            for axis in range(3):
+                result[i, axis] += rate * strength[i] * scratch[i, axis] / weights[i]
+    return result, quads, inside, has_pinch
 
 
 @nb.jit(nopython=True, cache=True, parallel=True)

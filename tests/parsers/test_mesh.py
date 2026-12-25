@@ -921,7 +921,7 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset"])
+@pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset", "surface_nets"])
 def test_surface_reconstruction(recon_backend, show_viewer):
     # The particle size differs from the one of MPM, so that each solver must reconstruct its liquid at its own size
     scene = gs.Scene(
@@ -984,6 +984,15 @@ def test_surface_reconstruction(recon_backend, show_viewer):
     for shape in render_context.get_shapes(debug=False):
         if isinstance(shape, DynamicMesh):
             assert (shape.verts[..., :2] > -1.0).all()
+
+    if recon_backend == "surface_nets":
+        # A detached drop remains visible even when there are no other particles to reconstruct a surface from.
+        liquid = liquids[0]
+        liquid.set_particles_active(False)
+        liquid.set_particles_pos((0.0, 0.0, 0.2), particles_idx_local=0)
+        liquid.set_particles_active(True, particles_idx_local=0)
+        _, _, seg, _ = cam.render(rgb=False, segmentation=True, colorize_seg=False)
+        assert seg[seg.shape[0] // 2, seg.shape[1] // 2] == seg_idx[liquid.idx]
 
 
 # ==================== Mesh Processing/Caching Tests ====================
