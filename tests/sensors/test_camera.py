@@ -77,6 +77,11 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         ),
     )
 
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=5.0,
+        ),
+    )
     raster_cam0 = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(512, 512),
@@ -86,13 +91,6 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             fov=60.0,
             near=0.1,
             far=100.0,
-            lights=[
-                {
-                    "pos": (2.0, 2.0, 5.0),
-                    "color": (1.0, 1.0, 1.0),
-                    "intensity": 5.0,
-                }
-            ],
         )
     )
     raster_cam1 = scene.add_sensor(

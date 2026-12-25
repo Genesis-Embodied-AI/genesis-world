@@ -1070,7 +1070,7 @@ class RasterizerContext(BuildableMixin):
                 light = pyrender.SpotLight(color[:, i], intensity, inner_cone_angle, outer_cone_angle, options.range)
             else:
                 shape_type, scale = AREA_SHAPES[type(options.shape)]
-                dimensions = scale * lights.dimensions[i]
+                dimensions = scale * options.shape.dimensions
                 area = options.shape.area
                 light = pyrender.AreaLight(color[:, i], intensity, shape_type, dimensions, area, options.range)
             light.enable_shadows = options.enable_shadows

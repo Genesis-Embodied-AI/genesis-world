@@ -42,8 +42,8 @@ class Light(ABC):
         self.enable_shadows = True
         self._shadow_texture = None
         self._transmittance_texture = None
-        # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
-        # rendered. See Scene.revision and ViewFlags.
+        # (scene revision, environment index, kind of view, is_grid) the shadow texture holds a map for, None until one
+        # is rendered. See Scene.revision and ViewFlags.
         self.shadow_map_revision = None
 
     @property

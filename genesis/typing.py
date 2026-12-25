@@ -28,14 +28,14 @@ def _normalize(vec):
     for e in vec:
         if is_sequence(e):
             raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
+    # Scale by the largest component first when outside safe squaring bounds, avoiding overflow/underflow warnings on
+    # narrow dtypes such as float32 arrays and tensors
+    vec_max = max(map(abs, vec), default=0.0)
+    if not vec_max > 0.0:
+        raise PydanticCustomError("zero_division", "Cannot be normalized", {"value": vec})
+    if not 1e-18 <= vec_max <= 1e18:
+        vec = tuple(e / vec_max for e in vec)
     sq_norm = sum(e * e for e in vec)
-    if not np.finfo(np.float32).tiny <= sq_norm <= np.finfo(np.float32).max:
-        # The squares of the components may overflow or underflow, down to single precision for a tensor or an array,
-        # unlike those of the components scaled by the largest one
-        vec_max = max(map(abs, vec), default=0.0)
-        if vec_max > 0.0:
-            vec = tuple(e / vec_max for e in vec)
-            sq_norm = sum(e * e for e in vec)
     # A vector of unit norm up to rounding is kept as is, so validating a value again leaves it bit for bit. A rescaled
     # vector has a squared norm within a few units in the last place of one, so a description read back from a file
     # holds the very values it was written with.

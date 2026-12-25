@@ -1654,12 +1654,12 @@ class JITRenderer:
             GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, self._lights_buffer)
             GL.glBufferData(GL.GL_TEXTURE_BUFFER, self.lights_texels.nbytes, self.lights_texels, GL.GL_STATIC_DRAW)
             GL.glBindBuffer(GL.GL_TEXTURE_BUFFER, 0)
-            # The buffer texture reads the data store of the buffer, so it is made once the buffer holds one
+            # The buffer texture reads the data store of the buffer, re-bound whenever the buffer data store changes
             if self.lights_tex == 0:
                 self.lights_tex = GL.glGenTextures(1)
-                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, self.lights_tex)
-                GL.glTexBuffer(GL.GL_TEXTURE_BUFFER, GL.GL_RGBA32F, self._lights_buffer)
-                GL.glBindTexture(GL.GL_TEXTURE_BUFFER, 0)
+            GL.glBindTexture(GL.GL_TEXTURE_BUFFER, self.lights_tex)
+            GL.glTexBuffer(GL.GL_TEXTURE_BUFFER, GL.GL_RGBA32F, self._lights_buffer)
+            GL.glBindTexture(GL.GL_TEXTURE_BUFFER, 0)
             self._is_lights_uploaded = True
         # The primitives a pass leaves out have their index count set to 0 for the pass, so that no draw call renders
         # them: the markers for the cameras that skip them, everything but the markers for the X-ray pass, and the

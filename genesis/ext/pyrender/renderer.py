@@ -276,7 +276,7 @@ class Renderer:
             # drawn. The pass draws the meshes of the kind of view drawn alone, in fill mode whatever the flags, so that
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
-                shadow_map_revision = (scene.revision, i_b, self.jit.view)
+                shadow_map_revision = (scene.revision, i_b, self.jit.view, is_grid)
                 for light_node in scene.shadowed_light_nodes:
                     light = light_node.light
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:

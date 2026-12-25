@@ -864,8 +864,6 @@ class Lights(NamedTuple):
 
     options: "tuple[LightOptions, ...]"
     """The options of each light, in the order the scene declares them."""
-    dimensions: np.ndarray
-    """The dimensions of the shape of each area light (see 'AreaShape.dimensions'), zeros for the other lights."""
     color: np.ndarray
     """The color of each light in each environment, in linear RGB."""
     dimmer: np.ndarray
@@ -1264,7 +1262,7 @@ class RenderContext:
         self._n_envs = 0
         self._sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor] | None" = None
         # The lights of the scene, set by the scene before its simulator builds, None out of the life of a built scene
-        self.lights: Lights | None = None
+        self._lights: Lights | None = None
         # The eager subscribers of the context, called back as a scoped context is made stale (see 'subscribe')
         self._subscribers: set[Subscriber] = set()
         # Whether the debug views show the entities in their debug representation (see 'set_debug')
@@ -1743,11 +1741,15 @@ class RenderContext:
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
 
+    def set_lights(self, lights: Lights) -> None:
+        """Record the built lights of the scene."""
+        self._lights = lights
+
     def get_lights(self) -> Lights:
         """Return the lights of the scene."""
-        if self.lights is None:
+        if self._lights is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        return self.lights
+        return self._lights
 
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""
@@ -1756,5 +1758,5 @@ class RenderContext:
         self._shapes_record.clear()
         self._markers_storage.clear()
         self._subscribers.clear()
-        self.lights = None
+        self._lights = None
         self._envs_idx = None

@@ -279,7 +279,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights = [Light(LightDescription(options.to_light())) for options in self.options.vis.lights or ()]
+        self._lights = [Light(options.to_light()) for options in self.options.vis.lights or ()]
 
         # visualizer
         self._visualizer = Visualizer(
@@ -678,9 +678,14 @@ class Scene(BuildableMixin, RBC):
         options = args[0] if args else kwargs.get("options")
         if isinstance(options, (gs.options.vis.DirectionalLight, gs.options.vis.PointLight, gs.options.vis.SpotLight)):
             options = options.to_light()
-        if not isinstance(
+        if isinstance(options, LightOptions) and not isinstance(
             options, (gs.lights.DirectionalLight, gs.lights.PointLight, gs.lights.SpotLight, gs.lights.AreaLight)
         ):
+            gs.raise_exception(
+                f"'{type(options).__name__}' is a base class. Pass a concrete light such as "
+                "'gs.lights.DirectionalLight', 'gs.lights.PointLight', 'gs.lights.SpotLight' or 'gs.lights.AreaLight'."
+            )
+        if not isinstance(options, LightOptions):
             if not isinstance(self.options.renderer, gs.renderers.BatchRenderer):
                 gs.raise_exception(
                     "'scene.add_light(pos, dir, ...)' is specific to BatchRenderer. Use 'scene.add_light(options)' "
@@ -691,7 +696,7 @@ class Scene(BuildableMixin, RBC):
 
         if len(args) + len(kwargs) > 1:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
-        if not isinstance(self.options.renderer, gs.renderers.Rasterizer):
+        if isinstance(self.options.renderer, (gs.renderers.RayTracer, gs.renderers.BatchRenderer)):
             gs.logger.warning(
                 "The interactive viewer, the debug cameras and the rasterizer camera sensors draw the lights of "
                 "'scene.add_light(options)', and the other cameras of the scene ignore them. Use "
@@ -699,12 +704,9 @@ class Scene(BuildableMixin, RBC):
             )
         # The scene keeps a copy, so that the options it was given may serve another light once edited. Building it anew
         # validates the edits that the options went through.
-        return self._add_light(LightDescription(type(options)(**dict(options.model_copy(deep=True)))))
-
-    def _add_light(self, desc: LightDescription) -> Light:
-        light = Light(desc)
+        light = Light(type(options)(**dict(options.model_copy(deep=True))))
         self._lights.append(light)
-        self._desc.lights.append(desc)
+        self._desc.lights.append(light.desc)
         return light
 
     @overload
@@ -1105,9 +1107,9 @@ class Scene(BuildableMixin, RBC):
             # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
             lights = self._lights
             if not lights and self.options.vis.lights is None:
-                lights = [Light(LightDescription(DEFAULT_LIGHT))]
+                lights = [Light(DEFAULT_LIGHT)]
             # The camera sensors building with the simulator read the lights
-            self._sim.render_context.lights = build_lights(lights, n_envs)
+            self._sim.render_context.set_lights(build_lights(lights, n_envs))
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
@@ -1991,7 +1993,9 @@ class Scene(BuildableMixin, RBC):
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
         for light_desc in described.lights:
-            scene._add_light(light_desc)
+            light = Light(light_desc.options, light_desc.overrides)
+            scene._lights.append(light)
+            scene._desc.lights.append(light.desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
         for desc in described.entities:

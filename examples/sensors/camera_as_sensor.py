@@ -157,7 +157,6 @@ for backend_name, options_class, enabled in backends:
             "lookat": camera_config["lookat"],
             "up": CAMERA_COMMON_KWARGS["up"],
             "fov": camera_config["fov"],
-            "lights": camera_config["lights"],
         }
 
         # Handle attachment
@@ -182,6 +181,7 @@ for backend_name, options_class, enabled in backends:
                     "model": "pinhole",
                     "spp": 64,
                     "denoise": False,
+                    "lights": camera_config["lights"],
                 }
             )
             if attachment is None:  # Only add env surface for non-attached cameras

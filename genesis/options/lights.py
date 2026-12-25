@@ -19,7 +19,7 @@ from genesis.typing import (
     Vec3FType,
 )
 
-from .options import Options, Quantity
+from .options import Options
 
 XYZ_TO_RGB = np.array(
     (
@@ -41,31 +41,38 @@ FLOAT32_MAX = float(np.finfo(np.float32).max)
 # ============================== Units and color temperature ==============================
 
 
-class Lux(Quantity):
+class _LightUnit(Options):
+    value: ValidFloat
+
+    def __init__(self, value: ValidFloat, **data: Any) -> None:
+        super().__init__(value=value, **data)
+
+
+class Lux(_LightUnit):
     """The illuminance that a light gives a surface facing it, in lumen per square meter."""
 
     value: NonNegativeFloat
 
 
-class Lumen(Quantity):
+class Lumen(_LightUnit):
     """The luminous flux of a light, the total light it emits."""
 
     value: NonNegativeFloat
 
 
-class Candela(Quantity):
+class Candela(_LightUnit):
     """The luminous intensity of a light, in lumen per steradian, the light it emits along one direction."""
 
     value: NonNegativeFloat
 
 
-class Nit(Quantity):
+class Nit(_LightUnit):
     """The luminance of the surface of a light, in candela per square meter."""
 
     value: NonNegativeFloat
 
 
-class EV100(Quantity):
+class EV100(_LightUnit):
     """
     The exposure value at ISO 100, a base-2 logarithmic scale of brightness, which may be negative.
 
@@ -74,7 +81,7 @@ class EV100(Quantity):
     """
 
 
-class Kelvin(Quantity):
+class Kelvin(_LightUnit):
     """The color of the light of a black body at a temperature, like 2700 K for a warm bulb or 6500 K for daylight."""
 
     value: Annotated[ValidFloat, Field(ge=1667.0, le=25000.0)]
@@ -116,10 +123,10 @@ class LightOptions(Options):
     point or a spot light, and nit for an area light.
     """
 
-    default_unit: ClassVar[type[Quantity]] = Candela
+    default_unit: ClassVar[type[_LightUnit]] = Candela
     """The unit of a float intensity of this kind of light."""
 
-    intensity: NonNegativeFloat | Quantity = 1.0
+    intensity: NonNegativeFloat | _LightUnit = 1.0
     color: UnitIntervalVec3Type | Kelvin = (1.0, 1.0, 1.0)
     dimmer: NonNegativeFloat = 1.0
     enable_shadows: StrictBool = True
@@ -172,7 +179,7 @@ class DirectionalLight(LightOptions):
         Defaults to True.
     """
 
-    default_unit: ClassVar[type[Quantity]] = Lux
+    default_unit: ClassVar[type[_LightUnit]] = Lux
 
     intensity: NonNegativeFloat | Lux | Nit | EV100 = 1.0
     dir: UnitVec3FType = (0.0, 0.0, -1.0)
@@ -500,10 +507,10 @@ class AreaLight(PositionedLight):
         Whether the light casts shadows (see PointLight). Defaults to True.
     """
 
-    default_unit: ClassVar[type[Quantity]] = Nit
+    default_unit: ClassVar[type[_LightUnit]] = Nit
 
     intensity: NonNegativeFloat | Nit | Lumen | EV100 = 1.0
-    shape: Rectangle | Disc | Sphere | Tube = Rectangle()
+    shape: Rectangle | Disc | Sphere | Tube = Field(default_factory=Rectangle)
     beam: BarnDoors | Spread | None = None
     is_surface_visible: StrictBool = True
 

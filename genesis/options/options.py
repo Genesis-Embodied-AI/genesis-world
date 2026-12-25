@@ -5,7 +5,6 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 import genesis as gs
 from genesis.repr_base import RBC, brief
 from genesis.styles import colors, formats
-from genesis.typing import ValidFloat
 
 
 class Options(RBC, BaseModel):
@@ -151,19 +150,3 @@ class Options(RBC, BaseModel):
             repr_str += f"{formatted_str:>{max_attr_len + 17}}{colors.GRAY}:{formats.RESET} {formatted_content}\n"
 
         return repr_str
-
-
-class Quantity(Options):
-    """
-    A physical quantity in the unit its subclass names, given positionally, such as ``gs.lights.Lumen(800.0)``.
-
-    Parameters
-    ----------
-    value : float
-        The value of the quantity, in the unit of the class.
-    """
-
-    value: ValidFloat
-
-    def __init__(self, value: ValidFloat, /, **data: Any) -> None:
-        super().__init__(value=value, **data)

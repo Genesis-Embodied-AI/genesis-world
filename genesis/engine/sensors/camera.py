@@ -11,7 +11,6 @@ import torch
 import trimesh
 
 import genesis as gs
-from genesis.engine.light import Light, LightDescription, build_lights
 from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticMeshBatch
 from genesis.engine.state_change import StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
@@ -661,24 +660,9 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
         )
 
     def _ensure_camera_registered(self, i_s: int) -> None:
-        """Register camera ``i_s`` and its lights with the renderer, once."""
+        """Register camera ``i_s`` with the renderer, once."""
         if self._is_camera_registered[i_s]:
             return
-
-        sensor = self._sensors[i_s]
-        options = sensor.options
-        lights = []
-        for light_config in options.lights:
-            color = light_config.get("color", (1.0, 1.0, 1.0))
-            intensity = light_config.get("intensity", 1.0)
-            if light_config.get("type", "directional") == "point":
-                pos = light_config.get("pos", (0.0, 0.0, 5.0))
-                light = gs.lights.PointLight(intensity=intensity, pos=pos, color=color)
-            else:
-                direction = light_config.get("dir", (0.0, 0.0, -1.0))
-                light = gs.lights.DirectionalLight(intensity=intensity, dir=direction, color=color)
-            lights.append(Light(LightDescription(light)))
-        self.context.add_lights(build_lights(lights, self.n_envs))
 
         camera_wrapper = self._camera_wrappers[i_s]
         self.renderer.add_camera(camera_wrapper)
