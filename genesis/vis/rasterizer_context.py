@@ -224,7 +224,7 @@ class RasterizerContext(BuildableMixin):
         )
 
     @gs.assert_unbuilt
-    def build(self, scene, lights, env_spacing):
+    def build(self, scene, env_spacing):
         self.scene = scene
         self.sim = scene.sim
         self.visualizer = scene.visualizer
@@ -246,7 +246,7 @@ class RasterizerContext(BuildableMixin):
 
         self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.add_lights(lights)
+        self.add_lights(scene.get_lights())
 
         if self.show_world_frame:
             self.on_world_frame()

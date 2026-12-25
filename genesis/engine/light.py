@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.options.lights import Kelvin, LightOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin, sanitize_index, tensor_to_array
@@ -33,6 +34,24 @@ class LightDescription:
     options: LightOptions
     patches: list[LightPatch] = dataclasses.field(default_factory=list)
     """The colors and the dimmers set before the scene builds, in the order they were set."""
+
+
+class Lights(NamedTuple):
+    """The lights of a scene, in every environment, which each renderer converts into what it draws."""
+
+    options: tuple[LightOptions, ...]
+    """The options of each light, in the order the scene declares them."""
+    color: np.ndarray
+    """The color of each light in each environment, in linear RGB."""
+    dimmer: np.ndarray
+    """The factor scaling the intensity of each light in each environment."""
+    pos: np.ndarray
+    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
+    quat: np.ndarray
+    """
+    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
+    of the light, or onto the direction a directional light travels in.
+    """
 
 
 class Light(BuildableMixin, RBC):
@@ -113,3 +132,20 @@ class Light(BuildableMixin, RBC):
             # See 'set_color'
             envs_idx = np.array(tensor_to_array(envs_idx))
         self._desc.patches.append(LightPatch(envs_idx, dimmer=dimmer))
+
+
+def build_lights(lights: Sequence[Light], n_envs: int) -> Lights:
+    """Build lights into the record that the renderers read."""
+    n_envs_, n_lights = max(n_envs, 1), len(lights)
+    color = np.empty((n_envs_, n_lights, 3), gs.np_float)
+    dimmer = np.empty((n_envs_, n_lights), gs.np_float)
+    pos = np.zeros((n_envs_, n_lights, 3), gs.np_float)
+    quat = np.empty((n_envs_, n_lights, 4), gs.np_float)
+    for i, light in enumerate(lights):
+        color[:, i], dimmer[:, i] = light.build(n_envs)
+        options = light.options
+        if isinstance(options, gs.lights.DirectionalLight):
+            quat[:, i] = gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir)))
+        else:
+            pos[:, i], quat[:, i] = options.pos, options.quat
+    return Lights(tuple(light.options for light in lights), color, dimmer, pos, quat)

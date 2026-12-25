@@ -81,6 +81,24 @@ box = scene.add_entity(
     ),
 )
 
+scene.add_light(
+    gs.lights.SpotLight(
+        pos=(2.0, 2.0, 5.0),
+        color=(1.0, 1.0, 1.0),
+        intensity=1.0,
+        outer_angle=45.0,
+    )
+)
+if ENABLE_RAYTRACER:
+    scene.add_mesh_light(
+        morph=gs.morphs.Sphere(
+            pos=(2.0, 2.0, 5.0),
+            radius=0.5,
+        ),
+        color=(10.0, 10.0, 10.0, 1.0),
+        intensity=1.0,
+    )
+
 # Define common camera parameters
 CAMERA_COMMON_KWARGS = dict(
     {
@@ -97,7 +115,6 @@ CAMERA_SENSORS_KWARGS = [
         "lookat": (0.0, 0.0, 1.0),
         "fov": 60.0,
         "attachment": None,  # No attachment
-        "lights": [{"pos": (2.0, 2.0, 5.0), "color": (1.0, 1.0, 1.0), "intensity": 1.0}],
     },
     {
         "name": "cam1",
@@ -105,7 +122,6 @@ CAMERA_SENSORS_KWARGS = [
         "lookat": (0.0, 0.0, 1.0),
         "fov": 60.0,
         "attachment": None,
-        "lights": [],
     },
     {
         "name": "cam_attached",
@@ -116,7 +132,6 @@ CAMERA_SENSORS_KWARGS = [
             "entity_idx": None,
             "link_idx_local": 0,
         },
-        "lights": [],
     },
     {
         "name": "cam_offset_T",
@@ -128,7 +143,6 @@ CAMERA_SENSORS_KWARGS = [
             "link_idx_local": 0,
             "offset_T": np.eye(4),  # Identity transform for testing
         },
-        "lights": [],
     },
 ]
 
@@ -181,7 +195,6 @@ for backend_name, options_class, enabled in backends:
                     "model": "pinhole",
                     "spp": 64,
                     "denoise": False,
-                    "lights": camera_config["lights"],
                 }
             )
             if attachment is None:  # Only add env surface for non-attached cameras
@@ -195,16 +208,6 @@ for backend_name, options_class, enabled in backends:
                 )
         elif options_class is BatchRendererCameraOptions:
             options_kwargs.update({"use_rasterizer": True})
-            if camera_config["lights"]:
-                adjusted_lights = [{**light, "directional": False} for light in camera_config["lights"]]
-                options_kwargs["lights"] = adjusted_lights
-
-        # Adjust lights for raytracer (different intensity/color)
-        if options_class is RaytracerCameraOptions and camera_config["lights"]:
-            adjusted_lights = [
-                {**light, "color": (10.0, 10.0, 10.0), "intensity": 1.0} for light in camera_config["lights"]
-            ]
-            options_kwargs["lights"] = adjusted_lights
 
         options = options_class(**options_kwargs)
         configs.append(

@@ -1,7 +1,7 @@
 import contextlib
 import os
 import weakref
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -50,7 +50,6 @@ from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.light import Light
     from genesis.engine.scene import Scene
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.options.scene import SceneOptions
@@ -232,7 +231,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver._add_force_field(force_field)
 
     @gs.assert_unbuilt
-    def build(self, n_envs: int, lights: "Sequence[Light]" = ()) -> None:
+    def build(self, n_envs: int) -> None:
         super().build(n_envs)
         # On CPU every loop is serialized, parallelization only paying off for n_envs >= number of threads, so it is
         # left to the user to enforce it through the environment variable 'GS_PARA_LEVEL'. On GPU, every loop of a
@@ -375,7 +374,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._step_timer.add_phases("physics", "sensors")
 
         # The sensors build after the render context, since some of them read it as they build
-        self._render_context.build(n_envs, self._active_solvers, self.sanitize_envs_idx, lights)
+        self._render_context.build(n_envs, self._active_solvers, self.sanitize_envs_idx)
         self._sensor_manager.build(n_envs)
 
         self._is_built = True

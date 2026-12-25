@@ -371,16 +371,16 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
-    restored_lights = restored.sim.render_context.get_lights()
+    restored_lights = restored.get_lights()
     expected_warm = gs.lights.Kelvin(2700.0).rgb
     assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.5) if n_envs else 0.5)
-    assert_equal(restored_lights.color, scene.sim.render_context.get_lights().color)
+    assert_equal(restored_lights.color, scene.get_lights().color)
     assert_allclose(
         restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
     )
     assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
-    assert_equal(restored_lights.options[1].emission, scene.sim.render_context.get_lights().options[1].emission)
+    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)

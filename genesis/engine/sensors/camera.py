@@ -82,7 +82,7 @@ class MinimalVisualizerWrapper:
         # Create a minimal rasterizer context for camera frustum visualization (required by BatchRenderer even though
         # cameras don't render frustums)
         self._context = RasterizerContext(vis_options)
-        self._context.build(scene, scene.sim.render_context.get_lights(), scene.env_spacing)
+        self._context.build(scene, scene.env_spacing)
         self._context.reset()
 
     def destroy(self) -> None:
@@ -621,7 +621,7 @@ class RasterizerCameraSensorArray(CameraSensorArray[RasterizerCameraOptions]):
                 rendered_envs_idx=range(max(self.n_envs_, 1)),
             )
             self.context = RasterizerContext(vis_options)
-            self.context.build(scene, scene.sim.render_context.get_lights(), scene.env_spacing)
+            self.context.build(scene, scene.env_spacing)
             self.context.reset()
             self.renderer = Rasterizer(viewer=None, context=self.context)
             self.renderer.build()
@@ -738,31 +738,9 @@ class RaytracerCameraSensorArray(CameraSensorArray[RaytracerCameraOptions]):
                 "Use BatchRenderer camera sensors for batched rendering."
             )
 
-        lights_seen: set[tuple] = set()
         self._camera_objs = []
         for i_s, sensor in enumerate(self._sensors):
             options = sensor.options
-            # Add deduplicated lights from options as mesh lights to the scene
-            for light_config in options.lights:
-                color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
-                intensity = light_config.get("intensity", 1.0)
-                radius = light_config.get("radius", 0.5)
-                light_pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
-                revert_dir = light_config.get("revert_dir", False)
-                double_sided = light_config.get("double_sided", False)
-                cutoff = light_config.get("cutoff", 180.0)
-                light_key = (color, intensity, radius, light_pos, revert_dir, double_sided, cutoff)
-                if light_key not in lights_seen:
-                    lights_seen.add(light_key)
-                    scene.add_mesh_light(
-                        morph=gs.morphs.Sphere(pos=light_pos, radius=radius),
-                        color=(*color, 1.0),
-                        intensity=intensity,
-                        revert_dir=revert_dir,
-                        double_sided=double_sided,
-                        cutoff=cutoff,
-                    )
-
             pos_world, quat_world = self._get_world_pose(i_s)
             camera_T = trans_quat_to_T(pos_world, quat_world)
             pos, lookat, up = T_to_pos_lookat_up(tensor_to_array(camera_T[0] if self.n_envs > 0 else camera_T))
@@ -826,7 +804,7 @@ class RaytracerCameraSensor(CameraSensor[RaytracerCameraOptions, RaytracerCamera
 class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOptions]):
     """Array of the batch renderer cameras, all rendered in one pass by one Madrona GPU batch renderer.
 
-    The renderer takes every camera at build with the lights of all of them. The cameras share one resolution.
+    The renderer takes every camera at build. The cameras share one resolution.
     """
 
     is_checkpointable: bool = True
@@ -859,20 +837,6 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         )
         self.visualizer_wrapper = MinimalVisualizerWrapper(self._sim.scene, self._camera_wrappers, vis_options)
         self.renderer = BatchRenderer(self.visualizer_wrapper, br_options, vis_options)
-
-        for sensor in self._sensors:
-            for light_config in sensor.options.lights:
-                self.renderer.add_light(
-                    pos=light_config.get("pos", (0.0, 0.0, 5.0)),
-                    dir=light_config.get("dir", (0.0, 0.0, -1.0)),
-                    color=light_config.get("color", (1.0, 1.0, 1.0)),
-                    intensity=light_config.get("intensity", 1.0),
-                    directional=light_config.get("directional", True),
-                    castshadow=light_config.get("castshadow", True),
-                    cutoff=light_config.get("cutoff", 45.0),
-                    attenuation=light_config.get("attenuation", (1.0, 0.0, 0.0)),
-                )
-
         self.renderer.build()
 
     def destroy(self) -> None:

@@ -24,7 +24,7 @@ import genesis.utils.mesh as mu
 from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightDescription
+from genesis.engine.light import Light, LightDescription, Lights, build_lights
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -280,6 +280,7 @@ class Scene(BuildableMixin, RBC):
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
         self._lights = [Light(options.to_light()) for options in self.options.vis.lights or ()]
+        self._lights_data: Lights | None = None
 
         # visualizer
         self._visualizer = Visualizer(
@@ -333,6 +334,7 @@ class Scene(BuildableMixin, RBC):
                 # simulator alive with the scene (see 'opt_in').
                 self._namespace = None
                 self._render_context = None
+                self._lights_data = None
 
                 # Reference cycles leave the Quadrants arrays of the simulator to a later garbage collection, which
                 # aborts the process if it runs on a thread without their CUDA context, e.g. the viewer render thread.
@@ -696,11 +698,11 @@ class Scene(BuildableMixin, RBC):
 
         if len(args) + len(kwargs) > 1:
             gs.raise_exception("'scene.add_light(options)' takes the options of the light alone.")
-        if isinstance(self.options.renderer, (gs.renderers.RayTracer, gs.renderers.BatchRenderer)):
+        if isinstance(self.options.renderer, gs.renderers.RayTracer):
             gs.logger.warning(
                 "The interactive viewer, the debug cameras and the rasterizer camera sensors draw the lights of "
-                "'scene.add_light(options)', and the other cameras of the scene ignore them. Use "
-                "'scene.add_mesh_light' with RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
+                "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
+                "RayTracer."
             )
         light = Light(options)
         self._lights.append(light)
@@ -1106,10 +1108,12 @@ class Scene(BuildableMixin, RBC):
             lights = self._lights
             if not lights and self.options.vis.lights is None:
                 lights = [Light(DEFAULT_LIGHT)]
+            # Built before the simulator so camera sensors building with it can read the lights
+            self._lights_data = build_lights(lights, n_envs)
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
-                self._sim.build(n_envs, lights)
+                self._sim.build(n_envs)
             self._render_context = self._sim.render_context.register(
                 self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
             )
@@ -2245,6 +2249,12 @@ class Scene(BuildableMixin, RBC):
     def sensors(self) -> list["Sensor"]:
         """All the sensors in the scene."""
         return self._sim.sensors
+
+    def get_lights(self) -> Lights:
+        """Return the built lights of the scene."""
+        if self._lights_data is None:
+            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        return self._lights_data
 
     @property
     def entity_names(self) -> tuple[str, ...]:
