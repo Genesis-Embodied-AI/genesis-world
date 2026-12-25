@@ -368,7 +368,7 @@ def _func_eval_kinematic_taxel_branches(
 def _kernel_kinematic_taxel(
     i_slot: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step: qd.Tensor,
     taxel_state: TaxelState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -415,7 +415,7 @@ def _kernel_kinematic_taxel(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step[i_b], eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -469,12 +469,10 @@ def _kernel_kinematic_taxel(
 
 @qd.func
 def _func_contact_depth_probe(
-    i_slot_in: int,
     rng_seed: int,
-    rng_step_in: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
-    counters: qd.template(),
+    counters: SensorStepCounters,
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -483,7 +481,6 @@ def _func_contact_depth_probe(
     contact_filter_info: ContactFilterInfo,
     probes_info: ProbesInfo,
     eps: float,
-    use_counters: qd.template(),
 ):
     B = depth_state.ground_truth_timeline.shape[2]
     for i_s, i_b in qd.ndrange(attachment_info.links_idx.shape[0], B, axes=qd.static(eoa(prefilter_scratch.n_geoms))):
@@ -501,11 +498,8 @@ def _func_contact_depth_probe(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
-        i_slot = i_slot_in
-        rng_step = rng_step_in
-        if qd.static(use_counters):
-            i_slot = counters.tl_idx[None]
-            rng_step = counters.rng_step[None]
+        i_slot = counters.tl_idx[None]
+        rng_step = counters.rng_step[i_b]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
         penetration_gt_max = gs.qd_float(0.0)
@@ -543,11 +537,10 @@ def _func_contact_depth_probe(
 
 @qd.kernel(fastcache=True)
 def _kernel_contact_depth_probe(
-    i_slot: int,
     rng_seed: int,
-    rng_step: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
+    counters: SensorStepCounters,
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -558,12 +551,10 @@ def _kernel_contact_depth_probe(
     eps: float,
 ):
     _func_contact_depth_probe(
-        i_slot,
         rng_seed,
-        rng_step,
         depth_state,
         prefilter_scratch,
-        None,
+        counters,
         dyn_state,
         collider_state,
         dyn_info,
@@ -572,7 +563,6 @@ def _kernel_contact_depth_probe(
         contact_filter_info,
         probes_info,
         eps=eps,
-        use_counters=False,
     )
 
 
@@ -607,9 +597,7 @@ def _kernel_contact_depth_step_graph(
     """Run the full SDF ContactDepthProbe step (prefilter, SDF query, imperfections, rings, delay) as one graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_depth_probe(
-        0,
         rng_seed,
-        0,
         depth_state,
         prefilter_scratch,
         counters,
@@ -621,7 +609,6 @@ def _kernel_contact_depth_step_graph(
         contact_filter_info,
         probes_info,
         eps=eps,
-        use_counters=True,
     )
     func_finalize_float_field(
         0,
@@ -651,12 +638,10 @@ def _kernel_contact_depth_step_graph(
 
 @qd.func
 def _func_contact_depth_probe_bvh(
-    i_slot_in: int,
     rng_seed: int,
-    rng_step_in: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
-    counters: qd.template(),
+    counters: SensorStepCounters,
     dyn_state: DynState,
     collider_state: ColliderState,
     attachment_info: SensorAttachmentInfo,
@@ -664,7 +649,6 @@ def _func_contact_depth_probe_bvh(
     probes_info: ProbesInfo,
     closest_query: qd.template(),
     eps: float,
-    use_counters: qd.template(),
 ):
     B = depth_state.ground_truth_timeline.shape[2]
     for i_s, i_b in qd.ndrange(
@@ -684,11 +668,8 @@ def _func_contact_depth_probe_bvh(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
-        i_slot = i_slot_in
-        rng_step = rng_step_in
-        if qd.static(use_counters):
-            i_slot = counters.tl_idx[None]
-            rng_step = counters.rng_step[None]
+        i_slot = counters.tl_idx[None]
+        rng_step = counters.rng_step[i_b]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
         penetration_gt = gs.qd_float(0.0)
@@ -722,11 +703,10 @@ def _func_contact_depth_probe_bvh(
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def _kernel_contact_depth_probe_bvh(
-    i_slot: int,
     rng_seed: int,
-    rng_step: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
+    counters: SensorStepCounters,
     dyn_state: DynState,
     collider_state: ColliderState,
     attachment_info: SensorAttachmentInfo,
@@ -736,12 +716,10 @@ def _kernel_contact_depth_probe_bvh(
     eps: float,
 ):
     _func_contact_depth_probe_bvh(
-        i_slot,
         rng_seed,
-        rng_step,
         depth_state,
         prefilter_scratch,
-        None,
+        counters,
         dyn_state,
         collider_state,
         attachment_info,
@@ -749,7 +727,6 @@ def _kernel_contact_depth_probe_bvh(
         probes_info,
         closest_query,
         eps=eps,
-        use_counters=False,
     )
 
 
@@ -783,9 +760,7 @@ def _kernel_contact_depth_bvh_step_graph(
     """Run the full BVH ContactDepthProbe step (prefilter, BVH query, imperfections, rings, delay) as one graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_depth_probe_bvh(
-        0,
         rng_seed,
-        0,
         depth_state,
         prefilter_scratch,
         counters,
@@ -796,7 +771,6 @@ def _kernel_contact_depth_bvh_step_graph(
         probes_info,
         closest_query,
         eps=eps,
-        use_counters=True,
     )
     func_finalize_float_field(
         0,
@@ -826,7 +800,7 @@ def _kernel_contact_depth_bvh_step_graph(
 def _kernel_kinematic_taxel_bvh(
     i_slot: int,
     rng_seed: int,
-    rng_step: int,
+    rng_step: qd.Tensor,
     taxel_state: TaxelState,
     prefilter_scratch: ContactPrefilterScratch,
     dyn_state: DynState,
@@ -874,7 +848,7 @@ def _kernel_kinematic_taxel_bvh(
 
             probe_radius_noise = probes_info.radii_noise[i_p]
             probe_radius_m = (
-                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step[i_b], eps)
                 if probe_radius_noise > eps
                 else probe_radius
             )
@@ -1042,11 +1016,10 @@ class ContactDepthProbeSensorArray(
         i_slot = self._tl_cursor.idx
         if self.contact_depth_query == "sdf":
             _kernel_contact_depth_probe(
-                i_slot,
                 self._rng_seed,
-                self._rng_step,
                 self.depth_state,
                 self.prefilter_scratch,
+                self._step_counters,
                 solver.dyn_state,
                 solver.collider.collider_state,
                 solver.dyn_info,
@@ -1058,11 +1031,10 @@ class ContactDepthProbeSensorArray(
             )
         else:
             _kernel_contact_depth_probe_bvh(
-                i_slot,
                 self._rng_seed,
-                self._rng_step,
                 self.depth_state,
                 self.prefilter_scratch,
+                self._step_counters,
                 solver.dyn_state,
                 solver.collider.collider_state,
                 self.attachment_info,
@@ -1227,7 +1199,7 @@ class KinematicTaxelSensorArray(
             _kernel_kinematic_taxel(
                 i_slot,
                 self._rng_seed,
-                self._rng_step,
+                self._step_counters.rng_step,
                 self.taxel_state,
                 self.prefilter_scratch,
                 solver.dyn_state,
@@ -1246,7 +1218,7 @@ class KinematicTaxelSensorArray(
             _kernel_kinematic_taxel_bvh(
                 i_slot,
                 self._rng_seed,
-                self._rng_step,
+                self._step_counters.rng_step,
                 self.taxel_state,
                 self.prefilter_scratch,
                 solver.dyn_state,

@@ -818,34 +818,34 @@ def _allocate(struct_name, leaf, properties, sizes, values, requires_grad):
 
 
 class DataKind(IntEnum):
-    """The kind of every array or scalar a solver yields (see 'Solver.data'), which checkpoints and trajectories
-    select by.
+    """Checkpoints and trajectories select the arrays and scalars yielded by 'data' by their kind.
 
-    An array the next step reads before writing it is STATE or INFO, and a DERIVED array is recomputed before it is
-    read, by the next step or by the restore of a record without it (see 'Solver.__setstate__').
+    The values a step reads before writing them must be available on entry or recomputed before use. A fresh
+    start and a resumed step differ in how they obtain warm starts.
     """
 
     CONSTANT = 0
-    """Computed from the scene description once, at build."""
+    """Computed once from the scene description at build time."""
 
     INFO = 1
-    """A model parameter the setters write, such as mass, friction, gains or limits."""
+    """A model parameter that can change after build."""
 
     STATE = 2
-    """What specifies the scene with INFO: the configuration, velocities, control inputs and the warm starts of the
-    collision detection and the constraint solve, which change the result of the next step."""
+    """Initial conditions and inputs of a step. A change of geometry or dynamics leaves these values valid."""
 
     DERIVED = 3
-    """Recomputed from STATE and INFO by the next step or forward kinematics, such as the link poses, the contacts and
-    the constraint forces, recomputing it changing the result at the last bits at most."""
+    """Recomputed from the model and state before use if omitted from a recording, up to rounding error."""
 
     SCRATCH = 4
-    """Written by a step or a solve before it reads it."""
+    """Written before it is read within a step."""
+
+    WARM_START = 5
+    """Values carried over from a previous step, invalidated by changes in geometry, dynamics or both. A fresh start
+    obtains them from their registered refresh. Resuming a saved step restores them exactly.
+    """
 
 
-# The kinds a checkpoint carries: INFO, STATE and DERIVED. The static configs travel in a separate field of the
-# checkpoint as provenance.
-CHECKPOINT_KINDS = frozenset((DataKind.INFO, DataKind.STATE, DataKind.DERIVED))
+CHECKPOINT_KINDS = frozenset((DataKind.INFO, DataKind.STATE, DataKind.WARM_START, DataKind.DERIVED))
 
 
 class ArrayItem(NamedTuple):

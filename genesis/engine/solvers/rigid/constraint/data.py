@@ -86,7 +86,9 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
     # leaves stale (see 'ChangeLog.register_refresh')
-    is_warmstart: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+    is_warmstart: qd.Tensor = field(
+        bool, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+    )
     is_improved: qd.Tensor = field(bool, shape=(ENVS,))
     cost_ws: qd.Tensor = field(float, shape=(ENVS,))
     cost: qd.Tensor = field(float, shape=(ENVS,))
@@ -105,7 +107,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     qfrc_constraint: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc_ws: qd.Tensor = field(
-        float, shape=(DOFS, ENVS), kind=DataKind.STATE, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
+        float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
@@ -151,18 +153,14 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     jac_dofs_idx: qd.Tensor = field(int, shape=(ROWS, JAC_DOFS, ENVS), labels=JACOBIAN)
     jac_n_dofs: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Backward gradients
-    qacc_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
-    M_grad: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), labels=BACKWARD)
     jac_grad: qd.Tensor = field(float, shape=(ROWS, DOFS, ENVS), labels=BACKWARD)
     aref_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
     efc_D_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
-    force_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     # Scratch of the linear solve of the backward pass
     bw_u: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_r: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_p: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_Ap: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
-    bw_Ju: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
     # Profiling timers, 64-bit where the backend supports it
     timers: qd.Tensor = field(lambda: qd.i32 if gs.backend == gs.metal else qd.i64, shape=(10, ENVS))
     # Iterations of the solver loop run so far

@@ -17,6 +17,7 @@ from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    GradBuffers,
     assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
@@ -36,6 +37,7 @@ from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
 from .solvers.base_solver import (
+    BoundaryItems,
     CheckpointMixin,
     ErrnoMixin,
     GravityMixin,
@@ -44,7 +46,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, Subscriber, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -106,9 +108,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._is_forward_ready = False
             for component in self._active_systems:
                 component.check_errno()
-            qd_zero_grad(self._differentiable_arrays)
+            qd_zero_grad(self._grad_buffers)
             # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            if self._grad_buffers.views and gs.backend == gs.metal:
                 torch.mps.synchronize()
 
         def end_backward_pass():
@@ -278,15 +280,17 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         substeps = next(iter(rates), self._substeps)
         self._substeps = substeps
         self._substep_dt = self._dt / self._substeps
+
+        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time
+        self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
+        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+
         # The substep loop advances every active solver once per iteration, so the rate one of them asks for is the
         # rate they all take, the ones asking for nothing included.
         for solver in integrating_solvers:
             solver._substeps = self._substeps
             solver._substep_dt = self._substep_dt
-
-        # Counted per environment to support per-env reset, as steps rather than seconds to avoid drifting over time.
-        self._steps = torch.zeros((self.n_envs_,), dtype=gs.tc_int, device=gs.device)
-        self.sim_state = SimulatorState(sizes=dict(envs=self.n_envs_))
+            solver._sim_state = self.sim_state
 
         # solvers
         # IPCCoupler needs full substep flow for pre/post coupling phases
@@ -342,25 +346,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities, self.mpm_solver, self.rigid_solver)
             self._rigid_mpm_hybrid.build()
 
-        # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
-        # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a
-        # backward pass may follow it with no other call, and torch checks the saved tensors of a node before its code
-        # runs. The state of a solver tracking no gradient stays outside the graph.
-        for solver in self._active_solvers:
-            if solver.requires_grad:
-                solver.changelog.subscribe(
-                    Subscriber(frozenset((StateChange.MODEL,)), callback=self._rollout_graph.invalidate)
-                )
-
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
         # by identity in case an array is bound into multiple structs (see 'destroy').
-        self._differentiable_arrays = list(
+        self._grad_buffers = GradBuffers(
             {
                 id(item.array): item.array
                 for solver in self._active_solvers
                 if solver.requires_grad
                 for item in solver.data
-                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
+                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor)
             }.values()
         )
 
@@ -377,10 +371,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._render_context.build(n_envs, self._active_solvers, self.sanitize_envs_idx)
         self._sensor_manager.build(n_envs)
 
+        # Arrays keep their storage after build. A fresh scene may restore a sensor before its first save
+        for system in self.checkpoint_systems.values():
+            if system.is_checkpointable:
+                system._boundary_items = BoundaryItems(system.data)
+
         self._is_built = True
 
     def destroy(self):
         self._is_built = False
+        self._grad_buffers = None
         self._sensor_manager.destroy()
         self._render_context.destroy()
         for solver in self._solvers:
@@ -414,7 +414,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if system.is_checkpointable:
                 system.set_state(state.solvers[type(system).__name__], envs_idx)
         assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
-        self._sensor_manager.reset(envs_idx=envs_idx)
+        self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
         self._restart(envs_idx)
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
@@ -424,9 +424,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler.reset(envs_idx=envs_idx)
 
         # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
-        qd_zero_grad(self._differentiable_arrays)
+        qd_zero_grad(self._grad_buffers)
         # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+        if self._grad_buffers.views and gs.backend == gs.metal:
             torch.mps.synchronize()
         self._rollout_graph.restart()
         self._is_forward_ready = True
@@ -685,11 +685,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     # ------------------------------------------------------------------------------------
 
     def get_state(self) -> SimState:
-        """Return the state the simulation stands in, for 'reset' to restore (see 'Solver.get_state')."""
-        solvers_state = {
+        """Save the state of all checkpointable systems between steps."""
+        solvers = {
             type(system).__name__: system.get_state() for system in self._active_systems if system.is_checkpointable
         }
-        return SimState(self.scene, self.cur_step_global, solvers_state)
+        sensors = {
+            name: array.get_state() for name, array in self._sensor_manager.arrays.items() if array.is_checkpointable
+        }
+        return SimState(self.scene, self.cur_step_global, solvers, sensors)
 
     def get_entity(self, name: str | None = None, *, uid: str | None = None) -> "Entity":
         """Return the entity of the given name or short UID (see 'Scene.get_entity')."""
@@ -732,11 +735,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """Whether the rigid solver alone advances the physics, which lets a step skip the coupling."""
         return self._rigid_only
 
-    def sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
+    def sanitize_envs_idx(self, envs_idx: IndexType | None, *, boolean_mask: bool = False) -> torch.Tensor:
         """Return the indices of the given parallel environments as a tensor, all of them if None.
 
-        A selection by a slice, a range, an integer or a list of contiguous indices returns a view of the indices of all
-        the environments. A scene without parallel environments takes no selection.
+        A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
+        A kernel that accepts a boolean mask can keep it with 'boolean_mask=True' to avoid a device synchronization.
+        A scene without parallel environments takes no selection.
         """
         # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
         # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
@@ -746,14 +750,17 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if self.n_envs == 0:
             gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
 
-        if isinstance(envs_idx, slice):
-            if envs_idx.step is not None and envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
+        if (
+            isinstance(envs_idx, torch.Tensor)
+            and envs_idx.ndim == 1
+            and envs_idx.dtype in (torch.int32, torch.int64)
+            and envs_idx.device == gs.device
+        ):
+            # Gathering the environment numbers wraps negative indices and produces contiguous indices in one launch
             return self._envs_idx[envs_idx]
-        if isinstance(envs_idx, range):
-            if envs_idx.step < 0:
-                return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
-            return self._envs_idx[envs_idx]
+        if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
+            # A stepped slice creates a strided Torch view, but Quadrants kernels require contiguous indices
+            return self._envs_idx[envs_idx].contiguous()
         if isinstance(envs_idx, (int, np.integer)):
             if not -self.n_envs <= envs_idx < self.n_envs:
                 gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
@@ -772,7 +779,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             ):
                 return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
 
-        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx")
+        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx", boolean_mask=boolean_mask)
 
     @property
     def render_context(self) -> RenderContext:
@@ -920,16 +927,17 @@ class StepOperation(Operation):
         for solver in self._sim._active_solvers:
             if not solver.requires_grad:
                 continue
-            grads = [
-                *solver._boundary_items.grads,
-                *[
-                    qd_to_torch(item.array.grad, transpose=True)[..., None]
-                    for item in solver._boundary_items.items_grad_copied
-                ],
-            ]
+            boundary = solver._boundary_items
+            grads = boundary.grads
+            if boundary.items_grad_copied:
+                grads = grads + [
+                    qd_to_torch(item.array.grad, transpose=True)[..., None] for item in boundary.items_grad_copied
+                ]
             if grads:
-                envs_finite = torch.stack([grad.isfinite().all(dim=tuple(range(1, grad.ndim))) for grad in grads])
-                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
+                # The maximum absolute value propagates NaN and both signs of infinity without overflowing.
+                # Reduce each gradient first so a single finiteness check covers every array of the step.
+                peaks = torch.stack([grad.abs().amax(dim=tuple(range(1, grad.ndim))) for grad in grads])
+                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~peaks.isfinite().all(dim=0))
             solver.check_errno(
                 blocking=False, context=f"Backward pass of step {self._substep_start // self._sim._substeps}"
             )

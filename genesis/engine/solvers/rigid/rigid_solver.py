@@ -172,8 +172,6 @@ from .collider.collider import Collider
 # Importing the decomposed solve registers it with solve_body (see solver_breakdown.py)
 from .constraint import solver_breakdown
 from .constraint.backward import (
-    kernel_accumulate_constraint_solver_grads,
-    kernel_load_qacc_grad_from_acc_grad,
     kernel_manual_add_contact_constraints_bw,
     kernel_manual_add_equality_constraints_bw,
     kernel_manual_add_frictionloss_constraints_bw,
@@ -281,8 +279,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._box_box_detection = options.box_box_detection
         self._requires_grad = self._sim.options.requires_grad
 
-        # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see the
-        # use_hibernation option).
+        # Every link participates in the adjoint, including links at rest (see the use_hibernation option).
         self._use_hibernation = options.use_hibernation and not self._requires_grad
         self._is_mass_mat_reusable = False
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
@@ -655,13 +652,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 """Wake up the entities, with their hibernated islands, holding the links some writes reached.
 
                 The record tells the environments and the links, dofs or configuration entries each write named (see
-                'ChangeRecord.selections'), a write naming none of them reaching every link. A write reaches the links
+                'ChangeRecord.masks'), a write naming none of them reaching every link. A write reaches the links
                 holding what it names and their kinematic subtrees, which it moves. The step acts on awake links alone,
                 so a state written to a sleeping link counts once it wakes, before the next step reads it. A write also
                 wakes the links resting on or constrained to the links it reaches, which would stay asleep where they
                 were otherwise, such as those a fixed link holds, which never sleeps.
                 """
-                for envs_idx, items in record.selections or ((None, None),):
+                for envs_idx, items in record.masks or ((None, None),):
                     envs_idx = solver._sim.sanitize_envs_idx(envs_idx)
                     for name, items_idx in items or (("links_idx", None),):
                         if name == "links_idx":
@@ -700,7 +697,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 StateChange.DYNAMICS,
                 StateChange.INPUT,
                 follow_commits=False,
-                report_items=True,
+                track_item_indices=True,
             )
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
@@ -868,8 +865,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_constraint_env_first=enable_constraint_env_first,
         )
 
-        # Prefer the monolith solver on CPU (always faster there, perf dispatch is a waste of effort)
-        if gs.backend == gs.cpu or self.sim.options.requires_grad:
+        # The monolith is faster on CPU. Only Newton supports a differentiable decomposed solve.
+        if gs.backend == gs.cpu or (
+            self._requires_grad and self._options.constraint_solver != gs.constraint_solver.Newton
+        ):
             rigid_config["prefer_decomposed_solver"] = 0
 
         # Per-DOF mass-block bounds (see dofs_mass_block_start in rigid/data.py), computed here because the tiled
@@ -971,7 +970,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 has_above_cap_newton = (
                     self.n_dofs > island_tile_cap_last
                     and enable_cooperative_constraint_kernels
-                    and not self._requires_grad
                     and self._options.constraint_solver == gs.constraint_solver.Newton
                 )
                 enable_multiblock_island_factor = has_above_cap_newton and (
@@ -1706,10 +1704,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
         self.changelog.commit()
 
-    def flush_external_wrenches(self):
+    def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
         # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
         if self._is_external_wrench_exact:
-            kernel_flush_external_wrenches(self.dyn_state.links)
+            if n_envs is None:
+                n_envs = self.n_envs_ - i_b_start
+            kernel_flush_external_wrenches(i_b_start, n_envs, self.dyn_state.links)
 
     # An explicit detection computes current-pose contacts outside a step, leaving ChangeLog contacts and forces stale
     # in the selected environments (while Collider tracks detected contact points for get_contacts).
@@ -1754,40 +1754,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
 
-        `qacc_grad` is seeded from `acc.grad`, the adjoint solve runs, its outputs are folded back into the autodiff
-        grad fields, then the constraint-row assembly is reversed.
+        The adjoint solve consumes the gradients of the acceleration and total force. Its row gradients then
+        propagate through each type of constraint.
         """
-        constraint_state = self.constraint_solver.constraint_state
-        if gs.use_zerocopy:
-            acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
-            qacc_grad = qd_to_torch(constraint_state.qacc_grad, copy=False)
-            qacc_grad.copy_(acc_grad)
-            acc_grad.zero_()
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
-        # The solve writes the total force, the smooth force plus J^T efc_force, which the midpoint integration alone
-        # reads, on the free links that no contact and no connect, weld or screw equality involves (see
-        # func_is_midpoint_eligible). Its adjoint joins that of the smooth force, and reaches the constraint forces in
-        # the adjoint solve (see kernel_solve_adjoint_u).
-        if gs.use_zerocopy:
-            dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
-            qf_smooth_grad = qd_to_torch(self.dyn_state.dofs.qf_smooth.grad, copy=False)
-            force_grad = qd_to_torch(constraint_state.force_grad, copy=False)
-            qf_smooth_grad.add_(force_grad).add_(dofs_force_grad)
-            dofs_force_grad.zero_()
-            mass_mat_grad = qd_to_torch(self.rigid_info.mass_mat.grad, copy=False)
-            M_grad = qd_to_torch(constraint_state.M_grad, copy=False)
-            mass_mat_grad.add_(M_grad)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            kernel_accumulate_constraint_solver_grads(
-                self.dyn_state, constraint_state, self.rigid_info, self.rigid_config
-            )
-
+        constraint_state = self.constraint_solver.constraint_state
         kernel_manual_add_equality_constraints_bw(
             self.dyn_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
         )
@@ -2036,8 +2007,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         envs_idx : None | int | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        # Prepare the selection for the kernels before the state copy synchronizes Torch on Metal. The views
+        # still take the original selection.
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
         super().set_state(state, envs_idx)
-        is_full_reset = envs_idx is None
         has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
         # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
@@ -2063,31 +2036,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     assign_indexed_tensor(view, envs_mask, value)
                 n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, transpose=True, copy=False)
                 assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
-        if not isinstance(envs_idx, torch.Tensor):
-            envs_idx = self._sim.sanitize_envs_idx(envs_idx)
+        if gs.backend == gs.metal and (not gs.use_zerocopy or has_dynamic_constraints or self._use_hibernation):
+            torch.mps.synchronize()
         if has_dynamic_constraints:
             if gs.use_zerocopy:
                 # The launches of this call record their own writes alone, so a write through a view records itself,
                 # for the trackers of the model to see the reset (see 'ChangeLog.add')
-                self.changelog.add(
-                    self.dyn_info.equalities.n_dynamic_constraints, envs_idx=None if is_full_reset else envs_idx
-                )
+                self.changelog.add(self.dyn_info.equalities.n_dynamic_constraints, envs_idx=envs_idx)
             else:
-                is_masked = envs_idx.dtype == torch.bool
+                is_masked = envs_idx_.dtype == torch.bool
                 kernel_reset_constraints = (
                     kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
                 )
-                kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
-            if is_full_reset:
+                kernel_reset_constraints(envs_idx_, self.dyn_info, self.rigid_config)
+            if envs_idx is None:
                 self._dynamic_constraints_tracker.pull()
         if self._use_hibernation and not gs.use_zerocopy:
-            kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
-            kernel_reset(envs_idx, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config)
-        self.collider.clear(envs_idx, reset_warm_start=False)
-        self.constraint_solver.clear(envs_idx)
+            kernel_reset = (
+                kernel_masked_reset_hibernation if envs_idx_.dtype == torch.bool else kernel_reset_hibernation
+            )
+            kernel_reset(
+                envs_idx_, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
+            )
+        self.collider.clear(envs_idx_, reset_warm_start=False)
+        self.constraint_solver.clear(envs_idx if gs.use_zerocopy else envs_idx_)
         self._restart()
 
     @property

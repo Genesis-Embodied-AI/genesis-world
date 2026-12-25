@@ -3,19 +3,33 @@ import numpy as np
 import igl
 import numba as nb
 import pysplashsurf
-import trimesh
 from skimage.measure import marching_cubes
+import trimesh
 
 import genesis as gs
 
-from .mesh import get_ptc_cache
+from .mesh import MESH_CACHE_MATCH_RTOL, get_ptc_cache
 
 
 def trimesh_to_particles_simple(mesh, p_size, sampler):
+    """Sample the bounding box and keep the particle centers inside the mesh.
+
+    Parameters
+    ----------
+    mesh : trimesh.Trimesh
+        Triangle mesh enclosing the volume to sample.
+    p_size : float
+        Particle diameter in the units of the mesh.
+    sampler : str
+        'random' draws points uniformly. 'regular' fits a grid to the bounds. 'regular-min-volume' removes layers where
+        necessary to keep each cell volume at least p_size**3 within the mesh tolerance.
+
+    Returns
+    -------
+    positions : np.ndarray, shape (n_particles, 3)
+        Particle centers in the frame of the mesh.
     """
-    Mesh to particles via `random` or `regular` sampler.
-    """
-    assert sampler in ("random", "regular")
+    assert sampler in ("random", "regular", "regular-min-volume")
 
     # The particles the random sampler draws follow the state of the global generator, which 'gs.init' seeds and the
     # sampling advances. An entry is therefore keyed on the state the sampling starts from and holds the state it ends
@@ -258,13 +272,29 @@ def _box_to_particles(p_size, pos, size, sampler):
         # The draws are scaled by separate numpy operations, each rounded exactly, so that every platform samples the
         # same positions. The compiled scaling of 'np.random.uniform' rounds differently from one platform to another.
         positions = lower + np.random.random((n_particles, 3)) * (upper - lower)
-    elif sampler == "regular":
+    elif sampler in ("regular", "regular-min-volume"):
         p_lower = lower + 0.5 * p_size
         p_upper = upper - 0.5 * p_size
+        if sampler == "regular-min-volume":
+            # A wider interval on one axis can compensate for a shorter one on another. A single layer occupies one
+            # particle diameter and belongs at the center.
+            single_axis_mask = n_particles_axes == 1
+            pitch = np.where(single_axis_mask, p_size, (size - p_size) / np.maximum(n_particles_axes - 1, 1))
+            # The cache treats meshes within this relative tolerance as the same geometry
+            min_pitch = p_size / (1.0 + MESH_CACHE_MATCH_RTOL)
+            compressed_mask = (pitch < min_pitch) & (np.prod(pitch) < min_pitch**3)
+            n_particles_axes = n_particles_axes - compressed_mask
+            # Center whole layers along the compressed axes, leaving the excess at both ends
+            half_span = (n_particles_axes - 1) * (0.5 * p_size)
+            centered_mask = compressed_mask | single_axis_mask
+            p_lower = np.where(centered_mask, pos - half_span, p_lower)
+            p_upper = np.where(centered_mask, pos + half_span, p_upper)
         x, y, z = (np.linspace(p_lower[i], p_upper[i], n_particles_axes[i]) for i in range(3))
         positions = np.stack(np.meshgrid(x, y, z, indexing="ij"), -1).reshape((-1, 3))
     else:
-        gs.raise_exception(f"Unsupported sampler: {sampler!r}. It should be 'pbs-<res>', 'random' or 'regular'.")
+        gs.raise_exception(
+            f"Unsupported sampler: {sampler!r}. Expected 'pbs-<res>', 'random', 'regular' or 'regular-min-volume'."
+        )
     return positions
 
 
@@ -298,8 +328,9 @@ def box_to_particles(p_size=0.01, pos=(0.0, 0.0, 0.0), size=(1.0, 1.0, 1.0), sam
     size : array_like, shape (3,), optional
         The extents of the box along each axis. Defaults to (1.0, 1.0, 1.0).
     sampler : str, optional
-        The sampler: 'pbs-<res>', 'random' or 'regular' (see ``gs.materials.MPM.Base``), 'res' being the resolution of
-        the signed distance field of the physics-based sampler. Defaults to 'random'.
+        'regular' fits a grid to the bounds. 'regular-min-volume' removes layers where necessary to keep the cell volume
+        at least p_size**3. 'pbs-<res>' relaxes a grid using a signed distance field of resolution <res>. The default
+        'random' draws points uniformly.
 
     Returns
     -------

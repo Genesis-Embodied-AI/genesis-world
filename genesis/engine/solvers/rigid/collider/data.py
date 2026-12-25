@@ -109,7 +109,9 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
     is_max: qd.Tensor = field(bool)
 
 
-class ContactCache(Data, kind=DataKind.STATE, shape=(VALID_GEOM_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
+class ContactCache(
+    Data, kind=DataKind.WARM_START, shape=(VALID_GEOM_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)
+):
     """The contact normal and certified depth bound of each geom pair from earlier steps, in each environment.
 
     It warm-starts the next detection, until a write of the configuration leaves it stale (see 'Collider.reset').
@@ -191,7 +193,9 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+    is_first_time: qd.Tensor = field(
+        bool, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+    )
     contact_cache: ContactCache = field(labels=WARM_START)
     broad_pairs_idx: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData

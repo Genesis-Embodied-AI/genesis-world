@@ -110,8 +110,8 @@ LENGTH = struct.Struct("<Q")
 # and constants, the scratch of the solvers included. They serve the analysis of a failure, and a failure may depend on
 # the platform and never reproduce once shared. What the last step computed is therefore kept whole.
 MODES_KINDS = {
-    "exact": frozenset((DataKind.STATE, DataKind.DERIVED)),
-    "minimal": frozenset((DataKind.STATE,)),
+    "exact": frozenset((DataKind.STATE, DataKind.WARM_START, DataKind.DERIVED)),
+    "minimal": frozenset((DataKind.STATE, DataKind.WARM_START)),
 }
 INFO_KINDS = frozenset((DataKind.INFO,))
 CHECKPOINT_FILE_KINDS = frozenset(DataKind) - {DataKind.CONSTANT}
@@ -587,7 +587,9 @@ class _InfoRecorder:
         ]
         owners = sim.checkpoint_systems
         solver_names = {type(solver).__name__ for solver in sim.active_solvers}
-        owner_sources: dict[str, list[InfoFieldSource]] = {name: [] for name in owners}
+        owner_sources: dict[str, list[InfoFieldSource]] = {
+            name: [] for name, owner in owners.items() if isinstance(owner, TrackableMixin)
+        }
         self._untracked_sources: list[InfoFieldSource] = []
         for i_field, field in enumerate(array_fields):
             if not field.nbytes:
@@ -598,8 +600,8 @@ class _InfoRecorder:
                 data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy and item.array.shape else None
             )
             owner_name = field.name.split(".", 1)[0]
-            owner = owners.get(owner_name)
-            if owner is not None and isinstance(owner, TrackableMixin):
+            if owner_name in owner_sources:
+                owner = owners[owner_name]
                 stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else None
                 # Solvers track per-array writes; sensor arrays track coarse MODEL changes on their changelog.
                 tracker = (
@@ -610,12 +612,17 @@ class _InfoRecorder:
                 owner_sources[owner_name].append(InfoFieldSource(i_field, field, item, tracker, view, stored_envs_axis))
             else:
                 self._untracked_sources.append(InfoFieldSource(i_field, field, item, None, view, None))
-        # Gate per-array checks behind each trackable owner's coarse MODEL tracker so unchanged steps pay one compare
-        self._solvers_sources = [
-            (owner.changelog.track(StateChange.MODEL), owner_sources[name])
-            for name, owner in owners.items()
-            if isinstance(owner, TrackableMixin)
-        ]
+        # Most model parameters report MODEL. Some, such as a geometry's local pose, report GEOMETRY instead.
+        # Watch those arrays directly so an ordinary change of configuration does not trigger a scan of all fields.
+        self._solvers_sources = []
+        for name, sources in owner_sources.items():
+            extra_arrays = [
+                source.item.array
+                for source in sources
+                if source.tracker is not None and source.item.change not in (None, StateChange.MODEL)
+            ]
+            tracker = owners[name].changelog.track(StateChange.MODEL, *extra_arrays)
+            self._solvers_sources.append((tracker, sources))
         self._compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
         self._state: np.ndarray | None = None
         self._n_patches = 0
@@ -642,16 +649,13 @@ class _InfoRecorder:
             return None
         dirty: list[tuple[InfoFieldSource, torch.Tensor | None]] = []
         for model_tracker, sources in self._solvers_sources:
-            if not model_tracker.is_modified():
-                continue
             model_record = model_tracker.pull()
+            if model_record is None:
+                continue
             for source in sources:
-                if source.tracker is not None:
-                    record = source.tracker.pull()
-                    if record is not None:
-                        dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
-                else:
-                    dirty.append((source, model_record.envs if source.stored_envs_axis is not None else None))
+                record = model_record if source.tracker is None else source.tracker.pull()
+                if record is not None:
+                    dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
         for source in self._untracked_sources:
             dirty.append((source, None))
 
@@ -694,7 +698,8 @@ class _InfoRecorder:
                 device_parts.append(part)
                 device_meta.append((source.i_field, stored_axis, envs_idx_u32, part.numel()))
             else:
-                arr = data_to_array(item.array)
+                # A full row can alias a CPU tensor until the compression thread reads it. np.take owns its result.
+                arr = data_to_array(item.array, copy=True if envs_idx_i32 is None else None)
                 if envs_idx_i32 is not None:
                     arr = np.take(arr, envs_idx_i32, axis=item.envs_axis)
                 data = np.ascontiguousarray(arr.transpose(field.axes)).reshape(-1).view(np.uint8)
@@ -863,7 +868,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._frame_views: list[np.ndarray | torch.Tensor] | None = None
         self._staging: torch.Tensor | None = None
         # FIXME: quadrants#970 - a 0-d field has no zero-copy view
-        has_frame_views = gs.use_zerocopy and all(field.shape for field in self._fields[: len(arrays)])
+        has_frame_views = bool(gs.use_zerocopy) and all(field.shape for field in self._fields[: len(arrays)])
         # See DEVICE_ENCODED_FRAME_BYTES
         self._is_device_encoded = (
             has_frame_views and gs.device.type == "cuda" and self._frame_size > DEVICE_ENCODED_FRAME_BYTES

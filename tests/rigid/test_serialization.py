@@ -4,6 +4,7 @@ import pickle
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 
@@ -1233,6 +1234,54 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("disable_zerocopy", [False, True])
+def test_sap_lagged_friction_replay(disable_zerocopy, tmp_path, show_viewer):
+    scene = gs.Scene(
+        coupler_options=gs.options.SAPCouplerOptions(),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-0.2, -0.06, 0.105),
+            camera_lookat=(0.01, -0.01, 0.02),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.025),
+            size=(0.05, 0.05, 0.05),
+        ),
+    )
+    path = tmp_path / f"sap{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+        ),
+    )
+    # The recorder must keep its build-time choice when the context ends
+    with gs.use_zerocopy.disabled() if disable_zerocopy else nullcontext():
+        scene.build(n_envs=2, env_spacing=(0.1, 0.1))
+    box.set_dofs_velocity(((1.0, 0.0, 0.0, 0.0, 0.0, 0.0), (0.0, -1.5, 0.0, 0.0, 0.0, 0.0)))
+    # The second step scales sliding friction by the first step's normal impulses
+    scene.step()
+    speed = box.get_vel()[:, :2].norm(dim=-1)
+    scene.step()
+    assert (box.get_vel()[:, :2].norm(dim=-1) < speed).all()
+    scene.stop_recording()
+
+    trajectory = gs.Scene.load_trajectory(path, show_viewer=show_viewer)
+    trajectory.seek(-2)
+    trajectory.scene.step()
+    replay_box = trajectory.scene.entities[1]
+    assert_equal(replay_box.get_qpos(), box.get_qpos())
+    assert_equal(replay_box.get_dofs_velocity(), box.get_dofs_velocity())
+
+
+@pytest.mark.required
 def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
     N_ENVS = 64
     # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
@@ -1693,47 +1742,119 @@ def test_sensors_export_and_load(mimic_hinges, tmp_path, show_viewer):
 
 
 @pytest.mark.required
-def test_trajectory_restored_warm_start(tmp_path, show_viewer):
+def test_scene_state_replay(tmp_path, show_viewer, tol):
     scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.01,
+        ),
         vis_options=gs.options.VisOptions(
             debug=True,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.264, -0.48, 0.316),
-            camera_lookat=(0.0, 0.0, 0.1),
+            camera_pos=(0.8, -1.0, 0.7),
+            camera_lookat=(0.15, 0.0, 0.2),
         ),
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        gs.morphs.Plane(),
+        morph=gs.morphs.Plane(),
     )
     box = scene.add_entity(
-        gs.morphs.Box(
+        morph=gs.morphs.Box(
             pos=(0.0, 0.0, 0.099),
             size=(0.2, 0.2, 0.2),
         ),
     )
+    # A second box in free fall isolates the one-step force and its delayed measurement from the contact
+    free_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.3, 0.0, 0.4),
+            size=(0.1, 0.1, 0.1),
+        ),
+        material=gs.materials.Rigid(
+            rho=1000.0,
+        ),
+    )
+    imu = free_box.add_sensor(
+        options=gs.sensors.IMU(
+            history_length=4,
+            delay=0.01,
+            jitter=0.005,
+            acc_noise=(0.1, 0.1, 0.1),
+            acc_random_walk=(0.05, 0.05, 0.05),
+        ),
+    )
     path = tmp_path / f"warm{TRAJECTORY_FORMAT}"
     scene.start_recording(
-        gs.recorders.TrajectoryFile(
+        rec_options=gs.recorders.TrajectoryFile(
             filename=str(path),
             mode="exact",
         ),
     )
     scene.build(n_envs=2)
     scene.step()
-    # Reset preserves the contact warm starts. Moving only the second box invalidates its own.
     state = scene.get_state()
-    scene.reset(state=state)
-    box.set_pos((0.0, 0.0, 0.0995), envs_idx=1)
+    imu_before = imu.read()
+
+    # A fresh reset must reproduce first contact while the other environment continues to settle
+    envs_mask = torch.tensor([True, False], device=gs.device)
+    first_velocity = box.get_dofs_velocity(envs_idx=0)
+    scene.reset(envs_idx=envs_mask)
+    scene.step()
+    assert_equal(box.get_dofs_velocity(envs_idx=0), first_velocity)
+    second_velocity = box.get_dofs_velocity(envs_idx=1)
+
+    # Even a long sequence of edits in one environment must preserve the other's contact warm starts
+    scene.reset(state)
+    for _ in range(40):
+        box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
+    free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
     scene.step()
     scene.stop_recording()
     qpos = box.get_qpos()
     velocity = box.get_dofs_velocity()
+    assert_equal(velocity[0], second_velocity[0])
+    # A force of 1 N on the 1 kg box acts for one step
+    speed = free_box.get_vel()[:, 0]
+    assert_allclose(speed, scene.dt, tol=tol)
+    imu_after = imu.read()
+    consumed = scene.get_state()
+    scene.step()
+    imu_next = imu.read()
 
-    # Start with the same mix of stale and fresh environments for the in-memory checkpoint.
-    scene.reset(state=state)
-    box.set_pos((0.0, 0.0, 0.0995), envs_idx=1)
+    # Capture the same edit before the force is consumed, then restore it after it has expired
+    scene.reset(state)
+    box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
+    free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
+    pending = scene.get_state()
+    scene.step()
+    scene.reset(pending)
+    scene.step()
+    assert_equal(box.get_qpos(), qpos)
+    assert_equal(box.get_dofs_velocity(), velocity)
+    assert_equal(free_box.get_vel()[:, 0], speed)
+
+    # Rewind only the first environment. Its delayed samples and noise stream must follow its own clock
+    scene.reset(pending, envs_idx=envs_mask)
+    for actual, saved, live in zip(imu.read(), imu_before, imu_after, strict=True):
+        assert_equal(actual[0], saved[0])
+        assert_equal(actual[1], live[1])
+    scene.step()
+    for actual, saved, live in zip(imu.read(), imu_after, imu_next, strict=True):
+        assert_equal(actual[0], saved[0])
+        assert_equal(actual[1], live[1])
+    assert_equal(free_box.get_vel()[:, 0], speed)
+
+    # The saved force has expired. Only the environment left untouched keeps the new force
+    free_box.apply_links_external_wrench(force=(1.0, 0.0, 0.0))
+    scene.reset(consumed, envs_idx=envs_mask)
+    scene.step()
+    assert_equal(free_box.get_vel()[:, 0], desired=torch.stack((speed[0], 2 * speed[1])))
+
+    # Rewinding the first environment must leave the edit in the second pending in the checkpoint.
+    scene.reset(state)
+    box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
+    scene.reset(state, envs_idx=envs_mask)
     checkpoint = scene.__getstate__()
     scene.__setstate__(checkpoint)
     scene.step()
@@ -1755,3 +1876,8 @@ def test_trajectory_restored_warm_start(tmp_path, show_viewer):
     replay_box = trajectory.scene.entities[1]
     assert_equal(replay_box.get_qpos(), qpos)
     assert_equal(replay_box.get_dofs_velocity(), velocity)
+
+    # The rebuilt scene has its own sensor storage
+    trajectory.scene.reset(state)
+    for actual, expected in zip(trajectory.scene.sensors[0].read(), imu_before, strict=True):
+        assert_equal(actual, expected)

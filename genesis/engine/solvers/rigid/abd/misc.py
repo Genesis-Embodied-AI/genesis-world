@@ -984,10 +984,11 @@ def func_add_external_wrench(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_flush_external_wrenches(links_state: LinksState):
+def kernel_flush_external_wrenches(i_b_start: int, n_envs: int, links_state: LinksState):
     """Add the exact sums of the external wrenches of the links to them, and empty the sums for the next substep."""
     # Each slot owns one component. Read its bins in order, in parallel with the other five components of the link
-    for i_s, i_b in qd.ndrange(*links_state.cfrc_external_sums.slots_nonfinite.shape):
+    for i_s, i_b_ in qd.ndrange(links_state.cfrc_external_sums.slots_nonfinite.shape[0], n_envs):
+        i_b = i_b_start + i_b_
         i_l, i = i_s // 6, i_s % 6
         term = func_exact_sum_take(i_s, i_b, links_state.cfrc_external_sums)
         if i < 3:
