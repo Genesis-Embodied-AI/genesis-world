@@ -27,7 +27,7 @@ import inspect
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 import torch
 from torch.autograd.function import once_differentiable
@@ -42,7 +42,7 @@ from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recor
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import qd_from_torch, qd_to_torch
+from genesis.utils.misc import _qd_bind_torch_view, qd_from_torch, qd_to_torch
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import Solver
@@ -296,10 +296,9 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
     """
     Declare that the launches of a kernel are reversed by its own autodiff, with some of their arguments overwritten.
 
-    The arguments `overwrites` names select a variant of the kernel computing the same values from the same arrays,
-    which autodiff can reverse where the variant the launch runs syncs the lanes of a block. The reverse reads the
-    values the launch left (see LaunchRecorder), so the variant must write no array the launch leaves untouched. The
-    values are native Python scalars, as static arguments take. The tag goes above the kernel decorator.
+    The arguments named in `overwrites` select an equivalent variant that autodiff can reverse. It may use different
+    scratch space, so the recorder tracks the writes of the forward kernel and the reads of the reverse variant.
+    The values are native Python scalars, as static arguments take. The tag goes above the kernel decorator.
     """
     assert all(isinstance(value, (bool, int, float)) for value in overwrites.values())
 
@@ -309,6 +308,16 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
         return kernel
 
     return decorator
+
+
+def _get_reverse_args(kernel: Callable, args: tuple) -> tuple:
+    overrides = _REVERSE_ARGUMENTS.get(kernel.func)
+    if overrides is None:
+        return args
+    reverse_args = list(args)
+    for i, value in overrides.items():
+        reverse_args[i] = value
+    return tuple(reverse_args)
 
 
 # The identities of the differentiable arrays whose adjoints may be non-zero in the running backward pass, None outside
@@ -328,12 +337,13 @@ class LaunchRecorder:
     It stands for the autodiff tape of Quadrants, whose kernels hand it every forward launch before running it.
     Every launch is one entry, reversed by the autodiff of its kernel, unless it runs in a block opened by 'entry',
     whose launches form one entry. An entry is reversed at the values it left, as the autodiff of Quadrants expects,
-    then the arrays it overwrote are restored, so that every entry before it is reversed at the values it left too.
-    Before each launch, the recorder saves the arrays of the state the launch writes that an earlier entry uses: the
-    writes come from the source of the kernel (see 'get_accessed_paths'), narrowed to the struct members its compiled
-    form uses, and the uses of the earlier entries from their compiled form. A backward pass follows the convention of
-    autodiff, consuming the adjoint of the values a launch wrote and clearing it. In its context, the accessors take
-    their kernel path, equivalent by contract to their view path, whose writes it cannot see (see 'ZeroCopyMode').
+    then the recorder restores the values needed to reverse the preceding entries.
+    Before each launch, the recorder saves the arrays it writes that an earlier entry needs for its reversal. Writes
+    come from the source of the kernel (see 'get_accessed_paths'), narrowed to the members its compiled form uses.
+    For a kernel declared with 'reversed_with', the compiled reverse variant determines which members to preserve.
+    A backward pass follows the autodiff convention of consuming and clearing the adjoints of the values a launch
+    wrote. In the recorder's context, accessors take their kernel path, equivalent by contract to their view path,
+    whose writes the recorder cannot see (see 'ZeroCopyMode').
     """
 
     # The autodiff tape of Quadrants reads it at every launch, and refuses the kernels captured as graphs when it holds
@@ -349,8 +359,8 @@ class LaunchRecorder:
         self._is_grouping = False
         # Whether the recorder is saving arrays, whose copy is a kernel launch of its own without zero-copy views
         self._is_saving = False
-        # The arrays the closed entries use, and those the open one does, by identity
-        self._arrays_used: set[int] = set()
+        # Arrays needed by earlier backward kernels, to save on their first overwrite in the open entry.
+        self._arrays_to_save: set[int] = set()
         self._arrays_used_by_entry: set[int] = set()
 
     def __enter__(self) -> "LaunchRecorder":
@@ -384,28 +394,13 @@ class LaunchRecorder:
             if isinstance(arg, torch.Tensor) and arg.requires_grad and arg.grad is None:
                 self._tensors_without_grad.append(arg)
         if not self._is_grouping:
-            self._arrays_used |= self._arrays_used_by_entry
+            self._arrays_to_save |= self._arrays_used_by_entry
             self._arrays_used_by_entry.clear()
+            # An explicit None skips reversal. Only an unregistered kernel defaults to autodiff.
             if kernel.func in _KERNELS_BACKWARD:
-                entry = RecordedEntry(
-                    launches=[],
-                    is_autodiff=False,
-                    backward=_KERNELS_BACKWARD[kernel.func],
-                    backward_args=args,
-                    arrays_saved=[],
-                    grad_arrays_used=set(),
-                    grad_arrays_written=set(),
-                )
+                entry = RecordedEntry(is_autodiff=False, backward=_KERNELS_BACKWARD[kernel.func], backward_args=args)
             else:
-                entry = RecordedEntry(
-                    launches=[],
-                    is_autodiff=True,
-                    backward=None,
-                    backward_args=(),
-                    arrays_saved=[],
-                    grad_arrays_used=set(),
-                    grad_arrays_written=set(),
-                )
+                entry = RecordedEntry(is_autodiff=True)
             self.entries.append(entry)
         entry = self.entries[-1]
         entry.launches.append((kernel, args))
@@ -414,15 +409,21 @@ class LaunchRecorder:
         # on the structs alone.
         key = kernel.ensure_compiled(*args)
         structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
-        launch_key = (key, *(id(struct) for struct in structs))
+        # A rebuilt scene can reuse the old structs' ids while their cached entries still exist.
+        launch_key = (key, entry.is_autodiff, *(weakref.ref(struct) for struct in structs))
         launch_arrays = _LAUNCH_ARRAYS_CACHE.find(launch_key)
         if launch_arrays is None:
             used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            # Only save values the reversal can read. Restoring forward-only scratch can undo a kernel's
+            # final clear and carry its partial sums into the next replay.
+            reverse_paths = used_argument_paths
+            if entry.is_autodiff and kernel.func in _REVERSE_ARGUMENTS:
+                reverse_key = kernel.grad.ensure_compiled(*_get_reverse_args(kernel, args))
+                reverse_paths = kernel.grad.used_py_dataclass_parameters_by_key_enforcing.get(reverse_key)
             access = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None)
             paths_used, paths_written = access.paths_used, access.paths_written
-            # A kernel with a custom or overwritten backward (see 'reversed_with') may access differentiable arrays
-            # in a static branch the forward compilation omitted from `used_argument_paths`.
-            is_custom = kernel.func in _KERNELS_BACKWARD or kernel.func in _REVERSE_ARGUMENTS
+            # A custom backward may access differentiable arrays omitted from the forward compilation.
+            is_custom = kernel.func in _KERNELS_BACKWARD
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
@@ -430,13 +431,15 @@ class LaunchRecorder:
                         path = (arg_meta.name, *path)
                         array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
                         # FIXME: quadrants#1001 - See the private-path workaround in state_change._resolve_paths.
-                        is_compiled_used = used_argument_paths is None or path in used_argument_paths
-                        if is_compiled_used:
+                        used_in_reverse = reverse_paths is None or path in reverse_paths
+                        if used_in_reverse:
                             arrays_used.add(array_id)
-                            if path in paths_written:
-                                arrays_written.append(array)
+                        if path in paths_written and (used_argument_paths is None or path in used_argument_paths):
+                            # Bind storage once without refreshing the array or recording another launch.
+                            view = _qd_bind_torch_view(array)
+                            arrays_written.append((array_id, array if view is None else view))
                         if array.has_grad() and (
-                            is_compiled_used
+                            used_in_reverse
                             or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
                         ):
                             grad_arrays_used.add(array_id)
@@ -450,24 +453,46 @@ class LaunchRecorder:
         entry.grad_arrays_written.update(grad_arrays_written)
         # A bare array argument may change on every launch with the same compiled key. Track it here without
         # modifying the cached lists of struct members.
+        is_reversible = entry.is_autodiff or entry.backward is not None
         for arg_meta, arg in zip(kernel.arg_metas, args):
             if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 array_id = id(arg._impl if isinstance(arg, qd.Tensor) else arg)
-                self._arrays_used_by_entry.add(array_id)
+                if is_reversible:
+                    self._arrays_used_by_entry.add(array_id)
                 is_written = (arg_meta.name,) in paths_written
                 if is_written:
-                    arrays_written = [*arrays_written, arg]
+                    arrays_written = [*arrays_written, (array_id, arg)]
                 if arg.has_grad():
                     entry.grad_arrays_used.add(array_id)
                     if is_written:
                         entry.grad_arrays_written.add(array_id)
-        # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
-        with self.paused(), no_read_guard():
-            for array in arrays_written:
-                array_id = id(array._impl if isinstance(array, qd.Tensor) else array)
-                if array_id in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
-                    entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
-        self._arrays_used_by_entry |= arrays_used
+        # Save the value before the first write, even if several launches in this entry overwrite the same array.
+        # A partial write needs the original array as it stands (see 'no_read_guard').
+        if arrays_written and self._arrays_to_save:
+            views = []
+            arrays = []
+            for array_id, target in arrays_written:
+                if array_id in self._arrays_to_save:
+                    self._arrays_to_save.remove(array_id)
+                    if isinstance(target, torch.Tensor):
+                        entry.views[array_id] = target
+                        views.append(target)
+                    else:
+                        arrays.append(target)
+            if arrays:
+                with self.paused(), no_read_guard():
+                    for array in arrays:
+                        entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
+            if views:
+                copies = [torch.empty_like(view) for view in views]
+                if gs.backend == gs.metal:
+                    qd.sync()
+                torch._foreach_copy_(copies, views)
+                if gs.backend == gs.metal:
+                    torch.mps.synchronize()
+                entry.copies.extend(copies)
+        if is_reversible:
+            self._arrays_used_by_entry |= arrays_used
 
     @contextlib.contextmanager
     def paused(self) -> Iterator[None]:
@@ -486,19 +511,9 @@ class LaunchRecorder:
         `backward` is None for launches without gradient.
         """
         assert not self._is_grouping, "A block recording one entry cannot open inside another."
-        self._arrays_used |= self._arrays_used_by_entry
+        self._arrays_to_save |= self._arrays_used_by_entry
         self._arrays_used_by_entry.clear()
-        self.entries.append(
-            RecordedEntry(
-                launches=[],
-                is_autodiff=False,
-                backward=backward,
-                backward_args=args,
-                arrays_saved=[],
-                grad_arrays_used=set(),
-                grad_arrays_written=set(),
-            )
-        )
+        self.entries.append(RecordedEntry(is_autodiff=False, backward=backward, backward_args=args))
         self._is_grouping = True
         try:
             yield
@@ -511,7 +526,7 @@ class LaunchRecorder:
     @untracked_launches()
     def reverse(self, start: int = 0, stop: int | None = None) -> dict[int, torch.Tensor]:
         """
-        Run the backward pass of the entries in reverse order, which leaves the arrays as they were before them.
+        Run the entries in reverse order, restoring the arrays each backward pass needs.
 
         `start` and `stop` bound the entries reversed, all of them by default. Returns the gradients the reversal gives
         the torch tensors tracking gradients the launches take, by identity of the tensor.
@@ -525,7 +540,8 @@ class LaunchRecorder:
                 live_grads is None or _ALL_LIVE in live_grads or not live_grads.isdisjoint(entry.grad_arrays_written)
             )
             has_backward = is_live and (entry.is_autodiff or entry.backward is not None)
-            if is_sync_pending and has_backward:
+            # Restoring an array without a view may launch a Quadrants copy too.
+            if is_sync_pending and (has_backward or entry.arrays_saved):
                 torch.mps.synchronize()
                 is_sync_pending = False
             if has_backward:
@@ -538,10 +554,10 @@ class LaunchRecorder:
                             for arg in args
                             if isinstance(arg, torch.Tensor) and arg.requires_grad
                         }
-                        if kernel.func in _REVERSE_ARGUMENTS:
-                            overrides = _REVERSE_ARGUMENTS[kernel.func]
-                            args = tuple(overrides.get(i, arg) for i, arg in enumerate(args))
-                        kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
+                        args = _get_reverse_args(kernel, args)
+                        if leaves:
+                            args = tuple(leaves.get(id(arg), arg) for arg in args)
+                        kernel.grad(*args)
                         for tensor_id, leaf in leaves.items():
                             if tensor_id in tensors_grad:
                                 tensors_grad[tensor_id] = tensors_grad[tensor_id] + leaf.grad
@@ -553,26 +569,35 @@ class LaunchRecorder:
                     live_grads.update(entry.grad_arrays_used)
             for array, value in entry.arrays_saved:
                 qd_from_torch(array, value)
-            is_sync_pending |= bool(entry.arrays_saved) and gs.use_zerocopy.is_supported and gs.backend == gs.metal
+            if entry.views:
+                if gs.backend == gs.metal and not is_sync_pending:
+                    qd.sync()
+                torch._foreach_copy_(list(entry.views.values()), entry.copies)
+            if entry.views or (entry.arrays_saved and gs.use_zerocopy.is_supported):
+                is_sync_pending = gs.backend == gs.metal
         if is_sync_pending:
             torch.mps.synchronize()
         return tensors_grad
 
 
-class RecordedEntry(NamedTuple):
+@dataclasses.dataclass(slots=True, eq=False)
+class RecordedEntry:
     """
     An entry of a recorded step: its launches, whether autodiff reverses them, the backward reversing them otherwise
     (None without gradient) with its arguments, the arrays it overwrites with their values before it, and the
     identities of the differentiable arrays its launches use and write.
     """
 
-    launches: list[tuple[Callable, tuple]]
     is_autodiff: bool
-    backward: Callable[..., None] | None
-    backward_args: tuple
-    arrays_saved: list[tuple]
-    grad_arrays_used: set[int]
-    grad_arrays_written: set[int]
+    backward: Callable[..., None] | None = None
+    backward_args: tuple = ()
+    launches: list[tuple[Callable, tuple]] = dataclasses.field(default_factory=list)
+    # The views keyed by array identity and their saved values in insertion order. Arrays without a view copy alone.
+    views: dict[int, torch.Tensor] = dataclasses.field(default_factory=dict)
+    copies: list[torch.Tensor] = dataclasses.field(default_factory=list)
+    arrays_saved: list[tuple[qd.Tensor | qd.Field | qd.Ndarray, torch.Tensor]] = dataclasses.field(default_factory=list)
+    grad_arrays_used: set[int] = dataclasses.field(default_factory=set)
+    grad_arrays_written: set[int] = dataclasses.field(default_factory=set)
 
 
 def is_recording_launches() -> bool:
