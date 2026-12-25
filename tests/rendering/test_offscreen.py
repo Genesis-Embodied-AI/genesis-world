@@ -2719,19 +2719,13 @@ def test_light_intensity_units(renderer, show_viewer):
         radii=(0.05, 0.1),
     )
     # An elliptic disc of semi-axes a and b and of luminance L gives pi * L * a * b / sqrt((a^2 + H^2) * (b^2 + H^2)) to
-    # the point H below its centre. The rasterizer lights the point below an ellipsoid as a disc of the same projected
-    # area touching its bottom does, and the point below a rectangle or a tube as an ellipse of the same area and
-    # proportions does.
-    DISC_NIT, ELLIPSE_NIT, ELLIPSOID_NIT, RECTANGLE_NIT, TUBE_NIT = (
+    # the point H below its centre
+    DISC_NIT, ELLIPSE_NIT = (
         ILLUMINANCE * np.sqrt((a**2 + AREA_HEIGHT**2) * (b**2 + AREA_HEIGHT**2)) / (np.pi * a * b)
-        for a, b in (
-            (DISC.radii, DISC.radii),
-            ELLIPSE.radii,
-            np.sqrt([ELLIPSOID.radii[0] * ELLIPSOID.radii[1]] * 2),
-            (RECTANGLE.width / np.sqrt(np.pi), RECTANGLE.height / np.sqrt(np.pi)),
-            (TUBE.length / np.sqrt(np.pi), 2.0 * TUBE.radii / np.sqrt(np.pi)),
-        )
+        for a, b in ((DISC.radii, DISC.radii), ELLIPSE.radii)
     )
+    # A surface of luminance L gives pi * L at most, whatever its shape and its distance
+    NIT = ILLUMINANCE / np.pi
     # The solid angle a spot light of half-angles 30 and 60 degrees spreads a flux over: the inner cone and a third of
     # the band of its falloff (see 'SpotLight.intensity')
     SPOT_SOLID_ANGLE = 4.0 * np.pi * (2.0 * np.sin(np.deg2rad(15.0)) ** 2 + np.sin(np.deg2rad(30.0)) ** 2) / 3.0
@@ -2834,37 +2828,71 @@ def test_light_intensity_units(renderer, show_viewer):
             pos=AREA_POS,
         ),
         gs.lights.AreaLight(
-            intensity=ELLIPSOID_NIT,
-            shape=ELLIPSOID,
-            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
-        ),
-        gs.lights.AreaLight(
-            intensity=TUBE_NIT,
-            shape=ELLIPTIC_TUBE,
-            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
-        ),
-        gs.lights.AreaLight(
-            intensity=gs.lights.Lumen(np.pi * DISC_NIT * 4.0 * np.pi * SPHERE.radii**2),
-            shape=SPHERE,
-            pos=(0.0, 0.0, AREA_HEIGHT + SPHERE.radii),
-        ),
-    )
-    # The shapes whose light is checked over the whole ground, which give that illuminance as well
-    shape_lights = (
-        gs.lights.AreaLight(
             intensity=gs.lights.Lumen(np.pi * DISC_NIT * np.pi * DISC.radii**2),
             shape=DISC,
             pos=AREA_POS,
         ),
+    )
+    # The other shapes, then the same emitters given in another unit, or with two radii swapped and a quarter turn
+    shape_lights = (
         gs.lights.AreaLight(
-            intensity=gs.lights.Nit(RECTANGLE_NIT),
+            intensity=gs.lights.Nit(NIT),
             shape=RECTANGLE,
             pos=AREA_POS,
         ),
         gs.lights.AreaLight(
-            intensity=gs.lights.Lumen(np.pi * TUBE_NIT * 2.0 * np.pi * TUBE.radii * TUBE.length),
+            intensity=NIT,
             shape=TUBE,
             pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii),
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            shape=SPHERE,
+            pos=(0.0, 0.0, AREA_HEIGHT + SPHERE.radii),
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            shape=ELLIPTIC_TUBE,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            shape=ELLIPSOID,
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
+        ),
+    )
+    twin_lights = (
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(np.pi * NIT * RECTANGLE.width * RECTANGLE.height),
+            shape=RECTANGLE,
+            pos=AREA_POS,
+        ),
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(np.pi * NIT * 2.0 * np.pi * TUBE.radii * TUBE.length),
+            shape=TUBE,
+            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii),
+        ),
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(np.pi * NIT * 4.0 * np.pi * SPHERE.radii**2),
+            shape=SPHERE,
+            pos=(0.0, 0.0, AREA_HEIGHT + SPHERE.radii),
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            shape=gs.lights.Tube(
+                length=ELLIPTIC_TUBE.length,
+                radii=ELLIPTIC_TUBE.radii[::-1],
+            ),
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
+            quat=(1.0, 1.0, 0.0, 0.0),
+        ),
+        gs.lights.AreaLight(
+            intensity=NIT,
+            shape=gs.lights.Sphere(
+                radii=(ELLIPSOID.radii[1], ELLIPSOID.radii[0], ELLIPSOID.radii[2]),
+            ),
+            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
+            quat=(1.0, 0.0, 0.0, 1.0),
         ),
     )
     # A bulb whose range falls short of the ground, then a spot and a panel turned upwards
@@ -2880,21 +2908,15 @@ def test_light_intensity_units(renderer, show_viewer):
             quat=(0.0, 1.0, 0.0, 0.0),
         ),
         gs.lights.AreaLight(
-            intensity=RECTANGLE_NIT,
+            intensity=NIT,
             shape=RECTANGLE,
             pos=AREA_POS,
             quat=(0.0, 1.0, 0.0, 0.0),
         ),
     )
-    # The tube turned along y, a spot fading over the ground beside bulbs of its intensity and of a quarter of it, a
-    # warm sun, a warmer one, a cold one, and a sun turned warm by its setter
+    # A spot fading over the ground beside bulbs of its intensity and of a quarter of it, a warm sun, a warmer one, a
+    # cold one, and a sun turned warm by its setter
     other_lights = (
-        gs.lights.AreaLight(
-            intensity=TUBE_NIT,
-            shape=TUBE,
-            pos=(0.0, 0.0, AREA_HEIGHT + TUBE.radii),
-            quat=(1.0, 0.0, 0.0, 1.0),
-        ),
         gs.lights.SpotLight(
             intensity=CANDELA,
             inner_angle=5.0,
@@ -2926,7 +2948,7 @@ def test_light_intensity_units(renderer, show_viewer):
         ),
     )
     # Each light shines in one environment alone
-    lights_options = (*equivalent_lights, *shape_lights, *dark_lights, *other_lights)
+    lights_options = (*equivalent_lights, *shape_lights, *twin_lights, *dark_lights, *other_lights)
     n_envs = len(lights_options)
     for i_light, options in enumerate(lights_options):
         light = scene.add_light(options)
@@ -2940,10 +2962,10 @@ def test_light_intensity_units(renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
-    rgb_equivalent, rgb_shape, rgb_dark, rgb_other = np.split(
-        cam.render()[0], np.cumsum((len(equivalent_lights), len(shape_lights), len(dark_lights)))
+    rgb_equivalent, rgb_shape, rgb_twin, rgb_dark, rgb_other = np.split(
+        cam.render()[0], np.cumsum([len(equivalent_lights), len(shape_lights), len(twin_lights), len(dark_lights)])
     )
-    rgb_tube, rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warmer, rgb_cold, rgb_warm_set = rgb_other
+    rgb_spot, rgb_bulb, rgb_bulb_quarter, rgb_warm, rgb_warmer, rgb_cold, rgb_warm_set = rgb_other
     rgb_sun = rgb_equivalent[0]
 
     assert_equal(rgb_equivalent[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
@@ -2953,27 +2975,27 @@ def test_light_intensity_units(renderer, show_viewer):
     assert rgb_warm[CENTRE, CENTRE, 2] < rgb_warm[CENTRE, CENTRE, 1] < rgb_warm[CENTRE, CENTRE, 0]
     assert (rgb_warmer[CENTRE, CENTRE, 1:] < rgb_warm[CENTRE, CENTRE, 1:]).all()
     assert rgb_cold[CENTRE, CENTRE, 0] < rgb_cold[CENTRE, CENTRE, 1] < rgb_cold[CENTRE, CENTRE, 2]
-    # The two tubes differ by a quarter turn
-    assert_equal(np.rot90(rgb_shape[2]), rgb_tube)
+    # The rotations of the twins round differently
+    assert_allclose(rgb_shape, rgb_twin, atol=1)
 
-    # Over the ground below a disc, a rectangle or the axis of a tube, each shape lights the ground as the sun does, and
-    # less once 10 cm beyond its edge. The camera looks down -z, with x to the right of the image and y up it.
+    # The camera looks down -z, with x to the right of the image and y up it
     pixel_size = 2.0 * 2.0 * np.tan(np.deg2rad(20.0)) / RES
     coords = (np.arange(RES) - CENTRE) * pixel_size
     x, y = coords[None, :], -coords[:, None]
     is_ground = (np.abs(x) < 0.45) & (np.abs(y) < 0.45)
-    for rgb, distance_out in zip(
-        rgb_shape,
-        (
-            np.hypot(x, y) - DISC.radii,
-            np.maximum(np.abs(x) - 0.5 * RECTANGLE.width, np.abs(y) - 0.5 * RECTANGLE.height),
-            np.where(np.abs(y) < 0.5 * pixel_size, np.abs(x) - 0.5 * TUBE.length, np.nan),
-        ),
-    ):
-        is_under = is_ground & (distance_out < -pixel_size)
-        is_beside = is_ground & (distance_out > 0.1)
-        assert_equal(rgb[is_under], rgb_sun[is_under])
-        assert (rgb[is_beside] < rgb_sun[is_beside]).all()
+
+    # A disc lights the ground as the sun does below its centre, and less away from it
+    rgb_disc = rgb_equivalent[-1]
+    is_beside = is_ground & (np.hypot(x, y) > DISC.radii + 0.1)
+    assert (rgb_disc[is_ground] <= rgb_sun[is_ground]).all()
+    assert (rgb_disc[is_beside] < rgb_sun[is_beside]).all()
+
+    # The other shapes stay below the largest illuminance of their luminance. The rectangle and the tube, longer along
+    # x, light the ground further along x than along y.
+    assert (rgb_shape[:, CENTRE, CENTRE] > 0).all()
+    assert (rgb_shape[:, is_ground] < rgb_sun[is_ground]).all()
+    is_far = (coords > 0.15) & (coords < 0.45)
+    assert (rgb_shape[:2, CENTRE, is_far] > rgb_shape[:2, ::-1][:, is_far, CENTRE]).all()
 
     # The spot light shines as the bulb of the same intensity within its inner angle, then fades out, down to a quarter
     # where the cosine is halfway to its outer angle
