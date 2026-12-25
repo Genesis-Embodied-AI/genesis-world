@@ -124,7 +124,7 @@ def step_overwrites(backend, monkeypatch):
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
             if open_entry.is_autodiff and kernel.func in bridge._REVERSE_ARGUMENTS:
-                args = bridge._get_reverse_args(kernel, args)
+                args = bridge._get_reverse_args(kernel.func, args)
                 kernel = kernel.grad
             recorder_arrays_used.update(
                 id(array._impl if isinstance(array, qd.Tensor) else array)
