@@ -328,7 +328,8 @@ class TrackedCache:
         return self._values if is_fresh and not _LAUNCH_TRACKER.is_suspended else {}
 
 
-def _is_same_envs_idx(envs_idx: IndexType | None, other: IndexType) -> bool:
+def _is_same_envs_idx(mask: ItemsMask | IndexType | None, other: IndexType) -> bool:
+    envs_idx = mask.envs_idx if isinstance(mask, ItemsMask) else mask
     if envs_idx is other:
         return True
     if type(envs_idx) is not type(other):
@@ -484,10 +485,12 @@ class _Invalidation:
             and not any(envs_idx is envs_all for envs_all in log._envs_idx_all)
         ):
             masks = self.get_stale_masks(log)
-            stale_envs_mask = None if masks is None else _get_envs_mask(log.n_envs, masks, log._true)
-            pending_mask = ~_get_envs_mask(log.n_envs, (envs_idx,), log._true)
-            if stale_envs_mask is not None:
-                pending_mask &= stale_envs_mask
+            # Reusing the same indices covers the pending edits without building a device mask.
+            if masks is None or not all(_is_same_envs_idx(mask, envs_idx) for mask in masks):
+                stale_envs_mask = None if masks is None else _get_envs_mask(log.n_envs, masks, log._true)
+                pending_mask = ~_get_envs_mask(log.n_envs, (envs_idx,), log._true)
+                if stale_envs_mask is not None:
+                    pending_mask &= stale_envs_mask
         self.n_commits = log._n_commits
         self.is_all_stale = False
         self.pending_envs_mask = pending_mask
@@ -1011,13 +1014,17 @@ class ChangeLog:
             self._state_refreshes_by_changes[items] = refreshes
         return refreshes
 
-    def refresh_states(self, *, policy: REFRESH_POLICY | None = None) -> None:
-        """Refresh stale state arrays before an untracked read.
+    def refresh_states(self, *, policy: REFRESH_POLICY | None = None, before_partial_write: bool = False) -> None:
+        """Refresh stale state arrays before an untracked read or a partial overwrite.
 
         Parameters
         ----------
         policy : REFRESH_POLICY | None, optional
             Restrict the refresh to this policy and leave the others pending. Defaults to None for all policies.
+        before_partial_write : bool, optional
+            Consume only batch-wide marks and pending item edits. A partial write preserves invalidations in
+            other environments but loses the individual item indices in them (see '_Invalidation.mark_fresh').
+            Defaults to False.
         """
         if (
             self._invalidations_applied_at == self._clock
@@ -1026,9 +1033,12 @@ class ChangeLog:
         ):
             return
         for state_refresh in self._state_refreshes:
-            if policy is None or state_refresh.policy is policy:
-                self._refresh_state(state_refresh)
-        if policy is None or policy is REFRESH_POLICY.INVALIDATION:
+            if policy is not None and state_refresh.policy is not policy:
+                continue
+            if before_partial_write and not (state_refresh.is_marked or state_refresh.is_tracking_item_indices):
+                continue
+            self._refresh_state(state_refresh)
+        if not before_partial_write and (policy is None or policy is REFRESH_POLICY.INVALIDATION):
             self._invalidations_applied_at = self._clock
 
     def _refresh_state(self, state_refresh: _StateRefresh) -> None:

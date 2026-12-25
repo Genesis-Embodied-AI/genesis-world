@@ -1851,9 +1851,10 @@ def test_scene_state_replay(tmp_path, show_viewer, tol):
     scene.step()
     assert_equal(free_box.get_vel()[:, 0], desired=torch.stack((speed[0], 2 * speed[1])))
 
-    # Start with the same mix of stale and fresh environments for the in-memory checkpoint.
+    # Rewinding the first environment must leave the edit in the second pending in the checkpoint.
     scene.reset(state)
     box.set_pos(pos=(0.0, 0.0, 0.0995), envs_idx=1)
+    scene.reset(state, envs_idx=envs_mask)
     checkpoint = scene.__getstate__()
     scene.__setstate__(checkpoint)
     scene.step()

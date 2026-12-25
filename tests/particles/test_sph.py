@@ -373,6 +373,13 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     scene.step()
     assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
 
+    # Restoring the first column must preserve the pressure of the second after an edit to its drop.
+    scene.reset(settled)
+    scene.sph_solver.set_particles_active(False, particles_idx=drop.particle_start, envs_idx=1)
+    scene.reset(settled, envs_idx=0)
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
+
 
 @pytest.mark.required
 # The wide column runs on the GPU alone, as it takes minutes on the CPU

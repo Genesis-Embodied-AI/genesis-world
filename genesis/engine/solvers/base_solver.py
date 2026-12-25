@@ -976,11 +976,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     @mutates
     def set_state(self, state: SystemCheckpoint, envs_idx: IndexType | None = None) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
-        # Expiration applies to the batch. Consume it before restoring a pending command in selected environments
-        self.changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
+        # Expire old commands before copying saved ones. A partial write of warm starts also needs to resolve
+        # pending edits to individual items in the other environments.
         if envs_idx is not None and DataKind.WARM_START in state.kinds:
-            # Resolve pending item edits before overwriting a subset of their environments with saved warm starts
-            self.changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+            self.changelog.refresh_states(before_partial_write=True)
+        else:
+            self.changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
         super().set_state(state, envs_idx)
 
     @mutates
