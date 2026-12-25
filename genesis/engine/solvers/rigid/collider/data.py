@@ -218,6 +218,8 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     contact_sort_input_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=COOP_SORT)
     # Snapshot of n_contacts after the curved vertex pass so multi-split GPU face passes only scan completed contacts
     n_contacts_curved_verts: qd.Tensor = field(int, shape=(ENVS,), labels=NONCONVEX)
+    # Exclusive upper bound on the indices of contacts that read another contact during the backward pass.
+    dependent_contact_end: qd.Tensor = field(int, shape=(ENVS,), labels=DIFF_CONTACTS)
 
 
 class MeshPseudonormals(Data, kind=DataKind.CONSTANT):
