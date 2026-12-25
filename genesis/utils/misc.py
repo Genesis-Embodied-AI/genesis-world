@@ -28,15 +28,16 @@ from quadrants.lang import kernel_impl
 from quadrants.lang._fast_caching import src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 from quadrants.lang._quadrants_callable import QuadrantsCallable
-from quadrants.lang.field import ScalarField, _can_zerocopy_field
+from quadrants.lang.field import ScalarField as _ScalarField
+from quadrants.lang.field import _can_zerocopy_field
 from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
 from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
 
 import genesis as gs
-from genesis.typing import IndexType, is_sequence
+from genesis.typing import is_sequence
 
-from .cache import OwnedCache
+from .cache import OwnedCache as _OwnedCache
 
 LOGGER = logging.getLogger(__name__)
 
@@ -972,8 +973,8 @@ class _ArrayViews[T](NamedTuple):
 
 # A DLPack view keeps the underlying ndarray alive, so only its tensor wrapper can own the view. A rebuild can
 # temporarily retain entries after the wrapper dies, when another tensor may already have reused its id.
-_TORCH_VIEWS = OwnedCache()
-_NUMPY_VIEWS = OwnedCache()
+_TORCH_VIEWS = _OwnedCache()
+_NUMPY_VIEWS = _OwnedCache()
 
 
 def _maybe_transpose[T: (torch.Tensor, np.ndarray)](
@@ -1006,7 +1007,7 @@ def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
     return out[mask]
 
 
-def qd_bind_torch_view(
+def _qd_bind_torch_view(
     value: qd.Tensor | qd.Field | qd.Ndarray, *, transpose: bool = False, required: bool = False
 ) -> torch.Tensor | None:
     """Bind the storage of a Quadrants array for batched copies, returning None when it has no view.
@@ -1025,7 +1026,7 @@ def qd_bind_torch_view(
         # Interleaved struct fields cannot be exported individually. Let Quadrants diagnose a required view.
         # FIXME: quadrants#970 - a 0-d scalar field also has no zero-copy view.
         if not required and not _can_zerocopy_field(
-            array, is_scalar=isinstance(array, ScalarField), is_ndarray=isinstance(array, qd.Ndarray)
+            array, is_scalar=isinstance(array, _ScalarField), is_ndarray=isinstance(array, qd.Ndarray)
         ):
             return None
         tensor = array.to_torch(copy=False)
@@ -1038,8 +1039,8 @@ def qd_bind_torch_view(
 # TODO: The fixed cost of each call dominates the getters reading small arrays, which a dedicated pass should cut down.
 def qd_to_torch(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: IndexType | None = None,
-    col_mask: IndexType | None = None,
+    row_mask: gs.typing.IndexType | None = None,
+    col_mask: gs.typing.IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -1061,7 +1062,7 @@ def qd_to_torch(
     if not gs.engine.state_change.maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
-    tensor = qd_bind_torch_view(value, transpose=transpose, required=copy is False)
+    tensor = _qd_bind_torch_view(value, transpose=transpose, required=copy is False)
     if tensor is None:
         if isinstance(value, qd.Tensor):
             value = value._impl
@@ -1084,8 +1085,8 @@ def qd_to_torch(
 
 def qd_to_numpy(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: IndexType | None = None,
-    col_mask: IndexType | None = None,
+    row_mask: gs.typing.IndexType | None = None,
+    col_mask: gs.typing.IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -1115,7 +1116,7 @@ def qd_to_numpy(
     key = weakref.ref(value)
     views = _NUMPY_VIEWS.find(key)
     if views is None:
-        tensor = qd_bind_torch_view(value, required=copy is False)
+        tensor = _qd_bind_torch_view(value, required=copy is False)
         if tensor is not None:
             # Numpy views are read-only. Only writes through torch views participate in change tracking.
             native = tensor.numpy()
@@ -1335,7 +1336,7 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     `torch.mps.synchronize()` once after a batch of writes, before the next quadrants kernel reads the values (see
     qd_zero_grad).
     """
-    view = qd_bind_torch_view(value)
+    view = _qd_bind_torch_view(value)
     if view is not None:
         if gs.backend == gs.metal:
             qd.sync()
@@ -1394,7 +1395,7 @@ class GradBuffers:
         for value in values:
             if value.has_grad():
                 grad = value.grad
-                view = qd_bind_torch_view(grad)
+                view = _qd_bind_torch_view(grad)
                 if view is None:
                     self.arrays.append(grad)
                 else:

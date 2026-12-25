@@ -42,7 +42,7 @@ from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recor
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import qd_bind_torch_view, qd_from_torch, qd_to_torch
+from genesis.utils.misc import _qd_bind_torch_view, qd_from_torch, qd_to_torch
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import Solver
@@ -439,7 +439,7 @@ class LaunchRecorder:
                             arrays_used.add(array_id)
                         if path in paths_written and (used_argument_paths is None or path in used_argument_paths):
                             # Bind storage once without refreshing the array or recording another launch.
-                            view = qd_bind_torch_view(array)
+                            view = _qd_bind_torch_view(array)
                             arrays_written.append((array_id, array if view is None else view))
                         if array.has_grad() and (
                             used_in_reverse
