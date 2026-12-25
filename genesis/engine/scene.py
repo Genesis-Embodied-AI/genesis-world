@@ -199,11 +199,6 @@ class Scene(BuildableMixin, RBC):
         scene's ``options`` here creates a scene from what that scene was created with.
     """
 
-    # Destruction also runs when construction stopped before a component was created.
-    _sim: "Simulator | None" = None
-    _visualizer: Visualizer | None = None
-    _recorder_manager: RecorderManager | None = None
-
     def __init__(
         self,
         sim_options: SimOptions | None = None,
@@ -264,12 +259,11 @@ class Scene(BuildableMixin, RBC):
 
         # description
         self._desc = SceneDescription(options=self.options)
-        self._recorder_manager = RecorderManager(self.options.sim.dt)
 
         # simulator, its components opting in the data of one another within the namespace of the scene (see Namespace)
         self._namespace = Namespace("scene")
         with namespace(self._namespace):
-            self._sim = Simulator(self, self._desc, self._recorder_manager)
+            self._sim = Simulator(scene=self, options=self.options)
         # The smoothed step rate the log reports, and the steps and stepping time of the sample being gathered
         self._step_rate_mean = RunningMean(alpha=self.options.profiling.FPS_tracker_alpha)
         self._n_sample_steps = 0
@@ -286,6 +280,9 @@ class Scene(BuildableMixin, RBC):
             viewer_options=self.options.viewer,
             renderer_options=self.options.renderer,
         )
+
+        # recorders
+        self._recorder_manager = RecorderManager(self._sim.dt)
 
         # emitters
         self._emitters = gs.List()
@@ -308,18 +305,18 @@ class Scene(BuildableMixin, RBC):
 
         # The recorders are the first to go, and a failure they raise leaves nothing of the scene alive behind it
         try:
-            if self._recorder_manager is not None and self._recorder_manager.is_recording:
+            if getattr(self, "_recorder_manager", None) is not None and self._recorder_manager.is_recording:
                 self.stop_recording()
         finally:
-            if self._recorder_manager is not None:
+            if getattr(self, "_recorder_manager", None) is not None:
                 self._recorder_manager.destroy()
             self._recorder_manager = None
 
-            if self._visualizer is not None:
+            if getattr(self, "_visualizer", None) is not None:
                 self._visualizer.destroy()
                 self._visualizer = None
 
-            if self._sim is not None:
+            if getattr(self, "_sim", None) is not None:
                 self._sim.destroy()
                 self._sim = None
                 # The opt-in requests of the namespace hold callables bound to the components of the simulator, and the
@@ -701,7 +698,10 @@ class Scene(BuildableMixin, RBC):
                 gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
             anchor = entity.links[options.link_idx_local]
         with namespace(self._namespace):
-            return self._sim.add_sensor(options, anchor)
+            sensor = self._sim.add_sensor(options, anchor)
+        if sensor.entity is not None:
+            sensor.entity._sensors.append(sensor)
+        return sensor
 
     @gs.assert_built
     def read_sensors(
@@ -1936,7 +1936,9 @@ class Scene(BuildableMixin, RBC):
         for sensor_desc in described.sensors:
             anchor = None if sensor_desc.anchor is None else sensor_desc.anchor.resolve(scene)
             with namespace(scene._namespace):
-                scene._sim.add_sensor(sensor_desc.options, anchor)
+                sensor = scene._sim.add_sensor(sensor_desc.options, anchor)
+            if sensor.entity is not None:
+                sensor.entity._sensors.append(sensor)
         return scene
 
     @gs.assert_built

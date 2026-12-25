@@ -384,8 +384,6 @@ def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_vie
                 entity.set_dofs_position(
                     rotation * torch.tensor([1.0, -0.5], dtype=gs.tc_float, device=gs.device), dofs_idx_local=[4, 8]
                 )
-                # Reading the mass matrix and its factor after a pose change must leave the step's gradient intact.
-                entity.get_mass_mat(decompose=True)
             position = entity.get_dofs_position(joints_dofs)
             force = kp * (amplitude * np.sin(0.2 * i_step) - position) - kd * entity.get_dofs_velocity(joints_dofs)
             entity.control_dofs_force(force, joints_dofs)

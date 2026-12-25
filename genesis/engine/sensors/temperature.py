@@ -467,26 +467,26 @@ def _func_temperature_rc_filter(
     temperature_info: TemperatureGridInfo,
 ):
     """Write raw ground-truth slot and apply first-order measured-branch RC thermal filter into timeline rings."""
-    timeline_depth = pipe_state.m_tl.shape[0]
+    tl_depth = pipe_state.m_tl.shape[0]
     for i_v, i_b in qd.ndrange(
         temperature_state.grid_temp.shape[0],
         temperature_state.grid_temp.shape[1],
         axes=qd.static(eoa(temperature_state.grid_temp)),
     ):
-        i_slot_timeline = counters.timeline_slot_idx[None]
-        i_slot_prev = (i_slot_timeline - 1 + timeline_depth) % timeline_depth
+        tl_idx = counters.tl_idx[None]
+        prev_idx = (tl_idx - 1 + tl_depth) % tl_depth
         T_gt = temperature_state.grid_temp[i_v, i_b]
-        pipe_state.gt_tl[i_slot_timeline, i_v, i_b] = T_gt
-        T_prev = pipe_state.m_tl[i_slot_prev, i_v, i_b]
+        pipe_state.gt_tl[tl_idx, i_v, i_b] = T_gt
+        T_prev = pipe_state.m_tl[prev_idx, i_v, i_b]
         alpha = temperature_info.voxels_alpha[i_v]
-        pipe_state.m_tl[i_slot_timeline, i_v, i_b] = T_prev + alpha * (T_gt - T_prev)
+        pipe_state.m_tl[tl_idx, i_v, i_b] = T_prev + alpha * (T_gt - T_prev)
 
 
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_temperature_post_fft_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     dt: float,
     ambient_temp: float,
     convection_coeff: float,
@@ -512,7 +512,7 @@ def _kernel_temperature_post_fft_graph(
     has_jitter: qd.template(),
 ):
     """Run contact heat, radiation/convection, optional RC filter, imperfections, rings, and delay as one graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=has_ret_ring)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_heat(
         dt, temperature_state, dyn_state, collider_state, attachment_info, temperature_info, eps, has_links_temp
     )

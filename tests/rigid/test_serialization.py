@@ -1424,69 +1424,62 @@ def test_trajectory_replay_across_backends(n_envs, checkpoint_scene, load_trajec
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer):
-    # A checkpoint must reproduce delayed IMU samples, probe calibration and the thermal grid's response exactly
-    scene = gs.Scene(
-        vis_options=gs.options.VisOptions(
-            debug=True,
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.2, -0.3, 0.2),
-            camera_lookat=(0.0, 0.0, 0.05),
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
+def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer, tol):
+    # Checkpointing a scene with stateful sensors (noisy/delayed IMU, resampled tactile probe, thermal grid with RC
+    # filter and per-link temperatures) reproduces measured readings bit-for-bit, survives cross-zerocopy round trips,
+    # supports partial-env set_state across differing ring cursors, and rejects non-checkpointable plugin arrays.
+    scene = gs.Scene(show_viewer=show_viewer)
+    scene.add_entity(gs.morphs.Plane())
     box = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.045),
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.045),
         ),
         name="box",
     )
     imu = box.add_sensor(
-        options=gs.sensors.IMU(
+        gs.sensors.IMU(
             history_length=3,
             delay=0.02,
             jitter=0.005,
             acc_noise=(0.1, 0.1, 0.1),
             acc_random_walk=(0.05, 0.05, 0.05),
-        ),
+        )
     )
     probe = box.add_sensor(
-        options=gs.sensors.ContactDepthProbe(
-            history_length=2,
+        gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, -0.05), (0.0, 0.0, 0.05)),
             probe_radius=0.02,
             probe_radius_noise=0.003,
             probe_gain_resample_range=(0.8, 1.2),
             dead_taxel_probability=0.5,
             dead_taxel_value_range=(0.0, 0.01),
-        ),
+            history_length=2,
+        )
     )
     temp = box.add_sensor(
-        options=gs.sensors.TemperatureGrid(
+        gs.sensors.TemperatureGrid(
+            grid_size=(2, 2, 1),
+            ambient_temperature=20.0,
+            sensor_time_constant=0.05,
+            simulate_all_link_temperatures=True,
+            default_properties=gs.sensors.TemperatureProperties(
+                base_temperature=20.0,
+                conductivity=200.0,
+                density=2000.0,
+                specific_heat=1.0,
+                emissivity=0.5,
+            ),
             properties_dict={
                 gs.indices.Entity.named("box"): gs.sensors.TemperatureProperties(
                     base_temperature=80.0,
                     conductivity=200.0,
                     density=2000.0,
+                    specific_heat=1.0,
                     emissivity=0.5,
                 ),
             },
-            default_properties=gs.sensors.TemperatureProperties(
-                base_temperature=20.0,
-                conductivity=200.0,
-                density=2000.0,
-                emissivity=0.5,
-            ),
-            ambient_temperature=20.0,
-            simulate_all_link_temperatures=True,
-            grid_size=(2, 2, 1),
-            sensor_time_constant=0.05,
-        ),
+        )
     )
     scene.build(n_envs=n_envs)
 
@@ -1500,6 +1493,8 @@ def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer):
     scene_bytes = pickle.dumps(scene)
     checkpoint_path = tmp_path / f"sensors{TRAJECTORY_FORMAT}"
     scene.save_checkpoint(checkpoint_path)
+    imu_state_4 = imu._array.get_state()
+    imu_read_4 = imu.read()
 
     for _ in range(3):
         scene.step()
@@ -1508,31 +1503,51 @@ def test_sensor_checkpoint_roundtrip(n_envs, tmp_path, show_viewer):
     expected_temp = temp.read()
     expected_links_temp = temp.link_temperatures
 
-    # Change the model as well as the state. Resume after a copy, then restore the copy with zero-copy enabled.
-    # Pickle and file checkpoints also rebuild the sensors from the scene description.
+    # Restore via __setstate__ after mutating INFO and resetting, then step 3 times: measured readings match bit-for-bit
     imu.set_bias(5.0)
     scene.reset()
-    with gs.use_zerocopy.disabled():
-        scene.__setstate__(checkpoint)
-        copied = scene.__getstate__()
-    for resumed, saved in (
-        (scene, None),
-        (scene, copied),
-        (pickle.loads(scene_bytes), None),
-        (gs.Scene.load_checkpoint(checkpoint_path, show_viewer=show_viewer), None),
-    ):
-        if saved is not None:
-            resumed.reset()
-            resumed.__setstate__(saved)
-        assert [type(sensor) for sensor in resumed.sensors] == [type(sensor) for sensor in scene.sensors]
+    scene.__setstate__(checkpoint)
+    for _ in range(3):
+        scene.step()
+    for actual, expected in zip(imu.read(), expected_imu):
+        assert_equal(actual, expected)
+    assert_equal(probe.read(), expected_probe)
+    assert_equal(temp.read(), expected_temp)
+    assert_equal(temp.link_temperatures, expected_links_temp)
+
+    # Pickle and file checkpoint both recreate sensors from SceneDescription and resume bit-for-bit
+    for resumed in (pickle.loads(scene_bytes), gs.Scene.load_checkpoint(checkpoint_path, show_viewer=show_viewer)):
+        assert [type(s) for s in resumed.sensors] == [type(s) for s in scene.sensors]
         for _ in range(3):
             resumed.step()
         resumed_imu, resumed_probe, resumed_temp = resumed.sensors
-        for actual, expected in zip(resumed_imu.read(), expected_imu, strict=True):
+        for actual, expected in zip(resumed_imu.read(), expected_imu):
             assert_equal(actual, expected)
         assert_equal(resumed_probe.read(), expected_probe)
         assert_equal(resumed_temp.read(), expected_temp)
         assert_equal(resumed_temp.link_temperatures, expected_links_temp)
+
+    # Cross-mode zero-copy round-trip: a checkpoint saved with zero-copy disabled restores cleanly with zero-copy on
+    with gs.use_zerocopy.disabled():
+        scene.__setstate__(checkpoint)
+        no_zc_checkpoint = scene.__getstate__()
+    scene.reset()
+    scene.__setstate__(no_zc_checkpoint)
+    for _ in range(3):
+        scene.step()
+    for actual, expected in zip(imu.read(), expected_imu):
+        assert_equal(actual, expected)
+    assert_equal(probe.read(), expected_probe)
+    assert_equal(temp.read(), expected_temp)
+
+    # Partial-env set_state across differing ring cursors restores env 0's history while preserving env 1 untouched
+    if n_envs > 1:
+        imu_read_7 = imu.read()
+        imu._array.set_state(imu_state_4, envs_idx=[0])
+        restored = imu.read()
+        for leaf_restored, leaf_4, leaf_7 in zip(restored, imu_read_4, imu_read_7):
+            assert_equal(leaf_restored[0], leaf_4[0])
+            assert_equal(leaf_restored[1], leaf_7[1])
 
 
 @pytest.mark.required

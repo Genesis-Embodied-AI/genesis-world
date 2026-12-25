@@ -157,12 +157,12 @@ def _func_finalize_contact_field(
         contact_state.count.shape[0], contact_state.count.shape[1], axes=qd.static(eoa(contact_state.count))
     ):
         rng_step = counters.rng_step[i_b]
-        i_slot_timeline = counters.timeline_slot_idx[None]
-        i_slot_return = counters.return_slot_idx[None]
-        return_depth = bool_state.m_ring.shape[0]
+        tl_idx = counters.tl_idx[None]
+        ret_idx = counters.ret_idx[None]
+        ret_depth = bool_state.m_ring.shape[0]
         v_gt = contact_state.count[i_s, i_b]
-        pipe_state.gt_tl[i_slot_timeline, i_s, i_b] = v_gt
-        pipe_state.m_tl[i_slot_timeline, i_s, i_b] = v_gt
+        pipe_state.gt_tl[tl_idx, i_s, i_b] = v_gt
+        pipe_state.m_tl[tl_idx, i_s, i_b] = v_gt
         v_m = func_apply_field_imperfections(
             0,
             i_s,
@@ -181,13 +181,13 @@ def _func_finalize_contact_field(
         thresh = contact_info.thresholds[i_s]
         b_gt = v_gt > thresh
         b_m = v_m > thresh
-        bool_state.gt_ring[i_slot_return, i_s, i_b] = b_gt
-        bool_state.m_ring[i_slot_return, i_s, i_b] = b_m
+        bool_state.gt_ring[ret_idx, i_s, i_b] = b_gt
+        bool_state.m_ring[ret_idx, i_s, i_b] = b_m
         if qd.static(has_delay or has_jitter):
-            i_slot_delayed = func_sample_delay_slot(
-                i_s, i_b, i_slot_return, return_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
+            i_slot = func_sample_delay_slot(
+                i_s, i_b, ret_idx, ret_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
             )
-            bool_state.output[i_s, i_b] = bool_state.m_ring[i_slot_delayed, i_s, i_b]
+            bool_state.output[i_s, i_b] = bool_state.m_ring[i_slot, i_s, i_b]
         else:
             bool_state.output[i_s, i_b] = b_m
 
@@ -195,8 +195,8 @@ def _func_finalize_contact_field(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_contact_step_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     contact_state: ContactState,
     pipe_state: ScalarFieldPipelineState,
     bool_state: BoolFieldPipelineState,
@@ -216,7 +216,7 @@ def _kernel_contact_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full Contact sensor step (counting, imperfections, thresholding, rings, delay) as one compute graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=True)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=True)
     _func_update_contact_raw_data(contact_state, collider_state, contact_info, filter_info, has_any_filter)
     _func_finalize_contact_field(
         rng_seed,
@@ -315,12 +315,12 @@ def _func_finalize_contact_force_field(
         axes=qd.static(eoa(contact_force_state.force)),
     ):
         rng_step = counters.rng_step[i_b]
-        i_slot_timeline = counters.timeline_slot_idx[None]
-        i_slot_return = counters.return_slot_idx[None]
-        return_depth = pipe_state.m_ring.shape[0]
+        tl_idx = counters.tl_idx[None]
+        ret_idx = counters.ret_idx[None]
+        ret_depth = pipe_state.m_ring.shape[0]
         v_gt = contact_force_state.force[i_s, i_b]
-        pipe_state.gt_tl[i_slot_timeline, i_s, i_b] = v_gt
-        pipe_state.m_tl[i_slot_timeline, i_s, i_b] = v_gt
+        pipe_state.gt_tl[tl_idx, i_s, i_b] = v_gt
+        pipe_state.m_tl[tl_idx, i_s, i_b] = v_gt
         v_m = func_apply_field_imperfections(
             0,
             i_s,
@@ -340,13 +340,13 @@ def _func_finalize_contact_force_field(
         max_f = force_info.max_force[i_s]
         v_gt_p = _func_clamp_deadband(v_gt, min_f, max_f)
         v_m_p = _func_clamp_deadband(v_m, min_f, max_f)
-        pipe_state.gt_ring[i_slot_return, i_s, i_b] = v_gt_p
-        pipe_state.m_ring[i_slot_return, i_s, i_b] = v_m_p
+        pipe_state.gt_ring[ret_idx, i_s, i_b] = v_gt_p
+        pipe_state.m_ring[ret_idx, i_s, i_b] = v_m_p
         if qd.static(has_delay or has_jitter):
-            i_slot_delayed = func_sample_delay_slot(
-                i_s, i_b, i_slot_return, return_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
+            i_slot = func_sample_delay_slot(
+                i_s, i_b, ret_idx, ret_depth, rng_seed, rng_step, delay_info, has_jitter=has_jitter
             )
-            pipe_state.output[i_s, i_b] = pipe_state.m_ring[i_slot_delayed, i_s, i_b]
+            pipe_state.output[i_s, i_b] = pipe_state.m_ring[i_slot, i_s, i_b]
         else:
             pipe_state.output[i_s, i_b] = v_m_p
 
@@ -354,8 +354,8 @@ def _func_finalize_contact_force_field(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_contact_force_step_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     contact_force_state: ContactForceState,
     pipe_state: Vec3FieldPipelineState,
     imp_data: Vec3ImperfectionData,
@@ -376,7 +376,7 @@ def _kernel_contact_force_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full ContactForce step (force sum, imperfections, clamp/deadband, rings, delay) as one compute graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=True)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=True)
     _func_update_contact_force_raw_data(
         contact_force_state, dyn_state, collider_state, attachment_info, filter_info, has_any_filter
     )
@@ -404,24 +404,31 @@ class ContactFilterArrayMixin:
 
     ``filter_links_idx`` is a ``(n_sensors, max_num_filter_links)`` table; each sensor's row lists its filter links,
     unused slots (and rows for sensors with no filter) are ``-1`` so a kernel can scan every column unconditionally.
-    Without a filter on any sensor, the kernels skip the per-contact comparison.
+    ``filtered_sensor_idx`` lists the rows that declared a filter, letting the aggregation-path sensors (Contact,
+    ContactForce) skip the per-contact comparison for the unfiltered majority.
     """
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        rows = [
-            _resolve_link_selectors(self.solver, sensor.entity, sensor.options.filter_link_idx)
-            for sensor in self._sensors
-        ]
-        self.has_any_filter = any(rows)
-        max_cols = max(1, max(map(len, rows)))
+        solver = self._sim.rigid_solver
+        rows: list[tuple[int, ...]] = []
+        filtered_sensors: list[int] = []
+        for i_s, sensor in enumerate(self._sensors):
+            filtered_links_idx = _resolve_link_selectors(solver, sensor.entity, sensor.options.filter_link_idx)
+            rows.append(filtered_links_idx)
+            if filtered_links_idx:
+                filtered_sensors.append(i_s)
+
+        max_cols = max((len(row) for row in rows), default=0)
+        max_cols = max(max_cols, 1)
         table_np = np.full((self.n_sensors, max_cols), -1, dtype=gs.np_int)
         for i_s, row in enumerate(rows):
             if row:
                 table_np[i_s, : len(row)] = row
         self.filter_info = ContactFilterInfo(sizes={"sensors": self.n_sensors, "filter_links": max_cols})
         self.filter_info.filter_links_idx.from_numpy(table_np)
+        self.has_any_filter: bool = bool(filtered_sensors)
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -439,9 +446,9 @@ class ContactSensorArray(ContactFilterArrayMixin, SimpleSensorArray[ContactSenso
         return (self.contact_state.count,), (None,), (None,)
 
     def build(self, n_envs: int) -> None:
-        self.solver: "RigidSolver" = self._sensors[0].entity.solver
         super().build(n_envs)
 
+        self.solver: "RigidSolver" = self._sim.rigid_solver
         self.contact_info = ContactInfo(sizes={"sensors": self.n_sensors})
         self.contact_info.links_idx.from_numpy(np.array([sensor.link_idx for sensor in self._sensors], dtype=gs.np_int))
         self.contact_info.thresholds.from_numpy(

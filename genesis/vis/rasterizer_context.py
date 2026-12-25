@@ -943,9 +943,8 @@ class RasterizerContext(BuildableMixin):
         # The layers are set on the host, which reads the variant of each rendered environment once
         variants_idx = tensor_to_array(texture.variants_idx[self._rendered_envs_t])
         is_batched = variants_idx < 0
-        envs_mask = record.envs
-        is_written = is_batched if envs_mask is None else is_batched & tensor_to_array(envs_mask[self._rendered_envs_t])
-        envs_pos_written = np.flatnonzero(is_written)
+        envs_is_reached = True if record.envs is None else tensor_to_array(record.envs[self._rendered_envs_t])
+        envs_pos_written = np.flatnonzero(is_batched & envs_is_reached)
         if envs_pos_written.size > 0:
             images = tensor_to_array(texture.batched[self._rendered_envs_t[envs_pos_written]])
             binding.texture_array.set_layers(n_variants + envs_pos_written, images)

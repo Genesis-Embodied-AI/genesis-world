@@ -140,8 +140,8 @@ def _kernel_update_imu_raw_data(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_imu_step_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     imu_state: IMUState,
     acc_pipe: Vec3FieldPipelineState,
     gyro_pipe: Vec3FieldPipelineState,
@@ -166,7 +166,7 @@ def _kernel_imu_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full IMU step (kinematics, alignment, readout imperfections, rings, and delay) as one compute graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=has_ret_ring)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_update_imu_raw_data(imu_state, dyn_state, rigid_info, attachment_info, imu_info, has_align=has_align)
     func_finalize_float_field(
         0,

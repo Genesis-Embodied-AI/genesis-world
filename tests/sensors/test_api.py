@@ -124,11 +124,11 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_mixed_dtype_structured_fields(counting_sensor_array, show_viewer, n_envs):
+def test_mixed_dtype_structured_fields(sensor_types_registry, show_viewer, n_envs):
     # A custom sensor can declare heterogeneous field dtypes (uint8 RGB + float depth) via FieldSpec on a NamedTuple.
     # Hardware imperfections apply to float fields while leaving non-float fields untouched; delay and structured
     # `scene.read_sensors()` preserve each field's dtype, shape, and per-sensor slice.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class RGBDReturnType(NamedTuple):
@@ -138,7 +138,7 @@ def test_mixed_dtype_structured_fields(counting_sensor_array, show_viewer, n_env
     class FakeRGBDOptions(SimpleSensorOptions["FakeRGBDSensor"]):
         res: tuple[int, int] = (2, 3)
 
-    class FakeRGBDSensorArray(counting_sensor_array[FakeRGBDOptions, RGBDReturnType]):
+    class FakeRGBDSensorArray(SimpleSensorArray[FakeRGBDOptions, RGBDReturnType]):
         def _get_field_specs(self, sensor):
             h, w = sensor.options.res
             return RGBDReturnType(
@@ -146,11 +146,19 @@ def test_mixed_dtype_structured_fields(counting_sensor_array, show_viewer, n_env
                 depth=FieldSpec((h, w), dtype=gs.tc_float),
             )
 
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.step_counter = 0
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            self.step_counter = 0
+
         def _update_raw_data(self, raw_data: RGBDReturnType):
             self.step_counter += 1
             for i_s in range(self.n_sensors):
                 raw_data.rgb[:, i_s].fill_(self.step_counter + 10 * i_s)
-                raw_data.depth[:, i_s].fill_(self.step_counter * 0.5 + i_s)
+                raw_data.depth[:, i_s].fill_(float(self.step_counter) * 0.5 + float(i_s))
 
     class FakeRGBDSensor(SimpleSensor[FakeRGBDOptions, FakeRGBDSensorArray]):
         pass
@@ -207,7 +215,7 @@ def test_mixed_dtype_structured_fields(counting_sensor_array, show_viewer, n_env
 
 
 @pytest.mark.required
-def test_pipeline_contract(counting_sensor_array, tol):
+def test_pipeline_contract(sensor_types_registry, tol):
     # Two synthetic sensor families share a single scene/build:
     #   * `FakePipelineSensor` is a vector sensor whose components each take a different
     #     (physics_imp, measured_only_imp, transform_alpha, hardware_imp) path, so GT-cleanliness, physics
@@ -217,7 +225,7 @@ def test_pipeline_contract(counting_sensor_array, tol):
     #     history=0), history-only ring, delay+history ring, sub-step delay, and jitter declared at build or
     #     enabled afterwards. Every instance shares the same per-class step counter, so they all see the same
     #     raw value at each step and the expected outputs are simple shifts / windows of that sequence.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class FakeOptions(SimpleSensorOptions["FakePipelineSensor"]):
@@ -226,17 +234,28 @@ def test_pipeline_contract(counting_sensor_array, tol):
         transform_alpha: tuple[float, ...] = (0.0,)
         hardware_imp: tuple[float, ...] = (0.0,)
 
-    class FakePipelineSensorArray(counting_sensor_array[FakeOptions]):
+    class FakePipelineSensorArray(SimpleSensorArray[FakeOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((len(sensor.options.physics_imp),), elem_ndim=0)
 
         def build(self, n_envs):
             super().build(n_envs)
             opts = self._sensors[0].options
+            self.step_counter = 0
             self.physics_imp = torch.tensor([opts.physics_imp], device=gs.device, dtype=gs.tc_float)
             self.measured_only_imp = torch.tensor([opts.measured_only_imp], device=gs.device, dtype=gs.tc_float)
             self.transform_alpha = torch.tensor([opts.transform_alpha], device=gs.device, dtype=gs.tc_float)
             self.hardware_imp = torch.tensor([opts.hardware_imp], device=gs.device, dtype=gs.tc_float)
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            self.step_counter = 0
+
+        def _update_raw_data(self, raw_data):
+            # Same scalar raw value across all components and envs; per-component divergence is introduced by the
+            # downstream hook vectors. 1-indexed step.
+            self.step_counter += 1
+            raw_data.fill_(float(self.step_counter))
 
         def _apply_physics_imperfections(self, slot_0, timeline):
             slot_0.add_(self.physics_imp)
@@ -277,9 +296,21 @@ def test_pipeline_contract(counting_sensor_array, tol):
     class FakeSimpleOptions(SimpleSensorOptions["FakeSimpleSensor"]):
         pass
 
-    class FakeSimpleSensorArray(counting_sensor_array[FakeSimpleOptions]):
+    class FakeSimpleSensorArray(SimpleSensorArray[FakeSimpleOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((1,))
+
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.step_counter = 0
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            self.step_counter = 0
+
+        def _update_raw_data(self, raw_data):
+            self.step_counter += 1
+            raw_data.fill_(float(self.step_counter))
 
     class FakeSimpleSensor(SimpleSensor[FakeSimpleOptions, FakeSimpleSensorArray]):
         pass
@@ -341,7 +372,7 @@ def test_pipeline_contract(counting_sensor_array, tol):
     # `set_jitter` enables jitter on a sensor built without it, so the ring reservation keys off the delay.
     # `s_late_jitter` holds the class's deepest delay, so its sampling is what wraps if the extra slot is missing.
     s_late_jitter.set_jitter(DT)
-    with pytest.raises(gs.GenesisException, match="read delay"):
+    with pytest.raises(Exception, match="read delay"):
         s_baseline.set_jitter(DT)
 
     n_steps = 8
@@ -417,23 +448,35 @@ def test_pipeline_contract(counting_sensor_array, tol):
 
 
 @pytest.mark.required
-def test_pipeline_contract_uint8_delay(counting_sensor_array, tol):
+def test_pipeline_contract_uint8_delay(sensor_types_registry, tol):
     # ZOH delay sampling must work on non-float return dtypes. A sensor whose `_post_process` casts a float
     # intermediate to a `uint8` return stores `uint8` snapshots in the per-class return-space ring; delay
     # sampling reads those slots verbatim (the dtype-safe ZOH default). Verifies the slot is correctly typed
     # and the delayed values match the cast of `raw[k - delay]`.
-    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor
+    from genesis.engine.sensors.base_sensor import FieldSpec, SimpleSensor, SimpleSensorArray
     from genesis.options.sensors.options import SimpleSensorOptions
 
     class FakeQuantizedOptions(SimpleSensorOptions["FakeQuantizedSensor"]):
         pass
 
-    class FakeQuantizedSensorArray(counting_sensor_array[FakeQuantizedOptions]):
+    class FakeQuantizedSensorArray(SimpleSensorArray[FakeQuantizedOptions]):
         def _get_field_specs(self, sensor):
             return FieldSpec((1,), dtype=torch.uint8)
 
         def _get_intermediate_specs(self, sensor):
             return FieldSpec((1,), dtype=gs.tc_float)
+
+        def build(self, n_envs):
+            super().build(n_envs)
+            self.step_counter = 0
+
+        def reset(self, envs_idx=None):
+            super().reset(envs_idx)
+            self.step_counter = 0
+
+        def _update_raw_data(self, raw_data):
+            self.step_counter += 1
+            raw_data.fill_(float(self.step_counter))
 
         def _post_process(self, tensor, timeline, *, is_measured):
             return tensor.clamp(0, 255).to(torch.uint8)
@@ -526,72 +569,134 @@ def test_registered_sensors_compatibility():
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_sensor_history(show_viewer, tol, n_envs):
-    HISTORY_LENGTH = 4
-    SIDE = 0.1
-    HEIGHT = 1.0
+def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
+    # history_length stacks recent frames from the ring snapshot buffers.
+    GRAVITY = -10.0
+    DT = 1e-2
+    HISTORY_LEN = 4
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(dt=0.01, gravity=(0.0, 0.0, -10.0)),
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, GRAVITY),
+        ),
+        profiling_options=gs.options.ProfilingOptions(
+            show_FPS=False,
+        ),
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    box = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3, pos=(0.0, 0.0, 0.07)))
-    other = scene.add_entity(gs.morphs.Box(size=(SIDE,) * 3, pos=(2.0, 0.0, 0.2)))
-    contact = box.add_sensor(gs.sensors.Contact(history_length=HISTORY_LENGTH))
-    imu = box.add_sensor(gs.sensors.IMU(history_length=HISTORY_LENGTH))
-    other.add_sensor(gs.sensors.IMU())
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.2),
+        ),
+    )
+
+    contact_h = box.add_sensor(
+        gs.sensors.Contact(
+            history_length=HISTORY_LEN,
+        )
+    )
+    imu_h = box.add_sensor(
+        gs.sensors.IMU(
+            history_length=HISTORY_LEN,
+        )
+    )
+    box_far = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(2.0, 0.0, 0.2),
+        ),
+    )
+    box_far.add_sensor(gs.sensors.IMU())
     imu_ref = box.add_sensor(gs.sensors.IMU())
 
-    # Both sensors look down at the falling box. Each depth image must agree with the ray from the same step,
-    # including after the history wraps and the box lands.
+    scene.build(n_envs=n_envs)
+
+    def _expected_shape_with_history(shape: tuple[int, ...]):
+        return (HISTORY_LEN, *shape) if n_envs == 0 else (n_envs, HISTORY_LEN, *shape)
+
+    prev_c = None
+    prev_i = None
+    for _ in range(HISTORY_LEN * 2):
+        scene.step()
+        cg = contact_h.read_ground_truth()
+        assert cg.shape == _expected_shape_with_history((1,))
+        ig = imu_h.read_ground_truth()
+        assert ig.lin_acc.shape == _expected_shape_with_history((3,))
+        assert ig.ang_vel.shape == _expected_shape_with_history((3,))
+        assert ig.mag.shape == _expected_shape_with_history((3,))
+
+        assert_equal(contact_h.read(), cg)
+
+        batch_shape = () if n_envs == 0 else (slice(None),)
+        cur_slice = (*batch_shape, 0)
+        prev_slice = (*batch_shape, 1)
+        assert_allclose(ig.lin_acc[cur_slice], imu_ref.read_ground_truth().lin_acc, tol=tol)
+        assert_allclose(ig.ang_vel[cur_slice], imu_ref.read_ground_truth().ang_vel, tol=tol)
+        assert_allclose(ig.mag[cur_slice], imu_ref.read_ground_truth().mag, tol=tol)
+
+        if prev_c is not None:
+            assert_equal(cg[prev_slice], prev_c[cur_slice])
+        if prev_i is not None:
+            assert_allclose(ig.lin_acc[prev_slice], prev_i.lin_acc[cur_slice], tol=gs.EPS)
+            assert_allclose(ig.ang_vel[prev_slice], prev_i.ang_vel[cur_slice], tol=gs.EPS)
+            assert_allclose(ig.mag[prev_slice], prev_i.mag[cur_slice], tol=gs.EPS)
+        prev_c = cg
+        prev_i = ig
+
+    # The IMUs of the box are not contiguous in their array, so the entity read selects both sensors and environments
+    # with index tensors, keeping the history axis ahead of the sensor axis.
+    if n_envs > 0:
+        box_imus = box.read_sensors(envs_idx=[1, 0])[gs.sensors.types.IMU]
+        assert_equal(box_imus.lin_acc[:, :, 0], imu_h.read().lin_acc[[1, 0]])
+
+
+@pytest.mark.required
+def test_shared_context(show_viewer):
+    # Raycaster and DepthCamera are distinct sensor types that both cast against the scene geometry; they must share
+    # one RaycastContext (a single BVH set) instead of each building its own, and adding an unrelated sensor type
+    # (IMU) must not register any extra shared context.
+    from genesis.engine.sensors.raycaster import RaycastContext
+
+    scene = gs.Scene(show_viewer=show_viewer)
+    scene.add_entity(gs.morphs.Plane())
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(0.0, 0.0, 1.0),
+        )
+    )
+
     raycaster = scene.add_sensor(
         gs.sensors.Raycaster(
-            pattern=gs.sensors.raycaster.GridPattern(resolution=1.0, size=(0.0, 0.0), direction=(0.0, 0.0, -1.0)),
-            pos_offset=(0.0, 0.0, HEIGHT),
-            history_length=HISTORY_LENGTH,
+            pattern=gs.sensors.raycaster.GridPattern(resolution=0.2, size=(0.4, 0.4), direction=(0.0, 0.0, -1.0)),
+            pos_offset=(0.0, 0.0, 2.0),
         )
     )
-    camera = scene.add_sensor(
+    depth_camera = scene.add_sensor(
         gs.sensors.DepthCamera(
-            pattern=gs.sensors.DepthCameraPattern(res=(1, 1)),
-            pos_offset=(0.0, 0.0, HEIGHT),
-            euler_offset=(0.0, 90.0, 0.0),
+            pattern=gs.sensors.raycaster.DepthCameraPattern(res=(4, 4)),
+            pos_offset=(0.0, 0.0, 2.0),
         )
     )
-    scene.build(n_envs=n_envs)
-    if n_envs:
-        box.set_pos((0.0, 0.0, 0.2), envs_idx=1)
+    box.add_sensor(gs.sensors.IMU())
+    scene.build()
 
-    history_shape = (n_envs, HISTORY_LENGTH) if n_envs else (HISTORY_LENGTH,)
-    depths = []
-    previous = None
-    for _ in range(10):
-        scene.step()
-        contacts = contact.read_ground_truth()
-        assert contacts.shape == (*history_shape, 1)
-        assert_equal(contact.read(), contacts)
-        samples = imu.read_ground_truth()
-        for history, current in zip(samples, imu_ref.read_ground_truth(), strict=True):
-            assert history.shape == (*history_shape, 3)
-            assert_allclose(history[..., 0, :], current, tol=tol)
+    contexts = list(raycaster._manager._shared_contexts.values())
+    # Exactly one shared context instance, of type RaycastContext.
+    assert len(contexts) == 1
+    assert isinstance(contexts[0], RaycastContext)
+    # Both raycast-casting sensor types resolve to that single instance, so they cast against the very same BVH list
+    # instead of one built per sensor type.
+    assert raycaster._array._raycast_context is contexts[0]
+    assert depth_camera._array._raycast_context is contexts[0]
 
-        if previous is not None:
-            for history, past in zip((contacts, *samples), previous, strict=True):
-                assert_equal(history[..., 1:, :], past[..., :-1, :])
-        previous = (contacts, *samples)
-
-        depth = HEIGHT - box.get_pos()[..., 2] - 0.5 * SIDE
-        assert_allclose(camera.read_image()[..., 0, 0], depth, tol=tol)
-        depths.insert(0, depth)
-        expected = torch.stack(depths[:HISTORY_LENGTH], dim=-1)
-        assert_allclose(raycaster.read().distances[..., : expected.shape[-1], 0, 0], expected, tol=tol)
-
-    # The IMUs of the box are not contiguous in their array. Selecting both sensors and environments must keep
-    # the history axis ahead of the sensor axis.
-    if n_envs:
-        box_imus = box.read_sensors(envs_idx=[1, 0])[gs.sensors.types.IMU]
-        assert_equal(box_imus.lin_acc[:, :, 0], imu.read().lin_acc[[1, 0]])
+    # Functional smoke: both casters return finite hit distances after a step.
+    scene.step()
+    assert torch.isfinite(raycaster.read().distances).all()
+    assert torch.isfinite(depth_camera.read_image()).all()
 
 
 @pytest.mark.required

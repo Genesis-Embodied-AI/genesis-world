@@ -193,6 +193,7 @@ class ProbeSensorArrayMixin:
 
     def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
+        envs_mask = indices_to_mask(envs_idx)
         # Resample per-(env, probe) gain for probes whose sensor configured a resample range
         if self.has_any_gain_resample and self.total_n_probes > 0:
             sub = qd_to_torch(self.probes_info.gains, envs_idx, keepdim=False, transpose=True)
@@ -200,11 +201,14 @@ class ProbeSensorArrayMixin:
                 torch.rand_like(sub) * (self.probe_gain_resample_high - self.probe_gain_resample_low)
                 + self.probe_gain_resample_low
             )
-            gains = torch.where(self.probe_has_gain_resample, new_gain, sub)
-            self._set_field(gains, self.probes_info.gains, None, envs_idx)
+            self._write_qd_field(
+                torch.where(self.probe_has_gain_resample, new_gain, sub), self.probes_info.gains, None, envs_idx
+            )
+            if gs.use_zerocopy and gs.backend == gs.metal:
+                torch.mps.synchronize()
+            self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
         # Resample dead mask + values per env for affected probes.
         if self.has_any_dead_taxel and self.dead_taxel_mask.numel() > 0:
-            envs_mask = indices_to_mask(envs_idx)
             sub_mask = self.dead_taxel_mask[envs_mask]
             rolls = torch.rand(sub_mask.shape, device=gs.device, dtype=gs.tc_float)
             self.dead_taxel_mask[envs_mask] = rolls < self.dead_taxel_probability
@@ -213,18 +217,6 @@ class ProbeSensorArrayMixin:
                 uniforms * (self.dead_taxel_value_high - self.dead_taxel_value_low) + self.dead_taxel_value_low
             )
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
-
-    def _read_probe_timelines(
-        self, ground_truth: torch.Tensor | tuple[torch.Tensor, ...], measured: torch.Tensor | tuple[torch.Tensor, ...]
-    ) -> None:
-        """Make both slots written by the probe kernel available to the Torch transforms."""
-        if gs.use_zerocopy:
-            if gs.backend == gs.metal:
-                qd.sync()
-            return
-        for fields, values in ((self._gt_tl_raws, ground_truth), (self._m_tl_raws, measured)):
-            for raw, value in zip(fields, self._unwrap(values), strict=True):
-                value.copy_(qd_to_torch(raw, None, self._tl_cursor.idx, keepdim=False, transpose=True))
 
     def _resolve_probes_sel(self, resolved_sensors: tuple[int, ...]) -> tuple[slice | list[int], int]:
         sel, total = _select_layout_elems(self._intermediate_layouts[0], resolved_sensors)
@@ -248,7 +240,7 @@ class ProbeSensorArrayMixin:
                 value = t.reshape((t.shape[0], total_sel))
             else:
                 gs.raise_exception(f"set_probe_gain expected {total_sel} values, got {t.numel()}.")
-        self._set_field(value, self.probes_info.gains, probe_sel, envs_idx)
+        self._set_field(value, self.probes_info.gains, envs_idx=envs_idx, col_idx=probe_sel)
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self.has_any_probe_gain = True
 

@@ -430,16 +430,16 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
-        terrain = None
         terrain_hf_shape = (1, 1)
         terrain_aabb_min = terrain_aabb_max = (0.0, 0.0, 0.0)
-        if self.collider_config.has_terrain:
-            terrain = next(geom.entity for geom in self._solver.geoms if geom.type == gs.GEOM_TYPE.TERRAIN)
-            terrain_hf = terrain.terrain_hf
-            terrain_hf_shape = terrain_hf.shape
-            xy_scale = terrain.terrain_scale[0]
-            terrain_aabb_min = (0.0, 0.0, terrain_hf.min() - 1.0)
-            terrain_aabb_max = (terrain_hf_shape[0] * xy_scale, terrain_hf_shape[1] * xy_scale, terrain_hf.max())
+        for geom in self._solver.geoms:
+            if geom.type == gs.GEOM_TYPE.TERRAIN:
+                terrain_hf = geom.entity.terrain_hf
+                terrain_hf_shape = terrain_hf.shape
+                xy_scale = geom.entity.terrain_scale[0]
+                terrain_aabb_min = (0.0, 0.0, terrain_hf.min() - 1.0)
+                terrain_aabb_max = (terrain_hf_shape[0] * xy_scale, terrain_hf_shape[1] * xy_scale, terrain_hf.max())
+                break
 
         nonconvex_data = self._nonconvex_data
 
@@ -478,10 +478,7 @@ class Collider:
                 PRUNE_DEEP_PENETRATION_RATIO=self._prune_deep_penetration_ratio,
             ),
         )
-        if self._n_valid_geom_pairs:
-            self.collider_info.geom_pair_idx.from_numpy(self._geom_pair_idx)
-        else:
-            self.collider_info.geom_pair_idx.fill(-1)
+        self._init_geom_pair_idx(self._geom_pair_idx)
         self.collider_info.link_pair_idx.from_numpy(link_pair_idx)
 
         # The box of every link in its own frame, bounding the boxes of its geoms, whose pose in the link is fixed
@@ -520,10 +517,7 @@ class Collider:
             if len(nonconvex_data.large_faces_idx) > 0:
                 mesh_pn.large_faces_idx.from_numpy(nonconvex_data.large_faces_idx)
             self.collider_info.valid_pairs_nonconvex_flags.from_numpy(nonconvex_data.valid_pairs_flags)
-        if terrain is not None:
-            self.collider_info.terrain_hf.from_numpy(terrain.terrain_hf)
-            self.collider_info.terrain_shape.from_numpy(np.array(terrain_hf_shape, dtype=gs.np_int))
-            self.collider_info.terrain_scale.from_numpy(terrain.terrain_scale)
+        self._init_terrain_state()
 
         # The cooperative kernel, a warp or a block of warps per env (see func_clamp_prune_contacts_coop), beats the
         # kernel of one thread per env only while the GPU keeps spare occupancy: past half the cores in envs, the launch
@@ -1150,6 +1144,29 @@ class Collider:
             valid_pairs_flags=valid_pairs_flags,
         )
 
+    def _init_geom_pair_idx(self, geom_pair_idx):
+        if self._n_valid_geom_pairs == 0:
+            self.collider_info.geom_pair_idx.fill(-1)
+            return
+        self.collider_info.geom_pair_idx.from_numpy(geom_pair_idx)
+
+    def _init_terrain_state(self):
+        if self.collider_config.has_terrain:
+            solver = self._solver
+            links_idx = solver.dyn_info.geoms.link_idx.to_numpy()[
+                solver.dyn_info.geoms.type.to_numpy() == gs.GEOM_TYPE.TERRAIN
+            ]
+            entity_idx = solver.dyn_info.links.entity_idx.to_numpy()[links_idx[0]]
+            if isinstance(entity_idx, np.ndarray):
+                entity_idx = entity_idx[0]
+            entity = solver._entities[entity_idx]
+
+            terrain_shape = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
+
+            self.collider_info.terrain_hf.from_numpy(entity.terrain_hf)
+            self.collider_info.terrain_shape.from_numpy(terrain_shape)
+            self.collider_info.terrain_scale.from_numpy(entity.terrain_scale)
+
     def reset(self, envs_idx=None) -> None:
         """Drop the warm start of the detection in the environments of a mask or of indices, all of them for None.
 
@@ -1185,7 +1202,7 @@ class Collider:
                 self._solver.rigid_config,
             )
             return
-        envs_idx = self._solver.sanitize_envs_idx(envs_idx)
+        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         kernel_collider_reset(envs_idx, self.collider_state, self._solver.rigid_config)
 
     # What it writes is no result, until the next detection or step computes it anew
@@ -1202,7 +1219,7 @@ class Collider:
         """
         # A kernel wipes the live contacts alone, while views over the contact buffers would wipe every slot of them
         if not isinstance(envs_idx, torch.Tensor):
-            envs_idx = self._solver.sanitize_envs_idx(envs_idx)
+            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
             fn = kernel_masked_collider_clear
         else:
@@ -1255,7 +1272,7 @@ class Collider:
                     is_all_covered = self._solver.changelog.is_stale_mask_covered(
                         self.collider_state.n_contacts, envs_idx
                     )
-                envs_idx_ = self._solver.sanitize_envs_idx(envs_idx, boolean_mask=True)
+                envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx, boolean_mask=True)
                 if envs_idx_.dtype == torch.bool:
                     envs_mask = envs_idx_
                 else:
@@ -1328,7 +1345,7 @@ class Collider:
         alone are None after a change of the velocities or a detection, until the next step.
         """
         is_partial = envs_idx is not None
-        envs_idx_ = self._solver.sanitize_envs_idx(envs_idx)
+        envs_idx_ = self._solver.sim.sanitize_envs_idx(envs_idx)
         if force_update and len(envs_idx_) > 0:
             self._solver._detect_collision(envs_idx)
         self._invalidate_detected_contacts()

@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.states import SystemCheckpoint
-    from genesis.recorders.recorder_manager import RecorderManager
 
 
 class SensorManager(BuildableMixin, BatchedMixin):
@@ -27,8 +26,8 @@ class SensorManager(BuildableMixin, BatchedMixin):
     The sensor arrays of a scene, one per sensor type, driven like the solvers of the simulator.
 
     `create_sensor` resolves the sensor class of the options, constructs the array of that type on its first sensor and
-    hands the array the new handle. `get_context` constructs each shared context on its first request. The manager
-    updates these contexts before the arrays read them at each step.
+    hands the array the new handle. `get_context` constructs a shared context on its first request; the contexts are
+    refreshed before the arrays at every step, so an array reads them current.
     """
 
     # Maps sensor options class -> sensor class for runtime dispatch.
@@ -39,10 +38,8 @@ class SensorManager(BuildableMixin, BatchedMixin):
         cls.SENSOR_TYPES_MAP[options_cls] = sensor_cls
         _sensor_types_namespace.get_id(options_cls)
 
-    def __init__(self, sim: "Simulator", recorder_manager: "RecorderManager"):
+    def __init__(self, sim: "Simulator"):
         self._sim = sim
-        self._recorder_manager = recorder_manager
-        self._step_timer = sim.step_timer
         self._sensors: list[Sensor] = []
         self._arrays: dict[type[Sensor], SensorArray] = {}
         # Cross-type shared contexts, keyed by class so every array asking for the same context gets the one instance
@@ -61,13 +58,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
         array = self._arrays.get(sensor_cls)
         if array is None:
             array = sensor_cls._array_cls(self._sim, self)
-        with sensor_init_args(self, self.n_sensors, anchor, array, self._recorder_manager):
+        with sensor_init_args(self, anchor, array):
             sensor = sensor_cls(sensor_options)
         self._arrays[sensor_cls] = array
         array.add_sensor(sensor)
         self._sensors.append(sensor)
-        if sensor.entity is not None:
-            sensor.entity._sensors.append(sensor)
         return sensor
 
     @staticmethod
@@ -148,7 +143,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
-        self._step_timer.add_phases(*(f"sensors/{sensor_cls.__name__}" for sensor_cls in self._arrays))
+        self._sim.step_timer.add_phases(*(f"sensors/{sensor_cls.__name__}" for sensor_cls in self._arrays))
         for array in self._arrays.values():
             array.build(n_envs)
             array._is_built = True
@@ -180,10 +175,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # Each shared context is refreshed once per step, before the arrays read it
         for context in self._shared_contexts.values():
             context.update()
+        step_timer = self._sim.step_timer
         for sensor_cls, array in self._arrays.items():
-            self._step_timer.start_phase(f"sensors/{sensor_cls.__name__}")
+            step_timer.start_phase(f"sensors/{sensor_cls.__name__}")
             array.step()
-        self._step_timer.stop_phase()
+        step_timer.stop_phase()
 
     def read_sensors(
         self, entity_idx: int | None = None, envs_idx: IndexType | None = None, is_ground_truth: bool = False
@@ -214,12 +210,13 @@ class SensorManager(BuildableMixin, BatchedMixin):
         """
         result: "dict[int, NamedTuple | torch.Tensor]" = {}
         for array in self._arrays.values():
-            sensors_idx = None
-            if entity_idx is not None:
-                sensors_idx = array.entity_sensors_idx(entity_idx)
-                if sensors_idx is None:
+            if entity_idx is None:
+                data = array.read(envs_idx=envs_idx, is_ground_truth=is_ground_truth, copy=True)
+            else:
+                sensors_sel = array.entity_sensors_idx(entity_idx)
+                if sensors_sel is None:
                     continue
-            data = array.read(sensors_idx, envs_idx, is_ground_truth=is_ground_truth, copy=True)
+                data = array.read(sensors_sel, envs_idx, is_ground_truth=is_ground_truth, copy=True)
             options_cls = type(array.sensors[0].options)
             type_id = _sensor_types_namespace.get_id(options_cls)
             result[type_id] = data

@@ -20,7 +20,7 @@ from genesis.options.sensors import (
     KinematicTaxel as KinematicTaxelOptions,
 )
 from genesis.utils.data import ENVS, ConfigItem, Data, DataItem, DataKind, Size, eoa, field, iter_data
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import qd_to_torch, tensor_to_array
 from genesis.utils.raycast_qd import CandidateGeoms
 from genesis.utils.sdf import SDFInfo
 
@@ -48,9 +48,8 @@ from .probe import PROBES, ProbeSensorArrayMixin, ProbeSensorMixin, ProbesInfo, 
 from .tactile_shared import (
     ContactDepthQueryArrayMixin,
     ContactDepthQuerySensorMixin,
+    SpatialCrosstalkArrayMixin,
     SpatialCrosstalkSensorMixin,
-    TaxelSensorArrayMixin,
-    TaxelState,
     ViscoelasticHysteresisArrayMixin,
 )
 
@@ -72,6 +71,20 @@ class ContactDepthState(Data, kind=DataKind.STATE):
 
     ground_truth_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
     measured_timeline: qd.Tensor = field(float, shape=(TIMELINE_DEPTH, PROBES, ENVS))
+
+
+class TaxelSample(Data):
+    """Force and torque 3-vectors of a taxel array."""
+
+    force: qd.Tensor = field((float, 3))
+    torque: qd.Tensor = field((float, 3))
+
+
+class TaxelState(Data, kind=DataKind.STATE):
+    """Ground-truth and measured force/torque timelines of a kinematic taxel array."""
+
+    ground_truth_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
+    measured_timeline: TaxelSample = field(shape=(TIMELINE_DEPTH, PROBES, ENVS))
 
 
 class ContactPrefilterScratch(Data, kind=DataKind.SCRATCH):
@@ -398,10 +411,13 @@ def _kernel_kinematic_taxel(
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = attachment_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-            probe_pos = gu.qd_transform_by_trans_quat(probe_pos_local, link_pos, link_quat)
+            probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_m = func_noised_probe_radius(
-                i_p, i_b, probe_radius, probes_info.radii_noise[i_p], rng_seed, rng_step[i_b], eps
+            probe_radius_noise = probes_info.radii_noise[i_p]
+            probe_radius_m = (
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step[i_b], eps)
+                if probe_radius_noise > eps
+                else probe_radius
             )
 
             (
@@ -482,7 +498,7 @@ def _func_contact_depth_probe(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
-        i_slot = counters.timeline_slot_idx[None]
+        i_slot = counters.tl_idx[None]
         rng_step = counters.rng_step[i_b]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
@@ -493,10 +509,13 @@ def _func_contact_depth_probe(
         if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_geoms[i_s, i_b] > 0:
             i_l_sensor = attachment_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-            probe_pos = gu.qd_transform_by_trans_quat(probes_info.positions[i_p], link_pos, link_quat)
+            probe_pos = link_pos + gu.qd_transform_by_quat(probes_info.positions[i_p], link_quat)
 
-            probe_radius_m = func_noised_probe_radius(
-                i_p, i_b, probe_radius, probes_info.radii_noise[i_p], rng_seed, rng_step, eps
+            probe_radius_noise = probes_info.radii_noise[i_p]
+            probe_radius_m = (
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
+                if probe_radius_noise > eps
+                else probe_radius
             )
 
             penetration_gt_max, penetration_m_max = _func_query_contact_depth_penetration(
@@ -550,8 +569,8 @@ def _kernel_contact_depth_probe(
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_contact_depth_step_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
     pipe_state: ScalarFieldPipelineState,
@@ -576,7 +595,7 @@ def _kernel_contact_depth_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full SDF ContactDepthProbe step (prefilter, SDF query, imperfections, rings, delay) as one graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=has_ret_ring)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_depth_probe(
         rng_seed,
         depth_state,
@@ -649,7 +668,7 @@ def _func_contact_depth_probe_bvh(
     for i_p, i_b in qd.ndrange(
         probes_info.positions.shape[0], B, axes=qd.static(eoa(depth_state.ground_truth_timeline))
     ):
-        i_slot = counters.timeline_slot_idx[None]
+        i_slot = counters.tl_idx[None]
         rng_step = counters.rng_step[i_b]
         i_s = probes_info.probes_sensor_idx[i_p]
         probe_radius = probes_info.radii[i_p]
@@ -660,10 +679,13 @@ def _func_contact_depth_probe_bvh(
         if probe_radius > gs.qd_float(0.0) and prefilter_scratch.n_contacts[i_s, i_b] > 0:
             i_l_sensor = attachment_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-            probe_pos = gu.qd_transform_by_trans_quat(probes_info.positions[i_p], link_pos, link_quat)
+            probe_pos = link_pos + gu.qd_transform_by_quat(probes_info.positions[i_p], link_quat)
 
-            probe_radius_m = func_noised_probe_radius(
-                i_p, i_b, probe_radius, probes_info.radii_noise[i_p], rng_seed, rng_step, eps
+            probe_radius_noise = probes_info.radii_noise[i_p]
+            probe_radius_m = (
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step, eps)
+                if probe_radius_noise > eps
+                else probe_radius
             )
 
             # Penetration grows as R - sd (positive inside a sphere of radius R around the probe)
@@ -711,8 +733,8 @@ def _kernel_contact_depth_probe_bvh(
 @qd.kernel(graph=True)
 def _kernel_contact_depth_bvh_step_graph(
     rng_seed: int,
-    timeline_depth: int,
-    return_depth: int,
+    tl_depth: int,
+    ret_depth: int,
     depth_state: ContactDepthState,
     prefilter_scratch: ContactPrefilterScratch,
     pipe_state: ScalarFieldPipelineState,
@@ -736,7 +758,7 @@ def _kernel_contact_depth_bvh_step_graph(
     has_jitter: qd.template(),
 ):
     """Run the full BVH ContactDepthProbe step (prefilter, BVH query, imperfections, rings, delay) as one graph."""
-    func_advance_step_counters(counters, timeline_depth, return_depth, has_ret_ring=has_ret_ring)
+    func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_depth_probe_bvh(
         rng_seed,
         depth_state,
@@ -822,10 +844,13 @@ def _kernel_kinematic_taxel_bvh(
             probe_pos_local = probes_info.positions[i_p]
             i_l_sensor = attachment_info.links_idx[i_s]
             link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-            probe_pos = gu.qd_transform_by_trans_quat(probe_pos_local, link_pos, link_quat)
+            probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-            probe_radius_m = func_noised_probe_radius(
-                i_p, i_b, probe_radius, probes_info.radii_noise[i_p], rng_seed, rng_step[i_b], eps
+            probe_radius_noise = probes_info.radii_noise[i_p]
+            probe_radius_m = (
+                func_noised_probe_radius(i_p, i_b, probe_radius, probe_radius_noise, rng_seed, rng_step[i_b], eps)
+                if probe_radius_noise > eps
+                else probe_radius
             )
 
             # Penetration grows as R - sd (positive inside a sphere of radius R around the probe)
@@ -923,7 +948,7 @@ class ContactDepthProbeSensorArray(
         if (
             type(self) is ContactDepthProbeSensorArray
             and self._can_use_qd_graph
-            and not self._hysteresis
+            and not self.has_any_hysteresis
             and not self.has_any_dead_taxel
         ):
             solver = self.solver
@@ -988,6 +1013,7 @@ class ContactDepthProbeSensorArray(
 
     def _update_current_timestep_data(self, ground_truth_slot_0: torch.Tensor, measured_slot_0: torch.Tensor) -> None:
         solver = self.solver
+        i_slot = self._tl_cursor.idx
         if self.contact_depth_query == "sdf":
             _kernel_contact_depth_probe(
                 self._rng_seed,
@@ -1017,7 +1043,16 @@ class ContactDepthProbeSensorArray(
                 self.closest_query,
                 eps=gs.EPS,
             )
-        self._read_probe_timelines(ground_truth_slot_0, measured_slot_0)
+        if gs.use_zerocopy:
+            if gs.backend == gs.metal:
+                qd.sync()
+        else:
+            ground_truth_slot_0.copy_(
+                qd_to_torch(self.depth_state.ground_truth_timeline, None, i_slot, keepdim=False, transpose=True)
+            )
+            measured_slot_0.copy_(
+                qd_to_torch(self.depth_state.measured_timeline, None, i_slot, keepdim=False, transpose=True)
+            )
 
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         # The depths follow the contacts and the poses of the configuration
@@ -1107,12 +1142,27 @@ class KinematicTaxelReturnType(NamedTuple):
 
 
 class KinematicTaxelSensorArray(
-    TaxelSensorArrayMixin,
+    ViscoelasticHysteresisArrayMixin,
+    SpatialCrosstalkArrayMixin,
     KinematicTactileArrayMixin,
     RigidSensorArrayMixin,
     SimpleSensorArray[KinematicTaxelOptions, KinematicTaxelReturnType],
 ):
     """Array of kinematic taxels: spring-damper force and torque per probe from contact geometry and relative motion."""
+
+    is_checkpointable: bool = True
+
+    def _build_field_storage(self):
+        self.taxel_state = TaxelState(
+            sizes={
+                "timeline_depth": self._tl_depth,
+                "probes": self._intermediate_layouts[0].total_count,
+                "envs": self.n_envs_,
+            }
+        )
+        gt = self.taxel_state.ground_truth_timeline
+        m = self.taxel_state.measured_timeline
+        return (None, None), (gt.force, gt.torque), (m.force, m.torque)
 
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
@@ -1182,7 +1232,25 @@ class KinematicTaxelSensorArray(
                 eps=gs.EPS,
                 is_measured_equal_gt=is_measured_equal_gt,
             )
-        self._read_probe_timelines(ground_truth_slot_0, measured_slot_0)
+        if gs.use_zerocopy:
+            if gs.backend == gs.metal:
+                qd.sync()
+        else:
+            for raw, leaf in zip(self._gt_tl_raws, ground_truth_slot_0):
+                leaf.copy_(qd_to_torch(raw, None, i_slot, keepdim=False, transpose=True))
+            for raw, leaf in zip(self._m_tl_raws, measured_slot_0):
+                leaf.copy_(qd_to_torch(raw, None, i_slot, keepdim=False, transpose=True))
+
+    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
+        force = self.read(self._debug_sensors_idx, envs_idx, is_ground_truth=True, copy=None).force
+        # The forces follow the contacts and the poses of the configuration, and the relative velocities
+        invalidated_by = {
+            self.solver: (StateChange.GEOMETRY, StateChange.DYNAMICS),
+            self: (StateChange.MODEL,),
+        }
+        return self._update_probes_markers(
+            markers, envs_idx, is_contact=torch.linalg.norm(force, dim=-1) >= gs.EPS, invalidated_by=invalidated_by
+        )
 
 
 class KinematicTaxelSensor(

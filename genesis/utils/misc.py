@@ -280,49 +280,6 @@ class BatchedMixin:
         if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
             raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
 
-    def sanitize_envs_idx(self, envs_idx: IndexType | None, *, boolean_mask: bool = False) -> torch.Tensor:
-        """Return the indices of the given parallel environments as a tensor, all of them if None.
-
-        A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
-        A kernel that accepts a boolean mask can keep it with 'boolean_mask=True' to avoid a device synchronization.
-        A scene without parallel environments takes no selection.
-        """
-        # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
-        # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
-        if envs_idx is None:
-            return self._envs_idx
-
-        if (
-            self.n_envs > 0
-            and isinstance(envs_idx, torch.Tensor)
-            and envs_idx.ndim == 1
-            and envs_idx.dtype in (torch.int32, torch.int64)
-            and envs_idx.device == gs.device
-        ):
-            # Gathering the environment numbers wraps negative indices and produces contiguous indices in one launch
-            return self._envs_idx[envs_idx]
-        self._check_envs_idx(envs_idx)
-        if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
-            # A stepped slice creates a strided Torch view, but Quadrants kernels require contiguous indices
-            return self._envs_idx[envs_idx].contiguous()
-        if isinstance(envs_idx, (int, np.integer)):
-            if envs_idx < 0:
-                envs_idx = envs_idx + self.n_envs
-            return self._envs_idx[envs_idx : envs_idx + 1]
-        if isinstance(envs_idx, (list, tuple)) and envs_idx and not isinstance(envs_idx[0], bool):
-            # A contiguous run of indices given on the host, such as the environments a renderer draws, takes the view
-            # of a slice rather than a copy of the indices on the device. A list of booleans is a mask.
-            start, n_envs = envs_idx[0], len(envs_idx)
-            if (
-                isinstance(start, (int, np.integer))
-                and 0 <= start
-                and start + n_envs <= self.n_envs
-                and list(envs_idx) == list(range(start, start + n_envs))
-            ):
-                return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
-
-        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx", boolean_mask=boolean_mask)
-
 
 def with_lock(method):
     """Acquire ``self._lock`` before running the wrapped method."""
@@ -702,17 +659,17 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     pitch in the same units as ``sigma`` (a scalar, or ``(row_spacing, col_spacing)`` for an anisotropic grid);
     default ``1.0`` measures ``sigma`` in taxel cells.
     """
-    if not all(isinstance(n, numbers.Integral) and n > 0 and n % 2 for n in (n_rows, n_cols)):
-        raise_exception(f"Gaussian kernel dimensions must be positive odd integers. Got ({n_rows}, {n_cols}).")
-    if not math.isfinite(sigma) or sigma <= 0.0:
-        raise_exception(f"Gaussian kernel sigma must be finite and positive. Got {sigma}.")
+    if n_rows % 2 == 0 or n_cols % 2 == 0:
+        raise_exception(
+            f"gaussian_crosstalk_kernel requires odd n_rows, n_cols (center tap); got ({n_rows}, {n_cols})."
+        )
+    if sigma <= 0.0:
+        raise_exception(f"gaussian_crosstalk_kernel requires sigma > 0; got {sigma}.")
     s_row, s_col = (spacing, spacing) if isinstance(spacing, numbers.Number) else spacing
-    if not (math.isfinite(s_row) and math.isfinite(s_col)):
-        raise_exception(f"Gaussian kernel spacing must be finite. Got {spacing}.")
     rows = (np.arange(n_rows, dtype=float) - n_rows // 2) * s_row
     cols = (np.arange(n_cols, dtype=float) - n_cols // 2) * s_col
-    g_row = np.exp(-0.5 * (rows / sigma) ** 2)
-    g_col = np.exp(-0.5 * (cols / sigma) ** 2)
+    g_row = np.exp(-(rows**2) / (2.0 * sigma**2))
+    g_col = np.exp(-(cols**2) / (2.0 * sigma**2))
     kernel = np.outer(g_row, g_col)
     return kernel / kernel.sum()
 
