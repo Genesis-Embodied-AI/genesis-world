@@ -2,8 +2,9 @@
 
 They hand-compute the Jacobian-transpose products of forward stages whose reverse Quadrants automatic differentiation
 silently drops (forward kinematics, forward velocity) or cannot express (the mass solve, reversed via the implicit
-function theorem). The chain-rule building blocks (quaternion product, quaternion transform, rotation-vector
-conversion, motion cross product) live next to their forwards in genesis/utils/geom.py as the *_grad_* adjoint funcs.
+function theorem). The same pose derivatives propagate geom and inertial frame gradients to the links. The center
+of mass uses one reduction per root instead of an atomic add per link and a reverse-mode stack for every joint.
+The chain-rule building blocks live next to their forwards in genesis/utils/geom.py as the *_grad_* adjoint funcs.
 """
 
 import quadrants as qd
@@ -213,11 +214,9 @@ def func_forward_kinematics_link_bw(
         if dyn_info.links.root_idx[I_l] == i_l:
             i_fr_parent = dyn_info.links.fixed_root_idx[I_pl]
             parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
-        parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_offset_pos, parent_quat, pos_grad)
-        arm_base_quat_raw = gu.qd_quat_mul(parent_quat, link_offset_quat)
-        arm_base_quat_raw_grad = gu.qd_normalize_grad(arm_base_quat_raw, quat_grad, rigid_info.EPS[None])
-        parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_offset_quat, arm_base_quat_raw_grad)
-        parent_quat_grad = parent_quat_grad_from_pos + parent_quat_grad_from_quat
+        parent_quat_grad = gu.qd_transform_pos_quat_by_trans_quat_grad_t_quat(
+            link_offset_pos, link_offset_quat, parent_quat, pos_grad, quat_grad, rigid_info.EPS[None]
+        )
         if i_fr_parent == -1:
             dyn_state.links.pos.grad[i_pl, i_b] = dyn_state.links.pos.grad[i_pl, i_b] + pos_grad
             dyn_state.links.quat.grad[i_pl, i_b] = dyn_state.links.quat.grad[i_pl, i_b] + parent_quat_grad
@@ -251,10 +250,10 @@ def func_forward_kinematics_link_bw(
 def kernel_manual_forward_kinematics_bw(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Manual reverse of kernel_forward_kinematics_replay: link pos / quat grads back to qpos and parent-pose grads.
+    """Propagate geom and link pose gradients back to qpos and the poses of the fixed roots.
 
-    Iterates the links of each kinematic root leaf to root, so a child's parent pos / quat grad write lands before the
-    parent's own iteration consumes it, and within each link reverses the full joint chain. A link may carry several
+    Each geom first contributes to the pose of its link. The sweep walks from leaves to root, so each link
+    receives its children's gradients before reversing its own joint chain. A link may carry several
     joints (e.g. a planar floating base = slide-x + slide-z + hinge-y on one link). The forward composes them in
     sequence and caches the per-joint intermediate pose in dyn_state.links.{pos,quat}_bw[i_l, k]: slot 0 is the parent
     pose composed with the link's fixed offset, slot k+1 the pose after joint k, slot n_joints the final link pose. The
@@ -263,6 +262,29 @@ def kernel_manual_forward_kinematics_bw(
     parent's pose grad. Each joint also feeds dyn_state.joints.{xanchor,xaxis} downstream (forward velocity), so their
     accumulated grads are folded back through slot k as well.
     """
+    # A geom is attached by the same fixed transform as a child link. Multiple geoms can share one link.
+    # Reverse all variants, including fixed geoms, but skip the padding slot of a scene without geoms.
+    qd.loop_config(name="geoms_bw", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
+        i_l = dyn_info.geoms.link_idx[i_g]
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        i_e = dyn_info.links.entity_idx[I_l]
+        is_placed = dyn_info.entities.geom_start[i_e] <= i_g < dyn_info.entities.geom_end[i_e]
+        if is_placed:
+            pos_grad = dyn_state.geoms.pos.grad[i_g, i_b]
+            quat_grad = gu.qd_transform_pos_quat_by_trans_quat_grad_t_quat(
+                dyn_info.geoms.pos[i_g],
+                dyn_info.geoms.quat[i_g],
+                dyn_state.links.quat[i_l, i_b],
+                pos_grad,
+                dyn_state.geoms.quat.grad[i_g, i_b],
+                rigid_info.EPS[None],
+            )
+            qd.atomic_add(dyn_state.links.pos.grad[i_l, i_b], pos_grad)
+            qd.atomic_add(dyn_state.links.quat.grad[i_l, i_b], quat_grad)
+            dyn_state.geoms.pos.grad[i_g, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            dyn_state.geoms.quat.grad[i_g, i_b] = qd.Vector.zero(gs.qd_float, 4)
+
     # Leaf to root: a child's grad on its parent lands before the parent's own iteration consumes it, so each root walks
     # its span descending, static links and trees together (see func_update_kinematics_root in forward_kinematics.py)
     qd.loop_config(name="manual_fk_only_bw", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -440,6 +462,117 @@ def kernel_manual_forward_velocity_bw(
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.root_idx[I_l] == i_rl:
                 func_forward_velocity_link_bw(i_l, i_b, dyn_state, dyn_info, rigid_config)
+
+
+@qd.kernel(fastcache=True)
+def kernel_manual_COM_links_bw(
+    dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Propagate gradients of the motion axes and spatial inertias to the link poses (see func_COM_links).
+
+    Each link first keeps the gradient on its own copy of the center of mass. Only the mass-weighted mean needs
+    the whole root. A root sums those contributions in link order before the pose gradients can run in parallel.
+    No link sleeps in a differentiable scene.
+    """
+    qd.loop_config(name="com_links_bw", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        # A small world rotation dtheta changes each column of R by dtheta x R[:, i].
+        # The inertia and the angular axes of free and spherical joints follow the same rotation of the link.
+        inertia = dyn_info.links.inertial_i[I_l]
+        inertia_grad = dyn_state.links.cinr_inertial.grad[i_l, i_b]
+        R = gu.qd_quat_to_R(dyn_state.links.inertial_quat[i_l, i_b], rigid_info.EPS[None])
+        R_grad = inertia_grad @ R @ inertia.transpose() + inertia_grad.transpose() @ R @ inertia
+        rot_grad = qd.Vector.zero(gs.qd_float, 3)
+        for i in qd.static(range(3)):
+            rot_grad = rot_grad + R[:, i].cross(R_grad[:, i])
+
+        # The parallel-axis term and the first moment both depend on the displacement from the root COM
+        inertial_pos = dyn_state.links.inertial_pos[i_l, i_b]
+        inertial_pos_grad = dyn_state.links.inertial_pos.grad[i_l, i_b] + dyn_info.links.inertial_mass[I_l] * (
+            dyn_state.links.cinr_pos.grad[i_l, i_b]
+            + 2.0 * inertia_grad.trace() * inertial_pos
+            - (inertia_grad + inertia_grad.transpose()) @ inertial_pos
+        )
+        dyn_state.links.inertial_pos.grad[i_l, i_b] = inertial_pos_grad
+        com_grad = dyn_state.links.root_COM.grad[i_l, i_b] - inertial_pos_grad
+        dyn_state.links.cinr_inertial.grad[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+        dyn_state.links.cinr_pos.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        dyn_state.links.cinr_mass.grad[i_l, i_b] = 0.0
+
+        for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
+            I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+            joint_type = dyn_info.joints.type[I_j]
+            offset_pos = dyn_state.links.root_COM[i_l, i_b] - dyn_state.joints.xanchor[i_j, i_b]
+            offset_pos_grad = qd.Vector.zero(gs.qd_float, 3)
+            for i_d in range(dyn_info.joints.dof_start[I_j], dyn_info.joints.dof_end[I_j]):
+                vel_grad = dyn_state.dofs.cdof_vel.grad[i_d, i_b]
+                ang_grad = dyn_state.dofs.cdof_ang.grad[i_d, i_b]
+                dyn_state.dofs.cdof_vel.grad[i_d, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                dyn_state.dofs.cdof_ang.grad[i_d, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                if joint_type == gs.JOINT_TYPE.PRISMATIC:
+                    dyn_state.joints.xaxis.grad[i_j, i_b] = dyn_state.joints.xaxis.grad[i_j, i_b] + vel_grad
+                else:
+                    # cdof_vel = axis x offset_pos. A free translation has a constant velocity axis and zero cdof_ang
+                    axis = dyn_state.dofs.cdof_ang[i_d, i_b]
+                    offset_pos_grad = offset_pos_grad + vel_grad.cross(axis)
+                    axis_grad = ang_grad + offset_pos.cross(vel_grad)
+                    if joint_type == gs.JOINT_TYPE.REVOLUTE:
+                        dyn_state.joints.xaxis.grad[i_j, i_b] = dyn_state.joints.xaxis.grad[i_j, i_b] + axis_grad
+                    else:
+                        rot_grad = rot_grad + axis.cross(axis_grad)
+            dyn_state.joints.xanchor.grad[i_j, i_b] = dyn_state.joints.xanchor.grad[i_j, i_b] - offset_pos_grad
+            com_grad = com_grad + offset_pos_grad
+
+        dyn_state.links.root_COM.grad[i_l, i_b] = com_grad
+        # Convert the world rotation gradient to quaternion coordinates using dtheta = 2 Im(dq q*) / |q|^2
+        quat = dyn_state.links.quat[i_l, i_b]
+        rot_quat = qd.Vector.zero(gs.qd_float, 4)
+        rot_quat[1:] = rot_grad
+        quat_grad = (2.0 / quat.norm_sqr()) * gu.qd_quat_mul(rot_quat, quat)
+        dyn_state.links.quat.grad[i_l, i_b] = dyn_state.links.quat.grad[i_l, i_b] + quat_grad
+
+    qd.loop_config(name="com_sum_bw", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_r, i_b in qd.ndrange(
+        rigid_info.roots_link_idx.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.links.pos))
+    ):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        com_grad = qd.Vector.zero(gs.qd_float, 3)
+        mass_sum = 0.0
+        for i_l in range(i_rl, rigid_info.links_root_end[i_rl]):
+            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+            if dyn_info.links.root_idx[I_l] == i_rl:
+                mass_sum = mass_sum + dyn_info.links.inertial_mass[I_l]
+                com_grad = com_grad + dyn_state.links.root_COM.grad[i_l, i_b]
+                dyn_state.links.root_COM.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        if mass_sum > rigid_info.EPS[None]:
+            for i_l in range(i_rl, rigid_info.links_root_end[i_rl]):
+                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                if dyn_info.links.root_idx[I_l] == i_rl:
+                    weight = dyn_info.links.inertial_mass[I_l] / mass_sum
+                    dyn_state.links.inertial_pos.grad[i_l, i_b] = (
+                        dyn_state.links.inertial_pos.grad[i_l, i_b] + weight * com_grad
+                    )
+        else:
+            dyn_state.links.inertial_pos.grad[i_rl, i_b] = dyn_state.links.inertial_pos.grad[i_rl, i_b] + com_grad
+
+    qd.loop_config(name="com_inertial_bw", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        pos_grad = dyn_state.links.inertial_pos.grad[i_l, i_b]
+        quat_grad = dyn_state.links.inertial_quat.grad[i_l, i_b] + dyn_state.links.cinr_quat.grad[i_l, i_b]
+        dyn_state.links.inertial_pos.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        dyn_state.links.inertial_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
+        dyn_state.links.cinr_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
+
+        quat = dyn_state.links.quat[i_l, i_b]
+        quat_local = dyn_info.links.inertial_quat[I_l]
+        pos_local = dyn_info.links.inertial_pos[I_l]
+        link_quat_grad = gu.qd_transform_pos_quat_by_trans_quat_grad_t_quat(
+            pos_local, quat_local, quat, pos_grad, quat_grad, rigid_info.EPS[None]
+        )
+        dyn_state.links.pos.grad[i_l, i_b] = dyn_state.links.pos.grad[i_l, i_b] + pos_grad
+        dyn_state.links.quat.grad[i_l, i_b] = dyn_state.links.quat.grad[i_l, i_b] + link_quat_grad
 
 
 @qd.kernel(fastcache=True)

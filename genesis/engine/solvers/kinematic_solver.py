@@ -419,7 +419,7 @@ class KinematicSolver(Solver):
         else:
             kinematics_fn, velocity_fn = kernel_forward_kinematics, kernel_forward_velocity
         kinematics_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-        velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+        velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def _build_config(self):
         # Static config with all physics disabled

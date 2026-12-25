@@ -637,6 +637,23 @@ def qd_transform_pos_quat_by_trans_quat(pos, quat, t_trans, t_quat):
 
 
 @qd.func
+def qd_transform_pos_quat_by_trans_quat_grad_t_quat(
+    pos: qd.types.vector(3),
+    quat: qd.types.vector(4),
+    t_quat: qd.types.vector(4),
+    pos_grad: qd.types.vector(3),
+    quat_grad: qd.types.vector(4),
+    eps: float,
+):
+    """Gradient of qd_transform_pos_quat_by_trans_quat with respect to the parent rotation t_quat.
+
+    Both the rotated offset and the normalized quaternion product depend on the parent rotation.
+    """
+    raw_grad = qd_normalize_grad(qd_quat_mul(t_quat, quat), quat_grad, eps)
+    return qd_transform_by_quat_grad_quat(pos, t_quat, pos_grad) + qd_quat_mul_grad_lhs(t_quat, quat, raw_grad)
+
+
+@qd.func
 def qd_transform_inertia_by_trans_quat(inertia, mass, trans, quat, eps):
     x, y, z = trans.x, trans.y, trans.z
     xx, xy, xz, yy, yz, zz = x**2, x * y, x * z, y**2, y * z, z**2

@@ -103,16 +103,16 @@ def func_forward_dynamics(
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
-@reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_update_acc(
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_backward: qd.template(),
 ):
-    func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=is_backward)
+    # The recorder sees the writes of every branch of the level sweep, including forward kinematics. Walking
+    # the roots here lets it skip this reverse pass when the loss reads link poses but no accelerations.
+    func_update_acc_by_root(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True)
 
 
 @qd.func
@@ -1831,20 +1831,30 @@ def func_update_acc(
             update_cacc=update_cacc,
         )
     else:
-        qd.loop_config(name="update_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_r, i_b in qd.ndrange(
-            rigid_info.roots_link_idx.shape[0],
-            dyn_state.dofs.ctrl_mode.shape[1],
-            axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
-        ):
-            i_rl = rigid_info.roots_link_idx[i_r]
-            i_l_end = rigid_info.links_root_end[i_rl]
-            for i_l in range(i_rl, i_l_end):
-                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                if dyn_info.links.root_idx[I_l] == i_rl and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
-                    func_update_acc_link(
-                        i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc, is_backward
-                    )
+        func_update_acc_by_root(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc)
+
+
+@qd.func
+def func_update_acc_by_root(
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    update_cacc: qd.template(),
+):
+    """Propagate bias or solved accelerations from the root to each link, parents before children."""
+    qd.loop_config(name="update_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_r, i_b in qd.ndrange(
+        rigid_info.roots_link_idx.shape[0],
+        dyn_state.dofs.ctrl_mode.shape[1],
+        axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
+    ):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l in range(i_rl, i_l_end):
+            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+            if dyn_info.links.root_idx[I_l] == i_rl and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
+                func_update_acc_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc)
 
 
 @qd.func
@@ -2220,12 +2230,15 @@ def func_midpoint_free_links(
     is_backward: qd.template(),
 ):
     """Run the midpoint integration of every awake free link eligible for it (see func_midpoint_free_link)."""
+    # Only the root of a moving tree can be a standalone free link
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.is_hibernated))):
-        is_awake = True
-        if qd.static(rigid_config.use_hibernation):
-            is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
-        if is_awake:
+    for i_t, i_b in qd.ndrange(
+        rigid_info.trees_root_idx.shape[0],
+        dyn_state.links.pos.shape[1],
+        axes=qd.static(eoa(dyn_state.links.is_hibernated)),
+    ):
+        if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
+            i_l = rigid_info.trees_root_idx[i_t]
             if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                 func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 

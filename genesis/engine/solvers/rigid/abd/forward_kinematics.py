@@ -14,8 +14,6 @@ This module contains Quadrants kernels and functions for:
 
 from enum import IntEnum
 
-import torch
-
 import quadrants as qd
 
 import genesis as gs
@@ -24,9 +22,12 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import eoa
 
-from .manual_bw import kernel_manual_forward_kinematics_bw, kernel_manual_forward_velocity_bw
+from .manual_bw import (
+    kernel_manual_COM_links_bw,
+    kernel_manual_forward_kinematics_bw,
+    kernel_manual_forward_velocity_bw,
+)
 from .misc import (
-    func_add_safe_backward,
     func_atomic_add_if,
     func_is_awake_link,
     func_is_awake_tree,
@@ -52,25 +53,20 @@ def reverse_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config):
 
     Every environment is reversed alike, whichever the update covered: the reversal consumes the adjoint of the poses
     and velocities it reverses, which an environment the update left unchanged holds at the state they derive from. The
-    update is replayed first, stage by stage, to rebuild the intermediates that kernel_manual_forward_kinematics_bw and
-    the other manual reverses read.
+    replay rebuilds the per-joint poses and velocities. The center of mass and the geom poses depend only on the
+    link poses, so their gradients can reach the links in either order before the sweep back to the roots.
     """
-    envs_idx = torch.arange(dyn_state.links.pos.shape[1], dtype=gs.tc_int, device=gs.device)
-    kernel_forward_kinematics_replay(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
-    kernel_COM_links_replay(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_update_geoms_replay(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_forward_velocity(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
-    # The center of mass (COM) and the geoms both read the forward kinematics alone, so they reverse in either order
+    # TODO: Differentiate the whole update once autodiff propagates gradients through both joint chains without
+    # keeping a reverse-mode stack per joint.
+    kernel_replay_kinematics(dyn_state, dyn_info, rigid_info, rigid_config, update_pos=True)
     kernel_manual_forward_velocity_bw(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_COM_links_replay.grad(dyn_state, dyn_info, rigid_info, rigid_config)
-    kernel_update_geoms_replay.grad(dyn_state, dyn_info, rigid_info, rigid_config)
+    kernel_manual_COM_links_bw(dyn_state, dyn_info, rigid_info, rigid_config)
     kernel_manual_forward_kinematics_bw(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
 def reverse_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config):
     """Reverse an update of the velocities of the links, from the values it left (see reverse_cartesian_space)."""
-    envs_idx = torch.arange(dyn_state.links.pos.shape[1], dtype=gs.tc_int, device=gs.device)
-    kernel_forward_velocity(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
+    kernel_replay_kinematics(dyn_state, dyn_info, rigid_info, rigid_config, update_pos=False)
     kernel_manual_forward_velocity_bw(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
@@ -174,7 +170,6 @@ def kernel_forward_velocity(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_backward: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_r, i_b_ in qd.ndrange(
@@ -182,7 +177,7 @@ def kernel_forward_velocity(
     ):
         i_b = qd.cast(envs_idx[i_b_], qd.i32)
         i_rl = rigid_info.roots_link_idx[i_r]
-        func_forward_velocity_root(i_rl, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
+        func_forward_velocity_root(i_rl, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False)
 
 
 @register_custom_backward(reverse_forward_velocity)
@@ -193,7 +188,6 @@ def kernel_masked_forward_velocity(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_backward: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_r, i_b in qd.ndrange(
@@ -201,7 +195,7 @@ def kernel_masked_forward_velocity(
     ):
         if envs_mask[i_b]:
             i_rl = rigid_info.roots_link_idx[i_r]
-            func_forward_velocity_root(i_rl, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
+            func_forward_velocity_root(i_rl, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False)
 
 
 @qd.func
@@ -234,24 +228,21 @@ def func_COM_root_sum(
     EPS = rigid_info.EPS[None]
     i_l_end = rigid_info.links_root_end[i_rl]
 
-    dyn_state.links.root_COM_bw[i_rl, i_b] = qd.Vector.zero(gs.qd_float, 3)
-    dyn_state.links.mass_sum[i_rl, i_b] = 0.0
+    first_moment = qd.Vector.zero(gs.qd_float, 3)
+    mass_sum = 0.0
     # The walk covers the link span of the root and gates each link on its root (see roots_link_idx in rigid/data.py),
     # so a root spanning several entities, one attached beneath another, sums every link of its own before it divides
     for i_l in range(i_rl, i_l_end):
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         if dyn_info.links.root_idx[I_l] == i_rl:
             mass = dyn_info.links.inertial_mass[I_l]
-            dyn_state.links.mass_sum[i_rl, i_b] = dyn_state.links.mass_sum[i_rl, i_b] + mass
-            dyn_state.links.root_COM_bw[i_rl, i_b] = (
-                dyn_state.links.root_COM_bw[i_rl, i_b] + mass * dyn_state.links.inertial_pos_bw[i_l, i_b]
-            )
+            mass_sum = mass_sum + mass
+            first_moment = first_moment + mass * dyn_state.links.inertial_pos[i_l, i_b]
 
-    mass_sum = dyn_state.links.mass_sum[i_rl, i_b]
     if mass_sum > EPS:
-        dyn_state.links.root_COM[i_rl, i_b] = dyn_state.links.root_COM_bw[i_rl, i_b] / mass_sum
+        dyn_state.links.root_COM[i_rl, i_b] = first_moment / mass_sum
     else:
-        dyn_state.links.root_COM[i_rl, i_b] = dyn_state.links.inertial_pos_bw[i_rl, i_b]
+        dyn_state.links.root_COM[i_rl, i_b] = dyn_state.links.inertial_pos[i_rl, i_b]
 
 
 @qd.func
@@ -265,12 +256,11 @@ def func_COM_link(i_l, i_b, dyn_state: DynState, dyn_info: DynInfo, rigid_info: 
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_rl = dyn_info.links.root_idx[I_l]
     root_COM = dyn_state.links.root_COM[i_rl, i_b]
-    # The root link holds the center of mass of its root already (see func_COM_root_sum). Copying it onto itself would
-    # make its reverse clear the adjoint that the other links of the root add to it, concurrently when one thread takes
-    # each link (see func_COM_links).
+    # The root already holds its center of mass (see func_COM_root_sum). Other links read it concurrently
     if i_l != i_rl:
         dyn_state.links.root_COM[i_l, i_b] = root_COM
-    dyn_state.links.inertial_pos[i_l, i_b] = dyn_state.links.inertial_pos_bw[i_l, i_b] - root_COM
+    # The root sum consumed the world positions. Shift each inertial frame to the center of mass
+    dyn_state.links.inertial_pos[i_l, i_b] = dyn_state.links.inertial_pos[i_l, i_b] - root_COM
     (
         dyn_state.links.cinr_inertial[i_l, i_b],
         dyn_state.links.cinr_pos[i_l, i_b],
@@ -332,7 +322,7 @@ def func_COM_root(
         for i_l in range(i_rl, i_l_end):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.root_idx[I_l] == i_rl:
-                (dyn_state.links.inertial_pos_bw[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
+                (dyn_state.links.inertial_pos[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
                     gu.qd_transform_pos_quat_by_trans_quat(
                         dyn_info.links.inertial_pos[I_l],
                         dyn_info.links.inertial_quat[I_l],
@@ -353,8 +343,7 @@ def func_COM_links(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo
 
     The computation runs in three sweeps so that only the mass-weighted sum walks the links of a root serially: one
     thread per link for the inertial frames, one per root for the sum, one per link for what follows from it. A link
-    follows the sleep state of its root (see func_COM_root). Autodiff takes a kernel made of loops alone, so the sweeps
-    are the outermost loops of their kernel.
+    follows the sleep state of its root (see func_COM_root).
     """
     qd.loop_config(
         name="update_cartesian_space_com_inertial", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -363,7 +352,7 @@ def func_COM_links(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         i_rl = dyn_info.links.root_idx[I_l]
         if func_is_awake_link(i_rl, i_b, dyn_state, rigid_config):
-            (dyn_state.links.inertial_pos_bw[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
+            (dyn_state.links.inertial_pos[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
                 gu.qd_transform_pos_quat_by_trans_quat(
                     dyn_info.links.inertial_pos[I_l],
                     dyn_info.links.inertial_quat[I_l],
@@ -662,16 +651,12 @@ def func_update_geoms(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    force_update_all_geoms: qd.template(),
-    is_backward: qd.template(),
 ):
     """Place the movable geoms of every awake link of every env on their link and fit their bounding box.
 
-    Under force_update_all_geoms every geom of an awake link is placed instead, the fixed ones and those of the variants
-    the env holds inactive included, as func_update_geoms_link does. The replay of the reversal (`is_backward`) leaves
-    the boxes, which nothing reverses, as they are. The geoms take one thread each rather than following their link, so
-    that a link carrying many geoms does not serialize their placement, and so that the reverse of the sweep runs as
-    wide. The loop is the outermost one of its kernel (see func_update_cartesian_space).
+    Each geom gets a thread, so a link carrying many geoms does not serialize their placement. The loop is
+    the outermost one of its kernel (see func_update_cartesian_space). The full update after a setter also
+    places fixed geoms and inactive variants (see func_update_geoms_link).
     """
     qd.loop_config(
         name="update_cartesian_space_geoms", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -679,15 +664,10 @@ def func_update_geoms(
     for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         i_l = dyn_info.geoms.link_idx[i_g]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        # A geom outside the range of its link, or of its entity once forced, is of a variant the env holds inactive, or
-        # the padding slot of a scene without geoms (see n_geoms_), whose null frame holds no rotation
-        is_placed = False
-        if qd.static(force_update_all_geoms):
-            i_e = dyn_info.links.entity_idx[I_l]
-            is_placed = dyn_info.entities.geom_start[i_e] <= i_g < dyn_info.entities.geom_end[i_e]
-        else:
-            is_placed = not dyn_info.geoms.is_fixed[i_g]
-            is_placed = is_placed and dyn_info.links.geom_start[I_l] <= i_g < dyn_info.links.geom_end[I_l]
+        # Geoms outside the active variant include the padding slot of a scene without geoms (see n_geoms_)
+        is_placed = (
+            not dyn_info.geoms.is_fixed[i_g] and dyn_info.links.geom_start[I_l] <= i_g < dyn_info.links.geom_end[I_l]
+        )
         if is_placed and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
             dyn_state.geoms.pos[i_g, i_b], dyn_state.geoms.quat[i_g, i_b] = gu.qd_transform_pos_quat_by_trans_quat(
                 dyn_info.geoms.pos[i_g],
@@ -696,8 +676,7 @@ def func_update_geoms(
                 dyn_state.links.quat[i_l, i_b],
             )
             dyn_state.geoms.is_verts_updated[i_g, i_b] = False
-            if qd.static(not is_backward):
-                func_update_geom_aabb(i_g, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms)
+            func_update_geom_aabb(i_g, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms=False)
 
 
 @qd.func
@@ -808,47 +787,45 @@ def func_update_acc_link(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     update_cacc: qd.template(),
-    is_backward: qd.template(),
 ):
     """Compute the Cartesian acceleration of a link.
 
     The acceleration of link i_l of env i_b follows from the acceleration of its parent and the velocities and
     accelerations of its dofs.
 
-    The parent's acceleration must be current. A root link starts from the gravity left uncompensated by its entity.
+    The bias pass starts each root at the negative of the gravity left uncompensated by its entity. It supplies
+    the link forces. After the solve, update_cacc propagates the actual acceleration from a stationary parent.
+    Each pass needs its own parent acceleration to be current.
     """
-    BW = qd.static(is_backward)
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_pl = dyn_info.links.parent_idx[I_l]
 
     cacc_vel = qd.Vector.zero(gs.qd_float, 3)
     cacc_ang = qd.Vector.zero(gs.qd_float, 3)
-    # A root accelerates as a link without parent, its parent never moving (see root_idx in rigid/data.py)
-    if i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l:
-        i_e = dyn_info.links.entity_idx[I_l]
-        dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
-        dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-    else:
-        dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_pl, i_b]
-        dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_pl, i_b]
-        if qd.static(update_cacc):
+    # A root has no moving parent, even when attached to a static link (see root_idx in rigid/data.py)
+    is_root = i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l
+    if qd.static(update_cacc):
+        if not is_root:
             # Recover the parent's spatial linear acceleration at root_COM from its stored classical acc_lin
             cpos_p = dyn_state.links.pos[i_pl, i_b] - dyn_state.links.root_COM[i_pl, i_b]
             cacc_ang = dyn_state.links.cacc_ang[i_pl, i_b]
             ang_p = dyn_state.links.cd_ang[i_pl, i_b]
             vel_p = dyn_state.links.cd_vel[i_pl, i_b] + ang_p.cross(cpos_p)
             cacc_vel = dyn_state.links.acc_lin[i_pl, i_b] - cacc_ang.cross(cpos_p) - ang_p.cross(vel_p)
+    elif is_root:
+        i_e = dyn_info.links.entity_idx[I_l]
+        cacc_vel = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
+    else:
+        cacc_vel = dyn_state.links.cdd_vel[i_pl, i_b]
+        cacc_ang = dyn_state.links.cdd_ang[i_pl, i_b]
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
-        # cacc = cacc_parent + cdofdot * qvel + cdof * qacc
-        cdd_vel_dof = dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-        cdd_ang_dof = dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-
-        func_add_safe_backward([i_l, i_b], cdd_vel_dof, dyn_state.links.cdd_vel, BW)
-        func_add_safe_backward([i_l, i_b], cdd_ang_dof, dyn_state.links.cdd_ang, BW)
+        # Both passes propagate the bias cdofdot * qvel. The solved acceleration also includes cdof * qacc
+        cacc_vel = cacc_vel + dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
+        cacc_ang = cacc_ang + dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
         if qd.static(update_cacc):
-            cacc_vel = cacc_vel + cdd_vel_dof + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
-            cacc_ang = cacc_ang + cdd_ang_dof + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
+            cacc_vel = cacc_vel + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
+            cacc_ang = cacc_ang + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b]
 
     if qd.static(update_cacc):
         cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
@@ -859,6 +836,9 @@ def func_update_acc_link(
         if qd.static(dyn_state.links.acc_quat is not None):
             dyn_state.links.acc_quat[i_l, i_b] = dyn_state.links.quat[i_l, i_b]
             dyn_state.links.acc_cd_ang[i_l, i_b] = ang
+    else:
+        dyn_state.links.cdd_vel[i_l, i_b] = cacc_vel
+        dyn_state.links.cdd_ang[i_l, i_b] = cacc_ang
 
 
 @qd.func
@@ -1114,14 +1094,7 @@ def func_sweep_links_by_level(
                         elif qd.static(sweep_pass == LINK_SWEEP_PASS.ACCELERATION):
                             if func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
                                 func_update_acc_link(
-                                    i_l,
-                                    i_b,
-                                    dyn_state,
-                                    dyn_info,
-                                    rigid_info,
-                                    rigid_config,
-                                    update_cacc,
-                                    is_backward=False,
+                                    i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc
                                 )
                         else:
                             j_l_start = rigid_info.links_child_start[i_l]
@@ -1165,10 +1138,11 @@ def func_update_cartesian_space(
 ):
     """Update the Cartesian space of every env: the link poses and geoms, then the centers of mass.
 
-    The link poses run per awake kinematic tree, or per root under force_update_all_geoms and in backward mode, where
-    the geoms are placed along with their link. A tree takes one thread, or a few lanes of a block of the level sweep
-    under enable_level_sweep (see func_sweep_links_by_level). The geoms of the step take one thread each, and the
-    centers of mass one thread per link and one per root.
+    Link poses run per awake kinematic tree, or per root under force_update_all_geoms and in backward mode.
+    A full update places the geoms with their links. Replay skips the geoms because the derivative of their
+    placement needs only the link orientation and the fixed local transform (see kernel_manual_forward_kinematics_bw).
+    A tree takes one thread, or a few lanes of a block under enable_level_sweep (see func_sweep_links_by_level).
+    The geoms of the step take one thread each, and the centers of mass one thread per link and one per root.
 
     A static link moves only when a setter writes the pose of its fixed root, so the sweep ending a substep walks the
     awake trees alone (see trees_root_idx in rigid/data.py), whose static parents hold still, and a tree sleeps as a
@@ -1192,9 +1166,10 @@ def func_update_cartesian_space(
                     func_forward_kinematics_link(
                         i_l, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward
                     )
-                    func_update_geoms_link(
-                        i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms
-                    )
+                    if qd.static(force_update_all_geoms):
+                        func_update_geoms_link(
+                            i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms
+                        )
     elif qd.static(rigid_config.enable_level_sweep):
         func_sweep_links_by_level(
             dyn_state,
@@ -1221,9 +1196,7 @@ def func_update_cartesian_space(
                         )
 
     if qd.static(not (force_update_all_geoms or is_backward)):
-        func_update_geoms(
-            dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms=False, is_backward=False
-        )
+        func_update_geoms(dyn_state, dyn_info, rigid_info, rigid_config)
 
     func_COM_links(dyn_state, dyn_info, rigid_info, rigid_config)
 
@@ -1240,41 +1213,17 @@ def kernel_update_cartesian_space(
     func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms, is_backward)
 
 
-# Standalone kernels for the update_cartesian_space sub-stages, which the reversal of an update launches one by one with
-# is_backward=True (static loops) so that each is reversed on its own (see reverse_cartesian_space): COM-links and
-# geom-pose updates reverse through Quadrants autodiff, while forward kinematics and forward velocity are reversed
-# manually (see kernel_manual_forward_kinematics_bw / kernel_manual_forward_velocity_bw in manual_bw.py) because
-# autodiff silently drops their gradient. TODO: once every sub-stage reverses correctly under autodiff, drop these
-# kernels and the manual reverses, and differentiate kernel_update_cartesian_space as a whole.
 @qd.kernel(fastcache=True)
-def kernel_forward_kinematics_replay(
-    envs_idx: qd.types.ndarray(),
+def kernel_replay_kinematics(
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_backward: qd.template(),
+    update_pos: qd.template(),
 ):
-    # No link sleeps under gradients, so the walk of every root covers every link
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_r, i_b_ in qd.ndrange(
-        rigid_info.roots_link_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.pos))
-    ):
-        i_b = qd.cast(envs_idx[i_b_], qd.i32)
-        i_rl = rigid_info.roots_link_idx[i_r]
-        func_forward_kinematics_root(
-            i_rl, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward
+    """Rebuild the per-joint poses and velocities read by the reverse sweeps, including those of static links."""
+    if qd.static(update_pos):
+        func_update_cartesian_space(
+            dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms=False, is_backward=True
         )
-
-
-@qd.kernel(fastcache=True)
-def kernel_update_geoms_replay(
-    dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
-):
-    # The reversed kernels place every geom (see reverse_cartesian_space)
-    func_update_geoms(dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms=True, is_backward=True)
-
-
-@qd.kernel(fastcache=True)
-def kernel_COM_links_replay(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
-    func_COM_links(dyn_state, dyn_info, rigid_info, rigid_config)
+    func_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)

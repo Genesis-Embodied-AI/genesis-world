@@ -293,7 +293,6 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     pos_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
     quat_bw: qd.Tensor = field((float, 4), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
     inertial_pos: qd.Tensor = field((float, 3), grad=True)
-    inertial_pos_bw: qd.Tensor = field((float, 3), grad=True)
     inertial_quat: qd.Tensor = field((float, 4), grad=True)
     cd_ang: qd.Tensor = field((float, 3), grad=True)
     cd_vel: qd.Tensor = field((float, 3), grad=True)
@@ -307,10 +306,8 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     midpoint_res: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, labels=MIDPOINT)
     cd_ang_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
     cd_vel_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
-    mass_sum: qd.Tensor = field(float, grad=True)
     # Center of mass of the kinematic tree
     root_COM: qd.Tensor = field((float, 3), grad=True)
-    root_COM_bw: qd.Tensor = field((float, 3), grad=True)
     cacc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     # Classical linear acceleration of the link origin in world coordinates at the start of the last substep (see
     # func_step_2). Replaces the intermediate spatial linear acceleration at root_COM, which nothing reads directly.
