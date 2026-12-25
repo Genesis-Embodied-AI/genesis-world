@@ -786,11 +786,7 @@ class ChangeLog:
         """
         self._added_writes.clear()
         log_ref = weakref.ref(self)
-        runtime = impl.get_runtime()
-        # FIXME: quadrants#1000 - The launch hook is reachable only through this private runtime slot.
-        # A Quadrants autograd tape entered after the build empties it, leaving every launch untracked.
-        if runtime.target_tape is None:
-            runtime.target_tape = _LAUNCH_TRACKER
+        _install_launch_tracker()
         _LAUNCH_TRACKER.clear()
         for item in items:
             if not isinstance(item, ArrayItem) or item.kind not in _TRACKED_KINDS or item.name.endswith(".grad"):
@@ -850,16 +846,8 @@ class ChangeLog:
             items within each environment. By default it receives one environment mask. In both cases None means
             all items in all environments.
         """
-        # A registered method must not keep its owner alive.
-        if inspect.ismethod(refresh):
-            refresh = functools.partial(refresh.__func__, weakref.proxy(refresh.__self__))
-        # Resolve the arrays reached through a partial's arguments and the variables captured by a closure.
-        fn = inspect.unwrap(refresh)
-        objects = {}
-        if isinstance(fn, functools.partial):
-            objects = inspect.signature(fn.func).bind_partial(*fn.args, **fn.keywords).arguments
-            fn = inspect.unwrap(fn.func)
-        objects.update(inspect.getclosurevars(fn).nonlocals)
+        refresh = _weakly_bound(refresh)
+        fn, objects = _bound_objects(refresh)
         access = get_accessed_paths(fn)
         written = [entry for log, entry in _resolve_paths(access.paths_written, objects) if log is self]
         entries = tuple(entry for entry in written if self._entries_meta[entry].kind in _COMPUTED_KINDS)
@@ -1141,7 +1129,7 @@ class ChangeLog:
             if log is None:
                 return True
             if _KIND_SCOPES:
-                if log._get_effective_kind(entry) != DataKind.DERIVED:
+                if _effective_kind(log, entry) != DataKind.DERIVED:
                     return True
             elif is_scratch:
                 return True
@@ -1166,13 +1154,6 @@ class ChangeLog:
             for source in sources:
                 self._entries_meta[source].source_sets.append(source_set)
         return source_set
-
-    def _get_effective_kind(self, entry: int) -> DataKind:
-        """Use the kind assigned by the innermost matching scope, falling back to the array declaration."""
-        for kind, entries in reversed(_KIND_SCOPES):
-            if entries is None or (self, entry) in entries:
-                return kind
-        return self._entries_meta[entry].kind
 
     def _production_of(self, entry: int) -> _Production | None:
         # A commit supersedes earlier writes in constant time. Scratch arrays never inherit a commit's production.
@@ -1283,7 +1264,7 @@ class ChangeLog:
         productions = {
             self._production_of(entry)
             for entry in derived_refresh.entries
-            if self._get_effective_kind(entry) == DataKind.DERIVED
+            if _effective_kind(self, entry) == DataKind.DERIVED
         }
         stale_envs_mask = None
         if None not in productions:
@@ -1785,6 +1766,30 @@ def maybe_refresh(
     return read(envs_idx)
 
 
+def _weakly_bound(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Return a bound method as a partial of its function on a weak proxy of its object, any other function as is.
+
+    A change log holds the functions it registers, which keep no trackable alive this way.
+    """
+    if inspect.ismethod(function):
+        return functools.partial(function.__func__, weakref.proxy(function.__self__))
+    return function
+
+
+def _bound_objects(function: Callable[..., Any]) -> tuple[Callable[..., Any], dict[str, Any]]:
+    """Return the function a wrapper or a partial stands for, with the objects bound to its names.
+
+    They are those a partial binds to its leading parameters and those it captures, through which the arrays its kernels
+    access resolve (see 'get_accessed_paths').
+    """
+    fn, args = inspect.unwrap(function), ()
+    if isinstance(fn, functools.partial):
+        fn, args = fn.func, fn.args
+    objects = dict(zip(fn.__code__.co_varnames, args))
+    objects.update(zip(fn.__code__.co_freevars, [cell.cell_contents for cell in fn.__closure__ or ()]))
+    return fn, objects
+
+
 def _untrack_arrays(arrays: list[Any]) -> None:
     for array in arrays:
         _TRACKED_ARRAYS.pop(array, None)
@@ -1845,6 +1850,14 @@ _guard_depth = 0
 # The kinds the blocks running give to some computed arrays, innermost last, each with the entries it names by change
 # log, None naming every computed array (see 'scoped_kind').
 _KIND_SCOPES: list[tuple[DataKind, frozenset[tuple["ChangeLog", int]] | None]] = []
+
+
+def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
+    """Return the kind of a computed array, as the innermost block naming it gives it, else as declared."""
+    for kind, entries in reversed(_KIND_SCOPES):
+        if entries is None or (log, entry) in entries:
+            return kind
+    return log._entries_meta[entry].kind
 
 
 def _resolve_paths(
@@ -2027,7 +2040,7 @@ class _LaunchTracker:
         if is_read_guarded:
             for log_ref, entry in effect.reads_refreshed:
                 log = log_ref()
-                if log is not None and log._get_effective_kind(entry) == DataKind.DERIVED:
+                if log is not None and _effective_kind(log, entry) == DataKind.DERIVED:
                     production = log._production_of(entry)
                     if production is None or production.is_stale():
                         log._refresh(log._entries_meta[entry].derived_refresh)
@@ -2068,7 +2081,7 @@ class _LaunchTracker:
                     entries_scratch = ()
                     if _refresh_depth == 0:
                         entries_scratch = tuple(
-                            entry for entry in entries_computed if log._get_effective_kind(entry) == DataKind.SCRATCH
+                            entry for entry in entries_computed if _effective_kind(log, entry) == DataKind.SCRATCH
                         )
                     log._invalidate_entries(entries_scratch, envs_idx)
                     entries_produced = tuple(entry for entry in entries_computed if entry not in entries_scratch)
@@ -2157,6 +2170,14 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
 
 # The tracker of every launch, installed once the first change log tracks arrays
 _LAUNCH_TRACKER = _LaunchTracker()
+
+
+def _install_launch_tracker() -> None:
+    runtime = impl.get_runtime()
+    # FIXME: quadrants#1000 - the launch hook of Quadrants is reachable only through this private runtime slot, which a
+    # Quadrants autograd tape entered after the build empties, leaving every launch untracked.
+    if runtime.target_tape is None:
+        runtime.target_tape = _LAUNCH_TRACKER
 
 
 class untracked_launches:
