@@ -1008,28 +1008,28 @@ def test_changelog_refresh():
 
     # Saving an exact frame applies per-environment invalidations and leaves expired inputs available for inspection.
     write_array(data.command, sentinel)
-    changelog.mark_state_stale(StateChange.INPUT)
+    changelog.mark_stale(StateChange.INPUT)
     changelog.add(data.pos, envs_idx=[1])
     changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
-    assert not changelog.has_stale_state(data.warm_start)
+    assert not changelog.is_stale(data.warm_start)
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
-    assert changelog.has_stale_state(StateChange.INPUT)
+    assert changelog.is_stale(StateChange.INPUT)
     assert_equal(qd_to_torch(data.command), sentinel)
 
     # Clearing the input must leave later invalidations pending for the next unfiltered refresh.
     changelog.add(data.pos, envs_idx=[2])
     changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
-    assert not changelog.has_stale_state(StateChange.INPUT)
+    assert not changelog.is_stale(StateChange.INPUT)
     assert_equal(qd_to_torch(data.command), 0.0)
-    assert changelog.has_stale_state(data.warm_start)
+    assert changelog.is_stale(data.warm_start)
     changelog.refresh_states()
-    assert not changelog.has_stale_state(data.warm_start)
+    assert not changelog.is_stale(data.warm_start)
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 0.0])
 
     # Marking an array explicitly selects every environment and preserves its registered policy.
-    changelog.mark_state_stale(data.warm_start)
+    changelog.mark_stale(data.warm_start)
     changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
-    assert changelog.has_stale_state(data.warm_start)
+    assert changelog.is_stale(data.warm_start)
     changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
     assert_equal(qd_to_torch(data.warm_start), 0.0)
 

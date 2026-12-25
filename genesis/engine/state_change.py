@@ -77,7 +77,7 @@ class REFRESH_POLICY(enum.Enum):
     """Refresh environments affected by the categories in 'invalidated_by'. An explicit mark selects all environments."""
 
     EXPLICIT = enum.auto()
-    """Refresh every environment only when 'mark_state_stale' marks the array."""
+    """Refresh every environment only when 'mark_stale' marks the array."""
 
     TRACKED = enum.auto()
     """Refresh the items and environments reported by the registered tracker."""
@@ -951,7 +951,7 @@ class ChangeLog:
         _LAUNCH_TRACKER.clear()
         self._set_readers()
 
-    def mark_state_stale(self, *items: StateChange | Any) -> None:
+    def mark_stale(self, *items: StateChange | Any) -> None:
         """Request a refresh in every environment before the next launch accesses the selected arrays.
 
         Parameters
@@ -965,7 +965,7 @@ class ChangeLog:
                 state_refresh.is_marked = True
                 self._n_state_refreshes_marked += 1
 
-    def has_stale_state(self, *items: StateChange | Any) -> bool:
+    def is_stale(self, *items: StateChange | Any) -> bool:
         """Whether any of the given state arrays may need a refresh.
 
         This host check treats a pending device mask as stale even if all its bits are false. The refresh uses
@@ -974,7 +974,7 @@ class ChangeLog:
         Parameters
         ----------
         *items : StateChange | qd.Tensor
-            Arrays or their change categories, selected as in 'mark_state_stale'.
+            Arrays or their change categories, selected as in 'mark_stale'.
         """
         for refresh in self._state_refreshes_of(items):
             if refresh.is_marked:
@@ -1346,7 +1346,7 @@ class ChangeLog:
                 meta.production = production
 
     def restore(self, is_modified: bool, *, invalidations_applied: bool = False) -> None:
-        """Restore the freshness of the saved state. The owner reapplies explicit marks with 'mark_state_stale'.
+        """Restore the freshness of the saved state. The owner reapplies explicit marks with 'mark_stale'.
 
         Parameters
         ----------

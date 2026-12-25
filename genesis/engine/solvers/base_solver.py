@@ -26,7 +26,6 @@ from genesis.engine.state_change import (
 from genesis.engine.states import SystemCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
 from genesis.repr_base import RBC
-from genesis.typing import IndexType
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     CHECKPOINT_KINDS,
@@ -443,7 +442,7 @@ class CheckpointMixin:
         checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
-        envs_idx: IndexType | None = None,
+        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
     ) -> list[DataItem]:
         """Write back the arrays of a checkpoint 'save_checkpoint' returned, rejecting a record read from another build.
 
@@ -522,7 +521,9 @@ class CheckpointMixin:
         """Return the state the component holds between two steps, for 'set_state' to restore."""
         return self.save_checkpoint(boundary_only=True)
 
-    def set_state(self, state: SystemCheckpoint, envs_idx: IndexType | None = None) -> None:
+    def set_state(
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+    ) -> None:
         """
         Write back the state 'get_state' returned, for the given environments, all of them if None.
 
@@ -648,7 +649,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
-        envs_idx: IndexType | None = None,
+        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
     ) -> list[DataItem]:
         # The restore is recorded once in the environments it reaches, the derived arrays restored with the state being
         # fresh (see 'ChangeLog.add'). The copies it launches for the arrays without a zero-copy view write them whole.
@@ -904,10 +905,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self,
         data: qd.Tensor | qd.Field | qd.Ndarray,
         values: float | Sequence | np.ndarray | torch.Tensor,
-        idx: IndexType | None,
+        idx: int | Sequence | np.ndarray | torch.Tensor | None,
         n_items: int,
         idx_name: str,
-        envs_idx: IndexType | None = None,
+        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
         *,
         element_shape: tuple[int, ...] = (),
         dtype: torch.dtype | None = None,
@@ -974,7 +975,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         return super().get_state()
 
     @mutates
-    def set_state(self, state: SystemCheckpoint, envs_idx: IndexType | None = None) -> None:
+    def set_state(
+        self, state: SystemCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
+    ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
         # Expire old commands before copying saved ones. A partial write of warm starts also needs to resolve
         # pending edits to individual items in the other environments.

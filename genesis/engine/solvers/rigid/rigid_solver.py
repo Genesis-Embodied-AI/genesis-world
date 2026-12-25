@@ -639,7 +639,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.register_refresh(refresh_mass_mat)
         self.changelog.register_refresh(refresh_mass_mat_factor)
         # The external wrench applied to the links holds over the next step, then stays as the step left it until the
-        # next write of it or the next step clears it (see 'ChangeLog.mark_state_stale')
+        # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
         self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
@@ -4152,8 +4152,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     markers.append(marker)
         else:
             markers += link_frames
-        # Until the next application or step, the arrows show the last step's wrench (see 'ChangeLog.mark_state_stale').
-        # Each link stores the negated wrench about its tree's center of mass (see 'func_apply_link_external_wrench').
+        # The arrows show the external wrench of the links as it stands, that of the last step until the next
+        # application or step (see 'ChangeLog.mark_stale'). It is about the center of mass of the kinematic tree of each
+        # link, stored negated (see func_apply_link_external_wrench).
         if solver.options.vis.external_forces and (
             self._external_forces_marker is not None
             or self._external_torques_marker is not None
