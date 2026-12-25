@@ -1540,8 +1540,8 @@ class Scene(BuildableMixin, RBC):
         solver = entity.solver
         if radius is None:
             radius = solver.particle_radius
-        if radius <= 0.0:
-            gs.raise_exception("The tracer radius must be positive.")
+        if not (radius > 0.0):
+            gs.raise_exception("The sphere radius must be positive.")
         indices = sanitize_index(
             particles_idx_local, expected_size=-1, max_size=entity.n_particles, dim=0, name="particles_idx_local"
         )

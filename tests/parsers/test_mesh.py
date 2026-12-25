@@ -19,6 +19,7 @@ import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
 from genesis.utils.assets import get_asset_path
 from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from .conftest import (
@@ -1024,7 +1025,7 @@ def test_surface_reconstruction(recon_backend, show_viewer, tol):
         surfaces = [shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh)]
         assert len(surfaces) == len(liquids)
         for shape in surfaces:
-            mesh = trimesh.Trimesh(shape.verts[0], shape.faces, process=False)
+            mesh = trimesh.Trimesh(tensor_to_array(shape.verts[0]), tensor_to_array(shape.faces), process=False)
             assert mesh.is_volume
             assert mesh.body_count == 2
             assert_allclose(min(part.volume for part in mesh.split()) / PARTICLE_SIZE**3, 1.0, tol=tol)

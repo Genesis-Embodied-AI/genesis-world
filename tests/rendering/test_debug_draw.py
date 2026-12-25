@@ -871,7 +871,7 @@ def test_debug_particle_tracking(renderer):
 
     # Both markers start on the left. In the second environment one particle moves right and the other disappears.
     liquid.set_particles_pos(poss=[(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
-    scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
+    marker = scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
     before, *_ = cam.render()
     liquid.set_particles_pos(poss=(0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
     liquid.set_particles_active(actives=False, particles_idx_local=5, envs_idx=1)
@@ -881,6 +881,15 @@ def test_debug_particle_tracking(renderer):
         green = np.isclose(rgb, (0, 255, 0), atol=3.0).all(axis=-1)
         halves = green.reshape(2, RES[1], 2, RES[0] // 2).any(axis=(1, 3))
         assert_equal(halves, [[True, False], [not right, right]])
+
+    scene.clear_debug_object(marker)
+    cleared, *_ = cam.render()
+    assert not np.isclose(cleared, (0, 255, 0), atol=3.0).all(axis=-1).any()
+
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[0], radius=0.0)
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[liquid.n_particles])
 
 
 @pytest.mark.required

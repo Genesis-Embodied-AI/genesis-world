@@ -180,8 +180,11 @@ class ArrayRef(NamedTuple):
     """The elements of the array, all of them if None."""
 
     def view(self, is_per_env: bool) -> torch.Tensor:
-        """Return the elements of the array, one row per environment for an array holding a value per environment,
-        viewing the array where possible. A gather can require a copy even with zero-copy enabled."""
+        """Return the elements of the array, viewing it where possible.
+
+        An array holding a value per environment is returned with one row per environment. A gather can require a copy
+        even with zero-copy enabled.
+        """
         if isinstance(self.array, (torch.Tensor, np.ndarray)):
             # An array of the host, such as a mesh computed in memory, is copied to the device. The view being
             # read-only, a read-only host array, such as the cached vertices of a mesh, may back it on CPU.
