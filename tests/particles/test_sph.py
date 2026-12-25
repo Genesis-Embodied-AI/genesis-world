@@ -986,9 +986,11 @@ def test_bulk_modulus_pressure_response(show_viewer):
         vel = liquid.get_particles_vel()
         speeds.append(torch.linalg.vector_norm(vel, dim=(1, 2)))
         # Work per unit stretch is the impulse dotted with the initial offset, up to a common factor of mass / dt.
-        # The mixed derivatives of elastic energy agree to the accuracy of the step and the centered differences.
         work = (vel[2:] * offset[2:]).sum(dim=1)
         delta_x, delta_y = work[1::2] - work[::2]
+        # Stretching either axis relieves pressure along the other.
+        assert delta_x[1] < 0.0 and delta_y[0] < 0.0
+        # The mixed derivatives of elastic energy agree to the accuracy of the step and the centered differences.
         assert_allclose(delta_x[1], delta_y[0], rtol=2e-4)
 
     speed, softer, denser = speeds
