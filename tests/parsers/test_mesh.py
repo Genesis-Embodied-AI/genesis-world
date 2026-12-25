@@ -953,6 +953,8 @@ def test_surface_reconstruction(recon_backend, show_viewer):
         GUI=show_viewer,
     )
     scene.build()
+    assert scene.sph_solver.options.vis.recon_backend == recon_backend
+    assert scene.pbd_solver.options.vis.recon_backend == recon_backend
 
     # Both liquids fill the same box, so their surfaces cover the same area of the image
     _, _, seg, _ = cam.render(rgb=False, depth=False, segmentation=True, colorize_seg=False, normal=False)
