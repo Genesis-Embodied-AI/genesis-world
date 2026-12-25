@@ -27,7 +27,7 @@ import inspect
 import warnings
 import weakref
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import torch
 from torch.autograd.function import once_differentiable
@@ -313,8 +313,8 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
     return decorator
 
 
-def _get_reverse_args(kernel: Callable, args: tuple) -> tuple:
-    overrides = _REVERSE_ARGUMENTS.get(kernel.func)
+def _get_reverse_args(func: Callable, args: tuple) -> tuple:
+    overrides = _REVERSE_ARGUMENTS.get(func)
     if overrides is None:
         return args
     reverse_args = list(args)
@@ -331,6 +331,13 @@ _ALL_LIVE = object()
 # The arrays of the state each launch uses and those it may write, by compiled kernel and struct arguments, each entry
 # living as long as the structs
 _LAUNCH_ARRAYS_CACHE = OwnedCache()
+
+
+class _WriteTarget(NamedTuple):
+    array_id: int
+    """Identity of the underlying Quadrants array, shared by every view of its storage."""
+    storage: qd.Tensor | qd.Field | qd.Ndarray | torch.Tensor
+    """Torch view for a batched copy, or the Quadrants array for an individual copy."""
 
 
 class LaunchRecorder:
@@ -421,7 +428,7 @@ class LaunchRecorder:
             # final clear and carry its partial sums into the next replay.
             reverse_paths = used_argument_paths
             if entry.is_autodiff and kernel.func in _REVERSE_ARGUMENTS:
-                reverse_key = kernel.grad.ensure_compiled(*_get_reverse_args(kernel, args))
+                reverse_key = kernel.grad.ensure_compiled(*_get_reverse_args(kernel.func, args))
                 reverse_paths = kernel.grad.used_py_dataclass_parameters_by_key_enforcing.get(reverse_key)
             access = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None)
             paths_used, paths_written = access.paths_used, access.paths_written
@@ -440,7 +447,7 @@ class LaunchRecorder:
                         if path in paths_written and (used_argument_paths is None or path in used_argument_paths):
                             # Bind storage once without refreshing the array or recording another launch.
                             view = _qd_bind_torch_view(array)
-                            arrays_written.append((array_id, array if view is None else view))
+                            arrays_written.append(_WriteTarget(array_id, storage=array if view is None else view))
                         if array.has_grad() and (
                             used_in_reverse
                             or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
@@ -464,7 +471,7 @@ class LaunchRecorder:
                     self._arrays_used_by_entry.add(array_id)
                 is_written = (arg_meta.name,) in paths_written
                 if is_written:
-                    arrays_written = [*arrays_written, (array_id, arg)]
+                    arrays_written = [*arrays_written, _WriteTarget(array_id, arg)]
                 if arg.has_grad():
                     entry.grad_arrays_used.add(array_id)
                     if is_written:
@@ -557,7 +564,7 @@ class LaunchRecorder:
                             for arg in args
                             if isinstance(arg, torch.Tensor) and arg.requires_grad
                         }
-                        args = _get_reverse_args(kernel, args)
+                        args = _get_reverse_args(kernel.func, args)
                         if leaves:
                             args = tuple(leaves.get(id(arg), arg) for arg in args)
                         kernel.grad(*args)
@@ -595,9 +602,10 @@ class RecordedEntry:
     backward: Callable[..., None] | None = None
     backward_args: tuple = ()
     launches: list[tuple[Callable, tuple]] = dataclasses.field(default_factory=list)
-    # The views keyed by array identity and their saved values in insertion order. Arrays without a view copy alone.
     views: dict[int, torch.Tensor] = dataclasses.field(default_factory=dict)
+    """Writable Torch views keyed by array identity, in the order of the first write to each array."""
     copies: list[torch.Tensor] = dataclasses.field(default_factory=list)
+    """Values before the first write, in the insertion order of `views` for the batched restore."""
     arrays_saved: list[tuple[qd.Tensor | qd.Field | qd.Ndarray, torch.Tensor]] = dataclasses.field(default_factory=list)
     grad_arrays_used: set[int] = dataclasses.field(default_factory=set)
     grad_arrays_written: set[int] = dataclasses.field(default_factory=set)

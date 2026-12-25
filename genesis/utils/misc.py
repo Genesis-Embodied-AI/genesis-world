@@ -968,7 +968,9 @@ def indices_to_mask(
 
 class _ArrayViews[T](NamedTuple):
     native: T
+    """View in the axis order of the Quadrants array."""
     env_first: T
+    """View of the same storage with the environment axis first and component axes last."""
 
 
 # A DLPack view keeps the underlying ndarray alive, so only its tensor wrapper can own the view. A rebuild can
@@ -1014,6 +1016,15 @@ def _qd_bind_torch_view(
 
     Binding reads no values, so it neither refreshes a stale array nor synchronizes the device. Callers using
     these views synchronize once per batch in each direction on Metal. Use qd_to_torch for a read.
+
+    Parameters
+    ----------
+    value : qd.Tensor | qd.Field | qd.Ndarray
+        Quadrants array whose storage the Torch view shares.
+    transpose : bool, optional
+        Move the environment axis to the front. Defaults to False.
+    required : bool, optional
+        Raise if the array cannot provide a view. Defaults to False, which returns None in that case.
     """
     if not gs.use_zerocopy.is_supported:
         if required:
@@ -1030,7 +1041,7 @@ def _qd_bind_torch_view(
         ):
             return None
         tensor = array.to_torch(copy=False)
-        views = _ArrayViews(tensor, _maybe_transpose(tensor, array, True))
+        views = _ArrayViews(tensor, env_first=_maybe_transpose(tensor, array, transpose=True))
         if isinstance(value, qd.Tensor):
             _TORCH_VIEWS.own(value, key, views)
     return views.env_first if transpose else views.native
@@ -1120,7 +1131,7 @@ def qd_to_numpy(
         if tensor is not None:
             # Numpy views are read-only. Only writes through torch views participate in change tracking.
             native = tensor.numpy()
-            env_first = _maybe_transpose(native, value, True)
+            env_first = _maybe_transpose(native, value, transpose=True)
             native.flags.writeable = env_first.flags.writeable = False
             views = _ArrayViews(native, env_first)
             if isinstance(value, qd.Tensor):
