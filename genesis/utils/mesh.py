@@ -25,6 +25,7 @@ from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.typing import PositiveVec3FType, UnitIntervalVec4Type
 
 from . import geom as gu, serialization
+from .assets import get_asset_path
 from .cache import (
     CACHE_FORMAT_VERSION,
     OwnedCache,
@@ -1272,10 +1273,6 @@ class MeshInfoGroup:
 
     def export_meshes(self, scale, is_mesh_zup) -> "list[gs.Mesh]":
         return [mesh_info.export_mesh(scale, is_mesh_zup) for mesh_info in self.infos.values()]
-
-
-def get_asset_path(file):
-    return os.path.join(get_src_dir(), "assets", file)
 
 
 @wraps(trimesh.load, assigned=())
@@ -3058,7 +3055,7 @@ def create_plane(
         vmesh.visual = trimesh.visual.TextureVisuals(
             uv=uv_coords,
             material=trimesh.visual.material.SimpleMaterial(
-                image=Image.open(os.path.join(get_assets_dir(), texture_path)),
+                image=Image.open(get_asset_path(texture_path)),
             ),
         )
     else:

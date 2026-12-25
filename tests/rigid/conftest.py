@@ -12,7 +12,7 @@ with lazy_imports():
     import trimesh
 
     import genesis.utils.geom as gu
-    from genesis.utils.misc import get_assets_dir
+    from genesis.utils.assets import get_asset_path
 
 
 def _build_plane_contact_model(model_name, condim, friction, plane_size):
@@ -143,7 +143,7 @@ def humanoid_ball_floor():
     place exactly, and any flat floor leaves a lying capsule's contact position degenerate along its axis; the
     sphere-capsule pair is a single-contact analytic primitive in both engines and its curvature keeps the closest
     point unique."""
-    mjcf = ET.parse(os.path.join(get_assets_dir(), "xml/humanoid.xml")).getroot()
+    mjcf = ET.parse(get_asset_path("xml/humanoid.xml")).getroot()
     floor = mjcf.find(".//worldbody/geom[@name='floor']")
     # The sphere top sits a hair above the plane it replaces, turning the model's exact-touch rest pose into a real
     # penetration that both engines detect from the first step. The radius keeps the floor locally flat while holding
@@ -187,7 +187,7 @@ def urdf_with_external_assets(asset_tmp_path):
     assets.mkdir(exist_ok=True)
     sphere_path = assets / "sphere.obj"
     if not sphere_path.exists():
-        sphere_path.symlink_to(os.path.join(get_assets_dir(), "meshes", "sphere.obj"))
+        sphere_path.symlink_to(get_asset_path("meshes/sphere.obj"))
     quad_path = assets / "textured_quad.obj"
     quad_lines = (
         "v 0 0 0",
@@ -1389,7 +1389,7 @@ def xacro_robot(tmp_path):
     ET.register_namespace("xacro", XACRO_NS)
 
     # Symlink a mesh file into the tmp directory so the xacro can reference it with a relative path
-    mesh_src = os.path.join(get_assets_dir(), "meshes", "sphere.obj")
+    mesh_src = get_asset_path("meshes/sphere.obj")
     mesh_dir = tmp_path / "meshes"
     mesh_dir.mkdir()
     (mesh_dir / "sphere.obj").symlink_to(mesh_src)

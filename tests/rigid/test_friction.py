@@ -9,7 +9,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required("sparse")
@@ -72,10 +71,9 @@ def test_frictionloss_advanced(show_viewer, tol):
         show_FPS=False,
     )
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="SO101/*")
     robot = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/SO101/so101_new_calib.xml",
+            file="urdf/SO101/so101_new_calib.xml",
         ),
     )
     box = scene.add_entity(

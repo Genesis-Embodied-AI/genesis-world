@@ -6,7 +6,6 @@ import genesis as gs
 from genesis.utils.misc import qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.required
@@ -272,12 +271,11 @@ def test_drone_advanced(show_viewer):
         show_FPS=False,
     )
     plane = scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="drone_sus/*")
     drones = []
     for offset, merge_fixed_links in ((-0.3, False), (0.3, True)):
         drone = scene.add_entity(
             morph=gs.morphs.Drone(
-                file=f"{asset_path}/drone_sus/drone_sus.urdf",
+                file="urdf/drone_sus/drone_sus.urdf",
                 pos=(0.0, offset, 1.5),
                 merge_fixed_links=merge_fixed_links,
             ),

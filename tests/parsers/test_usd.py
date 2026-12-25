@@ -17,16 +17,16 @@ if find_spec("pxr") is None:
     pytest.skip("USD is not supported because 'pxr' module is not available.", allow_module_level=True)
 
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
-from genesis.utils.usd import HAS_OMNIVERSE_KIT_SUPPORT
-from ..conftest import SKIP_NO_OMNIVERSE_KIT
 
 import genesis as gs
 from genesis.engine.scene import SCENE_FORMAT
+from genesis.utils.assets import download_assets, get_asset_path
 from genesis.utils.misc import tensor_to_array
 from genesis.utils.serialization import MANIFEST_NAME
+from genesis.utils.usd import HAS_OMNIVERSE_KIT_SUPPORT
 
+from ..conftest import SKIP_NO_OMNIVERSE_KIT
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from .conftest import (
     USD_COLOR_TOL,
     build_mesh_scene,
@@ -65,10 +65,8 @@ def test_joints_mjcf_vs_usd(xml_path, all_joints_usd, scale, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["usd/sneaker_airforce", "usd/RoughnessTest"])
 def test_visual_parse(model_name):
-    glb_asset_path = get_hf_dataset(pattern=f"{model_name}.glb")
-    glb_file = os.path.join(glb_asset_path, f"{model_name}.glb")
-    usd_asset_path = get_hf_dataset(pattern=f"{model_name}.usdz")
-    usd_file = os.path.join(usd_asset_path, f"{model_name}.usdz")
+    glb_file = get_asset_path(f"{model_name}.glb")
+    usd_file = get_asset_path(f"{model_name}.usdz")
 
     mesh_scene = build_mesh_scene(glb_file, scale=1.0)
     usd_scene = build_usd_scene(usd_file, scale=1.0, is_stage=False)
@@ -79,8 +77,7 @@ def test_visual_parse(model_name):
 @pytest.mark.required
 @pytest.mark.parametrize("usd_file", ["usd/nodegraph.usda"])
 def test_parse_nodegraph(usd_file):
-    asset_path = get_hf_dataset(pattern=usd_file)
-    usd_file = os.path.join(asset_path, usd_file)
+    usd_file = get_asset_path(usd_file)
 
     usd_scene = build_usd_scene(usd_file, scale=1.0, is_stage=False)
 
@@ -109,7 +106,7 @@ def test_usdz_packaged_texture_resolution(usdz_packaged_texture_usd):
 @pytest.mark.parametrize("backend", [gs.cuda])
 @pytest.mark.skipif(not HAS_OMNIVERSE_KIT_SUPPORT, reason=SKIP_NO_OMNIVERSE_KIT)
 def test_bake(usd_file, tmp_path):
-    asset_path = get_hf_dataset(pattern=os.path.join(os.path.dirname(usd_file), "*"), local_dir=tmp_path)
+    asset_path = download_assets(pattern=os.path.join(os.path.dirname(usd_file), "*"), local_dir=tmp_path)
     usd_fullpath = os.path.join(asset_path, usd_file)
 
     is_stage = usd_file == "usd/franka_mocap_teleop/table_scene.usd"
@@ -322,8 +319,7 @@ def test_visual_collision_parsing(visual_collision_usd, tmp_path):
 
 @pytest.mark.required
 def test_ur10_visual_fallback():
-    asset_path = get_hf_dataset(pattern="usd/UniversalRobots/UR10/*")
-    usd_file = os.path.join(asset_path, "usd/UniversalRobots/UR10/ur10_instanceable.usd")
+    usd_file = get_asset_path("usd/UniversalRobots/UR10/ur10_instanceable.usd")
     usd_scene = build_usd_scene(usd_file, scale=1.0, fixed=True)
     assert len(usd_scene.entities) == 1
     entity = usd_scene.entities[0]
@@ -334,8 +330,7 @@ def test_ur10_visual_fallback():
 
 @pytest.mark.required
 def test_humanoid_generic_joint_detection():
-    asset_path = get_hf_dataset(pattern="usd/Humanoid/*")
-    usd_file = os.path.join(asset_path, "usd/Humanoid/humanoid.usd")
+    usd_file = get_asset_path("usd/Humanoid/humanoid.usd")
     usd_scene = build_usd_scene(usd_file, scale=1.0, fixed=True)
     assert len(usd_scene.entities) == 1
     entity = usd_scene.entities[0]
@@ -647,10 +642,9 @@ def test_ant_capsule_axis_collision(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    asset_path = get_hf_dataset(pattern="usd/Ant/*")
     ant = scene.add_entity(
         morph=gs.morphs.USD(
-            file=os.path.join(asset_path, "usd/Ant/ant.usd"),
+            file="usd/Ant/ant.usd",
             pos=(0, 0, 0.75),
         ),
         material=gs.materials.Rigid(

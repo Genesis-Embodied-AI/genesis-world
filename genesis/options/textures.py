@@ -160,14 +160,10 @@ class ImageTexture(StaticTexture, SerializationMixin):
             gs.raise_exception("Please set either `image_path` or `image_array`.")
 
         if image_path is not None:
-            # Look for absolute image path
-            if not os.path.exists(image_path):
-                candidate_image_path = os.path.join(gs.utils.get_assets_dir(), image_path)
-                if not os.path.exists(candidate_image_path):
-                    gs.raise_exception(
-                        f"File not found in either current directory or assets directory: '{image_path}'."
-                    )
-                image_path = candidate_image_path
+            resolved_image_path = gs.utils.resolve_asset_path(image_path)
+            if resolved_image_path is None:
+                gs.raise_exception(f"File not found in either current directory or assets directory: '{image_path}'.")
+            image_path = resolved_image_path
 
             # Load image_path as actual image_array, unless for special texture images (e.g. `.hdr` and `.exr`) that
             # are only supported by Raytracer.
@@ -350,18 +346,12 @@ class BatchTexture(StaticTexture):
 
         image_textures = []
         if image_folder is not None:
-            input_image_folder = image_folder
-            if not os.path.exists(image_folder):
-                image_folder = os.path.join(gs.utils.get_assets_dir(), image_folder)
-            if not os.path.exists(image_folder):
+            dir_files = gs.utils.list_asset_files(image_folder)
+            if dir_files is None:
                 gs.raise_exception(
-                    f"Directory not found in either current directory or assets directory: '{input_image_folder}'."
+                    f"Directory not found in either current directory or assets directory: '{image_folder}'."
                 )
-            image_paths = [
-                os.path.join(image_folder, image_path)
-                for image_path in sorted(os.listdir(image_folder))
-                if image_path.lower().endswith(IMAGE_EXTENSIONS)
-            ]
+            image_paths = [file_path for file_path in dir_files if file_path.lower().endswith(IMAGE_EXTENSIONS)]
 
         if image_paths is not None:
             num_images = len(image_paths)

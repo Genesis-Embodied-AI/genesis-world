@@ -1,4 +1,3 @@
-import os
 from dataclasses import dataclass
 
 import mujoco
@@ -6,9 +5,8 @@ import numpy as np
 
 import genesis as gs
 from genesis.utils import mjcf as mju
-from genesis.utils.mesh import get_assets_dir
+from genesis.utils.assets import get_asset_path
 
-from .assets import get_hf_dataset
 from .mujoco_parity import align_mujoco_invweight0
 
 
@@ -42,10 +40,7 @@ def build_mujoco_sim(
     else:
         raise ValueError(f"Integrator '{gs_integrator}' not supported")
 
-    file = os.path.join(get_assets_dir(), xml_path)
-    if not os.path.exists(file):
-        asset_path = get_hf_dataset(pattern=xml_path)
-        file = os.path.join(asset_path, xml_path)
+    file = get_asset_path(xml_path)
 
     model = mju.build_model(file, discard_visual=True, merge_fixed_links=merge_fixed_links, links_to_keep=())
 
@@ -152,10 +147,7 @@ def build_genesis_sim(
     )
 
     for path in xml_paths:
-        file = os.path.join(get_assets_dir(), path)
-        if not os.path.exists(file):
-            asset_path = get_hf_dataset(pattern=path)
-            file = os.path.join(asset_path, path)
+        file = get_asset_path(path)
 
         morph_kwargs = dict(
             file=file,

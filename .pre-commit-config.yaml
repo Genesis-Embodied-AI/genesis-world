@@ -27,3 +27,17 @@ repos:
       entry: '^(\S+) \S+\n\1 '
       args: [--multiline]
       files: ^tests/snapshots\.lock$
+    - id: assets-manifest-format
+      name: assets manifest format
+      description: First line pins a 40-hex commit hash; remaining lines are sorted unique relative asset paths.
+      language: system
+      entry: >-
+        python -c "import pathlib, posixpath, re, sys;
+        lines = pathlib.Path(sys.argv[1]).read_text('utf-8').splitlines();
+        rev = lines[0] if lines else '';
+        paths = lines[1:];
+        ok = bool(re.fullmatch(r'# revision: [0-9a-f]{40}', rev))
+        and paths == sorted(set(paths))
+        and all(p and not p.startswith('/') and posixpath.normpath(p) == p and p not in ('.', '..') and not p.startswith('../') for p in paths);
+        sys.exit(0 if ok else f'Invalid assets manifest: {sys.argv[1]}')"
+      files: ^genesis/assets/manifest\.txt$

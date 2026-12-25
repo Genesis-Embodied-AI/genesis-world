@@ -50,7 +50,7 @@ def test_equality_joint_mimic(gs_sim, mj_sim, tol):
 # Must disable self-collision caused by closing the kinematic chain (adjacent link filtering is not enough)
 @pytest.mark.required
 @pytest.mark.enable_collision(False)
-@pytest.mark.parametrize("xml_path", ["xml/four_bar_linkage_weld.xml", "weld.xml", "connect.xml"])
+@pytest.mark.parametrize("xml_path", ["xml/four_bar_linkage_weld.xml", "xml/weld.xml", "xml/connect.xml"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
@@ -248,7 +248,7 @@ def test_rope_ball(gs_sim, mj_sim, gs_solver, tol):
     simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=300, tol=5e-9)
 
 
-@pytest.mark.parametrize("xml_path", ["linear_deformable.urdf"])
+@pytest.mark.parametrize("xml_path", ["urdf/linear_deformable.urdf"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast])
 @pytest.mark.parametrize("gjk_collision", [pytest.param(True, marks=pytest.mark.required), False])

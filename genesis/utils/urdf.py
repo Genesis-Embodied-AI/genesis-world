@@ -15,7 +15,7 @@ from genesis.ext import urdfpy
 
 from . import geom as gu
 from . import mesh as mu
-from .misc import get_assets_dir
+from .assets import get_asset_path
 
 
 def get_robot_name(file_path):
@@ -46,7 +46,7 @@ def get_robot_name(file_path):
         # Inline XML content parses directly; a file path does not and falls back to reading from disk.
         root = ET.fromstring(file_path)
     except ET.ParseError:
-        root = ET.parse(os.path.join(get_assets_dir(), file_path)).getroot()
+        root = ET.parse(get_asset_path(file_path)).getroot()
     if root.tag == "robot":
         name = root.attrib.get("name")
         if name:
@@ -147,7 +147,7 @@ def parse_urdf(
             parent_dir = os.getcwd()
             robot = urdfpy.URDF._from_xml(node, node, parent_dir)
         except (ET.ParseError, TypeError):
-            path = os.path.join(get_assets_dir(), morph.file)
+            path = get_asset_path(morph.file)
             parent_dir = os.path.dirname(path)
             robot = urdfpy.URDF.load(path)
     else:

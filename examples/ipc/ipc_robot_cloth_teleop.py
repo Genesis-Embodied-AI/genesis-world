@@ -18,7 +18,6 @@ import argparse
 import os
 
 import numpy as np
-from huggingface_hub import snapshot_download
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -85,16 +84,9 @@ def main():
     )
 
     # Add cloths
-    cloth_asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="8aa8fcd60500b9f3a36c356080224bdb1be9ee59",
-        allow_patterns="/IPC/grid20x20.obj",
-        max_workers=1,
-    )
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{cloth_asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=0.5,
             pos=(0.5, 0.0, 0.1),
             euler=(90, 0, 0),
@@ -113,7 +105,7 @@ def main():
     )
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{cloth_asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=0.3,
             pos=(0.5, 0.0, 0.14),
             euler=(90, 0, 0),

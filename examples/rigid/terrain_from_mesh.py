@@ -1,8 +1,8 @@
 import argparse
-import os
+
+import numpy as np
 
 import genesis as gs
-import numpy as np
 from genesis.utils.terrain import mesh_to_heightfield
 
 
@@ -26,8 +26,7 @@ def main():
     )
 
     horizontal_scale = 2.0
-    gs_root = os.path.dirname(os.path.abspath(gs.__file__))
-    path_terrain = os.path.join(gs_root, "assets", "meshes", "terrain_45.obj")
+    path_terrain = "meshes/terrain_45.obj"
     hf_terrain, xs, ys = mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
     print("hf_terrain", path_terrain, hf_terrain.shape, np.max(hf_terrain))
 

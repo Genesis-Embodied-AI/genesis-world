@@ -76,6 +76,8 @@ dependencies = [
     "fast_simplification>=0.1.12",
     # Surface reconstruction library for particle data from SPH simulations
     "pysplashsurf==0.14.*",
+    # Used to download Genesis assets from the Hugging Face Hub on demand
+    "huggingface_hub[hf_xet]>=1.0.0,<2",
 ]
 
 [project.optional-dependencies]
@@ -94,7 +96,6 @@ dev = [
     "nvidia-ml-py; platform_system != 'Darwin'",
     "setproctitle", # allows renaming the test processes on the cluster
     "syrupy",
-    "huggingface_hub[hf_xet]<2",
     "wandb",
     "ipython",
     # * 3.3.6 made contact islands an opt-out option instead of opt-in,

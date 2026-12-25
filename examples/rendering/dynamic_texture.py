@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, NamedTuple, override
 import numpy as np
 
 import trimesh
-from huggingface_hub import snapshot_download
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -202,13 +201,6 @@ def main():
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="d571c25abb363a5facc603b7f6be62e6e0ad46da",
-        allow_patterns="textures/duckurcqa.png",
-        max_workers=1,
-    )
     width, height = TEXTURE_RESOLUTION
     is_stripe = np.broadcast_to(np.arange(width) // 32 % 2 == 0, (height, width))
     variants = {
@@ -220,7 +212,7 @@ def main():
             image_array=np.where(is_stripe[..., None], [135, 206, 235], [189, 224, 254]).astype(np.uint8),
         ),
         "duckurcqa": gs.textures.ImageTexture(
-            image_path=f"{asset_path}/textures/duckurcqa.png",
+            image_path="textures/duckurcqa.png",
         ),
     }
     duck = scene.add_entity(

@@ -22,6 +22,7 @@ env:
   PY_COLORS: "1"
   # The plugin only supports dynamic arrays, and its own CI covers the other backends and precisions.
   GS_ENABLE_NDARRAY: "1"
+  GS_HF_ASSETS_ACCEPT_DOWNLOAD: "1"
   GS_BACKEND: "gpu"
   GS_PRECISION: "32"
 
