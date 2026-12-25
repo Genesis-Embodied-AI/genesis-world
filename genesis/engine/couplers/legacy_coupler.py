@@ -435,6 +435,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             )
 
         opt_in(SPHState.boundary.film, cond=needs_film_history)
+        # Four links fit in the contact solve. Only merged boundaries and FEM need segment shares of the contact impulse.
+        opt_in(
+            SPHState.boundary.boundaries_impulse_coef,
+            cond=lambda: self.has_fem_sph or len({geom.link.idx for geom in self.rigid_sph_geoms}) > 4,
+        )
         # Make the rigid reaction independent of the order in which wet segments reach the link
         opt_in(
             RigidData.dyn_state.links.cfrc_external_sums,
@@ -2469,7 +2474,8 @@ def kernel_prepare_sph_boundaries(
             sph_state.boundary.impulse_coef[i_p, i_w] = 0.0
             sph_state.boundary.impulse_gravity_coef[i_p, i_w] = 0.0
             sph_state.boundary.boundaries_idx[i_p, i_w] = boundaries_idx
-            sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
+            if qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+                sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
 
     if qd.static(legacy_coupler_config.has_rigid_sph):
         for i_l, i_w in qd.ndrange(sph_boundaries.links_wet_mass.shape[0], n_envs):
@@ -3287,6 +3293,11 @@ def kernel_sph_boundary_contacts(
             elif ret.boundaries_idx[1] >= 0 and ret.boundaries_idx[2] == -1:
                 is_film = func_spans_gap(ret.boundaries_surface_dist[:2], ret.boundaries_volume_grad[:2, :], limit)
             pos_shift = qd.Vector.zero(gs.qd_float, 3)
+            n_links = 0
+            if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
+                n_links = links_state.pos.shape[0]
+            contact_dv = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
+            contact_couple = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
             for i_bd_ in range(N_BOUNDARIES):
                 volume_grad = ret.boundaries_volume_grad[i_bd_, :]
                 boundary_grad_norm = volume_grad.norm()
@@ -3301,7 +3312,7 @@ def kernel_sph_boundary_contacts(
                     if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
                         # The sides closing a plane against the domain contribute to its kernel volume but are not
                         # contact surfaces. Use the actual plane even at a domain corner.
-                        if 0 <= i_bd < links_state.pos.shape[0]:
+                        if 0 <= i_bd < n_links:
                             I_l = [i_bd, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_bd
                             i_g = links_info.geom_start[I_l]
                             shear_ratio = gs.qd_float(0.0)
@@ -3423,18 +3434,8 @@ def kernel_sph_boundary_contacts(
                                     clearance = surface_dist - 0.5 * spacing
                                     pos_shift = pos_shift - clearance * normal
                             if crossing_speed > 0.0 or has_shear_impulse or is_wet:
-                                if qd.static(legacy_coupler_config.has_rigid_sph):
-                                    if not links_info.is_fixed[I_l]:
-                                        force = -(sph_info.particles.mass[i_p] / dt) * dv
-                                        func_add_external_wrench(
-                                            i_bd,
-                                            i_b,
-                                            pos,
-                                            force,
-                                            couple,
-                                            links_state,
-                                            is_exact=legacy_coupler_config.is_external_wrench_exact,
-                                        )
+                                contact_dv[i_bd_, :] = dv
+                                contact_couple[i_bd_, :] = couple
                                 vel_free = vel_free + dv
                     if not has_face_bounds and (is_film or surface_dist < 0.5 * sph_info.particle_size[None]):
                         for i in qd.static(range(3)):
@@ -3536,18 +3537,43 @@ def kernel_sph_boundary_contacts(
                 vel_free, normals, bounds, mass_ratios, violation_tol, legacy_coupler_info, n_bounds
             )
             lambdas = lambdas + squeeze
-            # The multiplier of each bound met as an equality is the velocity the particle takes along its normal
+            # Give a rigid link the opposite impulse at the particle. Dividing by a vanishing volume gradient at
+            # the edge of support would amplify roundoff when the segments integrate that gradient again.
             boundaries_impulse_coef = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
             for i_bound in qd.static(range(N_BOUNDARIES)):
                 if i_bound < n_bounds:
                     i_bd_ = bounds_bd_idx[i_bound]
-                    volume_grad = ret.boundaries_volume_grad[i_bd_, :]
-                    boundaries_impulse_coef[i_bd_] = (
-                        sph_info.particles.mass[i_p] * lambdas[i_bound] / volume_grad.norm()
-                    )
+                    i_bd = ret.boundaries_idx[i_bd_]
+                    if 0 <= i_bd < n_links:
+                        contact_dv[i_bd_, :] = contact_dv[i_bd_, :] + lambdas[i_bound] * normals[i_bound, :]
+                    elif qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+                        volume_grad = ret.boundaries_volume_grad[i_bd_, :]
+                        boundaries_impulse_coef[i_bd_] = (
+                            sph_info.particles.mass[i_p] * lambdas[i_bound] / volume_grad.norm()
+                        )
+            if qd.static(legacy_coupler_config.has_rigid_sph):
+                for i_bd_ in range(N_BOUNDARIES):
+                    i_l = ret.boundaries_idx[i_bd_]
+                    if 0 <= i_l < n_links:
+                        I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
+                        if not links_info.is_fixed[I_l]:
+                            dv = contact_dv[i_bd_, :]
+                            couple = contact_couple[i_bd_, :]
+                            if (dv != 0.0).any() or (couple != 0.0).any():
+                                force = -(sph_info.particles.mass[i_p] / sph_info.substep_dt[None]) * dv
+                                func_add_external_wrench(
+                                    i_l,
+                                    i_b,
+                                    pos,
+                                    force,
+                                    couple,
+                                    links_state,
+                                    is_exact=legacy_coupler_config.is_external_wrench_exact,
+                                )
             sph_state.particles_reordered.vel[i_p_, i_w] = vel
             sph_state.particles_reordered.pos[i_p_, i_w] = pos + pos_shift
-            sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = boundaries_impulse_coef
+            if qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+                sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = boundaries_impulse_coef
 
         if qd.static(sph_state.boundary.film.width is not None):
             if i_lane == 0 and sph_state.particles_reordered.is_active[i_p_, i_w]:
@@ -3941,11 +3967,12 @@ def kernel_sph_boundaries_impulse(
     """
     Transfer the liquid impulse to its moving boundaries over the substep.
 
-    Each segment receives the opposite of the impulse it gives the surrounding particles to conserve total momentum.
-    When all the particles near a link see just that boundary, sum the reaction per particle. The gradient and gravity
-    moment already used by the pressure solve give the impulse, and their moments about the particle place it at the
-    segment centroids. Otherwise each segment recovers its own share. The added mass still acts at each wet segment. The
-    finite element solver needs the segment impulses for its vertices.
+    Each segment receives the opposite of the pressure impulse it gives the surrounding particles to conserve momentum.
+    When all the particles near a link see just that boundary, sum the reaction per particle using the volume gradient
+    and gravity moment from the pressure solve. Otherwise each segment recovers its own share. The added mass still
+    acts at each wet segment. The finite element solver needs the segment impulses for its vertices.
+
+    Individual rigid links already received their contact impulses in kernel_sph_boundary_contacts.
     """
     support_radius, w_norm = sph_info.wall_radius[None], sph_info.wall_w_norm[None]
     n_fem_segments = 0
@@ -4064,26 +4091,17 @@ def kernel_sph_boundaries_impulse(
                             )
                         if segment_volume_grad.norm_sqr() > 0.0:
                             n_particles_wet = n_particles_wet + 1
-                            # The impulse of the bound of the boundary of the segment, or of the merged boundaries
-                            boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_w]
-                            boundaries_impulse_coef = sph_state.boundary.boundaries_impulse_coef[i_p, i_w]
                             impulse_coef = sph_state.boundary.impulse_coef[i_p, i_w]
-                            i_bd_ = qd.select(boundaries_idx[3] == -2, 3, -1)
-                            for j_bd_ in qd.static(range(4)):
-                                if boundaries_idx[j_bd_] == i_bd:
-                                    i_bd_ = j_bd_
-                            is_facing = True
-                            if qd.static(legacy_coupler_config.has_rigid_sph):
-                                if (
-                                    i_sg >= n_fem_segments
-                                    and sph_state.boundary.is_film[i_p, i_w] != 0
-                                    and sph_state.boundary.surface_dist[i_p, i_w] > 0.0
-                                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
-                                ):
-                                    arm = centroid - sph_state.particles.pos[i_p, i_b]
-                                    is_facing = arm.dot(segment_volume_grad) >= 0.0
-                            if i_bd_ >= 0 and is_facing:
-                                impulse_coef = impulse_coef + boundaries_impulse_coef[i_bd_]
+                            if qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+                                # A FEM surface or a merged boundary shares its contact impulse among its segments.
+                                boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_w]
+                                i_bd_ = qd.select(boundaries_idx[N_BOUNDARIES - 1] == -2, N_BOUNDARIES - 1, -1)
+                                for j_bd_ in qd.static(range(N_BOUNDARIES)):
+                                    if boundaries_idx[j_bd_] == i_bd:
+                                        i_bd_ = j_bd_
+                                if i_bd_ >= 0:
+                                    coefs = sph_state.boundary.boundaries_impulse_coef[i_p, i_w]
+                                    impulse_coef = impulse_coef + coefs[i_bd_]
                             contribution = (
                                 impulse_coef * segment_volume_grad
                                 + sph_state.boundary.impulse_gravity_coef[i_p, i_w] * segment_moment_gravity
@@ -4134,10 +4152,7 @@ def kernel_sph_boundaries_impulse(
                     if sph_boundaries.links_need_segment_impulse[i_link, i_b] == 0:
                         i_l = i_link
                         pos = sph_state.particles.pos[i_p, i_b]
-                        coef = (
-                            sph_state.boundary.impulse_coef[i_p, i_w]
-                            + sph_state.boundary.boundaries_impulse_coef[i_p, i_w][0]
-                        )
+                        coef = sph_state.boundary.impulse_coef[i_p, i_w]
                         gravity_coef = sph_state.boundary.impulse_gravity_coef[i_p, i_w]
                         force = (
                             coef * sph_state.boundary.volume_grad[i_p, i_w]

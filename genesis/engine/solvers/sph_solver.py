@@ -173,12 +173,12 @@ class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, WORKER
     # the segment
     impulse_coef: qd.Tensor = field(float)
     impulse_gravity_coef: qd.Tensor = field(float)
-    # The boundaries around the particle, those of lowest index in ascending order and -1 past the last one, the last
-    # one merging all the others as -2 when there are more of them. The particle pushes the segments of each of the
-    # boundaries it meets as an equality on top, by its coefficient times their volume gradient (see
-    # kernel_sph_boundaries_impulse).
+    # The boundaries around the particle in ascending order, with -1 past the last one. If more than four meet,
+    # the last slot merges all but the first three under index -2.
     boundaries_idx: qd.Tensor = field((int, 4))
-    boundaries_impulse_coef: qd.Tensor = field((float, 4))
+    # FEM and merged boundaries distribute the contact impulse by segment volume gradient. Individual rigid links
+    # take the opposite impulse directly at the particle (see kernel_sph_boundary_contacts).
+    boundaries_impulse_coef: qd.Tensor = field((float, 4), opt_in=True)
     # Two opposing surfaces enclose a film of liquid whose normal compression the contact solve carries
     is_film: qd.Tensor = field(bool)
     divergence_impulse_coef: qd.Tensor = field(float)
