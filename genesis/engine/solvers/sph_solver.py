@@ -249,6 +249,8 @@ class SPHInfo(Data, kind=DataKind.CONSTANT):
     support_radius: qd.Tensor = field(float, shape=())
     # The normalization of the cubic kernel
     w_norm: qd.Tensor = field(float, shape=())
+    # Extra kernel volume that brings two coincident particles to their rest density
+    compression_weight: qd.Tensor = field(float, shape=())
     # The distance below which the gradient of the cubic kernel is zero
     W_DIST_MIN: qd.Tensor = field(float, shape=())
     # The squared distance that regularizes the viscosity of a pair of particles
@@ -459,6 +461,7 @@ class SPHSolver(ParticleSolver):
                 wall_w_norm=8.0 / np.pi / wall_radius**3,
                 support_radius=self._support_radius,
                 w_norm=8.0 / np.pi / self._support_radius**3,
+                compression_weight=1.0 - 2.0 / math.pi,
                 W_DIST_MIN=1e-5,
                 viscosity_eps=viscosity_eps,
                 # Integrating the missing half-space of the cubic kernel gives 31 R / 280 per unit area
@@ -1254,9 +1257,9 @@ def func_liquid_thickness(inv_weight: float, sph_info: SPHInfo):
 @qd.func
 def func_pressure_gradient(offset: qd.types.vector(3), dist: float, travel: float, sph_info: SPHInfo):
     """Mean radial derivative of the occupied volume along the predicted motion."""
-    # In particle spacings the kernel is (2-x)_+^3 / (4 pi) + (1/2 - 2/pi) (1-x)_+^3. Integrate each term up to its
-    # cutoff. Factoring its divided difference avoids subtracting two almost equal volumes at small velocities and gives
-    # the ordinary gradient at rest.
+    # In particle spacings the cubic kernel is (2-x)_+^3 / (4 pi) - (1-x)_+^3 / pi. The compression term in
+    # func_task_compute_rho adds to the coefficient of the inner cubic. Factor each divided difference up to its
+    # cutoff to avoid subtracting nearly equal volumes at low speeds and recover the ordinary gradient at rest.
     grad = qd.Vector.zero(gs.qd_float, 3)
     if dist > sph_info.W_DIST_MIN[None]:
         spacing = sph_info.particle_size[None]
@@ -1276,7 +1279,7 @@ def func_pressure_gradient(offset: qd.types.vector(3), dist: float, travel: floa
         if span > 0.0:
             inner = qd.min(1.0, qd.max(u, v) / span)
         slope = (a**2 + a * b + b**2) * outer / (4.0 * qd.math.pi)
-        slope = slope + inner * (0.5 - 2.0 / qd.math.pi) * (u**2 + u * v + v**2)
+        slope = slope + inner * (sph_info.compression_weight[None] - 1.0 / qd.math.pi) * (u**2 + u * v + v**2)
         grad = -(slope / (spacing * dist)) * offset
     return grad
 
@@ -1301,7 +1304,7 @@ def func_task_compute_rho(
     # cubic spline that leaves both the slope and the curvature unchanged at rest spacing. A quadratic term at that knot
     # interprets small shears as volume changes.
     ratio = dist_ij / sph_info.particle_size[None]
-    ret.compression = ret.compression + (1.0 - 2.0 / qd.math.pi) * qd.max(1.0 - ratio, 0.0) ** 3
+    ret.compression = ret.compression + sph_info.compression_weight[None] * qd.max(1.0 - ratio, 0.0) ** 3
     contribution = particle_volume * weight
     ret.volume = ret.volume + contribution
     ret.volume_sq = ret.volume_sq + contribution**2

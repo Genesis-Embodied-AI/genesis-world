@@ -917,7 +917,7 @@ def test_surface_tension_traction(show_viewer, tol):
 
 @pytest.mark.required
 def test_bulk_modulus_pressure_response(show_viewer):
-    # The same small compression gives the same relative density error. Over a step much shorter than the acoustic
+    # The same compression gives the same relative density error. Over a step much shorter than the acoustic
     # crossing time of one particle, the outward acceleration scales as bulk modulus / rest density.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -957,16 +957,41 @@ def test_bulk_modulus_pressure_response(show_viewer):
             (0.08, 2000.0, 2.19e9),
         )
     ]
-    scene.build(n_envs=2)
-    # The denser layout puts more than one row of neighbors in a hash cell, exercising the full pressure stencil
+    # The denser layout puts more than one row of neighbors in a hash cell, exercising the full pressure stencil.
+    # Compress the remaining blocks more along x than y so the two axes probe different parts of the pressure law.
+    EPS = 0.005
+    stretch = torch.tensor(
+        (
+            (0.95, 0.95, 0.95),
+            (0.58, 0.58, 0.58),
+            (0.5 - EPS, 0.9, 1.0),
+            (0.5 + EPS, 0.9, 1.0),
+            (0.5, 0.9 - EPS, 1.0),
+            (0.5, 0.9 + EPS, 1.0),
+        ),
+        device=gs.device,
+        dtype=gs.tc_float,
+    )
+    scene.build(n_envs=len(stretch))
+    offsets = []
     for liquid in liquids:
         pos = liquid.get_particles_pos()
         center = pos.mean(dim=1, keepdim=True)
-        pos[0] = center[0] + 0.95 * (pos[0] - center[0])
-        pos[1] = center[1] + 0.58 * (pos[1] - center[1])
-        liquid.set_particles_pos(pos)
+        offset = pos - center
+        liquid.set_particles_pos(center + stretch[:, None, :] * offset)
+        offsets.append(offset)
     scene.step()
-    speed, softer, denser = (torch.linalg.vector_norm(liquid.get_particles_vel(), dim=(1, 2)) for liquid in liquids)
+    speeds = []
+    for liquid, offset in zip(liquids, offsets, strict=True):
+        vel = liquid.get_particles_vel()
+        speeds.append(torch.linalg.vector_norm(vel, dim=(1, 2)))
+        # Work per unit stretch is the impulse dotted with the initial offset, up to a common factor of mass / dt.
+        # The mixed derivatives of elastic energy agree to the accuracy of the step and the centered differences.
+        work = (vel[2:] * offset[2:]).sum(dim=1)
+        delta_x, delta_y = work[1::2] - work[::2]
+        assert_allclose(delta_x[1], delta_y[0], rtol=2e-4)
+
+    speed, softer, denser = speeds
     assert (speed > 0.0).all()
     # The finite acoustic step perturbs the initial acceleration ratio, so check the half-speed law to 0.1%
     assert_allclose(softer, 0.5 * speed, rtol=1e-3)
