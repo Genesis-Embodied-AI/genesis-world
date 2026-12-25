@@ -357,7 +357,7 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 for light_desc in lights_desc:
-                    light = Light(light_desc.options, light_desc.overrides)
+                    light = Light(light_desc.options, light_desc.patches)
                     scene._lights.append(light)
                     scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:

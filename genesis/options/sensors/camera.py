@@ -43,6 +43,8 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         Up vector for camera orientation. Default is (0, 0, 1).
     fov : float
         Vertical field of view in degrees. Default is 60.0.
+    lights : list[dict], optional
+        List of lights to add for camera backends that do not consume scene lights yet. Default is empty list.
     offset_T : array-like, shape (4, 4), optional
         4x4 transformation matrix specifying the camera's pose relative to the attached link.
         If provided, this takes priority over pos_offset and euler_offset. Default is None.
@@ -53,6 +55,7 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
     lookat: Vec3FType = (0.0, 0.0, 0.0)
     up: Vec3FType = (0.0, 0.0, 1.0)
     fov: ValidFloat = Field(default=60.0, gt=0, lt=180)
+    lights: list[dict[str, Any]] = Field(default_factory=list)
     offset_T: Matrix4x4Type | None = None
 
     def model_post_init(self, context: Any) -> None:
@@ -98,6 +101,11 @@ class RasterizerCameraOptions(BaseCameraOptions["RasterizerCameraSensor"]):
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
+        if self.lights:
+            gs.raise_exception(
+                "Option 'lights' is not supported by RasterizerCameraOptions. Add lights to the scene with "
+                "'scene.add_light'."
+            )
         if self.far <= self.near:
             gs.raise_exception(f"far must be greater than near, got near={self.near}, far={self.far}")
         if self.model is None:
@@ -142,9 +150,6 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         Environment sphere position. Default is (0, 0, 0).
     env_quat : tuple[float, float, float, float]
         Environment sphere quaternion (w, x, y, z). Default is (1, 0, 0, 0).
-    lights : list[dict], optional
-        List of lights to add for this camera backend. Each light is a dict with
-        backend-specific parameters. Default is empty list.
     """
 
     model: Literal["pinhole", "thinlens"] = "pinhole"
@@ -157,7 +162,6 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
     env_radius: PositiveFloat = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
-    lights: list[dict[str, Any]] = Field(default_factory=list)
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
@@ -175,16 +179,12 @@ class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"])
     ----------
     use_rasterizer : bool
         Whether to use rasterizer mode. Default is True.
-    lights : list[dict], optional
-        List of lights to add for this camera backend. Each light is a dict with
-        backend-specific parameters. Default is empty list.
     """
 
     model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
     near: PositiveFloat = 0.01
     far: PositiveFloat = 100.0
     use_rasterizer: StrictBool = True
-    lights: list[dict[str, Any]] = Field(default_factory=list)
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)

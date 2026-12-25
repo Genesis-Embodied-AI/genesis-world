@@ -17,6 +17,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     import trimesh
 
     from genesis.engine.entities.base_entity import Entity
+    from genesis.engine.light import Light
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.lights import LightOptions
@@ -1353,9 +1355,13 @@ class RenderContext:
         return ShapeReads(roles.is_looks, np.where(entities_is_debug, roles.is_debug, roles.is_looks))
 
     def build(
-        self, n_envs: int, solvers: "Sequence[Solver]", sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor]"
+        self,
+        n_envs: int,
+        solvers: "Sequence[Solver]",
+        sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor]",
+        lights: "Sequence[Light]" = (),
     ) -> None:
-        """Build the scoped contexts registered so far, and refresh their shapes once.
+        """Build the lights and the scoped contexts registered so far, and refresh their shapes once.
 
         Parameters
         ----------
@@ -1365,10 +1371,25 @@ class RenderContext:
             The active solvers.
         sanitize_envs_idx : Callable
             The function returning the indices of a selection of environments as a tensor, all of them for None.
+        lights : Sequence[Light], optional
+            The lights of the scene, built into the record that the renderers read.
         """
         self._n_envs = n_envs
         self._sanitize_envs_idx = sanitize_envs_idx
         self._envs_idx = sanitize_envs_idx(None)
+        n_envs_, n_lights = max(n_envs, 1), len(lights)
+        color = np.empty((n_envs_, n_lights, 3), gs.np_float)
+        dimmer = np.empty((n_envs_, n_lights), gs.np_float)
+        pos = np.zeros((n_envs_, n_lights, 3), gs.np_float)
+        quat = np.empty((n_envs_, n_lights, 4), gs.np_float)
+        for i, light in enumerate(lights):
+            color[:, i], dimmer[:, i] = light.build(n_envs)
+            options = light.options
+            if isinstance(options, gs.lights.DirectionalLight):
+                quat[:, i] = gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir)))
+            else:
+                pos[:, i], quat[:, i] = options.pos, options.quat
+        self._lights = Lights(tuple(light.options for light in lights), color, dimmer, pos, quat)
         self._make_pending()
         self._refresh(self._envs_idx, self._records, is_markers=False, view=NORMAL)
 
@@ -1740,10 +1761,6 @@ class RenderContext:
         envs_idx = self._envs_idx if envs_idx is None or self._n_envs == 0 else self._sanitize_envs_idx(envs_idx)
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
-
-    def set_lights(self, lights: Lights) -> None:
-        """Record the built lights of the scene."""
-        self._lights = lights
 
     def get_lights(self) -> Lights:
         """Return the lights of the scene."""

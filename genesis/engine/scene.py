@@ -24,7 +24,7 @@ import genesis.utils.mesh as mu
 from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightDescription, build_lights
+from genesis.engine.light import Light, LightDescription
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -702,9 +702,7 @@ class Scene(BuildableMixin, RBC):
                 "'scene.add_light(options)', and the other cameras of the scene ignore them. Use "
                 "'scene.add_mesh_light' with RayTracer, and 'scene.add_light(pos, dir, ...)' with BatchRenderer."
             )
-        # The scene keeps a copy, so that the options it was given may serve another light once edited. Building it anew
-        # validates the edits that the options went through.
-        light = Light(type(options)(**dict(options.model_copy(deep=True))))
+        light = Light(options)
         self._lights.append(light)
         self._desc.lights.append(light.desc)
         return light
@@ -1108,12 +1106,10 @@ class Scene(BuildableMixin, RBC):
             lights = self._lights
             if not lights and self.options.vis.lights is None:
                 lights = [Light(DEFAULT_LIGHT)]
-            # The camera sensors building with the simulator read the lights
-            self._sim.render_context.set_lights(build_lights(lights, n_envs))
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
-                self._sim.build(n_envs)
+                self._sim.build(n_envs, lights)
             self._render_context = self._sim.render_context.register(
                 self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
             )
@@ -1993,7 +1989,7 @@ class Scene(BuildableMixin, RBC):
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
         for light_desc in described.lights:
-            light = Light(light_desc.options, light_desc.overrides)
+            light = Light(light_desc.options, light_desc.patches)
             scene._lights.append(light)
             scene._desc.lights.append(light.desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it

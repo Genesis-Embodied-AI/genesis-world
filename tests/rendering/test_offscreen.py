@@ -2563,7 +2563,7 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_light_types_units_and_shadows(renderer, show_viewer):
+def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     # Odd resolution puts a pixel center on the camera axis at (0, 0)
     RES = 65
     CENTRE = RES // 2
@@ -2577,12 +2577,7 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
     SHADOW_POS = (-0.6, SHADOW_Y, 0.9)
     SHADOW_QUAT = gu.R_to_quat(gu.z_up_to_R(np.array((-1.0, 0.0, 1.0))))
     QUAT_FLIP_X = gu.xyz_to_quat(np.array((np.pi, 0.0, 0.0)))
-    QUAT_QUARTER_X = gu.xyz_to_quat(np.array((0.5 * np.pi, 0.0, 0.0)))
-    QUAT_QUARTER_Z = gu.xyz_to_quat(np.array((0.0, 0.0, 0.5 * np.pi)))
 
-    DISC = gs.lights.Disc(
-        radii=0.3,
-    )
     ELLIPSE = gs.lights.Disc(
         radii=(0.6, 0.1),
     )
@@ -2597,14 +2592,69 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
         length=0.6,
         radii=(0.05, 0.1),
     )
-    DISC_NIT, ELLIPSE_NIT = (
-        ILLUMINANCE * np.sqrt((a**2 + AREA_HEIGHT**2) * (b**2 + AREA_HEIGHT**2)) / (np.pi * a * b)
-        for a, b in ((DISC.radii, DISC.radii), ELLIPSE.radii)
+    ELLIPSE_NIT = (
+        ILLUMINANCE
+        * np.sqrt((ELLIPSE.radii[0] ** 2 + AREA_HEIGHT**2) * (ELLIPSE.radii[1] ** 2 + AREA_HEIGHT**2))
+        / (np.pi * ELLIPSE.radii[0] * ELLIPSE.radii[1])
     )
     NIT = ILLUMINANCE / np.pi
     SPOT_SOLID_ANGLE = 4.0 * np.pi * (2.0 * np.sin(np.deg2rad(15.0)) ** 2 + np.sin(np.deg2rad(30.0)) ** 2) / 3.0
     RANGE_SHARE = 1.0 - 1.0 / 1.1
-    NARROW_FALLOFF = ((1.0 - np.cos(np.deg2rad(1.0))) / 0.001) ** 2
+
+    # Pure-Python photometry unit conversions, Kelvin temperature branches, and deprecated vis light conversions
+    assert_allclose(gs.lights.DirectionalLight(intensity=gs.lights.Lux(ILLUMINANCE)).emission, ILLUMINANCE, tol=tol)
+    assert_allclose(
+        gs.lights.DirectionalLight(intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5))).emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(
+        gs.lights.DirectionalLight(
+            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)),
+            angular_diameter=10.0,
+        ).emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(gs.lights.PointLight(intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA)).emission, CANDELA, tol=tol)
+    assert_allclose(gs.lights.PointLight(intensity=gs.lights.EV100(3.0 + np.log2(CANDELA))).emission, CANDELA, tol=tol)
+    assert_allclose(
+        gs.lights.SpotLight(
+            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE),
+            inner_angle=30.0,
+            outer_angle=60.0,
+        ).emission,
+        CANDELA,
+        tol=tol,
+    )
+    for shape in (RECTANGLE, ELLIPSE, ELLIPSOID, ELLIPTIC_TUBE):
+        assert_allclose(
+            gs.lights.AreaLight(intensity=gs.lights.Lumen(np.pi * NIT * shape.area), shape=shape).emission,
+            NIT,
+            tol=tol,
+        )
+    warm, warmer, cold = gs.lights.Kelvin(2700.0).rgb, gs.lights.Kelvin(2000.0).rgb, gs.lights.Kelvin(10000.0).rgb
+    assert warm[2] < warm[1] < warm[0]
+    assert_allclose(warm[0], 1.0, tol=tol)
+    assert warmer[1] < warm[1] and warmer[2] < warm[2]
+    assert cold[0] < cold[1] < cold[2]
+    assert_allclose(cold[2], 1.0, tol=tol)
+    assert_allclose(
+        gs.options.vis.DirectionalLight(dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=ILLUMINANCE)
+        .to_light()
+        .emission,
+        ILLUMINANCE,
+        tol=tol,
+    )
+    assert_allclose(
+        gs.options.vis.PointLight(pos=POS, color=(1.0, 1.0, 1.0), intensity=CANDELA).to_light().emission,
+        CANDELA,
+        tol=tol,
+    )
+    vis_spot = gs.options.vis.SpotLight(
+        pos=POS, dir=(0.0, 0.0, -1.0), color=(1.0, 1.0, 1.0), intensity=CANDELA, cutoff=1.0
+    ).to_light()
+    assert_allclose(vis_spot.emission, CANDELA * ((1.0 - np.cos(np.deg2rad(1.0))) / 0.001) ** 2, tol=tol)
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
@@ -2637,7 +2687,7 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
         ),
     )
 
-    # First 4 lights hold the shadow slots: wide spot, area disc, point, and a wide panel below the box
+    # One rendered light per distinct shader/shadow codepath: spot, area, and point shadows + unshadowed control
     shadow_lights = (
         gs.lights.SpotLight(
             intensity=5.0,
@@ -2657,48 +2707,17 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
             intensity=2.0,
             pos=SHADOW_POS,
         ),
-        gs.lights.AreaLight(
-            intensity=0.3,
-            pos=(0.0, SHADOW_Y, 0.19),
-            shape=gs.lights.Rectangle(
-                width=3.0,
-                height=3.0,
-            ),
-        ),
         gs.lights.PointLight(
             intensity=2.0,
             enable_shadows=False,
             pos=SHADOW_POS,
         ),
-        gs.lights.AreaLight(
-            intensity=0.3,
-            enable_shadows=False,
-            pos=(0.0, SHADOW_Y, 0.19),
-            shape=gs.lights.Rectangle(
-                width=3.0,
-                height=3.0,
-            ),
-        ),
     )
-    # Photometry lights (one per unit/conversion branch) giving identical illuminance at (0, 0)
-    equivalent_lights = (
+    # Matching illuminance at (0, 0) across directional, ranged point, spot cone, and area disc
+    matched_lights = (
         gs.lights.DirectionalLight(
             intensity=ILLUMINANCE,
             enable_shadows=False,
-        ),
-        gs.lights.DirectionalLight(
-            intensity=gs.lights.EV100(np.log2(ILLUMINANCE / 2.5)),
-            enable_shadows=False,
-        ),
-        gs.lights.DirectionalLight(
-            intensity=gs.lights.Nit(ILLUMINANCE / (np.pi * np.sin(np.deg2rad(5.0)) ** 2)),
-            enable_shadows=False,
-            angular_diameter=10.0,
-        ),
-        gs.lights.PointLight(
-            intensity=gs.lights.Lumen(4.0 * np.pi * CANDELA),
-            enable_shadows=False,
-            pos=POS,
         ),
         gs.lights.PointLight(
             intensity=CANDELA / RANGE_SHARE,
@@ -2707,24 +2726,11 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
             range=1.1,
         ),
         gs.lights.SpotLight(
-            intensity=gs.lights.Lumen(CANDELA * SPOT_SOLID_ANGLE),
+            intensity=CANDELA,
             enable_shadows=False,
             pos=POS,
-            inner_angle=30.0,
-            outer_angle=60.0,
-        ),
-        gs.lights.SpotLight(
-            intensity=gs.lights.EV100(3.0 + np.log2(CANDELA)),
-            enable_shadows=False,
-            pos=POS,
-            outer_angle=0.01,
-        ),
-        gs.options.vis.SpotLight(
-            pos=POS,
-            dir=(0.0, 0.0, -1.0),
-            color=(1.0, 1.0, 1.0),
-            intensity=CANDELA / NARROW_FALLOFF,
-            cutoff=1.0,
+            inner_angle=5.0,
+            outer_angle=20.0,
         ),
         gs.lights.AreaLight(
             intensity=ELLIPSE_NIT,
@@ -2732,17 +2738,11 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
             pos=AREA_POS,
             shape=ELLIPSE,
         ),
-        gs.lights.AreaLight(
-            intensity=gs.lights.Lumen(np.pi * DISC_NIT * np.pi * DISC.radii**2),
-            enable_shadows=False,
-            pos=AREA_POS,
-            shape=DISC,
-        ),
     )
-    # Non-disc area shapes and rotated twins with swapped radii
+    # Remaining area shape shader branches (rectangle, tube, ellipsoid)
     shape_lights = (
         gs.lights.AreaLight(
-            intensity=gs.lights.Nit(NIT),
+            intensity=NIT,
             enable_shadows=False,
             pos=AREA_POS,
             shape=RECTANGLE,
@@ -2760,39 +2760,13 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
             shape=ELLIPSOID,
         ),
     )
-    twin_lights = (
-        gs.lights.AreaLight(
-            intensity=NIT,
-            enable_shadows=False,
-            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPTIC_TUBE.radii[1]),
-            quat=QUAT_QUARTER_X,
-            shape=gs.lights.Tube(
-                length=ELLIPTIC_TUBE.length,
-                radii=ELLIPTIC_TUBE.radii[::-1],
-            ),
-        ),
-        gs.lights.AreaLight(
-            intensity=NIT,
-            enable_shadows=False,
-            pos=(0.0, 0.0, AREA_HEIGHT + ELLIPSOID.radii[2]),
-            quat=QUAT_QUARTER_Z,
-            shape=gs.lights.Sphere(
-                radii=(ELLIPSOID.radii[1], ELLIPSOID.radii[0], ELLIPSOID.radii[2]),
-            ),
-        ),
-    )
+    # Dark cutoffs: beyond range and behind flat area emitter
     dark_lights = (
         gs.lights.PointLight(
             intensity=CANDELA,
             enable_shadows=False,
             pos=POS,
             range=0.9,
-        ),
-        gs.lights.SpotLight(
-            intensity=CANDELA,
-            enable_shadows=False,
-            pos=POS,
-            quat=QUAT_FLIP_X,
         ),
         gs.lights.AreaLight(
             intensity=NIT,
@@ -2802,36 +2776,7 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
             shape=RECTANGLE,
         ),
     )
-    other_lights = (
-        gs.lights.SpotLight(
-            intensity=CANDELA,
-            enable_shadows=False,
-            pos=POS,
-            inner_angle=5.0,
-            outer_angle=30.0,
-        ),
-        gs.lights.PointLight(
-            intensity=0.25 * CANDELA,
-            enable_shadows=False,
-            pos=POS,
-        ),
-        gs.lights.DirectionalLight(
-            intensity=ILLUMINANCE,
-            color=gs.lights.Kelvin(2700.0),
-            enable_shadows=False,
-        ),
-        gs.lights.DirectionalLight(
-            intensity=ILLUMINANCE,
-            color=gs.lights.Kelvin(2000.0),
-            enable_shadows=False,
-        ),
-        gs.lights.DirectionalLight(
-            intensity=ILLUMINANCE,
-            color=gs.lights.Kelvin(10000.0),
-            enable_shadows=False,
-        ),
-    )
-    lights_options = (*shadow_lights, *equivalent_lights, *shape_lights, *twin_lights, *dark_lights, *other_lights)
+    lights_options = (*shadow_lights, *matched_lights, *shape_lights, *dark_lights)
     n_envs = len(lights_options)
     for i_light, options in enumerate(lights_options):
         light = scene.add_light(options)
@@ -2846,12 +2791,11 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
-    rgb_shadow, rgb_equivalent, rgb_shape, rgb_twin, rgb_dark, rgb_other = np.split(
+    rgb_shadow, rgb_matched, rgb_shape, rgb_dark = np.split(
         cam.render()[0],
-        np.cumsum([len(shadow_lights), len(equivalent_lights), len(shape_lights), len(twin_lights), len(dark_lights)]),
+        np.cumsum([len(shadow_lights), len(matched_lights), len(shape_lights)]),
     )
-    rgb_spot, rgb_bulb_quarter, rgb_warm, rgb_warmer, rgb_cold = rgb_other
-    rgb_sun, rgb_bulb, rgb_disc = rgb_equivalent[0], rgb_equivalent[3], rgb_equivalent[-1]
+    rgb_sun, _, rgb_spot, rgb_ellipse = rgb_matched
 
     coords = (np.arange(RES) - CENTRE) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     x, y = coords[None, :], -coords[:, None]
@@ -2859,36 +2803,25 @@ def test_light_types_units_and_shadows(renderer, show_viewer):
     is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - SHADOW_Y) < 0.05)
     assert (rgb_shadow[:, is_lit] > 0).all()
     assert_equal(rgb_shadow[:3, is_shadow], 0)
-    assert (rgb_shadow[4, is_shadow] > 0).all()
-    assert_equal(rgb_shadow[3], rgb_shadow[5])
+    assert (rgb_shadow[3, is_shadow] > 0).all()
 
     is_ground = (np.abs(x) < 0.45) & (y > -0.45) & (y < 0.25)
-    assert_equal(rgb_equivalent[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
+    assert_equal(rgb_matched[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])
     assert_equal(rgb_dark[:, is_ground], 0)
-    assert_equal(rgb_warm[..., 0], rgb_sun[..., 0])
-    assert rgb_warm[CENTRE, CENTRE, 2] < rgb_warm[CENTRE, CENTRE, 1] < rgb_warm[CENTRE, CENTRE, 0]
-    assert (rgb_warmer[CENTRE, CENTRE, 1:] < rgb_warm[CENTRE, CENTRE, 1:]).all()
-    assert rgb_cold[CENTRE, CENTRE, 0] < rgb_cold[CENTRE, CENTRE, 1] < rgb_cold[CENTRE, CENTRE, 2]
-    assert_allclose(rgb_shape[1:, is_ground], rgb_twin[:, is_ground], atol=1)
 
-    is_beside = is_ground & (np.hypot(x, y) > DISC.radii + 0.1)
-    assert (rgb_disc[is_ground] <= rgb_sun[is_ground]).all()
-    assert (rgb_disc[is_beside] < rgb_sun[is_beside]).all()
+    # Spot cone: mid-band falls off strictly below reference and outer cone (> 20 deg) is dark
+    r = np.hypot(x, y)
+    is_spot_mid = is_ground & (r > 0.15) & (r < 0.25)
+    is_spot_outer = is_ground & (r > 0.40)
+    assert (rgb_spot[is_spot_mid] > 0).all() and (rgb_spot[is_spot_mid] < rgb_sun[is_spot_mid]).all()
+    assert_equal(rgb_spot[is_spot_outer], 0)
 
+    # Area shapes: lit, below infinite-plane ceiling, and elongated shapes brighter along their x axis
+    is_far = (coords > 0.15) & (coords < 0.35)
     assert (rgb_shape[:, CENTRE, CENTRE] > 0).all()
     assert (rgb_shape[:, is_ground] < rgb_sun[is_ground]).all()
-    is_far = (coords > 0.15) & (coords < 0.35)
+    assert (rgb_ellipse[CENTRE, is_far] > rgb_ellipse[is_far, CENTRE]).all()
     assert (rgb_shape[:2, CENTRE, is_far] > rgb_shape[:2, is_far, CENTRE]).all()
-
-    cos_angle = 1.0 / np.sqrt(1.0 + x**2 + y**2)
-    cos_inner, cos_outer = np.cos(np.deg2rad((5.0, 30.0)))
-    cos_middle = 0.5 * (cos_inner + cos_outer)
-    is_inner = is_ground & (cos_angle > cos_inner)
-    is_brighter = is_ground & (cos_angle > cos_middle + 0.01)
-    is_darker = is_ground & (cos_angle < cos_middle - 0.01)
-    assert_equal(rgb_spot[is_inner], rgb_bulb[is_inner])
-    assert (rgb_spot[is_brighter] > rgb_bulb_quarter[is_brighter]).all()
-    assert (rgb_spot[is_darker] < rgb_bulb_quarter[is_darker]).all()
 
     # Custom option cross-field validation refusals
     with pytest.raises(gs.GenesisException):

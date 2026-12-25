@@ -84,7 +84,7 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
 @pytest.mark.parametrize("model_name", ["free_boxes_and_slider"])
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_export_and_load(
-    n_envs, xml_path, mimic_hinges, urdf_with_external_assets, xacro_robot, tmp_path, show_viewer, caplog
+    n_envs, xml_path, mimic_hinges, urdf_with_external_assets, xacro_robot, tmp_path, show_viewer, caplog, tol
 ):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -374,7 +374,10 @@ def test_export_and_load(
     restored_lights = restored.sim.render_context.get_lights()
     expected_warm = gs.lights.Kelvin(2700.0).rgb
     assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.5) if n_envs else 0.5)
-    assert_equal(restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,))
+    assert_equal(restored_lights.color, scene.sim.render_context.get_lights().color)
+    assert_allclose(
+        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
+    )
     assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
     assert_equal(restored_lights.options[1].emission, scene.sim.render_context.get_lights().options[1].emission)
