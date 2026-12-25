@@ -733,6 +733,8 @@ def test_setters(show_viewer, tol):
         {0, 1},
         [[0, 1]],
         ["a"],
+        np.array((0.5, 1.0)),
+        np.array((np.nan, 0.0)),
         np.array((True,), dtype=bool),
         torch.tensor((True,), dtype=torch.bool),
     ):

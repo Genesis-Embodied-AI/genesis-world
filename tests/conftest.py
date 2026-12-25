@@ -1149,8 +1149,8 @@ def initialize_genesis(
             use_deterministic_algorithms=use_deterministic_algorithms,
         )
 
-        if gs.backend != gs.cpu and gs.device.index is not None:
-            # The device torch selected must be one this worker is allowed to use. Anything else - including a
+        if gs.device.type == "cuda":
+            # The CUDA device Torch selected must be one this worker is allowed to use. Anything else - including a
             # -1 meaning the device could not be confirmed - fails hard rather than letting an unverified device
             # through, on every platform.
             device_idx = _torch_get_gpu_idx(gs.device.index)
