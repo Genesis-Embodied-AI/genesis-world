@@ -435,11 +435,8 @@ def particles_to_mesh(positions, radius, backend):
                 return trimesh.Trimesh(drop_vertices, drop_faces, process=False)
             positions = positions[~isolated]
 
-        vertices, quads, inside, has_pinch = _surface_nets(positions / radius)
+        vertices, quads, inside = _surface_nets(positions / radius)
         faces = contour.triangulate_quads(*quads, inside, vertices)
-        if has_pinch:
-            src_idx, faces = contour.split_nonmanifold_edges(faces)
-            vertices = vertices[src_idx]
         vertices *= radius
         if len(drops):
             faces = np.concatenate((faces, drop_faces + len(vertices)))
@@ -582,10 +579,10 @@ def _surface_nets(points):
                     links.append((i, heads[block] if block in heads else -1))
                     heads[block] = len(links) - 1
     cells = {}
-    vertices = []
+    configs = []
+    samples = []
+    cell_blend = []
     crossings = []
-    coverage = []
-    strength = []
     # The halo shrinks at each stage. The final field includes the upper corner of the last cell.
     density = np.empty((BLOCK_SIZE + 7, BLOCK_SIZE + 7, BLOCK_SIZE + 7), dtype=points.dtype)
     nearest = np.empty_like(density)
@@ -630,42 +627,66 @@ def _surface_nets(points):
             t = blend[x + 1, y + 1, z + 1]
             field[x, y, z] = -(raw[x + 1, y + 1, z + 1] * (1 - t) + t * average)
 
-        # Average the crossings of each connected part of the surface separately. A single vertex for a cell
-        # where two sheets meet would connect all four sides to the same edge.
-        active, configs = contour.find_active_cells(field, 0.0)
-        for i in range(len(active)):
+        # Keep the samples of surface cells alone. Two cells that share a face may be in different blocks.
+        active, rows = contour.find_active_cells(field, 0.0, resolve_saddles=True)
+        for i, config in enumerate(rows):
             ix, iy, iz = active[i]
-            config = configs[i]
             cell = (ox + ix, oy + iy, oz + iz)
-            cells[cell] = (len(vertices), config)
+            cells[cell] = len(configs)
+            configs.append(config)
+            weight = 0.0
+            for dx, dy, dz in contour.CORNERS:
+                samples.append(field[ix + dx, iy + dy, iz + dz])
+                weight = max(weight, blend[ix + dx + 1, iy + dy + 1, iz + dz + 1])
+            cell_blend.append(weight)
             for axis in range(3):
                 edge = incident_edges[axis][0]
                 if contour.EDGE_COMPONENT[config, edge] >= 0:
-                    crossings.append((cell, axis, (config & 1) != 0))
-            weight = 0.0
-            for dx, dy, dz in np.ndindex(2, 2, 2):
-                weight = max(weight, blend[ix + dx + 1, iy + dy + 1, iz + dz + 1])
-            for group in range(contour.N_COMPONENTS[config]):
-                point[:] = 0.0
-                count = 0
-                for edge in range(12):
-                    if contour.EDGE_COMPONENT[config, edge] != group:
-                        continue
-                    a, b = contour.EDGE_ENDPOINTS[edge]
-                    ux, uy, uz = contour.CORNERS[a]
-                    vx, vy, vz = contour.CORNERS[b]
-                    lo = field[ix + ux, iy + uy, iz + uz]
-                    hi = field[ix + vx, iy + vy, iz + vz]
-                    t = lo / (lo - hi)
-                    for d in range(3):
-                        point[d] += (1.0 - t) * contour.CORNERS[a, d] + t * contour.CORNERS[b, d]
-                    count += 1
-                point /= count
-                # A corner is sqrt(3)/2 from the center. A cell grazed at a single corner has zero influence.
-                centered = point - 0.5
-                coverage.append(1.0 - 4.0 / 3.0 * np.dot(centered, centered))
-                vertices.append((cell[0] + point[0], cell[1] + point[1], cell[2] + point[2]))
-                strength.append(weight)
+                    crossings.append((cell, axis, field[ix, iy, iz] < 0.0))
+
+    # If both cells join all four crossings of their common face, the mesh would have four triangles
+    # sharing one edge. Split both loops on that face. This only separates components, so a single
+    # pass suffices even where several such faces meet.
+    for (x, y, z), i in cells.items():
+        for axis, (ux, uy, uz) in enumerate(axes):
+            config = configs[i]
+            split = contour.SPLIT_CONFIG[config, 2 * axis]
+            if split >= 0:
+                j = cells[x - ux, y - uy, z - uz]
+                other_config = configs[j]
+                other_split = contour.SPLIT_CONFIG[other_config, 2 * axis + 1]
+                if other_split >= 0:
+                    configs[i], configs[j] = split, other_split
+
+    # Place one vertex at the mean of the edge crossings of each connected component in a cell.
+    start = np.zeros(len(cells) + 1, dtype=np.intp)
+    for i, config in enumerate(configs):
+        start[i + 1] = start[i] + contour.N_COMPONENTS[config]
+    vertices = np.empty((start[-1], 3))
+    coverage = np.empty(len(vertices))
+    strength = np.empty(len(vertices), dtype=points.dtype)
+    for cell, i in cells.items():
+        config = configs[i]
+        for group in range(contour.N_COMPONENTS[config]):
+            point[:] = 0.0
+            count = 0
+            for edge in range(12):
+                if contour.EDGE_COMPONENT[config, edge] != group:
+                    continue
+                a, b = contour.EDGE_ENDPOINTS[edge]
+                lo, hi = samples[8 * i + a], samples[8 * i + b]
+                t = lo / (lo - hi)
+                for d in range(3):
+                    point[d] += (1.0 - t) * contour.CORNERS[a, d] + t * contour.CORNERS[b, d]
+                count += 1
+            point /= count
+            # A corner is sqrt(3)/2 from the center. A cell grazed at a single corner has zero influence.
+            centered = point - 0.5
+            v = start[i] + group
+            coverage[v] = 1.0 - 4.0 / 3.0 * np.dot(centered, centered)
+            for d in range(3):
+                vertices[v, d] = cell[d] + point[d]
+            strength[v] = cell_blend[i]
 
     # The four cells around a crossing see it on different cube edges. In each, use the vertex of the
     # component containing that edge.
@@ -677,9 +698,10 @@ def _surface_nets(points):
         vx, vy, vz = axes[(axis + 2) % 3]
         adjacent = (cell, (x - ux, y - uy, z - uz), (x - ux - vx, y - uy - vy, z - uz - vz), (x - vx, y - vy, z - vz))
         for j in range(4):
-            base, config = cells[adjacent[j]]
+            k = cells[adjacent[j]]
             edge = incident_edges[axis][j]
-            quads[j, i] = base + contour.EDGE_COMPONENT[config, edge]
+            config = configs[k]
+            quads[j, i] = start[k] + contour.EDGE_COMPONENT[config, edge]
         inside[i] = start_inside
 
     # Include the diagonal neighbors to avoid favoring grid-aligned surfaces. The first thirteen offsets visit
@@ -687,44 +709,33 @@ def _surface_nets(points):
     weights = np.ones(len(vertices), dtype=points.dtype)
     neighbors = []
     offsets = [(u - 1, v - 1, w - 1) for u, v, w in np.ndindex(3, 3, 3) if (u, v, w) < (1, 1, 1)]
-    has_pinch = False
-    for (x, y, z), (base, config) in cells.items():
-        # Two cells that each route four crossings of their common face through one vertex share an edge
-        # twice. Only those meshes need to separate the two fans of triangles after triangulation.
-        if not has_pinch:
-            for axis, (ux, uy, uz) in enumerate(axes):
-                if contour.PINCHED_FACES[config, 2 * axis]:
-                    _, neighbor_config = cells[x - ux, y - uy, z - uz]
-                    if contour.PINCHED_FACES[neighbor_config, 2 * axis + 1]:
-                        has_pinch = True
-                        break
+    for (x, y, z), cell_idx in cells.items():
         for dx, dy, dz in offsets:
             other = x + dx, y + dy, z + dz
             if other in cells:
-                other_base, other_config = cells[other]
+                other_idx = cells[other]
                 distance_weight = 1.0 / (1.0 + dx**2 + dy**2 + dz**2)
-                for i in range(base, base + contour.N_COMPONENTS[config]):
-                    for j in range(other_base, other_base + contour.N_COMPONENTS[other_config]):
+                for i in range(start[cell_idx], start[cell_idx + 1]):
+                    for j in range(start[other_idx], start[other_idx + 1]):
                         wi, wj = coverage[i] * distance_weight, coverage[j] * distance_weight
                         neighbors.append((i, j, wi, wj))
                         weights[i] += wj
                         weights[j] += wi
 
     # Taubin's alternating passes remove lattice steps without steadily shrinking the liquid
-    result = np.array(vertices)
-    scratch = np.empty_like(result)
+    scratch = np.empty_like(vertices)
     for i_pass in range(10):
         rate = 0.63 if i_pass % 2 == 0 else -0.65
         scratch[:] = 0.0
         for i, j, wi, wj in neighbors:
             for axis in range(3):
-                delta = result[j, axis] - result[i, axis]
+                delta = vertices[j, axis] - vertices[i, axis]
                 scratch[i, axis] += wj * delta
                 scratch[j, axis] -= wi * delta
         for i in range(len(vertices)):
             for axis in range(3):
-                result[i, axis] += rate * strength[i] * scratch[i, axis] / weights[i]
-    return result, quads, inside, has_pinch
+                vertices[i, axis] += rate * strength[i] * scratch[i, axis] / weights[i]
+    return vertices, quads, inside
 
 
 @nb.jit(nopython=True, cache=True, parallel=True)

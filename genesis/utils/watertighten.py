@@ -145,7 +145,7 @@ def _extract_dual_contour_mesh(
     forms an embedded axis-aligned lattice used as a fallback where QEF or reprojection folds a face.
     """
     shape = field.shape
-    cell, cell_config = contour.find_active_cells(field, level)
+    cell, cell_config = contour.find_active_cells(field, level, resolve_saddles=False)
     n_active = cell.shape[0]
     if n_active == 0:
         empty_v = np.zeros((0, 3), dtype=np.float64)
@@ -1172,6 +1172,90 @@ def _keep_outer_shell(
     return verts[used], inv.reshape((-1, 3)), verts_safe[used]
 
 
+@nb.jit(nopython=True, cache=True)
+def _corner_root(parent: np.ndarray, corner: int) -> int:
+    """Path-halving find over the face-corner union-find."""
+    while parent[corner] != corner:
+        parent[corner] = parent[parent[corner]]
+        corner = parent[corner]
+    return corner
+
+
+@nb.jit(nopython=True, cache=True)
+def _glue_manifold_corners(
+    order: np.ndarray,
+    key_lo: np.ndarray,
+    key_hi: np.ndarray,
+    va: np.ndarray,
+    vb: np.ndarray,
+    corner0: np.ndarray,
+    corner1: np.ndarray,
+    n_corners: int,
+) -> np.ndarray:
+    """Union the two corners meeting at each endpoint of every manifold edge, then return each corner's root.
+
+    A corner is a (face, slot) pair indexed `3 * face + slot`. Corners are merged only across an edge shared by exactly
+    two faces; an edge incident to more than two faces (a self-touch pinch) glues nothing, so the sheets meeting there
+    keep distinct corners and become distinct vertices. `order` lexically sorts the directed half-edges by their
+    (lower, higher) endpoint so each undirected edge is a contiguous run.
+    """
+    parent = np.arange(n_corners)
+    n = order.shape[0]
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and key_lo[order[j]] == key_lo[order[i]] and key_hi[order[j]] == key_hi[order[i]]:
+            j += 1
+        if j - i == 2:
+            p = order[i]
+            q = order[i + 1]
+            for corner_p, corner_q in (
+                (corner0[p], corner0[q] if va[q] == va[p] else corner1[q]),
+                (corner1[p], corner0[q] if va[q] == vb[p] else corner1[q]),
+            ):
+                root_p = _corner_root(parent, corner_p)
+                root_q = _corner_root(parent, corner_q)
+                if root_p != root_q:
+                    parent[max(root_p, root_q)] = min(root_p, root_q)
+        i = j
+    for corner in range(n_corners):
+        parent[corner] = _corner_root(parent, corner)
+    return parent
+
+
+def _resolve_nonmanifold_edges(
+    verts: np.ndarray, faces: np.ndarray, verts_safe: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Un-weld self-touch pinches so every edge is shared by exactly two faces (edge-manifold).
+
+    Manifold dual contouring can still route two iso-surface sheets that pinch inside a single cell through one shared
+    vertex pair, leaving an edge incident to four faces. Splitting each vertex into one copy per connected fan of faces
+    (fans joined only across manifold edges) separates such sheets. Vertex positions are duplicated unchanged and no face
+    or winding is altered, so the divergence-theorem volume, center of mass and inertia are preserved exactly; only the
+    connectivity becomes 2-manifold.
+    """
+    n_f = faces.shape[0]
+    if n_f == 0:
+        return verts, faces, verts_safe
+    slot0 = np.array([0, 1, 2])
+    slot1 = np.array([1, 2, 0])
+    va = faces[:, slot0].reshape(-1)
+    vb = faces[:, slot1].reshape(-1)
+    base = (3 * np.arange(n_f, dtype=np.int64))[:, None]
+    corner0 = (base + slot0).reshape(-1)
+    corner1 = (base + slot1).reshape(-1)
+    key_lo = np.minimum(va, vb)
+    key_hi = np.maximum(va, vb)
+    order = np.lexsort((key_hi, key_lo))
+    parent = _glue_manifold_corners(order, key_lo, key_hi, va, vb, corner0, corner1, 3 * n_f)
+    unique_roots, new_index = np.unique(parent, return_inverse=True)
+    src_vid = faces.reshape(-1)[unique_roots]
+    new_verts = verts[src_vid]
+    new_verts_safe = verts_safe[src_vid]
+    new_faces = new_index.reshape(n_f, 3).astype(np.int32)
+    return np.ascontiguousarray(new_verts), np.ascontiguousarray(new_faces), np.ascontiguousarray(new_verts_safe)
+
+
 def _relax_bad_vertices(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Unfold residual inner or crossing faces by pulling their vertices toward their 1-ring neighbour centroids."""
     verts_out = verts.copy()
@@ -1291,9 +1375,7 @@ def watertighten_mesh(
     v, f, v_center = _extract_dual_contour_mesh(field, alpha, pitch, origin)
     del field
     v, f, v_center = _keep_outer_shell(v, f, v_center)
-    if len(f):
-        src_idx, f = contour.split_nonmanifold_edges(f)
-        v, v_center = v[src_idx], v_center[src_idx]
+    v, f, v_center = _resolve_nonmanifold_edges(v, f, v_center)
     # One Newton step on the unsigned distance: snap each wrap vertex to the analytical `alpha`-isosurface of the source
     # mesh. Erases SDF-grid discretisation noise without changing topology - flat source regions stay flat in the wrap.
     # A vertex farther than a fraction of the pitch from that isosurface lies across the medial axis of the source,
