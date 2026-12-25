@@ -377,6 +377,7 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     scene.reset(settled)
     scene.sph_solver.set_particles_active(False, particles_idx=drop.particle_start, envs_idx=1)
     scene.reset(settled, envs_idx=0)
+    assert_equal(drop.get_particles_active()[:, 0], desired=[True, False])
     scene.step()
     assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
 
