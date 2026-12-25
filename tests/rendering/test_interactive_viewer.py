@@ -93,12 +93,12 @@ def test_default_plugin(n_envs, tmp_path):
     # The ground stays within the view of the camera, which the software renderer requires to render identical frames
     # of identical states
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             plane_size=(1.0, 1.0),
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.2),
             euler=(30, 40, 0),
@@ -151,14 +151,13 @@ def test_default_plugin(n_envs, tmp_path):
     pyrender_viewer.dispatch_event("on_key_press", Key._0, 0)
     # Press key with modifiers to toggle flag off
     pyrender_viewer.dispatch_event("on_key_press", Key._1, KeyMod.SHIFT | KeyMod.CTRL)
-    # Press key toggle world frame
+    # Wait for the last event. The viewer thread can still be building the frame mesh after both flags change.
     pyrender_viewer.dispatch_event("on_key_release", Key.W, 0)
 
-    wait_for_viewer_events(pyrender_viewer, lambda: flags[0] and flags[1])
+    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer.gs_context.world_frame_shown)
 
     assert flags[0], "Expected custom keybind callback to toggle flag on."
     assert flags[1], "Expected custom keybind with key modifiers to toggle flag on."
-    assert pyrender_viewer.gs_context.world_frame_shown, "Expected world frame to be shown after pressing 'W' key."
 
     # Remove the keybind and press key to verify it no longer works
     scene.viewer.remove_keybind("toggle_flag_0")
@@ -500,7 +499,7 @@ def test_mouse_interaction_plugin(
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box = scene.add_entity(
         spec=gs.entities.Rigid(
@@ -530,7 +529,7 @@ def test_mouse_interaction_plugin(
     )
     # A fixed-base arm reaching along its lane, which keeps it clear of the copies of the other envs
     robot = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
             pos=(0.0, ROBOT_LANE_Y, 0.0),
             euler=(0.0, 0.0, -90.0),
@@ -538,7 +537,7 @@ def test_mouse_interaction_plugin(
     )
     # A wheel of radius 0.1 spinning about y through its center of mass, which cannot translate
     wheel = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/wheel/wheel.urdf",
             pos=(0.0, WHEEL_LANE_Y, 0.2),
             scale=0.2,
@@ -547,7 +546,7 @@ def test_mouse_interaction_plugin(
     )
     # One lane stacks a collision-only box under a visual-only one, so the two cast modes land on different entities.
     decoy = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(DECOY_SIZE,) * 3,
             pos=(0.0, STACK_LANE_Y, DECOY_Z),
             fixed=True,
@@ -578,7 +577,7 @@ def test_mouse_interaction_plugin(
     )
     # Without the opt-in, an entity stays unpickable.
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(TARGET_SIZE,) * 3,
             pos=(0.0, OPTOUT_LANE_Y, TARGET_Z),
             fixed=True,
@@ -589,7 +588,7 @@ def test_mouse_interaction_plugin(
     # an edge within rounding of it. Parked far enough along y for the probes to reach it without crossing anything,
     # and high enough that the ones coming from below still start above the ground.
     edge_target = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=EDGE_RADIUS,
             pos=(0.0, EDGE_LANE_Y, EDGE_RADIUS + 2.0 * EDGE_PROBE_RANGE),
             quat=(0.5, 0.5, 0.5, 0.5),
@@ -949,11 +948,11 @@ def test_add_camera_consistency(add_box, renderer, show_viewer):
         show_viewer=True,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     if add_box:
         scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=(0.1, 0.1, 0.1),
                 pos=(0.1, 0.1, 0.1),
                 fixed=True,
@@ -1014,7 +1013,7 @@ def test_rasterizer_camera_sensor(renderer):
     # At least one entity is needed to ensure the rendered image is not entirely blank,
     # otherwise it is not possible to verify that something was actually rendered.
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     camera_sensor = scene.add_sensor(
         RasterizerCameraOptions(
@@ -1052,7 +1051,7 @@ def test_camera_viewer_resolution_independence(renderer):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2.0 * box_halfsize, 2.0 * box_halfsize, 2.0 * box_halfsize),
             pos=(0.0, 0.0, 0.0),
             fixed=True,
@@ -1095,7 +1094,7 @@ def test_thread_crash_traceback_report():
         show_viewer=True,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     crash_plugin = CrashOnDrawPlugin()
     scene.viewer.add_plugin(crash_plugin)

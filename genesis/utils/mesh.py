@@ -9,12 +9,11 @@ from functools import lru_cache, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-import numpy as np
-
 import coacd
 import igl
 import Imath
 import numba as nb
+import numpy as np
 import OpenEXR
 import skimage
 import tetgen
@@ -50,7 +49,13 @@ if TYPE_CHECKING:
 # magnitude above the last-significant-digit noise separating two exports of the same model.
 MESH_CACHE_MATCH_RTOL = 1e-6
 # Bumped when watertighten output changes for a fixed (mesh, aggressiveness): forces a cache miss on stale entries.
-WT_CACHE_VERSION = 8
+WT_CACHE_VERSION = 11
+# Bumped when the closed surface of a non-convex collision mesh changes for a fixed mesh: forces a cache miss.
+FUSE_CACHE_VERSION = 3
+# Widest gap bridged between the parts of a non-convex collision mesh, relative to its bounding box diagonal and at
+# most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
+FUSE_MAX_GAP_RTOL = 0.01
+FUSE_MAX_GAP_ATOL = 1e-3
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
 # Bumped when the particles sampled for a fixed key change or when the layout of an entry does: forces a cache miss on
@@ -74,6 +79,10 @@ WALL_THICKNESS_N_RAYS = 4096
 COLLISION_CAPSULE_COUNT = (16, 16)
 # Number of triangles per leaf of the bounding volume hierarchy used by 'cast_rays' and 'check_bvh_intersection'
 BVH_LEAF_SIZE = 4
+# Dihedral-angle norm bounds (||n1 + n2|| = 2 cos(theta / 2)) separating coplanar (<= 0.8 deg), smooth curved
+# (0.8 deg..46 deg), and sharp polyhedral (>= 46 deg) edges. Shared by curved-mesh SDF sizing and non-convex routing.
+CURVED_EDGE_NORM_LO = float(2.0 * np.cos(0.5 * np.radians(46.0)))
+CURVED_EDGE_NORM_HI = float(2.0 * np.cos(0.5 * np.radians(0.8)))
 
 
 def color_f32_to_u8(color) -> np.ndarray:
@@ -156,35 +165,666 @@ def get_signed_volume(verts: np.ndarray, faces: np.ndarray) -> float:
     return np.einsum("ij,ij->", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])) / 6.0
 
 
-def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Compute the convex hull of a mesh, with its faces wound outward unless the vertices are coplanar.
+def get_shell_volumes(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return per-face connected-component labels and per-component signed volumes."""
+    n_comp, comp_idx = igl.facet_components(faces)
+    if n_comp == 0:
+        return comp_idx, np.empty(0, dtype=np.float64)
+    tris = verts[faces]
+    centers = np.zeros((n_comp, 3), dtype=np.float64)
+    np.add.at(centers, comp_idx, tris.mean(axis=1))
+    centers /= np.bincount(comp_idx, minlength=n_comp)[:, None]
+    rel = tris - centers[comp_idx, None]
+    vols = np.einsum("ij,ij->i", rel[:, 0], np.cross(rel[:, 1], rel[:, 2])) / 6.0
+    return comp_idx, np.bincount(comp_idx, weights=vols, minlength=n_comp)
 
-    The winding of a hull is repaired from the sign of the volume it encloses, which a flat hull does not have, so a
-    hull of coplanar vertices keeps the winding of each face as qhull computed it. The vertices are coplanar when the
-    thickness of their cloud relative to its extent is below the tolerance trimesh merges vertices with, since the
-    rounding of the coordinates alone already spreads the vertices of a flat mesh above machine precision.
+
+def get_tris_height(tris: np.ndarray) -> np.ndarray:
+    """Return the height of each triangle over its longest edge."""
+    normals_len = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    return normals_len / np.maximum(np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1), 1e-300)
+
+
+def get_faces_inner(
+    verts: np.ndarray, faces: np.ndarray, res: float, faces_idx: np.ndarray | None = None
+) -> np.ndarray:
+    """Flag the faces of a closed triangle mesh with solid or empty space on both sides.
+
+    Each side is probed at the smallest of 1e-3 times the size of the face and the resolution, so a slit or a fin
+    narrower than the resolution counts as a face with solid or empty space on both sides. A face thinner than the
+    resolution is not judged. Only the faces of 'faces_idx' are judged if given.
     """
-    # Fewer than 4 vertices enclose no volume
-    is_flat = len(tmesh.vertices) < 4
-    if not is_flat:
-        singular_values = np.linalg.svd(tmesh.vertices - tmesh.vertices.mean(axis=0), compute_uv=False)
-        is_flat = singular_values[-1] <= trimesh.tol.merge * singular_values[0]
-    return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
+    if faces_idx is None:
+        faces_idx = np.arange(len(faces))
+    faces_is_inner = np.zeros(len(faces), dtype=bool)
+    if not len(faces_idx):
+        return faces_is_inner
+    tris = verts[faces[faces_idx]]
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    areas2 = np.linalg.norm(normals, axis=1)
+    # A face thinner than the resolution has no side measurable at that scale
+    is_judged = areas2 > res * np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).max(axis=1)
+    faces_idx, tris, normals, areas2 = faces_idx[is_judged], tris[is_judged], normals[is_judged], areas2[is_judged]
+    if not len(faces_idx):
+        return faces_is_inner
+    probes_dist = np.minimum(1e-3 * np.sqrt(0.5 * areas2), res)
+    probes_offset = (probes_dist / areas2)[:, None] * normals
+    centers = tris.mean(axis=1)
+    probes = np.concatenate([centers + probes_offset, centers - probes_offset])
+    probes_is_out = np.arange(len(probes)) < len(centers)
+    # A few probes cost less to settle exactly than to approximate first
+    if len(probes) <= 2048:
+        is_in = igl.winding_number(verts, faces, probes) > 0.5
+        wrong = np.flatnonzero(np.where(probes_is_out, is_in, ~is_in))
+        faces_is_inner[faces_idx[wrong % len(centers)]] = True
+        return faces_is_inner
+    w = igl.fast_winding_number(verts, faces, probes)
+    n_c = len(centers)
+    w_out, w_in = w[:n_c], w[n_c:]
+    # The fast winding number is unreliable next to small or needle faces, and wherever it jumps by far less than one
+    # across a face, so both probes of those faces are settled exactly. Elsewhere only a probe whose fast winding number
+    # lies near the threshold is.
+    e0 = tris[:, 1] - tris[:, 0]
+    e1 = tris[:, 2] - tris[:, 1]
+    e2 = tris[:, 0] - tris[:, 2]
+    max_e2 = np.maximum(np.maximum((e0**2).sum(axis=1), (e1**2).sum(axis=1)), (e2**2).sum(axis=1))
+    both_mask = (
+        (areas2 < 2.0 * (10.0 * res) ** 2)
+        | (areas2**2 < (0.1 * res) ** 2 * max_e2)
+        | (w_out < -0.5)
+        | (w_in > 1.5)
+        | (w_in - w_out < 0.15)
+    )
+    need_out = both_mask | (w_out > 0.45)
+    need_in = both_mask | (w_in < 0.55)
+    idx_out = np.flatnonzero(need_out)
+    idx_in = np.flatnonzero(need_in)
+    if len(idx_out) or len(idx_in):
+        idx = np.concatenate([idx_out, n_c + idx_in])
+        is_in = igl.winding_number(verts, faces, probes[idx]) > 0.5
+        wrong = np.where(idx < n_c, is_in, ~is_in)
+        faces_is_inner[faces_idx[idx[wrong] % n_c]] = True
+    return faces_is_inner
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_tris_pairs_intersect(tris: np.ndarray, pairs: np.ndarray) -> np.ndarray:
+    pairs_is_intersecting = np.zeros(len(pairs), dtype=np.bool_)
+    for i_p in range(len(pairs)):
+        pairs_is_intersecting[i_p] = _tris_intersect(tris[pairs[i_p, 0]], tris[pairs[i_p, 1]])
+    return pairs_is_intersecting
+
+
+def get_faces_crossing(verts: np.ndarray, faces: np.ndarray, res: float) -> np.ndarray:
+    """Flag the faces of a pair crossing each other by more than the resolution.
+
+    Each point where an edge of one face pierces the other face lies at some distance from the edges of the face it
+    pierces, and a pair is flagged when that distance exceeds the resolution at one of its points. Two faces touching
+    along an edge or at a point, or crossing within the resolution of their boundary, are left alone.
+    """
+    faces_is_crossing = np.zeros(len(faces), dtype=bool)
+    tris = verts[faces]
+    tris_lower, tris_upper = tris.min(axis=1), tris.max(axis=1)
+    pairs_a, pairs_b, _ = query_bvh_box_pairs(
+        tris_lower, tris_upper, tris_lower, tris_upper, build_bvh(tris_lower, tris_upper), 0.0
+    )
+    # Two faces sharing a vertex meet there by construction, which a crossing test cannot tell from a crossing
+    is_candidate = (pairs_a < pairs_b) & ~(faces[pairs_a][:, :, None] == faces[pairs_b][:, None, :]).any(axis=(1, 2))
+    pairs = np.stack([pairs_a[is_candidate], pairs_b[is_candidate]], axis=1)
+    pairs = pairs[_get_tris_pairs_intersect(tris, pairs)]
+    if not len(pairs):
+        return faces_is_crossing
+    depth = np.zeros(len(pairs))
+    for i_s, j_s in ((0, 1), (1, 0)):
+        tris_edges, tris_face = tris[pairs[:, i_s]], tris[pairs[:, j_s]]
+        normals = np.cross(tris_face[:, 1] - tris_face[:, 0], tris_face[:, 2] - tris_face[:, 0])
+        normals_len = np.maximum(np.linalg.norm(normals, axis=1), 1e-300)
+        for k in range(3):
+            p0, p1 = tris_edges[:, k], tris_edges[:, (k + 1) % 3]
+            d0 = np.einsum("ij,ij->i", p0 - tris_face[:, 0], normals)
+            d1 = np.einsum("ij,ij->i", p1 - tris_face[:, 0], normals)
+            is_crossing = (d0 * d1 <= 0.0) & (d0 != d1)
+            x = p0 + (d0 / np.where(is_crossing, d0 - d1, 1.0))[:, None] * (p1 - p0)
+            edges_dist = np.full(len(pairs), np.inf)
+            for j in range(3):
+                edge = tris_face[:, (j + 1) % 3] - tris_face[:, j]
+                dist = np.einsum("ij,ij->i", np.cross(edge, x - tris_face[:, j]), normals) / normals_len
+                edges_dist = np.minimum(edges_dist, dist / np.linalg.norm(edge, axis=1))
+            depth = np.maximum(depth, np.where(is_crossing, edges_dist, 0.0))
+    pairs = pairs[depth > res]
+    faces_is_crossing[pairs.ravel()] = True
+    return faces_is_crossing
+
+
+def get_solid_surface_defect(verts: np.ndarray, faces: np.ndarray) -> str | None:
+    """Describe what keeps a triangle mesh from being the surface of solids, judged at its resolution.
+
+    The surface of solids is closed, every edge shared by two faces running it in opposite directions, every face has
+    the solid on its inner side alone, and no two faces cross each other. The resolution is 1e-5 times the size of the
+    mesh: a face thinner than it, or a crossing within it of the boundary of the faces, goes unjudged.
+
+    Parameters
+    ----------
+    verts : np.ndarray
+        Positions of the vertices.
+    faces : np.ndarray
+        Indices of the vertices of each triangle.
+
+    Returns
+    -------
+    defect : str | None
+        Description of the first defect found, or None if the mesh is the surface of solids.
+    """
+    n_verts = len(verts)
+    edges_key = (faces * n_verts + np.roll(faces, -1, axis=1)).ravel()
+    twins_key = (np.roll(faces, -1, axis=1) * n_verts + faces).ravel()
+    edges_key_sorted = np.sort(edges_key)
+    if (np.diff(edges_key_sorted) == 0).any() or not np.isin(twins_key, edges_key_sorted).all():
+        return "it is not closed, or its faces are not wound consistently"
+    res = 1e-5 * np.linalg.norm(np.ptp(verts, axis=0))
+    if get_faces_inner(verts, faces, res).any():
+        return "some faces have solid or empty space on both sides, as overlapping parts or slits leave"
+    if get_faces_crossing(verts, faces, res).any():
+        return "some faces cross each other"
+    return None
+
+
+@nb.jit(nopython=True, cache=True)
+def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
+    """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
+
+    Points within 'eps' of the plane of a face count as lying on it, so the hull keeps no vertex that only bulges out of
+    a face by rounding. Return no face if the points span no volume within 'eps'.
+    """
+    n_points = len(points)
+    faces_empty = np.empty((0, 3), dtype=np.int64)
+    if n_points < 4:
+        return faces_empty
+
+    # Initial tetrahedron: the two points farthest apart along an axis, the point farthest from their line, and the
+    # point farthest from the plane of the three
+    i_0, i_1, span = 0, 0, -1.0
+    for k in range(3):
+        i_lo, i_hi = np.argmin(points[:, k]), np.argmax(points[:, k])
+        if points[i_hi, k] - points[i_lo, k] > span:
+            i_0, i_1, span = i_lo, i_hi, points[i_hi, k] - points[i_lo, k]
+    if span <= eps:
+        return faces_empty
+    axis = points[i_1] - points[i_0]
+    axis /= np.sqrt(axis @ axis)
+    i_2, dist_max = -1, eps
+    for i in range(n_points):
+        rel = points[i] - points[i_0]
+        dist = np.sqrt(max(rel @ rel - (rel @ axis) ** 2, 0.0))
+        if dist > dist_max:
+            i_2, dist_max = i, dist
+    if i_2 < 0:
+        return faces_empty
+    normal = np.cross(points[i_1] - points[i_0], points[i_2] - points[i_0])
+    normal /= np.sqrt(normal @ normal)
+    i_3, dist_max = -1, eps
+    for i in range(n_points):
+        dist = abs((points[i] - points[i_0]) @ normal)
+        if dist > dist_max:
+            i_3, dist_max = i, dist
+    if i_3 < 0:
+        return faces_empty
+    if (points[i_3] - points[i_0]) @ normal > 0.0:
+        i_1, i_2 = i_2, i_1
+
+    # A hull of h vertices has 2h - 4 faces and a fan of new faces is at most as large, and the slots of the faces a fan
+    # replaces are reused, so twice the faces of a hull of all the points never run out
+    capacity = 4 * n_points + 8
+    faces = np.empty((capacity, 3), dtype=np.int64)
+    faces_adjacent = np.empty((capacity, 3), dtype=np.int64)
+    faces_normal = np.empty((capacity, 3))
+    faces_offset = np.empty(capacity)
+    faces_is_alive = np.zeros(capacity, dtype=np.bool_)
+    # Points outside a face, as a linked list per face, with the farthest one
+    faces_head = np.full(capacity, -1, dtype=np.int64)
+    faces_far = np.full(capacity, -1, dtype=np.int64)
+    faces_far_dist = np.zeros(capacity)
+    points_next = np.full(n_points, -1, dtype=np.int64)
+
+    tetra = ((i_0, i_1, i_2), (i_0, i_3, i_1), (i_1, i_3, i_2), (i_2, i_3, i_0))
+    for i_f in range(4):
+        a, b, c = tetra[i_f]
+        faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, c
+        normal = np.cross(points[b] - points[a], points[c] - points[a])
+        faces_normal[i_f] = normal / np.sqrt(normal @ normal)
+        faces_offset[i_f] = faces_normal[i_f] @ points[a]
+        faces_is_alive[i_f] = True
+    # Edge k of a face runs from its vertex k to its vertex k + 1, and borders the face across it
+    for i_f in range(4):
+        for k in range(3):
+            a, b = faces[i_f, k], faces[i_f, (k + 1) % 3]
+            for j_f in range(4):
+                for l in range(3):
+                    if faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
+                        faces_adjacent[i_f, k] = j_f
+    n_faces = 4
+
+    for i in range(n_points):
+        i_best, dist_best = -1, eps
+        for i_f in range(4):
+            dist = faces_normal[i_f] @ points[i] - faces_offset[i_f]
+            if dist > dist_best:
+                i_best, dist_best = i_f, dist
+        if i_best >= 0:
+            points_next[i] = faces_head[i_best]
+            faces_head[i_best] = i
+            if dist_best > faces_far_dist[i_best]:
+                faces_far[i_best], faces_far_dist[i_best] = i, dist_best
+
+    # Faces with points outside them, the last pushed processed first. A face is pushed when it gets its first point.
+    pending = np.empty(capacity, dtype=np.int64)
+    n_pending = 0
+    for i_f in range(4):
+        if faces_head[i_f] >= 0:
+            pending[n_pending] = i_f
+            n_pending += 1
+    faces_is_visible = np.zeros(capacity, dtype=np.bool_)
+    stack = np.empty(capacity, dtype=np.int64)
+    visible = np.empty(capacity, dtype=np.int64)
+    horizon = np.empty((capacity, 3), dtype=np.int64)
+    new_by_start = np.full(n_points, -1, dtype=np.int64)
+    new_faces = np.empty(capacity, dtype=np.int64)
+    faces_free = np.empty(capacity, dtype=np.int64)
+    n_free = 0
+    while n_pending > 0:
+        # Grow the hull to the farthest point outside a pending face
+        n_pending -= 1
+        i_face = pending[n_pending]
+        # A pending face may have died, and its slot been reused by a face without points
+        if not faces_is_alive[i_face] or faces_far[i_face] < 0:
+            continue
+        eye = faces_far[i_face]
+
+        # Faces seeing the point, walked from the face it lies outside of across their edges, and the horizon: the
+        # edges of the visible faces bordering a face that does not see it, in the order of the walk
+        n_visible, n_horizon = 0, 0
+        stack[0] = i_face
+        n_stack = 1
+        faces_is_visible[i_face] = True
+        while n_stack > 0:
+            n_stack -= 1
+            i_f = stack[n_stack]
+            visible[n_visible] = i_f
+            n_visible += 1
+            for k in range(3):
+                j_f = faces_adjacent[i_f, k]
+                if faces_is_visible[j_f]:
+                    continue
+                if faces_normal[j_f] @ points[eye] - faces_offset[j_f] > eps:
+                    faces_is_visible[j_f] = True
+                    stack[n_stack] = j_f
+                    n_stack += 1
+                else:
+                    horizon[n_horizon, 0] = faces[i_f, k]
+                    horizon[n_horizon, 1] = faces[i_f, (k + 1) % 3]
+                    horizon[n_horizon, 2] = j_f
+                    n_horizon += 1
+
+        # One new face per horizon edge, joining it to the point
+        for i_h in range(n_horizon):
+            a, b, j_f = horizon[i_h, 0], horizon[i_h, 1], horizon[i_h, 2]
+            if n_free > 0:
+                n_free -= 1
+                i_f = faces_free[n_free]
+            else:
+                i_f = n_faces
+                n_faces += 1
+            new_faces[i_h] = i_f
+            faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = a, b, eye
+            normal = np.cross(points[b] - points[a], points[eye] - points[a])
+            normal_len = np.sqrt(normal @ normal)
+            faces_normal[i_f] = normal / max(normal_len, 1e-300)
+            faces_offset[i_f] = faces_normal[i_f] @ points[a]
+            faces_is_alive[i_f] = True
+            faces_head[i_f], faces_far[i_f], faces_far_dist[i_f] = -1, -1, 0.0
+            faces_adjacent[i_f, 0] = j_f
+            for l in range(3):
+                if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
+                    faces_adjacent[j_f, l] = i_f
+            new_by_start[a] = i_f
+        for i_h in range(n_horizon):
+            i_f = new_faces[i_h]
+            b = faces[i_f, 1]
+            # Edge (b, eye) borders the new face starting at b, across its edge (eye, b)
+            faces_adjacent[i_f, 1] = new_by_start[b]
+            faces_adjacent[new_by_start[b], 2] = i_f
+        for i_h in range(n_horizon):
+            new_by_start[horizon[i_h, 0]] = -1
+
+        # The points outside the visible faces move to the new face they lie farthest outside of
+        for i_v in range(n_visible):
+            i_f = visible[i_v]
+            faces_is_alive[i_f] = False
+            faces_is_visible[i_f] = False
+            i = faces_head[i_f]
+            while i >= 0:
+                i_next = points_next[i]
+                if i != eye:
+                    i_best, dist_best = -1, eps
+                    for i_h in range(n_horizon):
+                        j_f = new_faces[i_h]
+                        dist = faces_normal[j_f] @ points[i] - faces_offset[j_f]
+                        if dist > dist_best:
+                            i_best, dist_best = j_f, dist
+                    if i_best >= 0:
+                        if faces_head[i_best] < 0:
+                            if n_pending == capacity:
+                                # Faces that died while pending are dropped to make room
+                                n_kept = 0
+                                for i_p in range(n_pending):
+                                    if faces_is_alive[pending[i_p]]:
+                                        pending[n_kept] = pending[i_p]
+                                        n_kept += 1
+                                n_pending = n_kept
+                            pending[n_pending] = i_best
+                            n_pending += 1
+                        points_next[i] = faces_head[i_best]
+                        faces_head[i_best] = i
+                        if dist_best > faces_far_dist[i_best]:
+                            faces_far[i_best], faces_far_dist[i_best] = i, dist_best
+                i = i_next
+            faces_free[n_free] = i_f
+            n_free += 1
+
+    n_alive = 0
+    for i_f in range(n_faces):
+        n_alive += faces_is_alive[i_f]
+    faces_hull = np.empty((n_alive, 3), dtype=np.int64)
+    n_alive = 0
+    for i_f in range(n_faces):
+        if faces_is_alive[i_f]:
+            faces_hull[n_alive] = faces[i_f]
+            n_alive += 1
+    return faces_hull
+
+
+@nb.jit(nopython=True, cache=True)
+def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.ndarray:
+    """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points.
+
+    The points are walked in the order given, sorted along x then y. Points within 'eps' of an edge of the hull count as
+    lying on it and are left out (monotone chain).
+    """
+    chain = np.empty(2 * len(points) + 1, dtype=np.int64)
+    n_chain = 0
+    # Lower chain left to right, then upper chain right to left, each turning left at every vertex
+    for i_pass in range(2):
+        n_start = n_chain
+        for i_k in range(len(order)):
+            i = order[i_k] if i_pass == 0 else order[len(order) - 1 - i_k]
+            while n_chain - n_start >= 2:
+                a, b = points[chain[n_chain - 2]], points[chain[n_chain - 1]]
+                cross = (b[0] - a[0]) * (points[i, 1] - a[1]) - (b[1] - a[1]) * (points[i, 0] - a[0])
+                if cross > eps * np.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2):
+                    break
+                n_chain -= 1
+            chain[n_chain] = i
+            n_chain += 1
+        # The last vertex of a chain starts the next one
+        n_chain -= 1
+    return chain[:n_chain].copy()
+
+
+def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
+    """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
+
+    A point within 1e-10 times the extent of the points of the plane of a face counts as lying on it. Return no face if
+    the points span no volume.
+    """
+    verts_centered = verts - verts.mean(axis=0)
+    scale = np.abs(verts_centered).max(initial=0.0)
+    if scale <= 0.0:
+        return np.empty((0, 3), dtype=np.int64)
+    return _quickhull(np.ascontiguousarray(verts_centered / scale), 1e-10)
+
+
+def get_convex_polygon(points: np.ndarray) -> np.ndarray:
+    """Return the vertices of the convex hull of points in a plane, counterclockwise, as indices into the points."""
+    scale = np.abs(points - points.mean(axis=0)).max(initial=0.0)
+    return _convex_hull_2d(np.ascontiguousarray(points), np.lexsort(points.T[::-1]), 1e-10 * scale)
+
+
+def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Compute the convex hull of a mesh, with its faces wound outward, or both sides of its outline if it is flat.
+
+    The vertices are coplanar when the thickness of their cloud relative to its extent is below the tolerance trimesh
+    merges vertices with, since the rounding of the coordinates alone already spreads the vertices of a flat mesh above
+    machine precision. The hull of collinear vertices has no face.
+    """
+    verts = np.asarray(tmesh.vertices)
+    verts_centered = verts - verts.mean(axis=0)
+    _, singular_values, frame = np.linalg.svd(verts_centered, full_matrices=False)
+    if len(verts) >= 4 and singular_values[-1] > trimesh.tol.merge * singular_values[0]:
+        faces = get_convex_hull_faces(verts)
+    elif len(verts) >= 3 and singular_values[1] > trimesh.tol.merge * singular_values[0]:
+        outline = get_convex_polygon(verts_centered @ frame[:2].T)
+        fan = np.stack((np.full(len(outline) - 2, outline[0]), outline[1:-1], outline[2:]), axis=1)
+        faces = np.concatenate((fan, fan[:, ::-1]))
+    else:
+        faces = np.empty((0, 3), dtype=np.int64)
+    verts_idx, faces = np.unique(faces, return_inverse=True)
+    return trimesh.Trimesh(verts[verts_idx], faces.reshape((-1, 3)), process=False)
+
+
+class BoxBVH(NamedTuple):
+    """Preorder binary bounding-volume hierarchy over 3D axis-aligned boxes."""
+
+    order: np.ndarray
+    """Permutation of input box indices of shape (n_boxes,)."""
+    lower: np.ndarray
+    """Lower bounding-box corners of every node (root at index 0) of shape (n_nodes, 3)."""
+    upper: np.ndarray
+    """Upper bounding-box corners of every node (root at index 0) of shape (n_nodes, 3)."""
+    start: np.ndarray
+    """Inclusive start offset into ``order`` for each node of shape (n_nodes,)."""
+    end: np.ndarray
+    """Exclusive end offset into ``order`` for each node of shape (n_nodes,)."""
+    left: np.ndarray
+    """Left child index for each internal node (right child is ``left + 1``), or ``-1`` for leaves."""
 
 
 class TrisBVH(NamedTuple):
-    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
+    """Median-split binary bounding volume hierarchy over a set of triangles."""
 
     tris: np.ndarray
     """Triangle vertices of shape (n_tris, 3, 3)."""
-    leaves_tris_idx: np.ndarray
-    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
-    nodes_children_idx: np.ndarray
-    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
-    nodes_lower: np.ndarray
-    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
-    nodes_upper: np.ndarray
-    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+    bvh: BoxBVH
+    """Axis-aligned bounding-box hierarchy over the triangles."""
+
+
+@nb.jit(nopython=True, inline="always")
+def bvh_stack_depth(n_items: int) -> int:
+    """Return the exact traversal stack bound for a balanced median-split BoxBVH."""
+    depth = 1
+    cap = n_items
+    while cap > BVH_LEAF_SIZE:
+        cap = (cap + 1) // 2
+        depth += 1
+    return depth
+
+
+@nb.jit(nopython=True, cache=True)
+def build_bvh(lower: np.ndarray, upper: np.ndarray) -> BoxBVH:
+    """Build a median-split binary BVH over axis-aligned boxes [lower, upper]."""
+    n_boxes = len(lower)
+    order = np.arange(n_boxes, dtype=np.int64)
+    if n_boxes == 0:
+        return BoxBVH(
+            order,
+            np.empty((0, 3), dtype=np.float64),
+            np.empty((0, 3), dtype=np.float64),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+        )
+    # Exact node count and depth of a median-split tree: at each level, all split spans have size k or k + 1
+    span_size = n_boxes
+    n_small, n_large = 1, 0
+    n_total_nodes = 0
+    max_depth = 0
+    while n_small + n_large > 0:
+        n_total_nodes += n_small + n_large
+        max_depth += 1
+        next_size = span_size // 2
+        next_small = 0
+        next_large = 0
+        if span_size > BVH_LEAF_SIZE:
+            left_s = span_size // 2
+            right_s = span_size - left_s
+            next_small += n_small * ((left_s == next_size) + (right_s == next_size))
+            next_large += n_small * ((left_s != next_size) + (right_s != next_size))
+        if n_large > 0 and span_size + 1 > BVH_LEAF_SIZE:
+            left_l = (span_size + 1) // 2
+            right_l = (span_size + 1) - left_l
+            next_small += n_large * ((left_l == next_size) + (right_l == next_size))
+            next_large += n_large * ((left_l != next_size) + (right_l != next_size))
+        span_size = next_size
+        n_small, n_large = next_small, next_large
+
+    nodes_lower = np.empty((n_total_nodes, 3), dtype=np.float64)
+    nodes_upper = np.empty((n_total_nodes, 3), dtype=np.float64)
+    nodes_start = np.empty(n_total_nodes, dtype=np.int64)
+    nodes_end = np.empty(n_total_nodes, dtype=np.int64)
+    nodes_left = np.full(n_total_nodes, -1, dtype=np.int64)
+    centers = 0.5 * (lower + upper)
+    nodes_start[0] = 0
+    nodes_end[0] = n_boxes
+    stack = np.empty(max_depth + 1, dtype=np.int64)
+    stack[0] = 0
+    n_stack = 1
+    n_nodes = 1
+    while n_stack > 0:
+        n_stack -= 1
+        i_n = stack[n_stack]
+        i_start, i_end = nodes_start[i_n], nodes_end[i_n]
+        first = order[i_start]
+        lo_x, lo_y, lo_z = lower[first, 0], lower[first, 1], lower[first, 2]
+        hi_x, hi_y, hi_z = upper[first, 0], upper[first, 1], upper[first, 2]
+        for i_k in range(i_start + 1, i_end):
+            i_box = order[i_k]
+            lo_x = min(lo_x, lower[i_box, 0])
+            lo_y = min(lo_y, lower[i_box, 1])
+            lo_z = min(lo_z, lower[i_box, 2])
+            hi_x = max(hi_x, upper[i_box, 0])
+            hi_y = max(hi_y, upper[i_box, 1])
+            hi_z = max(hi_z, upper[i_box, 2])
+        nodes_lower[i_n, 0], nodes_lower[i_n, 1], nodes_lower[i_n, 2] = lo_x, lo_y, lo_z
+        nodes_upper[i_n, 0], nodes_upper[i_n, 1], nodes_upper[i_n, 2] = hi_x, hi_y, hi_z
+        if i_end - i_start <= BVH_LEAF_SIZE:
+            continue
+        axis = 0
+        span = hi_x - lo_x
+        if hi_y - lo_y > span:
+            axis = 1
+            span = hi_y - lo_y
+        if hi_z - lo_z > span:
+            axis = 2
+        mid = (i_start + i_end) // 2
+        # Quickselect partition of order[i_start:i_end] around mid along the longest axis
+        p_lo, p_hi = i_start, i_end - 1
+        while p_lo < p_hi:
+            pivot = centers[order[(p_lo + p_hi) // 2], axis]
+            i_l, i_r = p_lo, p_hi
+            while i_l <= i_r:
+                while centers[order[i_l], axis] < pivot:
+                    i_l += 1
+                while centers[order[i_r], axis] > pivot:
+                    i_r -= 1
+                if i_l <= i_r:
+                    order[i_l], order[i_r] = order[i_r], order[i_l]
+                    i_l += 1
+                    i_r -= 1
+            if i_r < mid:
+                p_lo = i_l
+            if mid < i_l:
+                p_hi = i_r
+        i_left = n_nodes
+        n_nodes += 2
+        nodes_left[i_n] = i_left
+        nodes_start[i_left], nodes_end[i_left] = i_start, mid
+        nodes_start[i_left + 1], nodes_end[i_left + 1] = mid, i_end
+        stack[n_stack] = i_left
+        stack[n_stack + 1] = i_left + 1
+        n_stack += 2
+    return BoxBVH(order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left)
+
+
+@nb.jit(nopython=True, cache=True)
+def query_bvh_box_pairs(
+    lo_a: np.ndarray,
+    hi_a: np.ndarray,
+    lo_b: np.ndarray,
+    hi_b: np.ndarray,
+    bvh_b: BoxBVH,
+    pad: float,
+    max_pairs: int = 0,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Return index pairs ``(i_a, i_b)`` whose AABBs overlap within ``pad`` using ``bvh_b``.
+
+    When ``max_pairs > 0`` and the number of overlapping pairs exceeds ``max_pairs``, stop early and return
+    empty arrays with ``is_capped=True``. The pairs are counted in a first pass, so that they fill arrays of their exact
+    size in the second.
+    """
+    n_a = len(lo_a)
+    order, nodes_lo, nodes_hi, nodes_start, nodes_end, nodes_left = bvh_b
+    if n_a == 0 or len(nodes_lo) == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), False
+    stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
+    has_pairs = np.zeros(n_a, dtype=np.bool_)
+    n_pairs = 0
+    for i_pass in range(2):
+        if i_pass == 1:
+            out_a = np.empty(n_pairs, dtype=np.int64)
+            out_b = np.empty(n_pairs, dtype=np.int64)
+            n_pairs = 0
+        for i_a in range(n_a):
+            if i_pass == 1 and not has_pairs[i_a]:
+                continue
+            ax0, ay0, az0 = lo_a[i_a, 0] - pad, lo_a[i_a, 1] - pad, lo_a[i_a, 2] - pad
+            ax1, ay1, az1 = hi_a[i_a, 0] + pad, hi_a[i_a, 1] + pad, hi_a[i_a, 2] + pad
+            stack[0] = 0
+            sp = 1
+            while sp > 0:
+                sp -= 1
+                node = stack[sp]
+                if (
+                    nodes_hi[node, 0] < ax0
+                    or nodes_lo[node, 0] > ax1
+                    or nodes_hi[node, 1] < ay0
+                    or nodes_lo[node, 1] > ay1
+                    or nodes_hi[node, 2] < az0
+                    or nodes_lo[node, 2] > az1
+                ):
+                    continue
+                left = nodes_left[node]
+                if left >= 0:
+                    stack[sp] = left
+                    stack[sp + 1] = left + 1
+                    sp += 2
+                    continue
+                for k in range(nodes_start[node], nodes_end[node]):
+                    i_b = order[k]
+                    if (
+                        hi_b[i_b, 0] >= ax0
+                        and lo_b[i_b, 0] <= ax1
+                        and hi_b[i_b, 1] >= ay0
+                        and lo_b[i_b, 1] <= ay1
+                        and hi_b[i_b, 2] >= az0
+                        and lo_b[i_b, 2] <= az1
+                    ):
+                        if i_pass == 1:
+                            out_a[n_pairs] = i_a
+                            out_b[n_pairs] = i_b
+                        has_pairs[i_a] = True
+                        n_pairs += 1
+                        if i_pass == 0 and max_pairs > 0 and n_pairs > max_pairs:
+                            return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), True
+    return out_a, out_b, False
 
 
 @nb.jit(nopython=True, cache=True)
@@ -194,12 +834,13 @@ def _cast_rays_bvh(
     rays_tri_idx_skip: np.ndarray,
     bvh: TrisBVH,
 ) -> np.ndarray:
-    tris, leaves_tris_idx, nodes_children_idx, nodes_lower, nodes_upper = bvh
+    tris, box_bvh = bvh
     eps = np.finfo(np.float64).eps
-    n_leaves, n_nodes = len(leaves_tris_idx), len(nodes_lower)
+    order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left = box_bvh
     rays_dist = np.full(len(rays_start), np.inf)
-    # A pop pushes the two children of a node, so the stack never holds more than one node per level plus one
-    nodes_stack = np.empty(int(np.ceil(np.log2(n_leaves))) + 1, dtype=np.int64)
+    if len(nodes_lower) == 0:
+        return rays_dist
+    nodes_stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
     for i_r in range(len(rays_start)):
         start, ray_dir = rays_start[i_r], rays_dir[i_r]
 
@@ -218,10 +859,10 @@ def _cast_rays_bvh(
             continue
         shear_x, shear_y, shear_z = ray_dir[kx] / ray_dir[kz], ray_dir[ky] / ray_dir[kz], 1.0 / ray_dir[kz]
         # The direction is floored only to keep its inverse finite (see 'ray_aabb_intersection' in raycast_qd.py)
-        dir_inv = np.where(ray_dir < 0.0, -1.0, 1.0) / np.maximum(np.abs(ray_dir), eps * eps)
+        dir_inv = np.where(ray_dir < 0.0, -1.0, 1.0) / np.maximum(np.abs(ray_dir), eps**2)
 
         dist_min = np.inf
-        nodes_stack[0] = n_nodes - 1
+        nodes_stack[0] = 0
         n_stack = 1
         while n_stack > 0:
             n_stack -= 1
@@ -236,14 +877,17 @@ def _cast_rays_bvh(
                 t_far = min(t_far, max(t_lower, t_upper))
             if t_near * (1.0 - 2.0 * eps) > t_far * (1.0 + 2.0 * eps) or t_near > dist_min:
                 continue
-            if i_n >= n_leaves:
-                nodes_stack[n_stack : n_stack + 2] = nodes_children_idx[i_n - n_leaves]
+            i_l = nodes_left[i_n]
+            if i_l >= 0:
+                nodes_stack[n_stack] = i_l
+                nodes_stack[n_stack + 1] = i_l + 1
                 n_stack += 2
                 continue
 
             # Watertight ray-triangle test (see 'ray_triangle_intersection' in genesis/utils/raycast_qd.py)
-            for i_t in leaves_tris_idx[i_n]:
-                if i_t < 0 or i_t == rays_tri_idx_skip[i_r]:
+            for i_k in range(nodes_start[i_n], nodes_end[i_n]):
+                i_t = order[i_k]
+                if i_t == rays_tri_idx_skip[i_r]:
                     continue
                 # Coordinates of the vertices in the ray frame, held in registers: an array allocated per
                 # triangle would dominate the cost of the test.
@@ -257,8 +901,8 @@ def _cast_rays_bvh(
                 y_1 = tris[i_t, 1, ky] - start[ky] - shear_y * along_1
                 y_2 = tris[i_t, 2, ky] - start[ky] - shear_y * along_2
                 area_0, area_1, area_2 = y_1 * x_2 - x_1 * y_2, y_2 * x_0 - x_2 * y_0, y_0 * x_1 - x_0 * y_1
-                norm_x = math.sqrt(x_0 * x_0 + x_1 * x_1 + x_2 * x_2)
-                norm_y = math.sqrt(y_0 * y_0 + y_1 * y_1 + y_2 * y_2)
+                norm_x = math.sqrt(x_0**2 + x_1**2 + x_2**2)
+                norm_y = math.sqrt(y_0**2 + y_1**2 + y_2**2)
                 area_bound = 2.0 * eps * norm_x * norm_y
                 has_neg = area_0 < -area_bound or area_1 < -area_bound or area_2 < -area_bound
                 has_pos = area_0 > area_bound or area_1 > area_bound or area_2 > area_bound
@@ -272,51 +916,8 @@ def _cast_rays_bvh(
 
 
 def build_tris_bvh(tris: np.ndarray) -> TrisBVH:
-    """Build a Morton-ordered bounding volume hierarchy over a set of triangles."""
-    n_tris = len(tris)
-    tris_center = tris.mean(axis=1)
-    centers_lower, centers_upper = tris_center.min(axis=0), tris_center.max(axis=0)
-    centers_extent = np.where(centers_upper > centers_lower, centers_upper - centers_lower, 1.0)
-    # Sort triangles along the Morton curve of their centers on a 1024^3 lattice so nearby triangles share leaves
-    tris_cell = ((tris_center - centers_lower) * (1023.0 / centers_extent)).astype(np.uint64)
-    tris_code = np.zeros(n_tris, dtype=np.uint64)
-    axes_shift = np.arange(2, -1, -1, dtype=np.uint64)
-    for i_bit in range(10):
-        tris_bit = (tris_cell >> np.uint64(i_bit)) & np.uint64(1)
-        tris_code |= np.bitwise_or.reduce(tris_bit << (np.uint64(3 * i_bit) + axes_shift), axis=1)
-    tris_order = np.argsort(tris_code, kind="stable")
-
-    # Nodes are numbered level by level from the leaves up, so the root comes last. Each level pairs consecutive nodes
-    # of the level below, carrying an odd trailing node up unchanged.
-    n_leaves = -(-n_tris // BVH_LEAF_SIZE)
-    n_slots_empty = n_leaves * BVH_LEAF_SIZE - n_tris
-    leaves_tris_idx = np.concatenate((tris_order, np.full(n_slots_empty, -1))).reshape((n_leaves, BVH_LEAF_SIZE))
-    slots_lower = np.concatenate((tris[tris_order].min(axis=1), np.full((n_slots_empty, 3), np.inf)))
-    slots_upper = np.concatenate((tris[tris_order].max(axis=1), np.full((n_slots_empty, 3), -np.inf)))
-    level_lower = slots_lower.reshape((n_leaves, BVH_LEAF_SIZE, 3)).min(axis=1)
-    level_upper = slots_upper.reshape((n_leaves, BVH_LEAF_SIZE, 3)).max(axis=1)
-    level_nodes_idx = np.arange(n_leaves)
-    nodes_lower, nodes_upper, nodes_children_idx = [level_lower], [level_upper], [np.empty((0, 2), dtype=np.int64)]
-    n_nodes = n_leaves
-    while len(level_nodes_idx) > 1:
-        n_pairs = len(level_nodes_idx) // 2
-        pairs_lower = level_lower[: 2 * n_pairs].reshape((n_pairs, 2, 3)).min(axis=1)
-        pairs_upper = level_upper[: 2 * n_pairs].reshape((n_pairs, 2, 3)).max(axis=1)
-        nodes_lower.append(pairs_lower)
-        nodes_upper.append(pairs_upper)
-        nodes_children_idx.append(level_nodes_idx[: 2 * n_pairs].reshape((n_pairs, 2)))
-        level_nodes_idx = np.concatenate((n_nodes + np.arange(n_pairs), level_nodes_idx[2 * n_pairs :]))
-        n_nodes += n_pairs
-        level_lower = np.concatenate((pairs_lower, level_lower[2 * n_pairs :]))
-        level_upper = np.concatenate((pairs_upper, level_upper[2 * n_pairs :]))
-
-    return TrisBVH(
-        tris=tris,
-        leaves_tris_idx=leaves_tris_idx,
-        nodes_children_idx=np.concatenate(nodes_children_idx),
-        nodes_lower=np.concatenate(nodes_lower),
-        nodes_upper=np.concatenate(nodes_upper),
-    )
+    """Build a bounding volume hierarchy over a set of triangles."""
+    return TrisBVH(tris=tris, bvh=build_bvh(tris.min(axis=1), tris.max(axis=1)))
 
 
 def cast_rays(
@@ -414,16 +1015,18 @@ def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
 @nb.jit(nopython=True, cache=True)
 def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
     """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
-    tris_a, leaves_tris_idx_a, nodes_children_idx_a, nodes_lower_a, nodes_upper_a = bvh_a
-    tris_b, leaves_tris_idx_b, nodes_children_idx_b, nodes_lower_b, nodes_upper_b = bvh_b
-    n_leaves_a, n_nodes_a = len(leaves_tris_idx_a), len(nodes_lower_a)
-    n_leaves_b, n_nodes_b = len(leaves_tris_idx_b), len(nodes_lower_b)
-    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b + 2
-    max_depth = int(np.ceil(np.log2(n_leaves_a))) + int(np.ceil(np.log2(n_leaves_b))) + 2
+    tris_a, box_bvh_a = bvh_a
+    tris_b, box_bvh_b = bvh_b
+    order_a, nodes_lower_a, nodes_upper_a, nodes_start_a, nodes_end_a, nodes_left_a = box_bvh_a
+    order_b, nodes_lower_b, nodes_upper_b, nodes_start_b, nodes_end_b, nodes_left_b = box_bvh_b
+    if len(nodes_lower_a) == 0 or len(nodes_lower_b) == 0:
+        return False
+    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b
+    max_depth = bvh_stack_depth(len(order_a)) + bvh_stack_depth(len(order_b))
     nodes_stack_a = np.empty(max_depth, dtype=np.int64)
     nodes_stack_b = np.empty(max_depth, dtype=np.int64)
-    nodes_stack_a[0] = n_nodes_a - 1
-    nodes_stack_b[0] = n_nodes_b - 1
+    nodes_stack_a[0] = 0
+    nodes_stack_b[0] = 0
     n_stack = 1
 
     while n_stack > 0:
@@ -433,15 +1036,15 @@ def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
         if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
             continue
 
-        is_internal_a = i_n_a >= n_leaves_a
-        is_internal_b = i_n_b >= n_leaves_b
+        i_l_a = nodes_left_a[i_n_a]
+        i_l_b = nodes_left_b[i_n_b]
+        is_internal_a = i_l_a >= 0
+        is_internal_b = i_l_b >= 0
         if not is_internal_a and not is_internal_b:
-            for i_t_a in leaves_tris_idx_a[i_n_a]:
-                if i_t_a < 0:
-                    break
-                for i_t_b in leaves_tris_idx_b[i_n_b]:
-                    if i_t_b < 0:
-                        break
+            for i_k_a in range(nodes_start_a[i_n_a], nodes_end_a[i_n_a]):
+                i_t_a = order_a[i_k_a]
+                for i_k_b in range(nodes_start_b[i_n_b], nodes_end_b[i_n_b]):
+                    i_t_b = order_b[i_k_b]
                     if _tris_intersect(tris_a[i_t_a], tris_b[i_t_b]):
                         return True
             continue
@@ -453,11 +1056,15 @@ def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
             is_split_a = extent_a >= extent_b
 
         if is_split_a:
-            nodes_stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
-            nodes_stack_b[n_stack : n_stack + 2] = i_n_b
+            nodes_stack_a[n_stack] = i_l_a
+            nodes_stack_a[n_stack + 1] = i_l_a + 1
+            nodes_stack_b[n_stack] = i_n_b
+            nodes_stack_b[n_stack + 1] = i_n_b
         else:
-            nodes_stack_a[n_stack : n_stack + 2] = i_n_a
-            nodes_stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
+            nodes_stack_a[n_stack] = i_n_a
+            nodes_stack_a[n_stack + 1] = i_n_a
+            nodes_stack_b[n_stack] = i_l_b
+            nodes_stack_b[n_stack + 1] = i_l_b + 1
         n_stack += 2
 
     return False
@@ -523,6 +1130,69 @@ def get_wall_thickness(verts: np.ndarray, faces: np.ndarray, quantile: float, we
 
     cache.save(wall_thickness)
     return wall_thickness
+
+
+def get_curved_feature_radius(verts: np.ndarray, faces: np.ndarray, quantile: float = 0.25) -> float:
+    """Estimate the local radius of curvature of a curved triangle mesh as an area-weighted quantile over curved edges.
+
+    Meshes dominated by smooth curved edges (dihedral angle between 0.8 deg and 46 deg) return a finite radius, while
+    sharp polyhedral meshes return 'np.inf' since closest-triangle refinement handles their creases without a fine
+    signed distance field (SDF) grid. For each manifold curved edge of length 'e' shared by faces of areas 'A0' and
+    'A1' with dihedral angle 'theta', '((A0 + A1) / e) / theta' estimates the principal radius of curvature across the
+    edge, invariant to tessellation density and scaling linearly with the mesh.
+    """
+    n_verts = len(verts)
+    if n_verts == 0 or len(faces) == 0:
+        return np.inf
+
+    tri = verts[faces]
+    edges = np.roll(tri, -1, axis=1) - tri
+    cross = np.cross(edges[:, 0], -edges[:, 2])
+    area2 = np.linalg.norm(cross, axis=-1)
+    face_normals = np.divide(cross, area2[:, None], out=np.zeros_like(cross), where=area2[:, None] > 0.0)
+
+    faces_next = np.roll(faces, -1, axis=1)
+    edge_lo = np.minimum(faces, faces_next).reshape(-1)
+    edge_hi = np.maximum(faces, faces_next).reshape(-1)
+    edge_keys = edge_lo * np.int64(n_verts) + edge_hi
+    order = np.argsort(edge_keys)
+    keys_sorted = edge_keys[order]
+
+    # Isolate interior manifold edges (multiplicity == 2) without allocating a hash table
+    same_next = np.empty(len(keys_sorted), dtype=bool)
+    same_next[:-1] = keys_sorted[:-1] == keys_sorted[1:]
+    same_next[-1] = False
+    same_prev = np.empty(len(keys_sorted), dtype=bool)
+    same_prev[0] = False
+    same_prev[1:] = same_next[:-1]
+    next_same = np.empty(len(keys_sorted), dtype=bool)
+    next_same[:-1] = same_next[1:]
+    next_same[-1] = False
+    pair_starts = np.flatnonzero(same_next & ~same_prev & ~next_same)
+    if len(pair_starts) == 0:
+        return np.inf
+
+    i0 = order[pair_starts]
+    i1 = order[pair_starts + 1]
+    f0, f1 = i0 // 3, i1 // 3
+    ep_norm = np.linalg.norm(face_normals[f0] + face_normals[f1], axis=-1)
+    is_curved = (ep_norm > CURVED_EDGE_NORM_LO) & (ep_norm < CURVED_EDGE_NORM_HI)
+    is_sharp = ep_norm <= CURVED_EDGE_NORM_LO
+    if is_sharp.sum() > is_curved.sum() or not is_curved.any():
+        return np.inf
+
+    edge_len = np.linalg.norm(edges.reshape(-1, 3)[i0[is_curved]], axis=-1)
+    area_sum = 0.5 * (area2[f0[is_curved]] + area2[f1[is_curved]])
+    theta = 2.0 * np.arccos(np.clip(0.5 * ep_norm[is_curved], 0.0, 1.0))
+    is_valid = (edge_len > 0.0) & (area_sum > 0.0) & (theta > 0.0)
+    if not is_valid.any():
+        return np.inf
+
+    radii = (area_sum[is_valid] / edge_len[is_valid]) / theta[is_valid]
+    weights = area_sum[is_valid]
+    r_order = np.argsort(radii)
+    cdf = np.cumsum(weights[r_order]) / weights.sum()
+    return float(radii[r_order[min(int(np.searchsorted(cdf, quantile)), len(r_order) - 1)]])
 
 
 class AssetTextures(NamedTuple):
@@ -704,7 +1374,7 @@ def texture_to_rgba(
     ``gs.textures.DynamicTexture``). An image is resized to 'resolution', given as (width, height), and converted from
     its own encoding. A color is sRGB where the surface draws the texture as its base color ('as_base_color') and linear
     where it draws it as its emission, as for a static texture, and spans the channels as 'color_to_rgba' does. An
-    'opacity' texture gives the alpha in place of that of the texture, as the opacity of a surface does.
+    'opacity' texture multiplies the alpha of the texture.
     """
     width, height = resolution
     is_image = isinstance(texture, gs.textures.ImageTexture)
@@ -729,7 +1399,9 @@ def texture_to_rgba(
         rgba[..., :3] = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * rgb ** (1.0 / 2.4) - 0.055)
     rgba = rgba * factor
     if opacity is not None:
-        rgba[..., 3] = texture_to_rgba(opacity, resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False)[..., 0]
+        rgba[..., 3] = (
+            rgba[..., 3] * texture_to_rgba(opacity, resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False)[..., 0]
+        )
     if texture_map_type == TEXTURE_MAP_TYPE.EMISSIVE:
         return rgba.astype(np.float16)
     # 8-bit values wrap around out of range, where a color beyond [0, 1] clamps as the pixels written do
@@ -762,7 +1434,18 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
         if isinstance(map_texture, gs.textures.DynamicTexture):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
-            seed = texture_to_rgba(first_variant, map_texture.resolution, TEXTURE_MAP_TYPE.DIFFUSE, as_base_color=True)
+            is_diffuse_base = map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
+            is_opaque = map_texture is texture and surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+            opacity_scale = None if (not is_diffuse_base or is_opaque) else surface.opacity_texture
+            seed = texture_to_rgba(
+                first_variant,
+                map_texture.resolution,
+                TEXTURE_MAP_TYPE.DIFFUSE,
+                as_base_color=True,
+                opacity=opacity_scale,
+            )
+            if is_opaque:
+                seed = seed[..., :3]
         seeds.append(seed)
     texture_seed, emission_seed = seeds
     emissive_kwargs = {}
@@ -836,6 +1519,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
                     surface.base_color_factor,
                     surface.transmission_factor,
                     surface.ior,
+                    surface.opacity_mode,
                     get_hashkey(emission) if emissive_kwargs else None,
                     tuple((map_name, weakref.ref(map_texture)) for map_name, map_texture in maps_texture.items()),
                 ),
@@ -929,7 +1613,7 @@ def convex_decompose(mesh, coacd_options):
 
 # 512 MiB of processed collision geometry. Sized by the geometry footprint actually retained (vertices and faces of
 # the cached meshes), so a few large assets or many small ones are both bounded without an arbitrary entry count.
-_COLLISION_GEOMS_CACHE = SizeCappedCache(max_bytes=512 * 1024 * 1024)
+_COLLISION_GEOMS_CACHE = SizeCappedCache(max_bytes=512 * 1024**2)
 
 
 def postprocess_collision_geoms(
@@ -1032,6 +1716,150 @@ def postprocess_collision_geoms(
     return result
 
 
+def _close_collision_mesh(mesh: "gs.Mesh", watertighten: int | None) -> "gs.Mesh":
+    """Turn a non-convex collision mesh into the surface of solids, as the collision detection of such geoms needs.
+
+    The mesh is split into its sheets of connected faces. The open sheets are closed together by a watertight wrap of
+    aggressiveness 'watertighten', which may lose thin features, and are kept as they are if it is 0 or None. A closed
+    sheet wound inward lying inside another one bounds a cavity of it, and any other one wound inward is turned outward.
+    The solids are then fused into the surface of their union, bridging the cracks between parts meant to touch, within
+    a micrometer of their surfaces (see 'mesh_fusion.fuse_meshes'). If the union fails, the whole mesh is wrapped
+    instead, unless 'watertighten' is 0 or None.
+    """
+    from .mesh_fusion import fuse_meshes
+    from .watertighten import watertighten_mesh
+
+    tmesh = mesh.trimesh
+    name, path = mesh.metadata.get("name"), mesh.metadata.get("mesh_path")
+    mesh_descr = (f" '{name}'" if name else "") + (f" ({path})" if path else "")
+    cache = MeshCache(
+        get_wt_cache_dir(),
+        "fuse",
+        tmesh.vertices,
+        tmesh.faces,
+        watertighten,
+        FUSE_MAX_GAP_RTOL,
+        FUSE_MAX_GAP_ATOL,
+        FUSE_CACHE_VERSION,
+    )
+    payload = cache.load()
+    if payload is None:
+        # Parts touching along an edge or at a vertex share it once the vertices are welded, so their sheets are split
+        # apart there before telling the sheets apart. A face repeating a vertex has no surface, and libigl crashes on
+        # it, so such faces are dropped first.
+        faces = np.asarray(tmesh.faces, dtype=np.int64)
+        faces = faces[(faces != np.roll(faces, 1, axis=1)).all(axis=1)]
+        verts, faces, _ = igl.split_nonmanifold(np.asarray(tmesh.vertices), faces)
+        _, faces_sheet = igl.facet_components(faces)
+        sheets = []
+        for i_s in range(faces_sheet.max(initial=-1) + 1):
+            verts_idx, sheet_faces = np.unique(faces[faces_sheet == i_s], return_inverse=True)
+            sheets.append(trimesh.Trimesh(verts[verts_idx], sheet_faces.reshape((-1, 3)), process=False))
+        sheets_is_open = [not (sheet.is_watertight and sheet.is_winding_consistent) for sheet in sheets]
+        n_open = sum(sheets_is_open)
+        if n_open and not watertighten:
+            payload = (verts, faces, 0, False, False)
+        else:
+            # The open sheets are wrapped together, as an asset broken into many open patches would otherwise take a
+            # wrap per patch
+            sheets_open = [sheet for sheet, is_open in zip(sheets, sheets_is_open) if is_open]
+            sheets = [sheet for sheet, is_open in zip(sheets, sheets_is_open) if not is_open]
+            if sheets_open:
+                soup = trimesh.util.concatenate(sheets_open)
+                sheets.append(
+                    trimesh.Trimesh(*watertighten_mesh(soup.vertices, soup.faces, watertighten), process=False)
+                )
+            solids = [sheet for sheet in sheets if sheet.volume > 0.0]
+            for sheet in sheets:
+                if sheet.volume > 0.0:
+                    continue
+                # The cavity belongs to the smallest solid holding a point of it
+                holders_idx = [
+                    i
+                    for i, solid in enumerate(solids)
+                    if igl.winding_number(solid.vertices, solid.faces, sheet.vertices[:1])[0] > 0.5
+                ]
+                if holders_idx:
+                    i_h = min(holders_idx, key=lambda i: solids[i].volume)
+                    solids[i_h] = trimesh.util.concatenate([solids[i_h], sheet])
+                else:
+                    sheet.invert()
+                    solids.append(sheet)
+            size = np.linalg.norm(np.ptp(verts, axis=0))
+            max_gap = min(FUSE_MAX_GAP_RTOL * size, FUSE_MAX_GAP_ATOL)
+            surface = fuse_meshes([(solid.vertices, solid.faces) for solid in solids], max_gap)
+            is_united = surface is not None
+            is_wrapped = not is_united and bool(watertighten)
+            if is_wrapped:
+                surface = watertighten_mesh(verts, faces, watertighten)
+            payload = (*(surface or (verts, faces)), n_open, is_wrapped, is_united)
+        cache.save(payload)
+    verts, faces, n_open, is_wrapped, is_united = payload
+    if is_wrapped:
+        gs.logger.warning(
+            f"The collision mesh{mesh_descr} may lose thin features. Make each of its parts a closed solid whose faces "
+            "do not cross each other to keep it exact."
+        )
+    elif n_open:
+        gs.logger.warning(
+            f"{n_open} part(s) of the collision mesh{mesh_descr} may lose thin features. Close them to keep them exact."
+        )
+    if is_united:
+        gs.logger.debug(f"Parts of the collision mesh{mesh_descr} fused into one solid.")
+    metadata = mesh.metadata | {"united": is_united, "watertightened": bool(n_open) or is_wrapped}
+    return gs.Mesh.from_trimesh(
+        trimesh.Trimesh(verts, faces, process=False), surface=gs.surfaces.Collision(), metadata=metadata
+    )
+
+
+@nb.jit(nopython=True, cache=True)
+def _aabb_connected_components(aabb_mins: np.ndarray, aabb_maxs: np.ndarray, eps: float) -> np.ndarray:
+    """Return connected-component roots for axis-aligned bounding boxes overlapping within eps."""
+    n = aabb_mins.shape[0]
+    parent = np.arange(n, dtype=np.int32)
+    # Sweep along the axis with the largest spread so disjoint chains prune in O(n log n).
+    axis = 0
+    best_span = -1.0
+    for k in range(3):
+        span = np.max(aabb_maxs[:, k]) - np.min(aabb_mins[:, k])
+        if span > best_span:
+            best_span = span
+            axis = k
+    order = np.argsort(aabb_mins[:, axis])
+    for ii in range(n):
+        u = order[ii]
+        u_max_a = aabb_maxs[u, axis] + eps
+        for jj in range(ii + 1, n):
+            v = order[jj]
+            if aabb_mins[v, axis] > u_max_a:
+                break
+            overlaps = True
+            for k in range(3):
+                if aabb_mins[u, k] > aabb_maxs[v, k] + eps or aabb_mins[v, k] > aabb_maxs[u, k] + eps:
+                    overlaps = False
+                    break
+            if overlaps:
+                ru = u
+                while parent[ru] != ru:
+                    parent[ru] = parent[parent[ru]]
+                    ru = parent[ru]
+                rv = v
+                while parent[rv] != rv:
+                    parent[rv] = parent[parent[rv]]
+                    rv = parent[rv]
+                if ru != rv:
+                    if ru < rv:
+                        parent[rv] = ru
+                    else:
+                        parent[ru] = rv
+    for i in range(n):
+        r = i
+        while parent[r] != r:
+            r = parent[r]
+        parent[i] = r
+    return parent
+
+
 def _postprocess_collision_geoms_impl(
     g_infos,
     decimate,
@@ -1041,6 +1869,7 @@ def _postprocess_collision_geoms_impl(
     decompose_error_threshold,
     coacd_options,
     watertighten,
+    _allow_fusion=True,
 ):
     # Early return if there is no geometry to process
     if not g_infos:
@@ -1063,9 +1892,12 @@ def _postprocess_collision_geoms_impl(
         for g_info in g_infos:
             if g_info["type"] != gs.GEOM_TYPE.MESH:
                 continue
-            welded = g_info["mesh"].trimesh.copy()
+            tmesh = g_info["mesh"].trimesh
+            if tmesh.is_watertight:
+                continue
+            welded = tmesh.copy()
             welded.merge_vertices()
-            if len(welded.vertices) < len(g_info["mesh"].trimesh.vertices):
+            if len(welded.vertices) < len(tmesh.vertices):
                 g_info["mesh"] = gs.Mesh.from_trimesh(
                     mesh=welded,
                     surface=gs.surfaces.Collision(),
@@ -1138,7 +1970,11 @@ def _postprocess_collision_geoms_impl(
     # terrains. On the nonconvex path, sub-groups are systematically fused unless watertightening is disabled; on the
     # convex path, only when one of their members requires decomposition.
     geoms_is_fused = [False] * len(g_infos)
-    if len(g_infos) > 1 and ((not convexify and watertighten is not None) or (not is_authored and must_decompose)):
+    if (
+        _allow_fusion
+        and len(g_infos) > 1
+        and ((not convexify and watertighten is not None) or (not is_authored and must_decompose))
+    ):
         fusion_groups: list[list[int]] = []
         for i, g_info in enumerate(g_infos):
             # Join the first existing sub-group with a matching collision group and contact params, else open a new one.
@@ -1166,6 +2002,35 @@ def _postprocess_collision_geoms_impl(
             else:
                 fusion_groups.append([i])
 
+        # On the convex path, split each contact-parameter sub-group into connected components of overlapping
+        # link-space bounding boxes before fusion. Fusing spatially disjoint geoms (such as separate static obstacles
+        # on worldbody) inflates the union bounding box that CoACD normalizes its concavity threshold against and
+        # starves its convex-hull budget, flattening concave features into convex hulls.
+        if convexify:
+            split_groups: list[list[int]] = []
+            for fusion_group in fusion_groups:
+                if len(fusion_group) == 1 or not any(geoms_must_decompose[i] for i in fusion_group):
+                    split_groups.append(fusion_group)
+                    continue
+                n_group = len(fusion_group)
+                aabb_mins = np.empty((n_group, 3))
+                aabb_maxs = np.empty((n_group, 3))
+                for k, i in enumerate(fusion_group):
+                    g_info = g_infos[i]
+                    verts_link = gu.transform_by_trans_quat(
+                        g_info["mesh"].verts,
+                        g_info.get("pos", gu.zero_pos()),
+                        g_info.get("quat", gu.identity_quat()),
+                    )
+                    aabb_mins[k] = verts_link.min(axis=0)
+                    aabb_maxs[k] = verts_link.max(axis=0)
+                roots = _aabb_connected_components(aabb_mins, aabb_maxs, gs.EPS)
+                components: dict[int, list[int]] = {}
+                for k, root in enumerate(roots.tolist()):
+                    components.setdefault(root, []).append(fusion_group[k])
+                split_groups.extend(components.values())
+            fusion_groups = split_groups
+
         fused_infos = []
         geoms_is_fused = []
         for fusion_group in fusion_groups:
@@ -1191,6 +2056,7 @@ def _postprocess_collision_geoms_impl(
                     tmesh.apply_transform(T_rel)
                 metadata &= set(mesh.metadata.items())
                 tmeshes.append(tmesh)
+
             tmesh = trimesh.util.concatenate(tmeshes)
             mesh = gs.Mesh.from_trimesh(
                 mesh=tmesh, surface=gs.surfaces.Collision(), metadata=dict(metadata) | {"merged": True}
@@ -1202,9 +2068,8 @@ def _postprocess_collision_geoms_impl(
             geoms_is_fused.append(True)
         g_infos = fused_infos
 
-        # A genuinely fused mesh (a sub-group of more than one geom) re-enters the pipeline so its convex hull /
-        # decomposition is recomputed on the union; requiring an actual merge stops infinite recursion once every
-        # sub-group is either a singleton or accurate enough to skip decomposition.
+        # A genuinely fused mesh re-enters the pipeline so its convex hull / decomposition is recomputed on the union,
+        # without re-running fusion across components whose union AABBs might now enclose a separate geom.
         if convexify and any(geoms_is_fused):
             return _postprocess_collision_geoms_impl(
                 g_infos,
@@ -1215,32 +2080,25 @@ def _postprocess_collision_geoms_impl(
                 decompose_error_threshold,
                 coacd_options,
                 watertighten,
+                _allow_fusion=False,
             )
 
-    # Nonconvex: watertighten each fused surface into a closed mesh so the grid SDF is reliable. The convex path skips
-    # this (its hull / decomposition replaces the surface anyway, so an alpha-wrap would be wasted work).
-    if not convexify and watertighten is not None:
-        from .watertighten import watertighten_mesh
-
-        for g_info, is_fused in zip(g_infos, geoms_is_fused):
-            # Fused geoms are always watertightened, as their sub-meshes may overlap while being individually
-            # watertight. Other geoms are skipped if they are not generic meshes or already watertight or convex.
+    # Nonconvex: every mesh geom made of several parts, or not closed, becomes the surface of a solid, which the
+    # collision detection of non-convex geoms requires. The convex path skips this, as its hulls replace the surface.
+    if not convexify:
+        for g_info in g_infos:
             tmesh = g_info["mesh"].trimesh
-            if not is_fused and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex):
+            if g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_convex:
                 continue
-
-            # On-disk cache keyed by (vertices, faces, aggressiveness): a repeated build on the same geom is a file read
-            # instead of a multi-second SDF + DC + QEM rebuild.
-            cache = get_wt_cache(tmesh.vertices, tmesh.faces, watertighten)
-            cached_mesh = cache.load()
-            if cached_mesh is None:
-                cached_mesh = watertighten_mesh(tmesh.vertices, tmesh.faces, aggressiveness=watertighten)
-                cache.save(cached_mesh)
-            v_out, f_out = cached_mesh
-            fused = trimesh.Trimesh(vertices=v_out, faces=f_out, process=False)
-            metadata = g_info["mesh"].metadata.copy()
-            metadata["watertightened"] = True
-            g_info["mesh"] = gs.Mesh.from_trimesh(mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata)
+            # A single solid passes through as it is, while several parts may need to be fused even when each of them
+            # is a solid
+            faces = np.asarray(tmesh.faces, dtype=np.int64)
+            if (
+                igl.facet_components(faces)[0] == 1
+                and get_solid_surface_defect(tmesh.vertices.view(np.ndarray), faces) is None
+            ):
+                continue
+            g_info["mesh"] = _close_collision_mesh(g_info["mesh"], watertighten)
 
     if not is_authored and must_decompose:
         if math.isinf(volume_err_max):
@@ -1299,12 +2157,28 @@ def _postprocess_collision_geoms_impl(
         # Decimation is an independent step applied after watertightening (which runs its own internal QEM): when
         # 'decimate' is requested it simplifies the collision mesh - including a watertighten wrap - down to
         # 'decimate_face_num'. It is gated on the mesh being either above that target or watertight, since decimating
-        # a low-poly non-watertight mesh would be unreliable.
+        # a low-poly non-watertight mesh would be unreliable. A closed non-convex mesh uses manifold-preserving QEM so
+        # decimation never introduces non-manifold pinches or self-crossings that break the solid surface.
         must_decimate = num_faces > decimate_face_num or tmesh.is_watertight
         if not must_decimate:
             gs.logger.debug(
                 "Collision mesh is not watertight. Decimate would be unreliable. Skipping as mesh is already low-poly."
             )
+
+        metadata = mesh.metadata.copy()
+        if not convexify and decimate and tmesh.is_watertight and num_faces > decimate_face_num:
+            from .watertighten import decimate_mesh
+
+            verts_dec, faces_dec = decimate_mesh(
+                tmesh.vertices.view(np.ndarray),
+                tmesh.faces.view(np.ndarray),
+                target_face_num=decimate_face_num,
+                aggressiveness=decimate_aggressiveness,
+            )
+            if len(faces_dec) < num_faces:
+                tmesh = trimesh.Trimesh(verts_dec, faces_dec, process=False)
+                metadata["decimated"] = True
+            must_decimate = False
 
         mesh = gs.Mesh.from_trimesh(
             mesh=tmesh,
@@ -1313,7 +2187,7 @@ def _postprocess_collision_geoms_impl(
             decimate_face_num=decimate_face_num,
             decimate_aggressiveness=decimate_aggressiveness,
             surface=gs.surfaces.Collision(),
-            metadata=mesh.metadata.copy(),
+            metadata=metadata,
         )
         _g_infos.append({**g_info, **dict(mesh=mesh)})
 
@@ -2318,6 +3192,197 @@ def check_exr_compression(exr_path):
     return exr_path
 
 
+# Sparse narrow-band SDF tile layout (6^3 interior centers per 8^3 padded tile) and coarse grid downsampling stride
+SDF_TILE_INNER = 6
+SDF_TILE_SIZE = SDF_TILE_INNER + 2
+SDF_TILE_VOL = SDF_TILE_SIZE**3
+SDF_COARSE_STRIDE = 4
+# Half-width of the full-resolution narrow band in units of the maximum voxel spacing
+SDF_NARROW_BAND_CELLS = 4.0
+
+
+@nb.jit(nopython=True, cache=True)
+def pack_sparse_bspline_grid(
+    values: np.ndarray, cell_size: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Prefilter an SDF grid and pack active narrow-band 8^3 tiles and a coarse far-field fallback grid.
+
+    Computes 3D interpolating quadratic B-spline coefficients via three separable tridiagonal solves, where every
+    interior node satisfies ``(1/8) c[i-1] + (6/8) c[i] + (1/8) c[i+1] = values[i]`` with ``c[0] = values[0]`` and
+    ``c[N-1] = values[N-1]``. Linear fields are reproduced identically and smooth fields achieve O(h^3) value accuracy
+    with a conservative C1 gradient.
+
+    Returns
+    -------
+    tile_idx : np.ndarray
+        Flat per-tile offset into ``tiles_coeff`` (in elements, multiple of ``SDF_TILE_VOL``), -1 outside the narrow
+        band with positive SDF, or -2 outside the narrow band deep inside the solid (negative SDF).
+    tiles_coeff : np.ndarray
+        Flattened quadratic B-spline coefficients of all active narrow-band 8^3 tiles.
+    tiles_min_coeff : np.ndarray
+        Minimum B-spline coefficient of each active tile, giving an exact lower bound on every B-spline evaluation in it.
+    coarse_val : np.ndarray
+        Flattened trilinearly sampled far-field grid at stride ``SDF_COARSE_STRIDE``.
+    """
+    res = np.array(values.shape)
+    tile_res = (res + SDF_TILE_INNER - 1) // SDF_TILE_INNER
+    coarse_res = np.maximum(2, (res - 1) // SDF_COARSE_STRIDE + 1)
+
+    # Trilinearly sample the grid onto a coarser far-field fallback spanning the exact same index range [0, R - 1]
+    c_max = int(np.max(coarse_res))
+    c_base = np.empty((3, c_max), dtype=np.int64)
+    c_frac = np.empty((3, c_max), dtype=np.float64)
+    for axis in range(3):
+        n_src, n_dst = res[axis], coarse_res[axis]
+        coords = np.linspace(0.0, n_src - 1, n_dst)
+        b = np.minimum(np.floor(coords).astype(np.int64), max(n_src - 2, 0))
+        c_base[axis, :n_dst] = b
+        c_frac[axis, :n_dst] = coords - b
+
+    coarse_val = np.empty(int(np.prod(coarse_res)), dtype=values.dtype)
+    i_out = 0
+    for ix in range(coarse_res[0]):
+        x0 = c_base[0, ix]
+        x1 = min(x0 + 1, res[0] - 1)
+        wx1 = c_frac[0, ix]
+        wx0 = 1.0 - wx1
+        for iy in range(coarse_res[1]):
+            y0 = c_base[1, iy]
+            y1 = min(y0 + 1, res[1] - 1)
+            wy1 = c_frac[1, iy]
+            wy0 = 1.0 - wy1
+            w00, w01, w10, w11 = wx0 * wy0, wx0 * wy1, wx1 * wy0, wx1 * wy1
+            for iz in range(coarse_res[2]):
+                z0 = c_base[2, iz]
+                z1 = min(z0 + 1, res[2] - 1)
+                wz1 = c_frac[2, iz]
+                v0 = (
+                    w00 * values[x0, y0, z0]
+                    + w01 * values[x0, y1, z0]
+                    + w10 * values[x1, y0, z0]
+                    + w11 * values[x1, y1, z0]
+                )
+                v1 = (
+                    w00 * values[x0, y0, z1]
+                    + w01 * values[x0, y1, z1]
+                    + w10 * values[x1, y0, z1]
+                    + w11 * values[x1, y1, z1]
+                )
+                coarse_val[i_out] = (1.0 - wz1) * v0 + wz1 * v1
+                i_out += 1
+
+    tile_idx = np.full(int(np.prod(tile_res)), -1, dtype=np.int32)
+    if np.any(res < 3):
+        return tile_idx, np.empty(0, dtype=values.dtype), np.empty(0, dtype=values.dtype), coarse_val
+
+    # Separable Toeplitz tridiagonal prefilter (1/8, 6/8, 1/8); one O(max_n) factorization serves all three axes
+    n_max = int(np.max(res))
+    c_prime = np.zeros(n_max, dtype=np.float64)
+    inv_denom = np.ones(n_max, dtype=np.float64)
+    for i in range(1, n_max - 1):
+        inv_d = 1.0 / (0.75 - 0.125 * c_prime[i - 1])
+        inv_denom[i] = inv_d
+        c_prime[i] = 0.125 * inv_d
+
+    coeff = values.astype(np.float64)
+    for ix in range(1, res[0] - 1):
+        inv_d = inv_denom[ix]
+        for iy in range(res[1]):
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix - 1, iy, iz]) * inv_d
+    for ix in range(res[0] - 2, 0, -1):
+        cp = c_prime[ix]
+        for iy in range(res[1]):
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] -= cp * coeff[ix + 1, iy, iz]
+
+    for ix in range(res[0]):
+        for iy in range(1, res[1] - 1):
+            inv_d = inv_denom[iy]
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix, iy - 1, iz]) * inv_d
+        for iy in range(res[1] - 2, 0, -1):
+            cp = c_prime[iy]
+            for iz in range(res[2]):
+                coeff[ix, iy, iz] -= cp * coeff[ix, iy + 1, iz]
+
+    for ix in range(res[0]):
+        for iy in range(res[1]):
+            for iz in range(1, res[2] - 1):
+                coeff[ix, iy, iz] = (coeff[ix, iy, iz] - 0.125 * coeff[ix, iy, iz - 1]) * inv_denom[iz]
+            for iz in range(res[2] - 2, 0, -1):
+                coeff[ix, iy, iz] -= c_prime[iz] * coeff[ix, iy, iz + 1]
+
+    # Identify active narrow-band 8^3 tiles (6^3 interior + 1-voxel halo on each side, edge-clamped at grid bounds)
+    band = SDF_NARROW_BAND_CELLS * np.max(cell_size)
+    n_active = 0
+    for tx in range(tile_res[0]):
+        x_lo, x_hi = max(tx * SDF_TILE_INNER - 1, 0), min(tx * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[0])
+        for ty in range(tile_res[1]):
+            y_lo, y_hi = max(ty * SDF_TILE_INNER - 1, 0), min(ty * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[1])
+            for tz in range(tile_res[2]):
+                z_lo, z_hi = max(tz * SDF_TILE_INNER - 1, 0), min(tz * SDF_TILE_INNER + SDF_TILE_SIZE - 1, res[2])
+                is_active = False
+                has_neg = False
+                for gx in range(x_lo, x_hi):
+                    for gy in range(y_lo, y_hi):
+                        for gz in range(z_lo, z_hi):
+                            val_g = values[gx, gy, gz]
+                            if abs(val_g) <= band:
+                                is_active = True
+                                break
+                            if val_g < 0.0:
+                                has_neg = True
+                        if is_active:
+                            break
+                    if is_active:
+                        break
+                if is_active:
+                    tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz] = n_active * SDF_TILE_VOL
+                    n_active += 1
+                elif has_neg:
+                    tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz] = -2
+
+    # When the dense B-spline coefficient grid is no larger than the active 8^3 tiles (typical for <= 48^3 grids,
+    # where tile halos and 6-voxel padding bloat storage ~3x), store it directly so queries skip tile indirection and
+    # stay L1-resident. An empty tile_idx array signals dense layout to SDF.__init__.
+    if int(np.prod(res)) <= n_active * SDF_TILE_VOL:
+        return (
+            np.empty(0, dtype=np.int32),
+            coeff.astype(values.dtype).ravel(),
+            np.empty(0, dtype=values.dtype),
+            coarse_val,
+        )
+
+    tiles_coeff = np.empty(n_active * SDF_TILE_VOL, dtype=values.dtype)
+    tiles_min_coeff = np.empty(n_active, dtype=values.dtype)
+    for tx in range(tile_res[0]):
+        x_base = tx * SDF_TILE_INNER - 1
+        for ty in range(tile_res[1]):
+            y_base = ty * SDF_TILE_INNER - 1
+            for tz in range(tile_res[2]):
+                tile_base = tile_idx[(tx * tile_res[1] + ty) * tile_res[2] + tz]
+                if tile_base < 0:
+                    continue
+                z_base = tz * SDF_TILE_INNER - 1
+                tile_min = np.inf
+                i_local = tile_base
+                for lx in range(SDF_TILE_SIZE):
+                    gx = min(max(x_base + lx, 0), res[0] - 1)
+                    for ly in range(SDF_TILE_SIZE):
+                        gy = min(max(y_base + ly, 0), res[1] - 1)
+                        for lz in range(SDF_TILE_SIZE):
+                            gz = min(max(z_base + lz, 0), res[2] - 1)
+                            tiles_coeff[i_local] = coeff[gx, gy, gz]
+                            val = tiles_coeff[i_local]
+                            if val < tile_min:
+                                tile_min = val
+                            i_local += 1
+                tiles_min_coeff[tile_base // SDF_TILE_VOL] = tile_min
+
+    return tile_idx, tiles_coeff, tiles_min_coeff, coarse_val
+
+
 def sdf_grid_to_trimesh(sdf_val: np.ndarray, T_mesh_to_sdf: np.ndarray) -> trimesh.Trimesh:
     """Return the zero level set of a signed distance field (SDF) grid, in the frame of its mesh.
 
@@ -2348,8 +3413,8 @@ def get_cvx_cache(verts, faces, coacd_options):
     return MeshCache(get_cvx_cache_dir(), "cvx", verts, faces, coacd_options.__dict__, coacd_version)
 
 
-def get_ptc_cache(verts, faces, p_size, sampler, random_state):
-    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION)
+def get_ptc_cache(verts, faces, p_size, sampler, random_state, *, bounds=None):
+    return MeshCache(get_ptc_cache_dir(), "ptc", verts, faces, p_size, sampler, random_state, PTC_CACHE_VERSION, bounds)
 
 
 def get_tet_cache(verts, faces, tet_cfg):

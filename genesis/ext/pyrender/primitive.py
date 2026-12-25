@@ -74,8 +74,8 @@ class Primitive:
     positions : (n, 3) float
         The positions of the vertices.
     normals : (n, 3) float, optional
-        The normals of the vertices, None for a primitive drawn without lighting from its normals. The renderer draws
-        the normals that the faces give, flat or smooth as the indices share the vertices. Defaults to None.
+        The vertex normals to upload with the initial positions. When the vertices deform, the renderer recomputes
+        the normals from the faces. Defaults to None for a primitive drawn without lighting from its normals.
     texcoord_0 : (n, 2) float, optional
         The texture coordinates of the vertices. Defaults to None.
     color_0 : (n, 4) float, optional
@@ -215,7 +215,9 @@ class Primitive:
     @property
     def is_transparent(self):
         """bool : Whether the primitive shows part of what lies behind it."""
-        return self.material.is_transparent or self._has_translucent_colors
+        if self.material.is_transparent:
+            return True
+        return self.material.is_blended and self._has_translucent_colors
 
     @property
     def is_env_instanced(self):
@@ -274,7 +276,7 @@ class Primitive:
         for location, (buffer_name, data) in enumerate(
             (
                 ("pos", self.positions),
-                ("normal", None if self.normals is None else self.compute_normals(self.positions)),
+                ("normal", self.normals),
             )
         ):
             if data is None:

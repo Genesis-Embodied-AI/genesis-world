@@ -18,13 +18,8 @@ uniform mat4 P;
 uniform float env_offset_scale;
 
 // Outputs
-#ifdef DOUBLE_SIDED
-    out vec3 v_frag_position;
-    out vec3 v_frag_normal;
-#else
-    out vec3 frag_position;
-    out vec3 frag_normal;
-#endif
+out vec3 frag_position;
+out vec3 frag_normal;
 
 void main()
 {
@@ -38,11 +33,6 @@ void main()
     vec3 world_normal = normalize(inverse(V)[3].xyz - world_position.xyz);
 #endif
 
-#ifdef DOUBLE_SIDED
-    v_frag_position = world_position.xyz;
-    v_frag_normal = world_normal;
-#else
     frag_position = world_position.xyz;
     frag_normal = world_normal;
-#endif
 }

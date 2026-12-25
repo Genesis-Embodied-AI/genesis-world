@@ -1,6 +1,9 @@
+from itertools import product
+
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -142,6 +145,7 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         assert_allclose(torch.linalg.norm(nearest[..., i, :] - sphere2_center, dim=-1), SPHERE_RADIUS, tol=MESH_TOL)
     assert_allclose(sphere_to_box_dist_sensor.read_ground_truth(), DISTANCE * 3.0, tol=tol)
 
+    state = scene.get_state()
     # Move the box far below everything: both sensors go out of range, reporting MAX_RANGE with the nearest point
     # pinned to the probe's own world position.
     box.set_pos((0.0, 0.0, -MAX_RANGE))
@@ -166,6 +170,11 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         tol=tol,
         err_msg="When out of range, points should be the probe position in world frame",
     )
+
+    # Distances and nearest points are both available immediately after restoring the last reading.
+    scene.reset(state)
+    assert_equal(box_to_spheres_dist_sensor.read(), box_prox_data)
+    assert_equal(box_to_spheres_dist_sensor.nearest_points, nearest)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -810,6 +819,24 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
             ),
             show_viewer=show_viewer,
         )
+        # A compound body resting on a separate plane triggers link-pair pruning before the pad-ball pair, shifting the
+        # pad-ball contact past n_contacts in contact_data so both backends must read through contact_sort_idx.
+        scene.add_entity(
+            gs.morphs.Plane(
+                pos=(0.0, 0.0, -0.5),
+            ),
+        )
+        sub_boxes = []
+        for sx, sy in product((-1, 0, 1), repeat=2):
+            mesh = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+            mesh.apply_translation((0.1 * sx, 0.1 * sy, 0.0))
+            sub_boxes.append(mesh)
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=sub_boxes,
+                pos=(-2.0, 0.0, -0.5 + 0.05 - 0.002),
+            ),
+        )
         pad = scene.add_entity(
             gs.morphs.Box(
                 size=PAD_SIZE,
@@ -899,12 +926,12 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
-    # The raycast contact-depth path prefilters the sensor link's contacts into a capped per-sensor list before
-    # querying depth. The counterpart filter must run before that cap: otherwise a filtered manifold can fill the
-    # list and starve an allowed contact. Shrink the cap to 1 so a single filtered contact would exhaust it, then
-    # filter the sphere (whose contact is enumerated before the ground manifold). The allowed ground contact must
-    # still reach the bottom probe -- with the filter applied too late, both probes read zero.
-    monkeypatch.setattr("genesis.engine.sensors.kinematic_tactile._MAX_CONTACTS_PER_SENSOR", 1)
+    # The SDF contact-depth path prefilters the sensor link's opposing geoms into a capped per-sensor list before
+    # querying depth. The counterpart filter must run before the cap: otherwise a filtered geom can fill the list and
+    # starve an allowed contact. Shrink the geom cap to 1 so a single filtered geom would exhaust it, then filter the
+    # sphere (whose contact is enumerated before the ground manifold). The allowed ground contact must still reach the
+    # bottom probe -- with the filter applied too late, both probes read zero.
+    monkeypatch.setattr("genesis.engine.sensors.kinematic_tactile._MAX_GEOMS_PER_SENSOR", 1)
     BOX_SIZE = 0.2
     SPHERE_RADIUS = 0.1
     PENETRATION = 0.02
@@ -914,19 +941,22 @@ def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, 0.0),
         ),
-        profiling_options=gs.options.ProfilingOptions(
-            show_FPS=False,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.8, -0.8, 0.4),
+            camera_lookat=(0.0, 0.0, 0.15),
         ),
         show_viewer=show_viewer,
     )
-    plane = scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
     box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, BOX_SIZE / 2 - PENETRATION),
         )
     )
-    sphere = scene.add_entity(
+    scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, BOX_SIZE + SPHERE_RADIUS - 2 * PENETRATION),
@@ -938,7 +968,7 @@ def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
         gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, BOX_SIZE / 2), (0.0, 0.0, -BOX_SIZE / 2)),
             probe_radius=PROBE_RADIUS,
-            contact_depth_query="raycast",
+            contact_depth_query="sdf",
             filter_link_idx=gs.indices.Entity.named("sphere"),
         )
     )
@@ -1353,7 +1383,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
         gs.sensors.ProximityTaxel(
             probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
             probe_radius=0.06,
-            probe_radius_noise=0.1,
+            probe_radius_noise=0.01,
             probe_local_normal=(0.0, 0.0, -1.0),
             track_link_idx=gs.indices.Entity.named("support"),
             n_sample_points=600,
@@ -1392,7 +1422,10 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     )
 
     scene.build(n_envs=n_envs)
+    state = scene.get_state()
     scene.step()
+    measured = sensor.read().force
+    assert (measured.norm(dim=-1) > tol).all()
 
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
     assert (force_norm > tol).all()
@@ -1408,6 +1441,13 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     scene.step()
     force_norm = torch.linalg.norm(sensor.read_ground_truth().force, dim=-1)
     assert_allclose(force_norm, 0.0, tol=gs.EPS)
+
+    # Replay the noisy radius in one environment while the other stays out of contact.
+    scene.reset(state, envs_idx=1 if n_envs else None)
+    scene.step()
+    if n_envs:
+        measured[0] = 0.0
+    assert_equal(sensor.read().force, measured)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -1855,11 +1895,8 @@ def test_heterogeneous_object(show_viewer, tol):
     # Per-variant sampling: each heterogeneous variant must receive the full n_sample_points budget so
     # every parallel env sees the requested point count regardless of which variant is active there.
     for pc_sensor, n_requested in ((proximity_taxel, 800), (elastomer_taxel, 800)):
-        meta = pc_sensor._shared_metadata
-        pc_start = int(meta.sensor_pc_start[pc_sensor._idx].item())
-        pc_end = pc_start + int(meta.sensor_pc_n[pc_sensor._idx].item())
-        per_env_active = meta.pc_active_envs_mask[pc_start:pc_end].sum(dim=0)
-        assert_equal(per_env_active, torch.full_like(per_env_active, n_requested))
+        per_env_active = pc_sensor._array.pc_active_envs_mask.sum(dim=0)
+        assert_equal(per_env_active, n_requested)
 
     obj.set_pos(
         [

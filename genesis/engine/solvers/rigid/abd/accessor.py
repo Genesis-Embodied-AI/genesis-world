@@ -17,7 +17,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
@@ -62,144 +62,99 @@ def kernel_set_links_pos(
 def kernel_wake_up_entities_by_links(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
+    links_is_reached: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-):
-    """Wake up the entities owning the specified links, along with the other entities of their hibernated islands.
-
-    Waking up the whole island is necessary to clear its daisy-chain links, which would otherwise keep re-connecting
-    the woken entities to their previous islands at the next island partition build."""
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l_, i_b_ in qd.ndrange(
-        links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
-    ):
-        i_b = envs_idx[i_b_]
-        i_l = links_idx[i_l_]
-        if dyn_state.links.is_hibernated[i_l, i_b]:
-            func_wake_up_island(
-                constraint_state.island.links_island_idx[i_l, i_b],
-                i_b,
-                dyn_state,
-                constraint_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
-            )
-
-
-@qd.kernel(fastcache=True)
-def kernel_wake_up_entities_held_by_links(
-    links_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake up the hibernated islands resting on or constrained to the specified links.
+    """Wake up the hibernated islands holding the links a write moves, and those resting on or constrained to them.
 
-    A fixed link never sleeps, so moving it wakes nothing by itself, while the links it holds would stay asleep where
-    it was. They are found through the contacts a sleeper keeps (see n_contacts_hibernated in collider/data.py) and the
-    equality constraints.
+    A write of some links moves them and their kinematic subtrees. Waking up a whole island clears its daisy-chain
+    links, which would otherwise keep re-connecting the woken entities to their previous islands at the next island
+    partition build. A fixed link never sleeps, so a write moving it wakes nothing by itself, while the links it holds
+    would stay asleep where they were: they are found through the contacts a sleeper keeps (see n_contacts_hibernated
+    in collider/data.py) and the equality constraints.
     """
-    n_links = rigid_info.links_tree_idx.shape[0]
+    n_links = links_is_reached.shape[0]
+    # The links written, then their descendants, the parents preceding the children. Topology is shared across envs.
+    qd.loop_config(serialize=True)
+    for _ in range(1):
+        for i_l in range(n_links):
+            links_is_reached[i_l] = False
+        for i_l_ in range(links_idx.shape[0]):
+            i_l = links_idx[i_l_]
+            links_is_reached[i_l] = True
+        for i_l in range(n_links):
+            I_l = [i_l, 0] if qd.static(rigid_config.batch_links_info) else i_l
+            i_pl = dyn_info.links.parent_idx[I_l]
+            if i_pl >= 0:
+                if links_is_reached[i_pl]:
+                    links_is_reached[i_l] = True
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         n_contacts_hibernated = collider_state.n_contacts_hibernated[i_b]
-        for i_edge in range(n_contacts_hibernated + constraint_state.n_equalities[i_b]):
-            i_l1 = -1
-            i_l2 = -1
-            if i_edge < n_contacts_hibernated:
-                i_c = collider_state.contact_sort_idx[i_edge, i_b]
-                i_l1 = collider_state.contact_data.link_a_idx[i_c, i_b]
-                i_l2 = collider_state.contact_data.link_b_idx[i_c, i_b]
+        n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
+        # The links reached, then the contacts the sleepers keep and the equality constraints, each item picking at most
+        # one link whose island wakes, so that the kernel inlines a single instance of func_wake_up_island
+        for i_item in range(n_links + n_contacts_hibernated + n_equalities):
+            i_l_wake = -1
+            if i_item < n_links:
+                if links_is_reached[i_item]:
+                    i_l_wake = i_item
             else:
-                i_l1, i_l2 = func_equality_links(i_edge - n_contacts_hibernated, i_b, n_links, dyn_info, rigid_config)
-            for i_l_ in range(links_idx.shape[0]):
-                i_l = links_idx[i_l_]
-                i_l_sleeper = -1
-                if i_l1 == i_l:
-                    i_l_sleeper = i_l2
-                elif i_l2 == i_l:
-                    i_l_sleeper = i_l1
-                if i_l_sleeper >= 0:
-                    if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
-                        i_island = constraint_state.island.links_island_idx[i_l_sleeper, i_b]
-                        func_wake_up_island(
-                            i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
-                        )
+                i_edge = i_item - n_links
+                i_l1 = -1
+                i_l2 = -1
+                if i_edge < n_contacts_hibernated:
+                    i_c = collider_state.contact_sort_idx[i_edge, i_b]
+                    i_l1 = collider_state.contact_data.link_a_idx[i_c, i_b]
+                    i_l2 = collider_state.contact_data.link_b_idx[i_c, i_b]
+                else:
+                    i_eq = i_edge - n_contacts_hibernated
+                    i_l1, i_l2 = func_equality_links(i_eq, i_b, n_links, dyn_info, rigid_config)
+                # Either side may be missing (-1), which indexes no link
+                if i_l1 >= 0:
+                    if links_is_reached[i_l1]:
+                        i_l_wake = i_l2
+                if i_l_wake < 0 and i_l2 >= 0:
+                    if links_is_reached[i_l2]:
+                        i_l_wake = i_l1
+            if i_l_wake >= 0:
+                func_wake_up_island(i_l_wake, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
-def kernel_wake_up_entities_by_dofs(
-    dofs_idx: qd.types.ndarray(),
+def kernel_wake_up_entities_by_items(
+    items_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    is_dof: bool,
 ):
-    """Wake up the component-island owning each specified DOF, so writing a sleeping link's position or velocity
-    revives it (and clears its daisy chain) rather than being silently dropped. The by-DOF analogue of
-    kernel_wake_up_entities_by_links, used by the DOF-level state setters."""
+    """Wake up the hibernated islands holding the dofs or the configuration entries a write names.
+
+    Such an item belongs to a link of a kinematic tree, whose island holds the kinematic subtree of the link, which the
+    write moves, and the sleepers resting on or constrained to them, which fell asleep with it.
+    """
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_d_, i_b_ in qd.ndrange(
-        dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.dofs.is_hibernated))
+    for i_item_, i_b_ in qd.ndrange(
+        items_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
     ):
         i_b = envs_idx[i_b_]
-        i_d = dofs_idx[i_d_]
-
-        if dyn_state.dofs.is_hibernated[i_d, i_b]:
-            func_wake_up_island(
-                constraint_state.island.dofs_island_idx[i_d, i_b],
-                i_b,
-                dyn_state,
-                constraint_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
-            )
-
-
-@qd.kernel(fastcache=True)
-def kernel_wake_up_entities_by_qs(
-    qs_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    dyn_state: DynState,
-    constraint_state: ConstraintState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-):
-    """Wake up the entities owning the specified generalized coordinates (qs), located via the link whose q-range
-    contains each qs. The by-qs analogue of kernel_wake_up_entities_by_links, used by set_qpos."""
-    n_links = dyn_info.links.q_start.shape[0]
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_q_, i_b_ in qd.ndrange(
-        qs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
-    ):
-        i_b = envs_idx[i_b_]
-        i_q = qs_idx[i_q_]
-        for i_l in range(n_links):
-            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
-                if dyn_state.links.is_hibernated[i_l, i_b]:
-                    func_wake_up_island(
-                        constraint_state.island.links_island_idx[i_l, i_b],
-                        i_b,
-                        dyn_state,
-                        constraint_state,
-                        dyn_info,
-                        rigid_info,
-                        rigid_config,
-                    )
+        i_item = items_idx[i_item_]
+        i_l = -1
+        if is_dof:
+            i_l = rigid_info.dofs_link_idx[i_item]
+        else:
+            i_l = rigid_info.qs_link_idx[i_item]
+        func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -251,7 +206,7 @@ def func_wake_up_links_island(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -262,11 +217,9 @@ def func_wake_up_links_island(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
         ):
-            i_b = envs_idx[i_b_]
-            i_l = links_idx[i_l_]
-            if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_wake_up_island(
+                links_idx[i_l_], envs_idx[i_b_], dyn_state, island_state, dyn_info, rigid_info, rigid_config
+            )
 
 
 @qd.kernel(fastcache=True)
@@ -275,6 +228,7 @@ def kernel_set_links_mass(
     envs_idx: qd.types.ndarray(),
     mass: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -283,7 +237,7 @@ def kernel_set_links_mass(
 ):
     # Waking here rather than from a kernel of its own: a setter that reaches a sleeping link is one launch, and the
     # inverse weights below are computed at the neutral configuration, which a sleeping link is not carried to.
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once: scaling what is already there is
     # not idempotent, and a loop over the batch would apply the ratio once per environment.
@@ -318,12 +272,13 @@ def kernel_set_links_COM(
     envs_idx: qd.types.ndarray(),
     com: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -358,12 +313,13 @@ def kernel_set_links_inertia(
     envs_idx: qd.types.ndarray(),
     inertia: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -673,6 +629,25 @@ def kernel_set_dofs_limit(
 
 
 @qd.kernel(fastcache=True)
+def kernel_set_dofs_vel_limit(
+    dofs_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    vel_limit: qd.types.ndarray(),
+    dyn_info: DynInfo,
+    rigid_config: qd.template(),
+):
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    if qd.static(rigid_config.batch_dofs_info):
+        for i_d_, i_b_ in qd.ndrange(
+            dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.dofs.vel_limit))
+        ):
+            dyn_info.dofs.vel_limit[dofs_idx[i_d_], envs_idx[i_b_]] = vel_limit[i_b_, i_d_]
+    else:
+        for i_d_ in range(dofs_idx.shape[0]):
+            dyn_info.dofs.vel_limit[dofs_idx[i_d_]] = vel_limit[i_d_]
+
+
+@qd.kernel(fastcache=True)
 def kernel_set_dofs_velocity(
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
@@ -826,9 +801,13 @@ def kernel_control_dofs_position_velocity(
 
 @qd.func
 def func_link_offset_shift(
-    i_l: int, i_b: int, links_offset_pos: qd.types.ndarray(), links_offset_quat: qd.types.ndarray(), dyn_state: DynState
+    i_l: int,
+    i_b: int,
+    link_quat: qd.types.vector(4),
+    links_offset_pos: qd.types.ndarray(),
+    links_offset_quat: qd.types.ndarray(),
 ):
-    """World-frame displacement from the authored link origin to the internal one.
+    """World-frame displacement from the authored link origin to the internal one, for a given link orientation.
 
     The offset tensors carry a leading environment axis only when the offset is environment-specific.
     """
@@ -839,7 +818,7 @@ def func_link_offset_shift(
     offset_quat = qd.Vector.zero(gs.qd_float, 4)
     for i in qd.static(range(4)):
         offset_quat[i] = links_offset_quat[I_l, i]
-    authored_quat = gu.qd_transform_quat_by_quat(gu.qd_inv_quat(offset_quat), dyn_state.links.quat[i_l, i_b])
+    authored_quat = gu.qd_transform_quat_by_quat(gu.qd_inv_quat(offset_quat), link_quat)
     return gu.qd_transform_by_quat(offset_pos, authored_quat)
 
 
@@ -869,7 +848,8 @@ def kernel_get_links_vel(
         if qd.static(ref == gs.link_ref_frame.link_origin):
             cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
             if qd.static(is_relative):
-                cpos = cpos - func_link_offset_shift(i_l, i_b, links_offset_pos, links_offset_quat, dyn_state)
+                link_quat = dyn_state.links.quat[i_l, i_b]
+                cpos = cpos - func_link_offset_shift(i_l, i_b, link_quat, links_offset_pos, links_offset_quat)
             vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(cpos)
 
         for i in qd.static(range(3)):
@@ -892,17 +872,15 @@ def kernel_get_links_acc(
         i_l = links_idx[i_l_]
         i_b = envs_idx[i_b_]
 
-        # Compute links spatial acceleration expressed at links origin in world coordinates
-        cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+        # The transport to the authored link origin takes the orientation and angular velocity at the instant of the
+        # acceleration (see acc_lin in rigid/data.py)
+        acc_classic_lin = dyn_state.links.acc_lin[i_l, i_b]
         if qd.static(is_relative):
-            cpos = cpos - func_link_offset_shift(i_l, i_b, links_offset_pos, links_offset_quat, dyn_state)
-        acc_ang = dyn_state.links.cacc_ang[i_l, i_b]
-        acc_lin = dyn_state.links.cacc_vel[i_l, i_b] + acc_ang.cross(cpos)
-
-        # Compute links classical linear acceleration expressed at links origin in world coordinates
-        cd_ang = dyn_state.links.cd_ang[i_l, i_b]
-        vel = dyn_state.links.cd_vel[i_l, i_b] + cd_ang.cross(cpos)
-        acc_classic_lin = acc_lin + cd_ang.cross(vel)
+            link_quat = dyn_state.links.acc_quat[i_l, i_b]
+            offset_shift = func_link_offset_shift(i_l, i_b, link_quat, links_offset_pos, links_offset_quat)
+            acc_ang = dyn_state.links.cacc_ang[i_l, i_b]
+            ang = dyn_state.links.acc_cd_ang[i_l, i_b]
+            acc_classic_lin = acc_classic_lin - acc_ang.cross(offset_shift) - ang.cross(ang.cross(offset_shift))
 
         for i in qd.static(range(3)):
             tensor[i_b_, i_l_, i] = acc_classic_lin[i]
@@ -923,7 +901,7 @@ def kernel_get_terrain_height(
 ):
     # For a normalized quaternion, qx^2 + qy^2 equals sin(tilt / 2)^2, independent of yaw
     tilt_sin_half = qd.sin(0.5 * tilt_tol)
-    tilt_sin_half_sq = tilt_sin_half * tilt_sin_half
+    tilt_sin_half_sq = tilt_sin_half**2
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_b_, i_p in qd.ndrange(*heights.shape):
         i_b = envs_idx[i_b_]
@@ -938,7 +916,7 @@ def kernel_get_terrain_height(
         i_hf_y_last = height_field.shape[1] - 1
 
         is_valid = (
-            link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
+            link_quat[1:3].norm_sqr() <= tilt_sin_half_sq
             and hf_x >= -1.0
             and hf_x <= i_hf_x_last + 1
             and hf_y >= -1.0

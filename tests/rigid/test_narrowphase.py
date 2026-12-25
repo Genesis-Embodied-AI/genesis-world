@@ -1332,7 +1332,7 @@ def test_maximum_contact_area(show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=[gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
+        [gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
     )
     top = scene.add_entity(
         morph=[gs.morphs.MeshSet(files=(mesh,)) for mesh in tops_mesh],
@@ -1426,7 +1426,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     )
     entities = [
         scene.add_entity(
-            morph=gs.morphs.MeshSet(
+            gs.morphs.MeshSet(
                 files=(mesh,),
                 pos=(4.0 * i_e, 0.0, 0.0),
             ),
@@ -1450,7 +1450,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     ):
         for i_d in range(directions.shape[0]):
             direction = qd.Vector([directions[i_d, 0], directions[i_d, 1], directions[i_d, 2]], dt=gs.qd_float)
-            support, i_v = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
+            support, i_v, _ = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
             supports_idx[i_d] = i_v
             for k in qd.static(range(3)):
                 supports[i_d, k] = support[k]
@@ -1473,7 +1473,7 @@ def test_mesh_support_exactness(show_viewer, tol):
         for i in range(1):
             for i_d in range(directions.shape[0]):
                 direction = gs.qd_vec3(directions[i_d, 0], directions[i_d, 1], directions[i_d, 2])
-                point, point_local, i_v = gjk_support.func_support_driver(
+                point, point_local, i_v, _ = gjk_support.func_support_driver(
                     i_g,
                     i,
                     i,

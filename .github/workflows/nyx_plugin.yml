@@ -26,21 +26,69 @@ env:
   GS_PRECISION: "32"
 
 jobs:
-  unit-tests:
-    name: nyx_plugin-unit_tests
-
-    # The renderer bridges to Genesis through CUDA device pointers, so a GPU runner is required even though the
-    # simulation itself could run on CPU. This is the runner the plugin's own CI uses, which additionally makes its
-    # reference images comparable.
-    runs-on: gpu-t4-4-core
+  verify-gate:
+    name: nyx_plugin-verify_gate
 
     # A draft pull request is gated as in the production workflow, through the name of the gate run that started this
     # one. Re-running that run, which the CI Command workflow does with the other gated runs, starts a run that passes.
     # A gate run cancelled by a newer commit, or waiting for approval, starts none.
     if: >-
-      contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
+      github.event.workflow_run.event == 'pull_request'
+      && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
       && (startsWith(github.event.workflow_run.display_title, 'Ready ')
         || github.event.workflow_run.run_attempt > 1 || github.run_attempt > 1)
+
+    runs-on: ubuntu-24.04
+
+    permissions:
+      actions: read
+
+    outputs:
+      approved: ${{ steps.verify.outputs.approved }}
+
+    steps:
+      # A fork PR with broken YAML in '.github/workflows/gate.yml' fails at parse time before the
+      # 'all_external_contributors' approval gate, immediately emitting a completed 'Gate' run with
+      # 'conclusion: failure', zero jobs, and 'display_title' falling back to the PR title. Verify here on a cheap,
+      # unprivileged CPU runner that 'precommit-checks' actually executed on a runner before booting the GPU job that
+      # accesses the private Nyx plugin repository.
+      - name: Verify the Gate workflow executed on a runner
+        id: verify
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const gateRun = context.payload.workflow_run;
+            const { data } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+              owner,
+              repo,
+              run_id: gateRun.id,
+              attempt_number: gateRun.run_attempt,
+            });
+            const ranGateJob = data.jobs.some(
+              (job) => job.name === 'precommit-checks'
+                && job.runner_id !== null
+                && job.started_at !== null
+                && ['success', 'failure'].includes(job.conclusion)
+            );
+            if (!ranGateJob) {
+              core.notice(
+                `Gate run ${gateRun.id} (attempt ${gateRun.run_attempt}) never executed 'precommit-checks' on a `
+                + `runner; refusing to start Nyx Plugin.`
+              );
+            }
+            core.setOutput('approved', ranGateJob ? 'true' : 'false');
+
+  unit-tests:
+    name: nyx_plugin-unit_tests
+
+    needs: verify-gate
+    if: needs.verify-gate.outputs.approved == 'true'
+
+    # The renderer bridges to Genesis through CUDA device pointers, so a GPU runner is required even though the
+    # simulation itself could run on CPU. This is the runner the plugin's own CI uses, which additionally makes its
+    # reference images comparable.
+    runs-on: gpu-t4-4-core
 
     permissions:
       contents: read
@@ -61,9 +109,10 @@ jobs:
           # The tests execute code from the revision under test, so no credential must outlive the checkout.
           persist-credentials: false
           # Testing a pull request means running its code, and most of them come from a fork, which this trigger
-          # refuses to check out unless told otherwise. What makes it acceptable here is the order of the steps: the
-          # token below is consumed before anything from the revision under test runs, and never reaches the disk.
-          # This job also keeps no cache to poison, and its runner is discarded afterwards.
+          # refuses to check out unless told otherwise. External fork PRs require maintainer approval under the
+          # repository's 'all_external_contributors' policy before 'Gate' can execute on a runner (enforced by
+          # 'verify-gate'). The token below is scoped strictly to read-only access on 'nyx-genesis-plugin', no
+          # credential is persisted to disk, no cache is kept, and the runner is discarded afterwards.
           allow-unsafe-pr-checkout: true
 
       # The pin lives in the tree rather than in this file, which is always taken from the default branch, so that a
@@ -101,10 +150,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "${HOME}/.local/bin" >> $GITHUB_PATH
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+
       # Remeshing goes through 'pymeshlab', which loads it from a plugin linked against GLU, and drops the filter
       # without a word when that library is missing, leaving it to fail much later as a missing attribute.
       - name: Install the GLU library

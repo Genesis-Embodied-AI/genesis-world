@@ -78,7 +78,7 @@ def test_switching(backend, order, monkeypatch):
             scene = gs.Scene(show_viewer=False)
             scene.add_entity(gs.morphs.Plane())
             scene.add_entity(
-                morph=gs.morphs.Box(
+                gs.morphs.Box(
                     size=(0.4, 0.4, 0.4),
                     pos=(0.0, 0.0, 0.5),
                 ),
@@ -89,7 +89,7 @@ def test_switching(backend, order, monkeypatch):
 
             rigid_solver = scene.rigid_solver
             data_refs = {
-                item.name: weakref.ref(item.array._unwrap() if isinstance(item.array, qd.Tensor) else item.array)
+                item.name: weakref.ref(item.array._impl if isinstance(item.array, qd.Tensor) else item.array)
                 for item in rigid_solver.data
                 if isinstance(item, ArrayItem)
             }
@@ -123,7 +123,7 @@ def _basic_sim_child(args: list[str]):
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.4, 0.4, 0.4),
             pos=(0.0, 0.0, 0.5),
         ),

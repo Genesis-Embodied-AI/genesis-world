@@ -12,6 +12,8 @@ from .utils import make_diff_scene_pair
 @pytest.mark.parametrize("backend", [pytest.param(gs.cpu, marks=pytest.mark.required), gs.gpu])
 @pytest.mark.parametrize("control_target", ["init_vel", "control_force"])
 @pytest.mark.debug(False)
+# Skip per-entry FD over 150 Adam iterations x 32 steps; these rigid kernels are already verified by dynamics tests.
+@pytest.mark.no_adjoint_check
 def test_reference_trajectory_recovery_convergence(control_target, grad_cartpole, show_viewer):
     # Reproduce a reference cartpole trajectory by optimizing either the initial velocity or the per-step control
     # forces; every env must drive its per-env loss below both a relative-reduction and an absolute threshold. The
@@ -90,7 +92,12 @@ def test_reference_trajectory_recovery_convergence(control_target, grad_cartpole
 @pytest.mark.slow
 @pytest.mark.required
 @pytest.mark.debug(False)
+# Skip per-entry FD over 200 Adam iterations x 100 steps; these rigid kernels are already verified by dynamics tests.
+@pytest.mark.no_adjoint_check
 def test_goal_pose_optimization_convergence(show_viewer):
+    if not gs.use_zerocopy:
+        pytest.skip("Zero-copy is not available; 200x100-step optimization is prohibitively slow without it.")
+
     goal_pos = torch.tensor([0.7, 1.0, 0.05], dtype=gs.tc_float, device=gs.device)
     goal_quat = torch.tensor([0.3, 0.2, 0.1, 0.9], dtype=gs.tc_float, device=gs.device)
     goal_quat = goal_quat / torch.norm(goal_quat, dim=-1, keepdim=True)

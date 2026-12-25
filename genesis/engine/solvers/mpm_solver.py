@@ -28,7 +28,7 @@ from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import no_grad, register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
@@ -53,7 +53,6 @@ from genesis.utils.misc import (
     indices_to_mask,
     qd_isfinite,
     qd_to_torch,
-    qd_zero_grad,
     tensor_to_array,
 )
 from genesis.utils.sdf import SDFInfo
@@ -147,7 +146,7 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     `momentum` holds what the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
     Without gradient, the cells touched by a substep are zeroed right after it, listed once across the environments:
     `is_dirty` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
-    With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
+    With gradient, the grid is zeroed whole at the start of every substep instead.
     """
 
     mass: qd.Tensor = field(float, grad=True)
@@ -239,7 +238,7 @@ class MPMConfig(Config):
     # Whether the singular value decomposition of the advected deformation gradient is computed, which a material
     # reading it and the backward pass require. Otherwise J is the determinant of the advected deformation gradient.
     is_svd_needed: bool
-    # Whether the grid is zeroed whole with its adjoint before every substep, instead of sparsely after it (see MPMGrid)
+    # Whether the grid is zeroed whole before every substep, instead of sparsely after it (see MPMGrid)
     requires_grad: bool
     # Whether the rigid geoms separate the particles from the cells of the grid (see MPMParticlesCPIC)
     is_cpic: bool
@@ -274,7 +273,7 @@ class MPMData(Data):
                 grid_offset=tuple(solver._lower_bound_cell.tolist()),
                 particle_volume=solver._particle_volume,
                 particle_volume_scale=solver._particle_volume_scale,
-                stress_scale=-solver.substep_dt * solver._particle_volume * 4 * solver._inv_dx * solver._inv_dx,
+                stress_scale=-solver.substep_dt * solver._particle_volume * 4 * solver._inv_dx**2,
                 EPS=gs.EPS,
             )
             values = dict(mpm_info=info_values)
@@ -508,11 +507,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
         self._is_built = True
         self.changelog.register_arrays(self.data)
 
-    def reset_grad(self) -> None:
-        if self._requires_grad:
-            qd_zero_grad(self.mpm_state.particles)
-            qd_zero_grad(self.mpm_state.grid)
-
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------
     # ------------------------------------------------------------------------------------
@@ -561,8 +555,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def substep_pre_coupling(self) -> None:
         if self._requires_grad:
-            kernel_reset_grid_and_grad(self.mpm_state)
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
+            kernel_reset_grid(self.mpm_state)
             kernel_svd(self.mpm_state, self.mpm_info)
         else:
             # The sparse reset at the end of the previous substep leaves the grid zeroed for this one
@@ -576,7 +570,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
             rigid_solver.rigid_info,
             rigid_solver.collider.sdf.sdf_info,
             self.mpm_config,
-            rigid_solver.collider.collider_config,
             self._mpm_materials,
             is_backward=False,
         )
@@ -641,7 +634,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         yield from iter_data(self.data_manager, "mpm_info")
         yield from iter_data(self, "particle_constraints")
         yield from iter_data(self.data_manager, "mpm_state")
-        yield from iter_data(self.data_manager, "errno", DataKind.STATE)
+        yield from iter_data(self.data_manager, "errno", DataKind.STATE, envs_axis=0)
 
     # ------------------------------------------------------------------------------------
     # --------------------------------------- io -----------------------------------------
@@ -710,7 +703,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
         kernel_get_particles_stress(
             entity.particle_start, envs_idx, stress, self.mpm_state, self.mpm_info, material, self._errno
         )
-        self.update_errno()
         self.check_errno()
         return stress[0] if self.n_envs == 0 else stress
 
@@ -818,7 +810,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def load_checkpoint(
         self,
-        checkpoint: SolverCheckpoint,
+        checkpoint: SystemCheckpoint,
         *,
         boundary_only: bool = False,
         envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
@@ -1021,8 +1013,7 @@ def kernel_svd_grad(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
 
 
-# The decomposition is reversed in closed form, which autodiff cannot derive. The backward takes the arguments of the
-# launch, the info it reads included.
+# The decomposition is reversed in closed form, which autodiff cannot derive.
 @register_custom_backward(kernel_svd_grad)
 @qd.kernel(fastcache=True)
 def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
@@ -1045,7 +1036,6 @@ def kernel_transfer_particles_to_grid(
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     mpm_config: qd.template(),
-    collider_config: qd.template(),
     mpm_materials: qd.template(),
     is_backward: qd.template(),
 ):
@@ -1118,7 +1108,7 @@ def kernel_transfer_particles_to_grid(
                         for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
                             if i_g_sep == -1 and geoms_info.needs_coup[i_g]:
                                 sdf_normal_cell = sdf.func_normal_world(
-                                    i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
+                                    i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info
                                 )
                                 if mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b].dot(sdf_normal_cell) < 0:
                                     i_g_sep = i_g
@@ -1238,9 +1228,7 @@ def func_gather_particles(
         i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * N_ENVS_GROUP + i_b_
         i_t = mpm_state.tiles.active_tile_idx[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
-        cell = tile * TILE_DIM + qd.Vector(
-            [i_cell_ // (TILE_DIM * TILE_DIM), i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM]
-        )
+        cell = tile * TILE_DIM + qd.Vector([i_cell_ // TILE_DIM**2, i_cell_ // TILE_DIM % TILE_DIM, i_cell_ % TILE_DIM])
         if i_b < B and (cell < grid_res).all():
             mass_cell = gs.qd_float(0.0)
             momentum = qd.Vector.zero(gs.qd_float, 3)
@@ -1564,7 +1552,7 @@ def kernel_transfer_grid_to_particles_grad(
 
 
 # The gather is reversed by hand, which reduces the adjoint of the cells of the grid in a fixed order where autodiff
-# would add it with atomic additions. The backward takes the arguments of the launch.
+# would add it with atomic additions.
 @register_custom_backward(kernel_transfer_grid_to_particles_grad)
 @qd.kernel(fastcache=True)
 def kernel_transfer_grid_to_particles(
@@ -1622,17 +1610,13 @@ def kernel_copy_next_to_state(mpm_state: MPMState, errno: qd.Tensor):
             mpm_state.particles.Jp[i_p, i_b] = mpm_state.particles.Jp_next[i_p, i_b]
 
 
-@no_grad
 @qd.kernel(fastcache=True)
-def kernel_reset_grid_and_grad(mpm_state: MPMState):
-    """Zero the grid of a substep, its adjoint included."""
+def kernel_reset_grid(mpm_state: MPMState):
+    """Zero the grid of a substep."""
     for i_x, i_y, i_z, i_b in qd.ndrange(*mpm_state.grid.mass.shape):
         mpm_state.grid.mass[i_x, i_y, i_z, i_b] = 0.0
         mpm_state.grid.momentum[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
         mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        mpm_state.grid.mass.grad[i_x, i_y, i_z, i_b] = 0.0
-        mpm_state.grid.momentum.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        mpm_state.grid.vel_out.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.kernel(fastcache=True)

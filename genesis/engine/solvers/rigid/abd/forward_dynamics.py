@@ -20,8 +20,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidInfo
-from genesis.grad.bridge import reversed_with
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
+from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -31,14 +31,15 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
+from .manual_bw import kernel_manual_compute_qacc_bw
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
     func_is_awake_link,
     func_is_awake_tree,
     func_is_mass_mat_assembled,
-    func_wake_up_island,
     func_linear_to_lower_tri,
+    func_wake_up_island,
 )
 
 
@@ -75,7 +76,7 @@ def kernel_update_qvel(dyn_state: DynState, rigid_info: RigidInfo, rigid_config:
 @qd.func
 def func_forward_dynamics(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -87,7 +88,7 @@ def func_forward_dynamics(
     assembly selects what is computed of the mass matrix and of its factor (see MASS_MAT_ASSEMBLY).
     """
     has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
-    func_torque_and_passive_force(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, is_backward)
+    func_torque_and_passive_force(dyn_state, island_state, dyn_info, rigid_info, rigid_config, is_backward)
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=False, is_backward=is_backward)
     func_compute_mass_matrix_and_link_force(
         dyn_state, dyn_info, rigid_info, rigid_config, assembly, has_implicit_damping, is_backward
@@ -679,7 +680,7 @@ def func_factor_mass_tree_tiled(
                     if i_d_ < n_dofs_block:
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (denom * denom)
+                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / denom**2
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()
 
@@ -1016,7 +1017,7 @@ def func_factor_mass_tree_shared(
                         for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
                             i_d_ = i_chunk_ * BLOCK_DIM + tid
                             if i_d_ < n_dofs_block:
-                                sh_acc[i_d_] = dyn_state.dofs.force[i_d_start + i_d_, i_b]
+                                sh_acc[i_d_] = dyn_state.dofs.qf_smooth[i_d_start + i_d_, i_b]
                         qd.simt.block.sync()
                         for i_d_rev_ in range(n_dofs_block):
                             i_d_ = n_dofs_block - 1 - i_d_rev_
@@ -1574,6 +1575,7 @@ def kernel_factor_mass_mat(
 def kernel_refresh_invweight_and_meaninertia(
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -1592,10 +1594,7 @@ def kernel_refresh_invweight_and_meaninertia(
         for i_l, i_b_ in qd.ndrange(
             dyn_info.links.parent_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
         ):
-            i_b = envs_idx[i_b_]
-            if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_wake_up_island(i_l, envs_idx[i_b_], dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     func_enter_neutral_configuration(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config)
 
@@ -1662,7 +1661,7 @@ def kernel_refresh_invweight_and_meaninertia(
 @qd.func
 def func_torque_and_passive_force(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -1763,9 +1762,8 @@ def func_torque_and_passive_force(
             if qd.static(rigid_config.use_hibernation):
                 # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
                 # func_wake_up_island, whose atomic claim serves the links of one island waking it at once)
-                if is_actuated and dyn_state.links.is_hibernated[i_l, i_b]:
-                    i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                    func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                if is_actuated:
+                    func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.qf_passive))):
@@ -1877,7 +1875,8 @@ def func_bias_force(dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.tem
 def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     # The smooth acceleration, one block of the mass matrix at a time over every environment (see
     # func_solve_mass_per_env for what a block is), the blocks of the sleeping dofs left as they are. The fused mass
-    # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py).
+    # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py). It reads the smooth force
+    # from qf_smooth, as the constraint solve does, so that the backward pass reverses both through one array.
     if qd.static(not rigid_config.enable_fused_smooth_acc_solve):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc_smooth.shape, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
@@ -1885,7 +1884,7 @@ def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: 
             if rigid_info.dofs_mass_block_start[i_d] == i_d and not is_hibernated:
                 i_d_end = rigid_info.dofs_mass_block_end[i_d]
                 func_solve_mass_block(
-                    i_b, i_d, i_d_end, dyn_state.dofs.force, dyn_state.dofs.acc_smooth, rigid_info, rigid_config
+                    i_b, i_d, i_d_end, dyn_state.dofs.qf_smooth, dyn_state.dofs.acc_smooth, rigid_info, rigid_config
                 )
 
     # A hibernated tree keeps the acceleration it was put to sleep with
@@ -2124,7 +2123,10 @@ def func_midpoint_free_link(
     r_mid = qd.Vector.zero(gs.qd_float, 3)
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
-    r_norm = gs.qd_float(-1.0)
+    r_norm_sq = gs.qd_float(-1.0)
+    tau_com_norm = gs.qd_float(0.0)
+    if qd.static(not is_backward):
+        tau_com_norm = tau_com.norm()
     n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
@@ -2137,14 +2139,17 @@ def func_midpoint_free_link(
             r = r - com.cross(aug_vel_mat @ a_origin)
         is_accepted = True
         is_converged = False
+        r_try_norm_sq = gs.qd_float(0.0)
         if qd.static(not is_backward):
-            is_accepted = r_norm < 0.0 or r.norm() < r_norm
+            r_try_norm_sq = r.norm_sqr()
+            is_accepted = r_norm_sq < 0.0 or r_try_norm_sq < r_norm_sq
         if is_accepted:
             w_mid = w_try
             r_mid = r
             if qd.static(not is_backward):
-                r_norm = r.norm()
-                is_converged = r_norm < tol * (1.0 + half_dt_inv * momentum.norm())
+                r_norm_sq = r_try_norm_sq
+                threshold = tol * (tau_com_norm + half_dt_inv * momentum.norm())
+                is_converged = r_norm_sq <= threshold**2
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
                 J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
@@ -2193,7 +2198,7 @@ def func_midpoint_free_link(
             a_rel = alpha.cross(com) + w_mid.cross(w_mid.cross(com))
             a_com = mass_inv_mat @ (force + mass * gravity + aug_vel_mat @ a_rel)
         rhs = a_com + half_dt_inv * v_com
-        denom = half_dt_inv * half_dt_inv + w_mid.dot(w_mid)
+        denom = half_dt_inv**2 + w_mid.dot(w_mid)
         v_com_mid = (half_dt_inv * rhs + (w_mid.dot(rhs) / half_dt_inv) * w_mid - w_mid.cross(rhs)) / denom
         v_mid = v_com_mid - w_mid.cross(com)
         v_next = 2.0 * v_mid - v
@@ -2391,6 +2396,7 @@ def func_count_settled_step(
         dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
 
+@register_custom_backward(kernel_manual_compute_qacc_bw)
 @qd.kernel(fastcache=True)
 def kernel_compute_smooth_qacc(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
@@ -2422,7 +2428,7 @@ def kernel_integrate(
 @qd.kernel(fastcache=True)
 def kernel_forward_dynamics_without_qacc(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -2436,7 +2442,7 @@ def kernel_forward_dynamics_without_qacc(
     in manual_bw.py), skipping the LDL^T factor chain. Quadrants autodiff reverses the mass matrix computed here back
     to the poses of the links.
     """
-    func_torque_and_passive_force(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, is_backward)
+    func_torque_and_passive_force(dyn_state, island_state, dyn_info, rigid_info, rigid_config, is_backward)
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=False, is_backward=is_backward)
     has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
     func_compute_mass_matrix_and_link_force(

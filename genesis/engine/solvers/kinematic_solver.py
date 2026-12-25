@@ -37,7 +37,6 @@ from genesis.engine.solvers.rigid.abd.inverse_kinematics import (
 )
 from genesis.engine.solvers.rigid.data import RigidConfig, RigidData
 from genesis.engine.state_change import StateChange, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.options.morphs import Morph
 from genesis.options.solvers import KinematicOptions
 from genesis.options.surfaces import Surface
@@ -174,6 +173,7 @@ class KinematicSolver(Solver):
 
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Kinematic
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.KinematicEntity
+    items_args: ClassVar[tuple[str, ...]] = ("links_idx", "dofs_idx", "qs_idx")
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
@@ -454,7 +454,7 @@ class KinematicSolver(Solver):
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from iter_data(self, "rigid_config")
-        yield from iter_data(self.data_manager, "errno", DataKind.STATE)
+        yield from iter_data(self.data_manager, "errno", DataKind.STATE, envs_axis=0)
         for name in ("rigid_info", "dyn_info", "dyn_state"):
             yield from iter_data(self.data_manager, name)
 
@@ -478,6 +478,7 @@ class KinematicSolver(Solver):
                 np.concatenate([joint.desc.dofs_motion_ang for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_motion_vel for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_limit for joint in joints], dtype=gs.np_float),
+                np.concatenate([joint.desc.dofs_vel_limit for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_invweight for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_stiffness for joint in joints], dtype=gs.np_float),
                 np.concatenate([joint.desc.dofs_damping for joint in joints], dtype=gs.np_float),
@@ -492,7 +493,8 @@ class KinematicSolver(Solver):
                 self.rigid_config,
             )
 
-        self.dyn_state.dofs.force.fill(0)
+        if self.dyn_state.dofs.force is not None:
+            self.dyn_state.dofs.force.fill(0)
 
     def _init_tree_fields(self):
         """Initialize the fields describing the kinematic roots and trees (see roots_link_idx and trees_root_idx in
@@ -711,6 +713,7 @@ class KinematicSolver(Solver):
             (dofs_info.motion_ang, "dofs_motion_ang"),
             (dofs_info.motion_vel, "dofs_motion_vel"),
             (dofs_info.limit, "dofs_limit"),
+            (dofs_info.vel_limit, "dofs_vel_limit"),
             (dofs_info.stiffness, "dofs_stiffness"),
             (dofs_info.damping, "dofs_damping"),
             (dofs_info.frictionloss, "dofs_frictionloss"),
@@ -805,14 +808,6 @@ class KinematicSolver(Solver):
 
     def substep_post_coupling(self):
         self.changelog.refresh(self.dyn_state.links.pos)
-
-    # ------------------------------------------------------------------------------------
-    # -------------------------------- state get/set -------------------------------------
-    # ------------------------------------------------------------------------------------
-
-    @mutates
-    def __setstate__(self, state: SolverCheckpoint) -> None:
-        self.load_checkpoint(state)
 
     @property
     def is_active(self):
@@ -1101,6 +1096,12 @@ class KinematicSolver(Solver):
             limit = limit[0]
         return limit[..., 0], limit[..., 1]
 
+    def get_dofs_vel_limit(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
+        if not self._options.batch_dofs_info and envs_idx is not None:
+            gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
+        vel_limit = qd_to_torch(self.dyn_info.dofs.vel_limit, envs_idx, dofs_idx, transpose=True, copy=copy)
+        return vel_limit[0] if self.n_envs == 0 and self._options.batch_dofs_info else vel_limit
+
     # ------------------------------------------------------------------------------------
     # --------------------------------- Jacobian & IK ------------------------------------
     # ------------------------------------------------------------------------------------
@@ -1146,7 +1147,7 @@ class KinematicSolver(Solver):
         links_pos = torch.empty((len(envs_idx), entity.n_links, 3), dtype=gs.tc_float, device=gs.device)
         links_quat = torch.empty((len(envs_idx), entity.n_links, 4), dtype=gs.tc_float, device=gs.device)
         kernel_forward_kinematics_query(
-            entity._idx_in_solver,
+            entity.idx_local,
             qs_idx,
             links_idx,
             envs_idx,
@@ -1240,19 +1241,17 @@ class KinematicSolver(Solver):
                 (targets.link_pos_mask, link_pos_mask),
                 (targets.link_rot_mask, link_rot_mask),
             ):
-                member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links] = data
-            dofs_idx_t = qd_to_torch(targets.dofs_idx, copy=False)
-            dofs_idx_t[: len(dofs_idx)] = dofs_idx
-            envs_idx_t = qd_to_torch(targets.envs_idx, copy=False)
-            envs_idx_t[: len(envs_idx)] = envs_idx
-            pos_mask_t = qd_to_torch(targets.pos_mask, copy=False)
-            pos_mask_t[:] = pos_mask
-            rot_mask_t = qd_to_torch(targets.rot_mask, copy=False)
-            rot_mask_t[:] = rot_mask
+                member = qd_to_torch(member, copy=False)
+                member[:n_links] = data
+            for member, data in ((targets.dofs_idx, dofs_idx), (targets.envs_idx, envs_idx)):
+                member = qd_to_torch(member, copy=False)
+                member[: len(data)] = data
+            for member, data in ((targets.pos_mask, pos_mask), (targets.rot_mask, rot_mask)):
+                member = qd_to_torch(member, copy=False)
+                member[:] = data
             for member, data in ((targets.pos, poss), (targets.quat, quats)):
-                member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links, envs_idx] = data
+                member = qd_to_torch(member, copy=False)
+                member[:n_links, envs_idx] = data
             init_qpos_t = qd_to_torch(targets.init_qpos, copy=False)
             init_qpos_t[:n_qs, envs_idx] = init_qpos.T
             if gs.backend == gs.metal:

@@ -347,7 +347,7 @@ def test_set_vverts(renderer, show_viewer):
     # aspect 4:3): the Apple Software Renderer misrasterizes geometry whose vertices fall outside the view,
     # breaking the pixel comparisons below.
     plane = scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 1.8, 0.0),
             plane_size=(1.2, 2.0),
         ),
@@ -512,9 +512,9 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
     x, y, z = cube_verts[:, 0] / radius, cube_verts[:, 1] / radius, cube_verts[:, 2] / radius
     sphere_verts = radius * np.column_stack(
         [
-            x * np.sqrt(np.maximum(0.0, 1 - y * y / 2 - z * z / 2 + y * y * z * z / 3)),
-            y * np.sqrt(np.maximum(0.0, 1 - z * z / 2 - x * x / 2 + z * z * x * x / 3)),
-            z * np.sqrt(np.maximum(0.0, 1 - x * x / 2 - y * y / 2 + x * x * y * y / 3)),
+            x * np.sqrt(np.maximum(0.0, 1 - y**2 / 2 - z**2 / 2 + y**2 * z**2 / 3)),
+            y * np.sqrt(np.maximum(0.0, 1 - z**2 / 2 - x**2 / 2 + z**2 * x**2 / 3)),
+            z * np.sqrt(np.maximum(0.0, 1 - x**2 / 2 - y**2 / 2 + x**2 * y**2 / 3)),
         ]
     )
     sphere_tri = trimesh.Trimesh(vertices=sphere_verts, faces=faces_arr, process=False)
@@ -530,14 +530,14 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=radius,
             pos=pos_sphere,
             fixed=True,
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2.0 * radius, 2.0 * radius, 2.0 * radius),
             pos=pos_box,
             fixed=True,

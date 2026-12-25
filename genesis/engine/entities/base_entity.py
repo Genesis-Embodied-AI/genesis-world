@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -65,6 +65,7 @@ class Entity(BuildableMixin, RBC):
             uid = gs.UID()
         self._uid = uid
         self._idx = idx
+        self._idx_local: int | None = None if solver is None else solver.n_entities
         self._scene: "Scene" = scene
         self._solver = solver
         # An entity built from several morphs, the variants of a heterogeneous entity, holds the primary one here
@@ -98,6 +99,11 @@ class Entity(BuildableMixin, RBC):
     @property
     def idx(self):
         return self._idx
+
+    @property
+    def idx_local(self) -> int | None:
+        """Ordinal index of the entity in its solver (`solver.entities`), or None if solverless."""
+        return self._idx_local
 
     @property
     def scene(self):
@@ -179,25 +185,28 @@ class Entity(BuildableMixin, RBC):
         return gs.List(self._sensors)
 
     @gs.assert_built
-    def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
+    def read_sensors(self, envs_idx=None, is_ground_truth: bool = False) -> "dict[int, NamedTuple | torch.Tensor]":
         """
-        Read every sensor attached to this entity as a tensor per sensor class.
+        Read every sensor attached to this entity as one structured value per sensor type.
 
-        Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
+        Always returns fresh tensors independent of the internal sensor storage; the caller is free to mutate the
         result.
 
         Parameters
         ----------
         envs_idx : array-like | int | slice | None
             Environment selection. Defaults to all environments.
+        is_ground_truth : bool
+            When True, return ground-truth readings instead of measured readings.
 
         Returns
         -------
-        dict[Type[Sensor], torch.Tensor]
-            For each sensor class with at least one sensor on this entity, a tensor of shape
-            (B, [history,] entity_cache_size_for_class).
+        dict[int, NamedTuple | torch.Tensor]
+            For each sensor type with at least one sensor on this entity (keyed by ``gs.sensors.types.<Name>``), its
+            structured ``DataT`` aggregate with shape ``([B,] [history,] count, *elem_shape)`` per field (omitting
+            ``B`` when ``n_envs == 0``).
         """
-        return self._scene.read_sensors(envs_idx, self._idx)
+        return self._scene.read_sensors(envs_idx, self._idx, is_ground_truth)
 
     def _get_global_idx(self, idx_local, idx_local_max, idx_global_start=0, *, unsafe=False, batched_idx=False):
         if idx_local is None:
@@ -230,7 +239,11 @@ class Entity(BuildableMixin, RBC):
                 )
             if isinstance(idx_global, range) and idx_global.step < 0:
                 idx_global = tuple(idx_global)
-        elif isinstance(idx_local, (list, tuple)) and not (batched_idx and np.ndim(idx_local) == 2):
+        elif (
+            isinstance(idx_local, (list, tuple))
+            and not (idx_local and isinstance(idx_local[0], (bool, np.bool_)))
+            and not (batched_idx and np.ndim(idx_local) == 2)
+        ):
             try:
                 idx_global = [
                     i + idx_global_start + (idx_local_max if -idx_local_max <= i < 0 else 0) for i in idx_local
@@ -250,14 +263,24 @@ class Entity(BuildableMixin, RBC):
                     is_negative_wrap_required = idx_local.dtype.is_signed
                     where = torch.where
             elif isinstance(idx_local, np.ndarray):
-                if np.issubdtype(idx_local.dtype, np.bool_):
+                if idx_local.dtype == np.bool_:
                     if idx_local.shape != (idx_local_max,):
                         gs.raise_exception(f"Boolean masks for `idx_local` must have shape ({idx_local_max},).")
                     idx_local, *_ = np.where(idx_local)
                     is_negative_wrap_required = False
-                else:
-                    is_negative_wrap_required = not np.issubdtype(idx_local.dtype, np.unsignedinteger)
+                elif idx_local.dtype.kind in ("i", "u", "f"):
+                    if idx_local.dtype.kind == "f":
+                        in_range = (-idx_local_max <= idx_local) & (idx_local < idx_local_max)
+                        if not (in_range & (idx_local == np.trunc(idx_local))).all():
+                            gs.raise_exception(
+                                f"Expecting integer indices in [{-idx_local_max}, {idx_local_max}) for `idx_local`."
+                            )
+                        # Add offsets in integer arithmetic. A single index becomes a slice and Torch fills take int64.
+                        idx_local = idx_local.astype(np.int64)
+                    is_negative_wrap_required = idx_local.dtype.kind != "u"
                     where = np.where
+                else:
+                    gs.raise_exception("Expecting a sequence of integers for `idx_local`.")
             else:
                 gs.raise_exception("Expecting integer indices for `idx_local`.")
             if is_negative_wrap_required:

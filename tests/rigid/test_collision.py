@@ -12,7 +12,7 @@ from scipy.spatial.qhull import QhullError
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import get_gpu_core_count, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
@@ -266,7 +266,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
                     sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
                 is_entity_convex = entity_type == "mesh"
                 entity = scene.add_entity(
-                    morph=gs.morphs.MeshSet(
+                    gs.morphs.MeshSet(
                         files=(sphere_mesh,),
                         convexify=is_entity_convex,
                         decimate=False,
@@ -277,13 +277,13 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
                 entity.geoms[0]._is_convex = is_entity_convex
             else:
                 entity = scene.add_entity(
-                    morph=gs.morphs.Sphere(
+                    gs.morphs.Sphere(
                         radius=SMOOTH_RADIUS,
                     ),
                 )
         case "cylinder":
             entity = scene.add_entity(
-                morph=gs.morphs.Cylinder(
+                gs.morphs.Cylinder(
                     radius=SMOOTH_RADIUS,
                     height=CYLINDER_HEIGHT,
                 ),
@@ -294,7 +294,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
             # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
             # contact). The height of a capsule must be positive, so we use a tiny positive value.
             entity = scene.add_entity(
-                morph=(
+                (
                     gs.morphs.Capsule(
                         height=gs.EPS,
                         radius=SMOOTH_RADIUS,
@@ -307,7 +307,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
             )
         case _:  # if entity_kind == "ellipsoid":
             entity = scene.add_entity(
-                morph=gs.morphs.Ellipsoid(
+                gs.morphs.Ellipsoid(
                     radii=ELLIPSOID_SEMI_AXES,
                 ),
             )
@@ -429,7 +429,8 @@ def test_convex_primitive_rest(show_viewer, tol):
 
 
 @pytest.mark.required
-def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
+@pytest.mark.parametrize("model_name", ["ridged_pads"])
+def test_cylinder_box_gjk_contact_depth(xml_path, show_viewer):
     # Two ridged pads pressed into a cylinder touch it along the edges of their nubs, at any tilt of the cylinder and
     # any press depth: every contact lies within the depth of a nub into the cylinder. The many narrow nubs give each
     # environment hundreds of detections, which probe the edge cases of the penetration search.
@@ -459,7 +460,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
     )
     pads = scene.add_entity(
         gs.morphs.MJCF(
-            file=ridged_pads,
+            file=xml_path,
         ),
     )
     cylinder = scene.add_entity(
@@ -493,7 +494,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
-def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
+def test_smooth_primitive_convex_mesh_rest(mpr_tolerance, monkeypatch, show_viewer):
     ANGLE = np.deg2rad(15.0)
     N_STEPS = 80
 
@@ -618,7 +619,7 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
+def test_thin_box_mpr_minimal_separation(show_viewer, tol):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             use_gjk_collision=False,
@@ -663,6 +664,78 @@ def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
     pos = box.get_pos()
     assert_allclose(pos[..., :2], 0, atol=1e1 * tol)
     assert_allclose(pos[..., 2], 0.015, atol=1e1 * tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("detection", ["mpr", "gjk", "box_box"])
+@pytest.mark.parametrize("model_name", ["rim_entry_rods"])
+def test_convex_contact_warm_start_minimal_separation(detection, xml_path, show_viewer, tol):
+    LATERAL_OVERHANG = 0.00375 * (np.cos(np.pi / 3) + np.sin(np.pi / 3)) - 0.005
+    WALL_TOP_Z = 0.150
+    ROD_INIT_BOTTOM_Z = 0.23645 - 0.08625
+    N_ENVS = 2
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.005,
+            substeps=2,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            box_box_detection=detection == "box_box",
+            use_gjk_collision=detection == "gjk",
+            vis=gs.options.RigidVisOptions(
+                contact_force_scale=0.00022,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.055, 0.070, 0.172),
+            camera_lookat=(0.003, 0.0125, 0.147),
+            camera_fov=26,
+        ),
+        show_viewer=show_viewer,
+    )
+    for y_offset in (0.0, 0.025):
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.001, 0.012, 0.15),
+                pos=(0.0055, y_offset, 0.075),
+                fixed=True,
+            ),
+        )
+    rods = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+        visualize_contact=True,
+    )
+    scene.build(n_envs=N_ENVS)
+
+    rods.set_dofs_kp(5000.0)
+    rods.set_dofs_kv(50.0)
+
+    # First descend into shallow vertical contact (warms the contact cache on the top face), then push past the
+    # lateral overhang so the minimal separation switches from vertical to horizontal.
+    for i in range(60):
+        rods.control_dofs_position(-0.0001 * i)
+        scene.step()
+        if i == 10:
+            contacts = rods.get_contacts()
+            valid = contacts["valid_mask"]
+            assert (valid.sum(dim=-1) >= 2).all()
+            assert_allclose(contacts["normal"][valid].abs(), (0.0, 0.0, 1.0), tol=5e-4)
+
+    z_overlap = WALL_TOP_Z - (ROD_INIT_BOTTOM_Z + rods.get_dofs_position())
+    assert (z_overlap > 2e-3).all()
+
+    contacts = rods.get_contacts()
+    valid = contacts["valid_mask"]
+    assert (valid.sum(dim=-1) >= 2).all()
+    assert_allclose(contacts["normal"][valid].abs(), (1.0, 0.0, 0.0), tol=5e-4)
+    assert_allclose(contacts["penetration"][valid], LATERAL_OVERHANG, tol=tol)
 
 
 @pytest.mark.slow  # ~150s
@@ -716,7 +789,7 @@ def test_box_contact_minimal_separation(detection, show_viewer, tol):
         pairs_boxes.append(
             [
                 scene.add_entity(
-                    morph=[
+                    [
                         gs.morphs.Box(size=scale * box_size, pos=pair_pos + (0.0, 0.0, 3.0 * scale * i_box))
                         for box_size in boxes_size[i_box]
                     ],
@@ -904,12 +977,15 @@ def test_box_contact_minimal_separation(detection, show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("precision", ["32", "64"])
 def test_box_contact_true_penetration(show_viewer, tol):
     # Every contact of two aligned boxes takes their overlap along the axis its normal follows, and the shallowest one
-    # their least overlap
+    # their least overlap. Two slightly tilted boxes grazing at a world offset must also stay within their grazing
+    # depth rather than climbing to a spurious deep face from rounding or sign loss on tilted initial faces.
     N_ENVS = 64
     N_ROUNDS = 8
     BOX_SIZE = np.array((4.0, 0.25, 0.25))
+    CUBE_SIZE = np.array((1.0, 1.0, 1.0))
 
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
@@ -926,11 +1002,20 @@ def test_box_contact_true_penetration(show_viewer, tol):
     )
     box_1, box_2 = (
         scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=BOX_SIZE,
             ),
         )
         for _ in range(2)
+    )
+    cube_1, cube_2 = (
+        scene.add_entity(
+            gs.morphs.Box(
+                size=CUBE_SIZE,
+                pos=(0.0, 0.0, 100.0 + 10.0 * i_c),
+            ),
+        )
+        for i_c in range(2)
     )
     scene.build(n_envs=N_ENVS)
 
@@ -951,6 +1036,87 @@ def test_box_contact_true_penetration(show_viewer, tol):
         normals_overlap = np.take_along_axis(overlaps, np.abs(normals_local).argmax(axis=-1), axis=-1)
         assert_allclose(penetrations[is_contact_valid], normals_overlap[is_contact_valid], tol=tol)
         assert_allclose(np.where(is_contact_valid, penetrations, np.inf).min(axis=-1), overlaps.min(axis=-1), tol=tol)
+
+    # Slightly tilted boxes grazing at random world offsets: (1) elongated boxes at arbitrary orientations, where
+    # sliver initial faces can straddle the origin, and (2) world-aligned unit cubes with tiny roll/yaw ridges near
+    # world-coordinate rounding.
+    axis_y = np.broadcast_to(np.array((0.0, 1.0, 0.0)), (N_ENVS, 3))
+    for (entity_a, entity_b), (park_a, park_b), size, is_elongated in (
+        ((box_1, box_2), (cube_1, cube_2), BOX_SIZE, True),
+        ((cube_1, cube_2), (box_1, box_2), CUBE_SIZE, False),
+    ):
+        park_a.set_pos((0.0, 0.0, 100.0))
+        park_b.set_pos((0.0, 0.0, 110.0))
+        half = 0.5 * size
+        for _ in range(N_ROUNDS):
+            if is_elongated:
+                q_base = gu.random_quaternion(N_ENVS)
+                off = np.random.uniform(5.0, 25.0, N_ENVS)
+                eps_w = np.finfo(np.float32).eps * off
+                tilt = np.random.uniform(20.0, 80.0, N_ENVS)[:, None] * eps_w[:, None]
+                qa = gu.transform_quat_by_quat(
+                    q_base, gu.xyz_to_quat(np.random.uniform(-tilt, tilt, (N_ENVS, 3)), degrees=False)
+                )
+                qb = gu.transform_quat_by_quat(
+                    q_base, gu.xyz_to_quat(np.random.uniform(-tilt, tilt, (N_ENVS, 3)), degrees=False)
+                )
+                axis = gu.quat_to_R(q_base)[:, :, 1]
+                graze = np.random.uniform(0.1, 2.0, N_ENVS) * eps_w
+                lat = 0.0
+            else:
+                off = np.random.uniform(2.0, 20.0, N_ENVS)
+                eps_w = np.finfo(np.float32).eps * 2.0 * off
+                rx_a = -np.random.uniform(5.0, 40.0, N_ENVS) * eps_w
+                rx_b = np.random.uniform(5.0, 40.0, N_ENVS) * eps_w
+                ry = np.random.uniform(-30.0, 30.0, N_ENVS) * eps_w
+                rz_a = np.random.uniform(2.0, 6.0, N_ENVS) * eps_w
+                rz_b = -np.random.uniform(2.0, 6.0, N_ENVS) * eps_w
+                qa = gu.xyz_to_quat(np.stack((rx_a, ry, rz_a), axis=-1), degrees=False)
+                qb = gu.xyz_to_quat(np.stack((rx_b, ry, rz_b), axis=-1), degrees=False)
+                axis = axis_y
+                graze = np.random.uniform(2.0, 8.0, N_ENVS) * eps_w
+                lat = np.stack(
+                    (
+                        np.random.uniform(-2.0, 2.0, N_ENVS) * eps_w,
+                        np.zeros(N_ENVS),
+                        np.random.uniform(-80.0, -10.0, N_ENVS) * eps_w,
+                    ),
+                    axis=-1,
+                )
+            Ra, Rb = gu.quat_to_R(qa), gu.quat_to_R(qb)
+            axes = np.concatenate((Ra.swapaxes(-1, -2), Rb.swapaxes(-1, -2)), axis=-2)
+            support = (np.abs(axes @ Ra) * half).sum(axis=-1) + (np.abs(axes @ Rb) * half).sum(axis=-1)
+            denom = np.abs(np.einsum("bik,bk->bi", axes, axis))
+            touch = np.where(denom > 0.5, support / np.where(denom > 0.5, denom, 1.0), np.inf).min(axis=-1)
+            pa_dir = np.random.normal(size=(N_ENVS, 3))
+            pa_dir /= np.linalg.norm(pa_dir, axis=-1, keepdims=True)
+            pa = pa_dir * off[:, None]
+            pb = pa + (touch - graze)[:, None] * axis + lat
+            entity_a.set_pos(pa)
+            entity_a.set_quat(qa)
+            entity_b.set_pos(pb)
+            entity_b.set_quat(qb)
+
+            scene.rigid_solver.detect_collision()
+            contacts = entity_a.get_contacts(with_entity=entity_b)
+            is_contact_valid = tensor_to_array(contacts["valid_mask"])
+            penetrations = np.where(is_contact_valid, tensor_to_array(contacts["penetration"]), 0.0)
+            has_contact = is_contact_valid.any(axis=-1)
+            assert has_contact.any()
+            pa_q = tensor_to_array(entity_a.get_pos(), dtype=np.float64)
+            pb_q = tensor_to_array(entity_b.get_pos(), dtype=np.float64)
+            Ra_q = gu.quat_to_R(tensor_to_array(entity_a.get_quat(), dtype=np.float64))
+            Rb_q = gu.quat_to_R(tensor_to_array(entity_b.get_quat(), dtype=np.float64))
+            Ra_t, Rb_t = Ra_q.swapaxes(-1, -2), Rb_q.swapaxes(-1, -2)
+            edges_cross = np.cross(Ra_t[:, :, None, :], Rb_t[:, None, :, :]).reshape((N_ENVS, 9, 3))
+            axes_q = np.concatenate((Ra_t, Rb_t, edges_cross), axis=-2)
+            axes_norm = np.linalg.norm(axes_q, axis=-1)
+            is_axis_valid = axes_norm > gs.EPS
+            axes_q /= np.where(is_axis_valid, axes_norm, 1.0)[..., None]
+            sup_q = (np.abs(axes_q @ Ra_q) * half).sum(axis=-1) + (np.abs(axes_q @ Rb_q) * half).sum(axis=-1)
+            axes_depth = np.where(is_axis_valid, sup_q - np.abs(np.einsum("bik,bk->bi", axes_q, pb_q - pa_q)), np.inf)
+            exact_depth = axes_depth.min(axis=-1)
+            assert_allclose(penetrations[has_contact].max(axis=-1), exact_depth[has_contact], tol=tol)
 
 
 @pytest.mark.slow  # ~150s
@@ -1094,7 +1260,7 @@ def test_box_stacks_stability(detection, show_viewer, tol):
                 com_moment += levels_volume[i_l, :, None] * levels_xy[i_l]
                 mass += levels_volume[i_l]
                 com_xy = com_moment / mass[:, None]
-            base_half = np.maximum(0.5 * 0.5 * scale * BASE_SIZE[:2] - TILT * (pile_top - pile_pos[2])[:, None], 0.0)
+            base_half = np.maximum(0.5**2 * scale * BASE_SIZE[:2] - TILT * (pile_top - pile_pos[2])[:, None], 0.0)
             levels_xy += pile_pos[:2] + np.random.uniform(low=-1.0, high=1.0, size=(N_ENVS, 2)) * base_half - com_xy
 
             # Lower every box onto the one below until they touch, then by the depth at which its contact rests under
@@ -1400,7 +1566,7 @@ def test_robot_scaling_primitive_collision(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
 @pytest.mark.parametrize("backend", [gs.gpu])
-def test_contact_forces(show_viewer):
+def test_contact_forces(show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.01,
@@ -1472,6 +1638,18 @@ def test_contact_forces(show_viewer):
     # Check contact forces while randomizing gripper orientations across parallel envs.
     # Note that it is necessary to reset the scene state because the box is slowly falling without noslip solver.
     state = scene.get_state()
+    contact_forces = cube.get_links_net_contact_force()
+    cube_contacts = cube.get_contacts()
+    cube_link_idx = cube.link_start
+    link_a_mask = (cube_contacts["link_a"] == cube_link_idx) & cube_contacts["valid_mask"]
+    link_b_mask = (cube_contacts["link_b"] == cube_link_idx) & cube_contacts["valid_mask"]
+    expected_net = (cube_contacts["force_a"] * link_a_mask[..., None]).sum(dim=1) + (
+        cube_contacts["force_b"] * link_b_mask[..., None]
+    ).sum(dim=1)
+    assert_allclose(contact_forces[:, 0], expected_net, tol=tol)
+    scene.reset(state, envs_idx=[0])
+    assert cube.get_links_net_contact_force(envs_idx=[0]) is None
+    assert_equal(cube.get_links_net_contact_force(envs_idx=range(1, scene.n_envs)), contact_forces[1:])
     rng = np.random.RandomState(0)
     all_errors = []
     for i_trial in range(10):
@@ -1536,7 +1714,7 @@ def test_contact_pruning(gjk_collision, show_viewer):
     # The pruning groups the contacts by link pair, which must stay apart however large and close their indices, so the
     # box comes after a sphere apart from everything and two walls come after the box
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=0.01,
             pos=(10.0, 10.0, 10.0),
             fixed=True,
@@ -1577,7 +1755,7 @@ def test_contact_pruning(gjk_collision, show_viewer):
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.0, -0.3),
         ),
     )
@@ -1933,13 +2111,13 @@ def test_num_contact_overflow(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     if scene_kind == "bowls":
         asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
         for _ in range(N_BOWLS):
             scene.add_entity(
-                morph=gs.morphs.Mesh(
+                gs.morphs.Mesh(
                     file=f"{asset_path}/glb/orange_plastic_bowl.glb",
                     pos=(0, 0, 0.5),
                     euler=(90, 0, 0),
@@ -1950,7 +2128,7 @@ def test_num_contact_overflow(
     else:
         # Non-contacting nonconvex mesh: makes the scene prunable so that the GPU cooperative kernel is exercised.
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file="meshes/duck.obj",
                 scale=0.04,
                 pos=(5.0, 5.0, 5.0),
@@ -1959,7 +2137,7 @@ def test_num_contact_overflow(
         )
         for i in range(2):
             scene.add_entity(
-                morph=gs.morphs.Sphere(
+                gs.morphs.Sphere(
                     radius=0.1,
                     pos=(0.5 * i, 0.0, 0.0999),
                 ),
@@ -2031,6 +2209,34 @@ def test_num_contact_overflow(
             assert scene.get_error_envs_mask().all()
             clear()
             assert not scene.get_error_envs_mask().any()
+
+        # A restore brings the errors back as the state restored holds them: a checkpoint saved while flagged raises as
+        # any flagged step does, as a reported failure must, and a healthy one restored after a failure steps on
+        for i, entity in enumerate(scene.entities[1:]):
+            entity.set_qpos([3.0 * i, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0])
+        checkpoint_healthy = scene.__getstate__()
+        state_healthy = scene.get_state()
+        for entity, qpos in zip(scene.entities[1:], qposs_init):
+            entity.set_qpos(qpos)
+        for _ in range(15):
+            scene.step()
+            if scene.get_error_envs_mask().any():
+                break
+        checkpoint_failed = scene.__getstate__()
+        state_failed = scene.get_state()
+        for restore, state_ok, state_ko in (
+            (scene.__setstate__, checkpoint_healthy, checkpoint_failed),
+            (scene.reset, state_healthy, state_failed),
+        ):
+            restore(state_ok)
+            assert not scene.get_error_envs_mask().any()
+            for _ in range(n_steps_raise):
+                scene.step()
+            restore(state_ko)
+            assert scene.get_error_envs_mask().all()
+            with pytest.raises(gs.GenesisException, match=error_pattern):
+                for _ in range(n_steps_raise):
+                    scene.step()
 
 
 @pytest.mark.required
@@ -2253,7 +2459,7 @@ def test_contype_conaffinity(xml_path, show_viewer, tol):
         mjcf.find("contact/exclude").attrib |= dict(zip(("body1", "body2"), excluded_bodies))
         hinged_mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
     hinged_bodies = scene.add_entity(
-        morph=[gs.morphs.MJCF(file=hinged_mjcf, pos=(0.0, 2.0, 0.0)) for hinged_mjcf in hinged_mjcfs],
+        [gs.morphs.MJCF(file=hinged_mjcf, pos=(0.0, 2.0, 0.0)) for hinged_mjcf in hinged_mjcfs],
     )
     scene.build(n_envs=2)
     variants_excluded_links = [
@@ -2420,6 +2626,67 @@ def test_gpu_simulation_determinism(prefer_decomposed_solver, contact_pruning_to
             assert cur_order == ref_order
             assert_equal(cur_vel, ref_vel)
             assert_equal(cur_pos, ref_pos)
+
+
+@pytest.mark.parametrize("backend", [gs.gpu])
+@pytest.mark.parametrize("contact_pruning_tolerance", [None, 0.02])
+def test_contact_order_batch_parity(contact_pruning_tolerance, show_viewer):
+    n_gpu_cores = get_gpu_core_count()
+    # Cover all three GPU clamp/prune/sort dispatch regimes: 4-warp cooperative (B < cores // 8),
+    # 1-warp cooperative (cores // 8 <= B <= cores // 2), and per-env serial fallback (B > cores // 2).
+    batch_sizes = (2, max(n_gpu_cores // 4, 4), n_gpu_cores // 2 + 2)
+    results = []
+    for n_envs in batch_sizes:
+        scene = gs.Scene(
+            rigid_options=gs.options.RigidOptions(
+                contact_pruning_tolerance=contact_pruning_tolerance,
+                use_gjk_collision=True,
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.8, 0.8, 0.6),
+                camera_lookat=(0.0, 0.0, 0.15),
+            ),
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            gs.morphs.Plane(),
+        )
+        box_a = scene.add_entity(
+            gs.morphs.Box(
+                size=(0.2, 0.2, 0.2),
+                pos=(0.0, 0.0, 0.095),
+            ),
+        )
+        box_b = scene.add_entity(
+            gs.morphs.Box(
+                size=(0.18, 0.18, 0.18),
+                pos=(0.02, -0.01, 0.28),
+                euler=(0.0, 0.0, 15.0),
+            ),
+        )
+        scene.add_entity(
+            gs.morphs.Sphere(
+                radius=0.05,
+                pos=(0.5, 0.0, 0.048),
+            ),
+        )
+        scene.build(n_envs=n_envs)
+        # Keep env 0 with multi-point box+sphere contacts and env 1 with a single sphere contact.
+        box_a.set_pos((0.0, 0.0, 2.0), envs_idx=1)
+        box_b.set_pos((0.0, 0.0, 3.0), envs_idx=1)
+        for _ in range(5):
+            scene.step()
+        contacts = scene.rigid_solver.collider.get_contacts(to_torch=False, envs_idx=[0, 1])
+        net_forces = tensor_to_array(scene.rigid_solver.get_links_net_contact_force(envs_idx=[0, 1]))
+        results.append((contacts, net_forces))
+
+    ref_contacts, ref_forces = results[0]
+    assert (ref_contacts["geom_a"][0] >= 0).sum() >= 5
+    assert (ref_contacts["geom_a"][1] >= 0).sum() == 1
+    for contacts, net_forces in results[1:]:
+        for key in ("geom_a", "geom_b", "position", "normal", "penetration", "force"):
+            assert_equal(contacts[key], ref_contacts[key])
+        assert_equal(net_forces, ref_forces)
 
 
 @pytest.mark.required

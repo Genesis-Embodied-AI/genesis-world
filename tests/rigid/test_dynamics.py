@@ -197,14 +197,13 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
     if dynamics:
         for entity in pile_boxes:
             entity.set_dofs_velocity(4.0 * np.random.rand(6))
-    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
     num_steps_min, num_steps_max = (700, 1500) if dynamics else (100, 200)
     num_steps_rest = 0
     for i in range(num_steps_max):
         scene.step()
         if i == 0:
             # All N_SIDE^3 boxes start overlapping in one large contact island beside the lone box.
-            assert_equal(island_state.n_islands, 2)
+            assert_equal(scene.rigid_solver.island_state.n_islands, 2)
         if i >= num_steps_min:
             qvel = scene.rigid_solver.get_dofs_velocity()
             qvel = qvel.reshape((*qvel.shape[:-1], -1, 6))
@@ -228,6 +227,128 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
     if not dynamics:
         assert_allclose(box_alone.get_pos()[..., 2], 0.5, tol=5e-3)
         assert (box_alone.get_dofs_velocity().abs() < 1e-4).all()
+
+
+@pytest.mark.required
+def test_contact_dynamics_batch_invariance(show_viewer):
+    SIDE = 0.1
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.31, -0.07, 0.16),
+            camera_lookat=(0.0, 0.0, 0.5 * SIDE),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5 * SIDE),
+            size=(SIDE,) * 3,
+        ),
+    )
+    scene.build(
+        n_envs=2,
+        env_spacing=(0.16,) * 2,
+    )
+
+    for _ in range(10):
+        box.apply_links_external_wrench(force=(1.0, 2.0, -3.0), torque=(0.1, 0.2, 0.3))
+        scene.step()
+
+    assert box.get_contacts()["valid_mask"].any(dim=-1).all()
+    for values in (box.get_qpos(), box.get_dofs_velocity()):
+        assert_equal(values[0], values[1])
+
+
+@pytest.mark.required
+def test_external_wrench_determinism(show_viewer, tol):
+    SIDE = 0.1
+    OFFSET = 2.0**-20
+    N_PAIRS = 1024
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -0.3, 0.2),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(SIDE,) * 3,
+        ),
+        material=gs.materials.Rigid(rho=1000.0),
+    )
+    scene.build(n_envs=3)
+
+    # Opposite forces a distance OFFSET apart make a couple. The second environment receives each pair twice.
+    force = torch.tensor([[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0]], device=gs.device, dtype=gs.tc_float).repeat(N_PAIRS, 1)
+    pos = torch.tensor([[0.0, 1.0, 0.0], [0.0, 1.0 + OFFSET, 0.0]], device=gs.device, dtype=gs.tc_float).repeat(
+        N_PAIRS, 1
+    )
+    links_idx = torch.zeros(2 * N_PAIRS, device=gs.device, dtype=gs.tc_int)
+    inertia = box.material.rho * SIDE**5 / 6
+    speed = scene.dt * N_PAIRS * OFFSET / inertia
+    # Apply the equivalent torque to the third environment alone through a mask.
+    mask = torch.tensor([False, False, True], device=gs.device)
+    angular_velocities = []
+    for _ in range(2):
+        scene.reset()
+        box.apply_links_external_wrench(force=force, pos=pos, links_idx_local=links_idx, envs_idx=[1, 0, -2])
+        box.apply_links_external_wrench(torque=(0.0, 0.0, N_PAIRS * OFFSET), envs_idx=mask)
+        scene.step()
+        assert_equal(box.get_vel(), 0.0)
+        angular_velocities.append(box.get_ang())
+    assert_equal(*angular_velocities)
+    # An absolute fp32 tolerance would hide the 2.86e-5 rad/s error from cancellation on Metal.
+    assert_allclose(angular_velocities[0][:, 2], [speed, 2 * speed, speed], rtol=tol)
+
+
+@pytest.mark.required
+def test_free_body_rotation_scale_invariance(show_viewer, tol):
+    SIDES = (0.001, 0.01, 0.1)
+    ANGULAR_ACCELERATION = 0.3
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.06, -0.21, 0.13),
+            camera_lookat=(0.06, 0.0, 0.05),
+            camera_fov=36,
+        ),
+        show_viewer=show_viewer,
+    )
+    for side in SIDES:
+        scene.add_entity(
+            gs.morphs.Box(
+                pos=(0.7 * side, 0.0, 0.5 * side),
+                size=(side,) * 3,
+            ),
+            material=gs.materials.Rigid(rho=1000.0),
+        )
+    scene.build()
+
+    # Scaling torque with inertia must preserve angular acceleration even under a force through the center of mass.
+    for box, side in zip(scene.entities, SIDES, strict=True):
+        inertia = box.material.rho * side**5 / 6
+        box.base_link.apply_external_wrench(force=(0.0, 0.0, 2e-4), torque=(0.0, ANGULAR_ACCELERATION * inertia, 0.0))
+    scene.step()
+    for box in scene.entities:
+        assert_allclose(box.get_ang()[1] / scene.dt, ANGULAR_ACCELERATION, tol=tol)
 
 
 @pytest.mark.required
@@ -260,7 +381,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
         ),
     )
     duck = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.04,
             pos=(1.0, 0.0, 1.0),
@@ -340,7 +461,8 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx], 0, tol=gs.EPS)
     assert_allclose(
         qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, duck_link_idx],
-        -duck_init_link_R[..., :, 1],
+        # The local torque uses the current orientation, including any drift within the pose bounds above.
+        -gu.quat_to_R(duck.base_link.get_quat())[..., :, 1],
         tol=gs.EPS,
     )
 
@@ -1044,16 +1166,16 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box_rest = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.5 * BOX_SIZE),
         ),
     )
     box_drop = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.03, 0.0, 0.3),
         ),
@@ -1368,7 +1490,7 @@ def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer
         positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
     boxes = [
         scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=(SIZE, SIZE, SIZE),
                 pos=pos,
             ),

@@ -37,8 +37,8 @@ def func_closest_points_on_segments(
     proj_a = segment_a_dir.dot(vec_between_segment_origins)
     proj_b = segment_b_dir.dot(vec_between_segment_origins)
 
-    denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
-    eps_sqr = eps * eps
+    denom = a_squared_len * b_squared_len - dot_product_dir**2
+    eps_sqr = eps**2
     is_a_valid = a_squared_len > eps_sqr * (a_squared_len + b_squared_len)
     is_b_valid = b_squared_len > eps_sqr * (a_squared_len + b_squared_len)
 
@@ -76,7 +76,7 @@ def func_closest_points_on_segments(
             # Factor 64 allows 4 ulps of endpoint rounding in ||v||^2 (2 * 4 = 8, squared = 64)
             dist_sqr_tol_sqr = 64.0 * eps_coords_sqr * (dist_max_sqr + eps_coords_sqr)
             s = 0.5 * (s_low + s_high)
-            if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
+            if dist_sqr_diff**2 > dist_sqr_tol_sqr:
                 s = s_low if dist_sqr_diff < 0.0 else s_high
         if is_b_valid:
             t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
@@ -172,18 +172,19 @@ def func_is_geom_boxes_overlap(
         # The axes crossing axis i of box a with axis j of box b, which lie in the plane of the other axes i_next and
         # i_prev of box a and project box b on its other axes j_next and j_prev. They stay unnormalized: the margin
         # grows relative to both projections as the edges turn parallel, which only keeps more pairs.
-        for i in qd.static(range(3)):
-            i_next, i_prev = qd.static((i + 1) % 3, (i + 2) % 3)
-            for j in qd.static(range(3)):
-                j_next, j_prev = qd.static((j + 1) % 3, (j + 2) % 3)
-                extent = (
-                    half_a[i_next] * R_ab_abs[i_prev, j]
-                    + half_a[i_prev] * R_ab_abs[i_next, j]
-                    + half_b[j_next] * R_ab_abs[i, j_prev]
-                    + half_b[j_prev] * R_ab_abs[i, j_next]
-                )
-                if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
-                    is_overlapping = False
+        if is_overlapping:
+            for i in qd.static(range(3)):
+                i_next, i_prev = (i + 1) % 3, (i + 2) % 3
+                for j in qd.static(range(3)):
+                    j_next, j_prev = (j + 1) % 3, (j + 2) % 3
+                    extent = (
+                        half_a[i_next] * R_ab_abs[i_prev, j]
+                        + half_a[i_prev] * R_ab_abs[i_next, j]
+                        + half_b[j_next] * R_ab_abs[i, j_prev]
+                        + half_b[j_prev] * R_ab_abs[i, j_next]
+                    )
+                    if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
+                        is_overlapping = False
     return is_overlapping
 
 

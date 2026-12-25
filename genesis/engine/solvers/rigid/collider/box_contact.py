@@ -68,7 +68,7 @@ def func_sphere_box_contact(
     contact_pos = qd.Vector.zero(gs.qd_float, 3)
     penetration = gs.qd_float(0.0)
 
-    if dist_sq < sphere_radius * sphere_radius:
+    if dist_sq < sphere_radius**2:
         is_col = True
         normal_local = qd.Vector([1.0, 0.0, 0.0], dt=gs.qd_float)
         if dist_sq > EPS:
@@ -124,12 +124,12 @@ def func_plane_box_contact(
     plane_dir = gu.qd_transform_by_quat_fast(plane_dir_local, quat_a)
     normal = -plane_dir.normalized()
 
-    v, _, _ = support_field._func_support_box(i_gb, normal, pos_b, quat_b, dyn_info)
+    v, v_local, _, _ = support_field._func_support_box(i_gb, normal, pos_b, quat_b, dyn_info)
     penetration = normal.dot(v - pos_a)
 
     if penetration > 0.0:
         contact_pos = v - 0.5 * penetration * normal
-        func_add_contact(
+        i_c_added = func_add_contact(
             i_ga,
             i_gb,
             i_b,
@@ -145,6 +145,14 @@ def func_plane_box_contact(
             use_atomic=False,
             errno=errno,
         )
+        if qd.static(rigid_config.requires_grad):
+            if i_c_added >= 0:
+                collider_state.diff_contact_input.geom_a_idx[i_c_added, i_b] = i_ga
+                collider_state.diff_contact_input.geom_b_idx[i_c_added, i_b] = i_gb
+                collider_state.diff_contact_input.core_local[i_c_added, i_b] = v_local
+                collider_state.diff_contact_input.has_zero_penetration[i_c_added, i_b] = False
+                collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c_added
+                collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
 
         if qd.static(rigid_config.enable_multi_contact):
             n_contacts = 1
@@ -156,12 +164,13 @@ def func_plane_box_contact(
                 # Plane-box pairs are sized with the convex cap (they are not in the large-contact mask), so the
                 # emission must stay within it to avoid overflowing a buffer allocated as a convex pair.
                 if n_contacts < qd.static(collider_config.max_contacts_per_convex_pair):
-                    pos_corner = gu.qd_transform_by_trans_quat_fast(dyn_info.verts.init_pos[i_v], pos_b, quat_b)
+                    pos_corner_local = dyn_info.verts.init_pos[i_v]
+                    pos_corner = gu.qd_transform_by_trans_quat_fast(pos_corner_local, pos_b, quat_b)
                     penetration = normal.dot(pos_corner - pos_a)
                     if penetration > 0.0:
                         contact_pos = pos_corner - 0.5 * penetration * normal
                         if (contact_pos - contact_pos_0).norm() > tolerance:
-                            func_add_contact(
+                            i_c_added = func_add_contact(
                                 i_ga,
                                 i_gb,
                                 i_b,
@@ -177,6 +186,14 @@ def func_plane_box_contact(
                                 use_atomic=False,
                                 errno=errno,
                             )
+                            if qd.static(rigid_config.requires_grad):
+                                if i_c_added >= 0:
+                                    collider_state.diff_contact_input.geom_a_idx[i_c_added, i_b] = i_ga
+                                    collider_state.diff_contact_input.geom_b_idx[i_c_added, i_b] = i_gb
+                                    collider_state.diff_contact_input.core_local[i_c_added, i_b] = pos_corner_local
+                                    collider_state.diff_contact_input.has_zero_penetration[i_c_added, i_b] = False
+                                    collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c_added
+                                    collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
                             n_contacts = n_contacts + 1
 
 

@@ -36,17 +36,6 @@ class BVH_SORT_KIND(IntEnum):
     PER_TREE_RADIX = 2
 
 
-class BVH_FIT_KIND(IntEnum):
-    """The bottom-up fit of the node boxes of a set of BVH trees."""
-
-    # One thread per leaf walking to the root, the arrival counters sequentially consistent (CPU)
-    LEAF_WALK = 0
-    # The leaf walk with a device fence on each side of the relaxed arrival atomic (GPU)
-    FENCED_LEAF_WALK = 1
-    # One block per tree sweeping the nodes level by level, every barrier uniform (Metal, see quadrants#925)
-    BLOCK_SWEEP = 2
-
-
 class BVHConfig(Config):
     """The compile-time shape of a set of linear bounding volume hierarchies (LBVH).
 
@@ -61,8 +50,8 @@ class BVHConfig(Config):
     log256_max_n: int
     # BVH_SORT_KIND
     sort_kind: int
-    # BVH_FIT_KIND
-    fit_kind: int
+    # Whether the bottom-up leaf walk brackets its arrival atomic with device fences (GPU)
+    use_fenced_fit: bool
     # SORT_MAX_UNITS capped by the CPU threads of quadrants
     sort_max_units: int
 
@@ -81,10 +70,9 @@ SORT_UNITS = Size("sort_units")
 EXTENT_LANES = Size("extent_lanes")
 # The (tree, leaf, query) triplets a box query of a BVH holds
 QUERY_RESULTS = Size("query_results")
-# The scratch of each sort and fit (see BVH_SORT_KIND and BVH_FIT_KIND)
+# The scratch of each sort (see BVH_SORT_KIND)
 DEVICE_RADIX_SORT = "device_radix_sort"
 PER_TREE_RADIX_SORT = "per_tree_radix_sort"
-BLOCK_SWEEP_FIT = "block_sweep_fit"
 
 
 class BVHTreeState(Data, kind=DataKind.SCRATCH, shape=(BVH_TREES, BVH_NODES)):
@@ -122,7 +110,6 @@ class BVHState(Data, kind=DataKind.SCRATCH):
     n_keys: qd.Tensor = field(int, shape=())
     nodes_parent_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
     nodes_n_arrivals: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
-    frontier_nodes_idx: qd.Tensor = field(int, shape=(BVH_TREES, 2, BVH_LEAVES - 1), labels=BLOCK_SWEEP_FIT)
     lanes_min: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
     lanes_max: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
     trees_min: qd.Tensor = field((float, 3), shape=(BVH_TREES,))
@@ -227,20 +214,12 @@ def get_bvh_config(n_trees: int, n_leaves: int, n_trees_built: int | None = None
         sort_kind = BVH_SORT_KIND.PER_TREE_RADIX
     else:
         sort_kind = BVH_SORT_KIND.DEVICE_RADIX
-    # FIXME: quadrants#925 - Metal lowers a fence to a control barrier, so the leaf walk, whose fences sit in divergent
-    # flow, reads stale boxes there. One block per tree sweeps the nodes level by level instead, every barrier uniform.
-    if gs.backend == gs.cpu:
-        fit_kind = BVH_FIT_KIND.LEAF_WALK
-    elif gs.backend == gs.metal:
-        fit_kind = BVH_FIT_KIND.BLOCK_SWEEP
-    else:
-        fit_kind = BVH_FIT_KIND.FENCED_LEAF_WALK
     return BVHConfig(
         morton_bits=MORTON_BITS,
         end_bit=end_bit,
         log256_max_n=log256_max_n,
         sort_kind=sort_kind,
-        fit_kind=fit_kind,
+        use_fenced_fit=gs.backend != gs.cpu,
         sort_max_units=min(SORT_MAX_UNITS, qd.cfg.cpu_max_num_threads),
     )
 
@@ -270,11 +249,10 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
             sort_units=n_trees * max(1, bvh_config.sort_max_units // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
-        # A set switched off leaves every array unused, else the scratch of the sort and the fit it runs alone
+        # A set switched off leaves every array unused, else the scratch of the sort it does not run
         unused=dict(
             device_radix_sort=bvh_config.sort_kind != BVH_SORT_KIND.DEVICE_RADIX,
             per_tree_radix_sort=bvh_config.sort_kind != BVH_SORT_KIND.PER_TREE_RADIX,
-            block_sweep_fit=bvh_config.fit_kind != BVH_FIT_KIND.BLOCK_SWEEP,
         )
         if is_active
         else True,
@@ -302,7 +280,7 @@ def _func_delta(i_t: int, i_leaf_: int, j_leaf_: int, bvh_state: BVHState) -> in
         key_i = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_]
         key_j = bvh_state.leaves_keys[i_t * n_leaves + j_leaf_]
         # The keys of one tree differ at least in their leaf bits, so the prefix is shorter than the key
-        delta = qd.math.clz(key_i ^ key_j)
+        delta = qd.cast(qd.math.clz(key_i ^ key_j), gs.qd_int)
     return delta
 
 
@@ -328,10 +306,10 @@ def _func_fit_ancestors(
             break
         # The box of this node must be visible to the sibling's thread before the arrival it may win: a device fence
         # on each side of the relaxed atomic of the GPU, the sequentially consistent atomic alone on the CPU
-        if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
+        if qd.static(bvh_config.use_fenced_fit):
             qd.simt.grid.mem_fence()
         n_arrived = qd.atomic_add(bvh_state.nodes_n_arrivals[i_t, i_node_parent], 1)
-        if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
+        if qd.static(bvh_config.use_fenced_fit):
             qd.simt.grid.mem_fence()
         if n_arrived == 0:
             break
@@ -346,85 +324,6 @@ def _func_fit_ancestors(
         if qd.static(bool(node_fit)):
             node_fit.func_fit_node(i_t, i_node_parent, i_node_left, i_node_right)
         i_node = i_node_parent
-
-
-@qd.func
-def _func_push_fit_parent(
-    i_t: int, i_node: int, i_frontier: int, is_active: bool, sh_frontiers_n_nodes, bvh_state: BVHState
-):
-    """Count the arrival of a node at its parent, and push the parent into the next frontier on the second arrival.
-
-    An inactive lane takes part with a zero increment, so that every lane of the block runs the same atomics.
-    """
-    # FIXME: quadrants#925 - an atomic carries a memory barrier that Metal lowers to a control barrier, so the atomics
-    # stay in uniform control flow: an inactive lane adds 0 to a valid slot instead of skipping the call.
-    i_node_parent = -1
-    if is_active:
-        i_node_parent = bvh_state.nodes_parent_idx[i_t, i_node]
-    n_arrivals = qd.i32(i_node_parent >= 0)
-    n_arrived = qd.atomic_add(bvh_state.nodes_n_arrivals[i_t, qd.max(i_node_parent, 0)], n_arrivals)
-    n_pushes = qd.i32(n_arrivals == 1 and n_arrived == 1)
-    i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_pushes)
-    if n_pushes == 1:
-        bvh_state.frontier_nodes_idx[i_t, i_frontier, i_node_parent_] = i_node_parent
-
-
-@qd.func
-def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: int, node_fit: qd.template()):
-    """Fit the node boxes of a tree by one block of threads, sweeping a frontier of ready nodes up the tree.
-
-    A round fits the nodes both children of which were fitted by earlier rounds and pushes their parents, on their
-    second child, into the frontier of the next round. The block synchronizes between rounds, so every box a round
-    reads was written before a barrier and the sweep depends on no memory ordering across threads.
-    """
-    # The block barrier of the SPIR-V backends orders shared memory alone, so a device-scope fence precedes each one
-    # to publish the boxes, the arrival counters and the frontier, which live in device memory
-    n_leaves = bvh_state.leaves.aabbs_min.shape[1]
-    sh_frontiers_n_nodes = qd.simt.block.SharedArray((2,), gs.qd_int)
-    if i_lane == 0:
-        sh_frontiers_n_nodes[0] = 0
-        sh_frontiers_n_nodes[1] = 0
-    qd.simt.block.sync()
-    for i_chunk_ in range((n_leaves + block_dim - 1) // block_dim):
-        i_leaf_ = i_chunk_ * block_dim + i_lane
-        is_active = i_leaf_ < n_leaves
-        i_node = n_leaves - 1 + i_leaf_
-        if is_active:
-            i_leaf = bvh_state.tree.leaves_idx[i_t, i_leaf_]
-            bvh_state.tree.nodes_min[i_t, i_node] = bvh_state.leaves.aabbs_min[i_t, i_leaf]
-            bvh_state.tree.nodes_max[i_t, i_node] = bvh_state.leaves.aabbs_max[i_t, i_leaf]
-            if qd.static(bool(node_fit)):
-                node_fit.func_fit_leaf(i_t, i_node, i_leaf)
-        _func_push_fit_parent(i_t, i_node, 0, is_active, sh_frontiers_n_nodes, bvh_state)
-    qd.simt.grid.mem_fence()
-    qd.simt.block.sync()
-    for i_round in range(n_leaves):
-        i_frontier = i_round % 2
-        n_nodes_frontier = sh_frontiers_n_nodes[i_frontier]
-        if n_nodes_frontier == 0:
-            break
-        for i_chunk_ in range((n_nodes_frontier + block_dim - 1) // block_dim):
-            i_node_ = i_chunk_ * block_dim + i_lane
-            is_active = i_node_ < n_nodes_frontier
-            i_node = bvh_state.frontier_nodes_idx[i_t, i_frontier, qd.min(i_node_, n_nodes_frontier - 1)]
-            if is_active:
-                i_node_left = bvh_state.tree.nodes_left_idx[i_t, i_node]
-                i_node_right = bvh_state.tree.nodes_right_idx[i_t, i_node]
-                bvh_state.tree.nodes_min[i_t, i_node] = qd.min(
-                    bvh_state.tree.nodes_min[i_t, i_node_left], bvh_state.tree.nodes_min[i_t, i_node_right]
-                )
-                bvh_state.tree.nodes_max[i_t, i_node] = qd.max(
-                    bvh_state.tree.nodes_max[i_t, i_node_left], bvh_state.tree.nodes_max[i_t, i_node_right]
-                )
-                if qd.static(bool(node_fit)):
-                    node_fit.func_fit_node(i_t, i_node, i_node_left, i_node_right)
-            _func_push_fit_parent(i_t, i_node, 1 - i_frontier, is_active, sh_frontiers_n_nodes, bvh_state)
-        qd.simt.grid.mem_fence()
-        qd.simt.block.sync()
-        # The list swept this round takes the pushes of the next one, so its count is cleared behind a barrier
-        if i_lane == 0:
-            sh_frontiers_n_nodes[i_frontier] = 0
-        qd.simt.block.sync()
 
 
 @qd.func
@@ -614,15 +513,9 @@ def func_build_bvh(
         bvh_state.nodes_parent_idx[i_t, i_node_left] = i_node
         bvh_state.nodes_parent_idx[i_t, i_node_right] = i_node
 
-    # Node boxes, bottom-up from the leaves (see BVH_FIT_KIND for the regimes)
-    if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.BLOCK_SWEEP):
-        FIT_BLOCK_DIM = qd.static(128)
-        qd.loop_config(block_dim=FIT_BLOCK_DIM)
-        for i_t, i_lane in qd.ndrange(n_trees, FIT_BLOCK_DIM):
-            _func_fit_tree_block(i_t, i_lane, bvh_state, FIT_BLOCK_DIM, node_fit)
-    else:
-        for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):
-            _func_fit_ancestors(i_t, i_leaf_, bvh_state, bvh_config, node_fit)
+    # Node boxes, bottom-up from the leaves
+    for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):
+        _func_fit_ancestors(i_t, i_leaf_, bvh_state, bvh_config, node_fit)
 
 
 @qd.kernel(fastcache=True)
@@ -654,8 +547,8 @@ def build_packed_bvh(
             sizes=dict(bvh_trees=1, bvh_nodes=0, bvh_leaves=0, bvh_packed_trees=0, **sizes),
             unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root_idx, BVHPackedTrees.trees_leaf_offset): True},
         )
-    trees_leaf_start = np.cumsum(trees_n_leaves) - trees_n_leaves
-    trees_root_idx = np.cumsum(2 * trees_n_leaves - 1) - (2 * trees_n_leaves - 1)
+    trees_leaf_start = np.cumsum(trees_n_leaves, dtype=gs.np_int) - trees_n_leaves
+    trees_root_idx = np.cumsum(2 * trees_n_leaves - 1, dtype=gs.np_int) - (2 * trees_n_leaves - 1)
     trees_leaf_offset = trees_root_idx + trees_n_leaves - 1 - trees_leaf_start
     nodes_left_idx = np.empty(2 * n_leaves - n_trees, dtype=gs.np_int)
     nodes_right_idx = np.empty_like(nodes_left_idx)

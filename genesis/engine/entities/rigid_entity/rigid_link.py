@@ -43,7 +43,7 @@ class KinematicLink(BuildableMixin, RBC):
         self.desc: KinematicLinkDescription = desc
         self._entity: "KinematicEntity" = entity
         self._solver: "RigidSolver" = entity.solver
-        self._entity_idx_in_solver = entity._idx_in_solver
+        self._entity_idx_in_solver = entity.idx_local
 
         self._uid = gs.UID()
         self._idx: int = idx
@@ -715,7 +715,7 @@ class RigidLink(KinematicLink):
         Parameters
         ----------
         friction : float | torch.Tensor
-            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
+            The sliding friction coefficient to set, in [0.0, 5.0] for simulation stability.
         """
         self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 

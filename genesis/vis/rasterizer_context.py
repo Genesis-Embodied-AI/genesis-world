@@ -44,18 +44,21 @@ class _MaterialFactors(NamedTuple):
     base_color_factor: tuple[float, float, float] = (1.0, 1.0, 1.0)
     transmission_factor: float = 0.0
     ior: float | None = None
+    is_transparent: bool | None = None
 
 
 def _get_material_factors(surface: "gs.surfaces.Surface | None") -> _MaterialFactors:
     # A mesh drawn without a surface (a marker, a debug geometry) takes the factors of the default surface
     if surface is None:
         return _MaterialFactors()
+    opacity_mode = surface.opacity_mode
     return _MaterialFactors(
         surface.metallic_factor,
         surface.roughness_factor,
         surface.base_color_factor,
         surface.transmission_factor,
         surface.ior,
+        None if opacity_mode is None else opacity_mode == gs.OPACITY_MODE.TRANSPARENT,
     )
 
 
@@ -538,7 +541,6 @@ class RasterizerContext(BuildableMixin):
                     mesh = trimesh.Trimesh(
                         verts,
                         tensor_to_array(geometry.faces),
-                        vertex_normals=tensor_to_array(geometry.normals),
                         process=False,
                     )
                     if geometry.visual is None:
@@ -570,6 +572,7 @@ class RasterizerContext(BuildableMixin):
                     materials = [material for material in keys_material if material is not None]
                     mesh_node = pyrender.Mesh.from_trimesh(
                         mesh=mesh,
+                        normals=tensor_to_array(geometry.normals),
                         poses=pose_T,
                         smooth=geometry.is_smooth if geometry.surface is None else geometry.surface.smooth,
                         double_sided=geometry.surface is not None and geometry.surface.double_sided,
@@ -907,10 +910,12 @@ class RasterizerContext(BuildableMixin):
             images = texture.variants
             if texture.batched is not None:
                 images = torch.cat((images, texture.batched[self._rendered_envs_t]))
-            # The arrays hold the images in the format of their map, which the shaders read from the type of the array
+            # The arrays hold the images in the format of their map, which the shaders read from the type of the array.
+            # An opaque base color texture drops its alpha channel so no alpha scan or blending runs.
+            is_rgba = texture.is_base_color and texture.variants.shape[-1] == 4
             texture_array = pyrender.Texture(
                 source=tensor_to_array(images),
-                source_channels=pyrender.TexChannels.RGBA if texture.is_base_color else pyrender.TexChannels.RGB,
+                source_channels=pyrender.TexChannels.RGBA if is_rgba else pyrender.TexChannels.RGB,
                 tex_type=GL_TEXTURE_2D_ARRAY,
                 data_format=GL_UNSIGNED_BYTE if texture.map_type == TEXTURE_MAP_TYPE.DIFFUSE else GL_HALF_FLOAT,
             )
@@ -1077,7 +1082,7 @@ class RasterizerContext(BuildableMixin):
     def seg_idxc_rgb_arr_to_idxc_arr(self, seg_idxc_rgb_arr):
         # Combine the RGB components into a single integer
         seg_idxc_rgb_arr = seg_idxc_rgb_arr.astype(np.int64, copy=False)
-        return seg_idxc_rgb_arr[..., 0] * (256 * 256) + seg_idxc_rgb_arr[..., 1] * 256 + seg_idxc_rgb_arr[..., 2]
+        return seg_idxc_rgb_arr[..., 0] * 256**2 + seg_idxc_rgb_arr[..., 1] * 256 + seg_idxc_rgb_arr[..., 2]
 
     def colorize_seg_idxc_arr(self, seg_idxc_arr):
         return self.seg_color_map.colorize_seg_idxc_arr(seg_idxc_arr)

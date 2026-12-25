@@ -407,7 +407,27 @@ def ridged_pads():
             for z in (0.0055, -0.0055):
                 ET.SubElement(pad, "geom", type="box", size=nub_size, pos=f"{x} {sign * 0.002} {z}")
         ET.SubElement(pad, "geom", type="box", size=plate_size, pos=f"0 {sign * 0.0055} 0")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def rim_entry_rods():
+    """Two vertical-slide rods (a 60-deg rotated square box rod and a cylindrical rod) positioned 0.2 mm above
+    x=0.005 walls with 0.1226 mm lateral overhang."""
+    OVERHANG = 0.00375 * (np.cos(np.pi / 3) + np.sin(np.pi / 3)) - 0.005
+    ROD_RADIUS = 0.005 + OVERHANG
+    QUAT_60 = f"{np.cos(np.pi / 6):.16g} 0 0 {np.sin(np.pi / 6):.16g}"
+    mjcf = ET.Element("mujoco", model="rim_entry_rods")
+    ET.SubElement(mjcf, "compiler", angle="radian")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for name, y_offset, geom_attrs, quat in (
+        ("box", 0.0, {"type": "box", "size": "0.00375 0.00375 0.08625"}, QUAT_60),
+        ("cyl", 0.025, {"type": "cylinder", "size": f"{ROD_RADIUS:.16g} 0.08625"}, "1 0 0 0"),
+    ):
+        rod = ET.SubElement(worldbody, "body", name=f"{name}_rod", pos=f"0 {y_offset} 0.23645", quat=quat)
+        ET.SubElement(rod, "joint", name=f"{name}_slide_z", type="slide", axis="0 0 1")
+        ET.SubElement(rod, "geom", name=f"{name}_rod_geom", density="500", friction="1 0.005 0.0001", **geom_attrs)
+    return mjcf
 
 
 @pytest.fixture
@@ -505,13 +525,75 @@ def decompose_fusion_groups(asset_tmp_path):
     worldbody = ET.SubElement(mjcf, "worldbody")
     ET.SubElement(worldbody, "geom", type="plane", size="5 5 0.1")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="lshape", pos="0 0.5 1")
-    ET.SubElement(worldbody, "geom", type="box", size="0.01 0.01 0.01", pos="-0.01 0.5 1.06")
+    ET.SubElement(worldbody, "geom", type="box", size="0.05 0.05 0.05", pos="-0.15 0.5 1.0")
+    # Disjoint box sitting inside the union AABB of lshape + bottom extension above, outside either individual AABB.
+    ET.SubElement(worldbody, "geom", type="box", size="0.02 0.02 0.02", pos="-0.16 0.5 1.25")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="-0.055 0 1", friction="0.5")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="0.055 0 1", friction="0.5")
     ET.SubElement(worldbody, "geom", type="box", size="0.02 0.02 0.02", pos="0.3 0 1", friction="0.8")
     ET.SubElement(worldbody, "geom", type="box", size="0.02 0.02 0.02", pos="0.37 0 1", friction="0.8")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="0 -0.5 1", contype="16777216")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="small_box", pos="0.15 -0.5 1", contype="16777217")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def disjoint_concave_supports(asset_tmp_path):
+    """Generate an MJCF model with four spatially disjoint supports on worldbody (one convex pyramid and three concave
+    surfaces: V-crack, square hole, saddle) and four prismatic-guided pyramid probes released above them."""
+    width = 0.04
+    height = 3.0 * width
+    slope = height / (0.5 * width)
+    half = 0.8 * width
+    perimeter = half * np.array(((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)))
+    xy = np.vstack((np.zeros((1, 2)), perimeter))
+    n = len(xy)
+    top = np.array([(0, i, (i % 8) + 1) for i in range(1, n)], dtype=np.int32)
+    faces = [tuple(f) for f in top] + [tuple(f[::-1] + n) for f in top]
+    for _, i, j in top:
+        faces.extend(((i, i + n, j + n), (i, j + n, j)))
+    faces_arr = np.array(faces, dtype=np.int32)
+
+    features = (
+        ("spike_on_spike", lambda x, y: -slope * max(abs(x), abs(y))),
+        ("spike_in_crack", lambda x, y: abs(x)),
+        ("spike_in_hole", lambda x, y: max(abs(x), abs(y))),
+        ("spike_on_saddle", lambda x, y: abs(x) - abs(y)),
+    )
+
+    probe_verts = np.array(
+        [
+            (-0.5 * width, -0.5 * width, 0.25 * height),
+            (0.5 * width, -0.5 * width, 0.25 * height),
+            (0.5 * width, 0.5 * width, 0.25 * height),
+            (-0.5 * width, 0.5 * width, 0.25 * height),
+            (0.0, 0.0, -0.75 * height),
+        ],
+        dtype=np.float64,
+    )
+    probe_mesh = trimesh.Trimesh(vertices=probe_verts).convex_hull
+    probe_path = asset_tmp_path / "feature_probe.obj"
+    if not probe_path.exists():
+        probe_mesh.export(probe_path)
+
+    mjcf = ET.Element("mujoco", model="disjoint_concave_supports")
+    asset = ET.SubElement(mjcf, "asset")
+    ET.SubElement(asset, "mesh", name="probe", file=str(probe_path))
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    release_gap = 0.012
+    tip_offset = 0.75 * height
+    for idx, (name, height_fn) in enumerate(features):
+        upper = np.column_stack((xy, [height_fn(x, y) for x, y in xy]))
+        lower = np.column_stack((xy, np.full(n, np.min(upper[:, 2]) - 0.25 * width)))
+        support_path = asset_tmp_path / f"feature_support_{name}.obj"
+        if not support_path.exists():
+            trimesh.Trimesh(np.vstack((upper, lower)), faces_arr, process=False).export(support_path)
+        ET.SubElement(asset, "mesh", name=name, file=str(support_path))
+        y = 0.4 * idx
+        ET.SubElement(worldbody, "geom", type="mesh", mesh=name, pos=f"0 {y} 0", friction="0 0 0")
+        body = ET.SubElement(worldbody, "body", name=f"probe_{name}", pos=f"0 {y} {tip_offset + release_gap}")
+        ET.SubElement(body, "joint", name=f"guide_{name}", type="slide", axis="0 0 1")
+        ET.SubElement(body, "geom", type="mesh", mesh="probe", density="1000", friction="0 0 0")
     return mjcf
 
 
@@ -565,6 +647,20 @@ def offset_hinge_box():
     ET.SubElement(body, "joint", type="hinge", name="hinge", pos="0.1 0 0", axis="0 1 0")
     ET.SubElement(body, "geom", type="box", size="0.05 0.02 0.03")
     return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
+def fixed_tower():
+    """Generate a URDF of a 0.3 x 0.3 x 0.1 slab held 0.1 above a base link without geometry by a fixed joint."""
+    robot = ET.Element("robot", name="fixed_tower")
+    ET.SubElement(robot, "link", name="base")
+    slab = ET.SubElement(robot, "link", name="slab")
+    ET.SubElement(ET.SubElement(ET.SubElement(slab, "collision"), "geometry"), "box", size="0.3 0.3 0.1")
+    joint = ET.SubElement(robot, "joint", name="weld", type="fixed")
+    ET.SubElement(joint, "parent", link="base")
+    ET.SubElement(joint, "child", link="slab")
+    ET.SubElement(joint, "origin", xyz="0 0 0.1")
+    return ET.tostring(robot, encoding="unicode")
 
 
 def _build_chain_capsule_hinge(asset_tmp_path, enable_mesh):
@@ -1616,3 +1712,30 @@ def neutral_self_collision_cases(asset_tmp_path):
         ET.SubElement(body_tip, "geom", **tip_geom)
 
     return mjcf
+
+
+@pytest.fixture
+def max_true_penetration():
+    """Return a helper measuring the deepest real contact penetration against obstacles over a waypoint sequence.
+
+    Queries the collider directly as ground truth independent of any proxy geometry. The returned callable updates
+    the entity pose across waypoints so it also replays the trajectory when the viewer is enabled.
+    """
+
+    def measure(scene, entity, qpos_waypoints, obstacles, show_viewer):
+        penetration_max = 0.0
+        for waypoint in qpos_waypoints:
+            entity.set_qpos(waypoint, zero_velocity=False)
+            if show_viewer:
+                scene.visualizer.update()
+            scene.rigid_solver.detect_collision()
+            for obstacle in obstacles:
+                contacts = entity.get_contacts(with_entity=obstacle)
+                penetration = contacts["penetration"]
+                if scene.n_envs > 0:
+                    penetration = penetration[contacts["valid_mask"]]
+                if penetration.numel() > 0:
+                    penetration_max = max(penetration_max, float(penetration.max()))
+        return penetration_max
+
+    return measure

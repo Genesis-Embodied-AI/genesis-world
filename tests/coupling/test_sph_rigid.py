@@ -9,6 +9,75 @@ from genesis.utils.misc import qd_to_numpy
 from ..utils.assertions import assert_allclose, assert_equal
 
 
+@pytest.mark.required
+def test_liquid_boundary_isolation(boundary_variants, show_viewer, tol):
+    PARTICLE_SIZE = 0.02
+    SPEED = 0.5
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+            lower_bound=(-0.1, -0.1, -0.1),
+            upper_bound=(0.1, 0.1, 0.2),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.4, -0.4, 0.2),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    # The fourth variant has no active environment from which to read its pose.
+    scene.add_entity(
+        morph=tuple(
+            gs.morphs.MJCF(
+                file=model,
+            )
+            for model in boundary_variants
+        ),
+    )
+    # The attached plane coincides with the domain floor only after applying its parent's translation.
+    base = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.08, -0.08, -0.05),
+            fixed=True,
+            size=(PARTICLE_SIZE,) * 3,
+        ),
+    )
+    floor = scene.add_entity(
+        morph=gs.morphs.Plane(
+            pos=(0.0, 0.0, -0.05),
+        ),
+    )
+    floor.attach(base, parent_link_name=base.base_link.name)
+    drop = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.12),
+            size=(PARTICLE_SIZE,) * 3,
+        ),
+        material=gs.materials.SPH.Liquid(
+            surface_tension=0.0,
+        ),
+    )
+    scene.build(n_envs=3)
+
+    # Only the box encloses the initial drop. Only the raised plane stops it at the origin.
+    active = drop.get_particles_active()
+    assert_equal(active[:, 0], desired=[True, False, True])
+    drop.set_particles_pos(poss=(0.0, 0.0, 0.45 * PARTICLE_SIZE))
+    drop.set_particles_active(actives=True)
+    drop.set_particles_vel(vels=(0.0, 0.0, -SPEED))
+    scene.step()
+    assert_allclose(drop.get_particles_vel()[:, 0, 2], desired=[-SPEED, -SPEED, 0.0], tol=tol)
+    scene.reset()
+    assert_equal(drop.get_particles_active(), active)
+
+
 # On CPU the host reads the state of the liquid through shared memory, which the other backends copy. Without parallel
 # environments, the activity of the particles is a single row, which the coupler selects before writing it.
 @pytest.mark.required
@@ -32,13 +101,13 @@ def test_liquid_removal_inside_entities(n_envs):
         material=gs.materials.SPH.Liquid(),
     )
     ball = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=BALL_RADIUS,
             pos=(-0.1, 0.0, 0.15),
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=BOX_SIZE,
             pos=(0.1, 0.0, 0.15),
             euler=(30.0, 0.0, 0.0),
@@ -108,7 +177,7 @@ def test_flotation(n_envs, show_viewer):
     )
     # The floor of the liquid is the plane, which its offset places above the floor of the domain
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.0, -0.1),
             offset_pos=(0.0, 0.0, 0.1),
         ),
@@ -191,7 +260,7 @@ def test_flotation(n_envs, show_viewer):
     )
     # This pillar stands outside of the domain at build, and is moved into the liquid at a corner of the domain after it
     pillar = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=PILLAR_SIZE,
             pos=(1.0, 0.0, 0.5),
             fixed=True,
@@ -324,7 +393,7 @@ def test_hibernation(n_envs, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(

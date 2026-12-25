@@ -318,7 +318,7 @@ def test_perf_dispatch(variant, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     elastic = scene.add_entity(
         morph=gs.morphs.Box(
@@ -415,15 +415,19 @@ def test_nan_halt(show_viewer):
             break
     assert_equal(scene.get_error_envs_mask(), (False, True))
 
-    # The error raises at the beginning of the next step on CPU, and at worst of the one after it on GPU
+    # The error raises at the beginning of the next step on CPU, and at worst of the one after it on GPU, even when
+    # another healthy env is reset before every step (non-blocking CUDA check included).
+    n_steps_raise = 1 if gs.backend == gs.cpu else 2
     with pytest.raises(
         gs.GenesisException, match=r"(?s)Invalid MPM particle velocities.* Failing environments: \[1\]\.$"
     ):
-        for _ in range(1 if gs.backend == gs.cpu else 2):
+        for _ in range(n_steps_raise):
+            scene.reset(envs_idx=[0])
             scene.step()
 
-    # Resetting the scene clears the error, so the simulation proceeds
-    scene.reset()
-    scene.step()
+    # Resetting the failing env clears the error, so the simulation proceeds without stale false positives
+    scene.reset(envs_idx=[1])
+    for _ in range(n_steps_raise):
+        scene.step()
     assert block.get_particles_pos().isfinite().all()
     assert not scene.get_error_envs_mask().any()

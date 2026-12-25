@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 CoupType = Literal["two_way_soft_constraint", "external_articulation", "ipc_only"]
 
 # The friction coefficients a rigid material and the geom quantities set on selections share (see 'gs.options.Geom')
-FrictionType = Annotated[ValidFloat, Field(ge=0.01, le=5.0)]
+FrictionType = Annotated[ValidFloat, Field(ge=0.0, le=5.0)]
 FrictionTorsionalType = Annotated[ValidFloat, Field(ge=0.0)]
 FrictionRollingType = Annotated[ValidFloat, Field(ge=0.0)]
 

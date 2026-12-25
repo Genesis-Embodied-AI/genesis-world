@@ -22,25 +22,37 @@ def qd_block_sum(value, log2_size: qd.template() = 5):
     """Sum a value over the lanes of a block, every lane receiving the bits the first lane of its block holds.
 
     A block is 2**log2_size consecutive lanes of the subgroup, so a subgroup wider than the block (64-lane AMDGPU
-    wavefronts) holds several blocks, each summed on its own.
+    wavefronts) holds several blocks, each summed on its own. A block of a single lane returns its value, so that code
+    written over a lane count runs on a backend without subgroups.
     """
-    # The butterfly adds the same operands on the two lanes of every pair, but the compiler contracts the multiply that
-    # produced a lane's own operand into that add, so the two lanes round differently, and a decision every lane takes
-    # on the sum then diverges. The source lane differs between the blocks of a subgroup, which SPIR-V allows for a
-    # shuffle alone, its broadcast requiring the same source lane on every lane of the subgroup.
-    value_sum = qd.simt.subgroup.reduce_all_add_tiled(value, log2_size)
-    return qd.simt.subgroup.shuffle(value_sum, qd.u32(qd.simt.subgroup.invocation_id() >> log2_size << log2_size))
+    value_sum = value
+    if qd.static(log2_size > 0):
+        # The butterfly adds the same operands on the two lanes of every pair, but the compiler contracts the multiply
+        # that produced a lane's own operand into that add, so the two lanes round differently, and a decision every
+        # lane takes on the sum then diverges. The source lane differs between the blocks of a subgroup, which SPIR-V
+        # allows for a shuffle alone, its broadcast requiring the same source lane on every lane of the subgroup.
+        value_sum = qd.simt.subgroup.reduce_all_add_tiled(value, log2_size)
+        value_sum = qd.simt.subgroup.shuffle(
+            value_sum, qd.u32(qd.simt.subgroup.invocation_id() >> log2_size << log2_size)
+        )
+    return value_sum
 
 
 @qd.func
-def qd_block_scan(value):
-    """Inclusive prefix sum of a value over the 32 lanes of a block, returning this lane's prefix and the block total.
+def qd_block_scan(value, log2_size: qd.template() = 5):
+    """Inclusive prefix sum of a value over the lanes of a block, returning this lane's prefix and the block total.
 
     Every lane receives as total the bits the last lane of its block holds, so every lane carries the same running
-    count across chunks. See qd_block_sum for the blocks and the source lane.
+    count across chunks. See qd_block_sum for the blocks, the source lane and a single-lane block.
     """
-    value_incl = qd.simt.subgroup.inclusive_add_tiled(value, 5)
-    return value_incl, qd.simt.subgroup.shuffle(value_incl, qd.u32(qd.simt.subgroup.invocation_id() | 31))
+    value_incl = value
+    value_total = value
+    if qd.static(log2_size > 0):
+        value_incl = qd.simt.subgroup.inclusive_add_tiled(value, log2_size)
+        value_total = qd.simt.subgroup.shuffle(
+            value_incl, qd.u32(qd.simt.subgroup.invocation_id() | ((1 << log2_size) - 1))
+        )
+    return value_incl, value_total
 
 
 @qd.func
@@ -95,12 +107,29 @@ def qd_block_all(predicate):
 
 
 @qd.func
-def qd_block_any(predicate):
-    """Whether a predicate holds on any of the 32 lanes of a block, every lane of the block receiving the answer.
+def qd_block_any(predicate, log2_size: qd.template() = 5):
+    """Whether a predicate holds on any of the lanes of a block, every lane of the block receiving the answer.
 
-    See qd_block_all for the lanes taking part in the vote.
+    See qd_block_all for the lanes taking part in the vote, and qd_block_sum for the blocks and a single-lane block.
     """
-    return qd.simt.subgroup.any_true_tiled(predicate, 5) != 0
+    is_any = predicate
+    if qd.static(log2_size > 0):
+        is_any = qd.simt.subgroup.any_true_tiled(predicate, log2_size) != 0
+    return is_any
+
+
+@qd.func
+def qd_warps_sync(n_warps: int):
+    """Synchronize the warps running one job of a thread block, with a barrier of the whole block if there are several.
+
+    A job running on a single warp syncs that warp alone, so that the warps of a block may each run a job of their own,
+    such as one environment per warp, whose barriers fall at different points. Every warp running the job must call it
+    with the same count.
+    """
+    if n_warps > 1:
+        qd.simt.block.sync()
+    else:
+        qd.simt.subgroup.sync()
 
 
 @qd.func
@@ -282,6 +311,23 @@ def qd_is_lane_slot_seen(values: qd.template(), n_values: int, value: int, tid: 
 
 
 @qd.func
+def func_count_equal_keys(i_key: int, keys: qd.types.ndarray()):
+    """Return the length of a run of equal keys at its first entry and zero at all subsequent entries."""
+    key = keys[i_key]
+    is_first = True
+    if i_key > 0:
+        is_first = keys[i_key - 1] != key
+    n_keys = 0
+    if is_first:
+        n_keys = 1
+        for j_key in range(i_key + 1, keys.shape[0]):
+            if keys[j_key] != key:
+                break
+            n_keys += 1
+    return n_keys
+
+
+@qd.func
 def qd_slot_neighbors(tid, i_slot):
     """Slots of the two neighboring lanes of a 32-lane chunk, the inputs of qd_segment_bounds."""
     i_slot_prev = qd.simt.subgroup.shuffle_up(i_slot, qd.u32(1))
@@ -327,27 +373,27 @@ def qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value):
 
 
 @qd.func
-def qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_acc):
-    """Add the segmented sum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of the
+def qd_segment_add(tid: int, i_slot: int, i_slot_prev: int, i_slot_next: int, i_row: int, value, sh_acc: qd.template()):
+    """Add the segmented sum of value into entry [i_row, i_slot] of the shared array, from the tail lane of the
     segment.
 
     See qd_segmented_sum for the segments.
     """
     total, is_tail = qd_segmented_sum(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
-        sh_acc[i_slot_start + i_slot] = sh_acc[i_slot_start + i_slot] + total
+        sh_acc[i_row, i_slot] = sh_acc[i_row, i_slot] + total
 
 
 @qd.func
-def qd_segment_min(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_min):
-    """Fold the segmented minimum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of
-    the segment.
+def qd_segment_min(tid: int, i_slot: int, i_slot_prev: int, i_slot_next: int, i_row: int, value, sh_min: qd.template()):
+    """Fold the segmented minimum of value into entry [i_row, i_slot] of the shared array, from the tail lane of the
+    segment.
 
     See qd_segmented_min for the segments.
     """
     value_min, is_tail = qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
-        sh_min[i_slot_start + i_slot] = qd.min(sh_min[i_slot_start + i_slot], value_min)
+        sh_min[i_row, i_slot] = qd.min(sh_min[i_row, i_slot], value_min)
 
 
 # The values summed exactly whatever the order of their terms, and the bins each of them is cut into (see ExactSums)
@@ -414,7 +460,9 @@ def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
         count = (qd.cast(exact_sums.bins_hi[i_s, i_bin, i_b], qd.i64) << 32) | qd.cast(
             qd.cast(exact_sums.bins_lo[i_s, i_bin, i_b], qd.u32), qd.i64
         )
-        total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
+        # Adding zero for empty bins lets fast math reassociate the sum and lose small terms before cancellation
+        if count != 0:
+            total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
         exact_sums.bins_lo[i_s, i_bin, i_b] = 0
         exact_sums.bins_hi[i_s, i_bin, i_b] = 0
     total = total + exact_sums.slots_nonfinite[i_s, i_b]

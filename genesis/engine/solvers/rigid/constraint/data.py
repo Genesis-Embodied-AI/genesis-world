@@ -3,14 +3,13 @@
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.solvers.rigid.data import BACKWARD, DOFS, LINKS, TREES
+from genesis.engine.solvers.rigid.data import BACKWARD, CONTACTS, COOPERATIVE, DOFS, TREES, IslandSlices
 from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
 
 
 # Sizes of the constraint solve
 ROWS = Size("rows")
-CONTACTS = Size("contacts")
 # The rows of each elliptic cone, and of all of them
 ROWS_PER_CONTACT = Size("rows_per_contact")
 CONE_ROWS = CONTACTS * ROWS_PER_CONTACT
@@ -25,9 +24,6 @@ TILE_CLASSES = Size("tile_classes")
 # Islands factored concurrently in one wave of the multi-block above-cap Cholesky (see above_cap_wave_work_idx)
 ABOVE_CAP_WAVE = Size("above_cap_wave")
 
-# The arrays of the constraint state and of the islands the cooperative kernels read, one env per block, which they
-# read from consecutive addresses once stored environment-first
-COOPERATIVE = "cooperative"
 # The Jacobian rows, read whole for one env by the cooperative kernels, CPU threads and serialized execution (see jac)
 JACOBIAN = "jacobian"
 # The arrays CPU threads and serialized execution read env by env, in the outermost loop of every constraint kernel
@@ -38,51 +34,15 @@ SIGNORINI = "signorini"
 CONE_FREE_REUSE = "cone_free_reuse"
 NOSLIP = "noslip"
 NOSLIP_COOPERATIVE = "noslip_cooperative"
-HIBERNATION = "hibernation"
-# The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_slot_idx)
-RCM = "rcm"
-# The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
-CONTACT_GROUPING = "contact_grouping"
 # The work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
 # The graph-mode cursor of the multi-block above-cap Cholesky factor (see _kernel_solve_above_cap_graph)
 MULTIBLOCK_ABOVE_CAP = "multiblock_above_cap"
 
 
-class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
-    """The slice of a packed index array that each island of each environment owns."""
+class IslandSolve(Data, kind=DataKind.SCRATCH):
+    """The rows of the islands of each environment and the state of their solve (see IslandState in rigid/data.py)."""
 
-    # Slices of a packed index array per (island, env): the items of island i_island are idx[start[i_island, i_b] :
-    # start[i_island, i_b] + n_items[i_island, i_b]]. next_idx is the write cursor of the partition build, start +
-    # n_items once built. An island holds at least one tree, hence one slice per tree.
-    next_idx: qd.Tensor = field(int, labels=COOPERATIVE)
-    n_items: qd.Tensor = field(int, labels=COOPERATIVE)
-    start: qd.Tensor = field(int, labels=COOPERATIVE)
-
-
-class IslandState(Data, kind=DataKind.SCRATCH):
-    """The islands of the kinematic trees of each environment, with their members and per-island solver state."""
-
-    # Partition of the dof-carrying kinematic trees (see trees_root_idx in RigidInfo) into islands, the connected
-    # components of the trees under the contact, equality and hibernation couplings, rebuilt every step by island.py.
-    # trees_parent_idx is the union-find forest over the trees, trees_island_idx the island of each tree and
-    # links_island_idx that of each link, -1 for a static link and for a dof-less tree and its links. link_slices maps
-    # an island to its slice of links_idx, dof_slices to its slice of dofs_idx (island-local dof -> global dof,
-    # ascending unless the CPU skyline path reorders it by contact adjacency).
-    trees_parent_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
-    trees_island_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
-    links_island_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), labels=COOPERATIVE)
-    n_islands: qd.Tensor = field(int, shape=(ENVS,))
-    link_slices: IslandSlices = field(labels=HIBERNATION)
-    links_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), labels=(COOPERATIVE, HIBERNATION))
-    dof_slices: IslandSlices
-    dofs_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # Inverse of dofs_idx: dofs_slot_idx[d] is the island-local position of global dof d
-    dofs_slot_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    dofs_island_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
-    # in abd/misc.py).
-    dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
     # Skyline envelope of the CPU per-island path, in island-local dofs: dofs_envelope_col_start[dof_slices.start[
     # i_island] + i_d_] is the smallest column structurally nonzero in local row i_d_ of the Hessian block of island
     # i_island, 0 (dense) when uncomputed. dofs_envelope_row_last is its transpose, the largest row whose envelope
@@ -91,37 +51,20 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # sweep. It has no safe uncomputed default (0 truncates), so only the CPU per-island path reads it.
     dofs_envelope_col_start: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dofs_envelope_row_last: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # Contact lists of the islands, for the CPU skyline reorder (see rcm_trees_slot_idx). contacts_idx also carries the
-    # input order of the cooperative contact sort (see func_sort_contacts_coop_per_env in island.py).
-    contact_slices: IslandSlices = field(labels=RCM)
-    contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, CONTACT_GROUPING))
     row_slices: IslandSlices
     rows_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Island of each row, -1 for one touching no island
     rows_island_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
-    # is_hibernated marks an island whose every link is asleep. hibernated_next_link_idx chains the links of a sleeping
-    # component, which the partition build re-unions before labeling, so the component stays one island across steps
-    # although its links generate no live contacts.
-    is_hibernated: qd.Tensor = field(int, shape=(TREES, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
-    hibernated_next_link_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
     # (env, island) work-lists of the cooperative per-island factor+solve, one per island size class (see
     # island_tile_caps): class c holds its factor_worklist_n_islands[c] awake islands in its own region of the two index
-    # lists, of n_trees * B slots each, in the order of the atomic reservation of the partition pass. Read where an env
-    # can hold several islands (see func_island_tiled_factor_solve_all in solver.py).
+    # lists, of n_trees * B slots each, in the order of the atomic reservation of their append. Read where an env can
+    # hold several islands (see func_island_tiled_factor_solve_all in solver.py).
     factor_worklist_env_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
     factor_worklist_island_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
     factor_worklist_n_islands: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
-    # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path: the island-local slot, the
-    # contact degree and the ordered flag of each tree, and the resulting visit order.
-    rcm_trees_slot_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
-    rcm_trees_degree: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
-    rcm_trees_is_ordered: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
-    rcm_trees_sort_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
-    # Per-island Newton / CG iteration state (see linesearch.py), indexed [i_island, i_b]: inertia is the trace of the
-    # mass matrix over the island's dofs, the scale of its convergence tests, and is_improved says whether the island
-    # still iterates, every pass of an iteration being confined to the islands that do. ls_improvement carries
+    # Per-island Newton / CG iteration state (see linesearch.py), indexed [i_island, i_b]: is_improved says whether the
+    # island still iterates, every pass of an iteration being confined to the islands that do. ls_improvement carries
     # -cost(alpha_accepted) in shifted form, cost(alpha) - cost(0), which stays resolvable in float32 near convergence.
-    inertia: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE)
     is_improved: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=COOPERATIVE)
     ls_improvement: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE)
     # Whether the island's Cholesky factor in nt_H carries a nonzero diagonal shift, so the next incremental iteration
@@ -135,7 +78,6 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
 
     # /!\ The declaration order is the allocation order, which changing may reduce runtime speed by >10% /!\
     n_rows: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,
@@ -143,8 +85,10 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # n_rows_frictionloss the first contact row and ncone = nef + n_rows_cone ending the cone rows.
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
-    # leaves stale (see 'ChangeLog.register_cleaner')
-    is_warmstart: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+    # leaves stale (see 'ChangeLog.register_refresh')
+    is_warmstart: qd.Tensor = field(
+        bool, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+    )
     is_improved: qd.Tensor = field(bool, shape=(ENVS,))
     cost_ws: qd.Tensor = field(float, shape=(ENVS,))
     cost: qd.Tensor = field(float, shape=(ENVS,))
@@ -163,7 +107,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     qfrc_constraint: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     qacc_ws: qd.Tensor = field(
-        float, shape=(DOFS, ENVS), kind=DataKind.STATE, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
+        float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
@@ -209,18 +153,14 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     jac_dofs_idx: qd.Tensor = field(int, shape=(ROWS, JAC_DOFS, ENVS), labels=JACOBIAN)
     jac_n_dofs: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Backward gradients
-    qacc_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
-    M_grad: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), labels=BACKWARD)
     jac_grad: qd.Tensor = field(float, shape=(ROWS, DOFS, ENVS), labels=BACKWARD)
     aref_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
     efc_D_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
-    force_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     # Scratch of the linear solve of the backward pass
     bw_u: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_r: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_p: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_Ap: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
-    bw_Ju: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
     # Profiling timers, 64-bit where the backend supports it
     timers: qd.Tensor = field(lambda: qd.i32 if gs.backend == gs.metal else qd.i64, shape=(10, ENVS))
     # Iterations of the solver loop run so far
@@ -241,7 +181,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     noslip_blocks_n_colors: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
     has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
-    island: IslandState
+    island: IslandSolve
     # Multi-block above-cap Cholesky graph cursor (see _kernel_solve_above_cap_graph in solver_breakdown.py): whether
     # another (wave, tile column) step remains (ndarray for graph.do_while), next unscanned worklist index, current
     # tile column, active wave island count, wave tile-column count, and wave worklist indices.

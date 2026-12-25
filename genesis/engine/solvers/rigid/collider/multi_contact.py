@@ -45,31 +45,28 @@ def func_multi_contact(
     https://github.com/google-deepmind/mujoco/blob/7dc7a349c5ba2db2d3f8ab50a367d08e2f1afbbc/src/engine/engine_collision_gjk.c#L2112
     """
     # Get vertices of the nearest face from EPA
-    i_va1 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    i_va2 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    i_va3 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    i_vb1 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    i_vb2 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    i_vb3 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    v1_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    v2_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    v3_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    v1_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    v2_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    v3_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
+    face_verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+    i_va = qd.Vector.zero(gs.qd_int, 3)
+    i_vb = qd.Vector.zero(gs.qd_int, 3)
+    v_a = qd.Matrix.zero(gs.qd_float, 3, 3)
+    v_b = qd.Matrix.zero(gs.qd_float, 3, 3)
+    for i in qd.static(range(3)):
+        i_vp = (face_verts >> (i * 8)) & 0xFF
+        i_va[i] = gjk_state.polytope_verts.vert_a_idx[i_vp, i_wk]
+        i_vb[i] = gjk_state.polytope_verts.vert_b_idx[i_vp, i_wk]
+        v_a[i, :] = gjk_state.polytope_verts.pos_a[i_vp, i_wk]
+        v_b[i, :] = gjk_state.polytope_verts.pos_b[i_vp, i_wk]
 
     # Get the vertex count of the simplex on geoms a and b
     n_simplex_verts_a, n_simplex_verts_b = 0, 0
     for i_side in range(2):
-        i_v1, i_v2, i_v3, v1, v2, v3 = i_va1, i_va2, i_va3, v1_a, v2_a, v3_a
-        if i_side == 1:
-            i_v1, i_v2, i_v3, v1, v2, v3 = i_vb1, i_vb2, i_vb3, v1_b, v2_b, v3_b
-
-        n_simplex_verts, i_v1, i_v2, i_v3, v1, v2, v3 = func_simplex_dim(i_v1, i_v2, i_v3, v1, v2, v3)
+        i_v = i_va if i_side == 0 else i_vb
+        v = v_a if i_side == 0 else v_b
+        n_simplex_verts, i_v, v = func_simplex_dim(i_v, v)
         if i_side == 0:
-            n_simplex_verts_a, i_va1, i_va2, i_va3, v1_a, v2_a, v3_a = n_simplex_verts, i_v1, i_v2, i_v3, v1, v2, v3
+            n_simplex_verts_a, i_va, v_a = n_simplex_verts, i_v, v
         else:
-            n_simplex_verts_b, i_vb1, i_vb2, i_vb3, v1_b, v2_b, v3_b = n_simplex_verts, i_v1, i_v2, i_v3, v1, v2, v3
+            n_simplex_verts_b, i_vb, v_b = n_simplex_verts, i_v, v
     dir = gjk_state.witness.point_b[0, i_wk] - gjk_state.witness.point_a[0, i_wk]
     dir_neg = gjk_state.witness.point_a[0, i_wk] - gjk_state.witness.point_b[0, i_wk]
 
@@ -82,21 +79,19 @@ def func_multi_contact(
         geom_type = geom_type_a if i_side == 0 else geom_type_b
         i_g = i_ga if i_side == 0 else i_gb
         n_simplex_verts = n_simplex_verts_a if i_side == 0 else n_simplex_verts_b
-        i_v1 = i_va1 if i_side == 0 else i_vb1
-        i_v2 = i_va2 if i_side == 0 else i_vb2
-        i_v3 = i_va3 if i_side == 0 else i_vb3
+        i_v = i_va if i_side == 0 else i_vb
         d = dir_neg if i_side == 0 else dir
 
         n_normals = 0
         if geom_type == gs.GEOM_TYPE.BOX:
             quat = quat_a if i_side == 0 else quat_b
             n_normals = func_potential_box_normals(
-                i_g, i_wk, n_simplex_verts, i_v1, i_v2, i_v3, quat, d, gjk_state, dyn_info, gjk_info
+                i_g, i_wk, n_simplex_verts, i_v[0], i_v[1], i_v[2], quat, d, gjk_state, dyn_info, gjk_info
             )
         elif geom_type == gs.GEOM_TYPE.MESH:
             quat = quat_a if i_side == 0 else quat_b
             n_normals = func_potential_mesh_normals(
-                i_g, i_wk, n_simplex_verts, i_v1, i_v2, i_v3, quat, gjk_state, dyn_info, gjk_info
+                i_g, i_wk, n_simplex_verts, i_v[0], i_v[1], i_v[2], quat, gjk_state, dyn_info, gjk_info
             )
 
         for i_n in range(n_normals):
@@ -125,10 +120,10 @@ def func_multi_contact(
             i_g = i_ga if is_edge_face else i_gb
             geom_type = geom_type_a if is_edge_face else geom_type_b
             n_simplex_verts = n_simplex_verts_a if is_edge_face else n_simplex_verts_b
-            v1 = v1_a if is_edge_face else v1_b
-            v2 = v2_a if is_edge_face else v2_b
-            i_v1 = i_va1 if is_edge_face else i_vb1
-            i_v2 = i_va2 if is_edge_face else i_vb2
+            v = v_a if is_edge_face else v_b
+            i_v = i_va if is_edge_face else i_vb
+            v1, v2 = v[0, :], v[1, :]
+            i_v1, i_v2 = i_v[0], i_v[1]
 
             n_normals = 0
             if geom_type == gs.GEOM_TYPE.BOX:
@@ -189,15 +184,12 @@ def func_multi_contact(
 
             n_verts = 0
             if is_edge:
+                i_vp0 = face_verts & 0xFF
                 if i_side == 0:
-                    gjk_state.contact_faces.pos_a[0, i_wk] = gjk_state.polytope_verts.pos_a[
-                        gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk
-                    ]
+                    gjk_state.contact_faces.pos_a[0, i_wk] = gjk_state.polytope_verts.pos_a[i_vp0, i_wk]
                     gjk_state.contact_faces.pos_a[1, i_wk] = gjk_state.contact_faces.endverts[i_n1, i_wk]
                 else:
-                    gjk_state.contact_faces.pos_b[0, i_wk] = gjk_state.polytope_verts.pos_b[
-                        gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk
-                    ]
+                    gjk_state.contact_faces.pos_b[0, i_wk] = gjk_state.polytope_verts.pos_b[i_vp0, i_wk]
                     # The aligned pair puts the edge index first whichever geom is the edge (see
                     # func_find_aligned_edge_face), and endverts holds the edge geom's candidate endpoints.
                     gjk_state.contact_faces.pos_b[1, i_wk] = gjk_state.contact_faces.endverts[i_n1, i_wk]
@@ -251,36 +243,36 @@ def func_multi_contact(
 
 
 @qd.func
-def func_simplex_dim(
-    i_v1: int, i_v2: int, i_v3: int, v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.types.vector(3)
-):
+def func_simplex_dim(i_v: qd.types.vector(3, dtype=qd.i32), v: qd.types.matrix(3, 3)):
     """
     Count the distinct vertices of the given simplex (1-3).
 
     If every point is the same, 1 vertex. If two points are the same, 2 vertices. If all points are different, 3.
     """
     n_verts = 0
-    i_v1_out, i_v2_out, i_v3_out = i_v1, i_v2, i_v3
-    v1_out, v2_out, v3_out = v1, v2, v3
-    if i_v1 != i_v2:
-        if (i_v1 == i_v3) or (i_v2 == i_v3):
+    i_v_out = i_v
+    v_out = v
+    if i_v[0] != i_v[1]:
+        if (i_v[0] == i_v[2]) or (i_v[1] == i_v[2]):
             # Two points are the same
             n_verts = 2
         else:
             # All points are different
             n_verts = 3
     else:
-        if i_v1 != i_v3:
+        if i_v[0] != i_v[2]:
             # Two points are the same
             n_verts = 2
             # Swap v2 and v3
-            i_v2_out, i_v3_out = i_v3_out, i_v2_out
-            v2_out, v3_out = v3_out, v2_out
+            i_v_out[1], i_v_out[2] = i_v_out[2], i_v_out[1]
+            v_tmp = v_out[1, :]
+            v_out[1, :] = v_out[2, :]
+            v_out[2, :] = v_tmp
         else:
             # All points are the same
             n_verts = 1
 
-    return n_verts, i_v1_out, i_v2_out, i_v3_out, v1_out, v2_out, v3_out
+    return n_verts, i_v_out, v_out
 
 
 @qd.func

@@ -106,6 +106,8 @@ class Mesh:
         base_color_factor=(1.0, 1.0, 1.0),
         transmission_factor=0.0,
         ior=1.5,
+        is_transparent=None,
+        normals=None,
     ):
         """Create a mesh drawing a triangle mesh of trimesh.
 
@@ -144,6 +146,11 @@ class Mesh:
             The share of the light that the material made from the mesh lets through. Defaults to 0.0.
         ior : float, optional
             The index of refraction of the material made from the mesh, 1.5 if None. Defaults to 1.5.
+        is_transparent : bool, optional
+            Whether the material is forced transparent (True) or opaque (False), or None to infer from alpha. Defaults
+            to None.
+        normals : (n, 3) float, optional
+            Supplied vertex normals for smooth shading. By default the faces determine the normals as on vertex updates.
 
         Returns
         -------
@@ -151,11 +158,11 @@ class Mesh:
             The mesh drawing the triangle mesh.
         """
         if smooth:
-            positions, normals, indices = mesh.vertices.copy(), mesh.vertex_normals.copy(), mesh.faces.copy()
+            positions, indices = mesh.vertices.copy(), mesh.faces.copy()
             vertex_mapping = None
         else:
             positions = mesh.vertices[mesh.faces].reshape((-1, 3))
-            normals = np.repeat(mesh.face_normals, 3, axis=0)
+            normals = None
             indices = None
             vertex_mapping = mesh.faces.reshape((-1,))
         color_0, texcoord_0, primitive_material = _get_trimesh_visual(
@@ -179,6 +186,8 @@ class Mesh:
             # The materials of trimesh hold no transmission, so every material made here takes the given one
             primitive_material.transmission_factor = transmission_factor
             primitive_material.ior = 1.5 if ior is None else ior
+        if is_transparent is not None:
+            primitive_material.is_transparent = is_transparent
 
         primitive = Primitive(
             positions=positions,
@@ -194,6 +203,9 @@ class Mesh:
             envs=envs,
             inst_tints=inst_tints,
         )
+        # Trimesh weights face normals by angle. Use the same area weighting here as when the vertices move.
+        if normals is None:
+            primitive.normals = primitive.compute_normals(primitive.positions)
         return Mesh(primitives=[primitive], is_marker=is_marker, views=views)
 
 

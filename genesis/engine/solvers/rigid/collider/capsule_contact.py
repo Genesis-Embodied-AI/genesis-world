@@ -58,7 +58,7 @@ def func_capsule_capsule_contact(
     diff = closest_a - closest_b
     dist_sq = diff.dot(diff)
     combined_radius = radius_a + radius_b
-    combined_radius_sq = combined_radius * combined_radius
+    combined_radius_sq = combined_radius**2
 
     is_col = False
     normal_unit = qd.Vector([1.0, 0.0, 0.0], dt=gs.qd_float)
@@ -128,7 +128,7 @@ def func_sphere_sphere_contact(
     diff = pos_a - pos_b
     dist_sq = diff.dot(diff)
     combined_radius = radius_a + radius_b
-    combined_radius_sq = combined_radius * combined_radius
+    combined_radius_sq = combined_radius**2
 
     is_col = False
     normal_unit = qd.Vector([1.0, 0.0, 0.0], dt=gs.qd_float)
@@ -207,7 +207,7 @@ def func_sphere_capsule_contact(
     diff = pos_a - closest_point
     dist_sq = diff.dot(diff)
     combined_radius = sphere_radius + capsule_radius
-    combined_radius_sq = combined_radius * combined_radius
+    combined_radius_sq = combined_radius**2
 
     is_col = False
     normal_unit = qd.Vector([1.0, 0.0, 0.0], dt=gs.qd_float)

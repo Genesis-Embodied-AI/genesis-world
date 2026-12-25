@@ -1,5 +1,74 @@
 # Genesis Release Note
 
+## 1.7.0
+
+This release introduces a batched, GPU-first motion planner supporting joint-space and Cartesian goals with continuous-time collision certification. Non-convex rigid collision has been overhauled end to end with robust mesh preprocessing and a faster, more accurate narrowphase with a smaller memory footprint. The sensor framework has also been redesigned for much faster CPU and GPU stepping, with full support for preserving sensors across scene export, checkpoints, and trajectories.
+
+### Breaking / Changing
+
+* [FEATURE] Replace the path planner with a batched, GPU-first motion planner supporting Cartesian goals and held entities. (@duburcqa) (#3109, #4146)
+* [FEATURE] Support batched torch outputs, padded mode, and per-environment detection in 'detect_collision'. (@duburcqa) (#4136)
+* [MISC] Fuse and validate non-convex collision meshes as closed solids at build time. (@Milotrince, @duburcqa) (#4075, #4126)
+* [MISC] Split sensors into handle and array with per-field typed aggregate storage. (@duburcqa) (#3478)
+
+### New Features
+
+* Preserve sensors, their state, and deterministic noise across scene export, pickling, checkpoints, and trajectories. (@duburcqa) (#4111, #4138, #4146)
+* Support exact frictionless rigid contact ('friction=0.0'). (@duburcqa) (#4144)
+
+### Bug Fixes
+
+* Fix missed contacts in path planning, 'detect_collision', and tactile sensors under contact pruning. (@duburcqa) (#4134)
+* Fix spatially disjoint collision geoms on the same link being fused together before convex decomposition. (@duburcqa) (#4144)
+* Fix IMU and raycaster mount-frame orientation on rotated links. (@duburcqa) (#4141)
+* Fix IMU accelerometer readings and link accelerations drifting on rotating links. (@duburcqa) (#4143)
+* Fix step counters and solver error flags not restoring during partial-environment resets. (@duburcqa) (#4146)
+
+### Miscellaneous
+
+* Speed up non-convex rigid collision detection, improve contact robustness, and reduce SDF memory. (@duburcqa) (#4129, #4145, #4146)
+* Speed up IMU, contact, tactile, raycaster, and thermal sensor stepping across CPU and GPU. (@duburcqa) (#4110, #4112)
+* Speed up 'RigidSolver.get_links_acc' via zero-copy. (@duburcqa) (#4139)
+* Automatically size SDF grid resolution to match curved mesh features. (@duburcqa) (#4145)
+* Upgrade to Quadrants 1.6.0 and remove unused placeholder allocations and obsolete Metal workarounds. (@hughperkins, @duburcqa) (#4114, #4125, #4133, #4135)
+* Make the default ground plane surface a smooth dielectric for cleaner path tracing and reflections. (@duburcqa) (#4122)
+
+## 1.6.0
+
+This release brings significant performance gains for the Rigid solver on both GPU and CPU. The Newton constraint solver no longer hits a steep performance cliff on large contact islands on GPU, convex collision detection is up to 30% faster with half the GJK memory on GPU, and branched kinematic trees with many contacts scale much better on CPU. It also speeds up interactive scene reloads and trajectory recording, alongside reliability fixes across collision detection, differentiable simulation, hibernation, resets, and checkpoints.
+
+### Breaking / Changing
+
+* [FEATURE] Add DiffuseSurface with static opacity modes and dynamic texture opacity overrides. (@duburcqa) (#4097)
+
+### New Features
+
+* Support per-environment contact queries via 'envs_idx' in 'get_contacts'. (@duburcqa) (#4089)
+
+### Bug Fixes
+
+* Fix warm-started MPR staying trapped on non-minimal contact normals. (@duburcqa) (#4083)
+* Fix spurious deep contacts on grazing offset geoms under GJK collision. (@duburcqa) (#4080)
+* Fix contact gradients of geoms resting nearly flat on a plane. (@duburcqa) (#4084)
+* Fix missing and inaccurate gradients in differentiable rigid and implicit FEM solvers. (@duburcqa) (#4086)
+* Fix rigid getters returning stale state after setters modify hibernated entities. (@Milotrince) (#4072)
+* Fix hibernated entities not waking when child links move. (@duburcqa) (#4100, #4102)
+* Fix partial resets affecting unrelated environments. (@duburcqa) (#4091)
+* Fix runtime weld and screw constraints mismatching across resets and checkpoints. (@duburcqa) (#4092)
+* Fix solver error flags lost on state restore or hidden by per-step partial resets on GPU. (@duburcqa) (#4100)
+* Fix unnecessary GPU sync after single-environment setter calls. (@duburcqa) (#4076)
+* Fix missing source asset provenance for MJCF meshes specified with relative paths. (@alelievr) (#4101)
+
+### Miscellaneous
+
+* Speed up rigid Newton solver for large contact islands on GPU. (@duburcqa) (#4078, #4079)
+* Speed up rigid solver for branched kinematic trees with many contacts on CPU. (@duburcqa) (#4090)
+* Speed up rigid steps by computing link net contact forces lazily. (@duburcqa) (#4089)
+* Speed up rigid convex collision detection and halve GJK collider memory on GPU. (@duburcqa) (#4080)
+* Speed up rigid broadphase on GPU. (@duburcqa) (#4077)
+* Speed up interactive scene reloads and neutral self-collision filtering. (@duburcqa) (#4071)
+* Speed up trajectory recording and reduce file size when updating model parameters. (@duburcqa) (#4093)
+
 ## 1.5.1
 
 This release brings a major visual overhaul to the rasterizer while making it faster and adding richer debug views. Scene export and trajectory recording now cover all entity types. Terrain collision has been reworked to fix drifting, chattering, and sinking. On the performance side, differentiable rigid simulation is ~1.8x faster, scene resets and contact queries are faster and free of GPU syncs, and migrating to Quadrants 1.5.0 cuts compilation time by up to 30% across the board.

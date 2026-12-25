@@ -52,17 +52,17 @@ def test_mjcf_parsing_with_include():
         ),
     )
     robot1 = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/scene.xml",
         )
     )
     robot2 = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
     robot3 = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_sim/franka_panda.xml",
         )
     )
@@ -132,7 +132,7 @@ def test_urdf_parsing(show_viewer, tol):
         ((False, False), (False, True), (True, False), (True, True)),
     ):
         entity = scene.add_entity(
-            morph=gs.morphs.URDF(
+            gs.morphs.URDF(
                 file=f"{asset_path}/microwave/microwave.urdf",
                 pos=(0.0, (i - 1.5) * POS_OFFSET, 0.0),
                 quat=tuple(WOLRD_QUAT / np.linalg.norm(WOLRD_QUAT)),
@@ -261,7 +261,7 @@ def test_parsing_inertia_defaults(
 
     # merge_fixed_links=False keeps every fixed link as a link of its own, so the test can check its inertial.
     entity = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=degenerate_inertials,
             pos=(0.0, 0.0, 0.1),
             merge_fixed_links=False,
@@ -269,7 +269,7 @@ def test_parsing_inertia_defaults(
     )
     # The same asset welded to the world, so that the links the world carries resolve without a geometry estimate.
     entity_welded = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=degenerate_inertials,
             pos=(0.0, -4.0, 0.1),
             merge_fixed_links=False,
@@ -278,13 +278,13 @@ def test_parsing_inertia_defaults(
     )
     # The same asset welded and then attached to a moving link, so that the links the world carried resolve at attach.
     carrier_welded = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, -8.0, 1.0),
         ),
     )
     entity_mounted = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=degenerate_inertials,
             pos=(0.0, -8.0, 1.3),
             merge_fixed_links=False,
@@ -294,12 +294,12 @@ def test_parsing_inertia_defaults(
     )
     entity_mounted.attach(carrier_welded, parent_link_name=carrier_welded.base_link.name, pos=(0.0, 0.0, 0.2))
     entity_zero_density = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=zero_density_marker_mjcf,
         ),
     )
     entity_chain_unmerged = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=implicit_inertial_origin_chain,
             pos=(0.0, 2.0, 0.5),
             merge_fixed_links=False,
@@ -309,13 +309,13 @@ def test_parsing_inertia_defaults(
     chain_root = ET.fromstring(implicit_inertial_origin_chain)
     chain_model = urdfpy.URDF._from_xml(chain_root, chain_root, get_assets_dir())
     entity_chain_merged = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=chain_model,
             pos=(0.8, 2.0, 0.5),
         ),
     )
     entity_chain_unmerged_unaligned = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=implicit_inertial_origin_chain,
             pos=(0.8, 1.0, 0.5),
             align=False,
@@ -323,7 +323,7 @@ def test_parsing_inertia_defaults(
         ),
     )
     entity_chain_merged_unaligned = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=chain_model,
             pos=(1.6, 1.0, 0.5),
             align=False,
@@ -332,13 +332,13 @@ def test_parsing_inertia_defaults(
     # The asset states no inertial for its base link. Attachment makes that base movable, so Genesis computes its
     # mass from geometry at robot density, the same value the free-standing copy gets.
     carrier = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(2.4, 0.0, 1.0),
         ),
     )
     mounted_arm = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=undefined_inertia_arm,
             pos=(2.4, 0.0, 1.3),
             fixed=True,
@@ -348,7 +348,7 @@ def test_parsing_inertia_defaults(
     mounted_arm.attach(carrier, parent_link_name=carrier.base_link.name, pos=(0.0, 0.0, 0.2))
     # A link with visual geometry only gets its mass from that geometry.
     mounted_drawn = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=undefined_inertia,
             pos=(4.0, 0.0, 1.3),
             collision=False,
@@ -359,13 +359,13 @@ def test_parsing_inertia_defaults(
     )
     mounted_drawn.attach(carrier, parent_link_name=carrier.base_link.name, pos=(0.8, 0.0, 0.2))
     free_arm = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=undefined_inertia_arm,
             pos=(3.2, 0.0, 1.0),
         ),
     )
     free_drawn = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=undefined_inertia,
             pos=(4.8, 0.0, 1.0),
             collision=False,
@@ -376,7 +376,7 @@ def test_parsing_inertia_defaults(
     # movable at once. Each is estimated at the density of its own entity. The three stand consecutively, since an
     # entity created between attached ones is rejected.
     stacked_base = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(6.0, 0.0, 1.0),
         ),
@@ -1182,7 +1182,6 @@ def test_mesh_primitive_COM(show_viewer):
     assert twin_geometry.verts is geometry.verts
     assert twin_geometry.faces is geometry.faces
     assert twin_geometry.get_unique_edges() is geometry.get_unique_edges()
-    assert twin_geometry.get_vert_adjacency() is geometry.get_vert_adjacency()
     assert twin_geometry.inertial is geometry.inertial
 
     rigid = scene.rigid_solver
@@ -1431,7 +1430,7 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
         show_viewer=show_viewer,
     )
     entity_aligned = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=aligned_link_frame_urdfs[1],
             pos=(0.0, 0.0, 0.5),
             offset_euler=OFFSET_EULER,
@@ -1440,7 +1439,7 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
         ),
     )
     entity_unaligned = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=aligned_link_frame_urdfs[1],
             pos=(1.0, 0.0, 0.5),
             offset_euler=OFFSET_EULER,
@@ -1449,7 +1448,7 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
         ),
     )
     entity_heterogeneous_aligned = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.URDF(
                 file=file,
                 pos=(2.0, 0.0, 0.5),
@@ -1462,7 +1461,7 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     )
     # The unaligned twin of each aligned entity pins the authored behavior that alignment must preserve.
     entity_heterogeneous_unaligned = scene.add_entity(
-        morph=tuple(
+        tuple(
             gs.morphs.URDF(
                 file=file,
                 pos=(3.0, 0.0, 0.5),
@@ -1792,7 +1791,7 @@ def test_align_heterogeneous_inertial(show_viewer, tol):
         ),
     )
     free_wrapped = scene.add_entity(
-        morph=wrapped_morph,
+        wrapped_morph,
     )
     scene.build(n_envs=4, env_spacing=(0.0, 0.5))
 

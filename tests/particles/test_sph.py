@@ -37,7 +37,7 @@ def create_sph_scene(show_viewer, particle_size=0.01, gravity=-9.81, mu=0.005):
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     liquid = scene.add_entity(
@@ -270,7 +270,7 @@ def test_pickle_resume(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sph_liquid = scene.add_entity(
         morph=gs.morphs.Box(
@@ -323,17 +323,26 @@ def test_dfsph_resting_liquid_stability(show_viewer):
             lower_bound=(-0.1, -0.1, 0.0),
             upper_bound=(0.1, 0.1, 0.5),
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.5, -0.5, 0.3),
-            camera_lookat=(0.0, 0.0, 0.05),
-            camera_fov=40,
+            camera_pos=(0.5, -0.5, 0.36),
+            camera_lookat=(0.0, 0.0, 0.19),
         ),
         show_viewer=show_viewer,
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.2, 0.2, LIQUID_HEIGHT),
             pos=(0.0, 0.0, 0.5 * LIQUID_HEIGHT),
+            size=(0.2, 0.2, LIQUID_HEIGHT),
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    drop = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.4),
+            size=(0.04, 0.04, 0.04),
         ),
         material=gs.materials.SPH.Liquid(),
     )
@@ -341,9 +350,36 @@ def test_dfsph_resting_liquid_stability(show_viewer):
 
     # The liquid starts at rest at its rest density, so its particles only move as it settles under its own weight. The
     # pressure the density solve carries over from one substep to the next must not push the particles apart.
+    scene.step()
+    first_velocity = liquid.get_particles_vel(envs_idx=0)
     for _ in range(50):
         scene.step()
         assert (liquid.get_particles_vel().norm(dim=-1) < 5e-2).all()
+
+    # Start the first column from rest. The second keeps the pressure supporting its weight
+    settled = scene.get_state()
+    scene.reset(envs_idx=0)
+    # A repeated environment keeps only its last row. Editing the detached drop must leave the reset of the
+    # first column pending and the pressure of the second intact.
+    scene.sph_solver.set_particles_active(
+        False,
+        particles_idx=((liquid.particle_start,), (drop.particle_start,), (drop.particle_start,)),
+        envs_idx=(1, 1, 0),
+    )
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=0), first_velocity)
+    velocity = liquid.get_particles_vel(envs_idx=1)
+    scene.reset(settled)
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
+
+    # Restoring the first column must preserve the pressure of the second after an edit to its drop.
+    scene.reset(settled)
+    scene.sph_solver.set_particles_active(False, particles_idx=drop.particle_start, envs_idx=1)
+    scene.reset(settled, envs_idx=0)
+    assert_equal(drop.get_particles_active()[:, 0], desired=[True, False])
+    scene.step()
+    assert_equal(liquid.get_particles_vel(envs_idx=1), velocity)
 
 
 @pytest.mark.required
@@ -372,7 +408,7 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(

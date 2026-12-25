@@ -38,6 +38,7 @@ from genesis.engine.render_context import (
     Shape,
     StaticMeshBatch,
 )
+from genesis.engine.sensors.base_sensor import SensorDescription
 from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
@@ -59,7 +60,7 @@ from genesis.options.entities import EntityT, get_default_surface, get_entity_sp
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
-from genesis.options.sensors.options import KinematicSensorOptionsMixin
+from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -91,14 +92,16 @@ STEP_RATE_LOG_INTERVAL = 0.05
 
 @dataclasses.dataclass
 class SceneDescription:
-    """Describe one scene as it was authored: the options it was created with, and every entity added to it.
+    """Describe one scene as it was authored: the options it was created with, and every entity and sensor added to it.
 
-    Each entity stands as its own description (see 'EntityDescription'), so a scene is created from this alone. A
-    scene created from one is built by whoever loads it, with the environment layout they ask for.
+    Each entity and sensor stands as its own description (see 'EntityDescription' and 'SensorDescription'), so a scene
+    is created from this alone. A scene created from one is built by whoever loads it, with the environment layout they
+    ask for.
     """
 
     options: SceneOptions
     entities: list[EntityDescription] = dataclasses.field(default_factory=list)
+    sensors: list[SensorDescription] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -403,7 +406,7 @@ class Scene(BuildableMixin, RBC):
             The material of the entity. If None, use ``gs.materials.Rigid()``.
         surface : gs.surfaces.Surface | None, optional
             The surface of the entity. If None, resolved based on the morph and the material:
-            ``gs.surfaces.Default(metallic=0.3, roughness=0.5)`` for a plane, ``gs.surfaces.Water()`` for a liquid,
+            ``gs.surfaces.Default(roughness=0.0)`` for a plane, ``gs.surfaces.Water()`` for a liquid,
             and ``gs.surfaces.Default()`` otherwise. Defaults to None.
         visualize_contact : bool | None, optional
             Whether the contacts of the entity are drawn as markers, arrows that the interactive viewer and the debug
@@ -701,11 +704,13 @@ class Scene(BuildableMixin, RBC):
         return sensor
 
     @gs.assert_built
-    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
+    def read_sensors(
+        self, envs_idx=None, entity_idx: int | None = None, is_ground_truth: bool = False
+    ) -> "dict[int, NamedTuple | torch.Tensor]":
         """
-        Read every sensor in the scene, or every sensor attached to an entity, as a tensor per sensor class.
+        Read every sensor in the scene, or every sensor attached to an entity, as one structured value per sensor type.
 
-        Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
+        Always returns fresh tensors independent of the internal sensor storage; the caller is free to mutate the
         result.
 
         Parameters
@@ -715,13 +720,17 @@ class Scene(BuildableMixin, RBC):
         entity_idx : int | None
             The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
             sensor of the scene.
+        is_ground_truth : bool
+            When True, return ground-truth readings instead of measured readings.
 
         Returns
         -------
-        dict[type[Sensor], torch.Tensor]
-            For each sensor class present in the selection, a tensor of shape (B, [history,] cache_size).
+        dict[int, NamedTuple | torch.Tensor]
+            For each sensor type present in the selection (keyed by ``gs.sensors.types.<Name>``), its structured
+            ``DataT`` aggregate with shape ``([B,] [history,] count, *elem_shape)`` per field (omitting ``B`` when
+            ``n_envs == 0``).
         """
-        return self._sim.read_sensors(envs_idx, entity_idx)
+        return self._sim.read_sensors(envs_idx, entity_idx, is_ground_truth)
 
     @gs.assert_unbuilt
     def add_recorder(self, data_func: Callable, rec_options: "RecorderOptions") -> "Recorder":
@@ -751,8 +760,8 @@ class Scene(BuildableMixin, RBC):
         """Record the state of the scene at every step to a trajectory file, which 'load_trajectory' opens to seek and
         replay.
 
-        Recording starts with the build and stops with 'stop_recording'. See 'TrajectoryFile' for what a frame holds
-        and how the file is written.
+        Recording starts with the build and stops with 'stop_recording'. See 'TrajectoryFile' for what a frame holds,
+        how the file is written and what makes it grow.
 
         Parameters
         ----------
@@ -1047,8 +1056,15 @@ class Scene(BuildableMixin, RBC):
 
             # Building the scene, its warmup step, visualizer, and recorders stay outside the rollout graph
             with torch.no_grad():
-                # reset state
-                self._reset()
+                # On a fresh reset the configuration invalidates the omitted warm starts. Sensors initialize their
+                # caches and sample their own calibration.
+                solvers = {
+                    type(system).__name__: system._boundary_items.save(initial=True)
+                    for system in (*self._sim.active_solvers, self._sim.coupler)
+                    if system.is_checkpointable
+                }
+                self._init_state = SimState(self, self._sim.cur_step_global, solvers)
+                self._restart()
 
                 gs.logger.info("Compiling simulation kernels...")
                 self._sim.step()
@@ -1060,8 +1076,7 @@ class Scene(BuildableMixin, RBC):
                         "manually following 'scene.build' and every call to 'scene.reset()', otherwise stepping will "
                         f"fail with: {e}"
                     )
-                self._sim.reset(self._init_state)
-                self._restart()
+                self._reset(self._init_state)
 
                 # visualizer
                 gs.logger.info("Building visualizer...")
@@ -1086,32 +1101,26 @@ class Scene(BuildableMixin, RBC):
         ----------
         state : SimState | None
             The state to reset the scene to. If None, the scene will be reset to its initial state.
-            If this is given, the scene's registerered initial state will be updated to this state.
+            A supplied state becomes the new initial state, including its warm starts and sensor readings.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
+        if state is not None and not isinstance(state, SimState):
+            gs.raise_exception("`state` must be a SimState object.")
+        self._sim._check_envs_idx(envs_idx)
         gs.logger.debug(f"Resetting Scene ~~~<{self._uid}>~~~.")
         # The recorders finish the run first: a reset of the whole scene records the state it leaves behind, and a file
         # rotated on reset ends with it.
         if envs_idx is None:
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
-        self._reset(state, envs_idx=envs_idx)
+        self._reset(self._init_state if state is None else state, envs_idx=envs_idx)
+        if state is not None:
+            self._init_state = state
 
-    def _reset(self, state: SimState | None = None, *, envs_idx: IndexType | None = None, keep_init: bool = False):
+    def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
-            if self._is_built:
-                if state is None:
-                    state = self._init_state
-                else:
-                    assert isinstance(state, SimState), "state must be a SimState object"
-                    # keep_init=True restores the state while leaving the registered init untouched, so a later bare
-                    # reset() still rewinds to the true initial state.
-                    if not keep_init:
-                        self._init_state = state
-                self._sim.reset(state, envs_idx)
-            else:
-                self._init_state = self._sim.get_state()
+            self._sim.reset(state, envs_idx)
             self._restart()
 
     def _restart(self, refresh_viewer=True):
@@ -1157,9 +1166,8 @@ class Scene(BuildableMixin, RBC):
         steps = self._sim.steps.clone()
         # The autograd nodes of the steps unroll the rollout within this backward pass (see genesis.grad.bridge).
         torch.autograd.backward(loss, *args, **kwargs)
-        # keep_init semantics: see _reset. Restoring the snapshot puts the physics back where the forward pass left
-        # it, and the clocks snapshotted above with it.
-        self._reset(snapshot, keep_init=True)
+        # Resume the same rollout without replacing the state registered by 'reset'
+        self._reset(snapshot)
         self._sim.steps.copy_(steps)
         return snapshot
 
@@ -1168,8 +1176,10 @@ class Scene(BuildableMixin, RBC):
         """
         Returns the current state of the scene, which 'reset' restores.
 
-        It holds what every solver steps from, as a copy outside of the autograd graph of a differentiable rollout. The
-        getters of the entities query the state with gradients.
+        This copy lives outside the autograd graph. It includes valid solver and coupler warm starts, delayed sensor
+        samples and the noise streams of checkpointable sensors. Reset restarts the clock in the selected environments
+        and keeps the current model parameters. Components with no checkpoint support run their usual reset.
+        Use a checkpoint to restore the clock and model too. For values with gradients, use the entity getters.
 
         Returns
         -------
@@ -1775,11 +1785,11 @@ class Scene(BuildableMixin, RBC):
         'export' leaves out.
         """
         # A scene holding what alters the simulation is rejected, since a file leaving it out would restore other
-        # physics. Everything else is left out with a warning: what observes or draws the simulation, and every
+        # physics. Everything else is left out with a warning: what draws the simulation outside sensors, and every
         # callback. Every solver holds the same force fields, so one solver names them all.
         rejected_kinds = Counter(type(emitter).__name__ for emitter in self._emitters)
         rejected_kinds.update(type(force_field).__name__ for force_field in self._sim.solvers[0]._added_force_fields)
-        omitted_kinds = Counter(type(sensor).__name__ for sensor in self.sensors)
+        omitted_kinds: Counter[str] = Counter()
         if self._visualizer is not None:
             omitted_kinds.update(type(camera).__name__ for camera in self._visualizer.cameras)
         if self._pre_step_callbacks:
@@ -1793,6 +1803,11 @@ class Scene(BuildableMixin, RBC):
         ]
         if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
             surfaces.append(self.options.renderer.env_surface)
+        surfaces += [
+            sensor.options.env_surface
+            for sensor in self.sensors
+            if isinstance(sensor.options, RaytracerCameraOptions) and sensor.options.env_surface is not None
+        ]
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
         # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a
         # scene was authored from.
@@ -1834,8 +1849,7 @@ class Scene(BuildableMixin, RBC):
 
         Left out of the file, with a warning:
 
-        - a camera
-        - a sensor
+        - a camera added through the visualizer
         - a callback Genesis calls at every step
         - a texture read from an HDR or EXR file
         - the visual vertices an entity was given at runtime
@@ -1919,6 +1933,12 @@ class Scene(BuildableMixin, RBC):
         # replaces.
         for desc in described.entities:
             scene._sim.add_entity(desc=desc)
+        for sensor_desc in described.sensors:
+            anchor = None if sensor_desc.anchor is None else sensor_desc.anchor.resolve(scene)
+            with namespace(scene._namespace):
+                sensor = scene._sim.add_sensor(sensor_desc.options, anchor)
+            if sensor.entity is not None:
+                sensor.entity._sensors.append(sensor)
         return scene
 
     @gs.assert_built
@@ -1927,8 +1947,8 @@ class Scene(BuildableMixin, RBC):
 
         The description travels by reference and the arrays as copies made where they live (see 'Solver.__getstate__'),
         so a save and a restore within one process cost one copy on the device. Pickling a scene reads this record,
-        and unpickling creates and builds the scene, then restores the record. What a description leaves out is left
-        out of a copy the same way, and reported as 'export' reports it.
+        and unpickling creates and builds the scene, then restores the record, preserving sensors as well as solvers.
+        What a description leaves out is left out of a copy the same way, and reported as 'export' reports it.
 
         Returns
         -------
@@ -1945,7 +1965,7 @@ class Scene(BuildableMixin, RBC):
 
     @gs.assert_built
     def save_checkpoint(self, path: str | os.PathLike) -> None:
-        """Write the whole state of this scene to a file, for 'load_checkpoint' to open a copy standing where it stands.
+        """Save a standalone debugging checkpoint for 'load_checkpoint' to open on any supported backend.
 
         The file holds the scene as 'export' writes it and every array of the simulation, scratch included, so the
         exact state of a failing run is kept for inspection. It is a trajectory file of one frame (see
@@ -2043,9 +2063,9 @@ class Scene(BuildableMixin, RBC):
 
         The scene must be built from the description the state was read from, with the same environment layout, since
         the arrays written back are the ones that build allocates. A state from another layout is rejected, and a state
-        from another build by the names of the arrays that differ. Everything around the state restarts as under
-        'reset': the autograd graph of the rollout, the sensors and the recorders forget the run that led here, and the
-        visualizer redraws, the interactive viewer when a refresh is due.
+        from another build by the names of the arrays that differ. Sensors are restored as recorded, caches and rings
+        included. Everything else restarts as under 'reset': the autograd graph of the rollout and the recorders forget
+        the run that led here, and the visualizer redraws (the interactive viewer when a refresh is due).
 
         Parameters
         ----------

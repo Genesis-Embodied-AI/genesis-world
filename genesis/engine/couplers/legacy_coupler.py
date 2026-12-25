@@ -25,8 +25,8 @@ from genesis.engine.solvers.mpm_solver import (
 from genesis.engine.solvers.particle_solver import (
     ParticlesInfo,
     ParticlesState,
-    func_add_particles_momentum,
-    func_get_particles_mean_vel,
+    func_add_particles_velocity,
+    func_get_particles_momentum,
 )
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
@@ -417,23 +417,32 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             np.meshgrid(*zip(self.sph_solver.boundary_lower, self.sph_solver.boundary_upper), indexing="ij"), axis=-1
         ).reshape(-1, 3)
         rigid_sph_geoms = []
+        links = self.rigid_solver.links
         for entity in self.rigid_solver.entities:
-            is_plane_beyond_domain = False
-            if isinstance(entity.morph, gs.morphs.Plane):
-                # The pose of the plane composes its offset, as the root link of the entity does
-                plane_pos, plane_quat = gu.transform_pos_quat_by_trans_quat(
-                    np.asarray(entity.morph.offset_pos),
-                    np.asarray(entity.morph.offset_quat),
-                    np.asarray(entity.morph.pos),
-                    np.asarray(entity.morph.quat),
-                )
-                normal = gu.transform_by_quat(np.asarray(entity.morph.normal), plane_quat)
-                corners_dist = (domain_corners - plane_pos) @ normal
-                is_plane_beyond_domain = corners_dist.min() > -self.sph_solver.support_radius
             for link in entity.links:
                 for geom in link.geoms:
-                    if geom.needs_coup and not (geom.type == gs.GEOM_TYPE.PLANE and is_plane_beyond_domain):
-                        rigid_sph_geoms.append(geom)
+                    if not geom.needs_coup:
+                        continue
+                    if geom.type == gs.GEOM_TYPE.PLANE and link.is_fixed:
+                        # This check precedes the rigid build. Compose the plane pose from the link descriptions.
+                        variant_links = None
+                        if link._variant_geom_ranges is not None:
+                            for variant, (start, end) in zip(entity.desc.variants[1:], link._variant_geom_ranges[1:]):
+                                if start <= geom.idx < end:
+                                    variant_links = variant.links
+                                    break
+                        pos, quat = geom.init_pos, geom.init_quat
+                        link_idx = link.idx
+                        while link_idx >= 0:
+                            ancestor = links[link_idx]
+                            desc = ancestor.desc if variant_links is None else variant_links[ancestor.idx_local]
+                            pos, quat = gu.transform_pos_quat_by_trans_quat(pos, quat, desc.pos, desc.quat)
+                            link_idx = ancestor.parent_idx
+                        normal = gu.transform_by_quat(geom.data[:3], quat)
+                        distances = np.dot(domain_corners - pos, normal)
+                        if distances.min() > -self.sph_solver.support_radius or distances.max() <= 0.0:
+                            continue
+                    rigid_sph_geoms.append(geom)
         return rigid_sph_geoms
 
     @property
@@ -483,7 +492,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if has_rigid_pbd:
             self.legacy_coupler_state.pbd_particles_attach_link_idx.fill(-1)
             self.legacy_coupler_state.pbd_particles_attach_local_pos.fill(0.0)
-        self.build_errno(self.n_envs_)
         self.register_errors(self.legacy_coupler_state.errno, {})
 
         # The cells of the MPM grid reach the particles of the hash grid cells they overlap, plus one on each side
@@ -553,8 +561,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         for geom in geoms:
             if geom.active_envs_mask is not None:
                 geoms_is_active[geom.idx] = tensor_to_array(geom.active_envs_mask)
-        geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)[0]
-        geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)[0]
+        geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
+        geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
         # The fixed geoms other than the planes may stand anywhere in each environment, so their triangles stay in the
         # frame of their geom (see 'fixed_tris_corners'). The planes take their segments apart.
         particle_size = self.sph_solver.particle_size
@@ -756,7 +764,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         ]
         for geom in geoms:
             if geom.type == gs.GEOM_TYPE.PLANE:
-                geom_pos, geom_quat = geoms_pos[geom.idx], geoms_quat[geom.idx]
+                # Each plane must be clipped in the frame of an environment where its variant is active.
+                if geom.active_envs_idx is not None and not len(geom.active_envs_idx):
+                    continue
+                i_env = 0 if geom.active_envs_idx is None else geom.active_envs_idx[0]
+                geom_pos, geom_quat = geoms_pos[i_env, geom.idx], geoms_quat[i_env, geom.idx]
                 normal = gu.transform_by_quat(geom.data[:3], geom_quat)
                 # The plane cuts the domain along the convex polygon through the points where it crosses the edges of
                 # the domain, fanned out in triangles from its first vertex by their angle about the normal of the plane
@@ -940,15 +952,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
         # The variants of a heterogeneous entity may start at other poses in the environments where they are active, so
         # each group of environments takes the poses of its first one
-        geoms_pos_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
-        geoms_quat_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
         tris_is_active, envs_tris_group = np.unique(geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True)
         for i_group, tris_is_active_group in enumerate(tris_is_active):
             i_env = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
             group_tris_verts_pos_world = gu.transform_by_trans_quat(
                 rigid_tris_verts_pos,
-                geoms_pos_envs[i_env, rigid_tris_geom_idx, None],
-                geoms_quat_envs[i_env, rigid_tris_geom_idx, None],
+                geoms_pos[i_env, rigid_tris_geom_idx, None],
+                geoms_quat[i_env, rigid_tris_geom_idx, None],
             )
             closed_tris_verts_pos = np.concatenate(
                 [fem_tris_verts_pos, group_tris_verts_pos_world[tris_is_active_group & rigid_tris_is_closed]]
@@ -1041,7 +1051,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.dyn_info.geoms,
                 self.rigid_solver.rigid_info,
                 self.rigid_solver.collider.sdf.sdf_info,
-                self.rigid_solver.collider.collider_config,
             )
 
     def couple(self) -> None:
@@ -1063,7 +1072,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.legacy_coupler_info,
                 self.mpm_solver.mpm_config,
                 self.legacy_coupler_config,
-                self.rigid_solver.collider.collider_config,
                 self.mpm_solver.force_fields,
                 is_backward=False,
             )
@@ -1096,7 +1104,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.dyn_info.geoms,
                 self.rigid_solver.rigid_info,
                 self.rigid_solver.collider.sdf.sdf_info,
-                self.rigid_solver.collider.collider_config,
             )
 
             # 1-way: animate particles by links, over the substep interval and no faster than the clamp allows.
@@ -1123,7 +1130,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 self.rigid_solver.collider.sdf.sdf_info,
                 self.legacy_coupler_info,
                 self.legacy_coupler_config,
-                self.rigid_solver.collider.collider_config,
             )
 
     @property
@@ -1168,7 +1174,6 @@ def func_rigid_geom_influence(
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
-    collider_config: qd.template(),
     skip_weak_normal: qd.template(),
 ):
     """
@@ -1188,9 +1193,7 @@ def func_rigid_geom_influence(
     if qd.static(skip_weak_normal):
         is_normal_needed = influence > legacy_coupler_info.INFLUENCE_MIN[None]
     if is_normal_needed:
-        normal_rigid = sdf.func_normal_world(
-            i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
-        )
+        normal_rigid = sdf.func_normal_world(i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info)
     return sd, influence, normal_rigid
 
 
@@ -1209,7 +1212,6 @@ def func_point_vel_after_collisions_with_rigid_geoms(
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     mpm_config: qd.template(),
-    collider_config: qd.template(),
     is_backward: qd.template(),
 ):
     """
@@ -1229,7 +1231,6 @@ def func_point_vel_after_collisions_with_rigid_geoms(
                 rigid_info,
                 sdf_info,
                 legacy_coupler_info,
-                collider_config,
                 skip_weak_normal=True,
             )
             if influence > legacy_coupler_info.INFLUENCE_MIN[None]:
@@ -1265,17 +1266,17 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     """
     Return the velocity of a cell of the MPM grid once it exchanged momentum with the particles of a solver it holds.
 
-    The cell takes the mean velocity of the sorted particles within a cube of half side `half_size` around its position
-    `pos`, and those that `particles_is_moved` selects take the opposite momentum (see 'func_add_particles_momentum').
-    A cell holding no particle keeps its velocity.
+    Exchange enough momentum to bring the cell and the particles to the same center-of-mass velocity.
+    Only particles that can receive the impulse contribute to the mass and momentum of the exchange.
     """
-    particles_vel_mean, n_particles = func_get_particles_mean_vel(i_b, pos, particles, hash_grid, half_size, n_cells)
-    if n_particles > 0:
-        dmv = mass * (vel - particles_vel_mean)
-        func_add_particles_momentum(
-            i_b, pos, dmv, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
-        )
-        vel = particles_vel_mean
+    particles_momentum, particles_mass = func_get_particles_momentum(
+        i_b, pos, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
+    )
+    if particles_mass > 0.0:
+        vel_mean = particles_momentum / particles_mass
+        dv = (vel - vel_mean) * (mass / (mass + particles_mass))
+        func_add_particles_velocity(i_b, pos, dv, particles_is_moved, particles, hash_grid, half_size, n_cells)
+        vel = vel_mean + dv
     return vel
 
 
@@ -1297,7 +1298,6 @@ def kernel_mpm_grid_update(
     legacy_coupler_info: LegacyCouplerInfo,
     mpm_config: qd.template(),
     legacy_coupler_config: qd.template(),
-    collider_config: qd.template(),
     force_fields: qd.template(),
     is_backward: qd.template(),
 ):
@@ -1339,7 +1339,6 @@ def kernel_mpm_grid_update(
                     sdf_info,
                     legacy_coupler_info,
                     mpm_config,
-                    collider_config,
                     is_backward,
                 )
 
@@ -1385,7 +1384,6 @@ def kernel_mpm_surface_to_particle(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """Update the normal of the rigid geoms each active MPM particle sees, as long as it stays on the same side."""
     for i_p, i_b in qd.ndrange(
@@ -1402,7 +1400,6 @@ def kernel_mpm_surface_to_particle(
                         geoms_info,
                         rigid_info,
                         sdf_info,
-                        collider_config,
                     )
                     # The normal is updated as long as the particle stays on the same side of the geom
                     if sdf_normal.dot(mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b]) >= 0:
@@ -1425,7 +1422,6 @@ def kernel_fem_surface_force(
     sdf_info: SDFInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     legacy_coupler_config: qd.template(),
-    collider_config: qd.template(),
 ):
     """Update the velocity of the surface vertices of the FEM entities by their collisions with the other solvers."""
     # TODO: all collisions are on vertices instead of surface and edge
@@ -1458,7 +1454,6 @@ def kernel_fem_surface_force(
                         rigid_info,
                         sdf_info,
                         legacy_coupler_info,
-                        collider_config,
                         skip_weak_normal=True,
                     )
                     if influence > legacy_coupler_info.INFLUENCE_MIN[None]:
@@ -1589,7 +1584,6 @@ def func_pbd_collide_with_rigid_geom(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """
     Push a sorted particle penetrating a rigid geom back to its surface, and apply the reaction to the geom.
@@ -1597,9 +1591,7 @@ def func_pbd_collide_with_rigid_geom(
     The particle takes the velocity of its displacement over the substep, friction left out.
     """
     sd = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
-    contact_normal = sdf.func_normal_world(
-        i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
-    )
+    contact_normal = sdf.func_normal_world(i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info)
     pos_proj = pos_world
     vel_proj = vel
     particle_radius = pbd_info.particle_size[None] / 2
@@ -1631,7 +1623,6 @@ def kernel_pbd_rigid_collide(
     geoms_info: GeomsInfo,
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
-    collider_config: qd.template(),
 ):
     """Collide the sorted active PBD particles with the rigid geoms that couple."""
     for i_p_, i_b in qd.ndrange(
@@ -1656,7 +1647,6 @@ def kernel_pbd_rigid_collide(
                         geoms_info,
                         rigid_info,
                         sdf_info,
-                        collider_config,
                     )
                     pbd_state.particles_reordered.pos[i_p_, i_b] = pos
                     pbd_state.particles_reordered.vel[i_p_, i_b] = vel
@@ -2178,7 +2168,7 @@ def func_segment_corners(
         if i_sg >= n_fem_segments:
             i_sg_ = i_sg - n_fem_segments
             i_g = sph_boundaries.rigid_segments_geom_idx[i_sg_]
-            is_active = sph_boundaries.geoms_is_active[i_g, i_b]
+            is_active = qd.cast(sph_boundaries.geoms_is_active[i_g, i_b], qd.u1)
             geom_pos, geom_quat = geoms_state.pos[i_g, i_b], geoms_state.quat[i_g, i_b]
             corners_local = sph_boundaries.rigid_segments_corners[i_sg_]
             for i_corner in qd.static(range(3)):
@@ -2698,7 +2688,7 @@ def func_project_on_bounds(
                 if weights_raw.min() >= 0.0 and weights_sum > 0.0:
                     weights = weights_raw / weights_sum
                     normals_mean = normals_aug @ weights
-                    normals_mean_norm = qd.Vector([normals_mean[0], normals_mean[1], normals_mean[2]]).norm()
+                    normals_mean_norm = normals_mean[:3].norm()
                     slack = qd.max(slack, weights.dot(bounds) - speed_max * normals_mean_norm)
     bounds_relaxed = bounds - slack * qd.Vector([1.0, 1.0, 1.0, 1.0], dt=gs.qd_float)
 
@@ -2909,7 +2899,7 @@ def kernel_sph_boundaries_impulse(
         is_wet = False
         if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
             i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
-            is_wet = sph_boundaries.segments_is_wet[i_sg, i_b]
+            is_wet = qd.cast(sph_boundaries.segments_is_wet[i_sg, i_b], qd.u1)
         # Only the wet segments take an impulse (see func_task_sum_boundaries)
         if is_wet:
             corners = qd.Matrix.zero(gs.qd_float, 3, 3)

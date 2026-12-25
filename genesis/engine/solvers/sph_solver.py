@@ -1,4 +1,5 @@
 import math
+import weakref
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, ClassVar
 
@@ -12,7 +13,7 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import SPHEntity
 from genesis.engine.entities.sph_entity import SPHEntityDescription
 from genesis.engine.materials import SPH
-from genesis.engine.state_change import StateChange
+from genesis.engine.state_change import ItemsMask, StateChange
 from genesis.options.solvers import SPHOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKind, eoa, field, is_opted_in, iter_data
@@ -26,7 +27,7 @@ from genesis.utils.geom import (
     func_hash_wrap_cell,
     hash_grid_sizes,
 )
-from genesis.utils.misc import get_gpu_core_count
+from genesis.utils.misc import assign_indexed_tensor, get_gpu_core_count, indices_to_mask, qd_to_torch
 from genesis.utils.simt import (
     BLOCK_LOG2_LANES,
     ExactSums,
@@ -49,22 +50,30 @@ DFSPH_ATOMIC = "dfsph_atomic"
 
 
 class SPHParticles(ParticlesState):
-    """
-    Runtime state of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
+    """State of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
 
-    `p` is the pressure, which the density solve of divergence-free smoothed particle hydrodynamics (DFSPH) carries over
-    from one substep to the next, `dfsph_factor` the factor of its divergence and density solves, and `dfsph_source`
-    their source term, the positive rate of change of the relative density in the divergence solve and the relative
-    density predicted at the end of the substep in the density solve.
+    The divergence-free SPH (DFSPH) density solve carries the pressure `p` from one substep to the next.
     """
 
-    # The substep computes them at the positions it starts from, which it moves afterward
-    acc: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
-    rho: qd.Tensor = field(float, kind=DataKind.SCRATCH)
-    p: qd.Tensor = field(float)
-    dfsph_factor: qd.Tensor = field(float, kind=DataKind.SCRATCH)
-    dfsph_source: qd.Tensor = field(float, kind=DataKind.SCRATCH)
+    p: qd.Tensor = field(float, kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,))
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
+
+
+class SPHSortedParticles(ParticlesState, kind=DataKind.SCRATCH):
+    """Particles in hash cell order for the current substep.
+
+    The divergence and density solves share the diagonal factor `dfsph_factor`. Their source `dfsph_source` is the
+    positive rate of change of the relative density for divergence and the predicted relative density at the end of
+    the substep for density.
+    """
+
+    # The substep computes these at the positions it starts from, which it moves afterward
+    acc: qd.Tensor = field((float, 3))
+    rho: qd.Tensor = field(float)
+    p: qd.Tensor = field(float)
+    dfsph_factor: qd.Tensor = field(float)
+    dfsph_source: qd.Tensor = field(float)
+    is_active: qd.Tensor = field(bool)
 
 
 class SPHParticlesInfo(ParticlesInfo):
@@ -143,7 +152,7 @@ class SPHState(Data, kind=DataKind.STATE):
     """
 
     particles: SPHParticles
-    particles_reordered: SPHParticles = field(kind=DataKind.SCRATCH)
+    particles_reordered: SPHSortedParticles
     # The gradient of the color field of the liquid at each sorted particle, the walls counted as liquid and every
     # particle at its rest volume, which points into the liquid across its free surface
     particles_normal_reordered: qd.Tensor = field((float, 3), shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
@@ -352,6 +361,41 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
         self._is_built = True
         self.changelog.register_arrays(self.data)
 
+        if self.is_active:
+            sph_state = self.sph_state
+            solver = weakref.proxy(self)
+
+            def reset_pressure(masks: tuple[ItemsMask, ...] | None) -> None:
+                # The pressure belongs to a particle's previous neighborhood. An edit leaves disconnected pools alone
+                if gs.use_zerocopy:
+                    pressure = qd_to_torch(sph_state.particles.p, transpose=True, copy=False)
+                for envs_idx, items in masks or ((None, None),):
+                    particles_idx = None
+                    if items:
+                        ((_, particles_idx),) = items
+                    if gs.use_zerocopy:
+                        mask = indices_to_mask(envs_idx, particles_idx, pair_rows=True)
+                        assign_indexed_tensor(pressure, mask, value=0.0)
+                    elif particles_idx is None:
+                        envs_mask = torch.zeros(solver.n_envs_, dtype=torch.bool, device=gs.device)
+                        assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), value=True)
+                        kernel_reset_pressure(envs_mask, sph_state)
+                    else:
+                        _, particles_idx, envs_idx = solver._sanitize_io_variables(
+                            None,
+                            particles_idx,
+                            solver.n_particles,
+                            "particles_idx",
+                            envs_idx if solver.n_envs else None,
+                            batched_idx=True,
+                            skip_allocation=True,
+                        )
+                        kernel_clear_particles_pressure(particles_idx, envs_idx, sph_state)
+                if gs.use_zerocopy and gs.backend == gs.metal:
+                    torch.mps.synchronize()
+
+            self.changelog.register_refresh(reset_pressure, track_item_indices=True)
+
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------
     # ------------------------------------------------------------------------------------
@@ -437,14 +481,6 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
         yield from iter_data(self, "sph_config")
 
     # ------------------------------------------------------------------------------------
-    # --------------------------------------- io -----------------------------------------
-    # ------------------------------------------------------------------------------------
-
-    def _reset_particles(self, particles_idx: torch.Tensor, envs_idx: torch.Tensor, reset_deformation: bool) -> None:
-        # The pressure that DFSPH carries over belongs to the neighborhood a particle leaves or joins
-        kernel_clear_particles_pressure(particles_idx, envs_idx, self.sph_state)
-
-    # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
     # ------------------------------------------------------------------------------------
 
@@ -508,14 +544,14 @@ def func_cubic_kernel_derivative(offset: qd.types.vector(3), support_radius: flo
 def func_cubic_kernel_radial_integral(dist: float, support_radius: float, w_norm: float):
     """Return the integral of the cubic spline smoothing kernel times r^2 from 0 to a distance."""
     dist_rel = qd.min(dist / support_radius, 1.0)
-    u_sq = dist_rel * dist_rel
+    u_sq = dist_rel**2
     u_cube = u_sq * dist_rel
     value = gs.qd_float(0.0)
     if dist_rel <= 0.5:
-        value = w_norm * (u_cube * u_cube - 1.2 * u_cube * u_sq + u_cube / 3.0)
+        value = w_norm * (u_cube**2 - 1.2 * u_cube * u_sq + u_cube / 3.0)
     else:
         value = w_norm * (0.5**6 - 1.2 * 0.5**5 + 0.5**3 / 3.0) + 2.0 * w_norm * (
-            (u_cube / 3.0 - 0.75 * u_sq * u_sq + 0.6 * u_cube * u_sq - u_cube * u_cube / 6.0)
+            (u_cube / 3.0 - 0.75 * u_sq**2 + 0.6 * u_cube * u_sq - u_cube**2 / 6.0)
             - (0.5**3 / 3.0 - 0.75 * 0.5**4 + 0.6 * 0.5**5 - 0.5**6 / 6.0)
         )
     return value * support_radius**3
@@ -568,9 +604,9 @@ def func_segment_volume(
     volume = gs.qd_float(0.0)
     volume_grad = qd.Vector.zero(gs.qd_float, 3)
     moment_gravity = qd.Vector.zero(gs.qd_float, 3)
-    corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-    corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-    corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+    corner_1 = corners[0, :]
+    corner_2 = corners[1, :]
+    corner_3 = corners[2, :]
     centroid = (corner_1 + corner_2 + corner_3) / 3.0
     if (centroid - pos).norm() < support_radius + extent:
         # The far field of the radial antiderivative is the solid angle of the segment, singular on the surface, which
@@ -602,28 +638,31 @@ def func_segment_volume(
 @qd.func
 def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), eps: float):
     """Return the distance from a point to a triangle."""
-    corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-    corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-    corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+    corner_1 = corners[0, :]
+    corner_2 = corners[1, :]
+    corner_3 = corners[2, :]
     area_normal = (corner_2 - corner_1).cross(corner_3 - corner_1)
-    normal = area_normal / qd.max(area_normal.norm(), eps)
-    pos_proj = pos - (pos - corner_1).dot(normal) * normal
+    area_normal_norm = area_normal.norm()
+    normal = area_normal / qd.max(area_normal_norm, eps)
+    signed_dist = (pos - corner_1).dot(normal)
+    pos_proj = pos - signed_dist * normal
     # The projection lies inside the triangle where it is on the inner side of its three edges, a degenerate triangle
     # having no inside
     is_inside = (
-        area_normal.norm() > eps
+        area_normal_norm > eps
         and (corner_2 - corner_1).cross(pos_proj - corner_1).dot(normal) >= 0.0
         and (corner_3 - corner_2).cross(pos_proj - corner_2).dot(normal) >= 0.0
         and (corner_1 - corner_3).cross(pos_proj - corner_3).dot(normal) >= 0.0
     )
-    dist = qd.abs((pos - corner_1).dot(normal))
+    dist = qd.abs(signed_dist)
     if not is_inside:
-        dist = gs.qd_float(1e9)
+        dist_sq = gs.qd_float(qd.math.inf)
         for i_edge in qd.static(range(3)):
-            end_1 = corner_1 if i_edge == 0 else (corner_2 if i_edge == 1 else corner_3)
-            end_2 = corner_2 if i_edge == 0 else (corner_3 if i_edge == 1 else corner_1)
-            t = qd.min(qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0)
-            dist = qd.min(dist, (pos - end_1 - t * (end_2 - end_1)).norm())
+            offset = pos - corners[i_edge, :]
+            edge = corners[(i_edge + 1) % 3, :] - corners[i_edge, :]
+            t = qd.math.clamp(offset.dot(edge) / qd.max(edge.norm_sqr(), 1e-30), 0.0, 1.0)
+            dist_sq = qd.min(dist_sq, (offset - t * edge).norm_sqr())
+        dist = qd.sqrt(dist_sq)
     return dist
 
 
@@ -789,18 +828,6 @@ def func_for_all_neighbors(
                     func_task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
 
 
-@qd.func
-def func_copy_particle(i_p_src: int, i_p_dst: int, i_b: int, particles_src: SPHParticles, particles_dst: SPHParticles):
-    """Copy the dynamic state of a particle onto a slot of the same environment, its activity aside."""
-    particles_dst.pos[i_p_dst, i_b] = particles_src.pos[i_p_src, i_b]
-    particles_dst.vel[i_p_dst, i_b] = particles_src.vel[i_p_src, i_b]
-    particles_dst.acc[i_p_dst, i_b] = particles_src.acc[i_p_src, i_b]
-    particles_dst.rho[i_p_dst, i_b] = particles_src.rho[i_p_src, i_b]
-    particles_dst.p[i_p_dst, i_b] = particles_src.p[i_p_src, i_b]
-    particles_dst.dfsph_factor[i_p_dst, i_b] = particles_src.dfsph_factor[i_p_src, i_b]
-    particles_dst.dfsph_source[i_p_dst, i_b] = particles_src.dfsph_source[i_p_src, i_b]
-
-
 @qd.kernel(fastcache=True)
 def kernel_reorder_particles(sph_state: SPHState):
     """Sort the particles by the cell of the hash grid they lie in, into the copies the substep runs on."""
@@ -814,7 +841,9 @@ def kernel_reorder_particles(sph_state: SPHState):
         sph_state.particles_reordered.is_active[i_p_, i_b] = is_active
         if is_active:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            func_copy_particle(i_p, i_p_, i_b, sph_state.particles, sph_state.particles_reordered)
+            sph_state.particles_reordered.pos[i_p_, i_b] = sph_state.particles.pos[i_p, i_b]
+            sph_state.particles_reordered.vel[i_p_, i_b] = sph_state.particles.vel[i_p, i_b]
+            sph_state.particles_reordered.p[i_p_, i_b] = sph_state.particles.p[i_p, i_b]
 
 
 @qd.kernel(fastcache=True)
@@ -825,7 +854,9 @@ def kernel_copy_from_reordered(sph_state: SPHState):
     ):
         if sph_state.particles_reordered.is_active[i_p_, i_b]:
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            func_copy_particle(i_p_, i_p, i_b, sph_state.particles_reordered, sph_state.particles)
+            sph_state.particles.pos[i_p, i_b] = sph_state.particles_reordered.pos[i_p_, i_b]
+            sph_state.particles.vel[i_p, i_b] = sph_state.particles_reordered.vel[i_p_, i_b]
+            sph_state.particles.p[i_p, i_b] = sph_state.particles_reordered.p[i_p_, i_b]
 
 
 @qd.func
@@ -1432,4 +1463,11 @@ def kernel_clear_particles_pressure(
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values' in base_solver.py
         if i_p >= 0:
+            sph_state.particles.p[i_p, i_b] = 0.0
+
+
+@qd.kernel(fastcache=True)
+def kernel_reset_pressure(envs_mask: qd.types.ndarray(), sph_state: SPHState):
+    for i_p, i_b in qd.ndrange(*sph_state.particles.p.shape, axes=qd.static(eoa(sph_state.particles.p))):
+        if envs_mask[i_b]:
             sph_state.particles.p[i_p, i_b] = 0.0

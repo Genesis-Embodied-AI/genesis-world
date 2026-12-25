@@ -17,6 +17,7 @@ from genesis.typing import (
     Vec3FType,
 )
 
+from ..surfaces import Surface
 from ..vis import FisheyeLens
 from .options import KinematicSensorOptionsMixin
 
@@ -153,10 +154,15 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
     aperture: PositiveFloat = 2.8
     focal_len: PositiveFloat = 0.05
     focus_dist: PositiveFloat = 3.0
-    env_surface: Any = None  # gs.surfaces.Surface
+    env_surface: Surface | None = None
     env_radius: PositiveFloat = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if self.env_surface is not None:
+            self.env_surface.update_texture()
 
 
 class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"]):

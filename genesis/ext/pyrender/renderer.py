@@ -819,9 +819,6 @@ class Renderer:
             # The floor alone samples the mirror image of the scene (see REFLECTIVE_FLOOR in mesh.frag)
             if flags & RenderFlags.REFLECTIVE_FLOOR and primitive.is_floor:
                 defines["REFLECTIVE_FLOOR"] = 1
-            if primitive.double_sided:
-                geometry_shader = "mesh_double_sided.geom"
-                defines["DOUBLE_SIDED"] = 1
         # A primitive without normals is left out of the pass drawing them, and takes the program of a depth pass
         elif (
             program_flags & (ProgramFlags.VERTEX_NORMALS | ProgramFlags.FACE_NORMALS)
@@ -836,15 +833,9 @@ class Renderer:
         elif flags & RenderFlags.NORMAL:
             vertex_shader = "mesh_normal.vert"
             fragment_shader = "mesh_normal.frag"
-            if primitive.double_sided:
-                geometry_shader = "mesh_normal_double_sided.geom"
-                defines["DOUBLE_SIDED"] = 1
         elif flags & RenderFlags.SEG:
             vertex_shader = "segmentation.vert"
             fragment_shader = "segmentation.frag"
-            if primitive.double_sided:
-                geometry_shader = "segmentation_double_sided.geom"
-                defines["DOUBLE_SIDED"] = 1
         else:
             vertex_shader = "mesh_depth.vert"
             fragment_shader = "mesh_depth.frag"
@@ -863,7 +854,10 @@ class Renderer:
                 if material.base_color_texture.data_format == GL_HALF_FLOAT:
                     base_color_defines["BASE_COLOR_TEX_LINEAR"] = 1
         if program_flags & (ProgramFlags.SHADOW | ProgramFlags.POINT_SHADOW):
-            if primitive.is_transparent or "BASE_COLOR_TEX_ARRAY" in base_color_defines:
+            if primitive.is_transparent or (
+                "BASE_COLOR_TEX_ARRAY" in base_color_defines
+                and material.base_color_texture.source_channels == TexChannels.RGBA
+            ):
                 defines["TRANSPARENT_SHADOW"] = 1
                 defines.update(base_color_defines)
                 if program_flags & ProgramFlags.TRANSMITTANCE:

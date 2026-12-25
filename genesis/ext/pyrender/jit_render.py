@@ -57,8 +57,6 @@ class PlacedGroup(NamedTuple):
 
     idx: np.ndarray
     """The indices of the primitives of the group."""
-    n_instances: int
-    """The number of instances of each primitive of the group."""
     rows: np.ndarray
     """The rows of the transforms of the instances of each primitive of the group (see 'JITRenderer.instances_pose')."""
 
@@ -74,6 +72,7 @@ def load_const(const_name):
 
 
 GL_TRUE = load_const("GL_TRUE")
+GL_FALSE = load_const("GL_FALSE")
 GL_TEXTURE0 = load_const("GL_TEXTURE0")
 GL_TEXTURE_2D = load_const("GL_TEXTURE_2D")
 GL_TEXTURE_2D_ARRAY = load_const("GL_TEXTURE_2D_ARRAY")
@@ -88,6 +87,8 @@ GL_LINE = load_const("GL_LINE")
 GL_FILL = load_const("GL_FILL")
 GL_POLYGON_OFFSET_LINE = load_const("GL_POLYGON_OFFSET_LINE")
 GL_CULL_FACE = load_const("GL_CULL_FACE")
+GL_CW = load_const("GL_CW")
+GL_CCW = load_const("GL_CCW")
 GL_BACK = load_const("GL_BACK")
 GL_FRONT = load_const("GL_FRONT")
 GL_PROGRAM_POINT_SIZE = load_const("GL_PROGRAM_POINT_SIZE")
@@ -100,6 +101,7 @@ GL_ARRAY_BUFFER = load_const("GL_ARRAY_BUFFER")
 GL_STREAM_DRAW = load_const("GL_STREAM_DRAW")
 
 RenderFlags_DEPTH_ONLY = RenderFlags.DEPTH_ONLY
+RenderFlags_RET_DEPTH = RenderFlags.RET_DEPTH
 RenderFlags_SEG = RenderFlags.SEG
 RenderFlags_FLIP_WIREFRAME = RenderFlags.FLIP_WIREFRAME
 RenderFlags_ALL_WIREFRAME = RenderFlags.ALL_WIREFRAME
@@ -458,16 +460,9 @@ class JITRenderer:
         self.reflection_mat = np.identity(4, np.float32)
 
     def _update_instances(self):
-        """Refresh what follows the instance transforms: the centre of each placed primitive per environment (see
-        'set_primitive') and the bounds its instances cover."""
-        for idx, n_instances, rows in self._placed_groups:
+        """Refresh the bounds that the instances of each placed primitive cover."""
+        for idx, rows in self._placed_groups:
             poses = self.instances_pose[rows].swapaxes(-1, -2)
-            centres = np.einsum("kenj,kj->ken", poses[:, :, :3, :3], self.centroid_geom[idx]) + poses[:, :, :3, 3]
-            if n_instances == 1:
-                # A lone instance places the primitive in every environment, so its centre is the centre for all of them
-                self.centroid_local[idx] = centres
-            else:
-                self.centroid_local[idx, :n_instances] = centres
             self.instance_bounds[idx] = transform_box(self.bounds_geom[idx], poses)
 
     def update(self):
@@ -749,6 +744,7 @@ class JITRenderer:
         self.is_marker = np.zeros(n, np.bool_)
         # A heterogeneous variant, drawn in the environments it is active in alone (see 'env_active')
         self.is_env_filtered = np.zeros(n, np.bool_)
+        self.is_double_sided = np.zeros(n, np.bool_)
         self.is_transmissive = np.zeros(n, np.bool_)
         self.mode = np.zeros(n, np.int32)
         self.n_instances = np.zeros(n, np.int32)
@@ -763,19 +759,6 @@ class JITRenderer:
         # GL buffer of the instance tints of a primitive carrying them, 0 otherwise (see Primitive.inst_tints)
         self.inst_tint_buffer_id = np.zeros(n, np.int32)
         self.inst_attr_start = np.zeros(n, np.int32)
-        # Centre of each primitive in the frame of its node, per environment. Sorting on it rather than on the node
-        # origin places a mesh where its geometry actually is, which is what decides whether it occludes another one.
-        # Sized by the primitives drawn one instance per environment, since those are the only ones whose centre
-        # depends on the environment. 'n_env' spans every instance of every primitive, particles included, which for
-        # three coordinates apiece would be far more than what tracking a centre per environment needs.
-        # An instance set may be empty, and such a primitive is still drawn, so it may not shrink the axis to nothing
-        n_env_instanced = max(
-            (len(p.poses) for p in primitive_list if p.poses is not None and p.is_env_instanced and len(p.poses)),
-            default=1,
-        )
-        self.centroid_local = np.zeros((n, n_env_instanced, 3), np.float32)
-        # Centre of the bare geometry, which the instance transforms are applied to whenever they move
-        self.centroid_geom = np.zeros((n, 3), np.float32)
         self.is_instance_placed = np.zeros(n, np.bool_)
         # Per primitive: the bounds of the bare geometry, the bounds its instances cover, the range of the offsets the
         # grid pass moves them by, and whether it is a floor. The scene bounds count a floor by its centre alone
@@ -802,26 +785,20 @@ class JITRenderer:
                 self._add_primitive_to_context(primitive)
             self.vao_id[i] = primitive._vaid
             self.pose[i] = self._scene.get_pose(node_list[i])
-            # An instance transform is what places a primitive, and it moves with the simulation, so the centre has to
-            # go through it and be refreshed. That holds for the lone instance shared by every environment just as much
-            # as for one instance per environment. A cloud of instances sharing a primitive - particles - has no single
-            # centre to be sorted on, so it keeps the centre of the mesh itself.
+            # Update single placements and per-environment placements together. A cloud of instances (particles)
+            # updates its bounds with its poses in 'update_poses'.
             self.is_instance_placed[i] = primitive.poses is not None and (
                 len(primitive.poses) == 1 or primitive.is_env_instanced
             )
-            # A primitive without a single vertex keeps the zero centre and bounds it was allocated with, rather than
-            # reducing over an empty axis
+            # A primitive without vertices keeps its zero bounds.
             positions = primitive.positions
             if len(positions):
                 self.bounds_geom[i, 0] = positions.min(axis=0)
                 self.bounds_geom[i, 1] = positions.max(axis=0)
-                self.centroid_geom[i] = 0.5 * (self.bounds_geom[i, 0] + self.bounds_geom[i, 1])
             self.is_floor[i] = primitive.is_floor
             self.is_env_instanced[i] = primitive.is_env_instanced
             if primitive.env_idx is not None:
                 self.env_row[i] = primitive.env_idx
-            if not self.is_instance_placed[i]:
-                self.centroid_local[i] = primitive.centroid
             # The bounds the instances cover, refreshed with the instance transforms afterwards (see 'update_poses')
             if primitive.poses is not None and len(primitive.poses):
                 poses = primitive.poses
@@ -847,8 +824,9 @@ class JITRenderer:
             self.is_blended[i] = material.is_blended
             self.is_wireframe[i] = material.wireframe
             self.is_reflective_floor[i] = primitive.is_floor and not has_floor
-            self.is_transparent[i] = node_list[i].mesh.is_transparent
+            self.is_transparent[i] = primitive.is_transparent
             self.is_marker[i] = node_list[i].mesh.is_marker
+            self.is_double_sided[i] = primitive.double_sided
             self.is_transmissive[i] = material.is_transmissive
             self.views[i] = node_list[i].mesh.views
             # A pass drawing one environment draws the instance of that environment of a per-environment instanced
@@ -914,7 +892,7 @@ class JITRenderer:
         for i in np.flatnonzero(self.is_instance_placed):
             n_instances_placed.setdefault(len(primitive_list[i].poses), []).append(i)
         self._placed_groups = [
-            PlacedGroup(np.array(idx), n_instances, self.instances_start[idx, np.newaxis] + np.arange(n_instances))
+            PlacedGroup(np.array(idx), self.instances_start[idx, np.newaxis] + np.arange(n_instances))
             for n_instances, idx in n_instances_placed.items()
             if n_instances > 0
         ]
@@ -1057,6 +1035,8 @@ class JITRenderer:
                 nb.boolean[:],
                 nb.boolean[:],
                 nb.boolean[:],
+                nb.boolean[:],
+                nb.boolean[:],
                 nb.int32[:],
                 nb.int32[:],
                 nb.int32[:],
@@ -1085,6 +1065,7 @@ class JITRenderer:
                 nb.int32[:],
                 nb.int32[:],
                 nb.boolean[:, :],
+                nb.int32,
                 nb.int32[:],
                 nb.float32,
                 nb.int32,
@@ -1117,6 +1098,8 @@ class JITRenderer:
             is_marker,
             is_env_filtered,
             is_transmissive,
+            is_double_sided,
+            is_transparent,
             mode,
             n_instances,
             n_indices,
@@ -1145,6 +1128,7 @@ class JITRenderer:
             inst_tint_buffer_id,
             inst_attr_start,
             env_active,
+            n_transparent,
             draw_order,
             env_offset_scale,
             debug_view,
@@ -1167,11 +1151,24 @@ class JITRenderer:
             gl.glActiveTexture(GL_TEXTURE0)
             gl.glBindTexture(GL_TEXTURE_2D, placeholder_tex[0])
 
-            det_reflection = np.linalg.det(reflection_mat)
+            # A reflection reverses winding. Keep culling and gl_FrontFacing consistent in the mirror.
+            is_reflected = np.linalg.det(reflection_mat) < 0
+            if is_reflected:
+                gl.glFrontFace(GL_CW)
             last_pid = -1
             lighting_texture = 0
 
-            for i_p in draw_order:
+            # A single depth per draw cannot order nested surfaces. Test translucent faces against opaque depth and
+            # defer their own depth writes until all colours have blended.
+            if not is_shaded or n_transparent < 2:
+                n_transparent = 0
+            n_color = len(draw_order)
+            n_depth = n_transparent if flags & RenderFlags_RET_DEPTH or debug_view else 0
+            for i_draw in range(n_color + n_depth):
+                if i_draw == n_color:
+                    gl.glDepthMask(GL_TRUE)
+                    gl.glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE)
+                i_p = draw_order[i_draw if i_draw < n_color else i_draw - n_depth]
                 # Only render markers on the main graphical window, while skipping plane-reflection. A primitive this
                 # pass hides has no index to draw, and its state setup costs the driver as much as a draw.
                 if (
@@ -1182,6 +1179,17 @@ class JITRenderer:
                         and (not is_rgba or (flags & RenderFlags_OFFSCREEN and _DISABLE_OFFSCREEN_MARKERS))
                     )
                 ):
+                    continue
+
+                is_wireframe_drawn = is_wireframe[i_p] and not flags & RenderFlags_ALL_SOLID
+                if flags & RenderFlags_FLIP_WIREFRAME:
+                    is_wireframe_drawn = not is_wireframe_drawn
+                is_wireframe_drawn = is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME
+
+                # Shared wireframe edges need depth writes so adjacent triangles blend each edge only once.
+                if n_color - n_transparent <= i_draw < n_color:
+                    gl.glDepthMask(GL_TRUE if is_wireframe_drawn else GL_FALSE)
+                elif i_draw >= n_color and is_wireframe_drawn:
                     continue
 
                 pid = program_id[i_p]
@@ -1272,10 +1280,7 @@ class JITRenderer:
                     else:
                         gl.glDisable(GL_BLEND)
 
-                    is_wireframe_drawn = is_wireframe[i_p] and not flags & RenderFlags_ALL_SOLID
-                    if flags & RenderFlags_FLIP_WIREFRAME:
-                        is_wireframe_drawn = not is_wireframe_drawn
-                    if is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME:
+                    if is_wireframe_drawn:
                         gl.glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                         # The edges are pulled toward the camera, so that edges drawn over the faces of the same mesh
                         # win the depth test against them rather than fighting it
@@ -1288,8 +1293,6 @@ class JITRenderer:
                     gl.glDisable(GL_BLEND)
                     gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
                     gl.glDisable(GL_POLYGON_OFFSET_LINE)
-                gl.glEnable(GL_CULL_FACE)
-                gl.glCullFace(GL_BACK if det_reflection > 0 else GL_FRONT)
 
                 gl.glDisable(GL_PROGRAM_POINT_SIZE)
 
@@ -1305,13 +1308,16 @@ class JITRenderer:
                 if is_layer_set and env_idx >= 0:
                     set_texture_layers(uniforms_loc[i_p], tex_flags[i_p], texture_layers[i_layers, env_idx], gl)
 
-                # A single-sided transmissive surface is drawn twice, back faces first and front faces over them, so
-                # that the far side of a glass or of a body of water shows through its near side
-                n_face_passes = 2 if is_rgba and is_transmissive[i_p] else 1
-                for i_face_pass in range(n_face_passes):
-                    if n_face_passes == 2:
-                        is_front_culled = (i_face_pass == 0) == (det_reflection > 0)
-                        gl.glCullFace(GL_FRONT if is_front_culled else GL_BACK)
+                # Blend the far wall before the near one. Emitting both windings per triangle instead makes
+                # a translucent shell's color depend on which triangle the mesh happens to list first.
+                draw_both = is_double_sided[i_p] or (is_rgba and is_transmissive[i_p])
+                separate_faces = draw_both and is_shaded and is_transparent[i_p] and i_draw < n_color
+                if draw_both and not separate_faces:
+                    gl.glDisable(GL_CULL_FACE)
+                else:
+                    gl.glEnable(GL_CULL_FACE)
+                for i_face_pass in range(2 if separate_faces else 1):
+                    gl.glCullFace(GL_FRONT if separate_faces and i_face_pass == 0 else GL_BACK)
                     if (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:
                         # Combined draw-all of a heterogeneous variant: draw only the environments it is active in,
                         # otherwise the variant would be drawn in every environment's instance. A primitive sampling a
@@ -1350,6 +1356,12 @@ class JITRenderer:
                         )
 
                 gl.glBindVertexArray(0)
+            if is_reflected:
+                gl.glFrontFace(GL_CCW)
+            if n_depth:
+                gl.glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE)
+            elif n_transparent:
+                gl.glDepthMask(GL_TRUE)
             gl.glUseProgram(0)
             gl.glFlush()
 
@@ -1631,20 +1643,29 @@ class JITRenderer:
         n_indices_hidden = self.n_indices[is_hidden].copy()
         self.n_indices[is_hidden] = 0
 
-        # Opaque primitives are drawn nearest first, so that the depth test rejects what they hide as early as
-        # possible, and transparent ones farthest first, the only order their blending is correct in. Both are keyed on
-        # the depth of the primitive's centre along the view axis, which is what decides which lies behind the other.
-        # Computed here rather than once and for all, so it follows the camera of this pass and of this environment.
-        centres_local = self.centroid_local[:, min(max(env_idx, 0), self.centroid_local.shape[1] - 1)]
-        centroids = np.einsum("nij,nj->ni", self.pose[:, :3, :3], centres_local) + self.pose[:, :3, 3]
         # The floor pass mirrors the scene through the view matrix itself, so that every pass positions its vertices
         # with the same expression (see 'invariant' in mesh.vert). The mirror reverses which of two meshes lies behind
         # the other, so the depth row carries it too.
         V = V @ reflection_mat
-        view_row = V[2]
-        depths = centroids @ view_row[:3] + view_row[3]
-        # Depth along the view axis grows towards the viewer, so ascending depth is farthest first
-        draw_order = np.lexsort((np.where(self.is_transparent, depths, -depths), self.is_transparent)).astype(np.int32)
+        # A long surface can lie behind another primitive even when its centre is nearer the camera, as for a
+        # floor under a box. Sort translucent primitives by their farthest bound. Negating the view axis sorts
+        # opaque ones nearest first for early depth rejection. Intersecting surfaces still share one key per draw.
+        if env_idx < 0:
+            depths = self.corners[int(not is_env_pass(flags))] @ V[2, :3]
+            depths[~self.is_transparent] *= -1
+            sort_depth = depths.min(axis=1)
+        else:
+            # Project the bounds of this environment's instance alone. Instance poses are transposed for OpenGL.
+            view_rows = V[2] @ self.pose
+            placed = self.is_env_instanced & (self.n_instances > 1)
+            rows = self.instances_start[:-1][placed] + env_idx
+            view_rows[placed] = np.einsum("nij,nj->ni", self.instances_pose[rows], view_rows[placed])
+            bounds = np.where(placed[:, None, None], self.bounds_geom, self.instance_bounds)
+            view_rows[~self.is_transparent] *= -1
+            axes = view_rows[:, :3]
+            corner = np.where(axes >= 0, bounds[:, 0], bounds[:, 1])
+            sort_depth = np.einsum("ij,ij->i", axes, corner) + view_rows[:, 3]
+        draw_order = np.lexsort((sort_depth, self.is_transparent)).astype(np.int32)
 
         with self._culled(env_idx, P @ V, not is_env_pass(flags)):
             self._forward_pass(
@@ -1665,6 +1686,8 @@ class JITRenderer:
                 self.is_marker,
                 self.is_env_filtered,
                 self.is_transmissive,
+                self.is_double_sided,
+                self.is_transparent,
                 self.mode,
                 self.n_instances,
                 self.n_indices,
@@ -1693,6 +1716,7 @@ class JITRenderer:
                 self.inst_tint_buffer_id,
                 self.inst_attr_start,
                 self.env_active,
+                0 if markers_only else np.count_nonzero(self.is_transparent),
                 draw_order,
                 0.0 if is_env_pass(flags) else 1.0,
                 int(self.view == ViewFlags.DEBUG),
@@ -1771,13 +1795,12 @@ class JITRenderer:
         primitives : iterable of Primitive
             The primitives whose layers changed. Those that this renderer does not draw are skipped.
         """
-        meshes = set()
         is_shadow_changed = False
         for primitive in primitives:
             i = self._primitive_index.get(primitive)
             if i is not None:
                 self.texture_layers[self.texture_layers_idx[i]] = primitive.texture_layers
-                meshes.add(self.node_list[i].mesh)
+                self.is_transparent[i] = primitive.is_transparent
                 if self.tex_flags[i] & (TexFlags.BASE_COLOR << 8):
                     is_shadow_changed = True
         # The shadow of a base color texture array follows the layers shown (see TRANSPARENT_SHADOW in renderer.py),
@@ -1785,14 +1808,6 @@ class JITRenderer:
         if is_shadow_changed:
             for light_node in self._scene.light_nodes:
                 light_node.light.shadow_map_revision = None
-        # The alpha of the layers shown decides whether a mesh is drawn with the transparent ones, a flag that every
-        # primitive of the mesh carries. It is evaluated once per mesh, since it reads every primitive of the mesh.
-        for mesh in meshes:
-            is_transparent = mesh.is_transparent
-            for mesh_primitive in mesh.primitives:
-                i_p = self._primitive_index.get(mesh_primitive)
-                if i_p is not None:
-                    self.is_transparent[i_p] = is_transparent
 
     def update_buffer(self, primitives, buffer_name, data):
         """Queue the update of one vertex buffer of several primitives, flushed during the next render pass.
@@ -1817,10 +1832,8 @@ class JITRenderer:
             if i is not None and len(primitive_data) and buffer_name == "pos":
                 self.bounds_geom[i, 0] = primitive_data.min(axis=0)
                 self.bounds_geom[i, 1] = primitive_data.max(axis=0)
-                self.centroid_geom[i] = 0.5 * (self.bounds_geom[i, 0] + self.bounds_geom[i, 1])
                 # The bounds of the instances follow the new box. A placed primitive refreshes them in bulk.
                 if not self.is_instance_placed[i]:
-                    self.centroid_local[i] = self.centroid_geom[i]
                     instance_poses = primitive.poses
                     if instance_poses is None or not len(instance_poses):
                         instance_poses = np.eye(4, dtype=np.float32)[np.newaxis]

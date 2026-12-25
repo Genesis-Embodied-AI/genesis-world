@@ -80,6 +80,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
 
     # After build, all cells at base temperature
     assert_allclose(sensor.read_ground_truth(), BASE_TEMP, tol=tol)
+    assert_allclose(sensor.read(), BASE_TEMP, tol=tol)
 
     # Hot box on center
     hot_box.set_pos((0.0, 0.0, PLATFORM_SIZE + BOX_SIZE / 2))
@@ -98,6 +99,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
     # Reset: exactly base temperature everywhere
     scene.reset()
     assert_allclose(sensor.read_ground_truth(), BASE_TEMP, tol=tol)
+    assert_allclose(sensor.read(), BASE_TEMP, tol=tol)
 
     # Cold box on center
     hot_box.set_pos(FAR_POS)
@@ -183,10 +185,95 @@ def test_grid_link_heat_exchange(show_viewer, tol, n_envs):
     for _ in range(100):
         scene.step()
 
-    assert_equal(sensor1.link_temperatures, sensor2.link_temperatures)
-
+    link_temps = sensor1.link_temperatures
     assert (link_temps[..., hot_box.base_link_idx] < HOT_BASE - 1.0).all(), "Hot box link should have cooled"
     assert (link_temps[..., cold_box.base_link_idx] > COLD_BASE + 1.0).all(), "Cold box link should have heated up"
 
     assert_allclose(torch.mean(sensor1.read()), link_temps[..., hot_box.base_link_idx], tol=2e-2)
     assert_allclose(torch.mean(sensor2.read()), link_temps[..., cold_box.base_link_idx], tol=2e-2)
+
+    # Reset restores both per-link temperatures and sensor grids to their material base temperatures
+    scene.reset()
+    link_temps_reset = sensor1.link_temperatures
+    assert_equal(link_temps_reset[..., hot_box.base_link_idx], HOT_BASE)
+    assert_equal(link_temps_reset[..., cold_box.base_link_idx], COLD_BASE)
+    assert_equal(sensor1.read(), HOT_BASE)
+    assert_equal(sensor2.read(), COLD_BASE)
+
+
+@pytest.mark.required
+def test_insulated_heat_diffusion(show_viewer, tol):
+    DT = 0.01
+    SIZE = (0.24, 0.2, 0.12)
+    MATERIAL = gs.sensors.TemperatureProperties(
+        base_temperature=0.0,
+        conductivity=100.0,
+        density=1000.0,
+        specific_heat=1.0,
+        emissivity=0.0,
+    )
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.25, -0.5, 0.72),
+            camera_lookat=(0.25, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    # The same heat flux raises a full-depth cell by one degree and a half-depth cell by two.
+    flux = SIZE[2] * MATERIAL.density * MATERIAL.specific_heat / DT
+    uniform_flux = (((flux,),),)
+    checkerboard = (((flux, 0.0), (0.0, flux)), ((0.0, flux), (flux, 0.0)))
+    stripes = (((2 * flux,), (flux,), (0.0,)),) * 3
+    grids = (((1, 1, 1), uniform_flux), ((2, 2, 2), checkerboard), ((3, 3, 1), stripes))
+    sensors = []
+    for i_box, (shape, heat) in enumerate(grids):
+        # Show the cells alone. Their top faces coincide with the box and would flicker.
+        box = scene.add_entity(
+            spec=gs.entities.Rigid(
+                morph=gs.morphs.Box(
+                    pos=(0.25 * i_box, 0.0, 0.0),
+                    size=SIZE,
+                    visualization=False,
+                ),
+                vis=gs.options.EntityVisOptions(
+                    debug=False,
+                ),
+            ),
+        )
+        sensors.append(
+            box.add_sensor(
+                gs.sensors.TemperatureGrid(
+                    default_properties=MATERIAL,
+                    convection_coefficient=0.0,
+                    grid_size=shape,
+                    heat_generation=heat,
+                    draw_debug=show_viewer,
+                    debug_temperature_range=(0.0, 4.0),
+                )
+            )
+        )
+    scene.build(n_envs=2)
+
+    # Each source adds one degree on average. Only the spatial variation diffuses between pulses.
+    scene.step()
+    scene.step()
+    uniform, patterned, thin = sensors
+    assert_allclose(uniform.read_ground_truth(), 2.0, tol=tol)
+    kx_sq, ky_sq, kz_sq = ((torch.pi / length) ** 2 for length in SIZE)
+    alpha = MATERIAL.conductivity / (MATERIAL.density * MATERIAL.specific_heat)
+    amplitude = 1.0 + 1.0 / (1.0 + DT * alpha * (kx_sq + ky_sq + kz_sq))
+    temperatures = patterned.read_ground_truth()
+    assert_allclose(temperatures.mean(dim=(1, 2, 3)), 2.0, tol=tol)
+    assert_allclose(temperatures[:, 0, 0, 0], 2.0 + amplitude, tol=tol)
+    assert_allclose(temperatures[:, 0, 0, 1], 2.0 - amplitude, tol=tol)
+
+    # The thin grid samples the first cosine mode along y at three cell centers, with no variation along x.
+    amplitude_y = 1.0 + 1.0 / (1.0 + DT * alpha * ky_sq)
+    assert_allclose(thin.read_ground_truth()[..., 0], (2.0 + amplitude_y, 2.0, 2.0 - amplitude_y), tol=tol)

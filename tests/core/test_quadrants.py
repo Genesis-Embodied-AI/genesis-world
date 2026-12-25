@@ -118,9 +118,9 @@ def gs_static_child(args: list[str]):
 
     scene.step()
     assert qd_to_numpy(scene.rigid_solver.collider.collider_state.n_contacts) == args.expected_num_contacts
-    assert kernel_detection._primal.src_ll_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
-    assert kernel_detection._primal.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
-    assert kernel_detection._primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_validated == args.expected_src_ll_cache_hit
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
 
     sys.exit(RET_SUCCESS)
 
@@ -214,8 +214,8 @@ def gs_num_envs_child(args: list[str]):
 
     for kernel in (kernel_substep_dynamics, kernel_detection):
         assert kernel._primal.fe_ll_cache_observations.cache_hit == args.expected_fe_ll_cache_hit
-        assert kernel._primal.src_ll_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
-        assert kernel._primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+        assert kernel._primal.src_keyed_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
+        assert kernel._primal.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
 
     sys.exit(RET_SUCCESS)
 
@@ -320,9 +320,9 @@ def change_scene(args: list[str]):
 
         if i_build == 0:
             for kernel in kernels:
-                assert kernel.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
-                assert kernel.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
-            kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+                assert kernel.src_keyed_cache_observations.cache_validated == args.expected_src_ll_cache_hit
+                assert kernel.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+            kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
             disable_owned_cache_release()
 
         scene.destroy()
@@ -331,7 +331,7 @@ def change_scene(args: list[str]):
 
     # Rebuilding with owned-cache release disabled (as InteractiveScene does) keeps the in-process kernel cache hot
     for kernel in kernels:
-        assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+        assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
 
     sys.exit(RET_SUCCESS)
 

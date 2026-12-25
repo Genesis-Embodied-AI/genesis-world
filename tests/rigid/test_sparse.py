@@ -29,14 +29,14 @@ def test_noslip_resting_stability(show_viewer):
     )
 
     franka = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/panda_bullet/panda.urdf",
             pos=(0, 0, TABLE_Z),
             fixed=True,
         )
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.8, 0.6, TABLE_Z / 2),
             pos=(0.5, 0, TABLE_Z / 2),
             fixed=True,
@@ -83,28 +83,58 @@ def test_noslip_resting_stability(show_viewer):
 
 
 @pytest.mark.required
-def test_self_collision_sparse_dense_consistency(tol):
+@pytest.mark.parametrize(
+    "friction_cone, n_boxes",
+    [
+        (gs.friction_cone.pyramidal, 0),
+        (gs.friction_cone.elliptic, 2),
+    ],
+)
+def test_self_collision_sparse_dense_consistency(show_viewer, friction_cone, n_boxes, tol):
     # Pose folding the arm into link2 / left_finger contact: rows coupling two links of the same kinematic tree carry
-    # both ancestor chains in their dof support, which the sparse consumers must treat as a set.
-    vels = []
+    # both ancestor chains in their dof support, which the sparse consumers must treat as a set. Adding two free boxes
+    # contacting the folded arm merges 3 trees into one island so RCM tree reordering composes with per-tree post-order.
+    box_positions = ((-0.30, 0.07, 0.34), (0.10, 0.15, 0.31))[:n_boxes]
+    franka_vels = []
+    boxes_vels = []
     for sparse_solve in (False, True):
         scene = gs.Scene(
             rigid_options=gs.options.RigidOptions(
-                noslip_iterations=2,
+                noslip_iterations=2 if friction_cone == gs.friction_cone.pyramidal else 0,
+                friction_cone=friction_cone,
                 sparse_solve=sparse_solve,
             ),
-            show_viewer=False,
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(1.0, -1.0, 0.8),
+                camera_lookat=(0.0, 0.1, 0.3),
+            ),
+            show_viewer=show_viewer,
         )
         franka = scene.add_entity(
-            morph=gs.morphs.MJCF(
+            gs.morphs.MJCF(
                 file="xml/franka_emika_panda/panda.xml",
             ),
+            visualize_contact=True,
         )
+        boxes = []
+        for pos in box_positions:
+            box = scene.add_entity(
+                gs.morphs.Box(
+                    size=(0.12, 0.12, 0.12),
+                    pos=pos,
+                ),
+            )
+            boxes.append(box)
         scene.build()
         franka.set_qpos([-0.2326, -1.6055, 1.7372, -2.7745, 0.1091, 0.9083, 0.4493, 0.0384, 0.0258])
+        for box in boxes:
+            box.set_dofs_velocity([0.5, -0.3, -0.2, 0.0, 0.0, 0.0])
 
         scene.step()
 
-        vels.append(franka.get_dofs_velocity())
+        franka_vels.append(franka.get_dofs_velocity())
+        boxes_vels.append([box.get_dofs_velocity() for box in boxes])
 
-    assert_allclose(*vels, tol=tol)
+    assert_allclose(*franka_vels, tol=tol)
+    if n_boxes:
+        assert_allclose(*boxes_vels, tol=tol)

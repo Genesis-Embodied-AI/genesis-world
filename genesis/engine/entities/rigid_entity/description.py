@@ -100,17 +100,15 @@ class SignedDistanceFieldDescription:
     """Number of nodes along each axis of the grid."""
     cell_size: PositiveVec3FType
     """Spacing between two nodes along each axis of the grid."""
-    has_grad: bool
-    """Whether the grid carries the gradient of the field."""
 
     @classmethod
     def from_geometry(cls, mesh: "gs.Mesh", geom_type: GEOM_TYPE, material: Material, max_res: int) -> Self:
         """Resolve the grid sampling the signed distance field (SDF) of a geometry, at the resolution its material asks.
 
         The grid extends past the bounding box of the geometry by a margin along each axis. Its cells have the size the
-        material asks, refined further to fit 2 across the width of a convex geometry or the thinnest walls of a closed
-        non-convex one, and clipped along each axis to the minimum resolution of the material and to 'max_res'. A
-        terrain carries no gradient, since it derives its gradient from its height field instead.
+        material asks, refined further to fit 2 across the width of a convex geometry or across the thinnest walls and
+        curved feature radii of a closed non-convex one, and clipped along each axis to the minimum resolution of the
+        material and to 'max_res'.
         """
         # The vertices are a trimesh array subclass, which the grid parameters derived from them would carry into an
         # exported description
@@ -138,22 +136,19 @@ class SignedDistanceFieldDescription:
                 np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces)
             )
             cell_size_target = min(cell_size_target, convex_width / 2.0)
-        else:
-            if mesh.is_watertight:
-                wall_thickness = mu.get_wall_thickness(
-                    np.ascontiguousarray(sdf_tmesh.vertices), np.ascontiguousarray(sdf_tmesh.faces), quantile=0.25
-                )
-                cell_size_target = min(cell_size_target, wall_thickness / 2.0)
-            else:
-                mesh_descr = f" ({mesh.metadata['mesh_path']})" if "mesh_path" in mesh.metadata else ""
-                gs.logger.warning(
-                    f"Mesh{mesh_descr} is not watertight. Skipping the refinement of its SDF grid to its walls."
-                )
+        elif geom_type == GEOM_TYPE.MESH and mesh.is_watertight:
+            sdf_verts = np.ascontiguousarray(sdf_tmesh.vertices)
+            sdf_faces = np.ascontiguousarray(sdf_tmesh.faces)
+            wall_thickness = mu.get_wall_thickness(sdf_verts, sdf_faces, quantile=0.25)
+            # Curved non-convex meshes (threads, gear teeth, rounded rims) also fit 2 cells across each curved feature
+            # diameter (2 * feature_radius), matching the wall-thickness rule without bloating sharp polyhedra, whose
+            # creases are handled by exact closest-triangle refinement.
+            feature_radius = mu.get_curved_feature_radius(sdf_verts, sdf_faces, quantile=0.25)
+            cell_size_target = min(cell_size_target, wall_thickness / 2.0, feature_radius)
         cell_size = gs.EPS + np.clip(cell_size_target, cell_size_lower, cell_size_upper)
         return cls(
             n_nodes=tuple((np.ceil(grid_size / cell_size).astype(gs.np_int) + 1).tolist()),
             cell_size=tuple(cell_size.tolist()),
-            has_grad=geom_type != GEOM_TYPE.TERRAIN,
         )
 
 
@@ -209,6 +204,7 @@ class RigidJointDescription:
     dofs_motion_ang: np.ndarray | None = None
     dofs_motion_vel: np.ndarray | None = None
     dofs_limit: np.ndarray | None = None
+    dofs_vel_limit: np.ndarray | None = None
     dofs_invweight: np.ndarray | None = None
     dofs_frictionloss: np.ndarray | None = None
     dofs_stiffness: np.ndarray | None = None
@@ -232,6 +228,8 @@ class RigidJointDescription:
                 self.dofs_motion_vel = np.eye(6, 3) if self.n_dofs == 6 else np.zeros((0, 3))
         if self.dofs_limit is None:
             self.dofs_limit = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
+        if self.dofs_vel_limit is None:
+            self.dofs_vel_limit = np.full(self.n_dofs, np.inf)
         if self.dofs_force_range is None:
             self.dofs_force_range = np.tile([[-np.inf, np.inf]], [self.n_dofs, 1])
         if self.dofs_act_bias is None:
@@ -989,12 +987,19 @@ class KinematicEntityDescription(EntityDescription):
                                 break
                 l_infos = l_infos_mj
 
-                # Mujoco is not parsing actuators properties
+                # Mujoco does not parse actuator properties or URDF joint velocity limits
                 for j_info_gs in chain.from_iterable(links_j_infos):
                     for j_info_mj in chain.from_iterable(links_j_infos_mj):
                         if j_info_mj["name"] == j_info_gs["name"]:
-                            for name in ("dofs_force_range", "dofs_armature", "dofs_act_gain", "dofs_act_bias"):
-                                j_info_mj[name] = j_info_gs[name]
+                            for name in (
+                                "dofs_force_range",
+                                "dofs_armature",
+                                "dofs_act_gain",
+                                "dofs_act_bias",
+                                "dofs_vel_limit",
+                            ):
+                                if name in j_info_gs:
+                                    j_info_mj[name] = j_info_gs[name]
                             break
                 links_j_infos = links_j_infos_mj
 

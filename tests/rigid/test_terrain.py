@@ -69,7 +69,7 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(**terrain_kwargs),
+        gs.morphs.Terrain(**terrain_kwargs),
     )
     # The cube comes as a primitive, as the mesh of its corners, or as a mesh with hundreds of vertices at random
     # places, as that of a scanned object
@@ -125,7 +125,7 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     if is_named:
         scene = gs.Scene()
         terrain_2 = scene.add_entity(
-            morph=gs.morphs.Terrain(**{**terrain_kwargs, **dict(randomize=True)}),
+            gs.morphs.Terrain(**{**terrain_kwargs, **dict(randomize=True)}),
         )
         terrain_2_mesh = terrain_2.geoms[0].mesh
         assert_allclose(terrain_mesh.verts, terrain_2_mesh.verts, tol=tol)
@@ -172,7 +172,7 @@ def test_get_terrain_height(n_envs, tol):
 
     scene = gs.Scene(show_viewer=False)
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(2.0, -1.0, 0.3),
             quat=quat_yaw,
             batch_fixed_verts=True,
@@ -182,7 +182,7 @@ def test_get_terrain_height(n_envs, tol):
         ),
     )
     visual_terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(30.0, 40.0, 3.0),
             quat=gu.xyz_to_quat(np.array((0.0, 0.0, 37.0)), degrees=True),
             collision=False,
@@ -192,7 +192,7 @@ def test_get_terrain_height(n_envs, tol):
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
         ),
     )
@@ -275,7 +275,7 @@ def test_subterrain_parameters(show_viewer):
     random_uniform_parameters = {"min_height": HEIGHT, "max_height": HEIGHT, "step": HEIGHT, "downsampled_scale": 5.0}
     scene_ref = gs.Scene(show_viewer=show_viewer)
     terrain_ref = scene_ref.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             n_subterrains=(1, 2),
             subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
@@ -289,7 +289,7 @@ def test_subterrain_parameters(show_viewer):
 
     scene_test = gs.Scene(show_viewer=show_viewer)
     terrain_test = scene_test.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             n_subterrains=(1, 2),
             subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
@@ -345,7 +345,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         show_FPS=False,
     )
     terrain_heightfield = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
             height_field=hf_terrain,
@@ -439,7 +439,7 @@ def test_geoms_on_face_or_edge_rest(
         show_viewer=show_viewer,
     )
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -863,7 +863,7 @@ def test_box_edge_wall_rest(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(10.0 + 26.0 * HORIZONTAL_SCALE, -10.0 + 53.0 * HORIZONTAL_SCALE, -1.0),
             horizontal_scale=HORIZONTAL_SCALE,
             vertical_scale=VERTICAL_SCALE,
@@ -937,7 +937,7 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(samples_x[0], samples_y[0], 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -1035,7 +1035,7 @@ def test_contact_patch_quality(horizontal_scale, geom_mode, show_viewer):
     )
     n_cells = max(round(2.0 / horizontal_scale), 1)
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(-1.0, -1.0, 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -1137,7 +1137,7 @@ def test_box_rough_terrain_rest(geom_mode, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=HORIZONTAL_SCALE,
             vertical_scale=1.0,
             height_field=height_field,

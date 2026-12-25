@@ -1,5 +1,4 @@
 import ctypes
-import dataclasses
 import functools
 import io
 import logging
@@ -9,7 +8,7 @@ import os
 import random
 import sys
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field
 from importlib import import_module
@@ -26,9 +25,11 @@ import pyglet
 
 import quadrants as qd
 from quadrants.lang import kernel_impl
-from quadrants.lang._fast_caching import args_hasher, src_hasher
+from quadrants.lang._fast_caching import src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
 from quadrants.lang._quadrants_callable import QuadrantsCallable
+from quadrants.lang.field import ScalarField as _ScalarField
+from quadrants.lang.field import _can_zerocopy_field
 from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
 from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
@@ -36,6 +37,7 @@ from quadrants.types.enums import AutodiffMode
 import genesis as gs
 from genesis.typing import is_sequence
 
+from .cache import OwnedCache as _OwnedCache
 
 LOGGER = logging.getLogger(__name__)
 
@@ -273,6 +275,14 @@ class BatchedMixin:
         self.n_envs_ = max(1, n_envs)
         self._envs_idx = torch.arange(self.n_envs_, dtype=gs.tc_int, device=gs.device)
 
+    def _check_envs_idx(self, envs_idx: gs.typing.IndexType | None) -> None:
+        if envs_idx is None:
+            return
+        if self.n_envs == 0:
+            raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+            raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+
 
 def with_lock(method):
     """Acquire ``self._lock`` before running the wrapped method."""
@@ -328,7 +338,8 @@ def get_device(backend: gs.constants.backend, device_idx: int | None = None):
         if os.environ.get("GS_TORCH_FORCE_CPU_DEVICE") != "1":
             if not torch.backends.mps.is_available():
                 gs.raise_exception("Torch device 'mps' not available.")
-            device = torch.device("mps")
+            # Torch tensors report 'mps:0', which compares unequal to the unindexed device
+            device = torch.device("mps", 0)
     else:
         cpu_info = cpuinfo.get_cpu_info()
         device_name = next(filter(None, map(cpu_info.get, ("brand_raw", "hardware_raw", "vendor_id_raw"))))
@@ -502,6 +513,26 @@ def harmonic_mean(a, b):
     return 2 * (a * b) / (a + b)
 
 
+def rfftn(values: torch.Tensor, *, ndim: int) -> torch.Tensor:
+    """
+    Compute the fast Fourier transform of real data, keeping the nonnegative frequencies along the last axis.
+
+    Parameters
+    ----------
+    values : torch.Tensor
+        Real samples with any number of leading batch dimensions.
+    ndim : int
+        Number of trailing axes to transform.
+    """
+    dims = tuple(range(-ndim, 0))
+    if sys.platform == "win32" and values.is_cpu and ndim > 1:
+        # FIXME: pytorch/pytorch#210961 - Splitting the transform to avoid a Windows CPU crash costs one
+        # contiguous copy of the half spectrum.
+        spectrum = torch.fft.rfft(values).movedim(source=-1, destination=-ndim).contiguous()
+        return torch.fft.fftn(spectrum, dim=dims[1:]).movedim(source=-ndim, destination=-1)
+    return torch.fft.rfftn(values, dim=dims)
+
+
 def tensor_to_cpu(x):
     if isinstance(x, torch.Tensor):
         x = x.detach().cpu()
@@ -525,10 +556,8 @@ def data_to_array(data, *, to_torch: bool = False, copy: bool | None = None):
             data = data.clone()
         return data if to_torch else tensor_to_array(data)
     if isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray)):
-        # The data is copied as it stands. The module tracking the arrays imports this one, hence the local import.
-        from genesis.engine.state_change import no_read_guard
-
-        with no_read_guard():
+        # The data is copied as it stands. Look up state_change at call time since it imports this module.
+        with gs.engine.state_change.no_read_guard():
             return qd_to_torch(data, copy=copy) if to_torch else qd_to_numpy(data, copy=copy)
     if isinstance(data, np.ndarray):
         return data
@@ -640,8 +669,8 @@ def gaussian_crosstalk_kernel(n_rows: int, n_cols: int, sigma: float, spacing: f
     s_row, s_col = (spacing, spacing) if isinstance(spacing, numbers.Number) else spacing
     rows = (np.arange(n_rows, dtype=float) - n_rows // 2) * s_row
     cols = (np.arange(n_cols, dtype=float) - n_cols // 2) * s_col
-    g_row = np.exp(-(rows**2) / (2.0 * sigma * sigma))
-    g_col = np.exp(-(cols**2) / (2.0 * sigma * sigma))
+    g_row = np.exp(-(rows**2) / (2.0 * sigma**2))
+    g_col = np.exp(-(cols**2) / (2.0 * sigma**2))
     kernel = np.outer(g_row, g_col)
     return kernel / kernel.sum()
 
@@ -788,6 +817,16 @@ def has_display() -> bool:
         return False
 
 
+def sanitize_index_sequence(index: list | tuple | np.ndarray) -> list | tuple | np.ndarray:
+    """Give boolean sequences a mask dtype and copy reversed numpy views, which Torch cannot wrap."""
+    if isinstance(index, np.ndarray):
+        if index.ndim and min(index.strides) < 0:
+            return index.copy()
+    elif index and isinstance(index[0], (bool, np.bool_)):
+        return np.array(index)
+    return index
+
+
 def indices_to_mask(
     *indices: Any,
     keepdim: bool = True,
@@ -820,74 +859,88 @@ def indices_to_mask(
     """
     mask: list[slice | int | torch.Tensor] = []
 
-    is_all_none = True
-    num_tensors = 0
-    is_tensor: list[bool] = [False] * len(indices)
+    tensor_axes: list[int] = []
+    has_boolean_mask = False
     for i in range(len(indices) - 1, -1, -1):
         arg = indices[i]
         if arg is None:
-            if is_all_none:
+            if not mask:
                 continue
             arg = slice(None)
+        elif (arg_type := type(arg)) is slice:
+            pass
+        elif arg_type is range:
+            arg = slice(arg.start, arg.stop, arg.step)
+        elif arg_type is int:
+            if keepdim:
+                # The last row has no next index to stop at, so its slice runs to the end. `slice(-1, 0)` is empty.
+                arg = slice(arg, arg + 1 if arg != -1 else None)
         else:
-            is_all_none = False
-            if (arg_type := type(arg)) is slice:
-                pass
-            elif arg_type is range:
-                arg = slice(arg.start, arg.stop, arg.step)
-            elif arg_type is int:
-                if keepdim:
-                    # The last row has no next index to stop at, so its slice runs to the end: `slice(-1, 0)` would
-                    # name nothing at all.
-                    arg = slice(arg, arg + 1 if arg != -1 else None)
-            else:  # np.ndarray, torch.tensor, list, tuple, np.int32...
-                try:
-                    is_torch_, is_numpy_ = False, False
-                    if isinstance(arg, torch.Tensor):
-                        if not boolean_mask and arg.dtype == torch.bool:
-                            arg = arg.nonzero()[:, 0]
-                        # Reading a single-element device tensor back with '.item()' synchronizes the GPU, so keep it
-                        # as an index tensor unless fancy indexing is disallowed or host numpy indexing is requested.
-                        is_scalar_ = (
-                            arg.dtype != torch.bool
-                            and arg.numel() == 1
-                            and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+            if isinstance(arg, torch.Tensor):
+                dtype = arg.dtype
+                is_bool = dtype == torch.bool
+                if is_bool and not boolean_mask:
+                    arg = arg.nonzero()[:, 0]
+                    is_bool = False
+                # Reading a single device index with '.item()' synchronizes the GPU. Keep it on the device unless
+                # fancy indexing is disallowed or host NumPy indexing is requested.
+                is_scalar = (
+                    not is_bool and arg.numel() == 1 and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+                )
+                if is_scalar:
+                    arg = arg.item()
+                else:
+                    # The same index must work with 'index_fill_', which accepts int64 indices only
+                    if to_torch and (arg.device != gs.device or dtype == torch.int32):
+                        arg = arg.to(
+                            device=gs.device, dtype=torch.int64 if dtype == torch.int32 else None, non_blocking=True
                         )
-                        is_torch_ = True
-                    elif isinstance(arg, np.ndarray):
-                        is_scalar_ = arg.size == 1
-                        is_numpy_ = True
-                    else:
-                        is_scalar_ = len(arg) == 1 and not isinstance(arg[0], (list, tuple, np.ndarray, torch.Tensor))
-                    if is_scalar_:
-                        idx = arg.item() if is_torch_ or is_numpy_ else arg[0]
-                        arg = slice(idx, idx + 1 if idx != -1 else None)
-                    else:
-                        if not allow_fancy:
-                            gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
-                        if not is_torch_ and to_torch:
-                            # Must convert masks to torch if not slice or int since torch will do it anyway.
-                            # Note that being contiguous is not required and does not affect performance.
-                            # int64 is what torch indexes with: a narrower index is widened on every use, and the
-                            # in-place fills these masks feed take no other width. A caller that goes on to hand its
-                            # mask to a kernel pays for a second instantiation of it, this width beside the solver's.
-                            arg = torch.tensor(arg, dtype=torch.int64, device=gs.device)
-                        elif is_torch_ and arg.dtype != torch.bool and keepdim and arg.ndim == 0:
-                            arg = arg.reshape((1,))
-                        is_tensor[i] = True
-                        num_tensors += 1
-                except TypeError:
-                    # Try casting to int if 'len' is undefined.
-                    # Dealing with this fairly unusual use-case in try-except to avoid slowing down the hot path.
-                    arg = int(arg)
-                    if keepdim:
-                        arg = slice(arg, arg + 1 if arg != -1 else None)
+                    if keepdim and not is_bool and arg.ndim == 0:
+                        arg = arg[None]
+            elif isinstance(arg, (list, tuple, np.ndarray)):
+                arg = sanitize_index_sequence(arg)
+                if isinstance(arg, np.ndarray):
+                    is_bool = arg.dtype == np.bool_
+                    if is_bool and not boolean_mask:
+                        arg = arg.nonzero()[0]
+                        is_bool = False
+                    is_scalar = not is_bool and arg.size == 1
+                else:
+                    is_bool = False
+                    is_scalar = len(arg) == 1 and not isinstance(arg[0], (list, tuple, np.ndarray, torch.Tensor))
+                if is_scalar:
+                    arg = arg.item() if isinstance(arg, np.ndarray) else arg[0]
+                elif to_torch:
+                    # Pack host indices before transfer so Torch can copy them without synchronizing. Kernels
+                    # take contiguous indices at the solver's integer width through 'sanitize_index'.
+                    arg = np.ascontiguousarray(arg, dtype=None if is_bool else np.int64)
+                    arg = torch.from_numpy(arg).to(device=gs.device, non_blocking=True)
+            else:
+                # NumPy integer scalars also name one row
+                arg = int(arg)
+                if keepdim:
+                    arg = slice(arg, arg + 1 if arg != -1 else None)
+                mask.insert(0, arg)
+                continue
+            if is_scalar:
+                arg = slice(arg, arg + 1 if arg != -1 else None)
+            else:
+                if not allow_fancy:
+                    gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
+                tensor_axes.append(i)
+                has_boolean_mask = has_boolean_mask or is_bool
         mask.insert(0, arg)
 
     # A row of entries per entry of the previous index pairs both indices, the previous one broadcast along the rows
-    for i in range(1, len(mask) if pair_rows else 0):
-        if is_tensor[i] and np.ndim(mask[i]) == 2:
-            rows = mask[i] if isinstance(mask[i], torch.Tensor) else np.asarray(mask[i])
+    if pair_rows:
+        for i in reversed(tensor_axes):
+            if i == 0:
+                continue
+            rows = mask[i]
+            if not to_torch and not isinstance(rows, (torch.Tensor, np.ndarray)):
+                rows = np.asarray(rows)
+            if rows.ndim != 2:
+                continue
             if len(rows) == 1:
                 mask[i] = rows[0]
                 continue
@@ -898,54 +951,50 @@ def indices_to_mask(
             elif isinstance(prev, int):
                 prev = (prev,)
             if isinstance(rows, torch.Tensor):
-                prev = torch.as_tensor(prev, device=rows.device)
+                if not isinstance(prev, torch.Tensor):
+                    prev = torch.as_tensor(prev, device=rows.device)
                 if prev.dtype == torch.bool:
                     prev = prev.nonzero()[:, 0]
             else:
                 prev = np.asarray(prev)
                 if prev.dtype == np.bool_:
                     prev = prev.nonzero()[0]
-            assert num_tensors == 1 + is_tensor[i - 1]
+            assert len(tensor_axes) == 1 + (i - 1 in tensor_axes)
             mask[i - 1], mask[i] = prev.reshape((-1, 1)), rows
-            num_tensors = 0
+            return tuple(mask)
 
-    has_boolean_mask = any([isinstance(arg, torch.Tensor) and arg.dtype == torch.bool for arg in mask])
-    if num_tensors > 1 and not has_boolean_mask:
-        tensor_idx = 0
-        for i in range(len(mask)):
-            if is_tensor[i]:
-                if not isinstance(mask[i], (torch.Tensor, np.ndarray)):
-                    gs.raise_exception("Multi-dimensional masking only supported for 'to_torch=True'.")
-                shape = [1] * num_tensors
-                shape[tensor_idx] = -1
-                mask[i] = mask[i].reshape(shape)
-                tensor_idx += 1
+    if len(tensor_axes) > 1 and not has_boolean_mask:
+        for tensor_idx, i in enumerate(reversed(tensor_axes)):
+            if not to_torch and not isinstance(mask[i], (torch.Tensor, np.ndarray)):
+                gs.raise_exception("Multi-dimensional masking only supported for 'to_torch=True'.")
+            shape = [1] * len(tensor_axes)
+            shape[tensor_idx] = -1
+            mask[i] = mask[i].reshape(shape)
 
     return tuple(mask)
 
 
-def _reset_ndarray_with_views(ndarray):
-    """Drop the views 'qd_to_torch' and 'qd_to_numpy' cached on an ndarray, then reset it.
-
-    A view of an ndarray holds the ndarray through its DLPack capsule, which the garbage collector cannot see, so the
-    cached views would keep the ndarray alive for good. This replaces the reset of an ndarray caching views, which
-    'qd.reset' runs on every ndarray left and 'qd_destroy_data' on its own.
-    """
-    for name in ("_reset", "_tc", "_T_tc", "_np", "_T_np"):
-        vars(ndarray).pop(name, None)
-    ndarray._reset()
+class _ArrayViews[T](NamedTuple):
+    native: T
+    """View in the axis order of the Quadrants array."""
+    env_first: T
+    """View of the same storage with the environment axis first and component axes last."""
 
 
-def _maybe_transpose(tc, value, transpose):
-    if not transpose or len(value.shape) <= 1:
-        return tc
-    return tc.movedim(len(value.shape) - 1, 0)
+# A DLPack view keeps the underlying ndarray alive, so only its tensor wrapper can own the view. A rebuild can
+# temporarily retain entries after the wrapper dies, when another tensor may already have reused its id.
+_TORCH_VIEWS = _OwnedCache()
+_NUMPY_VIEWS = _OwnedCache()
 
 
-def _maybe_transpose_np(arr, value, transpose):
-    if not transpose or len(value.shape) <= 1:
-        return arr
-    return np.moveaxis(arr, len(value.shape) - 1, 0)
+def _maybe_transpose[T: (torch.Tensor, np.ndarray)](
+    array: T, source: qd.Tensor | qd.Field | qd.Ndarray, transpose: bool
+) -> T:
+    # The environment axis precedes the component axes of a vector or matrix.
+    if not transpose or len(source.shape) <= 1:
+        return array
+    axis = len(source.shape) - 1
+    return array.movedim(axis, 0) if isinstance(array, torch.Tensor) else np.moveaxis(array, axis, 0)
 
 
 def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
@@ -968,11 +1017,49 @@ def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
     return out[mask]
 
 
+def _qd_bind_torch_view(
+    value: qd.Tensor | qd.Field | qd.Ndarray, *, transpose: bool = False, required: bool = False
+) -> torch.Tensor | None:
+    """Bind the storage of a Quadrants array for batched copies, returning None when it has no view.
+
+    Binding reads no values, so it neither refreshes a stale array nor synchronizes the device. Callers using
+    these views synchronize once per batch in each direction on Metal. Use qd_to_torch for a read.
+
+    Parameters
+    ----------
+    value : qd.Tensor | qd.Field | qd.Ndarray
+        Quadrants array whose storage the Torch view shares.
+    transpose : bool, optional
+        Move the environment axis to the front. Defaults to False.
+    required : bool, optional
+        Raise if the array cannot provide a view. Defaults to False, which returns None in that case.
+    """
+    if not gs.use_zerocopy.is_supported:
+        if required:
+            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.use_zerocopy=False'.")
+        return None
+    key = weakref.ref(value)
+    views = _TORCH_VIEWS.find(key)
+    if views is None:
+        array = value._impl if isinstance(value, qd.Tensor) else value
+        # Interleaved struct fields cannot be exported individually. Let Quadrants diagnose a required view.
+        # FIXME: quadrants#970 - a 0-d scalar field also has no zero-copy view.
+        if not required and not _can_zerocopy_field(
+            array, is_scalar=isinstance(array, _ScalarField), is_ndarray=isinstance(array, qd.Ndarray)
+        ):
+            return None
+        tensor = array.to_torch(copy=False)
+        views = _ArrayViews(tensor, env_first=_maybe_transpose(tensor, array, transpose=True))
+        if isinstance(value, qd.Tensor):
+            _TORCH_VIEWS.own(value, key, views)
+    return views.env_first if transpose else views.native
+
+
 # TODO: The fixed cost of each call dominates the getters reading small arrays, which a dedicated pass should cut down.
 def qd_to_torch(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
-    col_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
+    row_mask: gs.typing.IndexType | None = None,
+    col_mask: gs.typing.IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -985,57 +1072,24 @@ def qd_to_torch(
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
         col_mask (optional): Columns to extract from batch dimension after transpose if requested.
         keepdim (bool): Whether to keep all dimensions even if masks are integers.
-        transpose (bool): Whether move to front the first non-batch dimension.
-        copy (bool, optional): Wether to enforce returning a copy no matter what. None to avoid copy if possible
+        transpose (bool): Whether to move the environment dimension to the front.
+        copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
         without raising an exception if not.
     """
     # A read with 'copy=False' is a handle on the memory, whose values its holder reads later, so it always goes on. Any
-    # other read returns None while an environment it reads is neither fresh nor refreshable. The module tracking the
-    # arrays imports this one, hence the local import.
-    from genesis.engine.state_change import maybe_refresh
-
-    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+    # other read returns None while an environment it reads is neither fresh nor refreshable.
+    if not gs.engine.state_change.maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
-    if isinstance(value, qd.Tensor):
-        value = value._unwrap()
-
-    # Try efficient shortcut first and only fallback to standard branching if necessary.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
-    is_copy = False
-    if not gs.use_zerocopy.is_supported:
-        # Transpose if necessary and requested.
-        # Note that it is worth transposing here before slicing, as it preserve row-major memory alignment in case of
-        # advanced masking, which would spare computation later on if expected from the user.
-        if copy is False:
-            gs.raise_exception("Specifying 'copy=False' is not supported by this method if 'gs.use_zerocopy=False'.")
-        # See the copy of a zero-copy view below. 'contiguous' would return as is a transposed view already laid out
-        # contiguously (size-1 dimensions), which the autograd graph refuses to write in place once a node returns it.
+    tensor = _qd_bind_torch_view(value, transpose=transpose, required=copy is False)
+    if tensor is None:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
+        # Transpose before slicing so advanced indexing writes a row-major result. A clone gives the autograd
+        # graph independent storage even when the transpose leaves a size-one dimension contiguous.
         tensor = _maybe_transpose(value.to_torch(device=gs.device), value, transpose)
         tensor = tensor.clone(memory_format=torch.contiguous_format)
-        is_copy = True
     else:
-        try:
-            tensor = value._T_tc if transpose else value._tc
-            is_copy = False
-        except AttributeError:
-            try:
-                tc = value.to_torch(copy=False)
-            except (ValueError, RuntimeError, TypeError):
-                if copy is False:
-                    raise
-                # See the copy without zero-copy support above
-                tensor = _maybe_transpose(value.to_torch(device=gs.device), value, transpose)
-                tensor = tensor.clone(memory_format=torch.contiguous_format)
-                is_copy = True
-            else:
-                value._tc = tc
-                value._T_tc = _maybe_transpose(tc, value, True)
-                if isinstance(value, qd.Ndarray):
-                    value._reset = functools.partial(_reset_ndarray_with_views, value)
-                tensor = value._T_tc if transpose else value._tc
-                is_copy = False
-
-    if not is_copy:
         # FIXME: DLPack may return old values on Apple Metal if sync is not systematically called manually
         if gs.backend == gs.metal:
             qd.sync()
@@ -1050,8 +1104,8 @@ def qd_to_torch(
 
 def qd_to_numpy(
     value: qd.Tensor | qd.Field | qd.Ndarray,
-    row_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
-    col_mask: int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None = None,
+    row_mask: gs.typing.IndexType | None = None,
+    col_mask: gs.typing.IndexType | None = None,
     keepdim: bool = True,
     transpose: bool = False,
     *,
@@ -1064,8 +1118,8 @@ def qd_to_numpy(
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
         col_mask (optional): Columns to extract from batch dimension after transpose if requested.
         keepdim (bool, optional): Whether to keep all dimensions even if masks are integers.
-        transpose (bool, optional): Whether move to front the first non-batch dimension.
-        copy (bool, optional): Wether to enforce returning a copy no matter what. None to avoid copy if possible
+        transpose (bool, optional): Whether to move the environment dimension to the front.
+        copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
         without raising an exception if not.
     """
     # A read from the device goes through 'qd_to_torch', which guards it
@@ -1075,49 +1129,32 @@ def qd_to_numpy(
         tensor = qd_to_torch(value, row_mask, col_mask, keepdim, transpose)
         return None if tensor is None else tensor_to_array(tensor)
     # See 'qd_to_torch' for the reads returning None
-    from genesis.engine.state_change import maybe_refresh
-
-    if not maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
+    if not gs.engine.state_change.maybe_refresh(value, row_mask, col_mask, transpose) and copy is not False:
         return None
-    if isinstance(value, qd.Tensor):
-        value = value._unwrap()
 
-    # Try efficient shortcut first and only fallback to standard branching if necessary.
+    key = weakref.ref(value)
+    views = _NUMPY_VIEWS.find(key)
+    if views is None:
+        tensor = _qd_bind_torch_view(value, required=copy is False)
+        if tensor is not None:
+            # Numpy views are read-only. Only writes through torch views participate in change tracking.
+            native = tensor.numpy()
+            env_first = _maybe_transpose(native, value, transpose=True)
+            native.flags.writeable = env_first.flags.writeable = False
+            views = _ArrayViews(native, env_first)
+            if isinstance(value, qd.Tensor):
+                _NUMPY_VIEWS.own(value, key, views)
+
+    # Transpose before slicing so advanced indexing writes a row-major result.
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
-    if not gs.use_zerocopy.is_supported:
-        # Transpose if necessary and requested.
-        # Note that it is worth transposing here before slicing, as it preserve row-major memory alignment in case of
-        # advanced masking, which would spare computation later on if expected from the user.
-        if copy is False:
-            gs.raise_exception("Specifying 'copy=False' is not supported if 'gs.use_zerocopy=False'.")
-        array = _maybe_transpose_np(value.to_numpy(), value, transpose)
-        is_copy = True
+    if views is None:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
+        array = _maybe_transpose(value.to_numpy(), value, transpose)
     else:
-        try:
-            array = value._T_np if transpose else value._np
-            is_copy = False
-        except AttributeError:
-            try:
-                tc = value.to_torch(copy=False)
-            except (RuntimeError, TypeError, ValueError):
-                if copy is False:
-                    raise
-                array = _maybe_transpose_np(value.to_numpy(), value, transpose)
-                is_copy = True
-            else:
-                # A numpy view is read-only, the arrays being written through torch views alone, which the change logs
-                # follow (see 'genesis.engine.state_change').
-                value._np = tc.numpy()
-                value._T_np = _maybe_transpose(tc, value, True).numpy()
-                value._np.flags.writeable = value._T_np.flags.writeable = False
-                if isinstance(value, qd.Ndarray):
-                    value._reset = functools.partial(_reset_ndarray_with_views, value)
-                array = value._T_np if transpose else value._np
-                is_copy = False
-
-    if copy and not is_copy:
-        array = array.copy()
-
+        array = views.env_first if transpose else views.native
+        if copy:
+            array = array.copy()
     return _apply_masks(array, value, row_mask, col_mask, keepdim, copy, to_torch=False)
 
 
@@ -1128,25 +1165,13 @@ def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
     as is, its memory belonging to the program, which 'qd.reset' frees.
     """
     if isinstance(value, qd.Tensor):
-        value = value._unwrap()
+        _TORCH_VIEWS.release(value)
+        _NUMPY_VIEWS.release(value)
+        value = value._impl
     if isinstance(value, qd.Ndarray):
         qd.lang.impl.get_runtime().prog.delete_ndarray(value.arr)
         value._reset()
 
-
-# FIXME: quadrants#882 - the fastcache key of a torch tensor omits whether it tracks gradients, on which the argument
-# layout depends, so a launch with one after a plain one segfaults. The key takes the grad tag an ndarray carries.
-_stringify_obj_type = args_hasher.stringify_obj_type
-
-
-def _stringify_obj_type_with_grad(raise_on_templated_floats, path, obj, arg_meta, *args, **kwargs):
-    obj_repr = _stringify_obj_type(raise_on_templated_floats, path, obj, arg_meta, *args, **kwargs)
-    if isinstance(obj, torch.Tensor) and obj.requires_grad:
-        return f"{obj_repr[:-1]}-g]"
-    return obj_repr
-
-
-args_hasher.stringify_obj_type = _stringify_obj_type_with_grad
 
 # FIXME: quadrants#1003 - a reverse-mode kernel misses the fastcache, since it lacks the callable marking it pure. Both
 # are patched, the autodiff mode joining the key, without which a reverse kernel loads its forward one.
@@ -1256,18 +1281,17 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
         and not kernel.return_type
         and not kernel.has_print
         and not kernel.graph_do_while_levels
-        and not kernel._mutable_nd_cached_val
         and "qd_stream" not in kwargs
         and "_qd_from_checkpoint" not in kwargs
     ):
         rt = kernel.runtime
         prog = rt.prog
         if rt.target_tape is None and not rt.fwd_mode_manager and prog is not None and not prog.config().debug:
-            compiled_key = kernel.current_launch.compiled_kernel_key
+            compiled_key = kernel._current_launch.compiled_kernel_key
             if compiled_key is not None:
-                t_kernel = kernel.materialized_kernels.get(compiled_key)
-                compiled_kernel_data = kernel.compiled_kernel_data_by_key.get(compiled_key)
-                lcache = kernel.launch_context_buffer_cache._launch_ctx_cache
+                t_kernel = kernel._materialized_kernels.get(compiled_key)
+                compiled_kernel_data = kernel._compiled_kernel_data_by_key.get(compiled_key)
+                lcache = kernel._launch_context_buffer_cache._launch_ctx_cache
                 if t_kernel is not None and compiled_kernel_data is not None and lcache:
                     py_args = kernel.fuse_args(
                         is_func=False, is_pyfunc=False, py_args=args, kwargs=kwargs, kernel_compile_context=None
@@ -1331,19 +1355,20 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     `torch.mps.synchronize()` once after a batch of writes, before the next quadrants kernel reads the values (see
     qd_zero_grad).
     """
-    if isinstance(value, qd.Tensor):
-        value = value._unwrap()
-    if gs.use_zerocopy.is_supported:
-        view = qd_to_torch(value, copy=False)
-        # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
-        # which a unified-memory GPU counts as device memory
-        if tensor.device.type == "cpu" and tensor.shape == view.shape and view.ndim > 0:
-            n_rows = max(2**24 // max(view[0].numel(), 1), 1)
+    view = _qd_bind_torch_view(value)
+    if view is not None:
+        if gs.backend == gs.metal:
+            qd.sync()
+        # Only a large host-to-device transfer needs chunks to bound the staging buffer on a unified-memory GPU.
+        if tensor.numel() > 2**24 and tensor.is_cpu and not view.is_cpu and tensor.shape == view.shape:
+            n_rows = max(2**24 // view[0].numel(), 1)
             for i_row in range(0, view.shape[0], n_rows):
                 view[i_row : i_row + n_rows].copy_(tensor[i_row : i_row + n_rows])
         else:
             view.copy_(tensor)
     else:
+        if isinstance(value, qd.Tensor):
+            value = value._impl
         value.from_torch(tensor.to(to_pytorch_type(value.dtype)))
 
 
@@ -1380,53 +1405,42 @@ def qd_add_grad(value: qd.Tensor, grad: torch.Tensor) -> None:
         qd_from_torch(value_grad, data)
 
 
-def qd_zero_grad(value) -> None:
-    """Zero the `.grad` buffers of a Quadrants field/ndarray, of every member of a struct field, or of every
-    grad-bearing slot of a `dataclass` / `@qd.data_oriented` struct-of-arrays.
+class GradBuffers:
+    """The adjoints to clear together, bound once for arrays whose storage is fixed at build."""
 
-    Reverse-mode accumulation in Genesis writes through `qd.atomic_add`, so adjoint buffers must start at zero between
-    consecutive `loss.backward()` calls. Solvers call this from `reset_grad` to clear all owned adjoint storage without
-    enumerating fields by name. Zeroing goes through an in-place `zero_()` on the zero-copy torch view of each grad
-    buffer, a contiguous memset on the underlying device memory, and through `.fill` without zero-copy. The writes are
-    left unsynchronized so a caller can batch many calls under a single flush: on Metal, call `torch.mps.synchronize()`
-    after the batch and before the next quadrants kernel reads the buffers (see set_base_links_quat).
-    """
-    if value is None:
-        return
-
-    if isinstance(value, qd.StructField):
-        for key in value.keys:
-            qd_zero_grad(value.get_member_field(key))
-        return
-
-    if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
-        if value.has_grad():
-            if gs.use_zerocopy.is_supported:
-                try:
-                    grad_view = qd_to_torch(value.grad, copy=False)
-                except ValueError:
-                    # A member of an AOS struct field is interleaved with the others, so it has no zero-copy view, and
-                    # Quadrants exposes no layout to test beforehand (see 'fill_data' in genesis/utils/data.py)
-                    value.grad.fill(0.0)
+    def __init__(self, values: Iterable[qd.Tensor | qd.Field | qd.Ndarray]) -> None:
+        self.views: list[torch.Tensor] = []
+        self.arrays: list[qd.Tensor | qd.Field | qd.Ndarray] = []
+        for value in values:
+            if value.has_grad():
+                grad = value.grad
+                view = _qd_bind_torch_view(grad)
+                if view is None:
+                    self.arrays.append(grad)
                 else:
-                    grad_view.zero_()
-            else:
-                value.grad.fill(0.0)
-        return
+                    self.views.append(view)
 
-    cls = type(value)
-    if dataclasses.is_dataclass(cls):
-        # The fields alone: a struct also declares its data kind as a class variable (see DataKind in data.py)
-        attr_names = [field.name for field in dataclasses.fields(cls)]
-    else:
-        attr_names = get_own_annotations(cls)
-        if not attr_names:
-            raise_exception(
-                f"qd_zero_grad: expected `qd.Field`, `qd.Ndarray`, or a `dataclass` / `@qd.data_oriented` "
-                f"struct-of-arrays; got `{cls.__name__}`."
-            )
-    for attr_name in attr_names:
-        qd_zero_grad(getattr(value, attr_name, None))
+
+@qd.kernel(fastcache=True)
+def _kernel_zero_grad(grad: qd.Tensor):
+    for I in qd.grouped(grad):
+        grad[I] = 0.0
+
+
+def qd_zero_grad(values: Iterable[qd.Tensor | qd.Field | qd.Ndarray] | GradBuffers) -> None:
+    """Zero the adjoints of the given arrays, in one batch for all those with zero-copy views.
+
+    Pass a GradBuffers to reuse the same views. On Metal, call torch.mps.synchronize() after the batch and before
+    the next Quadrants kernel reads the buffers (see set_base_links_quat).
+    """
+    if not isinstance(values, GradBuffers):
+        values = GradBuffers(values)
+    for grad in values.arrays:
+        _kernel_zero_grad(grad)
+    if values.views:
+        if gs.backend == gs.metal:
+            qd.sync()
+        torch._foreach_zero_(values.views)
 
 
 def get_own_annotations(cls: type) -> dict[str, Any]:
@@ -1448,7 +1462,10 @@ def sanitize_index(
     max_size: int,
     dim: int,
     name: str,
+    *,
+    boolean_mask: bool = False,
 ) -> torch.Tensor:
+    """Return contiguous indices for one axis, keeping a mask on request when the selected count is unconstrained."""
     is_bool_mask = False
     is_negative_wrap_required = False
     if index is None:
@@ -1464,15 +1481,13 @@ def sanitize_index(
             elif index[0] < 0 or index[-1] < 0:
                 index = tuple(index)
                 is_negative_wrap_required = True
-    elif isinstance(index, (list, tuple, torch.Tensor)):
-        is_bool_mask = isinstance(index, torch.Tensor) and index.dtype == torch.bool
+    elif isinstance(index, torch.Tensor):
+        is_bool_mask = index.dtype == torch.bool
         is_negative_wrap_required = not is_bool_mask
-    elif isinstance(index, np.ndarray):
-        is_bool_mask = np.issubdtype(index.dtype, np.bool_)
+    elif isinstance(index, (list, tuple, np.ndarray)):
+        index = sanitize_index_sequence(index)
+        is_bool_mask = isinstance(index, np.ndarray) and index.dtype == np.bool_
         is_negative_wrap_required = not is_bool_mask
-        # See broadcast_tensor for arrays with negative strides
-        if any(stride < 0 for stride in index.strides):
-            index = index.copy()
     else:
         gs.raise_exception(f"Expecting integer indices for `{name}`.")
 
@@ -1487,7 +1502,9 @@ def sanitize_index(
     if index.dtype == torch.bool:
         if index.ndim != 1 or len(index) != max_size:
             gs.raise_exception(f"Boolean masks for `{name}` must have shape ({max_size},).")
-        index = torch.as_tensor(torch.where(index)[0], dtype=gs.tc_int, device=gs.device)
+        # A kernel accepting a mask can skip the count of selected entries, which synchronizes the device
+        if not boolean_mask or expected_size != -1:
+            index = torch.as_tensor(torch.where(index)[0], dtype=gs.tc_int, device=gs.device)
 
     ndim = index.ndim
     if ndim == 0:
@@ -1516,21 +1533,30 @@ def sanitize_index(
     return index.contiguous()
 
 
-def get_last_occurrence(index: torch.Tensor) -> torch.Tensor:
+def get_last_occurrence(index: torch.Tensor, axis_size: int | None = None) -> torch.Tensor:
     """
     Return the position of the last entry holding the same index as each entry, along the last axis of an index tensor.
 
     The positions are computed on the device of the index, without synchronizing it. A write given an index several
-    times leaves the value of its last occurrence.
+    times leaves the value of its last occurrence. With 'axis_size', an entry counted from the end of the axis
+    and its positive index name the same row.
     """
-    n_entries = index.shape[-1]
+    # Wrap only for the comparison. The write must still report an index outside the array.
+    if axis_size is not None:
+        index = index.remainder(axis_size)
+        # A table of last positions avoids sorting when it fits in the space of the sorted indices and their order.
+        # For a sparse selection its size would grow with the whole axis, even for a handful of entries.
+        if axis_size <= 2 * index.shape[-1]:
+            last = torch.full((*index.shape[:-1], axis_size), -1, device=index.device)
+            positions = torch.arange(index.shape[-1], device=index.device).expand_as(index)
+            last.scatter_reduce_(-1, index, positions, reduce="amax")
+            return last.gather(-1, index)
+    # Search in the original order. The right edge of a run in the stable sort points to its last occurrence.
+    # 'searchsorted' expects contiguous inputs, including when a caller moved the indexed axis to the end.
+    index = index.contiguous()
     index_sorted, order = torch.sort(index, dim=-1, stable=True)
-    is_last_sorted = torch.ones_like(index_sorted, dtype=torch.bool)
-    is_last_sorted[..., :-1] = index_sorted[..., 1:] != index_sorted[..., :-1]
-    # The sort is stable, so the last entry of each run of equal indices is their last occurrence
-    positions = torch.arange(n_entries, device=index.device).expand_as(order)
-    run_last = torch.where(is_last_sorted, positions, n_entries).flip(-1).cummin(-1).values.flip(-1)
-    return torch.empty_like(order).scatter_(-1, order, order.gather(-1, run_last))
+    ends = torch.searchsorted(index_sorted, index, right=True)
+    return order.gather(-1, ends - 1)
 
 
 def drop_repeated_index(
@@ -1553,7 +1579,10 @@ def drop_repeated_index(
             return index, tensors
         n_dims = index_input.ndim
     elif isinstance(index_input, (list, tuple, np.ndarray)):
-        n_dims = np.ndim(index_input)
+        index_input = np.asarray(index_input)
+        if index_input.dtype == np.bool_ or index_input.size < 2:
+            return index, tensors
+        n_dims = index_input.ndim
     else:
         return index, tensors
     if n_dims > 1:
@@ -1570,21 +1599,6 @@ def drop_repeated_index(
     positions = positions.to(device=index.device)
     tensors_kept = tuple([None if tensor is None else tensor.index_select(axis, positions) for tensor in tensors])
     return index.index_select(-1, positions), tensors_kept
-
-
-def sanitize_indices(
-    indices: Sequence[int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None],
-    expected_shape: Sequence[int],
-    max_shape: Sequence[int],
-    dim_names: tuple[str, ...] | list[str],
-) -> tuple[torch.Tensor, ...]:
-    indices_: list[torch.Tensor] = []
-    expected_shape = list(expected_shape)
-    for i, dim_idx in enumerate(indices):
-        dim_idx = sanitize_index(dim_idx, expected_shape[i], max_shape[i], i, dim_names[i])
-        expected_shape[i] = len(dim_idx)
-        indices_.append(dim_idx)
-    return tuple(indices_)
 
 
 def broadcast_tensor(
@@ -1609,6 +1623,8 @@ def broadcast_tensor(
     tensor_ = torch.as_tensor(tensor, dtype=dtype, device=gs.device)
 
     tensor_shape = tensor_.shape
+    if tensor_shape == tuple(expected_shape):
+        return tensor_
     tensor_ndim = len(tensor_shape)
     expected_ndim = len(expected_shape)
 
@@ -1660,25 +1676,6 @@ def broadcast_tensor(
     return tensor_
 
 
-def sanitize_indexed_tensor(
-    tensor: "np.typing.ArrayLike | None",
-    dtype: torch.dtype,
-    indices: Sequence[int | range | slice | tuple[int, ...] | list[int] | torch.Tensor | np.ndarray | None],
-    expected_shape: tuple[int, ...] | list[int],
-    max_shape: tuple[int, ...] | list[int],
-    dim_names: tuple[str, ...] | list[str],
-    skip_allocation: bool = False,
-) -> tuple[torch.Tensor | None, tuple[torch.Tensor, ...]]:
-    indices_ = sanitize_indices(indices, expected_shape, max_shape, dim_names)
-
-    is_preallocated = tensor is not None
-    if is_preallocated or not skip_allocation:
-        expected_shape = [*map(len, indices_), *expected_shape[len(indices_) :]]
-        tensor = broadcast_tensor(tensor, dtype, expected_shape, dim_names).contiguous()
-
-    return tensor, tuple(indices_)
-
-
 def get_indexed_shape(tensor_shape, indices):
     """Compute the resulting shape after advanced indexing without performing the operation."""
     ndim = len(tensor_shape)
@@ -1692,7 +1689,8 @@ def get_indexed_shape(tensor_shape, indices):
         raise IndexError("Only one ellipsis (...) is allowed")
 
     # Compute the broadcasted shape of all tensor indices
-    broadcast_shape = torch.broadcast_shapes(*[idx.shape for idx in indices if isinstance(idx, torch.Tensor)])
+    shapes = [idx.shape for idx in indices if isinstance(idx, torch.Tensor)]
+    broadcast_shape = shapes[0] if len(shapes) == 1 else torch.broadcast_shapes(*shapes)
 
     # Build output shape
     output_shape = []
@@ -1758,59 +1756,76 @@ def assign_indexed_tensor(
     # entries on the device and read the count back, which synchronizes the host. Integers and an ellipsis trailing the
     # selected axes leave the position of these axes in the selection unchanged.
     masked_axes: list[int] = []
-    has_boolean_mask = False
+    boolean_axes: list[int] = []
+    indexed_axes: list[int] = []
     is_tail = False
+    has_slice = False
+    selection = None
     for axis, index in enumerate(indices):
         if isinstance(index, slice):
-            continue
-        if not is_tail and isinstance(index, torch.Tensor) and index.ndim == 1:
+            has_slice = has_slice or index != slice(None)
+        elif not is_tail and isinstance(index, torch.Tensor) and index.ndim == 1:
             masked_axes.append(axis)
-            has_boolean_mask = has_boolean_mask or index.dtype == torch.bool
-        elif index is Ellipsis or isinstance(index, int):
+            if index.dtype == torch.bool:
+                boolean_axes.append(axis)
+            else:
+                indexed_axes.append(axis)
+        elif index is Ellipsis or type(index) is int:
             is_tail = True
         else:
-            has_boolean_mask = False
             break
-    selection = None
-    if has_boolean_mask and not isinstance(tensor, np.ndarray):
-        selection = tensor[tuple([slice(None) if isinstance(index, torch.Tensor) else index for index in indices])]
-        boolean_axes = [axis for axis in masked_axes if indices[axis].dtype == torch.bool]
-        if not is_value_scalar:
-            # The entries of a value of the rank of the selection, or omitting every axis up to the last masked one,
-            # follow from its shape alone. Any other value is broadcast against the number of selected entries by
-            # indexing, which takes the indices of several axes broadcast against each other.
-            value_shape = np.shape(value)
-            value_offset = selection.ndim - len(value_shape)
-            is_value_explicit = value_offset == 0 or value_offset > boolean_axes[-1]
-            for axis, size in enumerate(value_shape, value_offset):
-                if axis not in boolean_axes:
-                    n_entries = len(indices[axis]) if axis in masked_axes else selection.shape[axis]
-                    is_value_explicit = is_value_explicit and size in (1, n_entries)
-            if not is_value_explicit:
+    else:
+        if isinstance(tensor, torch.Tensor) and (boolean_axes or (is_value_scalar and len(indexed_axes) <= 1)):
+            selection = tensor
+            if is_tail or has_slice:
+                selection = tensor[
+                    tuple([slice(None) if isinstance(index, torch.Tensor) else index for index in indices])
+                ]
+            # A scalar fills the sliced view directly, or just its selected rows. Advanced indexing would stage a
+            # device scalar and a scatter for the same write.
+            if not boolean_axes:
+                if not indexed_axes:
+                    selection.fill_(value)
+                    return
+                axis = indexed_axes[0]
+                if indices[axis].dtype == torch.int64:
+                    selection.index_fill_(axis, indices[axis], value)
+                    return
                 selection = None
-                if len(masked_axes) > 1:
-                    masked_indices = indices_to_mask(*[indices[axis] for axis in masked_axes], boolean_mask=False)
-                    indices = list(indices)
-                    for axis, index in zip(masked_axes, masked_indices):
-                        indices[axis] = index
-                    indices = tuple(indices)
+
+    if selection is not None and not is_value_scalar:
+        # The entries of a value of the rank of the selection, or omitting every axis up to the last masked one,
+        # follow from its shape alone. Any other value is broadcast against the number of selected entries by
+        # indexing, which takes the indices of several axes broadcast against each other.
+        value_shape = np.shape(value)
+        value_offset = selection.ndim - len(value_shape)
+        is_value_explicit = value_offset == 0 or value_offset > boolean_axes[-1]
+        for axis, size in enumerate(value_shape, value_offset):
+            if axis not in boolean_axes:
+                n_entries = len(indices[axis]) if axis in masked_axes else selection.shape[axis]
+                is_value_explicit = is_value_explicit and size in (1, n_entries)
+        if not is_value_explicit:
+            selection = None
+            if len(masked_axes) > 1:
+                masked_indices = indices_to_mask(*[indices[axis] for axis in masked_axes], boolean_mask=False)
+                indices = list(indices)
+                for axis, index in zip(masked_axes, masked_indices):
+                    indices[axis] = index
+                indices = tuple(indices)
     if isinstance(tensor, np.ndarray):
         value = torch.as_tensor(value)
     elif selection is not None:
         # The entries of the axes selected by indices are gathered, written through the masks, then scattered back,
         # which keeps the cost of the write proportional to the number of indices.
-        indexed_axes = [axis for axis in masked_axes if indices[axis].dtype != torch.bool]
-        axes_index = [indices[axis].to(device=selection.device) for axis in indexed_axes]
         subselections = [selection]
-        for axis, index in zip(indexed_axes, axes_index):
-            subselections.append(subselections[-1][(*(slice(None),) * axis, index)])
+        for axis in indexed_axes:
+            subselections.append(subselections[-1][(*(slice(None),) * axis, indices[axis])])
         subselection = subselections[-1]
         axes_mask: list[torch.Tensor] = []
         for axis in boolean_axes:
             spread = [1] * selection.ndim
             spread[axis] = -1
-            # A mask given on the host selects on the device of the tensor
-            axes_mask.append(indices[axis].to(device=selection.device).view(spread))
+            axes_mask.append(indices[axis].view(spread))
         mask = functools.reduce(torch.logical_and, axes_mask)
         if is_value_scalar:
             subselection.masked_fill_(mask, value)
@@ -1825,9 +1840,13 @@ def assign_indexed_tensor(
                 if indices[axis].dtype == torch.bool and broadcast_shape[axis] not in (1, selection.shape[axis]):
                     expanded_shape[axis] = broadcast_shape[axis]
                     compact_masks.append(axes_mask[boolean_axes.index(axis)])
-            # An index given several times writes the value of one of its occurrences, which one being undefined.
-            # Keeping the last one, as below, would cost more than the rest of the write.
             value = broadcast_tensor(value, selection.dtype, broadcast_shape, dim_names)
+            # Give repeated rows the same value before scattering back through the index. Do this while the
+            # masked axes still hold only their selected entries.
+            for axis in indexed_axes:
+                if value.shape[axis] > 1:
+                    positions = get_last_occurrence(indices[axis], selection.shape[axis])
+                    value = value.index_select(axis, positions)
             if compact_masks:
                 value = value.expand(expanded_shape)
                 compact_mask = functools.reduce(torch.logical_and, compact_masks)
@@ -1842,22 +1861,10 @@ def assign_indexed_tensor(
             if len(compact_masks) < len(boolean_axes):
                 torch.where(mask, value, subselection, out=subselection)
         for i in range(len(indexed_axes) - 1, -1, -1):
-            subselections[i][(*(slice(None),) * indexed_axes[i], axes_index[i])] = subselections[i + 1]
+            axis = indexed_axes[i]
+            subselections[i][(*(slice(None),) * axis, indices[axis])] = subselections[i + 1]
         return
-    # A single value written over a selection of one axis has faster forms than advanced indexing, which stages an
-    # index tensor and a scatter that dominate a write this small: the buffer is filled whole when every axis is taken
-    # whole, and a selection of rows fills through the rows.
     elif is_value_scalar:
-        axes = [axis for axis, index in enumerate(indices) if not (isinstance(index, slice) and index == slice(None))]
-        if not axes:
-            tensor.fill_(value)
-            return
-        if len(axes) == 1:
-            axis = axes[0]
-            index = indices[axis]
-            if isinstance(index, torch.Tensor) and index.ndim == 1 and index.dtype == torch.int64:
-                tensor.index_fill_(axis, index, value)
-                return
         # Assigning a Python scalar through a device index tensor stages a host scalar and synchronizes the device
         if tensor.device.type != "cpu" and any([isinstance(index, torch.Tensor) for index in indices]):
             value = torch.full((), value, dtype=tensor.dtype, device=tensor.device)
@@ -1893,12 +1900,15 @@ def assign_indexed_tensor(
             if is_value_scalar and not rows_axes_and_shapes:
                 continue
             index = indices[axis].reshape(index_shape)
-            positions = get_last_occurrence(index.movedim(block_axis, -1)).movedim(-1, block_axis)
+            positions = get_last_occurrence(index.movedim(block_axis, -1), tensor.shape[axis]).movedim(-1, block_axis)
             if not is_value_scalar:
-                # An index may live on another device than the values, which a scatter accepts and a gather does not
-                positions_shape = (1,) * block_start + index_shape + (1,) * (value.ndim - block_start - block_ndim)
-                positions_value = positions.reshape(positions_shape).to(device=value.device)
-                value = torch.take_along_dim(value, positions_value, dim=block_start + block_axis)
+                if block_ndim == 1:
+                    value = value.index_select(block_start, positions)
+                else:
+                    positions_shape = (1,) * block_start + index_shape + (1,) * (value.ndim - block_start - block_ndim)
+                    value = torch.take_along_dim(
+                        value, positions.reshape(positions_shape), dim=block_start + block_axis
+                    )
             for other_axis, other_shape in rows_axes_and_shapes:
                 other_index = indices[other_axis].reshape(other_shape)
                 indices[other_axis] = torch.take_along_dim(other_index, positions, dim=block_axis)

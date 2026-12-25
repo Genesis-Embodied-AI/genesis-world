@@ -7,8 +7,55 @@ import torch
 import genesis as gs
 from genesis.utils.misc import qd_to_torch
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 from .utils import assert_grad_matches_fd, make_diff_scene_pair
+
+
+@pytest.mark.required
+def test_unconstrained_force_grad(grad_free_with_revolute, show_viewer, tol):
+    # The arm forms a free island in both environments. Only the second environment has a contact to solve.
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-2,
+            gravity=(0.0, 0.0, 0.0),
+            requires_grad=True,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            constraint_solver=gs.constraint_solver.Newton,
+            iterations=1,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.6, -2.2, 1.65),
+            camera_lookat=(0.5, 0.0, 0.55),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(
+            file=grad_free_with_revolute,
+            pos=(0.0, 0.0, 1.0),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(1.0, 0.0, 1.0),
+        ),
+    )
+    scene.build(n_envs=2)
+    box.set_pos((1.0, 0.0, 0.099), envs_idx=1)
+
+    force = torch.zeros((2, arm.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    arm.control_dofs_force(force)
+    scene.step()
+    assert_equal(box.get_contacts(is_padded=True)["valid_mask"].any(dim=-1), (False, True))
+    arm.get_dofs_velocity().sum().backward()
+
+    # At rest, dv/df = dt M^-1 regardless of the iteration budget of the contact solver.
+    assert_allclose(arm.get_mass_mat() @ (force.grad[..., None] / scene.dt), 1.0, tol=tol)
 
 
 @pytest.mark.required
@@ -156,9 +203,9 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
 
 
 @pytest.mark.required
-def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
+def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_viewer):
     pair = make_diff_scene_pair(
-        grad_revolute_frictionloss,
+        grad_revolute_free_frictionloss,
         n_envs=2,
         substeps=4,
         dt=1.0 / 60.0,
@@ -170,11 +217,13 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_rows_frictionloss) == 1).all()
+    assert (qd_to_torch(cs.n_rows_frictionloss) == 7).all()
 
-    # The joint slides then sticks, holding a gravity load below its frictionloss, and the loss reads its actuator force
-    # between steps, whose frictionloss effort comes out of the constraint solve
+    # The hinge slides then sticks under gravity, while the free body keeps both sliding (x, z) and sticking (y,
+    # angular) frictionloss rows active. The loss reads their actuator forces between steps, whose frictionloss effort
+    # comes out of the constraint solve.
     actuator_forces = []
+    qpos_target = torch.tensor([0.0, 0.5, 0.0, 0.0, 1.0, 0.1, -0.1, 0.2], dtype=gs.tc_float, device=gs.device)
 
     def step_fn(entity, i_step):
         if i_step == 0:
@@ -184,14 +233,16 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
 
     assert_grad_matches_fd(
         pair,
-        [np.array([[2.0], [1.2]])],
+        [np.array([[2.0, 5.5, 0.01, -5.5, 0.05, -0.04, 0.03], [1.2, -5.2, -0.01, -5.8, -0.03, 0.05, -0.04]])],
         lambda e, x: e.set_dofs_velocity(x),
-        lambda scene, entity: (entity.get_qpos()[:, 0] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
+        lambda scene, entity: (
+            ((entity.get_qpos() - qpos_target) ** 2).sum() + sum([force.mean() for force in actuator_forces])
+        ),
         n_steps=10,
         step_fn=step_fn,
         rtol=1e-10 if precision == "64" else 5e-5,
         atol=1e-10 if precision == "64" else 5e-5,
-        eps=3e-5 if precision == "64" else 3e-2,
+        eps=1e-5 if precision == "64" else 3e-2,
     )
 
 

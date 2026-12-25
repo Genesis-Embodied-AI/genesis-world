@@ -5,6 +5,7 @@ import pytest
 import torch
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.viewer_plugins.raycast import Raycaster
 
@@ -558,10 +559,10 @@ def test_lidar_cache_offset_parallel_env(show_viewer, tol):
     scene = gs.Scene(show_viewer=show_viewer)
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 1.0),
             pos=(0.0, 0.0, 0.5),
         ),
@@ -877,3 +878,84 @@ def test_cast_fixed_and_moving_geoms(show_viewer, n_envs, tol):
     for use_visual_geom, top_z in ((False, MOVABLE_TOP_Z), (True, VISUAL_TOP_Z)):
         hit = Raycaster(scene, use_visual_geom=use_visual_geom).cast((0.0, 0.0, MOUNT_Z), (0.0, 0.0, -1.0))
         assert_allclose(hit.distance, MOUNT_Z - top_z, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_pose_offsets(show_viewer, n_envs, tol):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.0, -3.0, 3.0),
+            camera_lookat=(0.5, 0.0, 1.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 1.0),
+            fixed=True,
+        )
+    )
+    pattern = gs.sensors.raycaster.GridPattern(
+        size=(0.0, 0.0),
+        direction=(0.0, 0.0, -1.0),
+    )
+    static_ray = scene.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=pattern,
+            pos_offset=(1.0, 0.0, 2.0),
+        )
+    )
+    attached_ray = box.add_sensor(
+        gs.sensors.Raycaster(
+            pattern=pattern,
+            pos_offset=(0.5, 0.0, 0.5),
+            return_world_frame=True,
+        )
+    )
+
+    scene.build(n_envs=n_envs)
+    scene.step()
+    static_data = static_ray.read()
+    attached_data = attached_ray.read()
+    assert_allclose(static_data.distances, 2.0, tol=tol)
+    assert_allclose(static_data.points, (0.0, 0.0, -2.0), tol=tol)
+    assert_allclose(attached_data.distances, 1.5, tol=tol)
+    assert_allclose(attached_data.points, (0.5, 0.0, 0.0), tol=tol)
+
+    # Runtime offset updates take effect immediately on the next step, including per-environment updates.
+    static_ray.set_pos_offset((1.0, 0.0, 3.5))
+    attached_ray.set_pos_offset((0.75, -0.25, 1.25))
+    if n_envs > 0:
+        static_ray.set_pos_offset((1.0, 0.0, 4.0), envs_idx=1)
+    expected_z = np.array([[[3.5]], [[4.0]]]) if n_envs > 0 else np.array([[3.5]])
+    expected_pts = np.zeros((*expected_z.shape, 3))
+    expected_pts[..., 2] = -expected_z
+    scene.step()
+    static_data = static_ray.read()
+    attached_data = attached_ray.read()
+    assert_allclose(static_data.distances, expected_z, tol=tol)
+    assert_allclose(static_data.points, expected_pts, tol=tol)
+    assert_allclose(attached_data.distances, 2.25, tol=tol)
+    assert_allclose(attached_data.points, (0.75, -0.25, 0.0), tol=tol)
+
+    # Rotating by 60 degrees around X tilts the downward ray (hit distance doubles) while local points stay along -Z.
+    cos30, sin30 = np.cos(np.deg2rad(30.0)), np.sin(np.deg2rad(30.0))
+    static_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
+    scene.step()
+    static_data = static_ray.read()
+    assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
+    assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+
+    # Compose the mount offset in the link frame (link * offset): rotating the link +90 deg around Z and the sensor +60
+    # deg around the link's X tilts the downward ray along world -X (not +Y as offset * link would).
+    box.set_quat(gu.euler_to_quat((0.0, 0.0, 90.0)))
+    attached_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
+    scene.step()
+    attached_data = attached_ray.read()
+    assert_allclose(attached_data.distances, 4.5, tol=tol)
+    assert_allclose(attached_data.points, (0.25 - 4.5 * np.sqrt(3.0) / 2.0, 0.75, 0.0), tol=tol)

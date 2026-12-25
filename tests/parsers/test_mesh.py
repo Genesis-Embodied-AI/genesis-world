@@ -155,7 +155,7 @@ def test_mesh_yup(show_viewer):
     asset_path = get_hf_dataset(pattern="yup_zup_coverage/*")
 
     glb_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y.glb",
             convexify=False,
             fixed=True,
@@ -163,7 +163,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     glb_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z.glb",
             convexify=False,
             fixed=True,
@@ -171,7 +171,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     stl_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.stl",
             convexify=False,
             fixed=True,
@@ -179,14 +179,14 @@ def test_mesh_yup(show_viewer):
         ),
     )
     stl_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z_y.stl",
             convexify=False,
             fixed=True,
         ),
     )
     obj_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.obj",
             convexify=False,
             fixed=True,
@@ -194,7 +194,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     obj_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z_y.obj",
             convexify=False,
             fixed=True,
@@ -726,7 +726,7 @@ def test_float_texture_conversion(show_viewer, n_channels, float_type):
         show_FPS=False,
     )
     entity = scene.add_entity(
-        morph=gs.morphs.MeshSet(
+        gs.morphs.MeshSet(
             files=(mesh,),
         ),
     )
@@ -859,7 +859,7 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
     scene = gs.Scene()
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=textured_mjcf,
             scale=SCALE,
         ),
@@ -1040,7 +1040,7 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
     for file, scale, pos, quat in zip(files, SCALES, POSES, QUATS):
         scene = gs.Scene(show_viewer=False)
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file=file,
                 scale=scale,
                 pos=pos,
@@ -1080,14 +1080,14 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     scene = gs.Scene()
     tori = [
         scene.add_entity(
-            morph=gs.morphs.MJCF(
+            gs.morphs.MJCF(
                 file=mjcf,
             ),
         )
         for mjcf in two_tori_mjcfs
     ]
     axis = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=mesh_urdf,
         ),
     )
@@ -1097,23 +1097,24 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
 
     cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
-    for entity, suffix in zip(tori, ("a", "b")):
+    for entity, mjcf, suffix in zip(tori, two_tori_mjcfs, ("a", "b", "c")):
         torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
         torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
-        # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
-        # which comes from both, while the cap differs in friction and stays apart. The second entity reuses what the
-        # post-processing of the first gives, and its geoms still come from its own file.
+        tet = (mjcf, "tet") if os.path.isfile(mjcf) else None
+        # The overlapping tori share their values, so post-processing merges them before decomposing the union into
+        # pieces coming from both, while the cap and inline tetrahedron differ in friction and stay apart. Later
+        # entities reuse the first entity's post-processing, and their geoms still come from their own files.
         geoms_assets = [
             tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
             for geom in entity.geoms
         ]
-        assert len(geoms_assets) > 2
-        assert set(geoms_assets) == {(torus_a, torus_b), (cap,)}
+        assert len(geoms_assets) > 3
+        assert set(geoms_assets) == {(torus_a, torus_b), (cap,), () if tet is None else (tet,)}
         vgeoms_asset = [
             (vgeom.asset.file, vgeom.asset.mesh) if isinstance(vgeom.asset, MjcfAsset) else vgeom.asset
             for vgeom in entity.vgeoms
         ]
-        assert vgeoms_asset == [torus_a, torus_b, cap]
+        assert vgeoms_asset == [torus_a, torus_b, cap, tet]
 
 
 # ==================== Decimation Tests ====================

@@ -1,9 +1,11 @@
+from itertools import product
 import sys
 from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 import torch
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -142,26 +144,26 @@ def test_pendulum_links_acc(gs_sim, tol):
         acc_ang = pendulum.get_links_acc_ang()
         assert_allclose(acc_ang[0], 0, tol=tol)
         assert_allclose(acc_ang[2], np.array([-np.sin(theta) * g, 0.0, 0.0]), tol=tol)
-        # Linear spatial acceleration:
-        # * acc_spatial_lin_y = sin(theta) * g
-        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()
-        assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
-        R = np.array(
-            [
-                [1.0, 0.0, 0.0],
-                [0.0, np.cos(theta), np.sin(theta)],
-                [0.0, -np.sin(theta), np.cos(theta)],
-            ]
-        )
-        acc_spatial_lin_local = R @ acc_spatial_lin_world[2, 0]
-        assert_allclose(acc_spatial_lin_local, np.array([0.0, np.sin(theta) * g, 0.0]), tol=tol)
         # Linear true acceleration:
         # * acc_classical_lin_y = sin(theta) * g (tangential angular acceleration effect)
         # * acc_classical_lin_z = - theta_dot ** 2  (radial centripedal effect)
+        R = gu.rotvec_to_R(np.array([-theta, 0.0, 0.0]))
         acc_classical_lin_world = tensor_to_array(pendulum.get_links_acc())
         assert_allclose(acc_classical_lin_world[0], 0, tol=tol)
         acc_classical_lin_local = R @ acc_classical_lin_world[2]
         assert_allclose(acc_classical_lin_local, np.array([0.0, np.sin(theta) * g, -(theta_dot**2)]), tol=tol)
+
+    # Implicit damping updates dofs.acc during integration, so link accelerations must match the integrated value.
+    pendulum.set_dofs_damping(5.0)
+    theta = tensor_to_array(pendulum.get_qpos())[0]
+    theta_dot = tensor_to_array(pendulum.get_dofs_velocity())[0]
+    gs_sim.scene.step()
+    theta_ddot = tensor_to_array(pendulum.get_dofs_acc())[0]
+    assert_allclose(pendulum.get_links_acc_ang()[2], np.array([theta_ddot, 0.0, 0.0]), tol=tol)
+    R = gu.rotvec_to_R(np.array([-theta, 0.0, 0.0]))
+    acc_classical_lin_local = R @ tensor_to_array(pendulum.get_links_acc())[2]
+    assert_allclose(acc_classical_lin_local, np.array([0.0, -theta_ddot, -(theta_dot**2)]), tol=tol)
+    pendulum.set_dofs_damping(0.0)
 
     # Hold the pendulum straight using PD controller and check again
     pendulum.set_dofs_kp([4000.0])
@@ -203,13 +205,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[1], [theta_ddot[0], 0.0, 0.0], tol=tol)
         assert_allclose(acc_ang[-1], [theta_ddot[0] + theta_ddot[1], 0.0, 0.0], tol=tol)
 
-        # Linear spatial acceleration
-        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()[[0, 2, 4], 0]
-        com = tensor_to_array(robot.get_links_pos(ref=gs.link_ref_frame.root_COM))[-1]
-        pos = tensor_to_array(robot.get_links_pos())[[0, 2, 4]]
-        assert_allclose(cacc_spatial_lin_world[1], np.cross(acc_ang[2], com), tol=tol)
-        acc_spatial_lin_world = cacc_spatial_lin_world + np.cross(acc_ang[[0, 2, 4]], pos - com)
-        assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
+        # Linear true acceleration
         theta_world = theta.cumsum()
         R = np.array(
             [
@@ -218,16 +214,6 @@ def test_double_pendulum_links_acc(gs_sim, tol):
                 [np.zeros_like(theta), -np.sin(theta_world), np.cos(theta_world)],
             ]
         )
-        acc_spatial_lin_local = np.matmul(np.moveaxis(R, 2, 0), acc_spatial_lin_world[1:, :, None])[..., 0]
-        assert_allclose(acc_spatial_lin_local[0], np.array([0.0, -theta_ddot[0], 0.0]), tol=tol)
-        assert_allclose(
-            acc_spatial_lin_local[1],
-            R[..., 1] @ (R[..., 0].T @ np.array([0.0, -theta_ddot[0], theta_dot[0] * theta_dot[1]]))
-            + np.array([0.0, -theta_ddot.sum(), 0.0]),
-            tol=tol,
-        )
-
-        # Linear true acceleration
         acc_classical_lin_world = tensor_to_array(robot.get_links_acc()[[0, 2, 4]])
         assert_allclose(acc_classical_lin_world[0], 0, tol=tol)
         acc_classical_lin_local = np.matmul(np.moveaxis(R, 2, 0), acc_classical_lin_world[1:, :, None])[..., 0]
@@ -341,12 +327,12 @@ def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
         ),
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
         ),
     )
     pendulum = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=xml_path,
             pos=(0.0, -0.5, 0.0),
             fixed=True,
@@ -422,12 +408,12 @@ def test_inverse_kinematics_local_point(n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
     floating = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.0, 1.5, 0.42),
         ),
@@ -562,7 +548,7 @@ def test_inverse_kinematics_multilink_local_points(show_viewer, tol):
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
         ),
     )
@@ -647,171 +633,6 @@ def test_multi_robot_inverse_kinematics(show_viewer, tol):
         assert_allclose(target_pos, ee_pos, atol=tol)
 
 
-@pytest.mark.slow("gpu")  # gpu ~300s
-@pytest.mark.parametrize(
-    "backend, n_envs, batch_dofs_info",
-    [
-        pytest.param(gs.cpu, 0, True, marks=pytest.mark.required),
-        pytest.param(gs.cpu, 2, False, marks=pytest.mark.required),
-        (gs.cpu, 2, True),
-        pytest.param(gs.gpu, 0, True, marks=pytest.mark.required),
-        pytest.param(gs.gpu, 2, False, marks=pytest.mark.required),
-        pytest.param(gs.gpu, 2, True, marks=pytest.mark.required),
-    ],
-)
-def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, tol):
-    CUBE_SIZE = 0.07
-    DOF_LIMIT = 0.5
-
-    # FIXME: Implement a more robust plan planning algorithm
-    if sys.platform == "darwin" and backend == gs.gpu:
-        pytest.skip(reason="This algorithm is very fragile and fail to converge on MacOS.")
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=0.01,
-        ),
-        rigid_options=gs.options.RigidOptions(
-            batch_dofs_info=batch_dofs_info,
-        ),
-        vis_options=gs.options.VisOptions(
-            debug=True,
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(3, 1, 1.5),
-            camera_lookat=(0.0, 0.0, 0.5),
-        ),
-        show_viewer=show_viewer,
-        show_FPS=False,
-    )
-    cubes = []
-    for pos_x in (-0.15, 0.15):
-        for y_i in range(-3, 3):
-            cube = scene.add_entity(
-                gs.morphs.Box(
-                    size=(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE),
-                    pos=(pos_x, CUBE_SIZE * y_i, 0.75),
-                    fixed=True,
-                ),
-                surface=gs.surfaces.Default(
-                    color=(*np.random.rand(3), 0.7),
-                ),
-            )
-            cubes.append(cube)
-    franka = scene.add_entity(
-        gs.morphs.MJCF(
-            file="xml/franka_emika_panda/panda.xml",
-        ),
-    )
-    scene.build(n_envs=n_envs)
-    collider_state = scene.rigid_solver.collider.collider_state
-
-    hand = franka.get_link("hand")
-    hand_pos_ref = torch.tensor([0.3, 0.1, 0.1], dtype=gs.tc_float, device=gs.device)
-    hand_quat_ref = torch.tensor([0.3073, 0.5303, 0.7245, -0.2819], dtype=gs.tc_float, device=gs.device)
-    if n_envs > 0:
-        hand_pos_ref = hand_pos_ref.repeat((n_envs, 1))
-        hand_quat_ref = hand_quat_ref.repeat((n_envs, 1))
-    qpos_goal = franka.inverse_kinematics(hand, pos=hand_pos_ref, quat=hand_quat_ref)
-    qpos_goal[..., -2:] = 0.04
-    franka.set_qpos(qpos_goal)
-    scene.rigid_solver.detect_collision()
-    assert not collider_state.n_contacts.to_numpy().any()
-    franka.set_qpos(torch.zeros_like(qpos_goal))
-
-    num_waypoints = 300
-    if n_envs == 0:
-        free_path, return_valid_mask = franka.plan_path(
-            qpos_goal=qpos_goal,
-            num_waypoints=num_waypoints,
-            resolution=0.05,
-            ignore_collision=True,
-            return_valid_mask=True,
-        )
-    else:
-        return_valid_mask = torch.zeros((n_envs,), dtype=torch.bool, device=gs.device)
-        free_path = torch.empty((num_waypoints, n_envs, franka.n_dofs), dtype=gs.tc_float, device=gs.device)
-        for i in range(n_envs):
-            free_path[:, i : i + 1], return_valid_mask[i : i + 1] = franka.plan_path(
-                qpos_goal=qpos_goal[i : i + 1],
-                envs_idx=[i],
-                num_waypoints=num_waypoints,
-                resolution=0.05,
-                ignore_collision=True,
-                return_valid_mask=True,
-            )
-    assert return_valid_mask.all()
-    assert_allclose(free_path[0], 0.0, tol=tol)
-    assert_allclose(free_path[-1], qpos_goal, tol=tol)
-
-    avoidance_path, return_valid_mask = franka.plan_path(
-        qpos_goal=qpos_goal,
-        num_waypoints=300,
-        ignore_collision=False,
-        return_valid_mask=True,
-        resolution=0.05,
-        max_nodes=4000,
-        max_retry=40,
-    )
-    assert return_valid_mask.all()
-    assert_allclose(avoidance_path[0], 0.0, tol=tol)
-    assert_allclose(avoidance_path[-1], qpos_goal, tol=tol)
-
-    for path, avoid_collision in ((free_path, False), (avoidance_path, True)):
-        max_penetration = float("-inf")
-        for waypoint in path:
-            franka.set_qpos(waypoint)
-
-            # Check if the cube is colliding with the robot
-            scene.rigid_solver.detect_collision()
-            n_contacts = collider_state.n_contacts.to_numpy()
-            for i_b in range(max(scene.n_envs, 1)):
-                for i_c in range(n_contacts[i_b]):
-                    contact_link_a = collider_state.contact_data.link_a_idx[i_c, i_b]
-                    contact_link_b = collider_state.contact_data.link_b_idx[i_c, i_b]
-                    penetration = collider_state.contact_data.penetration[i_c, i_b]
-                    if any(i_g < len(cubes) for i_g in (contact_link_a, contact_link_b)):
-                        max_penetration = max(max_penetration, penetration)
-
-        args = (max_penetration, 5e-3)
-        np.testing.assert_array_less(*(args if avoid_collision else args[::-1]))
-
-        assert_allclose(hand_pos_ref, hand.get_pos(), tol=5e-4)
-        hand_quat_diff = gu.transform_quat_by_quat(gu.inv_quat(hand_quat_ref), hand.get_quat())
-        theta = 2 * torch.arctan2(torch.linalg.norm(hand_quat_diff[..., 1:]), torch.abs(hand_quat_diff[..., 0]))
-        assert_allclose(theta, 0.0, tol=5e-3)
-
-    # A limit tightened once the scene is built is the one the planner samples within: a goal it excludes cannot be
-    # reached, while one it allows still can, and no waypoint leaves what the solver would let the robot hold.
-    franka.set_dofs_limit(-DOF_LIMIT, DOF_LIMIT, dofs_idx_local=slice(0, 7))
-    assert_allclose(franka.get_dofs_limit()[1][..., :7], DOF_LIMIT, tol=gs.EPS)
-    franka.set_qpos(torch.zeros_like(qpos_goal))
-
-    qpos_goal_within = torch.zeros_like(qpos_goal)
-    qpos_goal_within[..., :7] = 0.5 * DOF_LIMIT
-    within_path, within_valid_mask = franka.plan_path(
-        qpos_goal=qpos_goal_within,
-        num_waypoints=300,
-        ignore_collision=True,
-        resolution=0.05,
-        return_valid_mask=True,
-    )
-    assert within_valid_mask.all()
-    np.testing.assert_array_less(tensor_to_array(within_path[..., :7].abs()), DOF_LIMIT + tol)
-
-    # Reachable for the limits the model was parsed with, which is what a snapshot taken at build would hold.
-    qpos_goal_beyond = torch.zeros_like(qpos_goal)
-    qpos_goal_beyond[..., 0] = 2.0 * DOF_LIMIT
-    _, beyond_valid_mask = franka.plan_path(
-        qpos_goal=qpos_goal_beyond,
-        num_waypoints=300,
-        ignore_collision=True,
-        resolution=0.05,
-        return_valid_mask=True,
-    )
-    assert not beyond_valid_mask.any()
-
-
 @pytest.mark.required
 def test_setters(show_viewer, tol):
     scene = gs.Scene(
@@ -839,7 +660,7 @@ def test_setters(show_viewer, tol):
         ),
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/simple/two_cube_prismatic.urdf",
             fixed=False,
         ),
@@ -912,6 +733,8 @@ def test_setters(show_viewer, tol):
         {0, 1},
         [[0, 1]],
         ["a"],
+        np.array((0.5, 1.0)),
+        np.array((np.nan, 0.0)),
         np.array((True,), dtype=bool),
         torch.tensor((True,), dtype=torch.bool),
     ):
@@ -949,7 +772,7 @@ def test_track_rigid(show_viewer, tol):
 
     scene.add_entity(gs.morphs.Plane())
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0, 0.5, 0.42),
         ),
@@ -996,18 +819,18 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
     go2 = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.0, 1.5, 0.42),
         ),
     )
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(1.0, 0.0, 0.05),
             fixed=True,
@@ -1086,7 +909,7 @@ def test_derived_quantities_state_consistency(show_viewer, tol):
         show_viewer=show_viewer,
     )
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
@@ -1129,7 +952,7 @@ def test_host_forward_kinematics(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(-3.0, -3.0, -0.2),
             n_subterrains=(1, 1),
             subterrain_size=(2.0, 2.0),
@@ -1138,13 +961,13 @@ def test_host_forward_kinematics(
         ),
     )
     trees = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=trees_and_slider_mjcf,
         ),
     )
     # A chain of attached entities: a free-based robot whose fixed links merge at load, a free box, then a fixed box
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.3, -0.1, 0.2),
             euler=(5.0, -10.0, 15.0),
@@ -1152,7 +975,7 @@ def test_host_forward_kinematics(
     )
     robot.attach(trees, "chain_tip", pos=(0.02, -0.03, -0.1), quat=(0.9, 0.1, -0.2, 0.3))
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.05, 0.04, 0.03),
             pos=(0.1, 0.2, 0.3),
             euler=(20.0, -5.0, 10.0),
@@ -1160,7 +983,7 @@ def test_host_forward_kinematics(
     )
     box.attach(robot, "FL_calf", pos=(0.03, 0.02, -0.05), quat=(0.8, -0.3, 0.1, 0.2))
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.03, 0.03, 0.03),
             pos=(-0.1, 0.1, 0.2),
             euler=(-15.0, 25.0, 5.0),
@@ -1170,7 +993,7 @@ def test_host_forward_kinematics(
     )
     fixed_box.attach(box, box.base_link.name, pos=(0.04, -0.01, 0.02), quat=(0.7, 0.2, 0.4, -0.1))
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(
                 size=(0.1, 0.06, 0.04),
                 pos=(0.0, 1.0, 0.3),
@@ -1184,7 +1007,7 @@ def test_host_forward_kinematics(
         ],
     )
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(
                 size=(0.1, 0.1, 0.1),
                 pos=(0.0, -1.0, 0.05),
@@ -1201,7 +1024,7 @@ def test_host_forward_kinematics(
         ],
     )
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.URDF(
                 file=fixed_base_dual_arm,
                 pos=(1.0, -1.0, 0.5),
@@ -1254,7 +1077,7 @@ def test_host_forward_kinematics(
         show_viewer=show_viewer,
     )
     scene_without_dofs.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=welded_to_world_mjcf,
         ),
     )
