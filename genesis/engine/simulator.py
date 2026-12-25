@@ -17,6 +17,7 @@ from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    GradBuffers,
     assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
@@ -106,9 +107,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._is_forward_ready = False
             for component in self._active_systems:
                 component.check_errno()
-            qd_zero_grad(self._differentiable_arrays)
+            qd_zero_grad(self._grad_buffers)
             # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            if self._grad_buffers.views and gs.backend == gs.metal:
                 torch.mps.synchronize()
 
         def end_backward_pass():
@@ -354,13 +355,13 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
         # by identity in case an array is bound into multiple structs (see 'destroy').
-        self._differentiable_arrays = list(
+        self._grad_buffers = GradBuffers(
             {
                 id(item.array): item.array
                 for solver in self._active_solvers
                 if solver.requires_grad
                 for item in solver.data
-                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
+                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor)
             }.values()
         )
 
@@ -381,6 +382,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
     def destroy(self):
         self._is_built = False
+        self._grad_buffers = None
         self._sensor_manager.destroy()
         self._render_context.destroy()
         for solver in self._solvers:
@@ -424,9 +426,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler.reset(envs_idx=envs_idx)
 
         # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
-        qd_zero_grad(self._differentiable_arrays)
+        qd_zero_grad(self._grad_buffers)
         # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
-        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+        if self._grad_buffers.views and gs.backend == gs.metal:
             torch.mps.synchronize()
         self._rollout_graph.restart()
         self._is_forward_ready = True

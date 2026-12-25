@@ -37,9 +37,9 @@ def pytest_configure(config):
 @pytest.fixture(autouse=True)
 def step_overwrites(backend, monkeypatch):
     # Check that the backward pass of a recorded rollout saves every overwrite it needs (see LaunchRecorder): before
-    # each entry of a recorder, copy the arrays its launches use that an earlier entry used, and report those the entry
-    # changed without the recorder saving them. The arrays a kernel writes follow from its source alone, the same on
-    # every backend, so it runs on CPU alone.
+    # each entry of a recorder, copy the arrays its launches use that the reversal of an earlier entry needs, and
+    # report those the entry changed without the recorder saving them. The arrays a kernel writes follow from its
+    # source alone, the same on every backend, so it runs on CPU alone.
     if isinstance(backend, str):
         backend = getattr(gs.constants.backend, backend)
     if backend != gs.cpu:
@@ -98,6 +98,7 @@ def step_overwrites(backend, monkeypatch):
         arrays_saved = {
             id(array._impl if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
         }
+        arrays_saved.update(open_entry.views)
         recorder_arrays_used = arrays_used.get(recorder, set())
         is_reversible = open_entry.is_autodiff or open_entry.backward is not None
         is_copying = True
@@ -118,8 +119,13 @@ def step_overwrites(backend, monkeypatch):
                     if check_write:
                         writes_untracked.add(f"{launches[0][0].func.__name__} writes {path}")
         is_copying = False
+        if not is_reversible:
+            return
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
+            if open_entry.is_autodiff and kernel.func in bridge._REVERSE_ARGUMENTS:
+                args = bridge._get_reverse_args(kernel, args)
+                kernel = kernel.grad
             recorder_arrays_used.update(
                 id(array._impl if isinstance(array, qd.Tensor) else array)
                 for _, array in iter_arrays_used(kernel, args)

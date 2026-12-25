@@ -102,11 +102,14 @@ def test_state_query_grad_parity(show_viewer, tol):
     )
     scene.build()
 
-    # Model setters work right after build and after reset without poisoning the next rollout
+    # Model setters work right after build and after reset without poisoning the next rollout.
+    # A full checkpoint taken after backward also restores the adjoints. Each new pass must start from zero.
     force = torch.tensor((20.0, 0.0, 0.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device, requires_grad=True)
-    for mass, is_reset in ((2.0, False), (4.0, True)):
-        if is_reset:
+    for start, mass in (("build", 2.0), ("reset", 4.0), ("checkpoint", 4.0)):
+        if start == "reset":
             scene.reset()
+        elif start == "checkpoint":
+            scene.__setstate__(scene.__getstate__())
         robot.set_mass(mass)
         robot.control_dofs_force(force)
         scene.step()
