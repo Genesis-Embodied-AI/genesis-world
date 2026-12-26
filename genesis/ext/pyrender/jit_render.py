@@ -422,10 +422,11 @@ class JITRenderer:
         self._is_lights_uploaded = False
         # The lights revision the texels of the lights were gathered at (see 'set_light')
         self._lights_texels_revision = None
-        # Whether each light shines along the same direction in each environment as in the first one, and whether every
-        # light has one pose in all of them, as of that revision
-        self._lights_envs_is_dir_shared = None
+        # Whether the shadow map drawn for the first environment holds the shadows of each light in each environment, and
+        # whether the lights, then those casting shadows alone, have one pose in all of them, as of that revision
+        self._lights_envs_is_shadow_shared = None
         self._is_lights_pose_shared = False
+        self._is_shadows_pose_shared = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.
         # The context is shared by every renderer of the scene, so the bookkeeping lives here rather than per renderer.
         self._meshes = set()
@@ -525,7 +526,7 @@ class JITRenderer:
         """Add to the GL context the meshes and textures the scene holds and free the ones it dropped.
 
         Runs once per nodes revision and set of shadow flags, which decide the lights given a shadow texture. The
-        meshes, their textures and the lights change with the nodes alone (see 'Scene.nodes_revision').
+        meshes, their textures and the set of lights change with the nodes alone (see 'Scene.nodes_revision').
 
         Parameters
         ----------
@@ -654,12 +655,20 @@ class JITRenderer:
         is_texels_stale = self._lights_texels_revision != scene.lights_revision
         if is_texels_stale:
             poses_gap = [np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes]
-            self._lights_envs_is_dir_shared = [gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL for gap in poses_gap]
+            # The map of a directional light spans the bounds of the whole grid, so that it depends on the direction
+            # alone. That of a positioned light spans the surroundings of the light in one environment.
+            self._lights_envs_is_shadow_shared = [
+                (gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL) & isinstance(node.light, DirectionalLight)
+                for node, gap in zip(light_nodes, poses_gap)
+            ]
             self._is_lights_pose_shared = not any(gap.any() for gap in poses_gap)
+            self._is_shadows_pose_shared = not any(
+                gap.any() for node, gap in zip(light_nodes, poses_gap) if node in scene.shadowed_light_nodes
+            )
 
-        # The environments whose shadow cameras differ, the first one standing for all of them where the lights have the
-        # same poses, and in the grid
-        n_shadow_envs = 1 if is_grid or self._is_lights_pose_shared else n_envs
+        # The environments whose shadow cameras differ, the first one standing for all of them where the lights casting
+        # shadows have the same poses, and in the grid
+        n_shadow_envs = 1 if is_grid or self._is_shadows_pose_shared else n_envs
         self.lights_pos = np.zeros((n_shadow_envs, n, 3), np.float32)
         self.shadow_map = np.zeros(n, np.int32)
         self.transmittance_map = np.zeros(n, np.int32)
@@ -689,15 +698,11 @@ class JITRenderer:
             self.lights_shadow_slot[i] = self.n_shadow_slots[light.light_type]
             self.n_shadow_slots[light.light_type] += 1
 
-            is_light_shared = False
-            if isinstance(light, DirectionalLight):
-                # A directional light casts the same shadows in the environments where it shines along one direction
-                envs_is_shared = self._lights_envs_is_dir_shared[i]
-                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
-                is_light_shared = envs_is_shared.all()
+            envs_is_shared = self._lights_envs_is_shadow_shared[i]
+            envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
 
             if light.shadow_texture is not None:
-                is_shadow_shared &= is_light_shared
+                is_shadow_shared &= envs_is_shared.all()
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
                     self.shadow_map[i] = light.shadow_texture._texid
                     self.transmittance_map[i] = light.transmittance_texture._texid
@@ -738,10 +743,8 @@ class JITRenderer:
         if is_grid and n_envs > 1 and not is_shadow_shared:
             warn_once(
                 self,
-                "An image of several environments side by side, such as the viewer draws, shows the shadows of point, "
-                "spot and area lights in the first rendered environment alone, and those of a directional light in "
-                "the environments where it shines along the same direction as in the first one. A camera of a scene "
-                "with 'VisOptions(split_envs=True)' renders them in every environment.",
+                "Some shadows show in the first rendered environment alone when several are drawn side by side. "
+                "Render with 'VisOptions(split_envs=True)' to draw them in every environment.",
             )
 
         # A header holding the number of lights, the first texel of the lattice of the environments, the first texel of

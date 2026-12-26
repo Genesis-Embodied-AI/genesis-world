@@ -79,14 +79,8 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, after a header texel holding their number. Three texels per light hold its kind (0
-// directional, 1 point, 2 spot, 3 area), the bounds of the falloff of a spot light and its range (0 for none), then the
-// slot of its shadow maps (-1 for none), the shape and the area of an area light (see 'AreaShape' in constants.py),
-// then the dimensions of that shape. Then each environment holds one texel with its offset in the grid and the shadow
-// maps of the directional lights that it shares with the first one (bit i for slot i), then one texel per light with
-// its radiance. Then come two texels per light with its position and its direction (the -z axis of the light) in the
-// frame of the environment, once per environment, or once for all of them where they share the poses. The fourth
-// components of the radiance and of the pose hold its x axis (see 'JITRenderer.set_light').
+// The lights of the scene, their radiance and pose in each environment, and the lattice of the environments (see the
+// layout of the texels in 'JITRenderer.set_light')
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
 // the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one.

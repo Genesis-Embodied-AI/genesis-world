@@ -79,6 +79,11 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
         ),
         material=gs.materials.Rigid() if requires_grad else gs.materials.Kinematic(),
     )
+    light = scene.add_light(
+        gs.lights.PointLight(),
+    )
+    light.set_dimmer(0.25)
+    scene.entities[1].base_link.attach_light(light, pos=(0.0, 0.0, 0.2))
     return scene
 
 
@@ -860,6 +865,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     landing_dofs_acc = scene.rigid_solver.get_dofs_acc()
     landing_links_pos, landing_links_quat = scene.rigid_solver.get_links_pos(), scene.rigid_solver.get_links_quat()
     landing_ghost_pos = ghost.get_links_pos()
+    landing_light_pos = scene.get_lights().pos.clone()
     landing_contacts = box.get_contacts()
 
     twin_scene = pickle.loads(scene_bytes)
@@ -875,6 +881,9 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for _ in range(10):
         twin_scene.step()
     resumed_state = twin_scene.rigid_solver.get_state()
+    twin_lights = twin_scene.get_lights()
+    assert_equal(twin_lights.dimmer, 0.25)
+    assert_equal(twin_lights.pos, landing_light_pos)
     for name in ("rigid_info.qpos", "dyn_state.dofs.vel", "dyn_state.fixed_roots.pos", "dyn_state.fixed_roots.quat"):
         assert_equal(resumed_state.arrays[name], landing_state.arrays[name])
     assert_equal(twin_scene.rigid_solver.get_dofs_acc(), landing_dofs_acc)
