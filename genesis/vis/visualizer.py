@@ -209,8 +209,8 @@ class Visualizer(BuildableMixin, RBC):
     def build(self):
         self._context.build(self._scene, self._scene.env_spacing)
 
-        # The renderers follow the changes of the solvers themselves, so that a camera rendering inside a setter shows what
-        # it changed so far
+        # The renderers follow the changes of the solvers themselves, so that a camera rendering inside a setter shows
+        # what it changed so far
         self._trackers = [solver.changelog.track(*StateChange) for solver in self._scene.sim.active_solvers]
 
         # Without 'ViewerOptions.update_on_setters', a setter leaves the window alone, so that the caller decides how

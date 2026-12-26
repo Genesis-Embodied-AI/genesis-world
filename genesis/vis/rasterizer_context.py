@@ -261,8 +261,8 @@ class RasterizerContext(BuildableMixin):
         self.scene = scene
         self.sim = scene.sim
         self.visualizer = scene.visualizer
-        # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), the nodes
-        # of the shapes whose scoped context refreshed alone being updated (see '_sync_shapes')
+        # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), and only
+        # the nodes of the shapes whose scoped context refreshed are updated (see '_sync_shapes')
         self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
 
         # Update visuals at this point avoids nasty visual artifacts during Scene build
