@@ -281,7 +281,7 @@ def test_insulated_heat_diffusion(show_viewer, tol):
 
 @pytest.mark.required
 def test_grid_cooling_and_link_rotation(show_viewer, tol):
-    DT = 0.01
+    DT = 0.002
     N_STEPS = 20
     BOX_SIZE = (0.04, 0.02, 0.01)
     T_BASE = 80.0
