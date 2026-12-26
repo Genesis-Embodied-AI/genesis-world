@@ -641,6 +641,7 @@ def kernel_update_heterogeneous_link_info(
 
 @qd.kernel(fastcache=True)
 def kernel_init_joint_fields(
+    joints_link_idx: qd.types.ndarray(),
     joints_q_start: qd.types.ndarray(),
     joints_dof_start: qd.types.ndarray(),
     joints_dof_end: qd.types.ndarray(),
@@ -661,6 +662,7 @@ def kernel_init_joint_fields(
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
 
         dyn_info.joints.type[I_j] = joints_type[i_j]
+        dyn_info.joints.link_idx[I_j] = joints_link_idx[i_j]
         dyn_info.joints.q_start[I_j] = joints_q_start[i_j]
         dyn_info.joints.dof_start[I_j] = joints_dof_start[i_j]
         dyn_info.joints.dof_end[I_j] = joints_dof_end[i_j]

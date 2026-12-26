@@ -2302,80 +2302,83 @@ def func_integrate(
             )
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(rigid_info.qpos_next))):
-        is_awake = True
+    # A link may carry several joints, each integrated by its own type from its own coordinates.
+    # FIXME: quadrants#1290 - reversing a loop over the joints of each link fails to compile or gives a wrong gradient,
+    # so one loop runs over all the joints, looking up the link of each.
+    for i_j, i_b in qd.ndrange(
+        dyn_info.joints.type.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(rigid_info.qpos_next))
+    ):
+        I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+        i_l = dyn_info.joints.link_idx[I_j]
+        joint_type = dyn_info.joints.type[I_j]
+        is_awake = joint_type != gs.JOINT_TYPE.FIXED
         if qd.static(rigid_config.use_hibernation):
-            is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
+            is_awake = is_awake and not dyn_state.links.is_hibernated[i_l, i_b]
         if is_awake:
-            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            if dyn_info.links.n_dofs[I_l] > 0:
-                # A free link integrated with the midpoint rule moves with its midpoint velocity, its translation too
-                # unless its center of mass sits at its joint origin (see func_midpoint_free_link)
-                is_midpoint_ang = False
-                is_midpoint_vel = False
-                if qd.static(rigid_config.integrator != gs.integrator.Euler):
+            i_q_start = dyn_info.joints.q_start[I_j]
+            i_d_start = dyn_info.joints.dof_start[I_j]
+
+            # A free link integrated with the midpoint rule moves with its midpoint velocity, its translation too unless its
+            # center of mass sits at its joint origin (see func_midpoint_free_link)
+            is_midpoint_ang = False
+            is_midpoint_vel = False
+            if qd.static(rigid_config.integrator != gs.integrator.Euler):
+                if joint_type == gs.JOINT_TYPE.FREE:
                     if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                         is_midpoint_ang = True
                         is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
-                # A link may carry several joints, each integrated by its own type from its own coordinates
-                for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
-                    I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-                    joint_type = dyn_info.joints.type[I_j]
-                    i_q_start = dyn_info.joints.q_start[I_j]
-                    i_d_start = dyn_info.joints.dof_start[I_j]
-
-                    if joint_type == gs.JOINT_TYPE.FREE:
-                        pos = qd.Vector(
-                            [
-                                rigid_info.qpos[i_q_start, i_b],
-                                rigid_info.qpos[i_q_start + 1, i_b],
-                                rigid_info.qpos[i_q_start + 2, i_b],
-                            ]
-                        )
-                        vel = qd.Vector(
-                            [
-                                dyn_state.dofs.vel_next[i_d_start, i_b],
-                                dyn_state.dofs.vel_next[i_d_start + 1, i_b],
-                                dyn_state.dofs.vel_next[i_d_start + 2, i_b],
-                            ]
-                        )
-                        if is_midpoint_vel:
-                            for i in qd.static(range(3)):
-                                vel[i] = 0.5 * (vel[i] + dyn_state.dofs.vel[i_d_start + i, i_b])
-                        pos_next = pos + vel * rigid_info.substep_dt[None]
-                        for i in qd.static(range(3)):
-                            rigid_info.qpos_next[i_q_start + i, i_b] = pos_next[i]
-                    if joint_type == gs.JOINT_TYPE.SPHERICAL or joint_type == gs.JOINT_TYPE.FREE:
-                        rot_offset = 3 if joint_type == gs.JOINT_TYPE.FREE else 0
-                        quat = qd.Vector(
-                            [
-                                rigid_info.qpos[i_q_start + rot_offset + 0, i_b],
-                                rigid_info.qpos[i_q_start + rot_offset + 1, i_b],
-                                rigid_info.qpos[i_q_start + rot_offset + 2, i_b],
-                                rigid_info.qpos[i_q_start + rot_offset + 3, i_b],
-                            ]
-                        )
-                        ang = qd.Vector(
-                            [
-                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 0, i_b],
-                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 1, i_b],
-                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 2, i_b],
-                            ]
-                        )
-                        if is_midpoint_ang:
-                            for i in qd.static(range(3)):
-                                ang[i] = 0.5 * (ang[i] + dyn_state.dofs.vel[i_d_start + rot_offset + i, i_b])
-                        dquat = gu.qd_rotvec_to_quat(ang * rigid_info.substep_dt[None])
-                        quat_next = gu.qd_transform_quat_by_quat(dquat, quat)
-                        for i in qd.static(range(4)):
-                            rigid_info.qpos_next[i_q_start + i + rot_offset, i_b] = quat_next[i]
-                    elif joint_type != gs.JOINT_TYPE.FIXED:
-                        # A revolute or prismatic joint holds one coordinate, moved by its one dof
-                        rigid_info.qpos_next[i_q_start, i_b] = (
-                            rigid_info.qpos[i_q_start, i_b]
-                            + dyn_state.dofs.vel_next[i_d_start, i_b] * rigid_info.substep_dt[None]
-                        )
+            if joint_type == gs.JOINT_TYPE.FREE:
+                pos = qd.Vector(
+                    [
+                        rigid_info.qpos[i_q_start, i_b],
+                        rigid_info.qpos[i_q_start + 1, i_b],
+                        rigid_info.qpos[i_q_start + 2, i_b],
+                    ]
+                )
+                vel = qd.Vector(
+                    [
+                        dyn_state.dofs.vel_next[i_d_start, i_b],
+                        dyn_state.dofs.vel_next[i_d_start + 1, i_b],
+                        dyn_state.dofs.vel_next[i_d_start + 2, i_b],
+                    ]
+                )
+                if is_midpoint_vel:
+                    for i in qd.static(range(3)):
+                        vel[i] = 0.5 * (vel[i] + dyn_state.dofs.vel[i_d_start + i, i_b])
+                pos_next = pos + vel * rigid_info.substep_dt[None]
+                for i in qd.static(range(3)):
+                    rigid_info.qpos_next[i_q_start + i, i_b] = pos_next[i]
+            if joint_type == gs.JOINT_TYPE.SPHERICAL or joint_type == gs.JOINT_TYPE.FREE:
+                rot_offset = 3 if joint_type == gs.JOINT_TYPE.FREE else 0
+                quat = qd.Vector(
+                    [
+                        rigid_info.qpos[i_q_start + rot_offset + 0, i_b],
+                        rigid_info.qpos[i_q_start + rot_offset + 1, i_b],
+                        rigid_info.qpos[i_q_start + rot_offset + 2, i_b],
+                        rigid_info.qpos[i_q_start + rot_offset + 3, i_b],
+                    ]
+                )
+                ang = qd.Vector(
+                    [
+                        dyn_state.dofs.vel_next[i_d_start + rot_offset + 0, i_b],
+                        dyn_state.dofs.vel_next[i_d_start + rot_offset + 1, i_b],
+                        dyn_state.dofs.vel_next[i_d_start + rot_offset + 2, i_b],
+                    ]
+                )
+                if is_midpoint_ang:
+                    for i in qd.static(range(3)):
+                        ang[i] = 0.5 * (ang[i] + dyn_state.dofs.vel[i_d_start + rot_offset + i, i_b])
+                dquat = gu.qd_rotvec_to_quat(ang * rigid_info.substep_dt[None])
+                quat_next = gu.qd_transform_quat_by_quat(dquat, quat)
+                for i in qd.static(range(4)):
+                    rigid_info.qpos_next[i_q_start + i + rot_offset, i_b] = quat_next[i]
+            else:
+                # A revolute or prismatic joint holds one coordinate, moved by its one dof
+                rigid_info.qpos_next[i_q_start, i_b] = (
+                    rigid_info.qpos[i_q_start, i_b]
+                    + dyn_state.dofs.vel_next[i_d_start, i_b] * rigid_info.substep_dt[None]
+                )
 
 
 @qd.func
