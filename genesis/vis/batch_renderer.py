@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
 from genesis.engine.render_context import DynamicMesh
 from genesis.repr_base import RBC
@@ -320,6 +321,57 @@ class BatchRenderer(BuildableMixin, RBC):
 
         # Build the geometry retriever
         self._geom_retriever.build()
+
+        # Merge scene lights: inherit positional lights from the scene's batch renderer (if another instance owns them),
+        # then append any explicit scene lights (or fall back to the default scene light when no lights exist at all).
+        scene = self._visualizer.scene
+        scene_br = scene.visualizer._batch_renderer
+        if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
+            self._lights.extend(scene_br._lights)
+        if scene._lights or not self._lights:
+            scene_lights = scene.get_lights()
+            for i, options in enumerate(scene_lights.options):
+                if isinstance(options, gs.lights.AreaLight):
+                    gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
+                if isinstance(options, gs.lights.PositionedLight):
+                    if options.range is not None:
+                        gs.raise_exception("BatchRenderer does not support 'range' on lights.")
+                    if options.texture is not None:
+                        gs.raise_exception(
+                            f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
+                        )
+                if scene_lights.color.shape[0] > 1 and not (
+                    np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
+                    and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
+                ):
+                    gs.raise_exception("BatchRenderer does not support per-environment lighting.")
+                color = tuple(scene_lights.color[0, i].tolist())
+                intensity = float(options.emission * scene_lights.dimmer[0, i])
+                if isinstance(options, gs.lights.DirectionalLight):
+                    pos = (0.0, 0.0, 0.0)
+                    direction = options.dir
+                    directional = True
+                    cutoff = 45.0
+                elif isinstance(options, gs.lights.PointLight):
+                    pos = tuple(scene_lights.pos[0, i].tolist())
+                    direction = (0.0, 0.0, -1.0)
+                    directional = False
+                    cutoff = 180.0
+                else:
+                    pos = tuple(scene_lights.pos[0, i].tolist())
+                    direction = tuple((-gu.quat_to_R(scene_lights.quat[0, i])[:, 2]).tolist())
+                    directional = False
+                    cutoff = options.outer_angle
+                self.add_light(
+                    pos=pos,
+                    dir=direction,
+                    color=color,
+                    intensity=intensity,
+                    directional=directional,
+                    castshadow=options.enable_shadows,
+                    cutoff=cutoff,
+                    attenuation=0.0,
+                )
 
         # Make sure that all cameras have identical resolution
         try:

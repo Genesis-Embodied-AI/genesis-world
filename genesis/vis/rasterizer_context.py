@@ -25,8 +25,9 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, Subscriber, Tracker
 from genesis.ext import pyrender
-from genesis.ext.pyrender.constants import MAX_N_LIGHTS
+from genesis.ext.pyrender.constants import AreaShape
 from genesis.ext.pyrender.jit_render import JITRenderer
+from genesis.options.lights import Disc, Rectangle, Sphere, Tube
 from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
@@ -36,6 +37,15 @@ POSE_MAX_ABS = 1e20
 
 # The levels of 'VisOptions.segmentation_level', in the order of the keys of SegmentationKeys
 SEGMENTATION_LEVELS = ("entity", "link", "geom")
+
+# The type of each shape of an area light in the shader, and the factors turning the dimensions of its options into the
+# half-extents and the radii that the shader takes (see 'AreaLight' in pyrender/light.py)
+AREA_SHAPES = {
+    Rectangle: (AreaShape.RECTANGLE, np.array((0.5, 0.5, 0.0))),
+    Disc: (AreaShape.DISC, np.array((1.0, 1.0, 0.0))),
+    Sphere: (AreaShape.SPHERE, np.array((1.0, 1.0, 1.0))),
+    Tube: (AreaShape.TUBE, np.array((0.5, 1.0, 1.0))),
+}
 
 
 class _MaterialFactors(NamedTuple):
@@ -180,7 +190,6 @@ class RasterizerContext(BuildableMixin):
         self.ambient_light = options.ambient_light
         self.background_color = options.background_color
         self.segmentation_level = options.segmentation_level
-        self.lights = options.lights
         self.particle_size_scale = options.particle_size_scale
         self.render_particle_as = options.render_particle_as
         self.rendered_envs_idx = list(options.rendered_envs_idx) if options.rendered_envs_idx is not None else None
@@ -215,7 +224,7 @@ class RasterizerContext(BuildableMixin):
         )
 
     @gs.assert_unbuilt
-    def build(self, scene):
+    def build(self, scene, env_spacing):
         self.scene = scene
         self.sim = scene.sim
         self.visualizer = scene.visualizer
@@ -235,9 +244,9 @@ class RasterizerContext(BuildableMixin):
             ambient_light=self.ambient_light, bg_color=self.background_color, n_envs=len(self.rendered_envs_idx)
         )
 
-        self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx])
+        self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.on_lights()
+        self.add_lights(scene.get_lights())
 
         if self.show_world_frame:
             self.on_world_frame()
@@ -1010,10 +1019,6 @@ class RasterizerContext(BuildableMixin):
             dtype=np.float32,
         )
 
-    def on_lights(self):
-        for light in self.lights:
-            self.add_light(light)
-
     def update(self):
         """
         Sync the nodes with the state of the scene.
@@ -1041,24 +1046,35 @@ class RasterizerContext(BuildableMixin):
             for camera in self.visualizer.cameras:
                 self.update_camera_frustum(camera)
 
-    def add_light(self, light):
-        if len(self._scene.light_nodes) >= MAX_N_LIGHTS:
-            gs.raise_exception(f"The rasterizer renders at most {MAX_N_LIGHTS} lights.")
-        # light direction is light pose's -z frame
-        if isinstance(light, gs.options.vis.DirectionalLight):
-            pose = np.eye(4, dtype=np.float32)
-            gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            self.add_node(pyrender.DirectionalLight(color=light.color, intensity=light.intensity), pose=pose)
-        elif isinstance(light, gs.options.vis.PointLight):
-            pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
-            self.add_node(pyrender.PointLight(color=light.color, intensity=light.intensity), pose=pose)
-        else:
-            pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
-            gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            spot_light = pyrender.SpotLight(
-                color=light.color, intensity=light.intensity, cone_angle=np.deg2rad(light.cutoff)
-            )
-            self.add_node(spot_light, pose=pose)
+    def add_lights(self, lights):
+        """Draw the lights of a record in the rendered environments (see ``Lights``)."""
+        color = lights.color[self.rendered_envs_idx]
+        dimmer = lights.dimmer[self.rendered_envs_idx]
+        # A light stands at the same pose in every environment, so a single node places it
+        lights_pose = gu.trans_quat_to_T(lights.pos[0], lights.quat[0]).astype(np.float32)
+        for i, options in enumerate(lights.options):
+            if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
+                gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
+            intensity = (options.emission * dimmer[:, i]).astype(np.float32)
+            if not np.isfinite(intensity).all():
+                gs.raise_exception(
+                    "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
+                    f"{options.emission} * {np.max(dimmer[:, i])}."
+                )
+            if isinstance(options, gs.lights.DirectionalLight):
+                light = pyrender.DirectionalLight(color[:, i], intensity)
+            elif isinstance(options, gs.lights.PointLight):
+                light = pyrender.PointLight(color[:, i], intensity, options.range)
+            elif isinstance(options, gs.lights.SpotLight):
+                inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
+                light = pyrender.SpotLight(color[:, i], intensity, inner_cone_angle, outer_cone_angle, options.range)
+            else:
+                shape_type, scale = AREA_SHAPES[type(options.shape)]
+                dimensions = scale * options.shape.dimensions
+                area = options.shape.area
+                light = pyrender.AreaLight(color[:, i], intensity, shape_type, dimensions, area, options.range)
+            light.enable_shadows = options.enable_shadows
+            self.add_node(light, pose=lights_pose[i])
 
     def create_node_seg(self, seg_key, seg_node):
         seg_idxc = self.seg_color_map.seg_key_to_idxc(seg_key)

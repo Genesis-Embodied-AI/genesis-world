@@ -4,6 +4,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
+from genesis.engine.light import Light
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -240,6 +241,7 @@ class InteractiveScene:
             for solver in (scene.sim.kinematic_solver, scene.sim.rigid_solver)
         ]
 
+        lights_desc = scene.desc.lights
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -354,6 +356,10 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
+                for light_desc in lights_desc:
+                    light = Light(light_desc.options, light_desc.patches)
+                    scene._lights.append(light)
+                    scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.

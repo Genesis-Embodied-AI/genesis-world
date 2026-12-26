@@ -104,7 +104,7 @@ from .constants import (
     TexChannels,
 )
 from .font import FontCache
-from .jit_render import CUBE_MAP_FACES_ROT, is_env_pass
+from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -224,7 +224,7 @@ class Renderer:
         """
         # A pass with the environments drawn side by side moves every environment-instanced primitive by its
         # environment offset (see 'JITRenderer.env_offset_buffer'). A pass rendering the environments one at a time
-        # draws them where they are, so their lighting and shadows are the same in every environment.
+        # draws them where they are, in the frame where the lights of each environment stand.
         is_grid = not is_env_pass(flags)
 
         # Update context with meshes and textures
@@ -244,6 +244,12 @@ class Renderer:
             # the previous one
             if not is_lighting_ready:
                 return ()
+
+        # The shadow maps of the kinds of lights casting none are left out of the shaders, since they would take texture
+        # units from the materials
+        for light_type, shadow_flag in enumerate(LIGHTS_SHADOW_FLAG):
+            if self.jit.n_shadow_slots[light_type] == 0:
+                flags &= ~shadow_flag
 
         if flags & RenderFlags.SEG or flags & RenderFlags.DEPTH_ONLY or flags & RenderFlags.NORMAL:
             flags &= ~RenderFlags.REFLECTIVE_FLOOR
@@ -270,8 +276,8 @@ class Renderer:
             # drawn. The pass draws the meshes of the kind of view drawn alone, in fill mode whatever the flags, so that
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
-                shadow_map_revision = (scene.revision, i_b, self.jit.view)
-                for light_node in scene.light_nodes:
+                shadow_map_revision = (scene.revision, i_b, self.jit.view, is_grid)
+                for light_node in scene.shadowed_light_nodes:
                     light = light_node.light
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_b)
@@ -797,7 +803,7 @@ class Renderer:
 
         return program
 
-    def _get_primitive_program(self, primitive, flags, program_flags):
+    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots):
         vertex_shader = None
         fragment_shader = None
         geometry_shader = None
@@ -887,14 +893,13 @@ class Renderer:
             defines["SPOT_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
-        # The light arrays hold the lights of the scene, with one slot at least, so that the samplers of their shadow
-        # and transmittance maps fit in the texture units of every driver along with those of the material
+        # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),
             ("MAX_POINT_LIGHTS", LightType.POINT),
             ("MAX_SPOT_LIGHTS", LightType.SPOT),
         ):
-            defines[name] = max(np.count_nonzero(self.jit.lights_type == light_type), 1)
+            defines[name] = n_shadow_slots[light_type]
 
         # Set up vertex normal defines
         if program_flags & ProgramFlags.VERTEX_NORMALS:

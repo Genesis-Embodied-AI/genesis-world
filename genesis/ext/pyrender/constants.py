@@ -6,8 +6,8 @@ DEFAULT_Z_FAR = 100.0
 """The far plane of the camera of the viewer, in meters."""
 DEFAULT_SCENE_SCALE = 5.0
 """The size of the scene that the camera of the viewer frames at first, in meters."""
-MAX_N_LIGHTS = 4
-"""The maximum number of lights of a scene (see 'set_light' in jit_render.py)."""
+MAX_N_SHADOW_LIGHTS = 4
+"""The maximum number of lights casting shadows in a scene (see 'set_light' in jit_render.py)."""
 TARGET_OPEN_GL_MAJOR = 4
 """The major version of the OpenGL context requested first."""
 TARGET_OPEN_GL_MINOR = 2
@@ -113,27 +113,34 @@ class TexChannels(IntEnum):
 
 
 class LightType:
-    """The kind of a light, as the compiled passes read it."""
+    """The kind of a light, which selects the array of its shadow maps in the compiled passes."""
 
     DIRECTIONAL = 0
     POINT = 1
     SPOT = 2
 
 
+LIGHT_KIND_AREA = 3
+"""The kind that the shader reads for an area light, whose shadow maps are those of a point light."""
+
+
+class AreaShape:
+    """The shape of the emitting surface of an area light, as the shader reads it."""
+
+    RECTANGLE = 0
+    DISC = 1
+    SPHERE = 2
+    TUBE = 3
+
+
 LIGHTS_UNIFORM = ("directional_lights", "point_lights", "spot_lights")
-"""The uniform array of the lights of each kind, in the order of the values of 'LightType'."""
+"""The uniform array of the shadow maps of the lights of each kind, in the order of the values of 'LightType'."""
 LIGHT_FIELDS = (
-    "color",
-    "intensity",
-    "position",
-    "direction",
-    "light_angle_scale",
-    "light_angle_offset",
     "shadow_map",
     "transmittance_map",
     "light_matrix",
 )
-"""The fields of the uniform of a light that the compiled passes set."""
+"""The fields of the uniform of the shadow maps of a light that the compiled passes set."""
 UNIFORMS_NAME = (
     "M",
     "V",
@@ -147,9 +154,8 @@ UNIFORMS_NAME = (
     "screen_size",
     "normal_magnitude",
     "color",
-    "n_directional_lights",
-    "n_point_lights",
-    "n_spot_lights",
+    "lights",
+    "lights_row",
     "material.base_color_factor",
     "material.metallic_factor",
     "material.roughness_factor",
@@ -170,7 +176,9 @@ UNIFORMS_NAME = (
     "ior",
     "base_color_texture",
     "base_color_layer",
-) + tuple(f"{lights}[{i}].{field}" for lights in LIGHTS_UNIFORM for i in range(MAX_N_LIGHTS) for field in LIGHT_FIELDS)
+) + tuple(
+    f"{lights}[{i}].{field}" for lights in LIGHTS_UNIFORM for i in range(MAX_N_SHADOW_LIGHTS) for field in LIGHT_FIELDS
+)
 """The uniforms that the compiled passes set, whose location each program resolves once (see 'ShaderProgram').
 
 The texture samplers of a material follow the order of the bits of 'TexFlags', and the fields of the lights come last,

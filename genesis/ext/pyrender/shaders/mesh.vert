@@ -17,7 +17,8 @@ layout(location = TEXCOORD_0_LOC) in vec2 texcoord_0;
 layout(location = COLOR_0_LOC) in vec4 color_0;
 #endif
 layout(location = INST_M_LOC) in mat4 inst_m;
-layout(location = INST_ENV_OFFSET_LOC) in vec3 inst_env_offset;
+// The offset of the environment of the instance, then its row plus one (see 'JITRenderer._add_primitive_to_context')
+layout(location = INST_ENV_OFFSET_LOC) in vec4 inst_env_offset_row;
 #ifdef INST_TINT_LOC
 // The tint of the instance (see Primitive.inst_tints)
 layout(location = INST_TINT_LOC) in vec4 inst_tint;
@@ -45,12 +46,15 @@ out vec4 color_multiplier;
 #ifdef INST_TINT_LOC
 flat out vec4 tint;
 #endif
+// The environment of the instance, whose lights shade it in a pass drawing the environments side by side
+flat out int env_row;
 
 
 void main()
 {
     vec4 world_position = M * inst_m * vec4(position, 1);
-    world_position.xyz += env_offset_scale * inst_env_offset;
+    world_position.xyz += env_offset_scale * inst_env_offset_row.xyz;
+    env_row = int(inst_env_offset_row.w + 0.5) - 1;
     gl_Position = P * V * world_position;
 
     frag_position = world_position.xyz;

@@ -130,8 +130,16 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=20.0,
+        ),
+    ).set_color((1.0, 0.0, 0.0))
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        morph=gs.morphs.Plane(
+            pos=(0.0, 1.0, 0.0),
+            plane_size=(3.0, 3.0),
+        ),
         name="plane",
     )
     parent_a = scene.add_entity(
@@ -193,9 +201,19 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 
-    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
-    interactive_scene.rebuild()
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, lights, and materialized kernels
+    interactive_scene.rebuild(
+        sensors_kwargs=[
+            gs.sensors.RasterizerCameraOptions(
+                res=(128, 128),
+                pos=(2.0, 1.0, 3.5),
+                lookat=(0.0, 1.0, 0.0),
+            ),
+        ],
+    )
     scene.step()
+    rgb = scene.sensors[0].read().rgb
+    assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
         for kernel in kernels:
             assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
@@ -501,6 +519,7 @@ def test_morph_orientation_offset_resolution():
         (range(-2, 1), (2, 3, 0)),
         (slice(-2, None), (2, 3)),
         (slice(-1, None, -1), (3, 2, 1, 0)),
+        ([False, True, False, True], (1, 3)),
         (np.array((False, True, False, True)), (1, 3)),
         (torch.tensor((False, True, False, True)), (1, 3)),
     ),
@@ -516,6 +535,7 @@ def test_sanitize_index(index, expected):
         {0, 1},
         [[0, 1]],
         ["a"],
+        [True],
         np.array((True,), dtype=bool),
         torch.tensor((True,), dtype=torch.bool),
     ),

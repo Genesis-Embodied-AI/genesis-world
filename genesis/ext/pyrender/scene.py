@@ -4,6 +4,7 @@ import networkx as nx
 import numpy as np
 
 from .camera import Camera
+from .constants import MAX_N_SHADOW_LIGHTS
 from .light import Light
 from .mesh import Mesh
 from .node import Node
@@ -50,9 +51,11 @@ class Scene:
         self._node_rank_next = 0
         self._revision = 0
         self._nodes_revision = 0
+        self._lights_revision = 0
 
         self.mesh_nodes = set()
-        self.light_nodes = set()
+        # The light nodes in the order they were added, which picks the lights casting shadows
+        self.light_nodes: dict[Node, None] = {}
         self._camera_nodes = set()
         self._main_camera_node = None
         self._bounds = None
@@ -86,6 +89,16 @@ class Scene:
         """
         return self._nodes_revision
 
+    @property
+    def lights_revision(self):
+        """int : Counter of the changes to the lights of the scene, when a light node is added, removed or moved."""
+        return self._lights_revision
+
+    @property
+    def shadowed_light_nodes(self):
+        """list of Node : The first 'MAX_N_SHADOW_LIGHTS' light nodes casting shadows, which get shadow maps."""
+        return [node for node in self.light_nodes if node.light.enable_shadows][:MAX_N_SHADOW_LIGHTS]
+
     def bump_revision(self):
         """Advance the revision for a change made outside the scene API, such as a GPU buffer update."""
         self._revision += 1
@@ -94,11 +107,6 @@ class Scene:
     def meshes(self):
         """set of Mesh : The meshes of the scene."""
         return {node.mesh for node in self.mesh_nodes}
-
-    @property
-    def lights(self):
-        """set of Light : The lights of the scene."""
-        return {node.light for node in self.light_nodes}
 
     @property
     def main_camera_node(self):
@@ -198,7 +206,7 @@ class Scene:
             self.has_meshes_changed = True
             self.mesh_nodes.add(node)
         if node.light is not None:
-            self.light_nodes.add(node)
+            self.light_nodes[node] = None
         if node.camera is not None:
             self._camera_nodes.add(node)
             if self._main_camera_node is None:
@@ -218,6 +226,8 @@ class Scene:
         self._bounds = None
         self._revision += 1
         self._nodes_revision += 1
+        if node.light is not None:
+            self._lights_revision += 1
 
     def has_node(self, node):
         """Tell whether a node is in the scene.
@@ -286,6 +296,8 @@ class Scene:
         if node.mesh is not None or node.light is not None:
             self._revision += 1
             self._nodes_revision += 1
+        if node.light is not None:
+            self._lights_revision += 1
 
     def _remove_node(self, node):
         self.nodes.remove(node)
@@ -298,7 +310,8 @@ class Scene:
             self.has_meshes_changed = True
             self.mesh_nodes.remove(node)
         if node.light is not None:
-            self.light_nodes.remove(node)
+            del self.light_nodes[node]
+            self._lights_revision += 1
         if node.camera is not None:
             self._camera_nodes.remove(node)
             if self._main_camera_node is node:

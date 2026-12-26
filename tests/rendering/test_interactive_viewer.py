@@ -929,14 +929,6 @@ def test_add_camera_consistency(add_box, renderer, show_viewer):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             ambient_light=(0.1, 0.1, 0.1),
-            lights=[
-                dict(
-                    type="directional",
-                    dir=(-1, -1, -1),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=5.0,
-                ),
-            ],
         ),
         viewer_options=gs.options.ViewerOptions(
             res=CAM_RES,
