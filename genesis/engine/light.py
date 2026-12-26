@@ -134,14 +134,8 @@ class LightArray(BatchedMixin):
     def build(self, n_envs: int, links: "Sequence[KinematicLink | None]", invalidate: Callable[[], None]) -> None:
         """Allocate the data of the lights, and write their options into it.
 
-        Parameters
-        ----------
-        n_envs : int
-            The number of parallel environments, 0 for a scene without them.
-        links : Sequence[KinematicLink | None]
-            The link each light is attached to, None for a light standing in the world.
-        invalidate : Callable
-            The function making the renderers draw again, called after a change between two steps.
+        Each light follows its link in 'links', None for a light standing in the world. A change of the lights between
+        two steps calls 'invalidate', which makes the renderers draw again.
         """
         super().build(n_envs)
         shape = (self.n_envs_, len(self.lights))
@@ -168,16 +162,15 @@ class LightArray(BatchedMixin):
         for i, light in enumerate(self.lights):
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
-            self.set_color(np.array(options.rgb), i)
-            self.set_dimmer(np.array(options.dimmer), i)
-            self.set_pos(options_pos, i)
-            self.set_quat(options_quat, i)
+            color[:, i] = torch.tensor(options.rgb, dtype=gs.tc_float, device=gs.device)
+            dimmer[:, i] = options.dimmer
+            pos[:, i] = torch.as_tensor(options_pos, dtype=gs.tc_float, device=gs.device)
+            quat[:, i] = torch.as_tensor(options_quat, dtype=gs.tc_float, device=gs.device)
             attachment = light.desc.attachment
             if attachment is not None:
                 self._offsets_pos[i] = torch.as_tensor(attachment.pos, dtype=gs.tc_float, device=gs.device)
                 self._offsets_quat[i] = torch.as_tensor(attachment.quat, dtype=gs.tc_float, device=gs.device)
             light._is_built = True
-        self.lights_written.clear()
         self._invalidate = invalidate
 
     def record_init(self) -> None:
@@ -205,12 +198,13 @@ class LightArray(BatchedMixin):
     def _set_field(self, value: np.ndarray, target: torch.Tensor, light_idx: int, envs_idx: "IndexType | None") -> None:
         envs_idx = self.sanitize_envs_idx(envs_idx)
         value = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *target.shape[2:]), ("envs_idx",))
+        # A light counts as written only once a value changes, since 'BatchRenderer' refuses to draw it from then on
+        if len(envs_idx) == 0:
+            return
         assign_indexed_tensor(target, (envs_idx, light_idx), value)
         self.lights_written.add(light_idx)
         self.data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
-        # None as the scene builds
-        if self._invalidate is not None:
-            self._invalidate()
+        self._invalidate()
 
     def set_link(
         self,
@@ -220,7 +214,7 @@ class LightArray(BatchedMixin):
         quat: np.ndarray | None = None,
     ) -> None:
         """Make a light follow a link at a pose given in the frame of the link, or stand where it is for None."""
-        # A light leaving its link stands at the latest pose of the link
+        # A light leaving its link stands where the latest pose of the link places it
         self.refresh()
         self.links[light_idx] = link
         self._link_groups = None
@@ -300,7 +294,7 @@ class Light(BuildableMixin, RBC):
     """A light of the scene, in every environment, with a color, a dimmer and a pose per environment.
 
     Its options give these values as the scene builds, and its setters change them from then on. A reset of the scene
-    restores those of the options, except for the pose of a light attached to a link, which keeps following the link.
+    restores those of the build, except for the pose of a light attached to a link, which keeps following the link.
     """
 
     def __init__(self, array: LightArray, idx: int, desc: LightDescription) -> None:
@@ -367,7 +361,9 @@ class Light(BuildableMixin, RBC):
         """
         dimmer = tensor_to_array(dimmer, dtype=gs.np_float)
         if not ((dimmer >= 0.0) & (dimmer <= FLOAT32_MAX)).all():
-            gs.raise_exception(f"The dimmer of a light must be nonnegative and finite, got {dimmer.tolist()}.")
+            gs.raise_exception(
+                f"The dimmer of a light must be nonnegative and finite in single precision, got {dimmer.tolist()}."
+            )
         _check_radiance(self.options.emission, dimmer)
         self._array.set_dimmer(dimmer, self._idx, envs_idx)
 
@@ -597,10 +593,12 @@ def _sanitize_vectors(values: "FArrayType", size: int, name: str, *, is_directio
     values = np.array(tensor_to_array(values, dtype=gs.np_float))
     if values.ndim not in (1, 2) or values.shape[-1] != size or not (np.abs(values) <= FLOAT32_MAX).all():
         gs.raise_exception(
-            f"'{name}' must hold {size} finite numbers, or one row of them per environment, got {values.tolist()}."
+            f"'{name}' must hold {size} numbers, each finite in single precision, got {values.tolist()}."
         )
     if is_direction:
-        if (np.linalg.norm(values, axis=-1) < gs.EPS).any():
+        values_max = np.abs(values).max(axis=-1, keepdims=True)
+        if not (values_max > 0.0).all():
             gs.raise_exception(f"'{name}' must be nonzero, got {values.tolist()}.")
-        values = gu.normalize(values)
+        # Scaled by the largest component first, since the squares of a vector may overflow in single precision
+        values = gu.normalize(values / values_max)
     return values

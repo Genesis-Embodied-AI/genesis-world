@@ -426,8 +426,8 @@ class JITRenderer:
         self._is_lights_uploaded = False
         # The lights revision the texels of the lights were gathered at (see 'set_light')
         self._lights_texels_revision = None
-        # Whether the shadow map drawn for the first environment holds the shadows of each light in each environment, and
-        # whether the lights, then those casting shadows alone, have one pose in all of them, as of that revision
+        # Whether the shadow map drawn for the first environment holds the shadows of each light in each environment,
+        # and whether each light casting shadows has one pose in all of them, as of that revision
         self._lights_envs_is_shadow_shared = None
         self._is_shadows_pose_shared = False
         # Meshes and textures held in the GL context, and the (scene revision, shadow flags) they were last synced for.

@@ -335,8 +335,13 @@ class BatchRenderer(BuildableMixin, RBC):
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
-            for light in scene.lights:
-                options = light.options
+            scene_lights = scene.get_lights()
+            colors, dimmers, positions, quats = (
+                tensor_to_array(values[0])
+                for values in (scene_lights.color, scene_lights.dimmer, scene_lights.pos, scene_lights.quat)
+            )
+            directions = -gu.quat_to_R(quats)[..., 2]
+            for i, (light, options) in enumerate(zip(scene.lights, scene_lights.options)):
                 if light.is_attached:
                     gs.raise_exception("BatchRenderer does not support a light attached to a link.")
                 if isinstance(options, gs.lights.AreaLight):
@@ -351,15 +356,16 @@ class BatchRenderer(BuildableMixin, RBC):
                 if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
                     gs.raise_exception("BatchRenderer does not support 'inner_angle' on spot lights.")
                 if isinstance(options, gs.lights.DirectionalLight):
-                    pos, dir, cutoff = (0.0, 0.0, 0.0), options.dir, 45.0
+                    cutoff = 45.0
+                elif isinstance(options, gs.lights.PointLight):
+                    cutoff = 180.0
                 else:
-                    pos, dir = options.pos, tuple(-gu.quat_to_R(np.array(options.quat))[:, 2])
-                    cutoff = options.outer_angle if isinstance(options, gs.lights.SpotLight) else 180.0
+                    cutoff = options.outer_angle
                 self.add_light(
-                    pos=pos,
-                    dir=dir,
-                    color=options.rgb,
-                    intensity=options.emission * options.dimmer,
+                    pos=tuple(positions[i].tolist()),
+                    dir=tuple(directions[i].tolist()),
+                    color=tuple(colors[i].tolist()),
+                    intensity=options.emission * float(dimmers[i]),
                     directional=isinstance(options, gs.lights.DirectionalLight),
                     castshadow=options.enable_shadows,
                     cutoff=cutoff,
@@ -451,8 +457,9 @@ class BatchRenderer(BuildableMixin, RBC):
 
         if self._lights_written:
             gs.raise_exception(
-                "BatchRenderer draws the lights as the scene was built, and some were set or attached since. Detach the "
-                "lights attached since with 'light.detach()' then call 'scene.reset()', or render with the Rasterizer."
+                "BatchRenderer draws the lights as the scene was built, and some were set or attached since. Detach "
+                "the lights attached since with 'light.detach()' then call 'scene.reset()', or render with the "
+                "Rasterizer."
             )
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')

@@ -186,7 +186,6 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
     parent_b.base_link.attach_light(
         scene.add_light(
             gs.lights.PointLight(
-                intensity=1.0,
                 dimmer=0.0,
                 pos=(0.0, 0.0, 0.2),
             ),
@@ -216,7 +215,6 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
     )
     lamp = scene.add_light(
         gs.lights.PointLight(
-            intensity=1.0,
             dimmer=0.0,
         ),
     )
@@ -225,7 +223,6 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
     linkage.links[2].attach_light(
         scene.add_light(
             gs.lights.PointLight(
-                intensity=1.0,
                 dimmer=0.0,
                 pos=(0.0, 0.0, 0.2),
             ),
@@ -235,6 +232,9 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
     assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
     scene.step()
+    # Changes made since the scene was built, which a rebuild leaves out
+    scene.lights[0].set_color((0.0, 1.0, 0.0))
+    lamp.detach()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 

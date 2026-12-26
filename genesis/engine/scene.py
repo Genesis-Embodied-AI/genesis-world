@@ -644,13 +644,13 @@ class Scene(BuildableMixin, RBC):
         Add a light to every environment of the scene, which the rasterizer draws.
 
         The options give the light the same color, dimmer and pose in every environment. Once the scene is built, its
-        handle sets each of them per environment, until a reset of the scene restores those of the options.
+        handle sets each of them per environment, until a reset of the scene restores those of the build.
         ``link.attach_light(light)`` makes it follow a link, before or after the scene builds.
 
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
-        sensors. The interactive viewer and the cameras showing the environments side by side leave shadows out of some
-        environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
-        The batch renderer requires each light to stay as its options state it, and to be attached to no link.
+        sensors. The interactive viewer and the cameras showing the environments side by side may leave shadows out of
+        some environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional
+        light. The batch renderer requires each light to stay as its options state it, and to be attached to no link.
 
         Parameters
         ----------

@@ -2394,7 +2394,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("split_envs", [True, False])
-def test_light_per_env(split_envs, renderer, show_viewer, tol):
+def test_light_per_env(split_envs, renderer, show_viewer):
     N_ENVS = 4
     RES = 64
     CAM_HEIGHT = 4.0
@@ -2430,17 +2430,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.1),
         ),
-        name="box",
-    )
-    # A fixed link whose own frame is turned with respect to the pose of its entity
-    post = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(2.0, 0.0, 0.5),
-            offset_quat=TURN_RIGHT,
-            visualization=False,
-            fixed=True,
-        ),
     )
     sun = scene.add_light(
         gs.lights.DirectionalLight(
@@ -2457,7 +2446,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
     )
     spot = scene.add_light(
         gs.lights.SpotLight(
-            intensity=1.0,
             dimmer=0.0,
             quat=TURN_LEFT,
             inner_angle=30.0,
@@ -2466,7 +2454,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
     )
     lamp = scene.add_light(
         gs.lights.PointLight(
-            intensity=1.0,
             dimmer=0.0,
             pos=(0.0, 0.0, 1.0),
         ),
@@ -2485,7 +2472,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             intensity=0.02,
             dimmer=0.0,
             pos=(0.0, 0.0, 0.2),
-            quat=TURN_LEFT,
         ),
     )
     box.base_link.attach_light(bulb)
@@ -2598,6 +2584,7 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
     assert images[2][is_beside_left[2]].min() > images[2][is_beside_right[2]].max()
 
     # A reset restores the lights of the environments it covers
+    sun.set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
     scene.reset(envs_idx=[0, 1])
     assert (cam.render()[0] != rgb_init).any()
     scene.reset(envs_idx=[2, 3])
@@ -2606,8 +2593,8 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
 
 @pytest.mark.required
 def test_light_attachment(show_viewer, tol):
-    TURN_LEFT = (np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0)
-    TURN_RIGHT = (np.cos(np.pi / 8), 0.0, -np.sin(np.pi / 8), 0.0)
+    TURN_RIGHT = (np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0)
+    TURN_LEFT = (np.cos(np.pi / 8), 0.0, -np.sin(np.pi / 8), 0.0)
 
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
@@ -2622,12 +2609,13 @@ def test_light_attachment(show_viewer, tol):
             size=(0.2, 0.2, 0.2),
         ),
     )
+    # A fixed link whose own frame is turned with respect to the pose of its entity
     post = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(1.0, 0.0, 0.1),
-            size=(0.2, 0.2, 0.2),
-            quat=TURN_LEFT,
+            offset_quat=TURN_RIGHT,
             fixed=True,
+            size=(0.2, 0.2, 0.2),
         ),
     )
     sun = scene.add_light(
@@ -2636,7 +2624,7 @@ def test_light_attachment(show_viewer, tol):
     bulb = scene.add_light(
         gs.lights.PointLight(
             pos=(0.0, 0.0, 0.2),
-            quat=TURN_LEFT,
+            quat=TURN_RIGHT,
         ),
     )
     beam = scene.add_light(
@@ -2649,17 +2637,17 @@ def test_light_attachment(show_viewer, tol):
     post.base_link.attach_light(beam)
     scene.build(n_envs=2)
     assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
-    assert_allclose(bulb.get_quat(), TURN_LEFT, tol=tol)
+    assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
     assert_allclose(beam.get_dir(), (-np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
 
     # A light attached after the build takes its given pose in the frame of the link
     box.base_link.attach_light(sun, quat=(1.0, 0.0, 0.0, 0.0))
     box.set_pos((0.3, 0.0, 0.1), envs_idx=1)
-    box.set_quat(TURN_RIGHT)
-    assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+    box.set_quat(TURN_LEFT)
 
     # A light detached right after its link moved stands where the link left it, and takes a position again
     bulb.detach()
+    assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
     box.set_quat((1.0, 0.0, 0.0, 0.0))
     offset = 0.2 * np.sqrt(0.5)
     assert_allclose(bulb.get_pos(), ((-offset, 0.0, 0.1 + offset), (0.3 - offset, 0.0, 0.1 + offset)), tol=tol)
@@ -2672,7 +2660,7 @@ def test_light_attachment(show_viewer, tol):
     scene.step()
     scene.get_lights()
     assert beam_tracker.pull() is None
-    post.set_quat((1.0, 0.0, 0.0, 0.0))
+    post.set_quat(TURN_LEFT)
     scene.step()
     assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
 
@@ -2684,7 +2672,13 @@ def test_light_attachment(show_viewer, tol):
     scene.reset()
     assert_equal(beam.get_dimmer(), 1.0)
     assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
-    assert_allclose(bulb.get_quat(), TURN_LEFT, tol=tol)
+    assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
+
+    # A light attached to a link, before or after the build, keeps following it after a reset
+    for entity in (box, post):
+        entity.set_quat(TURN_LEFT)
+    assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
+    assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
 
 
 @pytest.mark.required
@@ -2875,8 +2869,13 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
         ),
     )
 
-    # One rendered light per distinct shader/shadow codepath: spot, area, and point shadows + unshadowed control
+    # One rendered light per distinct shader/shadow codepath: unshadowed control + spot, area, and point shadows
     shadow_lights = (
+        gs.lights.PointLight(
+            intensity=2.0,
+            enable_shadows=False,
+            pos=SHADOW_POS,
+        ),
         gs.lights.SpotLight(
             intensity=5.0,
             pos=SHADOW_POS,
@@ -2893,11 +2892,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
         ),
         gs.lights.PointLight(
             intensity=2.0,
-            pos=SHADOW_POS,
-        ),
-        gs.lights.PointLight(
-            intensity=2.0,
-            enable_shadows=False,
             pos=SHADOW_POS,
         ),
     )
@@ -2992,8 +2986,8 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     is_shadow = (np.abs(x - 0.3) < 0.03) & (np.abs(y - SHADOW_Y) < 0.03)
     is_lit = (np.abs(x + 0.4) < 0.05) & (np.abs(y - SHADOW_Y) < 0.05)
     assert (rgb_shadow[:, is_lit] > 0).all()
-    assert_equal(rgb_shadow[:3, is_shadow], 0)
-    assert (rgb_shadow[3, is_shadow] > 0).all()
+    assert_equal(rgb_shadow[1:, is_shadow], 0)
+    assert (rgb_shadow[0, is_shadow] > 0).all()
 
     is_ground = (np.abs(x) < 0.45) & (y > -0.45) & (y < 0.25)
     assert_equal(rgb_matched[:, CENTRE, CENTRE], rgb_sun[CENTRE, CENTRE])

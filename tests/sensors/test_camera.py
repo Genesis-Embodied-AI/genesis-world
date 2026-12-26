@@ -500,6 +500,11 @@ def test_batch_renderer(n_envs, png_snapshot):
         camera_1.read()
     scene.reset()
     camera_1.read()
+    # A reset leaves a light on the link it was attached to since the build
+    sphere.base_link.attach_light(light)
+    scene.reset()
+    with pytest.raises(gs.GenesisException):
+        camera_1.read()
 
 
 @pytest.mark.required
