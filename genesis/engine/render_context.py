@@ -170,18 +170,21 @@ def _to_device(array: np.ndarray) -> torch.Tensor:
 class ArrayRef(NamedTuple):
     """Some elements of an array of a scoped context, of a solver or of the host.
 
-    A field of a shape given as an ArrayRef is a read-only view of the array, which the render context makes, its
-    reference kept in 'Shape.refs' for the kernels reading the array itself, such as those of the ray casting.
+    The render context exposes the elements as a read-only tensor. It keeps the reference in 'Shape.refs' for
+    kernels reading the array itself, such as those of the ray casting.
     """
 
     array: "qd.Tensor | torch.Tensor | np.ndarray"
     """The array holding the elements."""
-    cols: "slice | int | None" = None
+    cols: "slice | int | torch.Tensor | None" = None
     """The elements of the array, all of them if None."""
 
     def view(self, is_per_env: bool) -> torch.Tensor:
-        """Return the elements of the array, one row per environment for an array holding a value per environment,
-        viewing the array with zero-copy and copying it otherwise."""
+        """Return the elements of the array, viewing it where possible.
+
+        An array holding a value per environment is returned with one row per environment. A gather can require a copy
+        even with zero-copy enabled.
+        """
         if isinstance(self.array, (torch.Tensor, np.ndarray)):
             # An array of the host, such as a mesh computed in memory, is copied to the device. The view being
             # read-only, a read-only host array, such as the cached vertices of a mesh, may back it on CPU.
@@ -1211,7 +1214,7 @@ class _ScopedRecord:
     views_n_shapes_refreshes: dict[str, int] = dataclasses.field(default_factory=dict)
     # The surfaces reconstructed from the particles standing for them
     reconstructed: dict[Points, tuple[DynamicMesh, ...]] = dataclasses.field(default_factory=dict)
-    # The copies, without zero-copy, of the arrays each shape or marker views, refreshed with it
+    # The arrays each shape or marker reads by copy, refreshed with it
     shapes_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     markers_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     # Whether the user hid every marker at the latest refresh of the markers, which the next refreshes skip until the
@@ -1288,20 +1291,22 @@ class RenderContext:
 
     def _record_shape(self, record: _ScopedRecord, shape: Shape, is_marker: bool) -> Shape:
         # The render context returns a fork of each object a scoped context returns, and keeps it while the scoped
-        # context returns the same object. The fields given as ArrayRef are resolved into views of their arrays, kept
-        # current by the refreshes of the scoped context: the array itself with zero-copy, a copy refreshed with the
-        # shapes or the markers otherwise.
+        # context returns the same object. A field given as an ArrayRef views the array where possible. The scoped
+        # context refreshes any copies with the shape or marker.
         recorded = self._shapes_record.get(shape)
         if recorded is not None and recorded.returned is shape:
             return recorded.resolved
         values = {}
         refs = {}
+        copies = []
         for shape_field in dataclasses.fields(shape):
             name = shape_field.name
             value = getattr(shape, name)
             if isinstance(value, ArrayRef):
                 refs[name] = value
                 values[name] = value.view(is_per_env=True)
+                if not gs.use_zerocopy or isinstance(value.cols, torch.Tensor):
+                    copies.append((values[name], value))
             elif isinstance(value, np.ndarray) and "torch.Tensor" in str(shape_field.type):
                 # The arrays a scoped context computes on the host are copied to the device once, the texture
                 # coordinates of a mesh staying on the host where the renderers read them. The device arrays are only
@@ -1312,9 +1317,8 @@ class RenderContext:
         envs_idx = self._envs_idx if shape.envs_idx is None else shape.envs_idx
         reads = self._get_reads(record, shape)
         resolved = shape.fork(envs_idx=envs_idx, refs=refs, reads=reads, **values)
-        if not gs.use_zerocopy and refs:
-            shape_copies = [(values[name], ref) for name, ref in refs.items()]
-            (record.markers_copies if is_marker else record.shapes_copies)[shape] = shape_copies
+        if copies:
+            (record.markers_copies if is_marker else record.shapes_copies)[shape] = copies
         self._shapes_record[shape] = _RecordedShape(shape, resolved, record)
         return resolved
 

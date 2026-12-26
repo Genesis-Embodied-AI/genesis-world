@@ -22,6 +22,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.base_entity import Entity, EntityDescription
+from genesis.engine.entities.particle_entity import ParticleEntity
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
 from genesis.engine.materials.base import Material
@@ -39,6 +40,7 @@ from genesis.engine.render_context import (
     StaticMeshBatch,
 )
 from genesis.engine.sensors.base_sensor import SensorDescription
+from genesis.engine.state_change import StateChange
 from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
@@ -65,10 +67,10 @@ from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
 from genesis.repr_base import RBC
-from genesis.typing import IndexType
+from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils import serialization
 from genesis.utils.data import Namespace, namespace
-from genesis.utils.misc import BuildableMixin, tensor_to_array
+from genesis.utils.misc import BuildableMixin, indices_to_mask, sanitize_index, tensor_to_array
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME, pixel_less_textures
 from genesis.utils.tools import RunningMean
 from genesis.utils.warnings import warn_once
@@ -1503,6 +1505,59 @@ class Scene(BuildableMixin, RBC):
         (poss,), is_shared = self._render_context.broadcast_to_envs((poss,), value_ndim=2, is_tiled=False)
         with self._visualizer.viewer_lock:
             return self._render_context.add(Points(poss, radius, tuple(color), is_shared=is_shared))
+
+    @gs.assert_built
+    def draw_debug_particles(
+        self,
+        entity: ParticleEntity,
+        particles_idx_local: IndexType,
+        radius: float | None = None,
+        color: UnitIntervalVec4Type = (1.0, 0.0, 0.0, 1.0),
+    ) -> Points:
+        """Follow a group of particles with colored spheres in the interactive viewer and debug cameras.
+
+        Each sphere follows the same particle in every environment and disappears while that particle is inactive.
+        Call once per color to track several groups together.
+
+        Parameters
+        ----------
+        entity : ParticleEntity
+            The entity whose particles to follow.
+        particles_idx_local : int or array_like
+            Indices of the particles within the entity.
+        radius : float | None, optional
+            Radius of each sphere. Defaults to the particle radius.
+        color : array_like, shape (4,), optional
+            Red, green, blue and opacity of the group. Defaults to opaque red.
+
+        Returns
+        -------
+        Points
+            The marker to pass to ``clear_debug_object`` to stop following the group.
+        """
+        if not isinstance(entity, ParticleEntity) or entity not in self.entities:
+            gs.raise_exception("Expected a particle entity of this scene.")
+        solver = entity.solver
+        if radius is None:
+            radius = solver.particle_radius
+        if not (radius > 0.0):
+            gs.raise_exception("The sphere radius must be positive.")
+        indices = sanitize_index(
+            particles_idx_local, expected_size=-1, max_size=entity.n_particles, dim=0, name="particles_idx_local"
+        )
+        if ((indices < 0) | (indices >= entity.n_particles)).any():
+            gs.raise_exception("Particle index out of range for this entity.")
+        (particles_idx,) = indices_to_mask(indices + entity.particle_start)
+        with self._visualizer.viewer_lock:
+            return self._render_context.add(
+                Points(
+                    pos=ArrayRef(solver._particles_pos, particles_idx),
+                    radius=radius,
+                    color=tuple(color),
+                    is_active=ArrayRef(solver._particles_is_active, particles_idx),
+                    invalidated_by={solver: (StateChange.GEOMETRY,)},
+                )
+            )
 
     @gs.assert_built
     def draw_debug_box(

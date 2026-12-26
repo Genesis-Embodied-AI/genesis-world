@@ -471,6 +471,9 @@ class RigidVisOptions(KinematicVisOptions):
     collision_wireframe: StrictBool = False
 
 
+_ReconstructionBackend = Literal["splashsurf", "levelset", "surface_nets"]
+
+
 class ParticleVisOptions(Options):
     """
     Options configuring how the entities of a particle solver (MPM, SPH or PBD) are drawn.
@@ -482,10 +485,11 @@ class ParticleVisOptions(Options):
         debug cameras draw. The box of a large domain clutters the view, and its thin edges render unevenly from one
         renderer to the next. Defaults to False.
     recon_backend : str, optional
-        How the surface of the entities whose material draws one is reconstructed from their particles. 'splashsurf'
-        extracts a smooth and finely tessellated surface from the density of the particles. 'levelset' wraps the union
-        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'openvdb' is a
-        deprecated alias of 'levelset'. Defaults to 'splashsurf'.
+        How to draw a surface around the particles. Use 'surface_nets' for thin streams and detached drops. It
+        preserves the volume of each isolated drop, at extra cost when many drops rejoin the liquid. 'splashsurf'
+        gives a finer mesh for continuous surfaces but can miss individual drops. For faster previews, 'levelset'
+        gives a coarser and bumpier surface. 'openvdb' is a deprecated alias of 'levelset'. Defaults to
+        'surface_nets' for SPH and 'splashsurf' for MPM and PBD.
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
@@ -494,7 +498,7 @@ class ParticleVisOptions(Options):
     """
 
     boundary: StrictBool = False
-    recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
+    recon_backend: _ReconstructionBackend = "surface_nets"
     n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")
@@ -524,6 +528,7 @@ class MPMVisOptions(ParticleVisOptions):
         drawn while the scene holds a muscle. Defaults to True.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     muscle_groups: StrictBool = True
 
 
@@ -544,6 +549,7 @@ class PBDVisOptions(ParticleVisOptions):
         the debug cameras draw. Their state is read back at each frame drawn. Defaults to False.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     constraints: StrictBool = False
 
 
