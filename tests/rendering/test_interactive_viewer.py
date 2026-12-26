@@ -1073,10 +1073,14 @@ def test_thread_crash_traceback_report():
         def __init__(self):
             super().__init__()
             self.should_crash = False
+            self.crash_started = threading.Event()
 
         def on_draw(self):
             if self.should_crash:
-                raise RuntimeError("Deliberate viewer thread crash.")
+                # Leave time for the main thread to ask for an image before the viewer dies
+                self.crash_started.set()
+                time.sleep(0.5)
+                raise AttributeError("Deliberate viewer thread crash.")
 
     run_in_thread = sys.platform == "linux"
     scene = gs.Scene(
@@ -1088,26 +1092,32 @@ def test_thread_crash_traceback_report():
     scene.add_entity(
         gs.morphs.Plane(),
     )
+    camera = scene.add_camera(
+        res=(64, 64),
+    )
     crash_plugin = CrashOnDrawPlugin()
     scene.viewer.add_plugin(crash_plugin)
     scene.build()
-
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    camera.render()
 
     # Enable crashing only after init is complete to avoid corrupting the init path
     crash_plugin.should_crash = True
 
     if run_in_thread:
-        # Wait until the viewer thread has died, then check the traceback is preserved
-        wait_for_viewer_events(pyrender_viewer, lambda: not pyrender_viewer.is_active)
-        with pytest.raises(gs.GenesisException) as exc_info:
-            scene.step()
-        assert exc_info.type is gs.GenesisException
-        assert isinstance(exc_info.value.__cause__, RuntimeError)
-        assert "Deliberate viewer thread crash." in str(exc_info.value.__cause__)
+        # The viewer serves the cameras between two frames, so the request must come once the crashing frame has started
+        assert crash_plugin.crash_started.wait(timeout=30.0)
+
+        # The camera waiting for its image when the viewer thread dies reports the error, and so does any later step
+        for func in (camera.render, scene.step):
+            with pytest.raises(gs.GenesisException) as exc_info:
+                func()
+            assert exc_info.type is gs.GenesisException
+            assert isinstance(exc_info.value.__cause__, AttributeError)
+            assert "Deliberate viewer thread crash." in str(exc_info.value.__cause__)
     else:
         # Non-threaded: exception propagates directly through scene.step(), which redraws only once a refresh is due
         time.sleep(1.0 / scene.viewer.refresh_rate)
-        with pytest.raises(RuntimeError, match="Deliberate viewer thread crash."):
+        with pytest.raises(AttributeError, match="Deliberate viewer thread crash."):
             scene.step()
+        with pytest.raises(AttributeError, match="Deliberate viewer thread crash."):
+            scene.viewer.run()
