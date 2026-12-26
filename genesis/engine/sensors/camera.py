@@ -275,8 +275,8 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
             if self.n_envs == 0:
                 pos = pos[None]
                 quat = quat[None]
-            links_pos[:, group.sensor_cols] = pos
-            links_quat[:, group.sensor_cols] = quat
+            links_pos[:, group.cols] = pos
+            links_quat[:, group.cols] = quat
 
         world_pos = transform_by_trans_quat(
             offset_pos[:, sensor_sel], links_pos[:, sensor_sel], links_quat[:, sensor_sel]
