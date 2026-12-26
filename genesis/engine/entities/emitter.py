@@ -7,11 +7,11 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
-from genesis.engine.state_change import notify_once
 from genesis.repr_base import RBC
+from genesis.utils.misc import BuildableMixin
 
 
-class Emitter(RBC):
+class Emitter(BuildableMixin, RBC):
     """
     A particle emitter for fluid or material simulation.
 
@@ -39,6 +39,10 @@ class Emitter(RBC):
             f"entity: ~<{entity._repr_briefer()}>~."
         )
 
+    @property
+    def _is_built(self) -> bool:
+        return self._entity._is_built
+
     def reset(self):
         """
         Reset the emitter's internal particle index and accumulated droplet length to start emitting from the beginning.
@@ -46,7 +50,7 @@ class Emitter(RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
-    @notify_once()
+    @gs.assert_built
     def emit(
         self,
         droplet_shape,

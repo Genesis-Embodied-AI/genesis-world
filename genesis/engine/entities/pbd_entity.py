@@ -12,7 +12,6 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.particle_entity import ParticleEntity, ParticleEntityDescription, load_morph_vmesh
 from genesis.engine.render_context import DynamicTextureMixin
-from genesis.engine.state_change import notify_once
 from genesis.options.surfaces import Surface
 from genesis.typing import IndexType
 
@@ -165,7 +164,6 @@ class PBDBaseEntity(ParticleEntity):
         self._solver.fix_particles_to_link(link_idx, particles_idx, envs_idx)
 
     @gs.assert_built
-    @notify_once()
     def fix_particles(self, particles_idx_local=None, envs_idx=None, zero_velocity=True):
         """
         Fix the position of some particles in the simulation.

@@ -38,6 +38,7 @@ import genesis as gs
 from genesis.typing import is_sequence
 
 from .cache import OwnedCache as _OwnedCache
+from .call_chain import call_chain
 
 LOGGER = logging.getLogger(__name__)
 
@@ -245,7 +246,8 @@ def _guard_member(method: Callable | property, is_built: bool) -> _BuildGuard:
     def wrapper(self, *args, **kwargs):
         if self._is_built is not is_built:
             gs.raise_exception(f"{type(self).__name__} is {'not built yet' if is_built else 'already built'}.")
-        return func(self, *args, **kwargs)
+        with call_chain():
+            return func(self, *args, **kwargs)
 
     if isinstance(method, property):
         return _BuildGuard(property(wrapper, method.fset, method.fdel, method.__doc__))

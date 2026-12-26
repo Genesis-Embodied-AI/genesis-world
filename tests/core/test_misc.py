@@ -21,7 +21,7 @@ from genesis.engine.interactive_scene import InteractiveScene
 from genesis.engine.sensors.camera import RasterizerCameraSensorArray
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
-from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker, notify_once
+from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.data import ENVS, Data, DataKind, Size, field, iter_data, iter_state_arrays
 from genesis.utils.misc import (
@@ -795,13 +795,21 @@ def test_solver_state_change_trackers(show_viewer):
 
     solver = scene.rigid_solver
 
-    # An eager subscriber is called back once per setter, whatever the setters this one calls, with the categories that
-    # changed among its own and the environments given
+    # An eager subscriber is called back with the categories that changed among its own and the environments given, once
+    # per public setter or inside each of the setters this one calls
     eager_events = []
+    nested_events = []
     solver.changelog.subscribe(
         Subscriber(
             to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
             callback=lambda changes, **indices: eager_events.append((changes, indices["envs_idx"])),
+            once_per_chain=True,
+        )
+    )
+    solver.changelog.subscribe(
+        Subscriber(
+            to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
+            callback=lambda changes, **indices: nested_events.append((changes, len(eager_events))),
         )
     )
     # A tracker reports every environment modified until its first pull, then the changes of its categories since its
@@ -843,18 +851,18 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_dynamics_tracker.is_modified(StateChange.DYNAMICS)
     assert geometry_dynamics_tracker.pull().changes == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
     eager_events.clear()
+    nested_events.clear()
     cube.set_pos([[0.0, 0.0, 6.0]], envs_idx=[1], zero_velocity=True)
+    assert len(nested_events) == 2
+    assert all(n_eager_events == 0 for _, n_eager_events in nested_events)
+    assert frozenset().union(*(changes for changes, _ in nested_events)) == {StateChange.GEOMETRY, StateChange.DYNAMICS}
     assert eager_events == [(frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), [1])]
 
-    # A block calls back once for all its setters, even one that raises, setters of distinct environments standing for
-    # all of them
+    # A setter that raises still calls back for the setters it called
     eager_events.clear()
-    with pytest.raises(ZeroDivisionError), notify_once():
-        cube.set_pos([[0.0, 0.0, 4.0]], envs_idx=[0], zero_velocity=False)
-        cube.set_dofs_velocity(0.0, envs_idx=[1])
-        assert not eager_events
-        1 / 0
-    assert eager_events == [(frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), None)]
+    with pytest.raises(gs.GenesisException):
+        cube.set_pos([[0.0, 0.0, 4.0]] * 3, zero_velocity=True)
+    assert eager_events == [(frozenset({StateChange.DYNAMICS}), None)]
 
     # A setter modifies the solver until the next step commits it, which reports every environment modified
     assert solver.changelog.is_modified(StateChange.GEOMETRY)

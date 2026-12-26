@@ -7,7 +7,6 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.constants import STRUCTURE
-from genesis.engine.state_change import notify_once
 from genesis.utils.misc import broadcast_tensor
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
@@ -157,7 +156,7 @@ class MPMEntity(ParticleEntity):
         particles_idx = self._get_global_idx(None, self._n_particles, self._particle_start, unsafe=True)
         self._solver.set_particles_muscle_direction(muscle_direction, particles_idx)
 
-    @notify_once()
+    @gs.assert_built
     def set_muscle(self, muscle_group=None, muscle_direction=None):
         """
         Set both the muscle group indices and direction vectors.

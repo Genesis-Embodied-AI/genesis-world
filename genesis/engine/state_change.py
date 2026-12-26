@@ -28,6 +28,7 @@ from quadrants.lang import impl
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
+from genesis.utils.call_chain import PENDING_CALLS, call_chain
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import indices_to_mask, register_fast_launch_tracker
@@ -1638,7 +1639,7 @@ class SubscriberCallback(Protocol):
 
 
 class Subscriber:
-    """A callback that a trackable calls once per chain of setters, as the outermost one returns (see 'notify_once').
+    """A callback that a trackable calls inside a tagged method, as its state changes.
 
     A consumer registers it through 'ChangeLog.subscribe'. It is reserved for a consumer that must react before the
     setter returns, such as the interactive viewer showing a setter at once. Any other consumer reads a tracker when it
@@ -1650,16 +1651,20 @@ class Subscriber:
         The categories the subscriber is called back for.
     callback : SubscriberCallback
         The function called back with the categories that changed and the indices they changed at.
+    once_per_chain : bool, optional
+        Whether the subscriber is called back once for all the setters a public method calls, as this method returns,
+        rather than inside each of them (see 'call_chain'). It suits an expensive callback, such as drawing the scene.
+        A callback marking something stale must run at once instead, since a later call of the chain may read it.
+        Defaults to False.
     """
 
-    def __init__(self, to: frozenset[StateChange], callback: SubscriberCallback):
+    def __init__(self, to: frozenset[StateChange], callback: SubscriberCallback, *, once_per_chain: bool = False):
         self.to = to
         self.callback = callback
+        self.once_per_chain = once_per_chain
 
     def notify(self, changes: Iterable[int], **indices: IndexType | None) -> None:
         """Call back the subscriber for changes at some indices, ignoring the changes outside its categories.
-
-        Within a 'notify_once' block, the callback waits for the end of the outermost one.
 
         Parameters
         ----------
@@ -1671,63 +1676,19 @@ class Subscriber:
         changes = frozenset(change for change in self.to if change in changes)
         if not changes:
             return
-        pending = _PENDING_NOTIFICATIONS.get()
-        if pending is None:
+        pending = PENDING_CALLS.get()
+        if pending is None or not self.once_per_chain:
             self.callback(changes, **indices)
             return
-        if self in pending:
-            changes_before, indices_before = pending[self]
-            changes |= changes_before
+        call = pending.get(self)
+        if call is not None:
+            changes |= call.args[0]
             # Comparing two selections may read the device, so that selections given apart stand for every index
             indices = {
-                name: indices.get(name) if indices.get(name) is indices_before.get(name) else None
-                for name in indices.keys() | indices_before.keys()
+                name: indices.get(name) if indices.get(name) is call.keywords.get(name) else None
+                for name in indices.keys() | call.keywords.keys()
             }
-        pending[self] = _Notification(changes, indices)
-
-
-class _Notification(NamedTuple):
-    changes: frozenset[StateChange]
-    indices: dict[str, IndexType | None]
-
-
-# What the outermost 'notify_once' block of the current thread holds back for each subscriber, None outside any block
-_PENDING_NOTIFICATIONS: ContextVar[dict[Subscriber, _Notification] | None] = ContextVar(
-    "pending_notifications", default=None
-)
-
-
-class notify_once:
-    """Call back each subscriber at most once for all the setters called in a block or a method, as it ends.
-
-    Any method calling several setters takes it as a decorator, such as one writing a position then a velocity, so that
-    a consumer such as the interactive viewer draws the outcome alone. The blocks nest, the outermost one calling back
-    the subscribers, and a method tagged with 'mutates' is such a block. The trackers report each change at once (see
-    'Tracker'). A block that raises still notifies of the setters that returned.
-    """
-
-    # A class, cheaper to enter than a generator, the block running on the hot path
-    __slots__ = ("_token",)
-
-    def __enter__(self) -> None:
-        self._token = _PENDING_NOTIFICATIONS.set({}) if _PENDING_NOTIFICATIONS.get() is None else None
-
-    def __exit__(self, *exc_info: Any) -> None:
-        if self._token is None:
-            return
-        pending = _PENDING_NOTIFICATIONS.get()
-        # The block is over before the callbacks run, since a callback may call setters of its own
-        _PENDING_NOTIFICATIONS.reset(self._token)
-        for subscriber, (changes, indices) in pending.items():
-            subscriber.callback(changes, **indices)
-
-    def __call__(self, method: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(method)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with notify_once():
-                return method(*args, **kwargs)
-
-        return wrapper
+        pending[self] = functools.partial(self.callback, changes, **indices)
 
 
 class TrackableMixin:
@@ -2411,7 +2372,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
     A method writing the state records the arrays every kernel it names may write, whether it launched them or wrote
     their arrays through zero-copy views instead, so that a zero-copy write lives in a tagged method next to the kernel
     it stands for. The argument 'envs_idx' of the method names the environments written, all of them if it has none.
-    The outermost tagged call notifies the eager subscribers once (see 'notify_once').
+    The outermost tagged call notifies the eager subscribers once (see 'Subscriber').
 
     Parameters
     ----------
@@ -2435,7 +2396,6 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
         owners_writes: weakref.WeakKeyDictionary[Any, _MethodWrites] = weakref.WeakKeyDictionary()
         _METHODS_WRITES.append(owners_writes)
 
-        @notify_once()
         def run_recording(self: Any, *args: Any, **kwargs: Any) -> Any:
             method_writes = owners_writes[self]
             # A call writing through views launches no kernel, whose writes its kernels stand for, so the arrays it may
@@ -2483,11 +2443,13 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             finally:
                 for log, previous_mask in previous_masks:
                     log._write_mask = previous_mask
-            for log, previous_mask in previous_masks:
-                if previous_mask is not None:
-                    continue
-                for subscriber in log._subscribers:
-                    subscriber.notify(log._mutation_changes, envs_idx=envs_idx)
+            # A setter of a solver called on its own is a chain by itself
+            with call_chain():
+                for log, previous_mask in previous_masks:
+                    if previous_mask is not None:
+                        continue
+                    for subscriber in log._subscribers:
+                        subscriber.notify(log._mutation_changes, envs_idx=envs_idx)
             return result
 
         @functools.wraps(method)
