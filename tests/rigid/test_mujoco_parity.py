@@ -351,7 +351,7 @@ def test_stickman(gs_sim, mj_sim, tol):
 @pytest.mark.disable_constraint(True)
 @pytest.mark.parametrize("model_name", ["general_actuator"])
 @pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
-@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
+@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler, gs.integrator.implicitfast])
 @pytest.mark.parametrize("backend", [gs.cpu])
 def test_general_actuator(gs_sim, mj_sim, tol):
     (entity,) = gs_sim.entities
@@ -360,8 +360,8 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     # its control range through the gear, then its own force range, which lies past the joint-level 'actuatorfrcrange'
     # and so collapses the force onto that joint bound. The PD gains come from the actuator.
     lower, upper = entity.get_dofs_force_range()
-    assert_allclose(lower, [-20.0, -np.inf, 4.0], tol=tol)
-    assert_allclose(upper, [20.0, np.inf, 4.0], tol=tol)
+    assert_allclose(lower, [-20.0, -3.0, 4.0], tol=tol)
+    assert_allclose(upper, [20.0, 3.0, 4.0], tol=tol)
     assert_allclose(entity.get_dofs_kp(dofs_idx_local=[0]), 100.0, tol=tol)
     assert_allclose(entity.get_dofs_kv(dofs_idx_local=[0]), 2.0, tol=tol)
 
@@ -393,8 +393,8 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     check_mujoco_model_consistency(gs_sim, mj_sim, tol=tol)
     init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0], qvel=[0.1, -0.1, 0.0])
 
-    # Both the PD joint (kp(100) * 0.3 rad = 30 N.m against its 20 N.m joint bound) and the motor (gear(5) * ctrl(1) =
-    # 5 N.m raised to its 6 N.m force floor, past its 4 N.m joint bound) saturate, so the comparison exercises the clamp.
+    # Every actuator saturates: the PD one (kp(100) * 0.3 rad = 30 N.m) at 20 N.m, the general one (6 N.m) at 3 N.m, and
+    # the motor (gear(5) * ctrl(1) = 5 N.m raised to its 6 N.m force floor) past its 4 N.m joint bound.
     mj_sim.data.ctrl[:] = [0.5, 0.3, 1.0]
     entity.control_dofs_position([0.5, 0.3, 0.0])
     entity.control_dofs_force(5.0, dofs_idx_local=[2])

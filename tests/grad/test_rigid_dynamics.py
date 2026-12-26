@@ -351,6 +351,38 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
 
 
 @pytest.mark.required
+def test_drive_saturation_grad(grad_free_with_revolute, precision, show_viewer, tol):
+    VEL_TARGET = 0.2
+
+    pair = make_diff_scene_pair(
+        grad_free_with_revolute,
+        show_viewer=show_viewer,
+    )
+
+    # Stiff drives whose velocity target alternates between two opposite values. Every dof starts each step beyond its
+    # force limit and leaves it before the end of the step, so the implicit share of its gain depends on its state.
+    dt = pair.scene_ana.sim.substep_dt
+    inertia = pair.entity_ana.get_mass_mat().diagonal(dim1=-2, dim2=-1)
+    kv = 10.0 * inertia / dt
+    for entity in (pair.entity_ana, pair.entity_fd):
+        entity.set_dofs_kv(kv)
+        entity.set_dofs_force_range(-0.6 * VEL_TARGET * kv, 0.6 * VEL_TARGET * kv)
+    n_dofs = pair.entity_ana.n_dofs
+    inputs = [sign * VEL_TARGET * (1.0 + 0.1 * np.random.rand(n_dofs)) for sign in (1.0, -1.0, 1.0)]
+
+    assert_grad_matches_fd(
+        pair,
+        inputs,
+        lambda e, x: e.control_dofs_velocity(x),
+        lambda s, e: (e.get_dofs_velocity() ** 2).sum() + (e.get_dofs_position() ** 2).sum(),
+        rtol=1e-10 if precision == "64" else 1e-4,
+        atol=1e-10 if precision == "64" else 1e-4,
+        eps=1e-5 if precision == "64" else 1e-2,
+    )
+    assert_allclose(pair.entity_fd.get_dofs_control_force().abs(), 0.6 * VEL_TARGET * kv, tol=tol)
+
+
+@pytest.mark.required
 def test_requires_grad_parity(grad_free, grad_hopper, grad_chain3, tol, show_viewer):
     scenes = []
     for requires_grad in (True, False):

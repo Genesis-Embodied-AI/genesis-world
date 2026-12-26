@@ -130,8 +130,10 @@ def test_pick_and_place(mode, show_viewer):
         scene.step()
 
     # grasp
+    # The arm lifts the cube of 75 g at up to 20 m/s^2, its motors at their force limit. Holding it takes a friction
+    # force of 2.2 N, hence more than 1.1 N on each finger.
     franka.control_dofs_position(qpos[:-2], motors_dof)
-    franka.control_dofs_force(np.array([-1.0, -1.0]), fingers_dof)
+    franka.control_dofs_force(np.array([-2.0, -2.0]), fingers_dof)
     for i in range(50):
         scene.step()
 

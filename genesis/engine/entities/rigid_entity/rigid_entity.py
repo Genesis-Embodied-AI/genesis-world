@@ -2528,6 +2528,11 @@ class RigidEntity(KinematicEntity):
         """
         Set the entity's dofs' force range.
 
+        A dof whose drive reaches a bound applies that force, whatever its gains. With a high velocity gain and a small
+        inertia, the drive may then oscillate from one bound to the other instead of settling. Raising the armature of
+        the dof (see `set_dofs_armature`), which makes it respond slower, or decreasing the timestep prevents it. The
+        default armature of the joints of a robot file is usually enough, but MuJoCo compatibility leaves it out.
+
         Parameters
         ----------
         lower : array_like
