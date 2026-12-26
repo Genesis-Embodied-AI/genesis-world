@@ -1,12 +1,9 @@
 import contextlib
-import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 import genesis as gs
-from genesis.engine.anchor import LinkAnchor
-from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -15,16 +12,6 @@ from genesis.vis.viewer_plugins.plugins import DefaultControlsPlugin
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.options.sensors.options import SensorOptions
-
-
-class _LinkKey(NamedTuple):
-    """What finds a link again in an edited entity, which may number its links otherwise."""
-
-    name: str
-    rank: int
-    """The rank of the link among the links of its entity sharing its name (an empty one for every unnamed body)."""
-    n_namesakes: int
-    """The number of these links."""
 
 
 class InteractiveFeature(Enum):
@@ -254,15 +241,6 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
-        lights_link_key: list[_LinkKey | None] = []
-        for desc in lights_desc:
-            if desc.attachment is None:
-                lights_link_key.append(None)
-                continue
-            link = desc.attachment.anchor.resolve(scene)
-            namesakes_idx_local = [other.idx_local for other in link.entity.links if other.name == link.name]
-            rank = namesakes_idx_local.index(link.idx_local)
-            lights_link_key.append(_LinkKey(link.name, rank, len(namesakes_idx_local)))
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -377,27 +355,17 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
-                for light_desc, link_key in zip(lights_desc, lights_link_key):
+                for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:
-                        entity_name = attachment.anchor.entity_name
-                        namesakes_idx_local = [
-                            link.idx_local
-                            for entity in scene.entities
-                            if entity.name == entity_name and isinstance(entity, KinematicEntity)
-                            for link in entity.links
-                            if link.name == link_key.name
-                        ]
-                        if len(namesakes_idx_local) != link_key.n_namesakes:
+                        try:
+                            attachment.resolve(scene)
+                        except gs.GenesisException as e:
                             gs.logger.warning(
-                                f"The rebuilt entity '{entity_name}' holds {len(namesakes_idx_local)} link(s) named "
-                                f"'{link_key.name}', {link_key.n_namesakes} before. The light attached to one of them "
-                                "is detached, and stands where its options and its setters place it."
+                                f"A light attached to entity '{attachment.entity_name}' is detached, and stands where "
+                                f"its options and its setters place it, since its link is gone: {e}"
                             )
                             attachment = None
-                        else:
-                            anchor = LinkAnchor(entity_name, namesakes_idx_local[link_key.rank])
-                            attachment = dataclasses.replace(attachment, anchor=anchor)
                     light = scene._lights.add(light_desc.options, light_desc.patches, attachment)
                     scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:

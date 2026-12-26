@@ -1,6 +1,7 @@
 """The lights of the scene, their handles and the data the renderers read (see ``scene.add_light``)."""
 
 import dataclasses
+import glob
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, NamedTuple
@@ -10,7 +11,6 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.anchor import LinkAnchor
 from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
@@ -24,6 +24,7 @@ from genesis.utils.misc import (
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.scene import Scene
     from genesis.engine.solvers.base_solver import Solver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.typing import FArrayType, IndexType
@@ -51,12 +52,25 @@ class LightPatch(NamedTuple):
 class LightAttachment:
     """Describe the link a light is attached to, and the pose of the light in the frame of the link."""
 
-    anchor: LinkAnchor
-    """The link."""
+    entity_name: str
+    """The name of the entity of the link."""
+    link: "gs.indices.Link"
+    """The selector of the link among those of its entity."""
     pos: np.ndarray
     """The position in the frame of the link, which a directional light leaves unused."""
     quat: np.ndarray
     """The orientation in the frame of the link (see 'Lights.quat')."""
+
+    def resolve(self, scene: "Scene") -> "KinematicLink":
+        """Return the link of a scene that this description selects."""
+        with gs.indices.scope(scene.get_entity(name=self.entity_name)):
+            links = self.link.resolve()
+        if len(links) != 1:
+            gs.raise_exception(
+                f"A light is attached to one link, and {len(links)} links of entity '{self.entity_name}' match its "
+                f"selector {self.link!r}."
+            )
+        return links[0]
 
 
 @dataclasses.dataclass
@@ -500,7 +514,12 @@ class Light(BuildableMixin, RBC):
         if self._is_built:
             self._array.set_frame(self._idx, _LinkFrame(link, pos, quat))
         else:
-            self._desc.attachment = LightAttachment(LinkAnchor(link.entity.name, link.idx_local), pos, quat)
+            # The name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
+            if [other.name for other in link.entity.links].count(link.name) == 1:
+                selector = gs.indices.Link.named(glob.escape(link.name))
+            else:
+                selector = gs.indices.Link.at(link.idx_local)
+            self._desc.attachment = LightAttachment(link.entity.name, selector, pos, quat)
 
     def _write(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
         if self._is_built:
