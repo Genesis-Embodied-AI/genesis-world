@@ -36,8 +36,8 @@ class LightPatch(NamedTuple):
     Each value holds for all these environments, or has one row per environment.
     """
 
-    envs_idx: np.ndarray | slice | None
-    """The indices or the mask of the environments they are set in, None for all of them."""
+    envs_idx: np.ndarray | slice | int | None
+    """The index, the indices or the mask of the environments they are set in, None for all of them."""
     color: np.ndarray | None = None
     """The color in linear RGB, None to leave it."""
     dimmer: np.ndarray | None = None
@@ -52,10 +52,8 @@ class LightPatch(NamedTuple):
 class LightAttachment:
     """Describe the link a light is attached to, and the pose of the light in the frame of the link."""
 
-    entity_name: str
-    """The name of the entity of the link."""
     link: "gs.indices.Link"
-    """The selector of the link among those of its entity."""
+    """The selector of the link among those of the scene."""
     pos: np.ndarray
     """The position in the frame of the link, which a directional light leaves unused."""
     quat: np.ndarray
@@ -63,13 +61,10 @@ class LightAttachment:
 
     def resolve(self, scene: "Scene") -> "KinematicLink":
         """Return the link of a scene that this description selects."""
-        with gs.indices.scope(scene.get_entity(name=self.entity_name)):
+        with gs.indices.scope(scene):
             links = self.link.resolve()
         if len(links) != 1:
-            gs.raise_exception(
-                f"A light is attached to one link, and {len(links)} links of entity '{self.entity_name}' match its "
-                f"selector {self.link!r}."
-            )
+            gs.raise_exception(f"A light is attached to one link, and {len(links)} links match its selector.")
         return links[0]
 
 
@@ -107,7 +102,7 @@ class Lights(NamedTuple):
 
 
 class LightsChange(NamedTuple):
-    """What a change of the lights reached (see 'Scene.subscribe_lights')."""
+    """The lights and the environments that a change may have modified (see 'Scene.subscribe_lights')."""
 
     lights_idx: torch.Tensor
     """The indices of the lights that may have changed."""
@@ -124,7 +119,7 @@ class _LinkFrame(NamedTuple):
 
 
 class _Followers(NamedTuple):
-    """The lights attached to the fixed or to the moving links of one solver, whose poses are computed at once."""
+    """The lights attached to the links of one solver, whose poses are computed at once."""
 
     solver: "KinematicSolver"
     tracker: Tracker
@@ -147,7 +142,7 @@ class LightArray:
     next read alone (see 'refresh'), so that a step that nothing renders costs nothing.
     """
 
-    def __init__(self, solvers: "Sequence[Solver]" = ()) -> None:
+    def __init__(self, solvers: "Sequence[Solver]") -> None:
         self.lights: list[Light] = []
         # None until the lights build
         self.data: Lights | None = None
@@ -155,8 +150,8 @@ class LightArray:
         self.frames: list[_LinkFrame | None] = []
         # The functions called back after a change of the data (see 'Scene.subscribe_lights')
         self.subscribers: list[Callable[[LightsChange], None]] = []
-        # The lights whose values or link differ from those the scene was built with, which a file leaves out. A reset
-        # of the whole scene restores the values, not the link.
+        # The lights given values or a link since the scene was built, which a file leaves out and 'BatchRenderer' does
+        # not draw. Resetting every environment at once restores the values, not the link.
         self.lights_written: set[int] = set()
         # The solvers of the scene, whose links the lights may follow
         self.solvers = solvers
@@ -175,22 +170,17 @@ class LightArray:
         self.lights.append(light)
         return light
 
-    def build(
-        self,
-        n_envs: int,
-        links: "Sequence[KinematicLink | None] | None" = None,
-        invalidate: Callable[[], None] | None = None,
-    ) -> None:
+    def build(self, n_envs: int, links: "Sequence[KinematicLink | None]", invalidate: Callable[[], None]) -> None:
         """Allocate the data of the lights, and write into it what their handles set so far.
 
         Parameters
         ----------
         n_envs : int
             The number of parallel environments, 0 for a scene without them.
-        links : Sequence[KinematicLink | None], optional
-            The link each light is attached to, None for a light standing in the world. Defaults to None.
-        invalidate : Callable, optional
-            The function making the renderers draw again, called after a change between two steps. Defaults to None.
+        links : Sequence[KinematicLink | None]
+            The link each light is attached to, None for a light standing in the world.
+        invalidate : Callable
+            The function making the renderers draw again, called after a change between two steps.
         """
         self.n_envs = n_envs
         shape = (max(n_envs, 1), len(self.lights))
@@ -202,9 +192,12 @@ class LightArray:
         for i, light in enumerate(self.lights):
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
-            self.write(i, None, np.array(options.rgb), np.array(options.dimmer), options_pos, options_quat)
+            self.write(i, None, color=np.array(options.rgb), pos=options_pos, quat=options_quat)
+            dimmer[:, i] = options.dimmer
             for patch in light.desc.patches:
                 self.write(i, *patch)
+            # Written once more to check the final values alone, since a patch may lower a dimmer too large for the light
+            self.write(i, None, dimmer=tensor_to_array(dimmer[:, i]))
             attachment = light.desc.attachment
             self.frames.append(None if attachment is None else _LinkFrame(links[i], attachment.pos, attachment.quat))
             light._is_built = True
@@ -223,19 +216,17 @@ class LightArray:
         self._init_frames = tuple(self.frames)
 
     def sanitize_envs_idx(self, envs_idx: "IndexType | None") -> torch.Tensor:
-        """Return the indices of some environments, all of them for None, refusing duplicates and those out of range."""
+        """Return the indices of some environments, all of them for None, refusing those out of range."""
         if envs_idx is not None and self.n_envs == 0:
             gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
         n_envs_ = max(self.n_envs, 1)
         selected_envs_idx = sanitize_index(envs_idx, -1, n_envs_, 0, "envs_idx")
         if envs_idx is not None:
-            # 'Simulator.sanitize_envs_idx' leaves these checks out, since reading the indices synchronizes the host.
+            # 'Simulator.sanitize_envs_idx' leaves this check out, since reading the indices synchronizes the host.
             # The lights are written rarely next to the steps.
             host_envs_idx = tensor_to_array(selected_envs_idx)
             if ((host_envs_idx < 0) | (host_envs_idx >= n_envs_)).any():
                 gs.raise_exception(f"'envs_idx' out of range: {host_envs_idx.tolist()} for {n_envs_} environments.")
-            if len(np.unique(host_envs_idx)) < len(host_envs_idx):
-                gs.raise_exception(f"'envs_idx' must hold distinct indices, got {host_envs_idx.tolist()}.")
         return selected_envs_idx
 
     def write(
@@ -257,9 +248,12 @@ class LightArray:
                     "The intensity of a light times its dimmer exceeds the largest value a renderer stores: "
                     f"{emission} * {dimmer.max()}."
                 )
+        is_selection = envs_idx is not None
         envs_idx = self.sanitize_envs_idx(envs_idx)
         if not len(envs_idx):
             return
+        if is_selection and len(torch.unique(envs_idx)) < len(envs_idx):
+            gs.raise_exception(f"'envs_idx' must hold distinct indices, got {envs_idx.tolist()}.")
         data = self.data
         for tensor, value in ((data.color, color), (data.dimmer, dimmer), (data.pos, pos), (data.quat, quat)):
             if value is not None:
@@ -284,16 +278,16 @@ class LightArray:
     def refresh(self) -> None:
         """Move the lights attached to a link where it stands, and call back the subscribers.
 
-        The lights following the moving links of a solver count as changed after every step, and those following its
-        fixed links after a setter placing links alone, whichever links moved.
+        The lights following the links of a solver count as changed after every step and every setter placing links,
+        whichever links moved.
         """
         if self._followers is None:
             groups = defaultdict(list)
             for i, frame in enumerate(self.frames):
                 if frame is not None:
-                    groups[frame.link.entity.solver, frame.link.is_fixed].append(i)
+                    groups[frame.link.entity.solver].append(i)
             self._followers = []
-            for (solver, is_fixed), lights_idx in groups.items():
+            for solver, lights_idx in groups.items():
                 frames = [self.frames[i] for i in lights_idx]
                 positioned_rows = [
                     row for row, i in enumerate(lights_idx) if not isinstance(self.lights[i].options, DirectionalLight)
@@ -302,8 +296,7 @@ class LightArray:
                 self._followers.append(
                     _Followers(
                         solver,
-                        # A step moves no fixed link. Following its commits would redraw the shadows at every render.
-                        Tracker(solver.changelog, StateChange.GEOMETRY, follow_commits=not is_fixed),
+                        solver.changelog.track(StateChange.GEOMETRY),
                         torch.tensor([frame.link.idx for frame in frames], dtype=gs.tc_int, device=gs.device),
                         torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device),
                         # A file written in double precision holds poses of that precision
@@ -331,23 +324,29 @@ class LightArray:
             self._notify(followers.lights_idx, envs_idx)
 
     def reset(self, envs_idx: "IndexType | None") -> None:
-        """Restore the values some environments had as the scene was built, the links driving the pose as before."""
+        """Restore the values some environments had as the scene was built.
+
+        A light attached to a link keeps following it.
+        """
         if self._init_data is None or not self.lights_written:
             return
-        if envs_idx is not None:
-            # A reset accepts the same environment twice
-            envs_idx = torch.unique(sanitize_index(envs_idx, -1, max(self.n_envs, 1), 0, "envs_idx"))
         envs_idx = self.sanitize_envs_idx(envs_idx)
-        lights_idx = sorted(self.lights_written)
-        for i in lights_idx:
-            tensors = [(self.data.color, self._init_data.color), (self.data.dimmer, self._init_data.dimmer)]
-            if self.frames[i] is None:
-                tensors += [(self.data.pos, self._init_data.pos), (self.data.quat, self._init_data.quat)]
-            for tensor, init_tensor in tensors:
-                tensor[envs_idx, i] = init_tensor[envs_idx, i]
-        if len(envs_idx) == len(self.data.dimmer):
-            self.lights_written = {i for i in lights_idx if self.frames[i] is not self._init_frames[i]}
-        self._notify(torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device), envs_idx)
+        data, init_data = self.data, self._init_data
+        written_idx = sorted(self.lights_written)
+        detached_idx = [i for i in written_idx if self.frames[i] is None]
+        lights_idx, detached_lights_idx = (
+            torch.tensor(idx, dtype=gs.tc_int, device=gs.device) for idx in (written_idx, detached_idx)
+        )
+        for tensor, init_tensor, idx in (
+            (data.color, init_data.color, lights_idx),
+            (data.dimmer, init_data.dimmer, lights_idx),
+            (data.pos, init_data.pos, detached_lights_idx),
+            (data.quat, init_data.quat, detached_lights_idx),
+        ):
+            tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
+        if len(torch.unique(envs_idx)) == len(data.dimmer):
+            self.lights_written = {i for i in written_idx if self.frames[i] is not self._init_frames[i]}
+        self._notify(lights_idx, envs_idx)
         self._invalidate()
 
     def _notify(self, lights_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
@@ -380,7 +379,7 @@ class Light(BuildableMixin, RBC):
 
     @property
     def desc(self) -> LightDescription:
-        """The description this light was created from, which 'Scene.export' writes it as."""
+        """The description of this light as the scene builds, which 'Scene.export' writes it as."""
         return self._desc
 
     @property
@@ -519,13 +518,14 @@ class Light(BuildableMixin, RBC):
                 selector = gs.indices.Link.named(glob.escape(link.name))
             else:
                 selector = gs.indices.Link.at(link.idx_local)
-            self._desc.attachment = LightAttachment(link.entity.name, selector, pos, quat)
+            selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
+            self._desc.attachment = LightAttachment(selector, pos, quat)
 
     def _write(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
         if self._is_built:
             self._array.write(self._idx, envs_idx, **values)
             return
-        if envs_idx is not None and not isinstance(envs_idx, slice):
+        if envs_idx is not None and not isinstance(envs_idx, (slice, int, float)):
             envs_idx = np.array(tensor_to_array(envs_idx))
         self._desc.patches.append(LightPatch(envs_idx, **values))
 

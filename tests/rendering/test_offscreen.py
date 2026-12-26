@@ -2445,7 +2445,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     )
     # The grid image shadows the directional lights shining as they do in environment 0 (see 'VisOptions.split_envs')
     sun_opposite.set_dir((-1.0, 0.0, -1.0), envs_idx=slice(0, None, 3))
-    sun_opposite.set_dimmer(1.0, envs_idx=[3])
+    sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
     bulb = scene.add_light(
         gs.lights.PointLight(
             intensity=0.02,
@@ -2461,6 +2461,8 @@ def test_light_per_env(split_envs, renderer, show_viewer):
         sun.set_color([[1.0, 0.0, 0.0], [1.0, 0.0]])
     with pytest.raises(gs.GenesisException):
         sun.set_dimmer(-1.0)
+    with pytest.raises(gs.GenesisException):
+        sun.set_dir((0.0, 0.0, 0.0))
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
@@ -2508,7 +2510,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
 def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     N_ENVS = 4
     RES = 64
-    # See 'test_light_per_env_color_and_dimmer'
+    # See 'test_light_per_env'
     CAM_HEIGHT = 4.0
     CAM_XY = 0.0 if split_envs else 0.6
 
@@ -2566,20 +2568,27 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
             outer_angle=40.0,
         ),
     )
-    spot.set_pos((-0.6, 0.0, 0.6))
-    spot.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
+    # A lamp shining from the same places in every direction
+    lamp = scene.add_light(
+        gs.lights.PointLight(
+            intensity=1.0,
+            dimmer=0.0,
+        ),
+    )
+    for light in (spot, lamp):
+        light.set_pos((-0.6, 0.0, 0.6))
+        light.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
     TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, 45.0, 0.0)), degrees=True)
     TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -45.0, 0.0)), degrees=True)
     spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
-    # A light whose intensity exceeds the largest value in single precision, unlike its product with its dimmer. It is
-    # attached to the ground, which no step moves.
+    # A light whose intensity exceeds the largest value in single precision, unlike its product with its dimmer
     flare = scene.add_light(
         gs.lights.DirectionalLight(
             intensity=1e39,
-            dimmer=0.0,
             enable_shadows=False,
         ),
     )
+    flare.set_dimmer(0.0)
     box.base_link.attach_light(flare)
     flare.detach()
     plane.base_link.attach_light(flare)
@@ -2648,23 +2657,24 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
         assert (sensor_rgb[1][is_right[1]] > 0).all()
         assert_equal(sensor_rgb[1][is_left[1]], sensor_rgb_init[1][is_right[1]])
 
-    # The spot light alone, the shadow of the box falling away from it
+    # The spot light then the lamp alone, the shadow of the box falling away from them
     sun.set_dimmer(0.0)
-    spot.set_dimmer(1.0)
-    rgb = cam.render()[0]
-    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
-    for i_b, is_facing, is_behind in zip(
-        range(N_ENVS), (is_right, is_right, is_left, is_left), (is_left, is_left, is_right, is_right)
-    ):
-        assert (images[i_b][is_facing[i_b]] > 0).all()
-        if split_envs or i_b == 0:
-            assert_equal(images[i_b][is_behind[i_b]], 0)
-        else:
-            assert (images[i_b][is_behind[i_b]] > 0).all()
+    for light in (spot, lamp):
+        light.set_dimmer(1.0)
+        rgb = cam.render()[0]
+        light.set_dimmer(0.0)
+        images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+        for i_b, is_facing, is_behind in zip(
+            range(N_ENVS), (is_right, is_right, is_left, is_left), (is_left, is_left, is_right, is_right)
+        ):
+            assert (images[i_b][is_facing[i_b]] > 0).all()
+            if split_envs or i_b == 0:
+                assert_equal(images[i_b][is_behind[i_b]], 0)
+            else:
+                assert (images[i_b][is_behind[i_b]] > 0).all()
 
     # The bulb alone, moved by the box to the right in environment 1 and to the left in environment 2
     BOX_X = np.array([0.0, 0.3, -0.3, 0.0])
-    spot.set_dimmer(0.0)
     bulb.set_dimmer([1.0, 1.0, 1.0, 0.0])
     bulb.set_color([[0.0, 1.0, 0.0], [1.0, 1.0, 1.0]], envs_idx=[True, False, True, False])
     with pytest.raises(gs.GenesisException):
@@ -2673,7 +2683,7 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     changes.clear()
     box.set_pos([[box_x, 0.0, 0.1] for box_x in BOX_X])
     rgb = cam.render()[0]
-    assert_equal(changes[0].lights_idx, [1])
+    assert_equal(changes[0].lights_idx, [1, 4])
     assert_allclose(lights.pos[:, 1, 0], BOX_X, tol=tol)
     # Two patches free of the box in every environment
     is_right = (x > 0.12) & (x < 0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
@@ -2725,13 +2735,22 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     changes.clear()
     scene.step()
     cam.render()
-    assert_equal([change.lights_idx.tolist() for change in changes], [[2]])
-    scene.reset(envs_idx=[0])
+    assert_equal([change.lights_idx.tolist() for change in changes], [[2, 4]])
+    scene.reset(envs_idx=[0, 0])
     assert_allclose(sun.get_dimmer(), (1.0, 0.0, 0.0, 0.0), tol=tol)
     assert_allclose(bulb.get_color(), ((1.0, 1.0, 1.0),) * N_ENVS, tol=tol)
-    assert_allclose(bulb.get_pos()[:, 0], (0.0, 0.2, 0.2, 0.1), tol=tol)
+    assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.2, 0.0, 0.3), (0.2, 0.0, 0.3), (0.1, 0.2, 0.4)), tol=tol)
     scene.reset()
     assert_allclose(spot.get_pos(), (0.0, 0.0, 0.6), tol=tol)
+    assert_equal(cam.render()[0], rgb_init)
+
+    # An attachment shows in the next image, and a reset restores a light that was attached and detached alone
+    box.base_link.attach_light(sun, quat=TURN_RIGHT)
+    images = np.broadcast_to(cam.render()[0], (N_ENVS, *rgb_init.shape[-3:]))
+    is_right = (x > 0.17) & (x < 0.26) & (np.abs(y) < 0.05)
+    assert (images[0][is_right[0]] > 0).all()
+    sun.detach()
+    scene.reset()
     assert_equal(cam.render()[0], rgb_init)
 
 

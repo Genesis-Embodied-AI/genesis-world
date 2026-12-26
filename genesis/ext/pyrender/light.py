@@ -21,7 +21,7 @@ from .texture import CubeMapTexture, Texture
 class Light(ABC):
     """A light, which shines along the -z axis of its own frame when it has a direction.
 
-    A light stands at a pose of its own in each environment, whatever the pose of its node. A change of its color,
+    A light stands at a pose of its own in each environment, and its node has none. A change of its color,
     intensity or poses takes effect with 'Scene.bump_lights_revision'.
 
     Parameters

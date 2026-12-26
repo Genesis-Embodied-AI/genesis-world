@@ -6,7 +6,7 @@ environment it points at:
 Up / Down     - Move the hand away from / toward the viewer
 Left / Right  - Move the hand left / right
 K / J         - Move the hand up / down
-N / M         - Turn the hand about its axis
+N / M         - Turn the hand about the vertical axis
 T / G         - Tilt the hand up / down
 Space         - Close the gripper while pressed
 1 / 2         - Switch the light of the arm / of the box

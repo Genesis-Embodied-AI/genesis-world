@@ -102,7 +102,7 @@ def test_export_and_load(
     )
     light.set_dimmer(0.25, envs_idx=slice(np.int64(1), None) if n_envs else None)
     light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
-    scene.add_light(
+    panel = scene.add_light(
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(100.0),
             pos=(0.0, 0.0, 2.0),
@@ -327,14 +327,16 @@ def test_export_and_load(
             filename=str(tmp_path / "recorded.csv"),
         ),
     )
-    kinematic_arm.links[-1].attach_light(light, quat=(1.0, 0.0, 0.0, 0.0))
+    kinematic_arm.links[-1].attach_light(light, quat=(0.0, 1.0, 0.0, 0.0))
+    panel.set_pos((0.5, 0.0, 1.0), envs_idx=1 if n_envs else None)
+    panel.set_quat((0.0, 1.0, 0.0, 0.0), envs_idx=1 if n_envs else None)
     scene.register_pre_step_callback(lambda: None)
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.
     driven_rest = kinematic_arm.get_links_pos()
     light_quat = light.get_quat()
-    assert_allclose(light_quat, kinematic_arm.links[-1].get_quat(relative=False), tol=gs.EPS)
+    assert_allclose(light.get_dir(), (0.0, 0.0, 1.0), tol=tol)
     kinematic_arm.set_dofs_position(0.2)
     # An anchored link reports the pose it received, not its geometry's anchor frame. A restored entity must report
     # the same.
@@ -389,6 +391,8 @@ def test_export_and_load(
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
     assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
     assert_equal(restored_lights.quat[:, 0], light_quat)
+    assert_equal(restored_lights.pos[-1, 1], (0.5, 0.0, 1.0))
+    assert_equal(restored_lights.quat[-1, 1], (0.0, 1.0, 0.0, 0.0))
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)
