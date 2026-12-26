@@ -330,7 +330,6 @@ class BatchRenderer(BuildableMixin, RBC):
             self._lights.extend(scene_br._lights)
         if scene._lights or not self._lights:
             scene_lights = scene.get_lights()
-            is_per_env_warned = False
             for i, options in enumerate(scene_lights.options):
                 if isinstance(options, gs.lights.AreaLight):
                     gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
@@ -341,15 +340,11 @@ class BatchRenderer(BuildableMixin, RBC):
                         gs.raise_exception(
                             f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
                         )
-                if not is_per_env_warned and scene_lights.color.shape[0] > 1:
-                    if not (
-                        np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
-                        and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
-                    ):
-                        gs.logger.warning(
-                            "BatchRenderer does not support per-environment lighting; using environment 0."
-                        )
-                        is_per_env_warned = True
+                if scene_lights.color.shape[0] > 1 and not (
+                    np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
+                    and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
+                ):
+                    gs.raise_exception("BatchRenderer does not support per-environment lighting.")
                 color = tuple(scene_lights.color[0, i].tolist())
                 intensity = float(options.emission * scene_lights.dimmer[0, i])
                 if isinstance(options, gs.lights.DirectionalLight):
