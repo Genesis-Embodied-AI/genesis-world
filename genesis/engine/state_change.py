@@ -26,6 +26,7 @@ import quadrants as qd
 from quadrants.lang import impl
 
 import genesis as gs
+from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
@@ -2392,7 +2393,7 @@ def has_tracked_tensor(values: Iterable[Any]) -> bool:
 
 
 def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = True) -> Callable[..., Any]:
-    """Tag a method writing the state of a solver, of the solver itself or of an object holding it as '_solver'.
+    """Tag a method of a solver or of one of its entities writing its state.
 
     A method writing the state records the arrays every kernel it names may write, whether it launched them or wrote
     their arrays through zero-copy views instead, so that a zero-copy write lives in a tagged method next to the kernel
@@ -2466,7 +2467,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
 
         @functools.wraps(method)
         def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-            solver = self if isinstance(self, TrackableMixin) else self._solver
+            solver = self._solver if isinstance(self, Entity) else self
             # The table holds the objects weakly, and the solver stays out of their records, so that a destroyed scene
             # can be released.
             method_writes = owners_writes.get(self)

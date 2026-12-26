@@ -7,7 +7,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
-from genesis.engine.state_change import mutates
+from genesis.engine.state_change import mutation_scope
 from genesis.repr_base import RBC
 
 
@@ -39,10 +39,6 @@ class Emitter(RBC):
             f"entity: ~<{entity._repr_briefer()}>~."
         )
 
-    @property
-    def _solver(self):
-        return self._entity.solver
-
     def reset(self):
         """
         Reset the emitter's internal particle index and accumulated droplet length to start emitting from the beginning.
@@ -50,7 +46,6 @@ class Emitter(RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
-    @mutates
     def emit(
         self,
         droplet_shape,
@@ -186,9 +181,10 @@ class Emitter(RBC):
         particles_idx = torch.arange(
             self._next_particle, self._next_particle + n_particles, dtype=gs.tc_int, device=gs.device
         )
-        self._entity.set_particles_pos(positions, particles_idx)
-        self._entity.set_particles_vel(vels, particles_idx)
-        self._entity.set_particles_active(gs.ACTIVE, particles_idx)
+        with mutation_scope([(self._entity.solver.changelog, None)]):
+            self._entity.set_particles_pos(positions, particles_idx)
+            self._entity.set_particles_vel(vels, particles_idx)
+            self._entity.set_particles_active(gs.ACTIVE, particles_idx)
         self._next_particle = (self._next_particle + n_particles) % self._entity.n_particles
 
         gs.logger.debug(f"Emitted {n_particles} particles. Next particle index: {self._next_particle}.")
