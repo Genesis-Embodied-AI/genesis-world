@@ -107,6 +107,9 @@ class Primitive:
         material, textures included, takes the hue of the rgb of the tint and keeps its own brightness, the tint giving
         its own color to a mid-grey material. The alpha weighs the tint, a zero alpha drawing the instance as is.
         Streamed like the poses. Defaults to None.
+    max_instances : int, optional
+        The number of instances 'poses' may grow to, for a primitive whose number of instances changes, such as a cloud
+        of particles. Defaults to None, for a fixed number.
     """
 
     def __init__(
@@ -124,6 +127,7 @@ class Primitive:
         is_floor=False,
         envs=None,
         inst_tints=None,
+        max_instances=None,
     ):
         assert mode in (GL_POINTS, GL_TRIANGLES)
         self.positions = np.ascontiguousarray(positions, dtype=np.float32)
@@ -147,6 +151,7 @@ class Primitive:
         self._bounds_0 = None
         self.poses = poses
         self.inst_tints = inst_tints
+        self.max_instances = max_instances
 
         self._vaid = None
         # The first attribute location of the instance transforms, set as the primitive is added to the context
@@ -186,8 +191,14 @@ class Primitive:
         if self._bounds is None:
             if self._bounds_0 is None:
                 self._bounds_0 = _compute_bounds(self.positions)
-            self._bounds = self._bounds_0 if self.poses is None else transform_box(self._bounds_0, self.poses)
+            is_placed = self.poses is not None and len(self.poses) > 0
+            self._bounds = transform_box(self._bounds_0, self.poses) if is_placed else self._bounds_0
         return self._bounds
+
+    @property
+    def is_empty(self):
+        """bool : Whether the primitive draws nothing, for want of a vertex or of an instance."""
+        return not len(self.positions) or (self.poses is not None and not len(self.poses))
 
     @property
     def centroid(self):
@@ -317,7 +328,9 @@ class Primitive:
             # Every instance is in one environment, or in none for a primitive drawn as is in every environment:
             # the attribute starts at its row and advances past the last instance only, so that every instance
             # reads that same row
-            n_instances = 1 if self.poses is None else len(self.poses)
+            n_instances = self.max_instances
+            if n_instances is None:
+                n_instances = 1 if self.poses is None else len(self.poses)
             env_row = 0 if self.env_idx is None else self.env_idx + 1
             env_offset = ctypes.c_void_p(FLOAT_SZ * 4 * env_row)
             glVertexAttribPointer(location + 4, 4, GL_FLOAT, GL_FALSE, FLOAT_SZ * 4, env_offset)

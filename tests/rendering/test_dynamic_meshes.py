@@ -639,3 +639,71 @@ def test_emitter_surface_growth(renderer, show_viewer):
         emitter.entity.set_particles_pos(particles_pos[particles_idx_local], particles_idx_local=particles_idx_local)
         rgb, *_ = camera.render()
     assert_allclose(rgb, rgb_ref, atol=5.0)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("render_particle_as", ["sphere", "tet"])
+def test_inactive_particles_shadows(render_particle_as, renderer, show_viewer):
+    RES = (320, 240)
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            render_particle_as=render_particle_as,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.8, 1.6),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, -0.01),
+            size=(1.6, 1.0, 0.02),
+            fixed=True,
+        ),
+    )
+    # The box bounds the scene from above, so that the shadow map covers the same volume whichever particles are shown
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.3, 0.2, 0.3),
+            size=(0.2, 0.2, 0.5),
+            fixed=True,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.5, 0.2, 0.2),
+            size=(0.2, 0.2, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(
+            sampler="regular",
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -1.8, 1.6),
+        lookat=(0.0, 0.0, 0.1),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=0)
+
+    frames = [cam.render()[0]]
+    for actives, particles_idx_local in ((False, range(liquid.n_particles // 2)), (False, None), (True, None)):
+        liquid.set_particles_active(actives, particles_idx_local=particles_idx_local)
+        frames.append(cam.render()[0])
+    full, half, empty, restored = frames
+
+    # The left of the image shows the box and its shadow, which hiding particles leaves as they are
+    for frame in (half, empty, restored):
+        assert_equal(frame[:, : RES[0] // 2], full[:, : RES[0] // 2])
+    assert_equal(restored, full)
+    n_pixels_half, n_pixels_empty = ((frame != full).any(axis=-1).sum() for frame in (half, empty))
+    assert 0 < n_pixels_half < n_pixels_empty

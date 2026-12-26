@@ -120,12 +120,13 @@ class Scene:
 
     @property
     def bounds(self):
-        """(2, 3) float : The axis-aligned bounds of the scene, a floor counting by its centre and a marker left out."""
+        """(2, 3) float : The axis-aligned bounds of the scene, a floor counting by its centre, markers and empty meshes
+        left out."""
         if self._bounds is None:
             corners = []
             for mesh_node in self.mesh_nodes:
                 mesh = mesh_node.mesh
-                if mesh.is_marker:
+                if mesh.is_marker or all(primitive.is_empty for primitive in mesh.primitives):
                     continue
                 if any(primitive.is_floor for primitive in mesh.primitives):
                     corners_local = mesh.centroid[np.newaxis]
