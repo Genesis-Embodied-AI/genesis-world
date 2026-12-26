@@ -342,6 +342,7 @@ class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):
 
     type: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     sol_params: qd.Tensor = field((float, 7))
+    link_idx: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     q_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     dof_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     dof_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)

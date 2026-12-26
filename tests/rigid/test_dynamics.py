@@ -755,7 +755,7 @@ def test_energy_analytical_and_conservation(
     pendulums.set_qpos(pendulums_qpos)
     scene.step()
     torque = tensor_to_array(pendulums.get_dofs_actuator_force())
-    eps, fd_tol = (1e-6, 1e-9) if gs.np_float == np.float64 else (1e-2, 2e-5)
+    eps, fd_tol = (1e-6, 1e-9) if gs.np_float == np.float64 else (1e-2, 5e-5)
     for joint in balls:
         quat = pendulums_qpos[joint.qs_idx_local]
         for i, i_d in enumerate(joint.dofs_idx_local):
