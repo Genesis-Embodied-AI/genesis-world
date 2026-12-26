@@ -5,6 +5,7 @@ import pyglet
 import genesis as gs
 from genesis.engine.state_change import StateChange, Subscriber
 from genesis.repr_base import RBC
+from genesis.typing import IndexType
 from genesis.utils.misc import BuildableMixin
 
 from .camera import Camera
@@ -209,18 +210,24 @@ class Visualizer(BuildableMixin, RBC):
         # Setter changes, of the state of a solver or of the appearance of an entity, reach every renderer (see 'sync').
         # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), the
         # nodes of the shapes whose scoped context refreshed alone being updated (see 'RasterizerContext._sync_shapes').
-        # The window only repaints when a refresh is due, so that a loop of setters does not pay one repaint per call.
-        on_setter = Subscriber(
-            to=frozenset(StateChange), callback=lambda changes, **indices: self.sync(), once_per_chain=True
-        )
+        # The renderers are marked at once, since a camera may render before the outermost setter returns, while the
+        # window refreshes as it returns. It only repaints when a refresh is due, so that a loop of setters does not pay
+        # one repaint per call.
+        def refresh_viewer(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
+            if self._viewer is not None and self._viewer.update_on_setters:
+                self._context.update()
+                self._viewer.update()
+
+        on_setter = Subscriber(to=frozenset(StateChange), callback=lambda changes, **indices: self.sync())
+        on_setter_chain = Subscriber(to=frozenset(StateChange), callback=refresh_viewer, once_per_chain=True)
         for solver in self._scene.sim.active_solvers:
             solver.changelog.subscribe(on_setter)
+            solver.changelog.subscribe(on_setter_chain)
         self._scene.sim.render_context.subscribe(
-            Subscriber(
-                to=frozenset((StateChange.VISUAL,)),
-                callback=lambda changes, **indices: self.sync(),
-                once_per_chain=True,
-            )
+            Subscriber(to=frozenset((StateChange.VISUAL,)), callback=lambda changes, **indices: self.sync())
+        )
+        self._scene.sim.render_context.subscribe(
+            Subscriber(to=frozenset((StateChange.VISUAL,)), callback=refresh_viewer, once_per_chain=True)
         )
 
         if self._viewer is not None:
@@ -252,17 +259,11 @@ class Visualizer(BuildableMixin, RBC):
         self.reset()
 
     def sync(self):
-        """Sync every renderer with the current state of the scene.
+        """Make every renderer sync with the state of the scene at its next render or refresh.
 
-        The raytracer and the batch renderer sync at their next render. With 'ViewerOptions.update_on_setters', the
-        renderers shared with the interactive viewer sync right away, and the viewer refreshes when a refresh is due
-        (see 'Viewer.update'). Otherwise, they sync at the next refresh of the viewer or at the next render of a camera,
-        whichever comes first.
+        A setter calls it. With 'ViewerOptions.update_on_setters', the renderers shared with the interactive viewer sync
+        as the outermost setter returns, and the viewer refreshes when a refresh is due (see 'Viewer.update').
         """
-        # A step rebuilding the scene ends the chain of calls of its setters once the visualizer is gone (see
-        # 'Subscriber')
-        if not self._is_built:
-            return
         if self._raytracer is not None:
             self._raytracer.reset()
         if self._batch_renderer is not None:
@@ -272,9 +273,6 @@ class Visualizer(BuildableMixin, RBC):
         # Without 'ViewerOptions.update_on_setters', a setter leaves the window alone, so that the caller decides how
         # often the window refreshes ('update_visualizer' of 'Scene.step').
         self._context.reset()
-        if self._viewer is not None and self._viewer.update_on_setters:
-            self._context.update()
-            self._viewer.update()
 
     def update_on_sim_step(self, advanced, auto=None):
         """Show a simulation step: refresh the viewer when due, run its per-step callbacks and pace the loop.
