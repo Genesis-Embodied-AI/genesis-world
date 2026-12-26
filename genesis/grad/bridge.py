@@ -656,7 +656,8 @@ class ReplayRecord:
         self._i_call = 0
         token = _REPLAY_RECORD.set(self)
         try:
-            # A replay consumes the refreshes of the state it runs, and the backward pass replays a substep twice
+            # A replay consumes the refreshes of the state it runs; retained graphs or recomputed checkpoints replay it
+            # again.
             with recorded_state_refreshes(
                 dict(self._substeps_state_refreshes[i_substep]), run_replayed=_run_unrecorded
             ):

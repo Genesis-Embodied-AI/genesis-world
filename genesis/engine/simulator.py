@@ -1,4 +1,5 @@
 import contextlib
+import math
 import os
 import weakref
 from collections.abc import Iterable, Iterator
@@ -6,6 +7,9 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
+
+import quadrants as qd
+from quadrants.lang.util import to_numpy_type
 
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
@@ -57,6 +61,33 @@ if TYPE_CHECKING:
     from genesis.options.scene import SceneOptions
     from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
+
+
+# Cap the extra substep boundary checkpoints retained across a rollout for non-rigid (e.g., MPM/FEM) scenes so long
+# high-substep deformable rollouts fall back to pre-replaying substep starts instead of exhausting memory.
+_MAX_NON_RIGID_SUBSTEP_CHECKPOINT_BYTES = 256 * 1024**2
+
+
+def _boundary_checkpoint_nbytes(solver: "Solver") -> int:
+    """Exact byte footprint of one `save_checkpoint(boundary_only=True)` snapshot for `solver`."""
+    group = solver._boundary_items.replay
+    nbytes = sum(view.nbytes for view in group.views.values())
+    for item in group.items_copied:
+        if isinstance(item, ScalarItem):
+            nbytes += 8
+            continue
+        array = item.array
+        if isinstance(array, torch.Tensor):
+            nbytes += array.nbytes
+            continue
+        if isinstance(array, (qd.VectorTensor, qd.MatrixTensor)):
+            element_shape = array.element_shape
+        elif isinstance(array, qd.MatrixField):
+            element_shape = (array.n, array.m)[: array.ndim]
+        else:
+            element_shape = ()
+        nbytes += math.prod((*array.shape, *element_shape)) * np.dtype(to_numpy_type(array.dtype)).itemsize
+    return nbytes
 
 
 def restore_checkpoints(solvers_checkpoints: Iterable[tuple["Solver", SystemCheckpoint]]) -> None:
@@ -148,6 +179,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         assert len(self._solvers_by_spec_cls) == len(self._solvers)
 
         self._active_solvers: list["Solver"] = gs.List()
+        self._differentiable_solvers: tuple["Solver", ...] = ()
+        self._substep_checkpoint_bytes: int = 0
+        self._rollout_substep_checkpoint_bytes: int = 0
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
         self._active_systems: list["ErrnoMixin | CheckpointMixin"] = []
         # The soft parts of the hybrid entities following their rigid links, updated after the coupling of every substep
@@ -376,6 +410,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             if system.is_checkpointable:
                 system._boundary_items = BoundaryItems(system.data)
 
+        self._differentiable_solvers = tuple(solver for solver in self._active_solvers if solver.requires_grad)
+        self._substep_checkpoint_bytes = (
+            (self._substeps - 1) * sum(_boundary_checkpoint_nbytes(solver) for solver in self._differentiable_solvers)
+            if self._substeps > 1
+            else 0
+        )
+        self._rollout_substep_checkpoint_bytes = 0
+
         self._is_built = True
 
     def destroy(self):
@@ -430,6 +472,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if self._grad_buffers.views and gs.backend == gs.metal:
             torch.mps.synchronize()
         self._rollout_graph.restart()
+        self._rollout_substep_checkpoint_bytes = 0
         self._is_forward_ready = True
         # The cursor counts the substeps since the last restart, the clock of each environment being its step count
         self._cur_substep_global = 0
@@ -594,8 +637,36 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         with self._step_timer.phase("sensors"), torch.no_grad():
             self._sensor_manager.step()
 
-    def _step(self, record: ReplayRecord | None = None):
-        """Run the substeps of a step, saving in `record` the outputs its replays read (see 'ReplayRecord')."""
+    def _reserve_substep_checkpoints(self) -> bool:
+        """Whether the next recorded step should save substep `1 .. substeps - 1` boundary checkpoints during forward.
+
+        Returns False for `substeps == 1` (nothing to pre-replay). Rigid-only scenes always capture substep starts in
+        forward so `_reverse` replays each substep once instead of twice. Non-rigid / hybrid scenes do so while the
+        rollout's extra substep checkpoint footprint stays within `_MAX_NON_RIGID_SUBSTEP_CHECKPOINT_BYTES`, and fall
+        back to pre-replaying substep starts during `_reverse` beyond that budget.
+        """
+        if self._substeps <= 1 or not self._differentiable_solvers:
+            return False
+        if self._rigid_only:
+            return True
+        if (
+            self._rollout_substep_checkpoint_bytes + self._substep_checkpoint_bytes
+            > _MAX_NON_RIGID_SUBSTEP_CHECKPOINT_BYTES
+        ):
+            return False
+        self._rollout_substep_checkpoint_bytes += self._substep_checkpoint_bytes
+        return True
+
+    def _step(
+        self,
+        record: ReplayRecord | None = None,
+        substep_checkpoints: list[list[SystemCheckpoint]] | None = None,
+    ):
+        """Run the substeps of a step, saving in `record` the outputs its replays read (see 'ReplayRecord').
+
+        When `substep_checkpoints` is provided, also appends the boundary checkpoints at the start of substeps
+        `1 .. substeps - 1` so `_reverse` can replay each substep once without a pre-replay pass.
+        """
         self._steps += 1
         # The solvers record what their substeps write at once (see 'ChangeLog.commit'), the couplers and the
         # solvers reading the derived arrays of another one refreshing them first as the step starts.
@@ -604,42 +675,51 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 with record.saving(i_substep) if record is not None else contextlib.nullcontext():
                     self.substep()
                 self._cur_substep_global += 1
+                if substep_checkpoints is not None and i_substep < self._substeps - 1:
+                    substep_checkpoints.append(
+                        [solver.save_checkpoint(boundary_only=True) for solver in self._differentiable_solvers]
+                    )
         # The inputs held over the step, which the next write or read of them puts back first
         for solver in self._active_solvers:
             solver.changelog.mark_stale(StateChange.INPUT)
 
     def _reverse(
-        self, substep_start: int, steps_start: torch.Tensor, checkpoints: list[SystemCheckpoint], record: ReplayRecord
+        self,
+        substep_start: int,
+        steps_start: torch.Tensor,
+        checkpoints: list[list[SystemCheckpoint]],
+        record: ReplayRecord,
     ) -> None:
         """
         Run the backward pass of the step starting at the given global substep, from the boundary checkpoints of the
         differentiable solvers and the outputs the step saved for its replays (see 'ReplayRecord').
 
         Each substep, last first, is replayed from its start while its kernels are recorded, and the recorded kernels
-        reversed (see LaunchRecorder), the end of the step with the last one. The substeps before the last are replayed
-        once beforehand, to save the start of each of them. The clocks of the environments go back to `steps_start`, the
-        steps they counted before it.
+        reversed (see LaunchRecorder), the end of the step with the last one. When `checkpoints` already holds the
+        start of every substep (captured during `_step`), each substep is replayed once; otherwise substeps
+        `0 .. substeps - 2` are pre-replayed once beforehand to save their starts. The clocks of the environments go
+        back to `steps_start`, the steps they counted before it.
         """
-        # The state is saved at the start of every substep but the first, whose start the boundary checkpoints hold
-        differentiable_solvers = [solver for solver in self._active_solvers if solver.requires_grad]
-        boundary_checkpoints = list(zip(differentiable_solvers, checkpoints))
-        substeps_checkpoints = [boundary_checkpoints]
+        differentiable_solvers = self._differentiable_solvers
+        substeps_checkpoints = [list(zip(differentiable_solvers, ckpts)) for ckpts in checkpoints]
         self._cur_substep_global = substep_start
         # The replay runs at the time of the step, which the clocks counted once it started
         self._steps.copy_(steps_start)
         self._steps += 1
-        restore_checkpoints(boundary_checkpoints)
-        for i_substep in range(self._substeps - 1):
-            with record.replaying(i_substep):
-                self.substep()
-            self._cur_substep_global += 1
-            substeps_checkpoints.append(
-                [(solver, solver.save_checkpoint(boundary_only=True)) for solver in differentiable_solvers]
-            )
+        has_substep_checkpoints = len(substeps_checkpoints) == self._substeps
+        if not has_substep_checkpoints:
+            restore_checkpoints(substeps_checkpoints[0])
+            for i_substep in range(self._substeps - 1):
+                with record.replaying(i_substep):
+                    self.substep()
+                self._cur_substep_global += 1
+                substeps_checkpoints.append(
+                    [(solver, solver.save_checkpoint(boundary_only=True)) for solver in differentiable_solvers]
+                )
         for i_substep in reversed(range(self._substeps)):
             self._cur_substep_global = substep_start + i_substep
             is_last_substep = i_substep == self._substeps - 1
-            if not is_last_substep:
+            if has_substep_checkpoints or not is_last_substep:
                 restore_checkpoints(substeps_checkpoints[i_substep])
             with record.replaying(i_substep), LaunchRecorder() as recorder:
                 self.substep()
@@ -915,9 +995,10 @@ class StepOperation(Operation):
 
     def forward(self) -> tuple[torch.Tensor, ...]:
         self._checkpoints = [
-            solver.save_checkpoint(boundary_only=True) for solver in self._sim._active_solvers if solver.requires_grad
+            [solver.save_checkpoint(boundary_only=True) for solver in self._sim._differentiable_solvers]
         ]
-        self._sim._step(self._record)
+        save_substeps = self._sim._reserve_substep_checkpoints()
+        self._sim._step(self._record, self._checkpoints if save_substeps else None)
         return ()
 
     def backward(self) -> tuple[torch.Tensor | None, ...]:
