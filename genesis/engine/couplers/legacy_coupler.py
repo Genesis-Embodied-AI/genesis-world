@@ -651,6 +651,12 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], n_split_max * particle_size)
         parts_idx = tris_idx[parts_tri_idx]
         tris_corners = np.einsum("nci,nij->ncj", parts_bary, rigid_tris_verts_pos[parts_idx])
+        # A triangle with two corners at the same position bounds no solid, and the direction of the edge joining them is
+        # undefined. It is left out here, at the precision the kernels read it, since the area they compute may round to
+        # a positive value. Any other sliver stays, as leaving it out would open a crack between its neighbors.
+        tris_corners = tris_corners.astype(gs.np_float)
+        has_area = (tris_corners != np.roll(tris_corners, -1, axis=1)).any(axis=-1).all(axis=-1)
+        parts_idx, tris_corners = parts_idx[has_area], tris_corners[has_area]
         # The corners turn so that the first one faces the shortest edge, the winding kept
         tris_edges_len = np.linalg.norm(tris_corners - np.roll(tris_corners, -1, axis=1), axis=-1)
         corners_order = (tris_edges_len.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
@@ -2162,7 +2168,9 @@ def func_integrate_panel(
         for i in qd.static(range(3)):
             start = offsets[i, :]
             end = offsets[(i + 1) % 3, :]
-            tangent = (end - start) / (end - start).norm()
+            # The offsets to the point round the corners of a short edge to the same position
+            edge = corners[(i + 1) % 3, :] - corners[i, :]
+            tangent = edge / edge.norm()
             outward = tangent.cross(normal)
             b = start.dot(outward)
             low = start.dot(tangent)

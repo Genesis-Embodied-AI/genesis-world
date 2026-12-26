@@ -1974,3 +1974,81 @@ def test_hibernation_wakeup(n_envs, show_viewer):
         scene.step()
     ball_z = ball.get_pos()[..., 2]
     assert (ball_z > 0.15).all(), f"Submerged ball must wake up and float, got z={ball_z}"
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_degenerate_faces_wall_pressure(show_viewer, tol):
+    N_SIDES = 16
+    DISCS_POS = ((-0.3, 0.0, 0.0), (0.3, 0.0, 0.0))
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.02,
+            lower_bound=(-1.0, -1.0, -0.5),
+            upper_bound=(1.0, 1.0, 1.0),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.2, 0.6),
+            camera_lookat=(0.0, 0.0, 0.05),
+        ),
+        show_viewer=show_viewer,
+    )
+    # A closed disc with an inner ring on its top. The points of the rings of the second disc come in pairs closer than
+    # single precision resolves, so that the faces joining them are slivers whose short edge rounds to zero, in the
+    # stored corners for the long ones and in the offset of the corners to a particle for those within the inner ring.
+    discs = []
+    for gaps in ((0.0,), (0.0, 1e-9)):
+        angles = np.repeat(np.arange(N_SIDES) * 2.0 * np.pi / N_SIDES, len(gaps))
+        radial = np.column_stack((np.cos(angles), np.sin(angles), np.zeros(len(angles))))
+        tangential = np.column_stack((-radial[:, 1], radial[:, 0], radial[:, 2]))
+        offsets = np.tile(gaps, N_SIDES)[:, None] * tangential
+        rings = [radius * radial + offsets + (0.0, 0.0, z) for radius, z in ((0.005, 0.05), (0.2, 0.05), (0.2, -0.05))]
+        n = len(angles)
+        i, j = np.arange(n), np.roll(np.arange(n), -1)
+        faces = [
+            np.column_stack((np.full(n, 3 * n), i, j)),
+            np.column_stack((np.full(n, 3 * n + 1), 2 * n + j, 2 * n + i)),
+        ]
+        for k in range(2):
+            inner, outer = k * n, (k + 1) * n
+            faces += [
+                np.column_stack((inner + i, outer + i, outer + j)),
+                np.column_stack((inner + i, outer + j, inner + j)),
+            ]
+        verts = np.concatenate((*rings, ((0.0, 0.0, 0.05), (0.0, 0.0, -0.05))))
+        discs.append(trimesh.Trimesh(verts, np.concatenate(faces), process=False))
+    liquids = []
+    for mesh, pos in zip(discs, DISCS_POS):
+        scene.add_entity(
+            morph=gs.morphs.MeshSet(
+                files=(mesh,),
+                pos=pos,
+                watertighten=None,
+                convexify=False,
+                align=False,
+                fixed=True,
+            ),
+        )
+        liquids.append(
+            scene.add_entity(
+                morph=gs.morphs.Box(
+                    size=(0.1, 0.1, 0.1),
+                    pos=(pos[0], pos[1], 0.1),
+                ),
+                material=gs.materials.SPH.Liquid(),
+            )
+        )
+    scene.build(n_envs=2)
+
+    # The slivers bound no solid, so both liquids move alike
+    for _ in range(3):
+        scene.step()
+    vel, vel_ref = liquids[1].get_particles_vel(), liquids[0].get_particles_vel()
+    assert_allclose(vel, vel_ref, tol=tol)
