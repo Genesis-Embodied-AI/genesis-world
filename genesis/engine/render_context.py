@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     import trimesh
 
     from genesis.engine.entities.base_entity import Entity
-    from genesis.engine.light import LightArray
     from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.surfaces import Surface
@@ -862,39 +861,6 @@ def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | 
     return variants_idx if len(variants_idx) > 1 else variants_idx[0]
 
 
-class Lights(NamedTuple):
-    """The lights of a scene, in every environment, which each renderer converts into what it draws.
-
-    The tensors stay the same objects for the life of the scene, and their values change in place (see
-    'RenderContext.subscribe_lights'). A tensor of values per environment has one row without parallel environments.
-    """
-
-    options: "tuple[LightOptions, ...]"
-    """The options of each light, in the order the scene declares them."""
-    dimensions: torch.Tensor
-    """The dimensions of the shape of each area light (see 'AreaShape.dimensions'), zeros for the other lights."""
-    color: torch.Tensor
-    """The color of each light in each environment, in linear RGB."""
-    dimmer: torch.Tensor
-    """The factor scaling the intensity of each light in each environment."""
-    pos: torch.Tensor
-    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
-    quat: torch.Tensor
-    """
-    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
-    of the light, or onto the direction a directional light travels in.
-    """
-
-
-class LightsChange(NamedTuple):
-    """What a change of the lights reached (see 'RenderContext.subscribe_lights')."""
-
-    lights_idx: torch.Tensor
-    """The indices of the lights that may have changed."""
-    envs_idx: torch.Tensor
-    """The indices of the environments that any of these lights may have changed in."""
-
-
 class _TextureRecord(NamedTuple):
     options: DynamicTexture
     # The image each variant declared shows, then the image of the texture of the asset
@@ -1279,8 +1245,6 @@ class RenderContext:
         # the context builds.
         self._n_envs = 0
         self._sanitize_envs_idx: "Callable[[IndexType | None], torch.Tensor] | None" = None
-        # The lights of the scene, set by the scene before its simulator builds, None out of the life of a built scene
-        self.lights: "LightArray | None" = None
         # The eager subscribers of the context, called back as a scoped context is made stale (see 'subscribe')
         self._subscribers: set[Subscriber] = set()
         # Whether the debug views show the entities in their debug representation (see 'set_debug')
@@ -1760,32 +1724,6 @@ class RenderContext:
         self._refresh(envs_idx, self._records, is_markers=True)
         return tuple(marker for record in self._records for marker in record.markers_drawn)
 
-    def get_lights(self) -> Lights:
-        """Return the lights of the scene, those attached to a link standing where their link does.
-
-        A renderer calls it before each render. The lights attached to a link take its latest pose then, which calls
-        back the subscribers (see 'subscribe_lights').
-        """
-        if self.lights is None:
-            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        self.lights.refresh()
-        return self.lights.data
-
-    def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
-        """Call a function back after each change of the lights, until the scene is destroyed.
-
-        A setter, an attachment and the reset of a light that changed since the scene was built call it at once. The
-        motion of the links calls it at the next read of the lights (see 'get_lights').
-
-        Parameters
-        ----------
-        on_change : Callable[[LightsChange], None]
-            The function, which takes the lights and the environments that changed.
-        """
-        if self.lights is None:
-            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        self.lights.subscribers.append(on_change)
-
     def destroy(self) -> None:
         """Release the data, the scoped contexts and the shapes, which the build of the scene makes anew."""
         self._pending.clear()
@@ -1793,7 +1731,4 @@ class RenderContext:
         self._shapes_record.clear()
         self._markers_storage.clear()
         self._subscribers.clear()
-        if self.lights is not None:
-            self.lights.subscribers.clear()
-            self.lights = None
         self._envs_idx = None

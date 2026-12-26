@@ -102,7 +102,16 @@ def test_export_and_load(
         gs.lights.DirectionalLight(),
     )
     light.set_dimmer(0.25, envs_idx=slice(np.int64(1), None) if n_envs else None)
-    light.set_color((1.0, 0.0, 0.0), envs_idx=1 if n_envs else None)
+    light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
+    scene.add_light(
+        gs.lights.AreaLight(
+            intensity=gs.lights.Lumen(100.0),
+            pos=(0.0, 0.0, 2.0),
+            shape=gs.lights.Disc(
+                radii=0.2,
+            ),
+        ),
+    )
     scene.add_entity(
         gs.morphs.Plane(),
     )
@@ -370,9 +379,16 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
-    restored_lights = restored.sim.render_context.get_lights()
+    restored_lights = restored.get_lights()
+    expected_warm = gs.lights.Kelvin(2700.0).rgb
     assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
-    assert_equal(restored_lights.color[:, 0], ((1.0, 1.0, 1.0), (1.0, 0.0, 0.0)) if n_envs else ((1.0, 0.0, 0.0),))
+    assert_equal(restored_lights.color, scene.get_lights().color)
+    assert_allclose(
+        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
+    )
+    assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
+    assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
+    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
     assert_equal(restored_lights.quat[:, 0], light_quat)
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.

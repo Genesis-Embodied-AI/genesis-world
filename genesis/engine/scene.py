@@ -25,7 +25,7 @@ from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.particle_entity import ParticleEntity
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightArray, LightDescription
+from genesis.engine.light import Light, LightArray, LightDescription, Lights, LightsChange
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -283,7 +283,7 @@ class Scene(BuildableMixin, RBC):
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
         self._lights = LightArray(self._sim.solvers)
         for options in self.options.vis.lights or ():
-            self._lights.add(LightDescription(options.to_light()))
+            self._lights.add(options.to_light())
 
         # visualizer
         self._visualizer = Visualizer(
@@ -337,7 +337,8 @@ class Scene(BuildableMixin, RBC):
                 # simulator alive with the scene (see 'opt_in').
                 self._namespace = None
                 self._render_context = None
-                self._lights_data = None
+                self._lights.subscribers.clear()
+                self._lights = None
 
                 # Reference cycles leave the Quadrants arrays of the simulator to a later garbage collection, which
                 # aborts the process if it runs on a thread without their CUDA context, e.g. the viewer render thread.
@@ -651,8 +652,7 @@ class Scene(BuildableMixin, RBC):
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
         sensors. The interactive viewer and the cameras showing the environments side by side leave shadows out of some
         environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
-        The batch renderer takes lights of its own, which ``scene.add_light(pos, dir, color, intensity, directional,
-        castshadow, cutoff, attenuation)`` adds without returning a handle.
+        The batch renderer requires each light to be the same in every environment and to stay as the build finds it.
 
         Parameters
         ----------
@@ -708,13 +708,8 @@ class Scene(BuildableMixin, RBC):
                 "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
                 "RayTracer."
             )
-        # The scene keeps a copy, so that the options it was given may serve another light once edited. Building it anew
-        # validates the edits that the options went through.
-        return self._add_light(LightDescription(type(options)(**dict(options.model_copy(deep=True)))))
-
-    def _add_light(self, desc: LightDescription) -> Light:
-        light = self._lights.add(desc)
-        self._desc.lights.append(desc)
+        light = self._lights.add(options)
+        self._desc.lights.append(light.desc)
         return light
 
     @overload
@@ -1114,16 +1109,14 @@ class Scene(BuildableMixin, RBC):
 
             # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
             if not self._lights.lights and self.options.vis.lights is None:
-                self._lights.add(LightDescription(DEFAULT_LIGHT))
+                self._lights.add(DEFAULT_LIGHT)
             attachments = [light.desc.attachment for light in self._lights.lights]
+            # Built before the simulator so camera sensors building with it can read the lights
             self._lights.build(
                 n_envs,
                 links=[None if attachment is None else attachment.anchor.resolve(self) for attachment in attachments],
                 invalidate=partial(self._sim.render_context.invalidate, (), change=StateChange.VISUAL),
             )
-
-            # The camera sensors building with the simulator read the lights
-            self._sim.render_context.lights = self._lights
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
@@ -1154,8 +1147,7 @@ class Scene(BuildableMixin, RBC):
                         "manually following 'scene.build' and every call to 'scene.reset()', otherwise stepping will "
                         f"fail with: {e}"
                     )
-                self._sim.reset(self._init_state)
-                self._restart()
+                self._reset(self._init_state)
                 self._lights.record_init()
 
                 # visualizer
@@ -1195,7 +1187,9 @@ class Scene(BuildableMixin, RBC):
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
         self._lights.reset(envs_idx)
-        self._reset(state, envs_idx=envs_idx)
+        self._reset(self._init_state if state is None else state, envs_idx=envs_idx)
+        if state is not None:
+            self._init_state = state
 
     def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
@@ -2068,7 +2062,8 @@ class Scene(BuildableMixin, RBC):
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
         for light_desc in described.lights:
-            scene._add_light(light_desc)
+            light = scene._lights.add(light_desc.options, light_desc.patches, light_desc.attachment)
+            scene._desc.lights.append(light.desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
         for desc in described.entities:
@@ -2324,10 +2319,30 @@ class Scene(BuildableMixin, RBC):
         return self._sim.sensors
 
     def get_lights(self) -> Lights:
-        """Return the built lights of the scene."""
-        if self._lights_data is None:
+        """Return the built lights of the scene, those attached to a link standing where their link does.
+
+        A renderer calls it before each render. The lights attached to a link take its latest pose then, which calls
+        back the subscribers (see 'subscribe_lights').
+        """
+        if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        return self._lights_data
+        self._lights.refresh()
+        return self._lights.data
+
+    def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
+        """Call a function back after each change of the lights, until the scene is destroyed.
+
+        A setter, an attachment and the reset of a light that changed since the scene was built call it at once. The
+        motion of the links calls it at the next read of the lights (see 'get_lights').
+
+        Parameters
+        ----------
+        on_change : Callable[[LightsChange], None]
+            The function, which takes the lights and the environments that changed.
+        """
+        if self._lights is None or self._lights.data is None:
+            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
+        self._lights.subscribers.append(on_change)
 
     @property
     def entity_names(self) -> tuple[str, ...]:

@@ -6,9 +6,10 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
+from genesis.engine.light import LightsChange
 from genesis.engine.render_context import DynamicMesh
-from genesis.repr_base import RBC
 from genesis.options.vis import FisheyeLens
+from genesis.repr_base import RBC
 from genesis.utils.geom import pixels_ray_cosine
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
@@ -328,8 +329,9 @@ class BatchRenderer(BuildableMixin, RBC):
         scene_br = scene.visualizer._batch_renderer
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
-        if scene._lights or not self._lights:
+        if scene.desc.lights or scene.options.vis.lights or not self._lights:
             scene_lights = scene.get_lights()
+            colors, dimmers, positions, quats = map(tensor_to_array, scene_lights[1:])
             for i, options in enumerate(scene_lights.options):
                 if isinstance(options, gs.lights.AreaLight):
                     gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
@@ -340,26 +342,26 @@ class BatchRenderer(BuildableMixin, RBC):
                         gs.raise_exception(
                             f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
                         )
-                if scene_lights.color.shape[0] > 1 and not (
-                    np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
-                    and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
+                if not all(
+                    np.allclose(values[:, i], values[0, i], atol=gs.EPS)
+                    for values in (colors, dimmers, positions, quats)
                 ):
                     gs.raise_exception("BatchRenderer does not support per-environment lighting.")
-                color = tuple(scene_lights.color[0, i].tolist())
-                intensity = float(options.emission * scene_lights.dimmer[0, i])
+                color = tuple(colors[0, i].tolist())
+                intensity = float(options.emission * dimmers[0, i])
                 if isinstance(options, gs.lights.DirectionalLight):
                     pos = (0.0, 0.0, 0.0)
-                    direction = options.dir
+                    direction = tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist())
                     directional = True
                     cutoff = 45.0
                 elif isinstance(options, gs.lights.PointLight):
-                    pos = tuple(scene_lights.pos[0, i].tolist())
+                    pos = tuple(positions[0, i].tolist())
                     direction = (0.0, 0.0, -1.0)
                     directional = False
                     cutoff = 180.0
                 else:
-                    pos = tuple(scene_lights.pos[0, i].tolist())
-                    direction = tuple((-gu.quat_to_R(scene_lights.quat[0, i])[:, 2]).tolist())
+                    pos = tuple(positions[0, i].tolist())
+                    direction = tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist())
                     directional = False
                     cutoff = options.outer_angle
                 self.add_light(
@@ -372,6 +374,11 @@ class BatchRenderer(BuildableMixin, RBC):
                     cutoff=cutoff,
                     attenuation=0.0,
                 )
+
+            def on_change(change: LightsChange) -> None:
+                gs.raise_exception("BatchRenderer does not support changing the lights once the scene is built.")
+
+            scene.subscribe_lights(on_change)
 
         # Make sure that all cameras have identical resolution
         try:

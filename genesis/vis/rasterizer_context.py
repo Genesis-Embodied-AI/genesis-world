@@ -11,12 +11,12 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
+from genesis.engine.light import LightsChange
 from genesis.engine.render_context import (
     Arrows,
     CircularArrows,
     DynamicMesh,
     Frames,
-    LightsChange,
     Lines,
     Points,
     SegmentationKeys,
@@ -250,7 +250,7 @@ class RasterizerContext(BuildableMixin):
 
         self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.on_lights(lights)
+        self.add_lights(scene.get_lights())
 
         if self.show_world_frame:
             self.on_world_frame()
@@ -1023,14 +1023,6 @@ class RasterizerContext(BuildableMixin):
             dtype=np.float32,
         )
 
-    def on_lights(self, lights):
-        self._lights_node = self.add_lights(lights)
-
-        def on_change(change: LightsChange) -> None:
-            self._is_lights_stale = True
-
-        self.sim.render_context.subscribe_lights(on_change)
-
     def update(self):
         """
         Sync the nodes with the state of the scene.
@@ -1055,7 +1047,7 @@ class RasterizerContext(BuildableMixin):
             self._sync_shapes()
 
             # The read moves the lights attached to a link, which makes them stale
-            lights = self.sim.render_context.get_lights()
+            lights = self.scene.get_lights()
             if self._is_lights_stale:
                 self._is_lights_stale = False
                 for node, values in zip(self._lights_node, self._get_lights_values(lights)):
@@ -1067,13 +1059,8 @@ class RasterizerContext(BuildableMixin):
                 self.update_camera_frustum(camera)
 
     def add_lights(self, lights):
-        """Draw lights in the rendered environments, and return the node of each one.
-
-        The nodes keep the values the lights hold now. The caller writes them again after a change (see 'update').
-        """
-        dimensions = tensor_to_array(lights.dimensions)
-        nodes = []
-        for options, dims, values in zip(lights.options, dimensions, self._get_lights_values(lights)):
+        """Draw the lights of a record in the rendered environments, and follow their changes (see ``Lights``)."""
+        for options, values in zip(lights.options, self._get_lights_values(lights)):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
             if isinstance(options, gs.lights.DirectionalLight):
@@ -1085,10 +1072,15 @@ class RasterizerContext(BuildableMixin):
                 light = pyrender.SpotLight(*values, inner_cone_angle, outer_cone_angle, options.range)
             else:
                 shape_type, scale = AREA_SHAPES[type(options.shape)]
-                light = pyrender.AreaLight(*values, shape_type, scale * dims, options.shape.area, options.range)
+                dimensions = scale * options.shape.dimensions
+                light = pyrender.AreaLight(*values, shape_type, dimensions, options.shape.area, options.range)
             light.enable_shadows = options.enable_shadows
-            nodes.append(self.add_node(light))
-        return nodes
+            self._lights_node.append(self.add_node(light))
+
+        def on_change(change: LightsChange) -> None:
+            self._is_lights_stale = True
+
+        self.scene.subscribe_lights(on_change)
 
     def _get_lights_values(self, lights):
         """Return the color, the radiance and the pose of each light in the rendered environments."""
