@@ -96,10 +96,10 @@ def func_forward_dynamics(
     # The fused solve needs the forces, and the force passes never read the factor, so it runs after them. It runs in
     # the factor pass, which every assembly but NONE computes (see get_mass_mat_assembly).
     if qd.static(not rigid_config.enable_fused_smooth_acc_solve and assembly != MASS_MAT_ASSEMBLY.NONE):
-        func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+        func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
     func_bias_force(dyn_state, dyn_info, rigid_config)
     if qd.static(rigid_config.enable_fused_smooth_acc_solve):
-        func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+        func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
@@ -260,13 +260,10 @@ def func_mass_mat_add_diag(
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
         func_add_safe_backward((i_d, i_d, i_b), dyn_info.dofs.armature[I_d], rigid_info.mass_mat, is_backward)
         if qd.static(implicit_damping):
-            dt = rigid_info.substep_dt[None]
-            rigid_info.mass_mat[i_d, i_d, i_b] = rigid_info.mass_mat[i_d, i_d, i_b] + dyn_info.dofs.damping[I_d] * dt
-            if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                # qM += d qfrc_actuator / d qvel = -act_bias[2] * dt
-                rigid_info.mass_mat[i_d, i_d, i_b] = (
-                    rigid_info.mass_mat[i_d, i_d, i_b] - dyn_info.dofs.act_bias[I_d][2] * dt
-                )
+            rigid_info.mass_mat[i_d, i_d, i_b] = (
+                rigid_info.mass_mat[i_d, i_d, i_b]
+                + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+            )
 
 
 @qd.func
@@ -520,29 +517,19 @@ def func_compute_mass_matrix_masked(
 
 
 @qd.func
-def func_has_implicit_damping_tree(
-    i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
-):
+def func_has_implicit_damping_tree(i_t: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo):
     """Whether the mass factor of kinematic tree i_t of env i_b takes an implicit damping term.
 
-    A dof with joint damping adds one, and so does, under the implicitfast integrator, a velocity-controlled dof whose
-    actuator bias damps it. The tree factors as a whole (its blocks partition its dofs), so a damped dof anywhere in it,
-    in an attached child entity included, gives the whole tree its damped factor. A tree without any keeps its smooth
-    factor through the implicit damping pass.
+    A dof with a nonzero implicit damping coefficient adds one (see damping_implicit in rigid/data.py). The tree factors
+    as a whole (its blocks partition its dofs), so a damped dof anywhere in it, in an attached child entity included,
+    gives the whole tree its damped factor. A tree without any keeps its smooth factor in the implicit damping pass.
     """
     EPS = rigid_info.EPS[None]
     has_damping = False
     i_d_start = rigid_info.trees_dof_start[i_t]
     for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        if dyn_info.dofs.damping[I_d] > EPS:
+        if qd.abs(dyn_state.dofs.damping_implicit[i_d, i_b]) > EPS:
             has_damping = True
-        if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-            if (
-                dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY
-                and qd.abs(dyn_info.dofs.act_bias[I_d][2]) > EPS
-            ):
-                has_damping = True
     return has_damping
 
 
@@ -552,7 +539,6 @@ def func_factor_mass_tree_tiled(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -573,7 +559,7 @@ def func_factor_mass_tree_tiled(
     if qd.static(implicit_damping):
         has_damping = 0
         if tid == 0 and is_factored:
-            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info):
                 has_damping = 1
         is_factored = qd.simt.subgroup.broadcast(has_damping, qd.u32(0)) != 0
     if is_factored:
@@ -601,20 +587,12 @@ def func_factor_mass_tree_tiled(
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + j_d_] = M_ij
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + j_d_, i_d_start + i_d_] = M_ij
                         if qd.static(implicit_damping):
-                            # Reverse-diagonal slot i_d_ holds M[i_d_rev_, i_d_rev_]. Damping/act_bias index the
-                            # original DOF.
+                            # Reverse-diagonal slot i_d_ holds M[i_d_rev_, i_d_rev_], damped as the original DOF i_d
                             i_d = i_d_start + i_d_rev_
-                            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_] = (
                                 rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_]
-                                + dyn_info.dofs.damping[I_d] * rigid_info.substep_dt[None]
+                                + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
                             )
-                            if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-                                if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                                    rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_] = (
-                                        rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_]
-                                        - dyn_info.dofs.act_bias[I_d][2] * rigid_info.substep_dt[None]
-                                    )
                 qd.simt.block.sync()
 
                 # Phase 2: blocked Cholesky G_rev G_rev^T = M_rev in the scratch workspace, as the constraint Hessian
@@ -688,7 +666,6 @@ def func_factor_mass_tree_tiled(
 @qd.func
 def func_factor_mass_tiled(
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -726,16 +703,13 @@ def func_factor_mass_tiled(
     # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_bt, tid in qd.ndrange(B * n_trees, TILE_DIM):
         i_b, i_t = i_bt // n_trees, i_bt % n_trees
-        func_factor_mass_tree_tiled(
-            tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
-        )
+        func_factor_mass_tree_tiled(tid, i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping, TileCls)
 
 
 @qd.func
 def func_factor_mass_tiled_masked(
     envs_idx: qd.Tensor,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -749,9 +723,7 @@ def func_factor_mass_tiled_masked(
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
     for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, TILE_DIM):
         i_b, i_t = envs_idx[i_bt // n_trees], i_bt % n_trees
-        func_factor_mass_tree_tiled(
-            tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
-        )
+        func_factor_mass_tree_tiled(tid, i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping, TileCls)
 
 
 @qd.func
@@ -760,7 +732,6 @@ def func_factor_mass_tree_global(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -779,7 +750,7 @@ def func_factor_mass_tree_global(
     if qd.static(implicit_damping):
         has_damping = 0
         if tid == 0 and is_factored:
-            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info):
                 has_damping = 1
         is_factored = qd.simt.subgroup.broadcast(has_damping, qd.u32(0)) != 0
     if is_factored:
@@ -801,17 +772,10 @@ def func_factor_mass_tree_global(
                         for j_d in range(i_d_start, i_d + 1):
                             rigid_info.mass_mat_L[i_d, j_d, i_b] = rigid_info.mass_mat[i_d, j_d, i_b]
                         if qd.static(implicit_damping):
-                            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                             rigid_info.mass_mat_L[i_d, i_d, i_b] = (
                                 rigid_info.mass_mat_L[i_d, i_d, i_b]
-                                + dyn_info.dofs.damping[I_d] * rigid_info.substep_dt[None]
+                                + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
                             )
-                            if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-                                if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                                    rigid_info.mass_mat_L[i_d, i_d, i_b] = (
-                                        rigid_info.mass_mat_L[i_d, i_d, i_b]
-                                        - dyn_info.dofs.act_bias[I_d][2] * rigid_info.substep_dt[None]
-                                    )
                 qd.simt.block.sync()
 
                 # In-place LDL^T, eliminating dofs from last to first (matches func_factor_mass_tree).
@@ -856,7 +820,6 @@ def func_factor_mass_tree(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -867,7 +830,7 @@ def func_factor_mass_tree(
     is_factored = func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config)
     if qd.static(implicit_damping):
         if is_factored:
-            is_factored = func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+            is_factored = func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info)
     if is_factored:
         # The blocks partition the dof range of the tree (see dofs_mass_block_start in rigid/data.py), iterated flat
         # with per-DOF block bounds: elimination never leaves a block, so one descending scan over the independent
@@ -879,16 +842,10 @@ def func_factor_mass_tree(
                 rigid_info.mass_mat_L[i_d, j_d, i_b] = rigid_info.mass_mat[i_d, j_d, i_b]
 
             if qd.static(implicit_damping):
-                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                 rigid_info.mass_mat_L[i_d, i_d, i_b] = (
-                    rigid_info.mass_mat_L[i_d, i_d, i_b] + dyn_info.dofs.damping[I_d] * rigid_info.substep_dt[None]
+                    rigid_info.mass_mat_L[i_d, i_d, i_b]
+                    + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
                 )
-                if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-                    if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                        rigid_info.mass_mat_L[i_d, i_d, i_b] = (
-                            rigid_info.mass_mat_L[i_d, i_d, i_b]
-                            - dyn_info.dofs.act_bias[I_d][2] * rigid_info.substep_dt[None]
-                        )
 
         for i_d_ in range(i_d_tree_end - i_d_tree_start):
             i_d = i_d_tree_end - i_d_ - 1
@@ -913,7 +870,6 @@ def func_factor_mass_tree_shared(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -936,7 +892,7 @@ def func_factor_mass_tree_shared(
     if qd.static(implicit_damping):
         has_damping = 0
         if tid == 0 and is_factored:
-            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+            if func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info):
                 has_damping = 1
         is_factored = qd.simt.subgroup.broadcast(has_damping, qd.u32(0)) != 0
     if is_factored:
@@ -963,16 +919,10 @@ def func_factor_mass_tree_shared(
                         i_d_ = i_chunk_ * BLOCK_DIM + tid
                         if i_d_ < n_dofs_block:
                             i_d = i_d_start + i_d_
-                            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                             sh_mass_mat[i_d_, i_d_] = (
-                                sh_mass_mat[i_d_, i_d_] + dyn_info.dofs.damping[I_d] * rigid_info.substep_dt[None]
+                                sh_mass_mat[i_d_, i_d_]
+                                + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
                             )
-                            if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-                                if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                                    sh_mass_mat[i_d_, i_d_] = (
-                                        sh_mass_mat[i_d_, i_d_]
-                                        - dyn_info.dofs.act_bias[I_d][2] * rigid_info.substep_dt[None]
-                                    )
                     qd.simt.block.sync()
 
                 for i_d_rev_ in range(n_dofs_block):
@@ -1054,11 +1004,7 @@ def func_factor_mass_tree_shared(
 
 @qd.func
 def func_factor_mass(
-    dyn_state: DynState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-    implicit_damping: qd.template(),
+    dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template(), implicit_damping: qd.template()
 ):
     """Factor the mass matrix of every environment.
 
@@ -1075,7 +1021,6 @@ def func_factor_mass(
         # Replaces the cooperative LDL^T in the elif below.
         func_factor_mass_tiled(
             dyn_state,
-            dyn_info,
             rigid_info,
             rigid_config,
             implicit_damping,
@@ -1088,12 +1033,12 @@ def func_factor_mass(
         for i_bt, tid in qd.ndrange(B * n_trees, BLOCK_DIM):
             i_b, i_t = i_bt // n_trees, i_bt % n_trees
             func_factor_mass_tree_global(
-                tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
+                tid, i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
     elif qd.static(not rigid_config.enable_tiled_cholesky_mass_matrix or rigid_config.backend == gs.cpu):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+            func_factor_mass_tree(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
@@ -1104,7 +1049,6 @@ def func_factor_mass(
                 i_t,
                 i_b,
                 dyn_state,
-                dyn_info,
                 rigid_info,
                 rigid_config,
                 implicit_damping,
@@ -1117,7 +1061,6 @@ def func_factor_mass(
 def func_factor_mass_masked(
     envs_idx: qd.Tensor,
     dyn_state: DynState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -1129,7 +1072,6 @@ def func_factor_mass_masked(
         func_factor_mass_tiled_masked(
             envs_idx,
             dyn_state,
-            dyn_info,
             rigid_info,
             rigid_config,
             implicit_damping,
@@ -1141,12 +1083,12 @@ def func_factor_mass_masked(
         for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, BLOCK_DIM):
             i_b, i_t = envs_idx[i_bt // n_trees], i_bt % n_trees
             func_factor_mass_tree_global(
-                tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
+                tid, i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
     elif qd.static(not rigid_config.enable_tiled_cholesky_mass_matrix or rigid_config.backend == gs.cpu):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b_ in qd.ndrange(n_trees, envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_tree(i_t, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+            func_factor_mass_tree(i_t, envs_idx[i_b_], dyn_state, rigid_info, rigid_config, implicit_damping)
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
@@ -1157,7 +1099,6 @@ def func_factor_mass_masked(
                 i_t,
                 i_b,
                 dyn_state,
-                dyn_info,
                 rigid_info,
                 rigid_config,
                 implicit_damping,
@@ -1274,7 +1215,7 @@ def func_enter_neutral_configuration(
     func_compute_mass_matrix_masked(
         envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False, is_backward=False
     )
-    func_factor_mass_masked(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+    func_factor_mass_masked(envs_idx, dyn_state, rigid_info, rigid_config, implicit_damping=False)
 
 
 @qd.func
@@ -1561,14 +1502,10 @@ def kernel_update_mass_mat(
 
 @qd.kernel(fastcache=True)
 def kernel_factor_mass_mat(
-    envs_idx: qd.types.ndarray(),
-    dyn_state: DynState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
+    envs_idx: qd.types.ndarray(), dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Factor the mass matrix of some environments, of every kinematic tree (see kernel_update_mass_mat)."""
-    func_factor_mass_masked(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+    func_factor_mass_masked(envs_idx, dyn_state, rigid_info, rigid_config, implicit_damping=False)
 
 
 @qd.kernel(fastcache=True)
@@ -1659,6 +1596,60 @@ def kernel_refresh_invweight_and_meaninertia(
 
 
 @qd.func
+def func_apply_drive(
+    i_d: int,
+    i_b: int,
+    n_dofs_group: int,
+    force: float,
+    kv: float,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Clamp the force of the drive of one dof to its force range, and store it along with the implicit damping.
+
+    The velocity gain `kv` of the drive is made implicit under the velocity-implicit integrators. Once the force is
+    clamped, the gain is reduced: full at the limit, and zero for a drive staying clamped over the whole substep. For a
+    dof carrying no other load, the velocity step is then the backward Euler step of the clamped drive on the apparent
+    inertia of the dof. In the MuJoCo compatibility mode, the gain is zero as soon as the force of the drive reaches a
+    limit at the start of the substep.
+
+    The apparent inertia is the one of the neutral configuration. A stiff drive whose inertia falls below half of it can
+    therefore oscillate between its limits, which armature prevents by bounding the inertia from below.
+
+    `n_dofs_group` is the number of dofs sharing one inverse weight, 3 for a free or spherical joint and 1 otherwise.
+    """
+    I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+    force_min = dyn_info.dofs.force_range[I_d][0]
+    force_max = dyn_info.dofs.force_range[I_d][1]
+    force_clamped = qd.math.clamp(force, force_min, force_max)
+    dyn_state.dofs.qf_applied[i_d, i_b] = force_clamped
+
+    damping = dyn_info.dofs.damping[I_d]
+    if qd.static(rigid_config.integrator != gs.integrator.Euler):
+        kv_implicit = kv
+        if qd.static(rigid_config.enable_mujoco_compatibility):
+            if force <= force_min or force >= force_max:
+                kv_implicit = 0.0
+        else:
+            if force < force_min or force > force_max:
+                # The step has to give the acceleration force_end / I, force_end being the clamped force the drive ends
+                # the substep with, hence (I + dt * kv_implicit) * force_end = I * force_clamped. Dropping the gain as
+                # soon as the force is clamped instead makes a stiff drive jump from one limit to the other forever, and
+                # so does overestimating I. The inverse weight stands for 1 / I: unlike the diagonal of the mass matrix,
+                # it accounts for the motion of the other dofs of the tree. It is averaged over the dofs a joint moves
+                # together (see func_init_dofs_invweight), and their count bounds the ratio of any of them to the mean.
+                kv_implicit = 0.0
+                dt_invweight = rigid_info.substep_dt[None] * n_dofs_group * dyn_info.dofs.invweight[I_d]
+                force_end = qd.math.clamp(force / (1.0 + dt_invweight * qd.max(kv, 0.0)), force_min, force_max)
+                if qd.abs(force_end) < qd.abs(force_clamped):
+                    kv_implicit = (force_clamped / force_end - 1.0) / dt_invweight
+        damping = damping + kv_implicit
+    dyn_state.dofs.damping_implicit[i_d, i_b] = damping
+
+
+@qd.func
 def func_torque_and_passive_force(
     dyn_state: DynState,
     island_state: IslandState,
@@ -1688,16 +1679,17 @@ def func_torque_and_passive_force(
                 # another control mode is its current angle, and its force is the one of its own mode.
                 has_rotation = joint_type == gs.JOINT_TYPE.FREE or joint_type == gs.JOINT_TYPE.SPHERICAL
                 i_d_rot_start = i_d_end - 3
+                n_dofs_group = 3 if has_rotation else 1
 
                 for i_d in range(i_d_start, i_d_end):
                     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                     force = gs.qd_float(0.0)
+                    kv = -dyn_info.dofs.act_bias[I_d][2]
                     if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.FORCE:
                         force = dyn_state.dofs.ctrl_force[i_d, i_b]
+                        kv = 0.0
                     elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.VELOCITY:
-                        force = -dyn_info.dofs.act_bias[I_d][2] * (
-                            dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b]
-                        )
+                        force = kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
                     elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION and not (
                         has_rotation and i_d >= i_d_rot_start
                     ):
@@ -1709,17 +1701,16 @@ def func_torque_and_passive_force(
                             + dyn_info.dofs.act_bias[I_d][0]
                             + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1])
                             * dyn_state.dofs.pos[i_d, i_b]
-                            + dyn_info.dofs.act_bias[I_d][2]
-                            * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
+                            + kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
                         )
 
-                    dyn_state.dofs.qf_applied[i_d, i_b] = qd.math.clamp(
-                        force, dyn_info.dofs.force_range[I_d][0], dyn_info.dofs.force_range[I_d][1]
-                    )
+                    func_apply_drive(i_d, i_b, n_dofs_group, force, kv, dyn_state, dyn_info, rigid_info, rigid_config)
 
                     if qd.abs(force) > EPS:
                         is_actuated = True
 
+                # FIXME: quadrants#1290 - computing this rotation first, to apply every drive in the loop above, gives wrong
+                # gradients. The rotation dofs go through copies of the drive law instead, which take longer to compile.
                 if has_rotation:
                     if (
                         dyn_state.dofs.ctrl_mode[i_d_rot_start, i_b] == gs.CTRL_MODE.POSITION
@@ -1740,17 +1731,17 @@ def func_torque_and_passive_force(
                             i_d = i_d_rot_start + i
                             if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION:
                                 I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                                kv = -dyn_info.dofs.act_bias[I_d][2]
                                 force = (
                                     dyn_info.dofs.act_gain[I_d] * rotvec[i]
                                     + dyn_info.dofs.act_bias[I_d][0]
                                     + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1])
                                     * dyn_state.dofs.pos[i_d, i_b]
-                                    + dyn_info.dofs.act_bias[I_d][2]
-                                    * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
+                                    + kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
                                 )
 
-                                dyn_state.dofs.qf_applied[i_d, i_b] = qd.math.clamp(
-                                    force, dyn_info.dofs.force_range[I_d][0], dyn_info.dofs.force_range[I_d][1]
+                                func_apply_drive(
+                                    i_d, i_b, n_dofs_group, force, kv, dyn_state, dyn_info, rigid_info, rigid_config
                                 )
 
                                 if qd.abs(force) > EPS:
@@ -2061,9 +2052,7 @@ def func_midpoint_free_link(
         for i in qd.static(range(6)):
             i_d = i_d_start + i
             I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-            augmentation = dyn_info.dofs.armature[I_d] + dyn_info.dofs.damping[I_d] * dt
-            if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                augmentation -= dyn_info.dofs.act_bias[I_d][2] * dt
+            augmentation = dyn_info.dofs.armature[I_d] + dyn_state.dofs.damping_implicit[i_d, i_b] * dt
             if qd.static(i < 3):
                 aug_vel[i] = augmentation
             else:
@@ -2279,7 +2268,7 @@ def func_integrate(
     variant of the midpoint integration that autodiff reverses (see func_midpoint_free_link).
     """
     if qd.static(rigid_config.integrator != gs.integrator.approximate_implicitfast):
-        func_implicit_damping(dyn_state, dyn_info, rigid_info, rigid_config)
+        func_implicit_damping(dyn_state, rigid_info, rigid_config)
 
     if qd.static(rigid_config.use_hibernation):
         for i_b in range(rigid_info.is_hibernated_mass_mat_updated.shape[0]):
@@ -2431,16 +2420,14 @@ def func_count_settled_step(
 
 @register_custom_backward(kernel_manual_compute_qacc_bw)
 @qd.kernel(fastcache=True)
-def kernel_compute_smooth_qacc(
-    dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
-):
+def kernel_compute_smooth_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     """
     Factor the mass matrix and solve the smooth acceleration.
 
     A differentiable scene launches this part of the forward dynamics on its own, to reverse it together with the
     constraint solve (see kernel_forward_dynamics_without_qacc).
     """
-    func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+    func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
     func_compute_qacc(dyn_state, rigid_info, rigid_config)
 
 
@@ -2485,7 +2472,7 @@ def kernel_forward_dynamics_without_qacc(
 
 
 @qd.func
-def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
+def func_implicit_damping(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     """Make the damping of the integration implicit, from the acceleration the constraint solver left in dofs.acc.
 
     The damped acceleration solves (M + hD) a' = M a, applied as the correction a' = a - (M + hD)^-1 (hD a) on the
@@ -2495,7 +2482,7 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
     """
     B = rigid_info.mass_mat.shape[2]
 
-    func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=True)
+    func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=True)
 
     # The correction moves the damped DOFs alone, and a constraint solve short of its fixed point integrates as the
     # bounded step it took. Re-solving from the force balance integrates its residual as M^-1 r, a spurious impulse on
@@ -2503,13 +2490,8 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc.shape, axes=qd.static(eoa(dyn_state.dofs.qf_damping_implicit))):
-            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-            damping = dyn_info.dofs.damping[I_d]
-            if qd.static(rigid_config.integrator == gs.integrator.implicitfast):
-                if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                    damping = damping - dyn_info.dofs.act_bias[I_d][2]
             dyn_state.dofs.qf_damping_implicit[i_d, i_b] = (
-                damping * rigid_info.substep_dt[None] * dyn_state.dofs.acc[i_d, i_b]
+                dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None] * dyn_state.dofs.acc[i_d, i_b]
             )
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -2520,7 +2502,7 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
         is_solved = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
         if qd.static(not rigid_config.enable_mujoco_compatibility or rigid_config.integrator == gs.integrator.Euler):
             if is_solved:
-                is_solved = func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+                is_solved = func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info)
         if is_solved:
             # One solve per mass block of the tree (see func_solve_mass_per_env), in a form autodiff accepts
             i_d_tree_start = rigid_info.trees_dof_start[i_t]

@@ -631,7 +631,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         def refresh_mass_mat_factor(envs_idx: torch.Tensor | None) -> None:
             if envs_idx is None or envs_idx.dtype == torch.bool:
                 envs_idx = solver._envs_idx
-            kernel_factor_mass_mat(envs_idx, solver.dyn_state, solver.dyn_info, solver.rigid_info, solver.rigid_config)
+            kernel_factor_mass_mat(envs_idx, solver.dyn_state, solver.rigid_info, solver.rigid_config)
 
         self.changelog.register_refresh(refresh_mass_mat)
         self.changelog.register_refresh(refresh_mass_mat_factor)
@@ -1618,7 +1618,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self._enable_collision:
                 self.collider.detection()
             if self._disable_constraint:
-                kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+                kernel_compute_smooth_qacc(self.dyn_state, self.rigid_info, self.rigid_config)
             else:
                 self._compute_constraint_force()
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
@@ -1770,7 +1770,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @register_custom_backward(_constraint_force_grad)
     def _compute_constraint_force(self):
-        kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        kernel_compute_smooth_qacc(self.dyn_state, self.rigid_info, self.rigid_config)
         self.constraint_solver.add_equality_constraints()
         kernel_build_islands(
             self.dyn_state,

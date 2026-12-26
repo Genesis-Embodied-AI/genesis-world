@@ -238,6 +238,9 @@ class DofsState(Data, kind=DataKind.DERIVED, shape=(DOFS, ENVS)):
     ctrl_vel: qd.Tensor = field(float, kind=DataKind.STATE, grad=True)
     ctrl_mode: qd.Tensor = field(int, kind=DataKind.STATE)
     is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
+    # The damping coefficient of each dof the integration makes implicit: the joint damping, plus the velocity gain of
+    # its drive as far as its force range lets it act (see func_apply_drive in forward_dynamics.py)
+    damping_implicit: qd.Tensor = field(float, kind=DataKind.SCRATCH, grad=True, labels=DYNAMICS)
 
 
 class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, ENVS)):
