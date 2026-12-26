@@ -209,10 +209,8 @@ class Visualizer(BuildableMixin, RBC):
     def build(self):
         self._context.build(self._scene, self._scene.env_spacing)
 
-        # The renderers read the changes of the solvers before they draw (see 'sync'), so that a camera rendering inside a
-        # setter shows what it changed so far. Every category counts, since a shape or a marker may follow any of them
-        # (see 'Shape.invalidated_by'), the nodes of the shapes whose scoped context refreshed alone being updated (see
-        # 'RasterizerContext._sync_shapes').
+        # The renderers follow the changes of the solvers themselves, so that a camera rendering inside a setter shows what
+        # it changed so far
         self._trackers = [solver.changelog.track(*StateChange) for solver in self._scene.sim.active_solvers]
 
         # Without 'ViewerOptions.update_on_setters', a setter leaves the window alone, so that the caller decides how
@@ -223,9 +221,13 @@ class Visualizer(BuildableMixin, RBC):
                 self._context.update()
                 self._viewer.update()
 
-        # A change of appearance is no change of a solver, so it makes the renderers stale as it happens
+        # A change of appearance is no change of a solver, so it makes the renderers stale as it happens. The context of
+        # the rasterizer follows the render context itself.
         def on_visual_change(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
-            self.sync(force=True)
+            if self._raytracer is not None:
+                self._raytracer.reset()
+            if self._batch_renderer is not None:
+                self._batch_renderer.reset()
             refresh_viewer(changes)
 
         if self._viewer is not None:
@@ -264,23 +266,6 @@ class Visualizer(BuildableMixin, RBC):
         # Make sure that the viewer is fully compiled and in a clean state
         self.reset()
 
-    def sync(self, *, force: bool = False) -> None:
-        """Make every renderer draw the scene anew if a solver changed since the last call, or in any case with 'force'.
-
-        Each renderer calls it before it draws, so that it shows the current state wherever it is called from.
-        """
-        if not force and not any(tracker.is_modified() for tracker in self._trackers):
-            return
-        for tracker in self._trackers:
-            tracker.pull()
-        # The cameras attached to a link or following an entity move at the next sync (see 'update_cameras')
-        self._t = -1
-        self._context.reset()
-        if self._raytracer is not None:
-            self._raytracer.reset()
-        if self._batch_renderer is not None:
-            self._batch_renderer.reset()
-
     def update_on_sim_step(self, advanced, auto=None):
         """Show a simulation step: refresh the viewer when due, run its per-step callbacks and pace the loop.
 
@@ -305,7 +290,8 @@ class Visualizer(BuildableMixin, RBC):
 
     def update_cameras(self) -> None:
         """Move the cameras attached to a link or following an entity, once per step or after a setter."""
-        if self._t >= self.scene.sim.cur_step_global:
+        is_modified = any([tracker.pull() is not None for tracker in self._trackers])
+        if not is_modified and self._t >= self.scene.sim.cur_step_global:
             return
         self._t = self._scene.sim.cur_step_global
 

@@ -405,6 +405,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
         actu = actu[:, None] if self._solver.n_envs > 0 else actu[0]
         self._solver.set_elements_actu(actu, elements_idx, n_groups=self.material.n_groups)
 
+    @gs.assert_built
     @mutates
     def set_muscle(self, muscle_group=None, muscle_direction=None):
         """

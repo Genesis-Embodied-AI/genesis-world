@@ -235,6 +235,8 @@ class RasterizerContext(BuildableMixin):
         # environments (see '_sync_shapes').
         self._shapes_nodes: dict[Shape, ShapeNodes] = {}
         self._rows_envs: dict[tuple[int, ...], RowsSelection] = {}
+        # The changes of the solvers since the last sync, which a render inside a setter reads as well
+        self._trackers: list[Tracker] = []
         # Whether each view drawn from the context is a debug view (see 'add_view')
         self._views: dict[Any, bool] = {}
         # The nodes drawing the meshes and particles of each part of the scene, by its segmentation keys, and the keys
@@ -259,6 +261,9 @@ class RasterizerContext(BuildableMixin):
         self.scene = scene
         self.sim = scene.sim
         self.visualizer = scene.visualizer
+        # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), the nodes
+        # of the shapes whose scoped context refreshed alone being updated (see '_sync_shapes')
+        self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
 
         # Update visuals at this point avoids nasty visual artifacts during Scene build
         self.visualizer.update_cameras()
@@ -296,6 +301,7 @@ class RasterizerContext(BuildableMixin):
 
     def destroy(self):
         self._is_built = False
+        self._trackers.clear()
         for shape in tuple(self._shapes_nodes):
             self._remove_shape_nodes(shape)
         for node in self.frustum_nodes.values():
@@ -1120,10 +1126,11 @@ class RasterizerContext(BuildableMixin):
 
         The nodes of a shape are updated once the render context refreshed it, after a change of state of its solver.
         """
-        self.visualizer.sync()
+        # Every tracker is pulled, whichever of them reports a change
+        is_modified = any([tracker.pull() is not None for tracker in self._trackers])
 
         # Early return if already updated previously
-        if self._t >= self.scene.sim.cur_step_global:
+        if not is_modified and self._t >= self.scene.sim.cur_step_global:
             return
 
         # The interactive viewer draws from its own thread whatever is uploaded here

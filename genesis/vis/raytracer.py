@@ -10,6 +10,7 @@ import genesis.utils.mesh as mu
 import genesis.utils.misc as miscu
 import genesis.utils.particle as pu
 from genesis.engine.render_context import ParticlesPhysics, StaticMeshBatch
+from genesis.engine.state_change import StateChange, Tracker
 from genesis.utils.misc import BuildableMixin
 
 try:
@@ -145,6 +146,8 @@ class Raytracer(BuildableMixin):
         self.rendered_envs_idx = vis_options.rendered_envs_idx
 
         self._scene = None
+        # See 'RasterizerContext.update'
+        self._trackers: list[Tracker] = []
         self._shapes = dict()
         self._cameras = dict()
         self.camera_updated = False
@@ -228,6 +231,7 @@ class Raytracer(BuildableMixin):
         self.scene = scene
         self.sim = scene.sim
         self.visualizer = scene.visualizer
+        self._trackers = [solver.changelog.track(*StateChange) for solver in self.sim.active_solvers]
         if self.rendered_envs_idx is None:
             self.rendered_envs_idx = list(range(max(self.scene.n_envs, 1)))
 
@@ -571,8 +575,8 @@ class Raytracer(BuildableMixin):
 
     @gs.assert_built
     def update_scene(self):
-        self.visualizer.sync()
-        if self._t >= self.scene.sim.cur_step_global:
+        is_modified = any([tracker.pull() is not None for tracker in self._trackers])
+        if not is_modified and self._t >= self.scene.sim.cur_step_global:
             if self.camera_updated:
                 self._scene.update_scene(time=self._t)
                 self.camera_updated = False
@@ -646,6 +650,7 @@ class Raytracer(BuildableMixin):
         return img
 
     def destroy(self):
+        self._trackers.clear()
         self._shapes = dict()
         self._cameras = dict()
         LuisaRenderPy.destroy()

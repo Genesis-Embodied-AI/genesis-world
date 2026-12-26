@@ -157,6 +157,7 @@ class MPMEntity(ParticleEntity):
         particles_idx = self._get_global_idx(None, self._n_particles, self._particle_start, unsafe=True)
         self._solver.set_particles_muscle_direction(muscle_direction, particles_idx)
 
+    @gs.assert_built
     @mutates
     def set_muscle(self, muscle_group=None, muscle_direction=None):
         """

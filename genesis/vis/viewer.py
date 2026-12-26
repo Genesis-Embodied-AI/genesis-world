@@ -233,7 +233,7 @@ class Viewer(BuildableMixin, RBC):
         if force or is_refresh_due:
             self._last_refresh_time = now
             with self.lock:
-                # The context syncs the scene once a step or a setter made it stale (see 'Visualizer.sync')
+                # The context syncs the scene once a step or a setter made it stale (see 'RasterizerContext.update')
                 self.context.update()
 
                 # Refresh viewer by default if and if this is possible

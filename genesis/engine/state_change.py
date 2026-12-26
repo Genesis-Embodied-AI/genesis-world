@@ -14,7 +14,7 @@ import enum
 import functools
 import inspect
 import weakref
-from collections.abc import Callable, Iterable, Iterator, KeysView
+from collections.abc import Callable, Collection, Iterable, Iterator, KeysView
 from contextlib import contextmanager
 from contextvars import ContextVar
 from itertools import chain
@@ -1656,12 +1656,12 @@ class Subscriber:
         self.to = to
         self.callback = callback
 
-    def notify(self, changes: Iterable[int], **indices: IndexType | None) -> None:
+    def notify(self, changes: Collection[int], **indices: IndexType | None) -> None:
         """Call back the subscriber once for changes at some indices, ignoring the changes outside its categories.
 
         Parameters
         ----------
-        changes : Iterable[int]
+        changes : Collection[int]
             The categories that changed.
         **indices : IndexType | None
             The indices the changes happened at (see 'SubscriberCallback').
