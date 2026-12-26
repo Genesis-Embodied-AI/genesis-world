@@ -180,6 +180,35 @@ class ShapeNodes:
     textures: list[TextureBinding] = field(default_factory=list)
 
 
+def _reusable_dynamic_mesh_key(shape: Shape, shape_nodes: ShapeNodes | None) -> tuple | None:
+    if (
+        not isinstance(shape, DynamicMesh)
+        or shape.particles is None
+        or shape.verts_idx is not None
+        or shape.uvs is not None
+        or shape.colors is not None
+        or shape.textures
+        or shape.is_active is not None
+        or shape.tint is not None
+        or shape.surface is None
+        or not shape.surface.smooth
+        or len(shape.envs) != 1
+    ):
+        return None
+    if shape_nodes is not None:
+        if shape_nodes.is_marker or len(shape_nodes.nodes) != 1 or shape_nodes.nodes[0] is None:
+            return None
+        primitive = shape_nodes.nodes[0].mesh.primitives[0]
+        if (
+            primitive.vertex_mapping is not None
+            or primitive.indices is None
+            or primitive.normals is None
+            or primitive.inst_tints is not None
+        ):
+            return None
+    return (shape.seg_keys, shape.envs, id(shape.surface))
+
+
 class RasterizerContext(BuildableMixin):
     def __init__(self, options):
         self.show_world_frame = options.show_world_frame
@@ -362,9 +391,14 @@ class RasterizerContext(BuildableMixin):
             shapes.update(dict.fromkeys(context.get_shapes(self.rendered_envs_idx, debug=True)))
             markers = context.get_markers(self.rendered_envs_idx)
             shapes.update(dict.fromkeys(markers))
+        reusable: dict[tuple, tuple[Shape, ShapeNodes]] = {}
         for shape in tuple(self._shapes_nodes):
             if shape not in shapes:
-                self._remove_shape_nodes(shape)
+                key = _reusable_dynamic_mesh_key(shape, self._shapes_nodes[shape])
+                if key is not None and key not in reusable:
+                    reusable[key] = (shape, self._shapes_nodes.pop(shape))
+                else:
+                    self._remove_shape_nodes(shape)
         markers = set(markers)
         arrays_host: dict[tuple, np.ndarray] = {}
         for shape in shapes:
@@ -374,6 +408,28 @@ class RasterizerContext(BuildableMixin):
             if shape_nodes is None:
                 if not is_drawn:
                     continue
+                if shape not in markers:
+                    reuse_key = _reusable_dynamic_mesh_key(shape, None)
+                    reused = reusable.pop(reuse_key, None) if reuse_key is not None else None
+                    if reused is not None:
+                        old_shape, shape_nodes = reused
+                        if old_shape.surface == shape.surface:
+                            shape_nodes.refreshes_tracker = context.track(shape, StateChange.GEOMETRY)
+                            shape_nodes.reads_tracker = context.track(shape, StateChange.VISUAL)
+                            shape_nodes.refreshes_tracker.pull()
+                            shape_nodes.reads_tracker.pull()
+                            verts = self._read(shape.verts, shape_nodes, arrays_host)
+                            faces = tensor_to_array(shape.faces)
+                            normals = (
+                                None
+                                if shape.normals is None
+                                else self._read(shape.normals, shape_nodes, arrays_host)[0]
+                            )
+                            self._update_mesh(shape_nodes.nodes[0], verts[0], faces, normals)
+                            self._set_nodes_views(shape, shape_nodes)
+                            self._shapes_nodes[shape] = shape_nodes
+                            continue
+                        self._remove_nodes(shape_nodes)
                 # The segmentation keys of the debug read alone take colors of their own, after those of the scene as it
                 # looks, whose colors then stay those of a scene without debug view (see 'generate_seg_colors').
                 if shape.reads is not None and not shape.reads.normal.any():
@@ -415,6 +471,8 @@ class RasterizerContext(BuildableMixin):
                 self._set_nodes_views(shape, shape_nodes)
             for binding in shape_nodes.textures:
                 self._update_texture(binding)
+        for _, shape_nodes in reusable.values():
+            self._remove_nodes(shape_nodes)
 
     def _remove_nodes(self, shape_nodes: ShapeNodes) -> None:
         for node in shape_nodes.nodes:
@@ -1004,6 +1062,27 @@ class RasterizerContext(BuildableMixin):
         self.jit.update_buffer(node.mesh.primitives, "pos", (update_data,))
         if primitive.normals is not None:
             normals = primitive.compute_normals(update_data)
+            primitive.normals = normals
+            self.jit.update_buffer(node.mesh.primitives, "normal", (normals,))
+
+    def _update_mesh(
+        self, node: "pyrender.Node", vverts: np.ndarray, faces: np.ndarray, normals: np.ndarray | None = None
+    ) -> None:
+        (primitive,) = node.mesh.primitives
+        positions = np.ascontiguousarray(vverts, dtype=np.float32)
+        indices = np.ascontiguousarray(faces, dtype=np.int32)
+        primitive.positions = positions
+        primitive.indices = indices
+        primitive._bounds = None
+        primitive._bounds_0 = None
+        node.mesh._bounds = None
+        self.jit.update_buffer(node.mesh.primitives, "pos", (positions,))
+        self.jit.update_buffer(node.mesh.primitives, "element", (indices,))
+        if primitive.normals is not None:
+            if normals is None:
+                normals = primitive.compute_normals(positions)
+            else:
+                normals = np.ascontiguousarray(normals, dtype=np.float32)
             primitive.normals = normals
             self.jit.update_buffer(node.mesh.primitives, "normal", (normals,))
 

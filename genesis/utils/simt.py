@@ -432,22 +432,26 @@ def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
     holds the leading bits of its mantissa, and the remainder the trailing ones. A bin adds its 64 bits as two 32-bit
     halves, the low half carrying into the high one.
     """
-    if not qd_isfinite(value):
-        qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
-    remainder = qd.select(qd_isfinite(value), value, 0.0)
-    for i_bin_ in range(exact_sums.bins_unit.shape[0]):
-        i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
-        unit = exact_sums.bins_unit[i_bin]
-        count = qd.cast(remainder / unit, qd.i64)
-        if count != 0:
-            remainder = remainder - qd.cast(count, gs.qd_float) * unit
-            count_lo = qd.cast(count & qd.i64(0xFFFFFFFF), qd.u32)
-            lo_prev = qd.cast(qd.atomic_add(exact_sums.bins_lo[i_s, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32)
-            carry = qd.select(lo_prev + count_lo < lo_prev, 1, 0)
-            # All terms in a bin contend for the same two words. Include the carry before skipping a zero increment
-            count_hi = qd.cast(count >> 32, gs.qd_int) + carry
-            if count_hi != 0:
-                qd.atomic_add(exact_sums.bins_hi[i_s, i_bin, i_b], count_hi)
+    if value != 0.0:
+        if not qd_isfinite(value):
+            qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
+        remainder = qd.select(qd_isfinite(value), value, 0.0)
+        for i_bin_ in range(exact_sums.bins_unit.shape[0]):
+            if remainder != 0.0:
+                i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
+                unit = exact_sums.bins_unit[i_bin]
+                count = qd.cast(remainder / unit, qd.i64)
+                if count != 0:
+                    remainder = remainder - qd.cast(count, gs.qd_float) * unit
+                    count_lo = qd.cast(count & qd.i64(0xFFFFFFFF), qd.u32)
+                    lo_prev = qd.cast(
+                        qd.atomic_add(exact_sums.bins_lo[i_s, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32
+                    )
+                    carry = qd.select(lo_prev + count_lo < lo_prev, 1, 0)
+                    # All terms in a bin contend for the same two words. Include the carry before skipping a zero increment
+                    count_hi = qd.cast(count >> 32, gs.qd_int) + carry
+                    if count_hi != 0:
+                        qd.atomic_add(exact_sums.bins_hi[i_s, i_bin, i_b], count_hi)
 
 
 @qd.func
@@ -463,16 +467,55 @@ def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums, n_slots: qd.t
         count = qd.i64(0)
         for i_slot in qd.static(range(n_slots)):
             i_part = i_s + i_slot
-            count = count + (
-                (qd.cast(exact_sums.bins_hi[i_part, i_bin, i_b], qd.i64) << 32)
-                | qd.cast(qd.cast(exact_sums.bins_lo[i_part, i_bin, i_b], qd.u32), qd.i64)
-            )
-            exact_sums.bins_lo[i_part, i_bin, i_b] = 0
-            exact_sums.bins_hi[i_part, i_bin, i_b] = 0
+            lo = exact_sums.bins_lo[i_part, i_bin, i_b]
+            hi = exact_sums.bins_hi[i_part, i_bin, i_b]
+            count = count + ((qd.cast(hi, qd.i64) << 32) | qd.cast(qd.cast(lo, qd.u32), qd.i64))
+            if lo != 0:
+                exact_sums.bins_lo[i_part, i_bin, i_b] = 0
+            if hi != 0:
+                exact_sums.bins_hi[i_part, i_bin, i_b] = 0
         # Adding zero for empty bins lets fast math reassociate the sum and lose small terms before cancellation
         if count != 0:
             total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
     for i_slot in qd.static(range(n_slots)):
-        total = total + exact_sums.slots_nonfinite[i_s + i_slot, i_b]
-        exact_sums.slots_nonfinite[i_s + i_slot, i_b] = 0.0
+        nf = exact_sums.slots_nonfinite[i_s + i_slot, i_b]
+        total = total + nf
+        if nf != 0.0:
+            exact_sums.slots_nonfinite[i_s + i_slot, i_b] = 0.0
+    return total
+
+
+@qd.func
+def func_exact_sum_take_block(i_s: int, i_b: int, i_lane: int, exact_sums: ExactSums, n_lanes: qd.template()):
+    """Sum and clear 32 consecutive slots cooperatively across 32 lanes on GPU, or sequentially on CPU."""
+    total = gs.qd_float(0.0)
+    if qd.static(n_lanes == 32):
+        i_part = i_s + i_lane
+        for i_bin_ in range(exact_sums.bins_unit.shape[0]):
+            i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
+            lo = qd.cast(exact_sums.bins_lo[i_part, i_bin, i_b], qd.u32)
+            hi = exact_sums.bins_hi[i_part, i_bin, i_b]
+            if lo != 0:
+                exact_sums.bins_lo[i_part, i_bin, i_b] = 0
+            if hi != 0:
+                exact_sums.bins_hi[i_part, i_bin, i_b] = 0
+            if qd_block_ballot(lo != 0 or hi != 0) != 0:
+                for stride in qd.static((16, 8, 4, 2, 1)):
+                    partner = i_lane ^ stride
+                    lo_other = qd.cast(qd_block_shuffle(qd.cast(lo, gs.qd_int), partner), qd.u32)
+                    hi_other = qd_block_shuffle(hi, partner)
+                    lo_sum = lo + lo_other
+                    carry = qd.select(lo_sum < lo, 1, 0)
+                    lo = lo_sum
+                    hi = hi + hi_other + carry
+                count = (qd.cast(hi, qd.i64) << 32) | qd.cast(lo, qd.i64)
+                if count != 0:
+                    total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
+        nonfinite = exact_sums.slots_nonfinite[i_part, i_b]
+        if nonfinite != 0.0:
+            exact_sums.slots_nonfinite[i_part, i_b] = 0.0
+        if qd_block_ballot(nonfinite != 0.0) != 0:
+            total = total + qd_block_sum(nonfinite)
+    else:
+        total = func_exact_sum_take(i_s, i_b, exact_sums, n_slots=32)
     return total

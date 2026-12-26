@@ -325,6 +325,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         self._surfaces_points: tuple[Points, ...] = ()
         # The edges of the box confining the particles
         self._boundary: tuple[Lines, ...] = ()
+        self._boundary_t = torch.as_tensor(
+            np.stack((solver.boundary_lower, solver.boundary_upper)), dtype=gs.tc_float, device=gs.device
+        )
         self._entities_recon_surface: list[Surface | None] = []
         # The weights of a visual vertex are its barycentric coordinates in the simplex of its support particles, chosen
         # among its nearest particles at rest. The distances of the vertices to the particles are computed by chunks of
@@ -527,20 +530,24 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # The particles the boundary clamps onto one of its edges or corners crowd along a line or onto a single point,
         # all neighbours of each other, which makes the time and memory of a reconstruction grow with the square of
         # their number. They are left out, the particles resting against a single wall staying in.
-        boundary = torch.as_tensor(
-            np.stack((solver.boundary_lower, solver.boundary_upper)), dtype=gs.tc_float, device=gs.device
-        )
         particles_n_clamped_axes = (
-            torch.isclose(points.pos[..., None, :], boundary, rtol=gs.EPS, atol=gs.EPS).any(dim=-2).sum(dim=-1)
+            torch.isclose(points.pos[..., None, :], self._boundary_t, rtol=gs.EPS, atol=gs.EPS).any(dim=-2).sum(dim=-1)
         )
         particles_is_kept = torch.logical_and(points.is_active, particles_n_clamped_axes < 2)
-        # The particles kept in every environment are selected on the device and copied at once, then split per
-        # environment on the host, which spares a synchronization and a copy per environment.
-        particles_pos = tensor_to_array(points.pos[particles_is_kept])
+        # The particles kept in every environment are selected on the device. For surface_nets keep them on device and
+        # copy only the reconstructed surface back to the host.
         envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
+        if solver.options.vis.recon_backend == "surface_nets":
+            if (envs_n_kept == points.pos.shape[1]).all():
+                particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(points.pos.shape[0]))
+            else:
+                particles_pos_envs = torch.split(points.pos[particles_is_kept], envs_n_kept.tolist())
+        else:
+            particles_pos = tensor_to_array(points.pos[particles_is_kept])
+            particles_pos_envs = np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])
         meshes = []
-        for i_b_, positions in enumerate(np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])):
-            mesh = pu.particles_to_mesh(
+        for i_b_, positions in enumerate(particles_pos_envs):
+            vertices, faces, normals = pu._particles_to_mesh_arrays(
                 positions=positions,
                 radius=solver.particle_radius,
                 backend=solver.options.vis.recon_backend,
@@ -550,9 +557,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             # arrays, made anew at each refresh, take no device memory.
             meshes.append(
                 DynamicMesh(
-                    torch.from_numpy(mesh.faces),
+                    torch.from_numpy(faces),
                     points.surface,
-                    torch.from_numpy(mesh.vertices[None]),
+                    torch.from_numpy(vertices[None]),
                     seg_keys=points.seg_keys,
                     roles=points.roles,
                     particles=points.fork(
@@ -563,6 +570,7 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                         envs_idx=env_idx,
                     ),
                     envs_idx=env_idx,
+                    normals=None if normals is None else torch.from_numpy(normals[None]),
                 )
             )
         return tuple(meshes)
