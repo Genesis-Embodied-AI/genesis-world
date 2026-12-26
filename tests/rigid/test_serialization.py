@@ -917,6 +917,9 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for name in ARRAYS_NAMES:
         assert_equal(resumed_state.arrays[name], landing_state.arrays[name])
     assert_equal(loaded_scene.entities[1].get_contacts()["force_a"], landing_contacts["force_a"])
+    loaded_lights = loaded_scene.get_lights()
+    assert_equal(loaded_lights.dimmer, 0.25)
+    assert_equal(loaded_lights.pos, landing_light_pos)
 
     # A record names every array, so a restore raises on a missing or extra array and names the difference. A restore
     # of a record with another 'n_envs' raises and names both counts.

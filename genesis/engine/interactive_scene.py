@@ -363,7 +363,7 @@ class InteractiveScene:
                             attachment.resolve(scene)
                         except gs.GenesisException as e:
                             gs.logger.warning(
-                                f"The '{type(light_desc.options).__name__}' at index {len(scene.desc.lights)} is "
+                                f"The '{type(light_desc.options).__name__}' at index {len(scene._lights.lights)} is "
                                 f"detached from its link, which the edited scene does not identify: {e} Attach it "
                                 "again with 'link.attach_light'."
                             )
