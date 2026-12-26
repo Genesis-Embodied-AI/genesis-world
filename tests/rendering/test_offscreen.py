@@ -2458,6 +2458,8 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     with pytest.raises(gs.GenesisException):
         sun.set_color((2.0, 0.0, 0.0))
     with pytest.raises(gs.GenesisException):
+        sun.set_color([[1.0, 0.0, 0.0], [1.0, 0.0]])
+    with pytest.raises(gs.GenesisException):
         sun.set_dimmer(-1.0)
     cam = scene.add_camera(
         res=(RES, RES),
