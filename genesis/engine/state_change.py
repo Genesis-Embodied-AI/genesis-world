@@ -1672,29 +1672,25 @@ class Subscriber:
 
 
 class mutation_scope:
-    """Notify the subscribers of some change logs once for the changes a block makes, as the outermost block ends.
+    """Notify the subscribers of some trackables once for the changes a block makes, as the outermost block ends.
 
-    Every call of a tagged method is such a block (see 'mutates'), which also gives the environments and the items its
-    writes reach. A subscriber of several of the change logs is called back once for all of them. A block that raises
-    notifies the changes it made.
+    Every call of a tagged method is such a block (see 'mutates'). A subscriber of several of the trackables is called
+    back once for all of them. A block that raises notifies the changes it made.
 
     Parameters
     ----------
-    logs_items : Iterable[tuple[ChangeLog, tuple[tuple[str, IndexType], ...] | None]]
-        The change logs, each with the items the block writes (see 'ItemsMask').
+    *trackables : TrackableMixin
+        The trackables the block changes, such as solvers.
     envs_idx : IndexType | None, optional
-        The environments the block writes, all of them if None. Defaults to None.
+        The environments the block changes, all of them if None. Defaults to None.
     """
 
     # A class, cheaper to enter than a generator, since every setter enters one
     __slots__ = ("_logs_items", "_envs_idx", "_previous_masks")
 
-    def __init__(
-        self,
-        logs_items: Iterable[tuple["ChangeLog", tuple[tuple[str, IndexType], ...] | None]],
-        envs_idx: IndexType | None = None,
-    ) -> None:
-        self._logs_items = logs_items
+    def __init__(self, *trackables: "TrackableMixin", envs_idx: IndexType | None = None) -> None:
+        # The items each change log is written at, which the tagged methods alone name (see 'ItemsMask')
+        self._logs_items = [(trackable.changelog, None) for trackable in trackables]
         self._envs_idx = envs_idx
 
     def __enter__(self) -> None:
@@ -2444,7 +2440,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             ]
             n_args = len(args)
             envs_idx = args[i_envs] if 0 <= i_envs < n_args else kwargs.get("envs_idx")
-            logs_items = []
+            scope = mutation_scope(envs_idx=envs_idx)
             for log_ref, items_params in method_writes.logs_items_params:
                 log = log_ref()
                 if log is None:
@@ -2457,8 +2453,8 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                         if item_value is not None:
                             indices.append((name, item_value))
                     items = tuple(indices) or None
-                logs_items.append((log, items))
-            with mutation_scope(logs_items, envs_idx):
+                scope._logs_items.append((log, items))
+            with scope:
                 result = method(self, *args, **kwargs)
                 for log, write, n_records in writes:
                     if log._n_recorded_launches == n_records:

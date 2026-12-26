@@ -410,7 +410,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         The states precede the restart, which starts the rollout of the autograd graph anew after them. A system holding
         state outside its data, absent from the state, restarts alone (see 'CheckpointMixin').
         """
-        with mutation_scope([(solver.changelog, None) for solver in self._active_solvers], envs_idx):
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
             for system in self._active_systems:
                 if system.is_checkpointable:
                     system.set_state(state.solvers[type(system).__name__], envs_idx)
@@ -519,7 +519,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """
         # The record was checked against every component by the scene (see 'Scene.__setstate__'). The restart precedes
         # the state, whose gradients it would zero otherwise.
-        with mutation_scope([(solver.changelog, None) for solver in self._active_solvers]):
+        with mutation_scope(*self._active_solvers):
             self._restart()
             for name, system in self.checkpoint_systems.items():
                 system.__setstate__(state.systems[name])
@@ -714,7 +714,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             gs.raise_exception(f"Entity not found for uid: '{uid}'.")
 
     def set_gravity(self, gravity, envs_idx=None):
-        with mutation_scope([(solver.changelog, None) for solver in self._active_solvers], envs_idx):
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
             for solver in self._solvers:
                 if solver.is_active and isinstance(solver, GravityMixin):
                     solver.set_gravity(gravity, envs_idx)

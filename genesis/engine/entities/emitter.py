@@ -181,7 +181,7 @@ class Emitter(RBC):
         particles_idx = torch.arange(
             self._next_particle, self._next_particle + n_particles, dtype=gs.tc_int, device=gs.device
         )
-        with mutation_scope([(self._entity.solver.changelog, None)]):
+        with mutation_scope(self._entity.solver):
             self._entity.set_particles_pos(positions, particles_idx)
             self._entity.set_particles_vel(vels, particles_idx)
             self._entity.set_particles_active(gs.ACTIVE, particles_idx)
