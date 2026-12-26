@@ -334,7 +334,7 @@ class BatchRenderer(BuildableMixin, RBC):
             # In double precision, since an intensity may exceed the largest single value where its product does not
             dimmers = tensor_to_array(scene_lights.dimmer, dtype=np.float64)
             directions = -gu.quat_to_R(quats)[..., 2]
-            for i, (light, options) in enumerate(zip(scene._lights.lights, scene_lights.options)):
+            for i, (light, options) in enumerate(zip(scene.lights, scene_lights.options)):
                 if light.is_attached:
                     gs.raise_exception("BatchRenderer does not support a light attached to a link.")
                 if isinstance(options, gs.lights.AreaLight):

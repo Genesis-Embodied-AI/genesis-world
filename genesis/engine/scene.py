@@ -2318,6 +2318,15 @@ class Scene(BuildableMixin, RBC):
         """All the sensors in the scene."""
         return self._sim.sensors
 
+    @property
+    def lights(self) -> list[Light]:
+        """All the lights in the scene.
+
+        They include those of ``VisOptions.lights`` and, once the scene is built, the default light of a scene without
+        any light of its own. The values they hold are read all at once with ``scene.get_lights()``.
+        """
+        return self._lights.lights
+
     def get_lights(self) -> Lights:
         """Return the built lights of the scene, those attached to a link at their pose in the frame of the link.
 
