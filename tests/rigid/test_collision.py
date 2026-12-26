@@ -87,6 +87,68 @@ def test_plane_convex(show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("precision", ["32"])
+@pytest.mark.parametrize("model_name", ["finite_plane"])
+def test_plane_unbounded_extent(xml_path, show_viewer):
+    RADIUS = 0.1
+    TILT = math.radians(10.0)
+    SMALL_TILT = 2e-4
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -4.0, 2.5),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    # Each sphere rests beyond the drawn edge of one plane: the plane of the model, a plane morph, and two plane morphs
+    # tilted in their own frame, the slope of the last one only showing far away. The plane of the model collides with
+    # every sphere, all resting above it, and each plane morph with its own sphere alone.
+    planes_pos = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, 1.0), (0.0, 0.0, 1.5))
+    planes_normal = (
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.0, math.sin(TILT), math.cos(TILT)),
+        (0.0, math.sin(SMALL_TILT), math.cos(SMALL_TILT)),
+    )
+    spheres_xy = ((-1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, -100.0))
+    spheres = []
+    for i, (plane_pos, normal, (x, y)) in enumerate(zip(planes_pos, planes_normal, spheres_xy)):
+        if i > 0:
+            scene.add_entity(
+                gs.morphs.Plane(
+                    pos=plane_pos,
+                    contype=1 << i,
+                    conaffinity=1 << i,
+                    normal=normal,
+                    plane_size=(1.0, 1.0),
+                ),
+            )
+        sphere = scene.add_entity(
+            gs.morphs.Sphere(
+                pos=(x, y, plane_pos[2] + (RADIUS - y * normal[1]) / normal[2]),
+                contype=1 << i,
+                conaffinity=1 << i,
+                radius=RADIUS,
+            ),
+        )
+        spheres.append(sphere)
+    scene.build(n_envs=2)
+
+    for _ in range(10):
+        scene.step()
+    spheres_pos = torch.stack([sphere.get_pos() for sphere in spheres], dim=-2)
+    spheres_offset = spheres_pos - spheres_pos.new_tensor(planes_pos)
+    spheres_height = (spheres_offset * spheres_pos.new_tensor(planes_normal)).sum(dim=-1)
+    assert_allclose(spheres_height, RADIUS, tol=1e-3)
+
+
+@pytest.mark.required
 def test_ellipsoid(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(

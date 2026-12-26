@@ -270,6 +270,14 @@ def test_clearance_and_narrow_passage(n_envs, show_viewer, max_true_penetration)
             size=(0.6, 0.04, 0.85),
         ),
     )
+    # A vertical plane on the other side of the robot, facing it
+    scene.add_entity(
+        gs.morphs.Plane(
+            pos=(0.0, -0.4, 0.0),
+            normal=(0.0, 1.0, 0.0),
+            plane_size=(1.0, 1.0),
+        ),
+    )
     franka = scene.add_entity(
         gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
@@ -296,6 +304,10 @@ def test_clearance_and_narrow_passage(n_envs, show_viewer, max_true_penetration)
             assert contacts["geom_a"].numel() == 0
         else:
             assert not contacts["valid_mask"].any()
+
+    # Turning the other way drives the arm through the vertical plane
+    path_blocked = franka.plan_path([-1.5, *qpos_goal[1:]], qpos_start=qpos_start, max_retry=0)
+    assert not path_blocked.is_valid.any()
 
     path_impossible = franka.plan_path(qpos_goal, qpos_start=qpos_start, max_retry=0, safety_margin=0.15)
     assert not path_impossible.is_valid.any()

@@ -810,6 +810,16 @@ def kernel_init_geom_fields(
             for i_v in range(geoms_vert_start[i_g], geoms_vert_end[i_g]):
                 aabb_min = qd.min(aabb_min, dyn_info.verts.init_pos[i_v])
                 aabb_max = qd.max(aabb_max, dyn_info.verts.init_pos[i_v])
+            if geom_type == gs.GEOM_TYPE.PLANE:
+                # A plane collides over its whole extent, whatever the size of its mesh, so its box spans every axis
+                # its tangent plane spans. The span 1 / EPS stands for infinity: arithmetic on inf is undefined under
+                # fast math, while the squares of this span stay finite in the precision of the simulation.
+                # The span along each axis comes from the other two components of the normal, since 1 - normal ** 2
+                # rounds to zero for a slightly tilted plane.
+                normal = geom_data[:3].normalized()
+                half_span = gs.qd_vec3(normal.yz.norm(), normal.zx.norm(), normal.xy.norm()) / rigid_info.EPS[None]
+                aabb_min = qd.min(aabb_min, -half_span)
+                aabb_max = qd.max(aabb_max, half_span)
 
         # Overlap estimation relies on lexicographic corner order, with z varying fastest.
         bounds = qd.Matrix.rows([aabb_min, aabb_max])

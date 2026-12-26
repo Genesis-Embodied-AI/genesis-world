@@ -1815,6 +1815,28 @@ def oriented_capsule_usd(asset_tmp_path):
 
 
 @pytest.fixture(scope="session")
+def oriented_planes_usd(asset_tmp_path):
+    """Generate a USD stage of two planes facing the X and Y axes, both passing through the origin."""
+    usd_file = str(asset_tmp_path / "oriented_planes.usda")
+    stage = Usd.Stage.CreateNew(usd_file)
+    UsdGeom.SetStageUpAxis(stage, "Z")
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+
+    root_prim = stage.DefinePrim("/root", "Xform")
+    stage.SetDefaultPrim(root_prim)
+
+    for axis in ("X", "Y"):
+        plane = UsdGeom.Plane.Define(stage, f"/root/plane_{axis}")
+        plane.GetAxisAttr().Set(axis)
+        plane.GetWidthAttr().Set(2.0)
+        plane.GetLengthAttr().Set(2.0)
+        UsdPhysics.CollisionAPI.Apply(plane.GetPrim())
+
+    stage.Save()
+    return usd_file
+
+
+@pytest.fixture(scope="session")
 def usdz_packaged_texture_usd(asset_tmp_path):
     """Stage referencing a .usdz package whose mesh material samples a texture packed in the archive, so the
     texture resolves to a package-internal path (e.g. 'packaged_mesh.usdz[usdz_texture.png]').
