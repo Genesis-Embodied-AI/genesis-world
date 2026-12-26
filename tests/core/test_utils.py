@@ -668,6 +668,81 @@ def test_mesh_inertial_properties():
 
 
 @pytest.mark.required
+def test_convex_hull_nearly_coplanar():
+    # Points outside of the hull by about 1e-10 times the extent are dropped, which reaches 2e-10 with the noise below
+    HULL_TOL = 5e-10
+
+    # Vertices of a visual mesh whose bottom is flat up to a rounding close to the tolerance of the hull
+    verts_mesh = np.array(
+        (
+            (3.691e-08, -0.74791587399, -0.09186994886),
+            (0.14591112272, -0.73354487162, -0.09186994886),
+            (0.28621497822, -0.69098411108, -0.09186994886),
+            (-0.51192160406, -0.7661449074, -0.09153315732),
+            (0.66443842936, -0.66443857863, -0.0894869764),
+            (0.65155262436, -0.65155273478, -0.0915331572),
+            (0.35959152457, 0.86813082664, -0.08948697701),
+            (0.35261778915, 0.85129472929, -0.09153315736),
+            (0.18331811312, 0.92160275122, -0.0894869764),
+            (0.18331811312, 0.92160275122, -0.0894869764),
+            (-0.24284871485, -0.96950743135, 0.10413568801),
+            (4.958e-08, -0.99999999163, 0.10334058509),
+            (-0.0486374285, -0.99004346409, 0.07143738655),
+            (-0.09715805554, -0.9864627611, 0.07143742541),
+            (-0.14544495423, -0.98050860264, 0.07143738655),
+            (-0.14665142449, -0.9886422113, 0.10413572687),
+            (-0.25334470296, 0.30870144231, -0.09186994833),
+            (-0.31693088153, 0.41708610704, -0.09186994852),
+            (0.1648190774, 0.54333585099, -0.09186994862),
+            (0.21657441291, 0.60953766127, -0.09186994871),
+            (0.1585658955, -0.62713438148, -0.09186994871),
+            (0.1907970123, -0.62897346747, -0.09186994873),
+            (0.09349810469, 0.64007716834, -0.09186994871),
+            (0.06442425164, 0.65411060466, -0.09186994873),
+            (0.94456369216, 0.09303144687, 0.1044724768),
+        )
+    )
+    faces = mu.get_convex_hull_faces(verts_mesh)
+    assert len(faces) == 34
+    assert_equal(mu.get_convex_hull_faces(verts_mesh), faces)
+
+    # Permutations of the vertices, as double and single precision
+    cases = [(np.random.permutation(verts_mesh), None, None) for _ in range(50)]
+    cases += [(np.random.permutation(verts_mesh).astype(np.float32), None, None) for _ in range(5)]
+    # A cube whose faces are sampled by a grid, flat up to a noise from none to 100 times the tolerance of the hull
+    grid = np.stack(np.meshgrid(*(np.linspace(-1.0, 1.0, 5),) * 3), axis=-1).reshape((-1, 3))
+    # The volume can be off by the noise times the area of the cube, and by rounding without noise
+    for noise, tol in ((0.0, 2e-14), (1e-11, 5e-10), (1e-9, 1e-7), (1e-8, 1e-6)):
+        for _ in range(100):
+            rot, _ = np.linalg.qr(np.random.randn(3, 3))
+            cases.append((grid @ rot.T + noise * np.random.randn(*grid.shape), 8.0, tol))
+
+    # A needle, whose width is lost if the distance to its axis is a difference of squares
+    corners = grid[np.all(np.abs(grid) == 1.0, axis=-1)]
+    for _ in range(50):
+        rot, _ = np.linalg.qr(np.random.randn(3, 3))
+        cases.append((corners * (1.0, 1e-8, 1e-8) @ rot.T, 8e-16, 1e-16))
+
+    for verts, volume, tol in cases:
+        faces = mu.get_convex_hull_faces(verts)
+        verts = verts.astype(np.float64)
+        hull = trimesh.Trimesh(verts, faces, process=False)
+        assert hull.is_watertight and hull.is_winding_consistent
+
+        edges = verts[np.roll(faces, -1, axis=1)] - verts[faces]
+        normals = np.cross(edges[:, 0], edges[:, 1])
+        normals_len = np.linalg.norm(normals, axis=-1)
+        # The faces are thick enough for their normal to be meaningful
+        assert (normals_len > 1e-10 * np.linalg.norm(edges, axis=-1).max(axis=-1)).all()
+        # No point lies outside of a face by more than the tolerance. The distances are scaled by the area of the face,
+        # since dividing the rounding of the coordinates by the area of a thin face would amplify it.
+        dist_scaled = np.sum((verts[:, None] - verts[faces[:, 0]]) * normals, axis=-1)
+        assert (dist_scaled < HULL_TOL * normals_len + 5e-15).all()
+        if volume is not None:
+            assert_allclose(hull.volume, volume, atol=tol, rtol=0.0)
+
+
+@pytest.mark.required
 def test_mesh_wall_thickness():
     WALL = 5e-4
     FIN = 2e-3
