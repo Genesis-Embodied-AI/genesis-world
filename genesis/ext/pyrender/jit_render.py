@@ -705,10 +705,12 @@ class JITRenderer:
             self.n_shadow_slots[light.light_type] += 1
 
             envs_is_shared = self._lights_envs_is_shadow_shared[i]
-            envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
+            if is_texels_stale:
+                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
 
             if light.shadow_texture is not None:
-                is_shadow_shared &= envs_is_shared.all()
+                if is_grid and n_envs > 1:
+                    is_shadow_shared &= envs_is_shared.all()
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
                     self.shadow_map[i] = light.shadow_texture._texid
                     self.transmittance_map[i] = light.transmittance_texture._texid
@@ -746,7 +748,7 @@ class JITRenderer:
                 )
             self.lights_matrix[:, i_shadowed, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
 
-        if is_grid and n_envs > 1 and not is_shadow_shared:
+        if not is_shadow_shared:
             warn_once(
                 self,
                 "Some environments drawn side by side miss the shadows of some lights. A camera of a scene with "
