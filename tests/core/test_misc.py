@@ -327,8 +327,9 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
         "parent_copy",
         "linkage",
     ]
-    # The light of the removed parent_b stands where its options place it
-    assert [light.is_attached for light in scene.lights] == [False, False, True, True]
+    # The light of the removed parent_b stands where its options place it, and so does the one on a link that no name
+    # tells apart from the added one
+    assert [light.is_attached for light in scene.lights] == [False, False, True, False]
     assert_allclose(scene.get_lights().pos[0, 1], (0.0, 0.0, 0.2), tol=tol)
     assert_allclose(scene.get_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")

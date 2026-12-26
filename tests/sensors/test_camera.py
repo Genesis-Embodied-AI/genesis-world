@@ -437,7 +437,7 @@ def test_batch_renderer(n_envs, png_snapshot):
         ),
     )
 
-    scene.add_light(
+    light = scene.add_light(
         gs.lights.SpotLight(
             pos=(2.0, 2.0, 5.0),
             color=(1.0, 0.5, 0.25),
@@ -492,6 +492,14 @@ def test_batch_renderer(n_envs, png_snapshot):
     assert (np.isclose(-verts[:, 2], 0.01, rtol=1e-5) | np.isclose(-verts[:, 2], 100.0, rtol=1e-5)).all()
     verts_angle = np.arctan2(np.linalg.norm(verts[:, :2], axis=-1), -verts[:, 2])
     assert_allclose(verts_angle.max(), np.deg2rad(70.0 / 2), tol=1e-5)
+
+    # The renderer refuses a light that changed since the build rather than drawing it as it was, until a reset
+    light.set_dimmer(0.5)
+    scene.step()
+    with pytest.raises(gs.GenesisException):
+        camera_1.read()
+    scene.reset()
+    camera_1.read()
 
 
 @pytest.mark.required

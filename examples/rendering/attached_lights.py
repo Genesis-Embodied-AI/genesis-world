@@ -122,7 +122,7 @@ def main():
         )
     scene.build(n_envs=args.num_envs, env_spacing=(2.0, 2.0))
     if args.record:
-        # The camera stands in the frame of environment 0, while the viewer centers the grid at its origin
+        # The camera stands in the frame of environment 0, while the build centers the grid at the origin
         cam.set_pose(pos=CAMERA_POS - scene.envs_offset[0], lookat=CAMERA_LOOKAT - scene.envs_offset[0])
 
     n_colors = max(args.num_envs, 1)

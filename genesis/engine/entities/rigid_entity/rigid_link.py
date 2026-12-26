@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.solvers.rigid import RigidSolver
     from genesis.options.sensors.options import SensorOptions
-    from genesis.typing import FArrayType
+    from genesis.typing import FArrayType, IndexType
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -34,6 +34,15 @@ class SolverLinkGroup(NamedTuple):
     """The index of the link of each item among those of the solver."""
     cols: torch.Tensor
     """The index of each item among all of them."""
+
+    def get_links_pose(self, envs_idx: "IndexType | None" = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the world position and orientation of the link of each item, one row per environment.
+
+        They have one row without parallel environments, and may be views of the state of the solver.
+        """
+        pos = self.solver.get_links_pos(self.links_idx, envs_idx, relative=False, copy=None)
+        quat = self.solver.get_links_quat(self.links_idx, envs_idx, relative=False, copy=None)
+        return (pos[None], quat[None]) if self.solver.n_envs == 0 else (pos, quat)
 
 
 def group_links_by_solver(links: "Sequence[KinematicLink | None]") -> list[SolverLinkGroup]:
