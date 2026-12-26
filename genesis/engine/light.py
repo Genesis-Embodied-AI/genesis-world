@@ -11,7 +11,6 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.anchor import LinkAnchor
-from genesis.engine.render_context import Lights, LightsChange
 from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
@@ -30,14 +29,14 @@ if TYPE_CHECKING:
     from genesis.typing import FArrayType, IndexType
 
 
-class LightWrite(NamedTuple):
+class LightPatch(NamedTuple):
     """The values given to a light in some environments before the scene builds.
 
     Each value holds for all these environments, or has one row per environment.
     """
 
     envs_idx: np.ndarray | slice | None
-    """The indices or the mask of the environments written, None for all of them."""
+    """The indices or the mask of the environments they are set in, None for all of them."""
     color: np.ndarray | None = None
     """The color in linear RGB, None to leave it."""
     dimmer: np.ndarray | None = None
@@ -65,10 +64,41 @@ class LightDescription:
     """Describe one light as the scene builds: its options, what its handle set per environment and its link."""
 
     options: LightOptions
-    writes: list[LightWrite] = dataclasses.field(default_factory=list)
+    patches: list[LightPatch] = dataclasses.field(default_factory=list)
     """The values set before the scene builds, in the order they were set."""
     attachment: LightAttachment | None = None
     """The link the light is attached to as the scene builds, None for a light standing in the world."""
+
+
+class Lights(NamedTuple):
+    """The lights of a scene, in every environment, which each renderer converts into what it draws.
+
+    The tensors stay the same objects for the life of the scene, and their values change in place (see
+    'Scene.subscribe_lights'). They have one row without parallel environments.
+    """
+
+    options: tuple[LightOptions, ...]
+    """The options of each light, in the order the scene declares them."""
+    color: torch.Tensor
+    """The color of each light in each environment, in linear RGB."""
+    dimmer: torch.Tensor
+    """The factor scaling the intensity of each light in each environment."""
+    pos: torch.Tensor
+    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
+    quat: torch.Tensor
+    """
+    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
+    of the light, or onto the direction a directional light travels in.
+    """
+
+
+class LightsChange(NamedTuple):
+    """What a change of the lights reached (see 'Scene.subscribe_lights')."""
+
+    lights_idx: torch.Tensor
+    """The indices of the lights that may have changed."""
+    envs_idx: torch.Tensor
+    """The indices of the environments that any of these lights may have changed in."""
 
 
 class _LinkFrame(NamedTuple):
@@ -109,7 +139,7 @@ class LightArray:
         self.data: Lights | None = None
         # The link each light follows once the lights are built, None for a light standing in the world
         self.frames: list[_LinkFrame | None] = []
-        # The functions called back after a change of the data (see 'RenderContext.subscribe_lights')
+        # The functions called back after a change of the data (see 'Scene.subscribe_lights')
         self.subscribers: list[Callable[[LightsChange], None]] = []
         # The lights whose values or link differ from those the scene was built with, which a file leaves out. A reset
         # of the whole scene restores the values, not the link.
@@ -124,8 +154,10 @@ class LightArray:
         self._init_data: Lights | None = None
         self._init_frames: tuple[_LinkFrame | None, ...] = ()
 
-    def add(self, desc: LightDescription) -> "Light":
-        light = Light(desc, self, len(self.lights))
+    def add(
+        self, options: LightOptions, patches: Sequence[LightPatch] = (), attachment: LightAttachment | None = None
+    ) -> "Light":
+        light = Light(self, len(self.lights), options, patches, attachment)
         self.lights.append(light)
         return light
 
@@ -152,18 +184,13 @@ class LightArray:
             torch.zeros((*shape, *value_shape), dtype=gs.tc_float, device=gs.device)
             for value_shape in ((3,), (), (3,), (4,))
         )
-        dimensions = np.zeros((len(self.lights), 3), gs.np_float)
-        for i, light in enumerate(self.lights):
-            if isinstance(light.options, gs.lights.AreaLight):
-                dimensions[i] = light.options.shape.dimensions
-        dimensions = torch.as_tensor(dimensions, device=gs.device)
-        self.data = Lights(tuple(light.options for light in self.lights), dimensions, color, dimmer, pos, quat)
+        self.data = Lights(tuple(light.options for light in self.lights), color, dimmer, pos, quat)
         for i, light in enumerate(self.lights):
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
             self.write(i, None, np.array(options.rgb), np.array(options.dimmer), options_pos, options_quat)
-            for write in light.desc.writes:
-                self.write(i, *write)
+            for patch in light.desc.patches:
+                self.write(i, *patch)
             attachment = light.desc.attachment
             self.frames.append(None if attachment is None else _LinkFrame(links[i], attachment.pos, attachment.quat))
             light._is_built = True
@@ -206,7 +233,7 @@ class LightArray:
         pos: np.ndarray | None = None,
         quat: np.ndarray | None = None,
     ) -> None:
-        """Write the values given to a light (see 'LightWrite') and call back the subscribers."""
+        """Write the values given to a light (see 'LightPatch') and call back the subscribers."""
         if dimmer is not None:
             # The renderers store the product in single precision, where the intensity alone may overflow
             emission = self.lights[light_idx].options.emission
@@ -315,24 +342,6 @@ class LightArray:
             subscriber(change)
 
 
-class Lights(NamedTuple):
-    """The lights of a scene, in every environment, which each renderer converts into what it draws."""
-
-    options: tuple[LightOptions, ...]
-    """The options of each light, in the order the scene declares them."""
-    color: np.ndarray
-    """The color of each light in each environment, in linear RGB."""
-    dimmer: np.ndarray
-    """The factor scaling the intensity of each light in each environment."""
-    pos: np.ndarray
-    """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
-    quat: np.ndarray
-    """
-    The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
-    of the light, or onto the direction a directional light travels in.
-    """
-
-
 class Light(BuildableMixin, RBC):
     """A light of the scene, in every environment, with a color, a dimmer and a pose per environment.
 
@@ -340,10 +349,17 @@ class Light(BuildableMixin, RBC):
     had as the scene was built, except for the pose of a light attached to a link, which keeps following the link.
     """
 
-    def __init__(self, desc: LightDescription, array: LightArray, idx: int) -> None:
-        self._desc = desc
+    def __init__(
+        self,
+        array: LightArray,
+        idx: int,
+        options: LightOptions,
+        patches: Sequence[LightPatch],
+        attachment: LightAttachment | None,
+    ) -> None:
         self._array = array
         self._idx = idx
+        self._desc = LightDescription(options.model_copy(deep=True), list(patches), attachment)
 
     @property
     def desc(self) -> LightDescription:
@@ -489,7 +505,7 @@ class Light(BuildableMixin, RBC):
             return
         if envs_idx is not None and not isinstance(envs_idx, slice):
             envs_idx = np.array(tensor_to_array(envs_idx))
-        self._desc.writes.append(LightWrite(envs_idx, **values))
+        self._desc.patches.append(LightPatch(envs_idx, **values))
 
     def _write_pose(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
         if self.is_attached:

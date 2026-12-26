@@ -2422,7 +2422,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.1),
             fixed=True,
@@ -2446,7 +2446,6 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     # The grid image shadows the directional lights shining as they do in environment 0 (see 'VisOptions.split_envs')
     sun_opposite.set_dir((-1.0, 0.0, -1.0), envs_idx=slice(0, None, 3))
     sun_opposite.set_dimmer(1.0, envs_idx=[3])
-    # A bulb attached to the box, on in environment 2 alone, whose range falls short of the edges of the ground
     bulb = scene.add_light(
         gs.lights.PointLight(
             intensity=0.02,
@@ -2623,9 +2622,9 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
 
     # The sun turns around and lowers in environment 1 alone. An image of the grid shows the shadows of the environments
     # where it shines as in the first one.
-    lights = scene.sim.render_context.get_lights()
+    lights = scene.get_lights()
     changes = []
-    scene.sim.render_context.subscribe_lights(changes.append)
+    scene.subscribe_lights(changes.append)
     sun.set_dir((-2.0, 0.0, -1.0), envs_idx=[-3])
     assert_equal(changes[-1].lights_idx, [0])
     assert_equal(changes[-1].envs_idx, [1])

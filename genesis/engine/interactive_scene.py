@@ -398,8 +398,8 @@ class InteractiveScene:
                         else:
                             anchor = LinkAnchor(entity_name, namesakes_idx_local[link_key.rank])
                             attachment = dataclasses.replace(attachment, anchor=anchor)
-                        light_desc = dataclasses.replace(light_desc, attachment=attachment)
-                    scene._add_light(light_desc)
+                    light = scene._lights.add(light_desc.options, light_desc.patches, attachment)
+                    scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.
