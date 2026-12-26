@@ -538,23 +538,19 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # copy only the reconstructed surface back to the host.
         pos_bounds_envs: list[tuple[list[float], list[float]] | None] | None = None
         if solver.options.vis.recon_backend == "surface_nets":
-            if points.pos.shape[0] == 1:
-                pos_env = points.pos[0]
-                is_kept_env = particles_is_kept[0]
-                if len(pos_env) > 0:
-                    bounds_and_all_kept = torch.cat(
-                        (pos_env.amin(dim=0), pos_env.amax(dim=0), is_kept_env.all().unsqueeze(0))
-                    ).tolist()
-                    if bounds_and_all_kept[6] > 0.5:
-                        particles_pos_envs = (pos_env,)
-                        pos_bounds_envs = [(bounds_and_all_kept[:3], bounds_and_all_kept[3:6])]
-                    else:
-                        particles_pos_envs = (pos_env[is_kept_env],)
+            if points.pos.shape[1] > 0:
+                envs_stats = torch.cat(
+                    (points.pos.amin(dim=1), points.pos.amax(dim=1), particles_is_kept.sum(dim=-1, keepdim=True)),
+                    dim=-1,
+                ).tolist()
+                n_particles = points.pos.shape[1]
+                if all(int(row[6]) == n_particles for row in envs_stats):
+                    particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(len(envs_stats)))
+                    pos_bounds_envs = [(row[:3], row[3:6]) for row in envs_stats]
                 else:
-                    particles_pos_envs = (pos_env,)
+                    particles_pos_envs = torch.split(points.pos[particles_is_kept], [int(row[6]) for row in envs_stats])
             else:
-                envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
-                particles_pos_envs = torch.split(points.pos[particles_is_kept], envs_n_kept.tolist())
+                particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(points.pos.shape[0]))
         else:
             envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
             particles_pos = tensor_to_array(points.pos[particles_is_kept])

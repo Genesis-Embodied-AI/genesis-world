@@ -2205,15 +2205,9 @@ def func_solve_incompressibility(
         func_update_convergence(i_b_start, n_envs, max_iters, sph_state, sph_info, sph_config, solve_density)
     # FIXME: quadrants#1083 - the statements before a graph do_while run again on every pass when the loop body opens
     # with bare statements, so the loop body opens with a for loop.
-    # Run 12 direct passes before the graph do_while to avoid conditional-node loopback latency across steady-state
-    # density solves. Converged or max-iter groups clear is_solving so trailing passes skip work, and do_while unrolls
-    # 2 passes per iteration for long tails.
-    N_DIRECT = qd.static(12 if solve_density else 0)
-    N_UNROLL = qd.static(2 if solve_density else 1)
-    for _ in qd.static(range(N_DIRECT)):
-        func_solver_iteration(i_b_start, n_envs, sph_state, sph_info, sph_config, solve_density)
-        func_compute_density_rate(i_b_start, n_envs, sph_state, sph_info, sph_config, solve_density)
-        func_update_convergence(i_b_start, n_envs, max_iters, sph_state, sph_info, sph_config, solve_density)
+    # Unroll 4 density passes per graph do_while iteration to amortize conditional-node loopback latency while preserving
+    # exact convergence: converged or max-iter groups clear is_solving so trailing passes skip work.
+    N_UNROLL = qd.static(4 if solve_density else 1)
     while qd.graph.do_while(is_looping):
         for _ in qd.static(range(N_UNROLL)):
             func_solver_iteration(i_b_start, n_envs, sph_state, sph_info, sph_config, solve_density)
