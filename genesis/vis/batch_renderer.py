@@ -342,6 +342,8 @@ class BatchRenderer(BuildableMixin, RBC):
                         gs.raise_exception(
                             f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
                         )
+                if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
+                    gs.raise_exception("BatchRenderer does not support 'inner_angle' on spot lights.")
                 if not all(
                     np.allclose(values[:, i], values[0, i], atol=gs.EPS)
                     for values in (colors, dimmers, positions, quats)

@@ -2953,7 +2953,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     # Matching illuminance at (0, 0) across directional, ranged point, spot cone, and area disc
     matched_lights = (
         gs.lights.DirectionalLight(
-            intensity=ILLUMINANCE,
             enable_shadows=False,
         ),
         gs.lights.PointLight(
@@ -2976,6 +2975,7 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
             shape=ELLIPSE,
         ),
     )
+    matched_lights[0].intensity = ILLUMINANCE
     # Remaining area shape shader branches (rectangle, tube, ellipsoid)
     shape_lights = (
         gs.lights.AreaLight(

@@ -359,7 +359,10 @@ class Light(BuildableMixin, RBC):
     ) -> None:
         self._array = array
         self._idx = idx
-        self._desc = LightDescription(options.model_copy(deep=True), list(patches), attachment)
+        # A copy, so that the options may serve another light once edited. Constructing it resolves the edits they went
+        # through since their own construction, such as an intensity given without its unit.
+        options = type(options)(**dict(options.model_copy(deep=True)))
+        self._desc = LightDescription(options, list(patches), attachment)
 
     @property
     def desc(self) -> LightDescription:
