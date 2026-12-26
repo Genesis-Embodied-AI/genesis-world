@@ -74,9 +74,9 @@ class Scene:
     def revision(self):
         """int : Counter of the changes to what the scene draws.
 
-        It advances with the nodes revision, and when a GPU buffer update or new instance transforms are queued. A
-        consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow maps)
-        only once the scene moved past it, so the renderers sharing a scene do that work once per change.
+        It advances with the nodes and the lights revisions, and when a GPU buffer update or new instance transforms are
+        queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow
+        maps) only once the scene moved past it, so the renderers sharing a scene do that work once per change.
         """
         return self._revision
 
@@ -84,14 +84,17 @@ class Scene:
     def nodes_revision(self):
         """int : Counter of the changes to the nodes of the scene.
 
-        It advances when a node is added or removed, and when a mesh, a light or a node carrying them is moved. The
-        transforms of the instances of a primitive leave it alone (see 'revision').
+        It advances when a node is added or removed, lights included, and when a mesh is moved. The transforms of the
+        instances of a primitive and the values of the lights leave it alone (see 'revision' and 'lights_revision').
         """
         return self._nodes_revision
 
     @property
     def lights_revision(self):
-        """int : Counter of the changes to the lights of the scene, when a light node is added, removed or moved."""
+        """int : Counter of the changes to the lights of the scene.
+
+        It advances when a light node is added or removed, and when a light changes (see 'bump_lights_revision').
+        """
         return self._lights_revision
 
     @property
@@ -102,6 +105,11 @@ class Scene:
     def bump_revision(self):
         """Advance the revision for a change made outside the scene API, such as a GPU buffer update."""
         self._revision += 1
+
+    def bump_lights_revision(self):
+        """Advance the revision for a change of the color, the intensity or the poses of a light."""
+        self._revision += 1
+        self._lights_revision += 1
 
     @property
     def meshes(self):
@@ -280,7 +288,7 @@ class Scene:
         return pose
 
     def set_pose(self, node, pose):
-        """Set the pose of a node relative to its parent.
+        """Set the pose of a node carrying no light relative to its parent.
 
         Parameters
         ----------
@@ -289,15 +297,13 @@ class Scene:
         pose : (4, 4) float
             The homogeneous transform from the frame of the node to that of its parent.
         """
+        assert node.light is None
         node.matrix = pose
         if node.mesh is not None:
             self._bounds = None
-        # Moving a camera changes the viewpoint only. Moving a mesh or a light changes what every renderer draws.
-        if node.mesh is not None or node.light is not None:
+            # Moving a mesh changes what every renderer draws, where moving a camera changes the viewpoint only.
             self._revision += 1
             self._nodes_revision += 1
-        if node.light is not None:
-            self._lights_revision += 1
 
     def _remove_node(self, node):
         self.nodes.remove(node)

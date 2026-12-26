@@ -198,6 +198,9 @@ class RasterizerContext(BuildableMixin):
         self._t = -1
 
         # nodes
+        # The node of each light of the scene, and the tracker of its changes since the latest sync (see 'update')
+        self._lights_node: list["pyrender.Node"] = []
+        self._lights_tracker: list[Tracker] = []
         self.world_frame_node = None
         self.frustum_nodes = dict()  # nodes camera frustums
         # The nodes drawing each shape of the render context, and the rows of the shapes of each selection of
@@ -246,7 +249,8 @@ class RasterizerContext(BuildableMixin):
 
         self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.add_lights(scene.get_lights())
+        self._get_lights = scene.get_lights
+        self.add_lights(self._get_lights())
 
         if self.show_world_frame:
             self.on_world_frame()
@@ -1042,39 +1046,51 @@ class RasterizerContext(BuildableMixin):
 
             self._sync_shapes()
 
+            # The read moves the lights attached to a link, which their trackers report.
+            # Every tracker is pulled, so that none reports the same change at the next update.
+            lights = self._get_lights()
+            if any([tracker.pull() is not None for tracker in self._lights_tracker]):
+                for node, values in zip(self._lights_node, self._get_lights_values(lights)):
+                    node.light.color, node.light.intensity, node.light.poses = values
+                self._scene.bump_lights_revision()
+
             # Update camera fructum
             for camera in self.visualizer.cameras:
                 self.update_camera_frustum(camera)
 
     def add_lights(self, lights):
-        """Draw the lights of a record in the rendered environments (see ``Lights``)."""
-        color = lights.color[self.rendered_envs_idx]
-        dimmer = lights.dimmer[self.rendered_envs_idx]
-        # A light stands at the same pose in every environment, so a single node places it
-        lights_pose = gu.trans_quat_to_T(lights.pos[0], lights.quat[0]).astype(np.float32)
-        for i, options in enumerate(lights.options):
+        """Draw the lights of a record in the rendered environments, and follow their changes (see ``Lights``)."""
+        for options, changelog, values in zip(lights.options, lights.changelogs, self._get_lights_values(lights)):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
-            intensity = (options.emission * dimmer[:, i]).astype(np.float32)
-            if not np.isfinite(intensity).all():
-                gs.raise_exception(
-                    "The intensity of a light times its dimmer exceeds the largest value the rasterizer stores: "
-                    f"{options.emission} * {np.max(dimmer[:, i])}."
-                )
             if isinstance(options, gs.lights.DirectionalLight):
-                light = pyrender.DirectionalLight(color[:, i], intensity)
+                light = pyrender.DirectionalLight(*values)
             elif isinstance(options, gs.lights.PointLight):
-                light = pyrender.PointLight(color[:, i], intensity, options.range)
+                light = pyrender.PointLight(*values, options.range)
             elif isinstance(options, gs.lights.SpotLight):
                 inner_cone_angle, outer_cone_angle = np.deg2rad(options.inner_angle), np.deg2rad(options.outer_angle)
-                light = pyrender.SpotLight(color[:, i], intensity, inner_cone_angle, outer_cone_angle, options.range)
+                light = pyrender.SpotLight(*values, inner_cone_angle, outer_cone_angle, options.range)
             else:
                 shape_type, scale = AREA_SHAPES[type(options.shape)]
                 dimensions = scale * options.shape.dimensions
-                area = options.shape.area
-                light = pyrender.AreaLight(color[:, i], intensity, shape_type, dimensions, area, options.range)
+                light = pyrender.AreaLight(*values, shape_type, dimensions, options.shape.area, options.range)
             light.enable_shadows = options.enable_shadows
-            self.add_node(light, pose=lights_pose[i])
+            self._lights_node.append(self.add_node(light))
+            self._lights_tracker.append(changelog.track(StateChange.VISUAL))
+
+    def _get_lights_values(self, lights):
+        """Return the color, the intensity and the pose of each light in the rendered environments."""
+        color = tensor_to_array(lights.color[self._rendered_envs_t], dtype=np.float32)
+        # In double precision, since an intensity may exceed the largest single value where its product does not
+        dimmer = tensor_to_array(lights.dimmer[self._rendered_envs_t], dtype=np.float64)
+        pos = tensor_to_array(lights.pos[self._rendered_envs_t])
+        quat = tensor_to_array(lights.quat[self._rendered_envs_t])
+        poses = gu.trans_quat_to_T(pos, quat).astype(np.float32)
+        lights_values = []
+        for i, options in enumerate(lights.options):
+            radiance = (options.emission * dimmer[:, i]).astype(np.float32)
+            lights_values.append((color[:, i], radiance, poses[:, i]))
+        return lights_values
 
     def create_node_seg(self, seg_key, seg_node):
         seg_idxc = self.seg_color_map.seg_key_to_idxc(seg_key)

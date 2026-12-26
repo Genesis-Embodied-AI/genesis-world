@@ -1,64 +1,350 @@
-"""The handle of a light of the scene (see ``scene.add_light``)."""
+"""The lights of the scene, their handles and the data the renderers read (see ``scene.add_light``)."""
 
 import dataclasses
-from collections.abc import Sequence
+import glob
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
+import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.options.lights import Kelvin, LightOptions
+from genesis.engine.entities.rigid_entity.rigid_link import SolverLinkGroup, group_links_by_solver
+from genesis.engine.state_change import ChangeLog, StateChange, Tracker
+from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
-from genesis.utils.misc import BuildableMixin, sanitize_index, tensor_to_array
+from genesis.utils.misc import (
+    BatchedMixin,
+    BuildableMixin,
+    assign_indexed_tensor,
+    broadcast_tensor,
+    tensor_to_array,
+)
 
 if TYPE_CHECKING:
-    from genesis.typing import IndexType
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.scene import Scene
+    from genesis.engine.solvers.base_solver import Solver
+    from genesis.typing import FArrayType, IndexType
 
 
 class LightPatch(NamedTuple):
-    """A color or a dimmer patch set in some environments before the scene builds."""
+    """The values given to a light in some environments before the scene builds.
 
-    envs_idx: np.ndarray | slice | None
-    """The indices or the mask of the environments it is set in, None for all of them."""
-    color: tuple[float, float, float] | None = None
-    """The color in linear RGB, None for a patch of the dimmer."""
-    dimmer: float | None = None
-    """The dimmer, None for a patch of the color."""
+    Each value holds for all these environments, or has one row per environment.
+    """
+
+    envs_idx: np.ndarray | slice | int | None
+    """The index, the indices or the mask of the environments they are set in, None for all of them."""
+    color: np.ndarray | None = None
+    """The color in linear RGB, None to leave it."""
+    dimmer: np.ndarray | None = None
+    """The dimmer, None to leave it."""
+    pos: np.ndarray | None = None
+    """The position in the frame of the environment, None to leave it."""
+    quat: np.ndarray | None = None
+    """The orientation (see 'Lights.quat'), None to leave it."""
+
+
+@dataclasses.dataclass
+class LightAttachment:
+    """Describe the link a light is attached to, and the pose of the light in the frame of the link."""
+
+    link: "gs.indices.Link"
+    """The selector of the link among those of the scene."""
+    pos: np.ndarray
+    """The position in the frame of the link, which a directional light leaves unused."""
+    quat: np.ndarray
+    """The orientation in the frame of the link (see 'Lights.quat')."""
+    links_name: tuple[str, ...] | None = None
+    """The names of the links of the entity where 'link' selects by index, None where it selects by name."""
+
+    def resolve(self, scene: "Scene") -> "KinematicLink":
+        """Return the link of a scene that this description selects."""
+        with gs.indices.scope(scene):
+            links = self.link.resolve()
+        if len(links) != 1:
+            gs.raise_exception(f"Expected one link to attach the light to, but {len(links)} match its selector.")
+        # The index may stand for another link once the links of the entity changed
+        if self.links_name is not None and tuple(link.name for link in links[0].entity.links) != self.links_name:
+            gs.raise_exception("The links of the entity changed, and the light was attached to one of a shared name.")
+        return links[0]
 
 
 @dataclasses.dataclass
 class LightDescription:
-    """Describe one light as it was added to a scene: its options and its per-environment patches."""
+    """Describe one light as the scene builds: its options, what its handle set per environment and its link."""
 
     options: LightOptions
     patches: list[LightPatch] = dataclasses.field(default_factory=list)
-    """The colors and the dimmers set before the scene builds, in the order they were set."""
+    """The values set before the scene builds, in the order they were set."""
+    attachment: LightAttachment | None = None
+    """The link the light is attached to as the scene builds, None for a light standing in the world."""
 
 
 class Lights(NamedTuple):
-    """The lights of a scene, in every environment, which each renderer converts into what it draws."""
+    """The lights of a scene, in every environment, which each renderer converts into what it draws.
+
+    The tensors stay the same objects for the life of the scene, and their values change in place (see 'changelogs').
+    They have one row without parallel environments.
+    """
 
     options: tuple[LightOptions, ...]
     """The options of each light, in the order the scene declares them."""
-    color: np.ndarray
+    color: torch.Tensor
     """The color of each light in each environment, in linear RGB."""
-    dimmer: np.ndarray
+    dimmer: torch.Tensor
     """The factor scaling the intensity of each light in each environment."""
-    pos: np.ndarray
+    pos: torch.Tensor
     """The position of each light in each environment, in the frame of the environment, zeros for a directional one."""
-    quat: np.ndarray
+    quat: torch.Tensor
     """
     The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
     of the light, or onto the direction a directional light travels in.
     """
+    changelogs: tuple[ChangeLog, ...]
+    """
+    The changes of the values of each light, all of the category 'StateChange.VISUAL'. A renderer tracks the lights it
+    draws, and pulls each tracker after 'Scene.get_lights', which records the motion of the lights attached to a link.
+    """
+
+
+class LightArray(BatchedMixin):
+    """The lights of a scene, which owns the data the renderers read (see 'Lights').
+
+    The setters, the attachments and the resets write the data at once. A light attached to a link follows it at the
+    next read alone (see 'refresh'), so that a step that nothing renders costs nothing.
+    """
+
+    def __init__(self, solvers: "Sequence[Solver]") -> None:
+        self.lights: list[Light] = []
+        # None until the lights build
+        self.data: Lights | None = None
+        # The link each light follows once the lights are built, None for a light standing in the world, and the pose of
+        # the light in the frame of the link
+        self.links: list[KinematicLink | None] = []
+        self._offsets_pos: torch.Tensor | None = None
+        self._offsets_quat: torch.Tensor | None = None
+        # Whether each light has a position, which a directional one lacks
+        self._is_positioned: torch.Tensor | None = None
+        # The lights given values or a link since the scene was built, until a reset of the whole scene restores them. A
+        # file leaves these changes out. Always changed in place, since 'BatchRenderer' keeps the set to refuse them.
+        self.lights_written: set[int] = set()
+        # The lights attached or detached since the scene was built, which a reset leaves on their current link
+        self._lights_relinked: set[int] = set()
+        # The solvers of the scene, whose links the lights may follow
+        self.solvers = solvers
+        self._invalidate: Callable[[], None] | None = None
+        # None once an attachment changed, until the next refresh
+        self._link_groups: list[tuple[SolverLinkGroup, Tracker, tuple[ChangeLog, ...]]] | None = None
+        # The data as the scene was built, None until 'record_init'
+        self._init_data: Lights | None = None
+
+    def add(self, desc: LightDescription) -> "Light":
+        light = Light(self, len(self.lights), desc)
+        self.lights.append(light)
+        return light
+
+    def build(self, n_envs: int, links: "Sequence[KinematicLink | None]", invalidate: Callable[[], None]) -> None:
+        """Allocate the data of the lights, and write into it what their handles set so far.
+
+        Parameters
+        ----------
+        n_envs : int
+            The number of parallel environments, 0 for a scene without them.
+        links : Sequence[KinematicLink | None]
+            The link each light is attached to, None for a light standing in the world.
+        invalidate : Callable
+            The function making the renderers draw again, called after a change between two steps.
+        """
+        super().build(n_envs)
+        shape = (self.n_envs_, len(self.lights))
+        color, dimmer, pos, quat = (
+            torch.zeros((*shape, *value_shape), dtype=gs.tc_float, device=gs.device)
+            for value_shape in ((3,), (), (3,), (4,))
+        )
+        self.data = Lights(
+            tuple(light.options for light in self.lights),
+            color,
+            dimmer,
+            pos,
+            quat,
+            tuple(ChangeLog(self.n_envs_) for _ in self.lights),
+        )
+        self.links = list(links)
+        self._offsets_pos = torch.zeros((len(self.lights), 3), dtype=gs.tc_float, device=gs.device)
+        self._offsets_quat = torch.zeros((len(self.lights), 4), dtype=gs.tc_float, device=gs.device)
+        self._is_positioned = torch.tensor(
+            [[not isinstance(light.options, DirectionalLight)] for light in self.lights],
+            dtype=torch.bool,
+            device=gs.device,
+        )
+        for i, light in enumerate(self.lights):
+            options = light.options
+            options_pos, options_quat = _get_options_pose(options)
+            self.set_color(np.array(options.rgb), i)
+            self.set_dimmer(np.array(options.dimmer), i)
+            self.set_pos(options_pos, i)
+            self.set_quat(options_quat, i)
+            for patch in light.desc.patches:
+                # Checked here alone, since reading the indices synchronizes the device, which a setter avoids
+                envs_idx = tensor_to_array(self.sanitize_envs_idx(patch.envs_idx))
+                if ((envs_idx < 0) | (envs_idx >= self.n_envs_)).any():
+                    gs.raise_exception(f"'envs_idx' out of range: {patch.envs_idx} for {self.n_envs_} environments.")
+                for value, set_value in (
+                    (patch.color, self.set_color),
+                    (patch.dimmer, self.set_dimmer),
+                    (patch.pos, self.set_pos),
+                    (patch.quat, self.set_quat),
+                ):
+                    if value is not None:
+                        set_value(value, i, patch.envs_idx)
+            # Checked once every patch is written, since a patch may lower a dimmer too large for the light
+            _check_radiance(options.emission, tensor_to_array(dimmer[:, i]))
+            attachment = light.desc.attachment
+            if attachment is not None:
+                self._offsets_pos[i] = torch.as_tensor(attachment.pos, dtype=gs.tc_float, device=gs.device)
+                self._offsets_quat[i] = torch.as_tensor(attachment.quat, dtype=gs.tc_float, device=gs.device)
+            light._is_built = True
+        self.lights_written.clear()
+        self._invalidate = invalidate
+
+    def record_init(self) -> None:
+        """Record the values of the lights, which a reset restores from then on."""
+        self.refresh()
+        self._init_data = self.data._replace(
+            color=self.data.color.clone(),
+            dimmer=self.data.dimmer.clone(),
+            pos=self.data.pos.clone(),
+            quat=self.data.quat.clone(),
+        )
+
+    def set_color(self, color: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(color, self.data.color, light_idx, envs_idx)
+
+    def set_dimmer(self, dimmer: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(dimmer, self.data.dimmer, light_idx, envs_idx)
+
+    def set_pos(self, pos: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(pos, self.data.pos, light_idx, envs_idx)
+
+    def set_quat(self, quat: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(quat, self.data.quat, light_idx, envs_idx)
+
+    def _set_field(self, value: np.ndarray, target: torch.Tensor, light_idx: int, envs_idx: "IndexType | None") -> None:
+        envs_idx = self.sanitize_envs_idx(envs_idx)
+        value = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *target.shape[2:]), ("envs_idx",))
+        assign_indexed_tensor(target, (envs_idx, light_idx), value)
+        self.lights_written.add(light_idx)
+        self.data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
+        # None as the scene builds
+        if self._invalidate is not None:
+            self._invalidate()
+
+    def set_link(
+        self,
+        light_idx: int,
+        link: "KinematicLink | None",
+        pos: np.ndarray | None = None,
+        quat: np.ndarray | None = None,
+    ) -> None:
+        """Make a light follow a link at a pose given in the frame of the link, or stand where it is for None."""
+        # A light leaving its link stands at the latest pose of the link
+        self.refresh()
+        self.links[light_idx] = link
+        self._link_groups = None
+        self._lights_relinked.add(light_idx)
+        self.lights_written.add(light_idx)
+        if link is not None:
+            self._offsets_pos[light_idx] = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
+            self._offsets_quat[light_idx] = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
+            self.refresh()
+            self._invalidate()
+
+    def refresh(self) -> None:
+        """Move the lights attached to a link to where the latest pose of the link places them.
+
+        The lights following the links of a solver count as changed after every step and every setter placing links,
+        whichever links moved. A step leaves out the lights following a fixed link, which it never moves.
+        """
+        if self._link_groups is None:
+            self._link_groups = []
+            for is_fixed in (False, True):
+                links = [link if link is not None and link.is_fixed == is_fixed else None for link in self.links]
+                for group in group_links_by_solver(links):
+                    changelogs = tuple(self.data.changelogs[i] for i in tensor_to_array(group.cols))
+                    tracker = Tracker(group.solver.changelog, StateChange.GEOMETRY, follow_commits=not is_fixed)
+                    self._link_groups.append((group, tracker, changelogs))
+        for group, tracker, changelogs in self._link_groups:
+            record = tracker.pull()
+            if record is None:
+                continue
+            lights_idx = group.cols
+            with torch.no_grad():
+                pos, quat = gu.transform_pos_quat_by_trans_quat(
+                    self._offsets_pos[lights_idx], self._offsets_quat[lights_idx], *group.get_links_pose()
+                )
+                self.data.pos[:, lights_idx] = torch.where(self._is_positioned[lights_idx], pos, 0.0)
+                self.data.quat[:, lights_idx] = quat
+            # A copy, since the record may hold the mask given to a setter, which its caller is free to write afterward
+            envs_mask = None if record.envs is None else record.envs.clone()
+            for changelog in changelogs:
+                changelog.add(StateChange.VISUAL, envs_idx=envs_mask)
+
+    def reset(self, envs_idx: "IndexType | None") -> None:
+        """Restore the values some environments had as the scene was built.
+
+        A light attached to a link keeps following it.
+        """
+        if self._init_data is None or not self.lights_written:
+            return
+        is_full = envs_idx is None
+        envs_idx = self.sanitize_envs_idx(envs_idx)
+        data, init_data = self.data, self._init_data
+        written_idx = sorted(self.lights_written)
+        detached_idx = [i for i in written_idx if self.links[i] is None]
+        lights_idx, detached_lights_idx = (
+            torch.tensor(idx, dtype=gs.tc_int, device=gs.device) for idx in (written_idx, detached_idx)
+        )
+        for tensor, init_tensor, idx in (
+            (data.color, init_data.color, lights_idx),
+            (data.dimmer, init_data.dimmer, lights_idx),
+            (data.pos, init_data.pos, detached_lights_idx),
+            (data.quat, init_data.quat, detached_lights_idx),
+        ):
+            tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
+        for i in written_idx:
+            data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_idx)
+        # A reset of the whole scene leaves the lights as the scene was built, but for those on another link
+        if is_full:
+            self.lights_written.intersection_update(
+                i
+                for i in self._lights_relinked
+                if self.links[i] is not None or self.lights[i].desc.attachment is not None
+            )
+        self._invalidate()
 
 
 class Light(BuildableMixin, RBC):
-    """A light of the scene, in every environment, with a color and a dimmer per environment."""
+    """A light of the scene, in every environment, with a color, a dimmer and a pose per environment.
 
-    def __init__(self, options: LightOptions, patches: Sequence[LightPatch] = ()) -> None:
-        self._desc = LightDescription(options.model_copy(deep=True), list(patches))
+    Its setters run before and after the scene builds. A reset of the scene restores the values that each environment
+    had as the scene was built, except for the pose of a light attached to a link, which keeps following the link.
+    """
+
+    def __init__(self, array: LightArray, idx: int, desc: LightDescription) -> None:
+        self._array = array
+        self._idx = idx
+        # A copy, so that the options may serve another light once edited. Constructing it resolves the edits they went
+        # through since their own construction, such as an intensity given without its unit.
+        options = type(desc.options)(**dict(desc.options.model_copy(deep=True)))
+        self._desc = LightDescription(options, list(desc.patches), desc.attachment)
+
+    @property
+    def desc(self) -> LightDescription:
+        """The description of this light as the scene builds, which 'Scene.export' writes it as."""
+        return self._desc
 
     @property
     def options(self) -> LightOptions:
@@ -66,86 +352,293 @@ class Light(BuildableMixin, RBC):
         return self._desc.options
 
     @property
-    def desc(self) -> LightDescription:
-        """The description this light was created from, which 'Scene.export' writes it as."""
-        return self._desc
+    def is_attached(self) -> bool:
+        """Whether the light follows a link (see ``link.attach_light``)."""
+        if self._is_built:
+            return self._array.links[self._idx] is not None
+        return self._desc.attachment is not None
 
-    def build(self, n_envs: int) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Settle the color and the dimmer of the light in each parallel environment.
+    # ------------------------------------------------------------------------------------
+    # -------------------------------------- setters -------------------------------------
+    # ------------------------------------------------------------------------------------
 
-        Returns the color of the light in linear RGB and its dimmer, each with one row per environment, or a single row
-        in a scene without parallel environments.
+    def set_color(self, color: "FArrayType | Kelvin", envs_idx: "IndexType | None" = None) -> None:
         """
-        color = np.tile(self.options.rgb, (max(n_envs, 1), 1))
-        dimmer = np.full(max(n_envs, 1), self.options.dimmer)
-        for patch in self._desc.patches:
-            envs_idx = slice(None)
-            if patch.envs_idx is not None:
-                if n_envs == 0:
-                    gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
-                envs_idx = tensor_to_array(sanitize_index(patch.envs_idx, -1, n_envs, 0, "envs_idx"))
-                # 'sanitize_index' leaves the range to its caller
-                if ((envs_idx < 0) | (envs_idx >= n_envs)).any():
-                    gs.raise_exception(f"'envs_idx' out of range: {envs_idx.tolist()} for {n_envs} environments.")
-            if patch.color is not None:
-                color[envs_idx] = patch.color
-            else:
-                dimmer[envs_idx] = patch.dimmer
-        self._is_built = True
-        return color, dimmer
-
-    @gs.assert_unbuilt
-    def set_color(self, color: tuple[float, float, float] | Kelvin, envs_idx: "IndexType | None" = None) -> None:
-        """
-        Set the color of the light in some environments, before the scene builds.
+        Set the color of the light in some environments.
 
         Parameters
         ----------
-        color : tuple of float, shape (3,) | Kelvin
-            The color, as the option ``color`` of the light takes it.
+        color : array_like, shape (3,) or (len(envs_idx), 3) | Kelvin
+            The color in linear RGB, each channel in [0, 1], for all these environments or one per environment.
+            Alternatively, one temperature for all of them.
         envs_idx : None | int | array_like, optional
             The environments to set it in, every environment if None. A scene without parallel environments takes None
-            alone, which it checks as it builds. Defaults to None.
+            alone. Defaults to None.
         """
-        color = type(self.options)(color=color).rgb
-        if envs_idx is not None and not isinstance(envs_idx, slice):
-            # A copy, since the environments set before the scene builds outlive the call
-            envs_idx = np.array(tensor_to_array(envs_idx))
-        self._desc.patches.append(LightPatch(envs_idx, color=color))
-
-    @gs.assert_unbuilt
-    def set_dimmer(self, dimmer: float, envs_idx: "IndexType | None" = None) -> None:
-        """
-        Set the dimmer of the light in some environments, before the scene builds.
-
-        Parameters
-        ----------
-        dimmer : float
-            The factor scaling the intensity of the options, 0 to turn the light off and above 1 to brighten it.
-        envs_idx : None | int | array_like, optional
-            The environments to set it in, every environment if None. A scene without parallel environments takes None
-            alone, which it checks as it builds. Defaults to None.
-        """
-        dimmer = type(self.options)(dimmer=dimmer).dimmer
-        if envs_idx is not None and not isinstance(envs_idx, slice):
-            # See 'set_color'
-            envs_idx = np.array(tensor_to_array(envs_idx))
-        self._desc.patches.append(LightPatch(envs_idx, dimmer=dimmer))
-
-
-def build_lights(lights: Sequence[Light], n_envs: int) -> Lights:
-    """Build lights into the record that the renderers read."""
-    n_envs_, n_lights = max(n_envs, 1), len(lights)
-    color = np.empty((n_envs_, n_lights, 3), gs.np_float)
-    dimmer = np.empty((n_envs_, n_lights), gs.np_float)
-    pos = np.zeros((n_envs_, n_lights, 3), gs.np_float)
-    quat = np.empty((n_envs_, n_lights, 4), gs.np_float)
-    for i, light in enumerate(lights):
-        color[:, i], dimmer[:, i] = light.build(n_envs)
-        options = light.options
-        if isinstance(options, gs.lights.DirectionalLight):
-            quat[:, i] = gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir)))
+        color = _sanitize_vectors(color.rgb if isinstance(color, Kelvin) else color, 3, "color")
+        if not ((color >= 0.0) & (color <= 1.0)).all():
+            gs.raise_exception(f"Each channel of the color of a light must be in [0, 1], got {color.tolist()}.")
+        if self._is_built:
+            self._array.set_color(color, self._idx, envs_idx)
         else:
-            pos[:, i], quat[:, i] = options.pos, options.quat
-    return Lights(tuple(light.options for light in lights), color, dimmer, pos, quat)
+            self._add_patch(envs_idx, color=color)
+
+    def set_dimmer(self, dimmer: "float | FArrayType", envs_idx: "IndexType | None" = None) -> None:
+        """
+        Set the dimmer of the light in some environments.
+
+        Parameters
+        ----------
+        dimmer : float | array_like, shape (len(envs_idx),)
+            The factor scaling the intensity of the options, 0 to turn the light off and above 1 to brighten it, for all
+            these environments or one per environment.
+        envs_idx : None | int | array_like, optional
+            The environments to set it in (see 'set_color'). Defaults to None.
+        """
+        # A copy, since a value set before the scene builds outlives the call
+        dimmer = np.array(tensor_to_array(dimmer, dtype=gs.np_float))
+        if not ((dimmer >= 0.0) & (dimmer <= FLOAT32_MAX)).all():
+            gs.raise_exception(f"The dimmer of a light must be nonnegative and finite, got {dimmer.tolist()}.")
+        if self._is_built:
+            _check_radiance(self.options.emission, dimmer)
+            self._array.set_dimmer(dimmer, self._idx, envs_idx)
+        else:
+            # A later call may still lower the dimmer, which 'LightArray.build' checks
+            self._add_patch(envs_idx, dimmer=dimmer)
+
+    def set_pos(self, pos: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
+        """
+        Set the position of a point, a spot or an area light in some environments.
+
+        A light attached to a link refuses it, since the link drives its pose.
+
+        Parameters
+        ----------
+        pos : array_like, shape (3,) or (len(envs_idx), 3)
+            The position in the frame of the environment, for all these environments or one per environment.
+        envs_idx : None | int | array_like, optional
+            The environments to set it in (see 'set_color'). Defaults to None.
+        """
+        if isinstance(self.options, DirectionalLight):
+            gs.raise_exception("A directional light has no position. Orient it with 'set_dir'.")
+        self._check_detached()
+        pos = _sanitize_vectors(pos, 3, "pos")
+        if self._is_built:
+            self._array.set_pos(pos, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, pos=pos)
+
+    def set_quat(self, quat: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
+        """
+        Set the orientation of the light in some environments.
+
+        A light attached to a link refuses it, since the link drives its pose.
+
+        Parameters
+        ----------
+        quat : array_like, shape (4,) or (len(envs_idx), 4)
+            The orientation as a quaternion (w, x, y, z), the light pointing or, for a directional light, travelling
+            along the -z axis of its frame, for all these environments or one per environment.
+        envs_idx : None | int | array_like, optional
+            The environments to set it in (see 'set_color'). Defaults to None.
+        """
+        self._check_detached()
+        quat = _sanitize_vectors(quat, 4, "quat", is_direction=True)
+        if self._is_built:
+            self._array.set_quat(quat, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, quat=quat)
+
+    def set_dir(self, dir: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
+        """
+        Set the direction that a directional light travels in, in some environments.
+
+        A light attached to a link refuses it, since the link drives its direction.
+
+        Parameters
+        ----------
+        dir : array_like, shape (3,) or (len(envs_idx), 3)
+            The direction in the frame of the environment, for all these environments or one per environment.
+        envs_idx : None | int | array_like, optional
+            The environments to set it in (see 'set_color'). Defaults to None.
+        """
+        if not isinstance(self.options, DirectionalLight):
+            gs.raise_exception("'set_dir' orients a directional light alone. Use 'set_quat'.")
+        dir = _sanitize_vectors(dir, 3, "dir", is_direction=True)
+        self.set_quat(gu.R_to_quat(gu.z_up_to_R(-dir)), envs_idx)
+
+    def detach(self) -> None:
+        """
+        Detach the light from its link, in every environment.
+
+        The light keeps the pose it has in each environment. Before the scene builds, it stands where its options and
+        its setters place it instead. It has no effect on a light attached to no link.
+        """
+        if not self._is_built:
+            self._desc.attachment = None
+        elif self.is_attached:
+            self._array.set_link(self._idx, None)
+
+    def _attach(self, link: "KinematicLink", pos: "FArrayType | None", quat: "FArrayType | None") -> None:
+        """Attach the light to a link (see 'KinematicLink.attach_light')."""
+        if link.entity.solver not in self._array.solvers:
+            gs.raise_exception("The light and the link belong to different scenes.")
+        if self.is_attached:
+            gs.raise_exception("Light already attached to a link. Call 'light.detach()' first.")
+        if pos is None and quat is None:
+            pos, quat = _get_options_pose(self.options)
+        elif pos is not None and isinstance(self.options, DirectionalLight):
+            gs.raise_exception("A directional light has no position. Attach it with 'quat' alone.")
+        pos = gu.zero_pos() if pos is None else _sanitize_vectors(pos, 3, "pos")
+        quat = gu.identity_quat() if quat is None else _sanitize_vectors(quat, 4, "quat", is_direction=True)
+        if pos.ndim > 1 or quat.ndim > 1:
+            gs.raise_exception("A light is attached at the same pose in the frame of the link in every environment.")
+        if self._is_built:
+            self._array.set_link(self._idx, link, pos, quat)
+        else:
+            # Select the link by name rather than by index where its entity gives the name to no other link, since the
+            # name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
+            links_name = tuple(other.name for other in link.entity.links)
+            if links_name.count(link.name) == 1:
+                selector, links_name = gs.indices.Link.named(glob.escape(link.name)), None
+            else:
+                selector = gs.indices.Link.at(link.idx_local)
+            selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
+            self._desc.attachment = LightAttachment(selector, pos, quat, links_name)
+
+    def _add_patch(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
+        if envs_idx is not None and not isinstance(envs_idx, (slice, int)):
+            envs_idx = np.array(tensor_to_array(envs_idx))
+        self._desc.patches.append(LightPatch(envs_idx, **values))
+
+    def _check_detached(self) -> None:
+        if self.is_attached:
+            gs.raise_exception("The pose of a light attached to a link follows the link. Call 'light.detach()' first.")
+
+    # ------------------------------------------------------------------------------------
+    # -------------------------------------- getters -------------------------------------
+    # ------------------------------------------------------------------------------------
+
+    @gs.assert_built
+    def get_color(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """
+        Get the color of the light in linear RGB.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read, every environment if None. Defaults to None.
+
+        Returns
+        -------
+        color : torch.Tensor, shape (len(envs_idx), 3), or (3,) without parallel environments
+        """
+        return self._read(self._array.data.color, envs_idx)
+
+    @gs.assert_built
+    def get_dimmer(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """
+        Get the factor scaling the intensity of the light.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read, every environment if None. Defaults to None.
+
+        Returns
+        -------
+        dimmer : torch.Tensor, shape (len(envs_idx),), or () without parallel environments
+        """
+        return self._read(self._array.data.dimmer, envs_idx)
+
+    @gs.assert_built
+    def get_pos(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """
+        Get the position of a point, a spot or an area light in the frame of each environment.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read, every environment if None. Defaults to None.
+
+        Returns
+        -------
+        pos : torch.Tensor, shape (len(envs_idx), 3), or (3,) without parallel environments
+        """
+        if isinstance(self.options, DirectionalLight):
+            gs.raise_exception("A directional light has no position. Read its direction with 'get_dir'.")
+        self._array.refresh()
+        return self._read(self._array.data.pos, envs_idx)
+
+    @gs.assert_built
+    def get_quat(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """
+        Get the orientation of the light in the frame of each environment.
+
+        It is a quaternion (w, x, y, z) turning the -z axis onto the axis of the light, or onto the direction a
+        directional light travels in.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read, every environment if None. Defaults to None.
+
+        Returns
+        -------
+        quat : torch.Tensor, shape (len(envs_idx), 4), or (4,) without parallel environments
+        """
+        self._array.refresh()
+        return self._read(self._array.data.quat, envs_idx)
+
+    @gs.assert_built
+    def get_dir(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
+        """
+        Get the direction a directional light travels in, in the frame of each environment.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read, every environment if None. Defaults to None.
+
+        Returns
+        -------
+        dir : torch.Tensor, shape (len(envs_idx), 3), or (3,) without parallel environments
+        """
+        if not isinstance(self.options, DirectionalLight):
+            gs.raise_exception("'get_dir' reads the direction of a directional light alone. Use 'get_quat'.")
+        quat = self.get_quat(envs_idx)
+        return gu.transform_by_quat(quat.new_tensor((0.0, 0.0, -1.0)).expand((*quat.shape[:-1], 3)), quat)
+
+    def _read(self, array: torch.Tensor, envs_idx: "IndexType | None") -> torch.Tensor:
+        values = array[self._array.sanitize_envs_idx(envs_idx), self._idx]
+        return values[0] if self._array.n_envs == 0 else values
+
+
+def _get_options_pose(options: LightOptions) -> tuple[np.ndarray, np.ndarray]:
+    if isinstance(options, DirectionalLight):
+        return gu.zero_pos(), gu.R_to_quat(gu.z_up_to_R(-np.array(options.dir, dtype=gs.np_float)))
+    return np.array(options.pos, dtype=gs.np_float), np.array(options.quat, dtype=gs.np_float)
+
+
+def _check_radiance(emission: float, dimmer: np.ndarray) -> None:
+    # The renderers store the product in single precision, where the intensity alone may overflow.
+    # Negated, so that the undefined product of an infinite intensity with a dimmer of 0 raises too.
+    if not emission * float(dimmer.max(initial=0.0)) <= FLOAT32_MAX:
+        gs.raise_exception(
+            "The intensity of a light times its dimmer exceeds the largest value a renderer stores: "
+            f"{emission} * {dimmer.max()}."
+        )
+
+
+def _sanitize_vectors(values: "FArrayType", size: int, name: str, *, is_direction: bool = False) -> np.ndarray:
+    # A copy, since the values set before the scene builds outlive the call
+    values = np.array(tensor_to_array(values, dtype=gs.np_float))
+    if values.ndim not in (1, 2) or values.shape[-1] != size or not (np.abs(values) <= FLOAT32_MAX).all():
+        gs.raise_exception(
+            f"'{name}' must hold {size} finite numbers, or one row of them per environment, got {values.tolist()}."
+        )
+    if is_direction:
+        if (np.linalg.norm(values, axis=-1) < gs.EPS).any():
+            gs.raise_exception(f"'{name}' must be nonzero, got {values.tolist()}.")
+        values = gu.normalize(values)
+    return values

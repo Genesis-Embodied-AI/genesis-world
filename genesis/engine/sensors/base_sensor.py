@@ -16,6 +16,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
+from genesis.engine.entities.rigid_entity.rigid_link import group_links_by_solver
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
 from genesis.engine.solvers.base_solver import CheckpointMixin
 from genesis.engine.solvers.rigid.data import LinksState
@@ -56,7 +57,6 @@ if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
-    from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SystemCheckpoint
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
@@ -1705,20 +1705,13 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._check_envs_idx(envs_idx)
         self._fill_caches(envs_idx, self._reset_value)
 
-    def _sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
-        """Sanitize an environment selection into a 1-D device index tensor without reaching up to the simulator."""
-        if envs_idx is None:
-            return self._envs_idx
-        self._check_envs_idx(envs_idx)
-        return sanitize_index(envs_idx, -1, self.n_envs_, 0, "envs_idx")
-
     def _fill_qd_field(self, target: qd.Tensor, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
         """Fill a per-environment Quadrants field through its zero-copy view or a kernel."""
         if gs.use_zerocopy:
             view = qd_to_torch(target, transpose=True, copy=False)
             assign_indexed_tensor(view, indices_to_mask(envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_field_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1730,7 +1723,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             view = qd_to_torch(target, transpose=True, copy=False).transpose(0, 1)
             assign_indexed_tensor(view, indices_to_mask(None, envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_ring_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1906,7 +1899,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             items_idx_san = torch.tensor([idx % n_items], dtype=gs.tc_int, device=gs.device)
         else:
             items_idx_san = sanitize_index(items_idx, -1, n_items, 0, "sensors_idx")
-        return items_idx_san, self._sanitize_envs_idx(envs_idx), is_scalar_item
+        return items_idx_san, self.sanitize_envs_idx(envs_idx), is_scalar_item
 
     @staticmethod
     def _write_torch_field(
@@ -2055,14 +2048,6 @@ def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_stat
     return vel, ang
 
 
-class _SolverLinkGroup(NamedTuple):
-    """Sensors attached to one kinematic solver: solver-local link indices and sensor indices in the array."""
-
-    solver: "KinematicSolver"
-    links_idx: torch.Tensor
-    sensor_cols: torch.Tensor
-
-
 class LinkAttachedSensorArrayMixin:
     """Array of sensors attached to a link, holding their attachment links and pose offsets per environment."""
 
@@ -2136,21 +2121,7 @@ class KinematicSensorArrayMixin(LinkAttachedSensorArrayMixin):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        groups: dict["KinematicSolver", tuple[list[int], list[int]]] = {}
-        for i_s, sensor in enumerate(self._sensors):
-            link = sensor.link
-            if link is not None:
-                links_idx, sensor_cols = groups.setdefault(link.entity.solver, ([], []))
-                links_idx.append(sensor.link_idx)
-                sensor_cols.append(i_s)
-        self.solver_groups = [
-            _SolverLinkGroup(
-                solver=solver,
-                links_idx=torch.tensor(links_idx, dtype=gs.tc_int, device=gs.device),
-                sensor_cols=torch.tensor(sensor_cols, dtype=gs.tc_int, device=gs.device),
-            )
-            for solver, (links_idx, sensor_cols) in groups.items()
-        ]
+        self.solver_groups = group_links_by_solver([sensor.link for sensor in self._sensors])
 
 
 class RigidSensorArrayMixin(LinkAttachedSensorArrayMixin):

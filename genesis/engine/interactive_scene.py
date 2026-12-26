@@ -1,10 +1,10 @@
 import contextlib
+import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
-from genesis.engine.light import Light
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -242,6 +242,11 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
+        if scene._lights.lights_written:
+            gs.logger.warning(
+                f"{len(scene._lights.lights_written)} light(s) changed since the scene was built. The rebuild restores "
+                "them as they were at the build."
+            )
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -357,8 +362,18 @@ class InteractiveScene:
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 for light_desc in lights_desc:
-                    light = Light(light_desc.options, light_desc.patches)
-                    scene._lights.append(light)
+                    attachment = light_desc.attachment
+                    if attachment is not None:
+                        try:
+                            attachment.resolve(scene)
+                        except gs.GenesisException as e:
+                            gs.logger.warning(
+                                f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "
+                                f"detached from its link, which the edited scene does not identify: {e} Attach it "
+                                "again with 'link.attach_light'."
+                            )
+                            attachment = None
+                    light = scene._lights.add(dataclasses.replace(light_desc, attachment=attachment))
                     scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)

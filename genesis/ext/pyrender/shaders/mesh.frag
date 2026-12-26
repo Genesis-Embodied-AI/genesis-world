@@ -79,12 +79,11 @@ uniform CubeShadow point_lights[MAX_POINT_LIGHTS];
 #ifdef SPOT_LIGHT_SHADOWS
 uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 #endif
-// The lights of the scene, their intensity in each environment, and the lattice of the environments (see the layout of
-// the texels in 'JITRenderer.set_light')
+// The lights of the scene, their radiance and pose in each environment, and the lattice of the environments (see the
+// layout of the texels in 'JITRenderer.set_light')
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
-// the lights of the environment of each instance, and draws the shadow maps of the positioned lights where they stand
-// in this one, the first environment.
+// the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one.
 uniform int lights_row;
 // 1 in a pass drawing the environments side by side, which places the lights where each environment is drawn
 uniform float env_offset_scale;
@@ -384,54 +383,62 @@ void main()
     // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
     // under the directional lights, and the ambient light below it
     vec3 sky = ambient_light;
-    int n_lights = int(texelFetch(lights, 0).x);
+    ivec4 header = ivec4(texelFetch(lights, 0));
+    int n_lights = header.x;
     int row = env_offset_scale > 0.5 ? env_row : lights_row;
     // A primitive drawn as is in every environment, such as a floor that all of them share, takes the environment of
     // the cell of the lattice each fragment falls in, the first one for an empty cell.
     // See 'envs_lattice_texels' in jit_render.py.
     if (row < 0) {
-        int lattice_texel = int(texelFetch(lights, 0).y);
+        int lattice_texel = header.y;
         vec4 lattice_start_scale = texelFetch(lights, lattice_texel);
         ivec2 n_cells = ivec2(texelFetch(lights, lattice_texel + 1).xy);
         vec2 cell_coords = round((frag_position.xy - lattice_start_scale.xy) * lattice_start_scale.zw);
         ivec2 cell = clamp(ivec2(cell_coords), ivec2(0), n_cells - 1);
         row = max(int(texelFetch(lights, lattice_texel + 2 + cell.y * n_cells.x + cell.x).x), 0);
     }
-    int env_texel = 1 + 5 * n_lights + row * (n_lights + 1);
-    vec3 grid_offset = env_offset_scale * texelFetch(lights, env_texel).xyz;
+    int env_texel = 1 + 3 * n_lights + row * (1 + n_lights);
+    int poses_texel = header.z + row * header.w;
+    vec4 offset_shared_slots = texelFetch(lights, env_texel);
+    vec3 grid_offset = env_offset_scale * offset_shared_slots.xyz;
+    int shared_slots = int(offset_shared_slots.w + 0.5);
     for (int i = 0; i < n_lights; i++) {
-        int texel = 1 + 5 * i;
-        vec4 position_kind = texelFetch(lights, texel);
-        vec4 direction_inner = texelFetch(lights, texel + 1);
-        vec4 x_axis_outer = texelFetch(lights, texel + 2);
-        vec4 range_slot_shape_area = texelFetch(lights, texel + 3);
-        float range = range_slot_shape_area.x;
-        int shadow_slot = int(floor(range_slot_shape_area.y + 0.5));
-        int kind = int(position_kind.w + 0.5);
-        // The shadow maps of a positioned light are drawn from where it stands in the environment of 'lights_row'
-        if (kind != 0 && row != lights_row) {
+        int texel = 1 + 3 * i;
+        vec4 kind_inner_outer_range = texelFetch(lights, texel);
+        vec4 slot_shape_area = texelFetch(lights, texel + 1);
+        vec4 radiance_x_axis = texelFetch(lights, env_texel + 1 + i);
+        vec4 position_x_axis = texelFetch(lights, poses_texel + 2 * i);
+        vec4 direction_x_axis = texelFetch(lights, poses_texel + 2 * i + 1);
+        vec3 direction = direction_x_axis.xyz;
+        float range = kind_inner_outer_range.w;
+        int shadow_slot = int(floor(slot_shape_area.x + 0.5));
+        int kind = int(kind_inner_outer_range.x + 0.5);
+        // The shadow maps are drawn from where the light stands in the environment of 'lights_row', and hold for the
+        // environments sharing them alone
+        if (row != lights_row && shadow_slot >= 0 && (kind != 0 || (shared_slots >> shadow_slot & 1) == 0)) {
             shadow_slot = -1;
         }
-        vec3 position = kind == 0 ? position_kind.xyz : position_kind.xyz + grid_offset;
+        vec3 position = kind == 0 ? position_x_axis.xyz : position_x_axis.xyz + grid_offset;
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
-        vec3 radiance = texelFetch(lights, env_texel + 1 + i).xyz;
+        vec3 radiance = radiance_x_axis.xyz;
         // The direction toward the light
-        vec3 l = normalize(-1.0 * direction_inner.xyz);
+        vec3 l = normalize(-1.0 * direction);
         float dist = 0.0;
         if (kind == 0) {
-            sky += 0.5 * radiance * max(-direction_inner.z, 0.0) / PI;
+            sky += 0.5 * radiance * max(-direction.z, 0.0) / PI;
         } else if (kind == 3) {
             // An area light lights the point as a point light standing at the point of its shape facing it, with the
             // intensity of the shape seen from the point: its luminance times its area projected along the direction
             // to the point. Dividing by sqrt((d^2 + a^2) * (d^2 + b^2)) rather than the squared distance d^2, a and b
             // being the semi-axes of an ellipse of that area, keeps the irradiance below pi times the luminance, its
             // value next to an infinite emitting plane, and makes it exact on the axis of a disc or an ellipse.
-            vec3 z_axis = -direction_inner.xyz;
-            mat3 light_rot = mat3(x_axis_outer.xyz, cross(z_axis, x_axis_outer.xyz), z_axis);
+            vec3 z_axis = -direction;
+            vec3 x_axis = vec3(position_x_axis.w, direction_x_axis.w, radiance_x_axis.w);
+            mat3 light_rot = mat3(x_axis, cross(z_axis, x_axis), z_axis);
             vec3 p = transpose(light_rot) * (frag_position - position);
-            int shape = int(range_slot_shape_area.z + 0.5);
-            vec3 dims = texelFetch(lights, texel + 4).xyz;
+            int shape = int(slot_shape_area.y + 0.5);
+            vec3 dims = texelFetch(lights, texel + 2).xyz;
             vec3 closest = vec3(0.0);
             if (shape == 0) {
                 closest.xy = clamp(p.xy, -dims.xy, dims.xy);
@@ -452,7 +459,7 @@ void main()
             vec2 axes_sq;
             if (shape <= 1) {
                 float cos_u = max(-u.z, 0.0);
-                area_seen = range_slot_shape_area.w * cos_u;
+                area_seen = slot_shape_area.z * cos_u;
                 axes_sq = (shape == 0 ? 4.0 / PI : 1.0) * dims.xy * dims.xy * cos_u;
             } else if (shape == 2) {
                 area_seen = PI * dims.x * dims.y * dims.z * length(u / dims);
@@ -480,10 +487,10 @@ void main()
             }
             if (kind == 2) {
                 // The falloff across the cone, as glTF defines it
-                vec3 from_axis = l + direction_inner.xyz;
+                vec3 from_axis = l + direction;
                 float angle_sq = dot(from_axis, from_axis);
-                float inner = direction_inner.w;
-                float outer = x_axis_outer.w;
+                float inner = kind_inner_outer_range.y;
+                float outer = kind_inner_outer_range.z;
                 float falloff = angle_sq <= inner ? 1.0 : 0.0;
                 if (angle_sq > inner && angle_sq < outer) {
                     falloff = (outer - angle_sq) / (outer - inner);

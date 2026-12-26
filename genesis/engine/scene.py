@@ -10,7 +10,7 @@ import weakref
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, overload
 
 import numpy as np
@@ -25,7 +25,7 @@ from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.particle_entity import ParticleEntity
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightDescription, Lights, build_lights
+from genesis.engine.light import Light, LightArray, LightDescription, Lights
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -281,8 +281,9 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights = [Light(options.to_light()) for options in self.options.vis.lights or ()]
-        self._lights_data: Lights | None = None
+        self._lights = LightArray(self._sim.solvers)
+        for options in self.options.vis.lights or ():
+            self._lights.add(LightDescription(options.to_light()))
 
         # visualizer
         self._visualizer = Visualizer(
@@ -336,7 +337,7 @@ class Scene(BuildableMixin, RBC):
                 # simulator alive with the scene (see 'opt_in').
                 self._namespace = None
                 self._render_context = None
-                self._lights_data = None
+                self._lights = None
 
                 # Reference cycles leave the Quadrants arrays of the simulator to a later garbage collection, which
                 # aborts the process if it runs on a thread without their CUDA context, e.g. the viewer render thread.
@@ -644,13 +645,14 @@ class Scene(BuildableMixin, RBC):
         """
         Add a light to every environment of the scene, which the rasterizer draws.
 
-        The light stands at the same pose in every environment, and its handle sets its color and its dimmer per
-        environment before the scene builds. The rasterizer draws the lights in the interactive viewer, the cameras of
-        the scene and the rasterizer camera sensors. The interactive viewer and the cameras showing the environments
-        side by side draw the shadows of point, spot and area lights in the first rendered environment alone (see
-        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
+        The options give the light the same color, dimmer and pose in every environment. Its handle then sets each of
+        them per environment, before or after the scene builds, and ``link.attach_light(light)`` makes it follow a link.
 
-        The batch renderer takes lights of its own, which ``scene.add_light(pos, dir, ...)`` adds, returning no handle.
+        The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
+        sensors. The interactive viewer and the cameras showing the environments side by side leave shadows out of some
+        environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
+        The batch renderer requires each light to be the same in every environment, to stay as the build finds it, and to
+        be attached to no link.
 
         Parameters
         ----------
@@ -706,8 +708,7 @@ class Scene(BuildableMixin, RBC):
                 "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
                 "RayTracer."
             )
-        light = Light(options)
-        self._lights.append(light)
+        light = self._lights.add(LightDescription(options))
         self._desc.lights.append(light.desc)
         return light
 
@@ -1107,11 +1108,15 @@ class Scene(BuildableMixin, RBC):
                 self.envs_offset -= center
 
             # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
-            lights = self._lights
-            if not lights and self.options.vis.lights is None:
-                lights = [Light(DEFAULT_LIGHT)]
+            if not self._lights.lights and self.options.vis.lights is None:
+                self._lights.add(LightDescription(DEFAULT_LIGHT))
+            attachments = [light.desc.attachment for light in self._lights.lights]
             # Built before the simulator so camera sensors building with it can read the lights
-            self._lights_data = build_lights(lights, n_envs)
+            self._lights.build(
+                n_envs,
+                links=[None if attachment is None else attachment.resolve(self) for attachment in attachments],
+                invalidate=partial(self._sim.render_context.invalidate, (), change=StateChange.VISUAL),
+            )
 
             # The selectors resolved as the scene builds select among its entities
             with namespace(self._namespace), gs.indices.scope(self):
@@ -1143,6 +1148,7 @@ class Scene(BuildableMixin, RBC):
                         f"fail with: {e}"
                     )
                 self._reset(self._init_state)
+                self._lights.record_init()
 
                 # visualizer
                 gs.logger.info("Building visualizer...")
@@ -1167,7 +1173,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         state : SimState | None
             The state to reset the scene to. If None, the scene will be reset to its initial state.
-            A supplied state becomes the new initial state, including its warm starts and sensor readings.
+            A supplied state becomes the new initial state, including its warm starts and sensor readings. It holds
+            nothing about the lights, which return to their values at the build, those attached to a link following it.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -1180,6 +1187,7 @@ class Scene(BuildableMixin, RBC):
         if envs_idx is None:
             self._recorder_manager.record(self._sim.cur_step_global)
         self._recorder_manager.reset(envs_idx)
+        self._lights.reset(envs_idx)
         self._reset(self._init_state if state is None else state, envs_idx=envs_idx)
         if state is not None:
             self._init_state = state
@@ -1948,6 +1956,11 @@ class Scene(BuildableMixin, RBC):
                     for kind, count in sorted(kinds.items())
                 )
                 report(f"A scene holding {listing} {ending}")
+        if self._lights.lights_written:
+            gs.logger.warning(
+                f"{len(self._lights.lights_written)} light(s) changed since the scene was built. The file holds them "
+                "as they were at the build."
+            )
 
     def export(self, path: str | os.PathLike) -> None:
         """Write a portable copy of this scene to a file that anyone can open.
@@ -1972,6 +1985,7 @@ class Scene(BuildableMixin, RBC):
         - a callback Genesis calls at every step
         - a texture read from an HDR or EXR file
         - the visual vertices an entity was given at runtime
+        - what a light was given once the scene was built: its color, its dimmer, its pose or its link
 
         A recorder neither simulates nor draws, so it is left out without a warning.
 
@@ -2049,8 +2063,7 @@ class Scene(BuildableMixin, RBC):
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
         for light_desc in described.lights:
-            light = Light(light_desc.options, light_desc.patches)
-            scene._lights.append(light)
+            light = scene._lights.add(light_desc)
             scene._desc.lights.append(light.desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
@@ -2306,11 +2319,25 @@ class Scene(BuildableMixin, RBC):
         """All the sensors in the scene."""
         return self._sim.sensors
 
+    @property
+    def lights(self) -> list[Light]:
+        """All the lights in the scene.
+
+        They include those of ``VisOptions.lights`` and, once the scene is built, the default light of a scene without
+        any light of its own. The values they hold are read all at once with ``scene.get_lights()``.
+        """
+        return self._lights.lights
+
     def get_lights(self) -> Lights:
-        """Return the built lights of the scene."""
-        if self._lights_data is None:
+        """Return the built lights of the scene, those attached to a link where the link places them now.
+
+        A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
+        change logs of the record tell which lights changed, and in which environments (see 'Lights.changelogs').
+        """
+        if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        return self._lights_data
+        self._lights.refresh()
+        return self._lights.data
 
     @property
     def entity_names(self) -> tuple[str, ...]:
