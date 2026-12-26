@@ -418,7 +418,7 @@ def shell_to_particles(p_size=0.01, pos=(0.0, 0.0, 0.0), inner_radius=0.5, outer
     return positions[np.linalg.norm(positions, axis=-1) >= inner_radius] + pos
 
 
-def _particles_to_mesh_arrays(positions, radius, backend, pos_bounds=None):
+def _particles_to_mesh_arrays(positions, radius, backend):
     """Reconstruct particle positions into (vertices, faces, normals) host arrays, with normals None if uncomputed."""
     assert backend in ("levelset", "splashsurf", "surface_nets")
     if len(positions) == 0:
@@ -431,9 +431,7 @@ def _particles_to_mesh_arrays(positions, radius, backend, pos_bounds=None):
         drop_radius = drop_radius_scale * radius
 
         pts_t = torch.as_tensor(positions, dtype=gs.tc_float, device=gs.device).contiguous()
-        if pos_bounds is None:
-            b_vals = torch.cat((pts_t.amin(dim=0), pts_t.amax(dim=0))).tolist()
-            pos_bounds = (b_vals[:3], b_vals[3:])
+        pos_bounds = tensor_to_array(torch.stack((pts_t.amin(dim=0), pts_t.amax(dim=0))))
         isolated_t = surface_nets.isolated_particles(pts_t, diameter=2.0 * drop_radius, bounds=pos_bounds)
         n_drops = int(isolated_t.sum().item())
         if n_drops == len(pts_t):
@@ -459,9 +457,8 @@ def _particles_to_mesh_arrays(positions, radius, backend, pos_bounds=None):
             offsets = sphere_verts * drop_radius
             touches = np.zeros(n_drops, dtype=np.bool_)
             if len(verts_t) > 0:
-                in_box_t = (
-                    (drops_t >= verts_t.amin(dim=0) - drop_radius) & (drops_t <= verts_t.amax(dim=0) + drop_radius)
-                ).all(dim=1)
+                verts_lo, verts_hi = verts_t.amin(dim=0) - drop_radius, verts_t.amax(dim=0) + drop_radius
+                in_box_t = ((drops_t >= verts_lo) & (drops_t <= verts_hi)).all(dim=1)
                 in_box_idx_t = torch.nonzero(in_box_t, as_tuple=False)[:, 0]
                 if len(in_box_idx_t):
                     reach = (4.0 + sqrt(3.0)) * radius + drop_radius
@@ -501,9 +498,8 @@ def _particles_to_mesh_arrays(positions, radius, backend, pos_bounds=None):
                 vertices = np.concatenate((vertices.astype(gs.np_float, copy=False), free_verts))
                 faces = np.concatenate((faces, free_faces))
                 if normals is not None:
-                    free_normals = np.broadcast_to(
-                        sphere_verts.astype(normals.dtype, copy=False), (len(free), len(sphere_verts), 3)
-                    ).reshape((-1, 3))
+                    drop_normals = sphere_verts.astype(normals.dtype, copy=False)
+                    free_normals = np.broadcast_to(drop_normals, (len(free), len(drop_normals), 3)).reshape((-1, 3))
                     normals = np.concatenate((normals, free_normals))
         return vertices, faces, normals
 

@@ -1014,9 +1014,7 @@ def _build_sparse_blocks(
     return blk_coords, pair_bp, nbr_blk, n_density
 
 
-def isolated_particles(
-    points: torch.Tensor, diameter: float, bounds: tuple[list[float], list[float]] | None = None
-) -> torch.Tensor:
+def isolated_particles(points: torch.Tensor, diameter: float, bounds: np.ndarray | None = None) -> torch.Tensor:
     """Identify particles whose sphere of given diameter overlaps no other particle sphere.
 
     Parameters
@@ -1025,8 +1023,8 @@ def isolated_particles(
         Particle positions on the active simulation device.
     diameter : float
         Sphere diameter used to test overlap between particles.
-    bounds : tuple[list[float], list[float]] | None
-        Optional precomputed (lower, upper) coordinate bounds of the points. Defaults to None.
+    bounds : np.ndarray | None
+        Optional precomputed shape-(2, 3) (lower, upper) coordinate bounds of the points. Defaults to None.
 
     Returns
     -------
@@ -1041,12 +1039,10 @@ def isolated_particles(
     inv_d = 1.0 / diameter
     if bounds is not None:
         p_lo, p_hi = bounds
-        min_x, min_y, min_z = (math.floor(v * inv_d) - 1 for v in p_lo)
-        max_x, max_y, max_z = (math.floor(v * inv_d) + 1 for v in p_hi)
     else:
-        b_vals = torch.cat((pts.amin(dim=0), pts.amax(dim=0))).tolist()
-        min_x, min_y, min_z = (math.floor(v * inv_d) - 1 for v in b_vals[:3])
-        max_x, max_y, max_z = (math.floor(v * inv_d) + 1 for v in b_vals[3:])
+        p_lo, p_hi = tensor_to_array(torch.stack((pts.amin(dim=0), pts.amax(dim=0))))
+    min_x, min_y, min_z = (math.floor(v * inv_d) - 1 for v in p_lo)
+    max_x, max_y, max_z = (math.floor(v * inv_d) + 1 for v in p_hi)
     sx, sy, sz = max_x - min_x + 1, max_y - min_y + 1, max_z - min_z + 1
     is_isolated = torch.empty(n_pts, dtype=gs.tc_int, device=device)
     if sx <= 256 and sy <= 256 and sz <= 256 and sx * sy * sz <= 262144:
@@ -1087,7 +1083,7 @@ def isolated_particles(
 
 
 def surface_nets(
-    points: torch.Tensor, radius: float, bounds: tuple[list[float], list[float]] | None = None
+    points: torch.Tensor, radius: float, bounds: np.ndarray | None = None
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Reconstruct triangulated surface-net vertices, faces, and smooth vertex normals.
 
@@ -1097,8 +1093,8 @@ def surface_nets(
         Liquid particle positions on the active simulation device.
     radius : float
         Particle radius setting the lattice spacing of the surface net.
-    bounds : tuple[list[float], list[float]] | None
-        Optional precomputed (lower, upper) coordinate bounds of the points. Defaults to None.
+    bounds : np.ndarray | None
+        Optional precomputed shape-(2, 3) (lower, upper) coordinate bounds of the points. Defaults to None.
 
     Returns
     -------
@@ -1125,9 +1121,9 @@ def surface_nets(
         if sx > 64 or sy > 64 or sz > 64 or sx * sy * sz > 65536:
             bounds = None
     if bounds is None:
-        b_vals = torch.cat((pts.amin(dim=0), pts.amax(dim=0))).tolist()
-        min_x, min_y, min_z = (((math.floor(v) - 3) >> 4) - 1 for v in b_vals[:3])
-        max_x, max_y, max_z = ((math.floor(v) + 4) >> 4 for v in b_vals[3:])
+        p_lo, p_hi = tensor_to_array(torch.stack((pts.amin(dim=0), pts.amax(dim=0))))
+        min_x, min_y, min_z = (((math.floor(v) - 3) >> 4) - 1 for v in p_lo)
+        max_x, max_y, max_z = ((math.floor(v) + 4) >> 4 for v in p_hi)
         sx, sy, sz = max_x - min_x + 1, max_y - min_y + 1, max_z - min_z + 1
     n_grid_slots = sx * sy * sz
     is_dense = sx <= 64 and sy <= 64 and sz <= 64 and n_grid_slots <= 65536

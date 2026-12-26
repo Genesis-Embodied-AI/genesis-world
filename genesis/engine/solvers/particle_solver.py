@@ -536,23 +536,13 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         particles_is_kept = torch.logical_and(points.is_active, particles_n_clamped_axes < 2)
         # The particles kept in every environment are selected on the device. For surface_nets keep them on device and
         # copy only the reconstructed surface back to the host.
-        pos_bounds_envs: list[tuple[list[float], list[float]] | None] | None = None
+        envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
         if solver.options.vis.recon_backend == "surface_nets":
-            if points.pos.shape[1] > 0:
-                envs_stats = torch.cat(
-                    (points.pos.amin(dim=1), points.pos.amax(dim=1), particles_is_kept.sum(dim=-1, keepdim=True)),
-                    dim=-1,
-                ).tolist()
-                n_particles = points.pos.shape[1]
-                if all(int(row[6]) == n_particles for row in envs_stats):
-                    particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(len(envs_stats)))
-                    pos_bounds_envs = [(row[:3], row[3:6]) for row in envs_stats]
-                else:
-                    particles_pos_envs = torch.split(points.pos[particles_is_kept], [int(row[6]) for row in envs_stats])
-            else:
+            if (envs_n_kept == points.pos.shape[1]).all():
                 particles_pos_envs = tuple(points.pos[i_b_] for i_b_ in range(points.pos.shape[0]))
+            else:
+                particles_pos_envs = torch.split(points.pos[particles_is_kept], envs_n_kept.tolist())
         else:
-            envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
             particles_pos = tensor_to_array(points.pos[particles_is_kept])
             particles_pos_envs = np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])
         meshes = []
@@ -561,7 +551,6 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                 positions=positions,
                 radius=solver.particle_radius,
                 backend=solver.options.vis.recon_backend,
-                pos_bounds=None if pos_bounds_envs is None else pos_bounds_envs[i_b_],
             )
             env_idx = points.envs_idx[i_b_ : i_b_ + 1]
             # The surface is reconstructed on the host, where the renderers drawing it read its vertices, so that its
