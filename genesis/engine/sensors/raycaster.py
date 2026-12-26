@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import numpy as np
 import torch
@@ -30,7 +30,7 @@ from genesis.utils.raycast_qd import (
 from .base_sensor import (
     FieldSpec,
     KinematicSensorArrayMixin,
-    LinkPoseSensorMixin,
+    OffsettableSensorMixin,
     OptionsT,
     ScalarFieldPipelineState,
     ScalarImperfectionData,
@@ -222,6 +222,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
     """Array of all raycaster sensors of one type."""
 
     is_checkpointable: bool = True
+    _has_pose_offsets: ClassVar[bool] = True
 
     def _build_field_storage(self):
         points_layout, dist_layout = self._intermediate_layouts
@@ -260,6 +261,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         rays_dir = torch.cat([s.options.pattern.ray_dirs.reshape(-1, 3) for s in self._sensors], dim=0)
         ray_starts = np.array([sl.start for sl in dist_layout.sensor_slices], dtype=gs.np_int)
         point_starts = np.array([-1 if sl is None else sl.start for sl in points_layout.sensor_slices], dtype=gs.np_int)
+        min_ranges = np.array([sensor.options.min_range for sensor in self._sensors], dtype=gs.np_float)
         max_ranges = np.array([sensor.options.max_range for sensor in self._sensors], dtype=gs.np_float)
         no_hit_values = np.array([sensor.options.no_hit_value for sensor in self._sensors], dtype=gs.np_float)
         return_world = np.array([sensor.options.return_world_frame for sensor in self._sensors], dtype=gs.np_bool)
@@ -268,6 +270,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         qd_from_torch(self.raycaster_info.rays_dir, rays_dir)
         self.raycaster_info.sensors_ray_start.from_numpy(ray_starts)
         self.raycaster_info.sensors_point_start.from_numpy(point_starts)
+        self.raycaster_info.sensors_min_range.from_numpy(min_ranges)
         self.raycaster_info.sensors_max_range.from_numpy(max_ranges)
         self.raycaster_info.sensors_no_hit_value.from_numpy(no_hit_values)
         self.raycaster_info.sensors_return_world_frame.from_numpy(return_world)
@@ -528,7 +531,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         return markers
 
 
-class RaycasterSensor(LinkPoseSensorMixin, SimpleSensor[RaycasterOptions, RaycasterSensorArray]):
+class RaycasterSensor(OffsettableSensorMixin, SimpleSensor[RaycasterOptions, RaycasterSensorArray]):
     """Handle of a raycaster sensor."""
 
     @gs.assert_built

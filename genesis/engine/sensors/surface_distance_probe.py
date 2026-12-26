@@ -370,7 +370,7 @@ class SurfaceDistanceProbeSensorArray(
             torch.mps.synchronize()
 
     def step(self) -> None:
-        if type(self) is SurfaceDistanceProbeSensorArray and self._can_use_qd_graph and not self.has_any_dead_taxel:
+        if type(self) is SurfaceDistanceProbeSensorArray and self._can_use_qd_graph:
             _kernel_surface_distance_step_graph(
                 self._rng_seed,
                 self._tl_depth,

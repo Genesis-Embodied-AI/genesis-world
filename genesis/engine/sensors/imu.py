@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from enum import IntEnum
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 import torch
 
@@ -19,6 +19,7 @@ from genesis.utils.misc import qd_from_torch, qd_to_torch
 from .base_sensor import (
     SENSORS,
     FieldSpec,
+    OffsettableSensorMixin,
     RigidSensorArrayMixin,
     RigidSensorMixin,
     Sensor,
@@ -290,6 +291,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
     """Array of all IMU sensors in the scene."""
 
     is_checkpointable: bool = True
+    _has_pose_offsets: ClassVar[bool] = True
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -519,7 +521,7 @@ class IMUSensorArray(RigidSensorArrayMixin, SimpleSensorArray[IMUOptions, IMURet
         return markers
 
 
-class IMUSensor(RigidSensorMixin, SimpleSensor[IMUOptions, IMUSensorArray]):
+class IMUSensor(OffsettableSensorMixin, RigidSensorMixin, SimpleSensor[IMUOptions, IMUSensorArray]):
     """Handle of an IMU sensor."""
 
     @gs.assert_built
