@@ -353,7 +353,8 @@ class KinematicLink(BuildableMixin, RBC):
         Attach a light of the scene to this link, which it follows from then on in every environment.
 
         The light keeps following the link through a reset of the scene, until ``light.detach()``. The frame of the link
-        is the one that ``link.get_pos(relative=False)`` and ``link.get_quat(relative=False)`` report.
+        is the one that ``link.get_pos(relative=False)`` and ``link.get_quat(relative=False)`` report. Before the scene
+        builds, the name of the link must be unique in its entity.
 
         Parameters
         ----------

@@ -64,7 +64,7 @@ class LightAttachment:
         with gs.indices.scope(scene):
             links = self.link.resolve()
         if len(links) != 1:
-            gs.raise_exception(f"A light is attached to one link, and {len(links)} links match its selector.")
+            gs.raise_exception(f"Expected one link to attach the light to, but {len(links)} match its selector.")
         return links[0]
 
 
@@ -513,11 +513,15 @@ class Light(BuildableMixin, RBC):
         if self._is_built:
             self._array.set_frame(self._idx, _LinkFrame(link, pos, quat))
         else:
-            # The name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
-            if [other.name for other in link.entity.links].count(link.name) == 1:
-                selector = gs.indices.Link.named(glob.escape(link.name))
-            else:
-                selector = gs.indices.Link.at(link.idx_local)
+            # Select the link by name rather than by index, since the name outlives an edit of the entity that renumbers
+            # its links (see 'InteractiveScene.rebuild')
+            n_matches = [other.name for other in link.entity.links].count(link.name)
+            if n_matches != 1:
+                gs.raise_exception(
+                    f"Expected one link to attach the light to, but {n_matches} links of entity '{link.entity.name}' "
+                    f"are named '{link.name}'. Give the link a name of its own."
+                )
+            selector = gs.indices.Link.named(glob.escape(link.name))
             selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
             self._desc.attachment = LightAttachment(selector, pos, quat)
 

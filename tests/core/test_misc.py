@@ -119,7 +119,7 @@ def test_rebuild_cache_persistence():
 
 
 @pytest.fixture
-def unnamed_bodies_chain():
+def chain_with_tip():
     mjcf = ET.Element("mujoco")
     body = ET.SubElement(mjcf, "worldbody")
     for _ in range(3):
@@ -132,7 +132,7 @@ def unnamed_bodies_chain():
 
 @pytest.mark.required
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
+def test_interactive_scene_rebuild(chain_with_tip, show_viewer, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -220,7 +220,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
     child_c.attach(parent_c, parent_c.base_link.name)
     linkage = scene.add_entity(
         morph=gs.morphs.MJCF(
-            file=ET.tostring(unnamed_bodies_chain, encoding="unicode"),
+            file=ET.tostring(chain_with_tip, encoding="unicode"),
             pos=(0.0, 4.0, 0.5),
         ),
         name="linkage",
@@ -231,16 +231,9 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
             dimmer=0.0,
         ),
     )
-    linkage.links[1].attach_light(lamp, pos=(0.0, 0.0, 0.1))
-    tip_lamp = scene.add_light(
-        gs.lights.PointLight(
-            intensity=1.0,
-            dimmer=0.0,
-        ),
-    )
-    linkage.get_link("tip[0]").attach_light(tip_lamp)
+    linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
     scene.build()
-    assert_allclose(lamp.get_pos(), (0.3, 4.0, 0.6), tol=tol)
+    assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
     scene.step()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
@@ -262,7 +255,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
         scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
         tol=tol,
     )
-    assert_allclose(scene.get_lights().pos[0, 2], (0.3, 4.0, 0.6), tol=tol)
+    assert_allclose(scene.get_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
     rgb = scene.sensors[0].read().rgb
     assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
@@ -299,7 +292,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
     post = ET.Element("body", pos="0 0.5 0")
     ET.SubElement(post, "geom", type="box", size="0.05 0.05 0.05")
-    unnamed_bodies_chain.find("worldbody").insert(0, post)
+    chain_with_tip.find("worldbody").insert(0, post)
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -315,7 +308,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
             },
             "linkage": {
                 "morph": gs.morphs.MJCF(
-                    file=ET.tostring(unnamed_bodies_chain, encoding="unicode"),
+                    file=ET.tostring(chain_with_tip, encoding="unicode"),
                     pos=(0.0, 4.0, 0.5),
                 ),
             },
@@ -336,7 +329,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
     ]
     # The light of the removed parent_b stands where its options place it
     assert_allclose(scene.get_lights().pos[0, 1], (0.0, 0.0, 0.2), tol=tol)
-    assert_allclose(scene.get_lights().pos[0, 3], (0.9, 4.0, 0.5), tol=tol)
+    assert_allclose(scene.get_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")
