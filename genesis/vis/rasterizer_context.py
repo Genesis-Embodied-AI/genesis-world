@@ -11,7 +11,6 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
-from genesis.engine.light import LightsChange
 from genesis.engine.render_context import (
     Arrows,
     CircularArrows,
@@ -199,9 +198,9 @@ class RasterizerContext(BuildableMixin):
         self._t = -1
 
         # nodes
-        # The node of each light of the scene, and whether a light changed since the latest sync (see 'update')
+        # The node of each light of the scene, and the tracker of its changes since the latest sync (see 'update')
         self._lights_node: list["pyrender.Node"] = []
-        self._is_lights_stale = False
+        self._lights_tracker: list[Tracker] = []
         self.world_frame_node = None
         self.frustum_nodes = dict()  # nodes camera frustums
         # The nodes drawing each shape of the render context, and the rows of the shapes of each selection of
@@ -1046,10 +1045,10 @@ class RasterizerContext(BuildableMixin):
 
             self._sync_shapes()
 
-            # The read moves the lights attached to a link, which makes them stale
+            # The read moves the lights attached to a link, which their trackers report.
+            # Every tracker is pulled, so that none reports the same change at the next update.
             lights = self.scene.get_lights()
-            if self._is_lights_stale:
-                self._is_lights_stale = False
+            if any([tracker.pull() is not None for tracker in self._lights_tracker]):
                 for node, values in zip(self._lights_node, self._get_lights_values(lights)):
                     node.light.color, node.light.intensity, node.light.poses = values
                 self._scene.bump_lights_revision()
@@ -1060,7 +1059,7 @@ class RasterizerContext(BuildableMixin):
 
     def add_lights(self, lights):
         """Draw the lights of a record in the rendered environments, and follow their changes (see ``Lights``)."""
-        for options, values in zip(lights.options, self._get_lights_values(lights)):
+        for options, changelog, values in zip(lights.options, lights.changelogs, self._get_lights_values(lights)):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
             if isinstance(options, gs.lights.DirectionalLight):
@@ -1076,11 +1075,7 @@ class RasterizerContext(BuildableMixin):
                 light = pyrender.AreaLight(*values, shape_type, dimensions, options.shape.area, options.range)
             light.enable_shadows = options.enable_shadows
             self._lights_node.append(self.add_node(light))
-
-        def on_change(change: LightsChange) -> None:
-            self._is_lights_stale = True
-
-        self.scene.subscribe_lights(on_change)
+            self._lights_tracker.append(changelog.track(StateChange.VISUAL))
 
     def _get_lights_values(self, lights):
         """Return the color, the radiance and the pose of each light in the rendered environments."""

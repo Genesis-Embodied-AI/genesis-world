@@ -11,7 +11,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.state_change import StateChange, Tracker
+from genesis.engine.state_change import ChangeLog, StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import (
@@ -82,8 +82,8 @@ class LightDescription:
 class Lights(NamedTuple):
     """The lights of a scene, in every environment, which each renderer converts into what it draws.
 
-    The tensors stay the same objects for the life of the scene, and their values change in place (see
-    'Scene.subscribe_lights'). They have one row without parallel environments.
+    The tensors stay the same objects for the life of the scene, and their values change in place (see 'changelogs').
+    They have one row without parallel environments.
     """
 
     options: tuple[LightOptions, ...]
@@ -99,15 +99,11 @@ class Lights(NamedTuple):
     The orientation of each light in each environment, as a quaternion (w, x, y, z) turning the -z axis onto the axis
     of the light, or onto the direction a directional light travels in.
     """
-
-
-class LightsChange(NamedTuple):
-    """The lights and the environments that a change may have modified (see 'Scene.subscribe_lights')."""
-
-    lights_idx: torch.Tensor
-    """The indices of the lights that may have changed."""
-    envs_idx: torch.Tensor
-    """The indices of the environments that any of these lights may have changed in."""
+    changelogs: tuple[ChangeLog, ...]
+    """
+    The changes of the values of each light, all of the category 'StateChange.VISUAL'. A renderer tracks the lights it
+    draws, and pulls each tracker after 'Scene.get_lights', which records the motion of the lights attached to a link.
+    """
 
 
 class _LinkFrame(NamedTuple):
@@ -125,6 +121,7 @@ class _Followers(NamedTuple):
     tracker: Tracker
     links_idx: torch.Tensor
     lights_idx: torch.Tensor
+    changelogs: tuple[ChangeLog, ...]
     pos: torch.Tensor
     """The position of each light in the frame of its link."""
     quat: torch.Tensor
@@ -148,8 +145,6 @@ class LightArray:
         self.data: Lights | None = None
         # The link each light follows once the lights are built, None for a light standing in the world
         self.frames: list[_LinkFrame | None] = []
-        # The functions called back after a change of the data (see 'Scene.subscribe_lights')
-        self.subscribers: list[Callable[[LightsChange], None]] = []
         # The lights given values or a link since the scene was built, which a file leaves out and 'BatchRenderer' does
         # not draw. Resetting every environment at once restores the values, not the link.
         self.lights_written: set[int] = set()
@@ -188,7 +183,14 @@ class LightArray:
             torch.zeros((*shape, *value_shape), dtype=gs.tc_float, device=gs.device)
             for value_shape in ((3,), (), (3,), (4,))
         )
-        self.data = Lights(tuple(light.options for light in self.lights), color, dimmer, pos, quat)
+        self.data = Lights(
+            tuple(light.options for light in self.lights),
+            color,
+            dimmer,
+            pos,
+            quat,
+            tuple(ChangeLog(shape[0]) for _ in self.lights),
+        )
         for i, light in enumerate(self.lights):
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
@@ -238,7 +240,7 @@ class LightArray:
         pos: np.ndarray | None = None,
         quat: np.ndarray | None = None,
     ) -> None:
-        """Write the values given to a light (see 'LightPatch') and call back the subscribers."""
+        """Write the values given to a light (see 'LightPatch')."""
         if dimmer is not None:
             # The renderers store the product in single precision, where the intensity alone may overflow
             emission = self.lights[light_idx].options.emission
@@ -260,7 +262,7 @@ class LightArray:
                 rows = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *tensor.shape[2:]), ("envs_idx",))
                 assign_indexed_tensor(tensor, (envs_idx, light_idx), rows)
         self.lights_written.add(light_idx)
-        self._notify(torch.tensor([light_idx], dtype=gs.tc_int, device=gs.device), envs_idx)
+        data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
         if self._invalidate is not None:
             self._invalidate()
 
@@ -276,7 +278,7 @@ class LightArray:
             self._invalidate()
 
     def refresh(self) -> None:
-        """Move the lights attached to a link where it stands, and call back the subscribers.
+        """Move the lights attached to a link where it stands.
 
         The lights following the links of a solver count as changed after every step and every setter placing links,
         whichever links moved.
@@ -299,6 +301,7 @@ class LightArray:
                         solver.changelog.track(StateChange.GEOMETRY),
                         torch.tensor([frame.link.idx for frame in frames], dtype=gs.tc_int, device=gs.device),
                         torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device),
+                        tuple(self.data.changelogs[i] for i in lights_idx),
                         # A file written in double precision holds poses of that precision
                         torch.as_tensor(np.stack([frame.pos for frame in frames]), dtype=gs.tc_float, device=gs.device),
                         torch.as_tensor(
@@ -312,16 +315,14 @@ class LightArray:
             record = followers.tracker.pull()
             if record is None:
                 continue
-            envs_idx = self.sanitize_envs_idx(None) if record.envs is None else torch.where(record.envs)[0]
-            if not len(envs_idx):
-                continue
             with torch.no_grad():
                 links_pos = followers.solver.get_links_pos(followers.links_idx, relative=False)
                 links_quat = followers.solver.get_links_quat(followers.links_idx, relative=False)
                 pos, quat = gu.transform_pos_quat_by_trans_quat(followers.pos, followers.quat, links_pos, links_quat)
                 self.data.pos[:, followers.positioned_lights_idx] = pos[..., followers.positioned_rows, :]
                 self.data.quat[:, followers.lights_idx] = quat
-            self._notify(followers.lights_idx, envs_idx)
+            for changelog in followers.changelogs:
+                changelog.add(StateChange.VISUAL, envs_idx=record.envs)
 
     def reset(self, envs_idx: "IndexType | None") -> None:
         """Restore the values some environments had as the scene was built.
@@ -346,13 +347,9 @@ class LightArray:
             tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
         if len(torch.unique(envs_idx)) == len(data.dimmer):
             self.lights_written = {i for i in written_idx if self.frames[i] is not self._init_frames[i]}
-        self._notify(lights_idx, envs_idx)
+        for i in written_idx:
+            data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_idx)
         self._invalidate()
-
-    def _notify(self, lights_idx: torch.Tensor, envs_idx: torch.Tensor) -> None:
-        change = LightsChange(lights_idx, envs_idx)
-        for subscriber in self.subscribers:
-            subscriber(change)
 
 
 class Light(BuildableMixin, RBC):

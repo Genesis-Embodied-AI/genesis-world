@@ -11,6 +11,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import StateChange
 from genesis.ext.pyrender import OffscreenRenderer, Primitive
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
@@ -2634,11 +2635,13 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     # The sun turns around and lowers in environment 1 alone. An image of the grid shows the shadows of the environments
     # where it shines as in the first one.
     lights = scene.get_lights()
-    changes = []
-    scene.subscribe_lights(changes.append)
+    trackers = [changelog.track(StateChange.VISUAL) for changelog in lights.changelogs]
+    for tracker in trackers:
+        tracker.pull()
     sun.set_dir((-2.0, 0.0, -1.0), envs_idx=[-3])
-    assert_equal(changes[-1].lights_idx, [0])
-    assert_equal(changes[-1].envs_idx, [1])
+    records = [tracker.pull() for tracker in trackers]
+    assert [i for i, record in enumerate(records) if record is not None] == [0]
+    assert_equal(records[0].envs, [False, True, False, False])
     assert_allclose(sun.get_dir()[:, 0], np.sqrt((0.5, 0.8, 0.5, 0.5)) * (1.0, -1.0, 1.0, 1.0), tol=tol)
     rgb = cam.render()[0]
     images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
@@ -2680,10 +2683,11 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     with pytest.raises(gs.GenesisException):
         bulb.set_pos((0.0, 0.0, 1.0))
     cam.render()
-    changes.clear()
+    for tracker in trackers:
+        tracker.pull()
     box.set_pos([[box_x, 0.0, 0.1] for box_x in BOX_X])
     rgb = cam.render()[0]
-    assert_equal(changes[0].lights_idx, [1, 4])
+    assert [i for i, tracker in enumerate(trackers) if tracker.pull() is not None] == [1, 4]
     assert_allclose(lights.pos[:, 1, 0], BOX_X, tol=tol)
     # Two patches free of the box in every environment
     is_right = (x > 0.12) & (x < 0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
@@ -2732,10 +2736,11 @@ def test_light_runtime_changes(split_envs, renderer, show_viewer, tol):
     # A reset restores the lights of the environments it covers, but for the link that a light follows
     box.base_link.attach_light(spot, pos=(0.0, 0.0, 0.5))
     cam.render()
-    changes.clear()
+    for tracker in trackers:
+        tracker.pull()
     scene.step()
     cam.render()
-    assert_equal([change.lights_idx.tolist() for change in changes], [[2, 4]])
+    assert [i for i, tracker in enumerate(trackers) if tracker.pull() is not None] == [2, 4]
     scene.reset(envs_idx=[0, 0])
     assert_allclose(sun.get_dimmer(), (1.0, 0.0, 0.0, 0.0), tol=tol)
     assert_allclose(bulb.get_color(), ((1.0, 1.0, 1.0),) * N_ENVS, tol=tol)

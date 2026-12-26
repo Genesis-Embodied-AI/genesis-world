@@ -25,7 +25,7 @@ from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.particle_entity import ParticleEntity
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightArray, LightDescription, Lights, LightsChange
+from genesis.engine.light import Light, LightArray, LightDescription, Lights
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -337,7 +337,6 @@ class Scene(BuildableMixin, RBC):
                 # simulator alive with the scene (see 'opt_in').
                 self._namespace = None
                 self._render_context = None
-                self._lights.subscribers.clear()
                 self._lights = None
 
                 # Reference cycles leave the Quadrants arrays of the simulator to a later garbage collection, which
@@ -2321,28 +2320,13 @@ class Scene(BuildableMixin, RBC):
     def get_lights(self) -> Lights:
         """Return the built lights of the scene, those attached to a link standing where their link does.
 
-        A renderer calls it before each render. The lights attached to a link take its latest pose then, which calls
-        back the subscribers (see 'subscribe_lights').
+        A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
+        change logs of the record tell which lights changed, and in which environments (see 'Lights.changelogs').
         """
         if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")
         self._lights.refresh()
         return self._lights.data
-
-    def subscribe_lights(self, on_change: Callable[[LightsChange], None]) -> None:
-        """Call a function back after each change of the lights, until the scene is destroyed.
-
-        A setter, an attachment and the reset of a light that changed since the scene was built call it at once. The
-        motion of the links calls it at the next read of the lights (see 'get_lights').
-
-        Parameters
-        ----------
-        on_change : Callable[[LightsChange], None]
-            The function, which takes the lights and the environments that may have changed.
-        """
-        if self._lights is None or self._lights.data is None:
-            gs.raise_exception("The lights exist from the build of the scene until its destruction.")
-        self._lights.subscribers.append(on_change)
 
     @property
     def entity_names(self) -> tuple[str, ...]:

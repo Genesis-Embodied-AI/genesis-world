@@ -330,7 +330,9 @@ class BatchRenderer(BuildableMixin, RBC):
             self._lights.extend(scene_br._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
             scene_lights = scene.get_lights()
-            colors, dimmers, positions, quats = map(tensor_to_array, scene_lights[1:])
+            colors, dimmers, positions, quats = map(
+                tensor_to_array, (scene_lights.color, scene_lights.dimmer, scene_lights.pos, scene_lights.quat)
+            )
             for i, (light, options) in enumerate(zip(scene._lights.lights, scene_lights.options)):
                 if light.is_attached:
                     gs.raise_exception("BatchRenderer does not support a light attached to a link.")
