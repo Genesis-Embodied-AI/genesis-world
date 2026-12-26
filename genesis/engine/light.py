@@ -19,6 +19,7 @@ from genesis.utils.misc import (
     BuildableMixin,
     assign_indexed_tensor,
     broadcast_tensor,
+    sanitize_index_sequence,
     tensor_to_array,
 )
 
@@ -172,6 +173,15 @@ class LightArray(BatchedMixin):
                 self._offsets_quat[i] = torch.as_tensor(attachment.quat, dtype=gs.tc_float, device=gs.device)
             light._is_built = True
         self._invalidate = invalidate
+
+    def _check_envs_idx(self, envs_idx: "IndexType | None") -> None:
+        super()._check_envs_idx(envs_idx)
+        # 'sanitize_index' leaves the range to its caller.
+        # A tensor stays unchecked, since reading it may synchronize the device.
+        if isinstance(envs_idx, (list, tuple, range, np.ndarray)):
+            indices = torch.as_tensor(sanitize_index_sequence(envs_idx), device="cpu")
+            if indices.dtype != torch.bool and ((indices < -self.n_envs) | (indices >= self.n_envs)).any():
+                gs.raise_exception(f"'envs_idx' out of range: {envs_idx} for {self.n_envs} environments.")
 
     def record_init(self) -> None:
         """Record the values of the lights, which a reset restores from then on."""
