@@ -889,7 +889,9 @@ def kernel_extract_smooth_triangulate(
         agree1 = (m0x * m1x + m0y * m1y + m0z * m1z) / norm1
 
         i_f = 2 * i_q
-        if agree1 > agree0:
+        # Both diagonals of a flat or symmetric quad are equivalent. Without a margin, the rounding of the density, which
+        # depends on the order the threads sum the particles in, would pick one and change the shading at every redraw.
+        if agree1 > agree0 + 1e-3:
             faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = v0, va, vb
             faces[i_f + 1, 0], faces[i_f + 1, 1], faces[i_f + 1, 2] = va, v2, vb
             for i_corner in qd.static((0, 1, 2)):
