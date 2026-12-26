@@ -57,6 +57,8 @@ class TemperatureGridInfo(Data, kind=DataKind.CONSTANT):
     materials_conductivity: qd.Tensor = field(float, shape=(MATERIALS,))
     materials_emissivity: qd.Tensor = field(float, shape=(MATERIALS,))
     materials_rho_cp: qd.Tensor = field(float, shape=(MATERIALS,))
+    # The size of a link has an environment axis only where the info of the links is batched (see 'batch_links_info' in
+    # RigidOptions), which always holds for heterogeneous entities
     links_volume: qd.Tensor = field(float, shape=(LINKS, ENVS))
     links_surface_area: qd.Tensor = field(float, shape=(LINKS, ENVS))
     aabb_min: qd.Tensor = field((float, 3), shape=(SENSORS,))
@@ -190,6 +192,7 @@ def _func_contact_heat(
     collider_state: ColliderState,
     attachment_info: SensorAttachmentInfo,
     temperature_info: TemperatureGridInfo,
+    rigid_config: qd.template(),
     eps: float,
     has_links_temp: qd.template(),
 ):
@@ -325,8 +328,10 @@ def _func_contact_heat(
                     conductivity_b = temperature_info.materials_conductivity[i_mat_b] + eps
                     conductivity_eff = _func_conductivity_eff(conductivity_a, conductivity_b, eps)
                     area = temperature_state.contact_area[i_c_, i_b] + eps
-                    vol_a = temperature_info.links_volume[i_la, i_b] + eps
-                    vol_b = temperature_info.links_volume[i_lb, i_b] + eps
+                    I_la = [i_la, i_b] if qd.static(rigid_config.batch_links_info) else i_la
+                    I_lb = [i_lb, i_b] if qd.static(rigid_config.batch_links_info) else i_lb
+                    vol_a = temperature_info.links_volume[I_la] + eps
+                    vol_b = temperature_info.links_volume[I_lb] + eps
                     length_scale = (vol_a + vol_b) / (gs.qd_float(2.0) * area)
                     flux = conductivity_eff * (T_a - T_b) / length_scale
                     power = flux * area
@@ -346,12 +351,21 @@ def _kernel_contact_heat(
     collider_state: ColliderState,
     attachment_info: SensorAttachmentInfo,
     temperature_info: TemperatureGridInfo,
+    rigid_config: qd.template(),
     eps: float,
     has_links_temp: qd.template(),
 ):
     """Compute per-contact patch areas and apply contact heat conduction to grids and links in one launch."""
     _func_contact_heat(
-        dt, temperature_state, dyn_state, collider_state, attachment_info, temperature_info, eps, has_links_temp
+        dt,
+        temperature_state,
+        dyn_state,
+        collider_state,
+        attachment_info,
+        temperature_info,
+        rigid_config,
+        eps,
+        has_links_temp,
     )
 
 
@@ -383,6 +397,7 @@ def _func_radiation_convection(
     temperature_state: TemperatureGridState,
     attachment_info: SensorAttachmentInfo,
     temperature_info: TemperatureGridInfo,
+    rigid_config: qd.template(),
     eps: float,
     has_links_temp: qd.template(),
 ):
@@ -424,8 +439,9 @@ def _func_radiation_convection(
             if i_mat >= 0:
                 T_l = temperature_state.links_temp[i_l, i_b]
                 emissivity = temperature_info.materials_emissivity[i_mat]
-                surface_area = temperature_info.links_surface_area[i_l, i_b]
-                rho_cp_vol = temperature_info.materials_rho_cp[i_mat] * temperature_info.links_volume[i_l, i_b]
+                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                surface_area = temperature_info.links_surface_area[I_l]
+                rho_cp_vol = temperature_info.materials_rho_cp[i_mat] * temperature_info.links_volume[I_l]
                 temperature_state.links_temp[i_l, i_b] = T_l - _func_radiation_convection_delta_T(
                     T_l,
                     emissivity,
@@ -448,12 +464,21 @@ def _kernel_radiation_convection(
     temperature_state: TemperatureGridState,
     attachment_info: SensorAttachmentInfo,
     temperature_info: TemperatureGridInfo,
+    rigid_config: qd.template(),
     eps: float,
     has_links_temp: qd.template(),
 ):
     """Clamp voxel temperatures and apply surface-voxel and optional link radiation/convection in one launch."""
     _func_radiation_convection(
-        dt, ambient_temp, convection_coeff, temperature_state, attachment_info, temperature_info, eps, has_links_temp
+        dt,
+        ambient_temp,
+        convection_coeff,
+        temperature_state,
+        attachment_info,
+        temperature_info,
+        rigid_config,
+        eps,
+        has_links_temp,
     )
 
 
@@ -497,6 +522,7 @@ def _kernel_temperature_post_fft_graph(
     attachment_info: SensorAttachmentInfo,
     temperature_info: TemperatureGridInfo,
     delay_info: SensorDelayInfo,
+    rigid_config: qd.template(),
     eps: float,
     has_links_temp: qd.template(),
     has_rc: qd.template(),
@@ -512,10 +538,26 @@ def _kernel_temperature_post_fft_graph(
     """Run contact heat, radiation/convection, optional RC filter, imperfections, rings, and delay as one graph."""
     func_advance_step_counters(counters, tl_depth, ret_depth, has_ret_ring=has_ret_ring)
     _func_contact_heat(
-        dt, temperature_state, dyn_state, collider_state, attachment_info, temperature_info, eps, has_links_temp
+        dt,
+        temperature_state,
+        dyn_state,
+        collider_state,
+        attachment_info,
+        temperature_info,
+        rigid_config,
+        eps,
+        has_links_temp,
     )
     _func_radiation_convection(
-        dt, ambient_temp, convection_coeff, temperature_state, attachment_info, temperature_info, eps, has_links_temp
+        dt,
+        ambient_temp,
+        convection_coeff,
+        temperature_state,
+        attachment_info,
+        temperature_info,
+        rigid_config,
+        eps,
+        has_links_temp,
     )
     if qd.static(has_rc):
         _func_temperature_rc_filter(temperature_state, pipe_state, counters, temperature_info)
@@ -618,14 +660,15 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             if prop_idx >= 0:
                 link_to_mat_np[prop_idx] = i
 
-        # The bounding box of each link is computed in its own frame, so that it does not depend on its orientation.
-        # It varies between environments for the links of a heterogeneous entity.
-        links_aabb_min = np.full((solver.n_links, self.n_envs_, 3), np.inf, dtype=gs.np_float)
-        links_aabb_max = np.full((solver.n_links, self.n_envs_, 3), -np.inf, dtype=gs.np_float)
+        # The bounding box of each link is computed in its own frame, so that it does not depend on its orientation
+        links_shape = (solver.n_links, self.n_envs_) if solver.is_links_info_batched else (solver.n_links,)
+        links_aabb_min = np.full((*links_shape, 3), np.inf, dtype=gs.np_float)
+        links_aabb_max = np.full((*links_shape, 3), -np.inf, dtype=gs.np_float)
         for geom in solver.geoms:
             verts = gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat)
-            active_envs_mask = slice(None) if geom.active_envs_mask is None else tensor_to_array(geom.active_envs_mask)
-            geom_slice = (geom.link.idx, active_envs_mask)
+            geom_slice = geom.link.idx
+            if geom.active_envs_mask is not None:
+                geom_slice = (geom.link.idx, tensor_to_array(geom.active_envs_mask))
             links_aabb_min[geom_slice] = np.minimum(links_aabb_min[geom_slice], verts.min(axis=0))
             links_aabb_max[geom_slice] = np.maximum(links_aabb_max[geom_slice], verts.max(axis=0))
         # The bounds of a link without geometry are infinite and reversed, which gives it a zero extent
@@ -642,7 +685,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
         for sensor in self._sensors:
             opts = sensor.options
             link = sensor.link
-            aabb_min, extent = links_aabb_min[link.idx], links_extent[link.idx]
+            aabb_min, extent = np.atleast_2d(links_aabb_min[link.idx], links_extent[link.idx])
             if not np.isfinite(aabb_min).all():
                 gs.raise_exception(f"TemperatureGrid requires link '{link.name}' to have collision geometries.")
             if not (np.allclose(aabb_min, aabb_min[0], atol=gs.EPS) and np.allclose(extent, extent[0], atol=gs.EPS)):
@@ -693,7 +736,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
                 "voxels": voxel_layout.total_count,
                 "links": solver.n_links,
                 "materials": n_materials,
-                "envs": self.n_envs_,
+                "envs": self.n_envs_ if solver.is_links_info_batched else (),
             },
             values={
                 "stefan_boltzmann": STEFAN_BOLTZMANN,
@@ -820,6 +863,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
                 self.attachment_info,
                 self.temperature_info,
                 self._delay_info,
+                self.solver.rigid_config,
                 eps=gs.EPS,
                 has_links_temp=self.simulate_all_link_temps,
                 has_rc=self.has_any_time_constant,
@@ -862,6 +906,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             solver.collider.collider_state,
             self.attachment_info,
             self.temperature_info,
+            solver.rigid_config,
             eps=gs.EPS,
             has_links_temp=self.simulate_all_link_temps,
         )
@@ -873,6 +918,7 @@ class TemperatureGridSensorArray(RigidSensorArrayMixin, SimpleSensorArray[Temper
             self.temperature_state,
             self.attachment_info,
             self.temperature_info,
+            solver.rigid_config,
             eps=gs.EPS,
             has_links_temp=self.simulate_all_link_temps,
         )
