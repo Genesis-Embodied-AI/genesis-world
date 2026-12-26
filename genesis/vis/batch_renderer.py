@@ -463,8 +463,8 @@ class BatchRenderer(BuildableMixin, RBC):
 
         if self._lights_written:
             gs.raise_exception(
-                "BatchRenderer draws the lights as the scene was built, and some changed since. Detach the lights "
-                "attached since with 'light.detach()' then call 'scene.reset()', or render with the Rasterizer."
+                "BatchRenderer draws the lights as the scene was built, and some were set or attached since. Detach the "
+                "lights attached since with 'light.detach()' then call 'scene.reset()', or render with the Rasterizer."
             )
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')

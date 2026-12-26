@@ -288,7 +288,7 @@ class Scene:
         return pose
 
     def set_pose(self, node, pose):
-        """Set the pose of a node relative to its parent, except for a light, which holds poses of its own.
+        """Set the pose of a node carrying no light relative to its parent.
 
         Parameters
         ----------

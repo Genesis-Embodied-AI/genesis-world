@@ -651,7 +651,8 @@ class Scene(BuildableMixin, RBC):
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
         sensors. The interactive viewer and the cameras showing the environments side by side leave shadows out of some
         environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
-        The batch renderer requires each light to be the same in every environment and to stay as the build finds it.
+        The batch renderer requires each light to be the same in every environment, to stay as the build finds it, and to
+        be attached to no link.
 
         Parameters
         ----------
@@ -1172,7 +1173,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         state : SimState | None
             The state to reset the scene to. If None, the scene will be reset to its initial state.
-            A supplied state becomes the new initial state, including its warm starts and sensor readings.
+            A supplied state becomes the new initial state, including its warm starts and sensor readings. It holds
+            nothing about the lights, which return to their values at the build, those attached to a link following it.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
@@ -2327,7 +2329,7 @@ class Scene(BuildableMixin, RBC):
         return self._lights.lights
 
     def get_lights(self) -> Lights:
-        """Return the built lights of the scene, those attached to a link at their pose in the frame of the link.
+        """Return the built lights of the scene, those attached to a link where the link places them now.
 
         A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
         change logs of the record tell which lights changed, and in which environments (see 'Lights.changelogs').
