@@ -7,12 +7,11 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
-from genesis.engine.state_change import setter
+from genesis.engine.state_change import mutates
 from genesis.repr_base import RBC
-from genesis.utils.misc import BuildableMixin
 
 
-class Emitter(BuildableMixin, RBC):
+class Emitter(RBC):
     """
     A particle emitter for fluid or material simulation.
 
@@ -41,8 +40,8 @@ class Emitter(BuildableMixin, RBC):
         )
 
     @property
-    def _is_built(self) -> bool:
-        return self._entity._is_built
+    def _solver(self):
+        return self._entity.solver
 
     def reset(self):
         """
@@ -51,7 +50,7 @@ class Emitter(BuildableMixin, RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
-    @setter
+    @mutates
     def emit(
         self,
         droplet_shape,

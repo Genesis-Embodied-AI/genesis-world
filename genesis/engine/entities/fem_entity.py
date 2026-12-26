@@ -14,7 +14,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity import RigidLink
 from genesis.engine.render_context import DynamicTextureMixin, MeshKey, SegmentationKeys
-from genesis.engine.state_change import setter
+from genesis.engine.state_change import mutates
 from genesis.options.patches import resolve_patch_parts
 from genesis.options.surfaces import Surface
 from genesis.repr_base import RBC
@@ -405,7 +405,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
         actu = actu[:, None] if self._solver.n_envs > 0 else actu[0]
         self._solver.set_elements_actu(actu, elements_idx, n_groups=self.material.n_groups)
 
-    @setter
+    @mutates
     def set_muscle(self, muscle_group=None, muscle_direction=None):
         """
         Set the muscle group and/or muscle direction for the FEM entity.
@@ -472,7 +472,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
     # ---------------------------- interfacing with solver -------------------------------
     # ------------------------------------------------------------------------------------
 
-    @setter
+    @gs.assert_built
     def set_verts_pos(self, poss, verts_idx_local=None, envs_idx=None):
         """
         Set the position of some vertices.
@@ -490,7 +490,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
         verts_idx = self._get_global_idx(verts_idx_local, self.n_vertices, self._v_start, unsafe=True, batched_idx=True)
         self._solver.set_verts_pos(poss, verts_idx, envs_idx)
 
-    @setter
+    @gs.assert_built
     def set_verts_vel(self, vels, verts_idx_local=None, envs_idx=None):
         """
         Set the velocity of some vertices.

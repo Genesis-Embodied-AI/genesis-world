@@ -12,7 +12,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.particle_entity import ParticleEntity, ParticleEntityDescription, load_morph_vmesh
 from genesis.engine.render_context import DynamicTextureMixin
-from genesis.engine.state_change import setter
+from genesis.engine.state_change import mutates
 from genesis.options.surfaces import Surface
 from genesis.typing import IndexType
 
@@ -145,7 +145,7 @@ class PBDBaseEntity(ParticleEntity):
     ) -> None:
         super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning)
 
-    @setter
+    @gs.assert_built
     def fix_particles_to_link(self, link_idx, particles_idx_local=None, envs_idx=None):
         """
         Attach some particles to a rigid link, which carries them along until they are released.
@@ -164,7 +164,8 @@ class PBDBaseEntity(ParticleEntity):
         )
         self._solver.fix_particles_to_link(link_idx, particles_idx, envs_idx)
 
-    @setter
+    @gs.assert_built
+    @mutates
     def fix_particles(self, particles_idx_local=None, envs_idx=None, zero_velocity=True):
         """
         Fix the position of some particles in the simulation.
@@ -185,7 +186,7 @@ class PBDBaseEntity(ParticleEntity):
             self._solver.set_particles_vel(0.0, particles_idx, envs_idx)
         self._solver.fix_particles(particles_idx, envs_idx)
 
-    @setter
+    @gs.assert_built
     def release_particles(
         self,
         particles_idx_local: IndexType | None = None,

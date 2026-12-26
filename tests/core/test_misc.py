@@ -795,21 +795,13 @@ def test_solver_state_change_trackers(show_viewer):
 
     solver = scene.rigid_solver
 
-    # An eager subscriber is called back with the categories that changed among its own and the environments given, once
-    # per public setter or inside each of the setters this one calls
+    # An eager subscriber is called back once per setter, whatever the setters this one calls, with the categories that
+    # changed among its own and the environments given
     eager_events = []
-    nested_events = []
     solver.changelog.subscribe(
         Subscriber(
             to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
             callback=lambda changes, **indices: eager_events.append((changes, indices["envs_idx"])),
-            once_per_chain=True,
-        )
-    )
-    solver.changelog.subscribe(
-        Subscriber(
-            to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
-            callback=lambda changes, **indices: nested_events.append((changes, len(eager_events))),
         )
     )
     # A tracker reports every environment modified until its first pull, then the changes of its categories since its
@@ -851,11 +843,7 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_dynamics_tracker.is_modified(StateChange.DYNAMICS)
     assert geometry_dynamics_tracker.pull().changes == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
     eager_events.clear()
-    nested_events.clear()
     cube.set_pos([[0.0, 0.0, 6.0]], envs_idx=[1], zero_velocity=True)
-    assert len(nested_events) == 2
-    assert all(n_eager_events == 0 for _, n_eager_events in nested_events)
-    assert frozenset().union(*(changes for changes, _ in nested_events)) == {StateChange.GEOMETRY, StateChange.DYNAMICS}
     assert eager_events == [(frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), [1])]
 
     # A setter that raises still calls back for the setters it called

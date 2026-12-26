@@ -19,7 +19,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
-from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker, setter
+from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.surfaces import DiffuseSurface, multiply_opacity
 from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
 from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
@@ -1115,7 +1115,7 @@ class DynamicTextureMixin(BuildableMixin):
     """The accessors of the dynamic textures of a visual geom, or of an entity standing for its single visual geom
     showing one (see ``gs.textures.DynamicTexture``)."""
 
-    @setter
+    @gs.assert_built
     def set_texture(
         self,
         texture: TextureValueType | None = None,

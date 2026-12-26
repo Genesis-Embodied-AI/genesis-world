@@ -15,7 +15,6 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.materials.base import SAMPLER_PATTERN
-from genesis.engine.state_change import setter
 from genesis.options.surfaces import Surface
 from genesis.utils.misc import broadcast_tensor
 
@@ -276,7 +275,7 @@ class ParticleEntity(Entity):
             particles_pos = value
         self.set_particles_pos(particles_pos, envs_idx=envs_idx)
 
-    @setter
+    @gs.assert_built
     def set_particles_pos(self, poss, particles_idx_local=None, envs_idx=None):
         """
         Set the position of some particles.
@@ -327,7 +326,7 @@ class ParticleEntity(Entity):
         """
         self.set_particles_vel(vels, envs_idx=envs_idx)
 
-    @setter
+    @gs.assert_built
     def set_particles_vel(self, vels, particles_idx_local=None, envs_idx=None):
         """
         Set the velocity of some particles.
@@ -392,7 +391,7 @@ class ParticleEntity(Entity):
         gs.logger.info(f"{self.__class__.__name__} <{self._uid}> deactivated.")
         self.set_active(gs.INACTIVE)
 
-    @setter
+    @gs.assert_built
     def set_particles_active(self, actives, particles_idx_local=None, envs_idx=None):
         """
         Set the activeness of some particles.

@@ -1,7 +1,6 @@
 import torch
 
 import genesis as gs
-from genesis.engine.state_change import setter
 from genesis.repr_base import RBC
 from genesis.typing import FArrayType
 from genesis.utils.misc import BuildableMixin
@@ -36,7 +35,7 @@ class RigidEquality(BuildableMixin, RBC):
     # -------------------------------- real-time state -----------------------------------
     # ------------------------------------------------------------------------------------
 
-    @setter
+    @gs.assert_built
     def set_sol_params(self, sol_params: "FArrayType | torch.Tensor") -> None:
         """
         Set the solver parameters of this equality constraint.

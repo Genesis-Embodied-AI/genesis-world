@@ -169,10 +169,10 @@ class RolloutGraph:
         the graph between the nodes of the queries, which takes the torch tensors its launches used as inputs. An input
         tracking gradients that is not `differentiable` is refused. A call made by another one is part of it.
         """
-        if self._is_calling:
-            return method(owner, *args, **kwargs)
         if not differentiable and has_tracked_tensor((*args, *kwargs.values())):
             gs.raise_exception("Gradients with respect to this input are not supported.")
+        if self._is_calling:
+            return method(owner, *args, **kwargs)
         if self._recorder is None:
             self._recorder = LaunchRecorder()
         self._is_calling = True

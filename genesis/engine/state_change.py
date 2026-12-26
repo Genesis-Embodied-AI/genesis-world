@@ -26,9 +26,7 @@ import quadrants as qd
 from quadrants.lang import impl
 
 import genesis as gs
-from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
-from genesis.utils.misc import assert_built
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import indices_to_mask, register_fast_launch_tracker
@@ -1602,7 +1600,7 @@ class ChangeLog:
         Parameters
         ----------
         subscriber : Subscriber
-            The subscriber, called back for the changes of its categories the tagged methods record.
+            The subscriber, called back as a tagged method that changed any of its categories returns.
         """
         self._subscribers.append(subscriber)
 
@@ -1638,47 +1636,8 @@ class SubscriberCallback(Protocol):
     def __call__(self, changes: frozenset[StateChange], **indices: IndexType | None) -> None: ...
 
 
-# The callbacks waiting for the outermost setter of the current thread to return, None outside any setter
-_PENDING_CALLBACKS: ContextVar[dict["Subscriber", functools.partial[None]] | None] = ContextVar(
-    "pending_callbacks", default=None
-)
-
-
-class _SetterChain:
-    # A class, cheaper to enter than a generator, since every setter enters one
-    __slots__ = ("_token",)
-
-    def __enter__(self) -> None:
-        self._token = _PENDING_CALLBACKS.set({}) if _PENDING_CALLBACKS.get() is None else None
-
-    def __exit__(self, *exc_info: Any) -> None:
-        if self._token is None:
-            return
-        pending = _PENDING_CALLBACKS.get()
-        # The chain is over before the callbacks run, since they may call setters of their own
-        _PENDING_CALLBACKS.reset(self._token)
-        for callback in pending.values():
-            callback()
-
-
-def setter(method: Callable[..., Any]) -> Callable[..., Any]:
-    """Flag a public method changing the state or the appearance of the scene, refusing a call until it is built.
-
-    It replaces 'gs.assert_built' on such a method. The setters a flagged method calls form one chain with it, so that a
-    subscriber reacting once per chain is called back as the outermost one returns, even if it raises (see
-    'Subscriber').
-    """
-
-    @functools.wraps(method)
-    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-        with _SetterChain():
-            return method(self, *args, **kwargs)
-
-    return assert_built(wrapper)
-
-
 class Subscriber:
-    """A callback that a trackable calls inside a tagged method, as its state changes.
+    """A callback that a trackable calls as a tagged method returns, for the changes of its state the method made.
 
     A consumer registers it through 'ChangeLog.subscribe'. It is reserved for a consumer that must react before the
     setter returns, such as the interactive viewer showing a setter at once. Any other consumer reads a tracker when it
@@ -1690,20 +1649,14 @@ class Subscriber:
         The categories the subscriber is called back for.
     callback : SubscriberCallback
         The function called back with the categories that changed and the indices they changed at.
-    once_per_chain : bool, optional
-        Whether the subscriber is called back once for all the setters a public method calls, as this method returns,
-        rather than inside each of them (see 'setter'). It suits an expensive callback, such as drawing the scene.
-        A callback marking something stale must run at once instead, since a later call of the chain may read it.
-        Defaults to False.
     """
 
-    def __init__(self, to: frozenset[StateChange], callback: SubscriberCallback, *, once_per_chain: bool = False):
+    def __init__(self, to: frozenset[StateChange], callback: SubscriberCallback):
         self.to = to
         self.callback = callback
-        self.once_per_chain = once_per_chain
 
     def notify(self, changes: Iterable[int], **indices: IndexType | None) -> None:
-        """Call back the subscriber for changes at some indices, ignoring the changes outside its categories.
+        """Call back the subscriber once for changes at some indices, ignoring the changes outside its categories.
 
         Parameters
         ----------
@@ -1713,21 +1666,54 @@ class Subscriber:
             The indices the changes happened at (see 'SubscriberCallback').
         """
         changes = frozenset(change for change in self.to if change in changes)
-        if not changes:
-            return
-        pending = _PENDING_CALLBACKS.get()
-        if pending is None or not self.once_per_chain:
+        if changes:
             self.callback(changes, **indices)
-            return
-        call = pending.get(self)
-        if call is not None:
-            changes |= call.args[0]
-            # Comparing two selections may read the device, so that selections given apart stand for every index
-            indices = {
-                name: indices.get(name) if indices.get(name) is call.keywords.get(name) else None
-                for name in indices.keys() | call.keywords.keys()
-            }
-        pending[self] = functools.partial(self.callback, changes, **indices)
+
+
+class mutation_scope:
+    """Notify the subscribers of some change logs once for the changes a block makes, as the outermost block ends.
+
+    Every call of a tagged method is such a block (see 'mutates'), which also gives the environments and the items its
+    writes reach. A subscriber of several of the change logs is called back once for all of them. A block that raises
+    notifies the changes it made.
+
+    Parameters
+    ----------
+    logs_items : Iterable[tuple[ChangeLog, tuple[tuple[str, IndexType], ...] | None]]
+        The change logs, each with the items the block writes (see 'ItemsMask').
+    envs_idx : IndexType | None, optional
+        The environments the block writes, all of them if None. Defaults to None.
+    """
+
+    # A class, cheaper to enter than a generator, since every setter enters one
+    __slots__ = ("_logs_items", "_envs_idx", "_previous_masks")
+
+    def __init__(
+        self,
+        logs_items: Iterable[tuple["ChangeLog", tuple[tuple[str, IndexType], ...] | None]],
+        envs_idx: IndexType | None = None,
+    ) -> None:
+        self._logs_items = logs_items
+        self._envs_idx = envs_idx
+
+    def __enter__(self) -> None:
+        # The innermost block supplies the mask, and the outermost one gathers the changes of all of them
+        self._previous_masks = []
+        for log, items in self._logs_items:
+            self._previous_masks.append((log, log._write_mask))
+            if log._write_mask is None:
+                log._mutation_changes.clear()
+            log._write_mask = ItemsMask(self._envs_idx, items)
+
+    def __exit__(self, *exc_info: Any) -> None:
+        subscribers_changes: dict[Subscriber, set[int]] = {}
+        for log, previous_mask in self._previous_masks:
+            log._write_mask = previous_mask
+            if previous_mask is None:
+                for subscriber in log._subscribers:
+                    subscribers_changes.setdefault(subscriber, set()).update(log._mutation_changes)
+        for subscriber, changes in subscribers_changes.items():
+            subscriber.notify(changes, envs_idx=self._envs_idx)
 
 
 class TrackableMixin:
@@ -2406,12 +2392,14 @@ def has_tracked_tensor(values: Iterable[Any]) -> bool:
 
 
 def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = True) -> Callable[..., Any]:
-    """Tag a method of a solver or of one of its entities writing its state.
+    """Tag a method writing the state of a solver, of the solver itself or of an object holding it as '_solver'.
 
     A method writing the state records the arrays every kernel it names may write, whether it launched them or wrote
     their arrays through zero-copy views instead, so that a zero-copy write lives in a tagged method next to the kernel
     it stands for. The argument 'envs_idx' of the method names the environments written, all of them if it has none.
-    The outermost tagged call notifies the eager subscribers once (see 'Subscriber').
+
+    The outermost tagged call notifies the eager subscribers once (see 'Subscriber'), so a method calling several tagged
+    ones is tagged as well.
 
     Parameters
     ----------
@@ -2455,16 +2443,11 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             ]
             n_args = len(args)
             envs_idx = args[i_envs] if 0 <= i_envs < n_args else kwargs.get("envs_idx")
-            # The innermost setter supplies the mask. Only the outermost one notifies subscribers of all the
-            # changes made by nested calls, launches and restores.
-            previous_masks = []
+            logs_items = []
             for log_ref, items_params in method_writes.logs_items_params:
                 log = log_ref()
                 if log is None:
                     continue
-                previous_masks.append((log, log._write_mask))
-                if log._write_mask is None:
-                    log._mutation_changes.clear()
                 items = None
                 if log._is_tracking_item_indices and items_params:
                     indices = []
@@ -2473,27 +2456,17 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                         if item_value is not None:
                             indices.append((name, item_value))
                     items = tuple(indices) or None
-                log._write_mask = ItemsMask(envs_idx, items)
-            try:
+                logs_items.append((log, items))
+            with mutation_scope(logs_items, envs_idx):
                 result = method(self, *args, **kwargs)
                 for log, write, n_records in writes:
                     if log._n_recorded_launches == n_records:
                         log._record_write(write, envs_idx)
-            finally:
-                for log, previous_mask in previous_masks:
-                    log._write_mask = previous_mask
-            # A tagged method called on its own is a chain by itself
-            with _SetterChain():
-                for log, previous_mask in previous_masks:
-                    if previous_mask is not None:
-                        continue
-                    for subscriber in log._subscribers:
-                        subscriber.notify(log._mutation_changes, envs_idx=envs_idx)
             return result
 
         @functools.wraps(method)
         def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
-            solver = self._solver if isinstance(self, Entity) else self
+            solver = self if isinstance(self, TrackableMixin) else self._solver
             # The table holds the objects weakly, and the solver stays out of their records, so that a destroyed scene
             # can be released.
             method_writes = owners_writes.get(self)

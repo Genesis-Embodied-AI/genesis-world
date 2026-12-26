@@ -12,7 +12,6 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.mesh import Mesh
 from genesis.engine.render_context import DynamicTextureMixin, GeomKey, LinkKey, SegmentationKeys
-from genesis.engine.state_change import setter
 from genesis.repr_base import RBC
 from genesis.typing import FArrayType
 from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch, tensor_to_array
@@ -167,7 +166,7 @@ class RigidGeom(BuildableMixin, RBC):
             )
             self._solver.sim.scene.draw_debug_mesh(boundary_mesh, T=T)
 
-    @setter
+    @gs.assert_built
     def set_friction(self, friction):
         """
         Set the sliding friction coefficient of this geometry.
@@ -217,7 +216,7 @@ class RigidGeom(BuildableMixin, RBC):
         """
         return self._solver.get_geoms_friction_rolling(self._idx)[0]
 
-    @setter
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
@@ -229,7 +228,7 @@ class RigidGeom(BuildableMixin, RBC):
         """
         self._solver.set_geoms_friction_torsional(friction_torsional, self._idx)
 
-    @setter
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
@@ -289,7 +288,7 @@ class RigidGeom(BuildableMixin, RBC):
         verts = self.get_verts()
         return torch.stack((verts.min(dim=-2).values, verts.max(dim=-2).values), dim=-2)
 
-    @setter
+    @gs.assert_built
     def set_sol_params(self, sol_params: "FArrayType | torch.Tensor") -> None:
         """
         Set the solver parameters of this geometry.
@@ -698,7 +697,7 @@ class RigidVisGeom(DynamicTextureMixin, RBC):
         variant: "int | str | Sequence[int | str] | None" = None,
     ) -> None: ...
 
-    @setter
+    @gs.assert_built
     def set_vverts(
         self,
         vverts: "np.typing.ArrayLike | None" = None,

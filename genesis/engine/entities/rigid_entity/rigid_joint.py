@@ -4,7 +4,6 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
-from genesis.engine.state_change import setter
 from genesis.repr_base import RBC
 from genesis.typing import FArrayType
 from genesis.utils.misc import BuildableMixin, DeprecationError, tensor_to_array
@@ -94,7 +93,7 @@ class RigidJoint(BuildableMixin, RBC):
         """
         return self._solver.get_joints_anchor_axis(self._idx)[..., 0, :]
 
-    @setter
+    @gs.assert_built
     def set_sol_params(self, sol_params: "FArrayType | torch.Tensor") -> None:
         """
         Set the solver parameters of this joint.

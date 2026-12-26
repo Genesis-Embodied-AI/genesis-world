@@ -7,7 +7,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.constants import STRUCTURE
-from genesis.engine.state_change import setter
+from genesis.engine.state_change import mutates
 from genesis.utils.misc import broadcast_tensor
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
@@ -92,7 +92,7 @@ class MPMEntity(ParticleEntity):
         """
         self.set_particles_actu(actus, envs_idx=envs_idx)
 
-    @setter
+    @gs.assert_built
     @assert_muscle
     def set_particles_actu(self, actus, particles_idx_local=None, envs_idx=None):
         """
@@ -157,7 +157,7 @@ class MPMEntity(ParticleEntity):
         particles_idx = self._get_global_idx(None, self._n_particles, self._particle_start, unsafe=True)
         self._solver.set_particles_muscle_direction(muscle_direction, particles_idx)
 
-    @setter
+    @mutates
     def set_muscle(self, muscle_group=None, muscle_direction=None):
         """
         Set both the muscle group indices and direction vectors.
@@ -234,7 +234,7 @@ class MPMEntity(ParticleEntity):
         mask = ((bbox_min <= poss) & (poss <= bbox_max)).all(dim=-1)
         return mask
 
-    @setter
+    @gs.assert_built
     def set_particle_constraints(self, particles_mask, link_idx, stiffness):
         """
         Attach some particles to a rigid link with critically damped springs.
@@ -255,7 +255,7 @@ class MPMEntity(ParticleEntity):
         )
         self._solver.set_particle_constraints(particles_mask, link_idx, stiffness, particles_start=self._particle_start)
 
-    @setter
+    @gs.assert_built
     def remove_particle_constraints(self, particles_mask=None):
         """
         Remove constraints from specified particles, or all if None.
