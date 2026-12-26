@@ -101,6 +101,7 @@ from genesis.utils.simt import (
     ExactSums,
     func_exact_sum_add,
     func_exact_sum_take,
+    qd_block_any,
     qd_block_max,
     qd_block_min,
     qd_block_scan,
@@ -127,6 +128,7 @@ RIGID_SPH = "rigid_sph"
 # The segments of the fixed rigid geoms other than the planes, which a scene without such geoms coupled with the SPH
 # liquid leaves out
 FIXED_SPH = "fixed_sph"
+SPH_PARTICLES = Size("sph_particles")
 SWEEP_PARTICLES = Size("sweep_particles")
 FEM_SEGMENTS = Size("fem_segments")
 RIGID_SEGMENTS = Size("rigid_segments")
@@ -266,6 +268,17 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     swept_normal: qd.Tensor = field((float, 3), shape=(SWEEP_PARTICLES, WORKERS))
     # Acceleration imparted by the gravity of the rigid solver before any pressure response
     links_gravity: qd.Tensor = field((float, 3), shape=(RIGID_LINKS, ENVS), labels=RIGID_SPH)
+    # World-space AABB of each near fixed/local-grid geom, widened by its support radius (see
+    # kernel_select_sph_fixed_geoms)
+    near_fixed_geoms_lower: qd.Tensor = field((float, 3), shape=(FIXED_GEOMS, ENVS), labels=FIXED_SPH)
+    near_fixed_geoms_upper: qd.Tensor = field((float, 3), shape=(FIXED_GEOMS, ENVS), labels=FIXED_SPH)
+    # Compact list of particles near multiple boundaries and its per-worker count (see kernel_sph_boundary_contacts)
+    multi_bd_particles_idx: qd.Tensor = field(int, shape=(SPH_PARTICLES, WORKERS))
+    n_multi_bd_particles: qd.Tensor = field(int, shape=(WORKERS,))
+    # Non-zero when any environment in the current worker batch has a swept rigid impact
+    has_swept_impacts: qd.Tensor = field(int, shape=())
+    # Non-zero when any rigid link in the environment needs the segment-level impulse loop
+    has_link_needing_segment_impulse: qd.Tensor = field(int, shape=(ENVS,), labels=RIGID_SPH)
 
 
 class LegacyCouplerState(Data, kind=DataKind.STATE):
@@ -696,57 +709,64 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             ((tris_edges_len[is_regular].argmax(axis=-1)[:, None] + 2 + np.arange(3)) % 3)[..., None],
             axis=1,
         )
-        # Moving segments enter the spatial hash every substep. Expand each grid once at build time, in triangle order
-        # so neighboring segments still belong to the same link.
+        # Moving segments enter the spatial hash every substep. With local grids, panel integration resolves each face
+        # analytically without further subdivision beyond the initial split.
         is_fixed = rigid_tris_is_fixed[parts_idx]
         (moving_idx,) = np.nonzero(~is_fixed)
-        moving_split = tris_split[moving_idx]
-        n_along, n_across = moving_split // 256 % 256, moving_split % 256
-        n_segments = np.where(n_across == 0, n_along**2, (2 * n_along - 1) * n_across)
-        segment_tris = np.repeat(moving_idx, n_segments)
-        local_idx = np.arange(len(segment_tris)) - np.repeat(np.cumsum(n_segments) - n_segments, n_segments)
-        corners_grid = np.empty((len(segment_tris), 3, 2))
-        for is_fan_grid in (False, True):
-            grid_mask = is_regular[segment_tris] != is_fan_grid
-            grid = tris_split[segment_tris[grid_mask]]
-            along = (grid // 256 % 256)[:, None]
-            part = local_idx[grid_mask]
-            if is_fan_grid:
-                # The first row has one segment per column and every later row has two
-                across = grid % 256
-                row, col = np.divmod(part, across)
-                is_down = (row % 2 == 1)[:, None]
-                s_grid = ((row[:, None] + 1) // 2 + np.where(is_down, [0, 1, 0], [0, 1, 1])) / along
-                t_grid = (col[:, None] + np.where(is_down, [0, 1, 1], [0, 0, 1])) / across[:, None]
-                corners_grid[grid_mask, :, 0] = s_grid * (1.0 - t_grid)
-                corners_grid[grid_mask, :, 1] = s_grid * t_grid
-            else:
-                # Row r of the regular grid has 2r + 1 segments, starting at index r squared
-                row = np.floor(np.sqrt(part))
-                col = part - row**2
-                is_down = (col % 2 == 1)[:, None]
-                corners_grid[grid_mask, :, 0] = (
-                    (row - col // 2)[:, None] + np.where(is_down, [0, 0, -1], [0, 1, 0])
-                ) / along
-                corners_grid[grid_mask, :, 1] = ((col // 2)[:, None] + np.where(is_down, [0, 1, 1], [0, 0, 1])) / along
-        corners_bary = np.concatenate([1.0 - corners_grid.sum(axis=-1, keepdims=True), corners_grid], axis=-1)
-        segments_geom_idx_parts = [rigid_tris_geom_idx[parts_idx[segment_tris]]]
-        segments_corners_parts = [corners_bary @ tris_corners[segment_tris]]
+        if is_grid_local:
+            segments_geom_idx_parts = [rigid_tris_geom_idx[parts_idx[moving_idx]]]
+            segments_corners_parts = [tris_corners[moving_idx]]
+        else:
+            moving_split = tris_split[moving_idx]
+            n_along, n_across = moving_split // 256 % 256, moving_split % 256
+            n_segments = np.where(n_across == 0, n_along**2, (2 * n_along - 1) * n_across)
+            segment_tris = np.repeat(moving_idx, n_segments)
+            local_idx = np.arange(len(segment_tris)) - np.repeat(np.cumsum(n_segments) - n_segments, n_segments)
+            corners_grid = np.empty((len(segment_tris), 3, 2))
+            for is_fan_grid in (False, True):
+                grid_mask = is_regular[segment_tris] != is_fan_grid
+                grid = tris_split[segment_tris[grid_mask]]
+                along = (grid // 256 % 256)[:, None]
+                part = local_idx[grid_mask]
+                if is_fan_grid:
+                    # The first row has one segment per column and every later row has two
+                    across = grid % 256
+                    row, col = np.divmod(part, across)
+                    is_down = (row % 2 == 1)[:, None]
+                    s_grid = ((row[:, None] + 1) // 2 + np.where(is_down, [0, 1, 0], [0, 1, 1])) / along
+                    t_grid = (col[:, None] + np.where(is_down, [0, 1, 1], [0, 0, 1])) / across[:, None]
+                    corners_grid[grid_mask, :, 0] = s_grid * (1.0 - t_grid)
+                    corners_grid[grid_mask, :, 1] = s_grid * t_grid
+                else:
+                    # Row r of the regular grid has 2r + 1 segments, starting at index r squared
+                    row = np.floor(np.sqrt(part))
+                    col = part - row**2
+                    is_down = (col % 2 == 1)[:, None]
+                    corners_grid[grid_mask, :, 0] = (
+                        (row - col // 2)[:, None] + np.where(is_down, [0, 0, -1], [0, 1, 0])
+                    ) / along
+                    corners_grid[grid_mask, :, 1] = (
+                        (col // 2)[:, None] + np.where(is_down, [0, 1, 1], [0, 0, 1])
+                    ) / along
+            corners_bary = np.concatenate([1.0 - corners_grid.sum(axis=-1, keepdims=True), corners_grid], axis=-1)
+            segments_geom_idx_parts = [rigid_tris_geom_idx[parts_idx[segment_tris]]]
+            segments_corners_parts = [corners_bary @ tris_corners[segment_tris]]
 
-        # Register a fixed triangle in the cells of its box expanded by the kernel radius. A query now visits just the
-        # cell of the particle, with no duplicate triangles.
+        # Register each triangle in the cells whose box can lie within the wall kernel radius of it. A query then visits
+        # just the cell of the particle, with no duplicate triangles.
         fixed_tris_corners = tris_corners[is_fixed]
         edge_nodes, edge_weights = np.polynomial.legendre.leggauss(8)
         grid_geoms = rigid_tris_geom_idx[parts_idx[is_fixed]]
-        lower = fixed_tris_corners.min(axis=1) - self.sph_solver.support_radius
-        upper = fixed_tris_corners.max(axis=1) + self.sph_solver.support_radius
+        panel_radius = float(self.sph_solver.sph_info.wall_radius[None]) * (1.0 + 1e-5)
+        lower = fixed_tris_corners.min(axis=1) - panel_radius
+        upper = fixed_tris_corners.max(axis=1) + panel_radius
         if is_grid_local:
             # Each mesh keeps its own index. Moving panels precede the fixed faces in the registration, with the same
             # indices as their reaction impulses.
             seg_corners = segments_corners_parts[0]
             grid_geoms = np.concatenate((segments_geom_idx_parts[0], grid_geoms))
-            lower = np.concatenate((seg_corners.min(axis=1) - self.sph_solver.support_radius, lower))
-            upper = np.concatenate((seg_corners.max(axis=1) + self.sph_solver.support_radius, upper))
+            lower = np.concatenate((seg_corners.min(axis=1) - panel_radius, lower))
+            upper = np.concatenate((seg_corners.max(axis=1) + panel_radius, upper))
         fixed_geoms_idx, fixed_tris_fixed_geom_idx = np.unique(grid_geoms, return_inverse=True)
         fixed_tris_fixed_geom_idx = fixed_tris_fixed_geom_idx.reshape(-1)
         fixed_cell_size = self.sph_solver.particle_size
@@ -773,18 +793,45 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         offset = np.arange(len(regs_tri_reg)) - (n_cells.cumsum() - n_cells)[regs_tri_reg]
         ny, nz = counts[regs_tri_reg, 1], counts[regs_tri_reg, 2]
         regs_cell = tris_cell_lo[regs_tri_reg] + np.column_stack((offset // (ny * nz), offset // nz % ny, offset % nz))
-        if is_grid_local:
-            corners = np.concatenate((seg_corners, fixed_tris_corners))
+        if len(regs_tri_reg) > 0:
+            corners = np.concatenate((seg_corners, fixed_tris_corners)) if is_grid_local else fixed_tris_corners
+            half_cell = 0.5 * fixed_cell_size
             normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
             lengths = np.linalg.norm(normals, axis=1)
-            support = self.sph_solver.support_radius * lengths + 0.5 * fixed_cell_size * np.abs(normals).sum(axis=1)
-            origin = tris_grid_lower + 0.5 * fixed_cell_size - corners[:, 0]
+            support_plane = panel_radius * lengths + half_cell * np.abs(normals).sum(axis=1)
+            # Outward edge-plane normals bound the triangular prism around each face
+            edge_out = np.empty((len(corners), 3, 3), dtype=corners.dtype)
+            edge_support = np.empty((len(corners), 3), dtype=corners.dtype)
+            for k in range(3):
+                e = corners[:, (k + 1) % 3] - corners[:, k]
+                out_k = np.cross(e, normals)
+                out_len = np.linalg.norm(out_k, axis=1)
+                edge_out[:, k] = out_k
+                edge_support[:, k] = panel_radius * out_len + half_cell * np.abs(out_k).sum(axis=1)
+            tri_lo = corners.min(axis=1)
+            tri_hi = corners.max(axis=1)
+            tri_cent = corners.mean(axis=1)
+            tri_ext = np.linalg.norm(corners - tri_cent[:, None, :], axis=-1).max(axis=1)
+            cell_diag_r = panel_radius + math.sqrt(3.0) * half_cell
             support_mask = np.empty(len(regs_tri_reg), dtype=bool)
             for start in range(0, len(regs_tri_reg), 65536):
                 span = slice(start, start + 65536)
                 tri = regs_tri_reg[span]
-                offset = origin[tri] + regs_cell[span] * fixed_cell_size
-                support_mask[span] = np.abs(np.einsum("ni,ni->n", offset, normals[tri])) <= support[tri]
+                clo = tris_grid_lower[tri] + regs_cell[span] * fixed_cell_size
+                chi = clo + fixed_cell_size
+                p_center = clo + half_cell
+                # 1. Exact box-to-plane distance
+                mask = np.abs(np.einsum("ni,ni->n", p_center - corners[tri, 0], normals[tri])) <= support_plane[tri]
+                # 2. Exact box-to-box Euclidean distance
+                gap = np.maximum(0.0, np.maximum(tri_lo[tri] - chi, clo - tri_hi[tri]))
+                mask &= (gap * gap).sum(axis=1) <= panel_radius**2
+                # 3. Exact box-to-outward-edge half-spaces
+                for k in range(3):
+                    mask &= np.einsum("ni,ni->n", p_center - corners[tri, k], edge_out[tri, k]) <= edge_support[tri, k]
+                # 4. Bounding sphere around triangle centroid vs cell circumsphere
+                d_cent = np.linalg.norm(p_center - tri_cent[tri], axis=1)
+                mask &= d_cent <= cell_diag_r + tri_ext[tri]
+                support_mask[span] = mask
             regs_cell, regs_tri_reg = regs_cell[support_mask], regs_tri_reg[support_mask]
         regs_res = tris_grid_res[regs_tri_reg]
         regs_grid_idx = (regs_cell[:, 0] * regs_res[:, 1] + regs_cell[:, 1]) * regs_res[:, 2] + regs_cell[:, 2]
@@ -941,6 +988,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         self.sph_boundaries = SPHBoundaries(
             sizes=dict(
                 workers=self.sph_solver.sph_state.wall_grad.shape[1],
+                sph_particles=n_particles,
                 sweep_particles=n_particles if n_local_segments else 0,
                 particles=len(fem_segments_tri_idx) + len(rigid_segments_geom_idx),
                 envs=self.n_envs_,
@@ -976,6 +1024,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     SPHBoundaries.approach_vel,
                     SPHBoundaries.swept_normal,
                     SPHBoundaries.swept_link_idx,
+                    SPHBoundaries.multi_bd_particles_idx,
                     SPHBoundaries.segments.centroid,
                     SPHBoundaries.segments.area,
                     SPHBoundaries.segments.is_active,
@@ -989,6 +1038,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     SPHBoundaries.segments_is_wet,
                     SPHBoundaries.links_wet_mass,
                     SPHBoundaries.near_fixed_geoms_idx,
+                    SPHBoundaries.near_fixed_geoms_lower,
+                    SPHBoundaries.near_fixed_geoms_upper,
                 ): False,
             },
             unused={
@@ -1000,6 +1051,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     SPHBoundaries.approach_vel,
                     SPHBoundaries.swept_link_idx,
                     SPHBoundaries.swept_normal,
+                    SPHBoundaries.has_swept_impacts,
                 ): not has_rigid_sph,
                 (SPHBoundaries.geoms_is_active, SPHBoundaries.links_drop_retention): not (
                     has_rigid_sph or has_fixed_rigid_sph
@@ -1963,7 +2015,7 @@ def func_boundary_source_cells(
     its segments from the cells of the grid.
     """
     pos_src = pos
-    rot = qd.Matrix.identity(gs.qd_float, 3)
+    geom_quat = qd.Vector([1.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
     cell_start = qd.Vector.zero(gs.qd_int, 3)
     n_cells = qd.Vector.zero(gs.qd_int, 3)
     cell_origin = qd.Vector.zero(gs.qd_float, 3)
@@ -1984,18 +2036,20 @@ def func_boundary_source_cells(
             reach = qd.math.inf
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
-            i_fg = sph_boundaries.near_fixed_geoms_idx[i_src - 1, i_b]
-            i_g = sph_boundaries.fixed_geoms_idx[i_fg]
-            if sph_boundaries.geoms_is_active[i_g, i_b]:
-                geom_quat = geoms_state.quat[i_g, i_b]
-                pos_src = qd_inv_transform_by_trans_quat(pos, geoms_state.pos[i_g, i_b], geom_quat)
-                rot = qd_quat_to_R(geom_quat, eps)
-                cell_size = sph_boundaries.fixed_cell_size[None]
-                grid_lower = sph_boundaries.fixed_geoms_grid_lower[i_fg]
-                cell_start = qd.floor((pos_src - grid_lower) / cell_size, gs.qd_int)
-                if (cell_start >= 0).all() and (cell_start < sph_boundaries.fixed_geoms_grid_res[i_fg]).all():
-                    n_cells = qd.Vector([1, 1, 1], dt=gs.qd_int)
-    return pos_src, rot, cell_start, n_cells, cell_origin, cell_size, reach
+            box_lower = sph_boundaries.near_fixed_geoms_lower[i_src - 1, i_b]
+            box_upper = sph_boundaries.near_fixed_geoms_upper[i_src - 1, i_b]
+            if (pos >= box_lower).all() and (pos <= box_upper).all():
+                i_fg = sph_boundaries.near_fixed_geoms_idx[i_src - 1, i_b]
+                i_g = sph_boundaries.fixed_geoms_idx[i_fg]
+                if sph_boundaries.geoms_is_active[i_g, i_b]:
+                    geom_quat = geoms_state.quat[i_g, i_b]
+                    pos_src = qd_inv_transform_by_trans_quat(pos, geoms_state.pos[i_g, i_b], geom_quat)
+                    cell_size = sph_boundaries.fixed_cell_size[None]
+                    grid_lower = sph_boundaries.fixed_geoms_grid_lower[i_fg]
+                    cell_start = qd.floor((pos_src - grid_lower) / cell_size, gs.qd_int)
+                    if (cell_start >= 0).all() and (cell_start < sph_boundaries.fixed_geoms_grid_res[i_fg]).all():
+                        n_cells = qd.Vector([1, 1, 1], dt=gs.qd_int)
+    return pos_src, geom_quat, cell_start, n_cells, cell_origin, cell_size, reach
 
 
 @qd.func
@@ -2052,13 +2106,17 @@ def func_boundary_source_cell(
 @qd.func
 def func_panel_primitives(q: float):
     """Return H(1)-H(q) and H(1)-A(q) for H'=qW, F'=q^2W, A=H-F/q in units of support radius."""
-    q_sq = q**2
-    h = 0.0875 - q_sq * (0.5 + q_sq * (1.2 * q - 1.5))
-    a = 0.0875 - q_sq * (1.0 / 6.0 + q_sq * (0.2 * q - 0.3))
-    if q > 0.5:
+    h = gs.qd_float(0.0)
+    a = gs.qd_float(0.0)
+    if q <= 0.5:
+        q_sq = q**2
+        h = 0.0875 - q_sq * (0.5 + q_sq * (1.2 * q - 1.5))
+        a = 0.0875 - q_sq * (1.0 / 6.0 + q_sq * (0.2 * q - 0.3))
+    else:
         u = 1.0 - q
-        h = u**4 * (0.5 - 0.4 * u)
-        a = (1.0 / 32.0 - u**5 * (0.1 - u / 15.0)) / q
+        u_fourth = (u**2) ** 2
+        h = u_fourth * (0.5 - 0.4 * u)
+        a = (1.0 / 32.0 - u_fourth * u * (0.1 - u / 15.0)) / q
     return h, a
 
 
@@ -2085,21 +2143,23 @@ def func_integrate_panel(
     # geometry is expressed at smaller scales.
     area_twice = cross.norm()
     normal = cross / qd.select(area_twice > 0.0, area_twice, 1.0)
-    d = (corners[0, :] - pos).dot(normal) / support_radius
+    inv_support_radius = 1.0 / support_radius
+    d = (corners[0, :] - pos).dot(normal) * inv_support_radius
     height = qd.abs(d)
     contact_normal = qd.Vector.zero(gs.qd_float, 3)
     if height < 1.0 and area_twice > 0.0:
         offsets = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i in qd.static(range(3)):
-            offsets[i, :] = (corners[i, :] - pos) / support_radius
-        hd, ad = func_panel_primitives(height)
-        area_weight = gs.qd_float(0.0)
-        first = gs.qd_float(0.0)
-        sign = qd.select(d < 0.0, -1.0, 1.0)
-        radius_sq = 1.0 - d**2
+            offsets[i, :] = (corners[i, :] - pos) * inv_support_radius
+        d_sq = d**2
+        radius_sq = 1.0 - d_sq
         nearest_sq = radius_sq
         is_inside = True
-        for i in range(3):
+        b_vec = qd.Vector.zero(gs.qd_float, 3)
+        low_vec = qd.Vector.zero(gs.qd_float, 3)
+        high_vec = qd.Vector.zero(gs.qd_float, 3)
+        outward_mat = qd.Matrix.zero(gs.qd_float, 3, 3)
+        for i in qd.static(range(3)):
             start = offsets[i, :]
             end = offsets[(i + 1) % 3, :]
             tangent = (end - start) / (end - start).norm()
@@ -2107,58 +2167,74 @@ def func_integrate_panel(
             b = start.dot(outward)
             low = start.dot(tangent)
             high = end.dot(tangent)
+            b_vec[i] = b
+            low_vec[i] = low
+            high_vec[i] = high
+            outward_mat[i, :] = outward
             is_inside = is_inside and b >= 0.0
             nearest_sq = qd.min(nearest_sq, b**2 + qd.max(low, -high, 0.0) ** 2)
-            limit = qd.sqrt(qd.max(radius_sq - b**2, 0.0))
-            left = qd.math.clamp(low, -limit, limit)
-            right = qd.math.clamp(high, -limit, limit)
-            # An edge through the projected center spans a wedge of zero area
-            has_area = qd.abs(b) > 0.0
-            angle = gs.qd_float(0.0)
-            if has_area:
-                angle = qd.atan2(b * (high - low), b**2 + low * high)
-            if right > left:
-                if has_area:
-                    angle = angle - qd.atan2(b * (right - left), b**2 + left * right)
-                # The solid angle of the part of the wedge inside the support
-                sl = qd.sqrt(height**2 + b**2 + left**2)
-                sr = qd.sqrt(height**2 + b**2 + right**2)
-                solid = gs.qd_float(0.0)
-                if has_area:
-                    solid = (
-                        2.0 * sign * qd.atan2(b * (right - left), (sl + height) * (sr + height) + b**2 + left * right)
-                    )
-                vol_sum = gs.qd_float(0.0)
-                grad_sum = gs.qd_float(0.0)
-                moment_sum = gs.qd_float(0.0)
-                half = (right - left) * 0.5
-                mid = (right + left) * 0.5
-                for i_q in range(sph_boundaries.edge_weights.shape[0]):
-                    y = mid + half * sph_boundaries.edge_nodes[i_q]
-                    w = sph_boundaries.edge_weights[i_q]
-                    r_sq = b**2 + y**2
-                    h, a = func_panel_primitives(q=qd.sqrt(d**2 + r_sq))
-                    if r_sq > 0.0:
-                        vol_sum = vol_sum + (ad - a) * w / r_sq
-                        grad_sum = grad_sum + (hd - h) * w / r_sq
-                    moment_sum = moment_sum - h * w
-                volume = volume + d * b * half * vol_sum - solid / 32.0
-                area_weight = area_weight + b * half * grad_sum
-                first = first + half * moment_sum * outward.dot(gravity)
-            volume = volume + (d * ad - sign / 32.0) * angle
-            area_weight = area_weight + hd * angle
         if is_inside:
             nearest_sq = 0.0
             if d <= 0.0:
                 contact_normal = normal
         if nearest_sq < radius_sq:
+            hd, ad = func_panel_primitives(height)
+            area_weight = gs.qd_float(0.0)
+            first = gs.qd_float(0.0)
+            sign = qd.select(d < 0.0, -1.0, 1.0)
+            for i in qd.static(range(3)):
+                b = b_vec[i]
+                b_sq = b**2
+                low = low_vec[i]
+                high = high_vec[i]
+                outward = outward_mat[i, :]
+                limit = qd.sqrt(qd.max(radius_sq - b_sq, 0.0))
+                left = qd.math.clamp(low, -limit, limit)
+                right = qd.math.clamp(high, -limit, limit)
+                # An edge through the projected center spans a wedge of zero area. When the entire edge lies inside
+                # the support circle (left == low and right == high), the two boundary-arc atan2 terms cancel identically.
+                has_area = qd.abs(b) > 0.0
+                angle = gs.qd_float(0.0)
+                if has_area and not (right > left and left == low and right == high):
+                    angle = qd.atan2(b * (high - low), b_sq + low * high)
+                    if right > left:
+                        angle = angle - qd.atan2(b * (right - left), b_sq + left * right)
+                if right > left:
+                    # The solid angle of the part of the wedge inside the support
+                    sl = qd.sqrt(d_sq + b_sq + left**2)
+                    sr = qd.sqrt(d_sq + b_sq + right**2)
+                    solid = gs.qd_float(0.0)
+                    if has_area:
+                        solid = (
+                            2.0
+                            * sign
+                            * qd.atan2(b * (right - left), (sl + height) * (sr + height) + b_sq + left * right)
+                        )
+                    vol_sum = gs.qd_float(0.0)
+                    grad_sum = gs.qd_float(0.0)
+                    moment_sum = gs.qd_float(0.0)
+                    half = (right - left) * 0.5
+                    mid = (right + left) * 0.5
+                    for i_q in range(sph_boundaries.edge_weights.shape[0]):
+                        y = mid + half * sph_boundaries.edge_nodes[i_q]
+                        w = sph_boundaries.edge_weights[i_q]
+                        r_sq = b_sq + y**2
+                        h, a = func_panel_primitives(q=qd.sqrt(d_sq + r_sq))
+                        if r_sq > 0.0:
+                            w_inv_r_sq = w / r_sq
+                            vol_sum = vol_sum + (ad - a) * w_inv_r_sq
+                            grad_sum = grad_sum + (hd - h) * w_inv_r_sq
+                        moment_sum = moment_sum - h * w
+                    volume = volume + d * b * half * vol_sum - solid / 32.0
+                    area_weight = area_weight + b * half * grad_sum
+                    first = first + half * moment_sum * outward.dot(gravity)
+                volume = volume + (d * ad - sign / 32.0) * angle
+                area_weight = area_weight + hd * angle
             scale = w_norm * support_radius**3
             volume = volume * scale
-            grad = -normal * (scale * area_weight / support_radius)
+            grad = -normal * (scale * area_weight * inv_support_radius)
             moment = volume * gravity - scale * normal * (first + d * area_weight * normal.dot(gravity))
-            dist = qd.sqrt(nearest_sq + d**2) * support_radius
-        else:
-            volume = 0.0
+            dist = qd.sqrt(nearest_sq + d_sq) * support_radius
     return volume, grad, moment, dist, contact_normal
 
 
@@ -2191,6 +2267,9 @@ def kernel_select_sph_fixed_geoms(
                 half_size_world = qd.abs(rot) @ half_size
                 if (center + half_size_world - lower).min() > 0.0 and (upper - center + half_size_world).min() > 0.0:
                     sph_boundaries.near_fixed_geoms_idx[i_fg_next, i_b] = i_fg
+                    half_grid_world = qd.abs(rot) @ (0.5 * sph_boundaries.fixed_geoms_grid_res[i_fg] * cell_size)
+                    sph_boundaries.near_fixed_geoms_lower[i_fg_next, i_b] = center - half_grid_world
+                    sph_boundaries.near_fixed_geoms_upper[i_fg_next, i_b] = center + half_grid_world
                     i_fg_next = i_fg_next + 1
         sph_boundaries.n_near_fixed_geoms[i_b] = i_fg_next
 
@@ -2298,7 +2377,6 @@ def kernel_prepare_sph_boundaries(
     # fixed tree.
     N_PARTICLE_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
     N_BOUNDARIES = qd.static(4)
-    n_particles = sph_state.particles.pos.shape[0]
     if qd.static(legacy_coupler_config.has_rigid_sph):
         for i_l, i_w in qd.ndrange(sph_boundaries.links_gravity.shape[0], n_envs):
             i_b = i_b_start + i_w
@@ -2308,7 +2386,8 @@ def kernel_prepare_sph_boundaries(
             if links_info.n_dofs[I_l] == 6 and entities_info.link_end[i_e] == entities_info.link_start[i_e] + 1:
                 acceleration = rigid_info.gravity[i_b] * (1.0 - entities_info.gravity_compensation[i_e])
             sph_boundaries.links_gravity[i_l, i_b] = acceleration
-    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_PARTICLE_LANES):
+    for i_wp, i_lane in qd.ndrange(n_envs * sph_state.particles.pos.shape[0], N_PARTICLE_LANES):
+        n_particles = sph_state.particles.pos.shape[0]
         i_w, i_p = i_wp // n_particles, i_wp % n_particles
         i_b = i_b_start + i_w
         ret = qd.Struct(
@@ -2342,86 +2421,92 @@ def kernel_prepare_sph_boundaries(
                 legacy_coupler_config,
                 func_task_sum_boundaries,
                 n_lanes=N_PARTICLE_LANES,
+                is_sum_boundaries=True,
             )
+        has_any_hit = ret.surface_dist < 1e8
         if qd.static(N_PARTICLE_LANES > 1):
-            ret.volume = qd_block_sum(ret.volume)
-            ret.vel_flux = qd_block_sum(ret.vel_flux)
-            ret.accel_flux = qd_block_sum(ret.accel_flux)
-            ret.surface_dist = qd_block_min(ret.surface_dist)
-            dist_min = qd_block_min(ret.contact_dist)
-            i_candidate = qd.select(ret.contact_dist <= dist_min, i_lane, N_PARTICLE_LANES)
-            i_winner = qd_block_min(i_candidate)
-            ret.contact_dist = dist_min
-            for i in qd.static(range(3)):
-                ret.contact_normal[i] = qd_block_shuffle(ret.contact_normal[i], i_winner)
-            for i in qd.static(range(3)):
-                ret.volume_grad[i] = qd_block_sum(ret.volume_grad[i])
-                ret.moment_gravity[i] = qd_block_sum(ret.moment_gravity[i])
-        boundaries_idx = func_boundaries_merge(ret, n_lanes=N_PARTICLE_LANES)
+            has_any_hit = qd_block_any(has_any_hit)
+        boundaries_idx = qd.Vector([-1] * N_BOUNDARIES, dt=gs.qd_int)
         is_film = False
-        if qd.static(legacy_coupler_config.has_rigid_sph):
-            # A backing plate may enter the pressure kernel through the floor of a vessel. Only moving boundaries and
-            # fixed walls within the shear layer can take a contact impulse here. Preserve all pressure contributions
-            # and any ambiguous contact sets.
-            if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
-                if boundaries_idx[2] >= 0 and boundaries_idx[3] != -2 and ret.volume >= -1e-3:
-                    pair = qd.Vector([-1, -1], dt=gs.qd_int)
-                    n_contacts = 0
-                    has_moving_contact = 0
-                    for i_bd_ in qd.static(range(N_BOUNDARIES)):
+        if has_any_hit:
+            if qd.static(N_PARTICLE_LANES > 1):
+                ret.volume = qd_block_sum(ret.volume)
+                ret.vel_flux = qd_block_sum(ret.vel_flux)
+                ret.accel_flux = qd_block_sum(ret.accel_flux)
+                ret.surface_dist = qd_block_min(ret.surface_dist)
+                dist_min = qd_block_min(ret.contact_dist)
+                i_candidate = qd.select(ret.contact_dist <= dist_min, i_lane, N_PARTICLE_LANES)
+                i_winner = qd_block_min(i_candidate)
+                ret.contact_dist = dist_min
+                for i in qd.static(range(3)):
+                    ret.contact_normal[i] = qd_block_shuffle(ret.contact_normal[i], i_winner)
+                for i in qd.static(range(3)):
+                    ret.volume_grad[i] = qd_block_sum(ret.volume_grad[i])
+                    ret.moment_gravity[i] = qd_block_sum(ret.moment_gravity[i])
+            boundaries_idx = func_boundaries_merge(ret, n_lanes=N_PARTICLE_LANES)
+            if qd.static(legacy_coupler_config.has_rigid_sph):
+                # A backing plate may enter the pressure kernel through the floor of a vessel. Only moving boundaries and
+                # fixed walls within the shear layer can take a contact impulse here. Preserve all pressure contributions
+                # and any ambiguous contact sets.
+                if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
+                    if boundaries_idx[2] >= 0 and boundaries_idx[3] != -2 and ret.volume >= -1e-3:
+                        pair = qd.Vector([-1, -1], dt=gs.qd_int)
+                        n_contacts = 0
+                        has_moving_contact = 0
+                        for i_bd_ in qd.static(range(N_BOUNDARIES)):
+                            dist = gs.qd_float(1e9)
+                            moving = 0
+                            for i_slot in qd.static(range(N_BOUNDARIES)):
+                                if ret.boundaries_idx[i_slot] == boundaries_idx[i_bd_]:
+                                    dist = ret.pair_surface_dist[i_slot]
+                                    moving = ret.moving[i_slot]
+                            if qd.static(N_PARTICLE_LANES > 1):
+                                dist = qd_block_min(dist)
+                                moving = qd_block_max(moving)
+                            if moving != 0 or dist < sph_info.particle_size[None]:
+                                pair[0] = pair[1]
+                                pair[1] = boundaries_idx[i_bd_]
+                                n_contacts = n_contacts + 1
+                                has_moving_contact = has_moving_contact | moving
+                        if n_contacts == 2 and has_moving_contact != 0:
+                            boundaries_idx = qd.Vector([pair[0], pair[1], -1, -1], dt=gs.qd_int)
+                if boundaries_idx[1] >= 0 and boundaries_idx[2] == -1:
+                    distances = qd.Vector.zero(gs.qd_float, 2)
+                    grad_pair = qd.Matrix.zero(gs.qd_float, 2, 3)
+                    for i_side in qd.static(range(2)):
+                        # Match each lane's local slot to the same contact before the reduction
                         dist = gs.qd_float(1e9)
-                        moving = 0
+                        grad = qd.Vector.zero(gs.qd_float, 3)
                         for i_slot in qd.static(range(N_BOUNDARIES)):
-                            if ret.boundaries_idx[i_slot] == boundaries_idx[i_bd_]:
+                            if ret.boundaries_idx[i_slot] == boundaries_idx[i_side]:
                                 dist = ret.pair_surface_dist[i_slot]
-                                moving = ret.moving[i_slot]
+                                grad = ret.pair_volume_grad[i_slot, :]
                         if qd.static(N_PARTICLE_LANES > 1):
                             dist = qd_block_min(dist)
-                            moving = qd_block_max(moving)
-                        if moving != 0 or dist < sph_info.particle_size[None]:
-                            pair[0] = pair[1]
-                            pair[1] = boundaries_idx[i_bd_]
-                            n_contacts = n_contacts + 1
-                            has_moving_contact = has_moving_contact | moving
-                    if n_contacts == 2 and has_moving_contact != 0:
-                        boundaries_idx = qd.Vector([pair[0], pair[1], -1, -1], dt=gs.qd_int)
-            if boundaries_idx[1] >= 0 and boundaries_idx[2] == -1:
-                distances = qd.Vector.zero(gs.qd_float, 2)
-                grad_pair = qd.Matrix.zero(gs.qd_float, 2, 3)
-                for i_side in qd.static(range(2)):
-                    # Match each lane's local slot to the same contact before the reduction
-                    dist = gs.qd_float(1e9)
-                    grad = qd.Vector.zero(gs.qd_float, 3)
-                    for i_slot in qd.static(range(N_BOUNDARIES)):
-                        if ret.boundaries_idx[i_slot] == boundaries_idx[i_side]:
-                            dist = ret.pair_surface_dist[i_slot]
-                            grad = ret.pair_volume_grad[i_slot, :]
-                    if qd.static(N_PARTICLE_LANES > 1):
-                        dist = qd_block_min(dist)
-                        for i in qd.static(range(3)):
-                            grad[i] = qd_block_sum(grad[i])
-                    grad_pair[i_side, :] = grad
-                    distances[i_side] = dist
-                # Bound normal closure by the relative speed at the sample. The actual normal velocities enter the
-                # impulse after the pressure projection.
-                if i_lane == 0:
-                    # A gap narrower than two particle spacings can no longer support two full layers of liquid
-                    reach = 2.0 * sph_info.particle_size[None]
-                    grad0, grad1 = grad_pair[0, :], grad_pair[1, :]
-                    if grad0.dot(grad1) < 0.0 and boundaries_idx[1] < links_state.pos.shape[0]:
-                        axis = (grad1.normalized() - grad0.normalized()).normalized()
-                        relative_speed = gs.qd_float(0.0)
-                        for i_side in range(2):
+                            for i in qd.static(range(3)):
+                                grad[i] = qd_block_sum(grad[i])
+                        grad_pair[i_side, :] = grad
+                        distances[i_side] = dist
+                    # Bound normal closure by the relative speed at the sample. The actual normal velocities enter the
+                    # impulse after the pressure projection.
+                    if i_lane == 0:
+                        # A gap narrower than two particle spacings can no longer support two full layers of liquid
+                        reach = 2.0 * sph_info.particle_size[None]
+                        grad0, grad1 = grad_pair[0, :], grad_pair[1, :]
+                        if grad0.dot(grad1) < 0.0 and boundaries_idx[1] < links_state.pos.shape[0]:
+                            axis = (grad1.normalized() - grad0.normalized()).normalized()
+                            relative_speed = gs.qd_float(0.0)
+                            for i_side in range(2):
+                                i_l = boundaries_idx[i_side]
+                                v = func_vel_at_point(i_l, i_b, sph_state.particles.pos[i_p, i_b], links_state)
+                                relative_speed = relative_speed + qd.select(i_side == 0, v, -v).dot(axis)
+                            reach = reach + sph_info.substep_dt[None] * qd.max(relative_speed, 0.0)
+                        is_film = func_spans_gap(distances, grad_pair, reach)
+                    if is_film:
+                        for i_side in qd.static(range(2)):
                             i_l = boundaries_idx[i_side]
-                            v = func_vel_at_point(i_l, i_b, sph_state.particles.pos[i_p, i_b], links_state)
-                            relative_speed = relative_speed + qd.select(i_side == 0, v, -v).dot(axis)
-                        reach = reach + sph_info.substep_dt[None] * qd.max(relative_speed, 0.0)
-                    is_film = func_spans_gap(distances, grad_pair, reach)
-                if is_film:
-                    for i_side in qd.static(range(2)):
-                        i_l = boundaries_idx[i_side]
-                        if 0 <= i_l < sph_boundaries.links_n_film.shape[0]:
-                            qd.atomic_add(sph_boundaries.links_n_film[i_l, i_b], 1)
+                            if 0 <= i_l < sph_boundaries.links_n_film.shape[0]:
+                                qd.atomic_add(sph_boundaries.links_n_film[i_l, i_b], 1)
         # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that encloses it,
         # which turns it negative
         volume, surface_dist = ret.volume, ret.surface_dist
@@ -2433,14 +2518,10 @@ def kernel_prepare_sph_boundaries(
             if qd.static(legacy_coupler_config.has_rigid_sph):
                 if boundaries_idx[1] >= 0:
                     if boundaries_idx[3] == -2:
-                        # The merged slot can include any of the links
+                        # The merged slot can include any of the links, which falls back to segment-level impulse
+                        qd.atomic_or(sph_boundaries.has_link_needing_segment_impulse[i_b], 1)
                         for i_l in range(sph_boundaries.links_need_segment_impulse.shape[0]):
                             qd.atomic_or(sph_boundaries.links_need_segment_impulse[i_l, i_b], 1)
-                    else:
-                        for i_bd_ in qd.static(range(N_BOUNDARIES)):
-                            i_l = boundaries_idx[i_bd_]
-                            if 0 <= i_l < sph_boundaries.links_need_segment_impulse.shape[0]:
-                                qd.atomic_or(sph_boundaries.links_need_segment_impulse[i_l, i_b], 1)
                 elif 0 <= boundaries_idx[0] < links_state.pos.shape[0]:
                     i_l = boundaries_idx[0]
                     I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
@@ -2484,7 +2565,7 @@ def kernel_prepare_sph_boundaries(
         # A closing wall and the wet layer of liquid share a normal velocity. Account for the wall's recoil in the
         # prescribed flux so the pressure impulse can be applied in full to both bodies. The film solve handles a sample
         # shared by two walls.
-        for i_w, i_p in qd.ndrange(n_envs, n_particles):
+        for i_w, i_p in qd.ndrange(n_envs, sph_state.particles.pos.shape[0]):
             i_b = i_b_start + i_w
             pair = sph_state.boundary.boundaries_idx[i_p, i_w]
             i_l = pair[0]
@@ -2566,6 +2647,8 @@ def func_place_sph_boundary_segments(
 ):
     """Place the segments of the moving boundaries in their own spatial hash grid."""
     if qd.static(legacy_coupler_config.has_rigid_sph):
+        for i_b in range(sph_boundaries.has_link_needing_segment_impulse.shape[0]):
+            sph_boundaries.has_link_needing_segment_impulse[i_b] = 0
         for i_l, i_b in qd.ndrange(*sph_boundaries.links_n_contacts.shape):
             sph_boundaries.links_n_contacts[i_l, i_b] = 0
             sph_boundaries.links_n_film[i_l, i_b] = 0
@@ -2632,6 +2715,7 @@ def func_boundary_walk(
     legacy_coupler_config: qd.template(),
     func_task: qd.template(),
     n_lanes: qd.template(),
+    is_sum_boundaries: qd.template() = False,
 ):
     """
     Visit each boundary segment that can intersect a particle's support.
@@ -2659,61 +2743,168 @@ def func_boundary_walk(
     if qd.static(HAS_WORLD_GRID):
         first_source = qd.select(sph_boundaries.n_local_segments[None] > 0, 1, 0)
     for i_src in range(first_source, n_sources):
-        pos_src, rot, cell_start, n_cells, cell_origin, cell_size, reach = func_boundary_source_cells(
+        pos_src, geom_quat, cell_start, n_cells, cell_origin, cell_size, reach = func_boundary_source_cells(
             i_src, i_b, pos, geoms_state, sph_boundaries, support_radius, legacy_coupler_config, EPS
         )
-        gravity_src = rot.transpose() @ gravity
-        # Each lane looks up the items of one cell, as many cells at a time as lanes, and the lanes number the items of
-        # these cells as one run with a prefix sum over the subgroup. Each lane screens one item, a world segment or a
-        # fixed triangle. A triangle registered in several cells contributes only in the first cell shared by its
-        # bounding box and the query.
         n_cells_yz = n_cells[1] * n_cells[2]
         n_cells_box = n_cells[0] * n_cells_yz
-        for i_chunk_ in range((n_cells_box + n_lanes - 1) // n_lanes):
-            i_cell_ = i_chunk_ * n_lanes + i_lane
-            if qd.static(not HAS_WORLD_GRID):
-                i_cell_ = 0
-            i_item_start = 0
-            n_items = 0
-            if i_cell_ < n_cells_box:
-                offset = qd.Vector(
-                    [i_cell_ // n_cells_yz, i_cell_ // n_cells[2] % n_cells[1], i_cell_ % n_cells[2]], dt=qd.i32
+        if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
+            if i_src > 0 and n_cells_box > 0:
+                # A local-grid geom visits one cell, all of its triangles sharing the same rotation, boundary,
+                # acceleration and rigid point velocity. Accumulate in local frame and rotate once per geom.
+                i_item_start, n_items = func_boundary_source_cell(
+                    i_src, i_b, cell_start, sph_boundaries, legacy_coupler_config
                 )
-                # A fixed triangle may enter the support ball outside the cell where we account for it. Only cull cells
-                # of moving segments by distance.
-                cell_lower = cell_origin + offset * cell_size
-                if i_src > 0 or qd.max(cell_lower - pos_src, pos_src - cell_lower - cell_size, 0.0).norm() < reach:
-                    i_item_start, n_items = func_boundary_source_cell(
-                        i_src, i_b, cell_start + offset, sph_boundaries, legacy_coupler_config
-                    )
-            n_items_incl = n_items
-            n_items_chunk = n_items
-            if qd.static(n_lanes > 1 and HAS_WORLD_GRID):
-                n_items_incl, n_items_chunk = qd_block_scan(n_items)
-            for j_chunk_ in range((n_items_chunk + n_lanes - 1) // n_lanes):
-                i_item_ = j_chunk_ * n_lanes + i_lane
-                i_item = i_item_start + i_item_
-                if qd.static(n_lanes > 1 and HAS_WORLD_GRID):
-                    j_lane = 0
-                    for i_step in qd.static(range(5)):
-                        if qd_block_shuffle(n_items_incl, j_lane + (16 >> i_step) - 1) <= i_item_:
-                            j_lane = j_lane + (16 >> i_step)
-                    n_items_incl_lane = qd_block_shuffle(n_items_incl, j_lane)
-                    n_items_lane = qd_block_shuffle(n_items, j_lane)
-                    i_item = qd_block_shuffle(i_item_start, j_lane) + i_item_ - (n_items_incl_lane - n_items_lane)
-                if i_item_ < n_items_chunk:
-                    i_bd = -1
-                    i_sg = -1
-                    volume = gs.qd_float(0.0)
-                    grad = qd.Vector.zero(gs.qd_float, 3)
-                    moment = qd.Vector.zero(gs.qd_float, 3)
-                    vel_flux = gs.qd_float(0.0)
-                    dist = support_radius
-                    contact_normal = qd.Vector.zero(gs.qd_float, 3)
+                if n_items > 0:
+                    rot = qd_quat_to_R(geom_quat, EPS)
+                    i_fg = sph_boundaries.near_fixed_geoms_idx[i_src - 1, i_b]
+                    i_bd = sph_boundaries.fixed_geoms_boundary_idx[i_fg]
+                    n_panels = sph_boundaries.n_local_segments[None]
                     acceleration = qd.Vector.zero(gs.qd_float, 3)
-                    arm = qd.Vector.zero(gs.qd_float, 3)
-                    if qd.static(HAS_WORLD_GRID):
-                        if i_src == 0:
+                    if qd.static(legacy_coupler_config.has_rigid_sph):
+                        acceleration = sph_boundaries.links_gravity[i_bd, i_b]
+                    load_src = rot.transpose() @ (gravity - acceleration)
+                    vol_pos = gs.qd_float(0.0)
+                    grad_pos = qd.Vector.zero(gs.qd_float, 3)
+                    moment_pos = qd.Vector.zero(gs.qd_float, 3)
+                    dist_pos = gs.qd_float(1e9)
+                    vol_neg = gs.qd_float(0.0)
+                    grad_neg = qd.Vector.zero(gs.qd_float, 3)
+                    moment_neg = qd.Vector.zero(gs.qd_float, 3)
+                    dist_neg = gs.qd_float(1e9)
+                    contact_dist = gs.qd_float(1e9)
+                    contact_normal = qd.Vector.zero(gs.qd_float, 3)
+                    has_pos = False
+                    has_neg = False
+                    has_moving_pos = False
+                    has_moving_neg = False
+                    for j_chunk_ in range((n_items + n_lanes - 1) // n_lanes):
+                        i_item_ = j_chunk_ * n_lanes + i_lane
+                        if i_item_ < n_items:
+                            i_t = sph_boundaries.fixed_cells_tri_reg[i_item_start + i_item_]
+                            i_sg = -1
+                            corners = qd.Matrix.zero(gs.qd_float, 3, 3)
+                            if qd.static(legacy_coupler_config.has_rigid_sph):
+                                if i_t < n_panels:
+                                    i_sg = i_t
+                                    corners = sph_boundaries.rigid_segments_corners[i_sg]
+                                else:
+                                    corners = sph_boundaries.fixed_tris_corners[i_t - n_panels]
+                            else:
+                                corners = sph_boundaries.fixed_tris_corners[i_t]
+                            volume, grad, moment, dist, normal_panel = func_integrate_panel(
+                                pos_src, load_src, corners, sph_boundaries, support_radius, w_norm
+                            )
+                            if dist < 1e8:
+                                if qd.static(is_sum_boundaries):
+                                    if i_sg >= 0 and grad.norm_sqr() > 0.0:
+                                        sph_boundaries.segments_is_wet[i_sg, i_b] = True
+                                if i_sg < 0 and dist < contact_dist and normal_panel.norm_sqr() > 0.0:
+                                    contact_dist = dist
+                                    contact_normal = normal_panel
+                                # For a planar panel, grad is parallel to -normal, so (corner_0 - pos_src).dot(grad) has
+                                # the same sign as (centroid - pos).dot(grad_world).
+                                is_facing = i_sg < n_fem_segments or (corners[0, :] - pos_src).dot(grad) >= 0.0
+                                if is_facing:
+                                    vol_pos = vol_pos + volume
+                                    grad_pos = grad_pos + grad
+                                    moment_pos = moment_pos + moment
+                                    dist_pos = qd.min(dist_pos, dist)
+                                    has_pos = True
+                                    if i_sg >= 0:
+                                        has_moving_pos = True
+                                else:
+                                    vol_neg = vol_neg + volume
+                                    grad_neg = grad_neg + grad
+                                    moment_neg = moment_neg + moment
+                                    dist_neg = qd.min(dist_neg, dist)
+                                    has_neg = True
+                                    if i_sg >= 0:
+                                        has_moving_neg = True
+                    body_vel = qd.Vector.zero(gs.qd_float, 3)
+                    if qd.static(legacy_coupler_config.has_rigid_sph):
+                        if has_moving_pos or has_moving_neg:
+                            body_vel = func_vel_at_point(i_bd, i_b, pos, links_state)
+                    if has_pos:
+                        grad_world = rot @ grad_pos
+                        moment_world = rot @ moment_pos
+                        vel_flux = body_vel.dot(grad_world) if has_moving_pos else gs.qd_float(0.0)
+                        func_task(
+                            i_b,
+                            i_src,
+                            0 if has_moving_pos else -1,
+                            i_bd,
+                            vol_pos,
+                            grad_world,
+                            moment_world,
+                            vel_flux,
+                            dist_pos,
+                            acceleration,
+                            qd.Vector.zero(gs.qd_float, 3),
+                            ret,
+                            sph_boundaries,
+                            is_facing=True,
+                        )
+                    if has_neg:
+                        grad_world = rot @ grad_neg
+                        moment_world = rot @ moment_neg
+                        vel_flux = body_vel.dot(grad_world) if has_moving_neg else gs.qd_float(0.0)
+                        func_task(
+                            i_b,
+                            i_src,
+                            0 if has_moving_neg else -1,
+                            i_bd,
+                            vol_neg,
+                            grad_world,
+                            moment_world,
+                            vel_flux,
+                            dist_neg,
+                            acceleration,
+                            qd.Vector.zero(gs.qd_float, 3),
+                            ret,
+                            sph_boundaries,
+                            is_facing=False,
+                        )
+                    if qd.static(is_sum_boundaries):
+                        if contact_dist < ret.contact_dist and contact_normal.norm_sqr() > 0.0:
+                            ret.contact_dist = contact_dist
+                            ret.contact_normal = rot @ contact_normal
+        if qd.static(HAS_WORLD_GRID):
+            if i_src == 0 and n_cells_box > 0:
+                # Each lane looks up the items of one cell, as many cells at a time as lanes, and the lanes number the
+                # items of these cells as one run with a prefix sum over the subgroup. Each lane screens one world
+                # segment.
+                for i_chunk_ in range((n_cells_box + n_lanes - 1) // n_lanes):
+                    i_cell_ = i_chunk_ * n_lanes + i_lane
+                    i_item_start = 0
+                    n_items = 0
+                    if i_cell_ < n_cells_box:
+                        offset = qd.Vector(
+                            [i_cell_ // n_cells_yz, i_cell_ // n_cells[2] % n_cells[1], i_cell_ % n_cells[2]], dt=qd.i32
+                        )
+                        cell_lower = cell_origin + offset * cell_size
+                        if qd.max(cell_lower - pos_src, pos_src - cell_lower - cell_size, 0.0).norm() < reach:
+                            i_item_start, n_items = func_boundary_source_cell(
+                                i_src, i_b, cell_start + offset, sph_boundaries, legacy_coupler_config
+                            )
+                    n_items_incl = n_items
+                    n_items_chunk = n_items
+                    if qd.static(n_lanes > 1):
+                        n_items_incl, n_items_chunk = qd_block_scan(n_items)
+                    for j_chunk_ in range((n_items_chunk + n_lanes - 1) // n_lanes):
+                        i_item_ = j_chunk_ * n_lanes + i_lane
+                        i_item = i_item_start + i_item_
+                        if qd.static(n_lanes > 1):
+                            j_lane = 0
+                            for i_step in qd.static(range(5)):
+                                if qd_block_shuffle(n_items_incl, j_lane + (16 >> i_step) - 1) <= i_item_:
+                                    j_lane = j_lane + (16 >> i_step)
+                            n_items_incl_lane = qd_block_shuffle(n_items_incl, j_lane)
+                            n_items_lane = qd_block_shuffle(n_items, j_lane)
+                            i_item = (
+                                qd_block_shuffle(i_item_start, j_lane) + i_item_ - (n_items_incl_lane - n_items_lane)
+                            )
+                        if i_item_ < n_items_chunk:
                             extent = sph_boundaries.segments.extent[i_item, i_b]
                             i_sg = sph_boundaries.hash_grid.particles_idx[i_item, i_b]
                             centroid = sph_boundaries.segments.centroid[i_sg, i_b]
@@ -2729,6 +2920,7 @@ def func_boundary_walk(
                                         vel[i] = sph_boundaries.segments.vel[i_item, i, i_b]
                                 area = sph_boundaries.segments.area[i_item, i_b]
                                 i_bd = sph_boundaries.segments_boundary_idx[i_sg]
+                                acceleration = qd.Vector.zero(gs.qd_float, 3)
                                 if qd.static(legacy_coupler_config.has_rigid_sph):
                                     if i_sg >= n_fem_segments:
                                         acceleration = sph_boundaries.links_gravity[i_bd, i_b]
@@ -2747,63 +2939,26 @@ def func_boundary_walk(
                                 )
                                 dist = func_segment_dist(pos, corners, EPS)
                                 vel_flux = vel.dot(grad)
-                                arm = centroid - pos
-                    if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
-                        if i_src > 0:
-                            i_t = sph_boundaries.fixed_cells_tri_reg[i_item]
-                            i_fg = sph_boundaries.near_fixed_geoms_idx[i_src - 1, i_b]
-                            i_bd = sph_boundaries.fixed_geoms_boundary_idx[i_fg]
-                            n_panels = sph_boundaries.n_local_segments[None]
-                            if i_t < n_panels:
-                                i_sg = i_t
-                            else:
-                                i_t = i_t - n_panels
-                            corners = qd.Matrix.zero(gs.qd_float, 3, 3)
-                            point = pos_src
-                            load = gravity_src
-                            if i_sg >= 0:
-                                point = pos
                                 if qd.static(legacy_coupler_config.has_rigid_sph):
-                                    acceleration = sph_boundaries.links_gravity[i_bd, i_b]
-                                load = gravity - acceleration
-                                for i in qd.static(range(3)):
-                                    for j in qd.static(range(3)):
-                                        corners[j, i] = sph_boundaries.segments.corners[i_sg, j, i, i_b]
-                            else:
-                                corners = sph_boundaries.fixed_tris_corners[i_t]
-                            volume, grad, moment, dist, normal_panel = func_integrate_panel(
-                                point, load, corners, sph_boundaries, support_radius, w_norm
-                            )
-                            if i_sg >= 0:
-                                arm = sph_boundaries.segments.centroid[i_sg, i_b] - pos
-                            else:
-                                grad = rot @ grad
-                                moment = rot @ moment
-                                contact_normal = rot @ normal_panel
-                    if i_bd >= 0:
-                        if qd.static(legacy_coupler_config.has_rigid_sph):
-                            # Rotation about the particle preserves the integral of a radial kernel. Its rate therefore
-                            # uses the rigid velocity at the particle.
-                            if i_sg >= n_fem_segments:
-                                vel_flux = func_vel_at_point(i_bd, i_b, pos, links_state).dot(grad)
-                        # Detect and load a film on the same faces. The back of a moving side wall cannot deflect liquid
-                        # under its base. Bulk pressure still integrates the entire closed surface.
-                        func_task(
-                            i_b,
-                            i_src,
-                            i_sg,
-                            i_bd,
-                            volume,
-                            grad,
-                            moment,
-                            vel_flux,
-                            dist,
-                            acceleration,
-                            contact_normal,
-                            ret,
-                            sph_boundaries,
-                            is_facing=i_sg < n_fem_segments or arm.dot(grad) >= 0.0,
-                        )
+                                    if i_sg >= n_fem_segments:
+                                        vel_flux = func_vel_at_point(i_bd, i_b, pos, links_state).dot(grad)
+                                arm = centroid - pos
+                                func_task(
+                                    i_b,
+                                    i_src,
+                                    i_sg,
+                                    i_bd,
+                                    volume,
+                                    grad,
+                                    moment,
+                                    vel_flux,
+                                    dist,
+                                    acceleration,
+                                    qd.Vector.zero(gs.qd_float, 3),
+                                    ret,
+                                    sph_boundaries,
+                                    is_facing=i_sg < n_fem_segments or arm.dot(grad) >= 0.0,
+                                )
 
 
 @qd.func
@@ -2848,7 +3003,7 @@ def func_task_sum_boundaries(
         func_boundaries_add(i_bd, ret)
         # Only the segments with liquid around them take an impulse (see kernel_sph_boundaries_impulse). Every particle
         # around a segment writes the same flag, whatever their order.
-        if i_sg >= 0:
+        if i_src == 0 and i_sg >= 0:
             sph_boundaries.segments_is_wet[i_sg, i_b] = True
         # These slots remain stable unless a boundary overflows the array. Only unmerged pairs use the sums
         for i_side in qd.static(range(ret.boundaries_idx.n)):
@@ -2880,7 +3035,7 @@ def func_task_sum_each_boundary(
     # The boundaries of the particle are known from the placement of the segments, the last one taking all the others
     # when it is marked -2 (see func_boundaries_merge)
     N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
-    if volume_grad.norm_sqr() > 0.0 and (not ret.is_confined or is_facing):
+    if volume_grad.norm_sqr() > 0.0:
         i_bd_ = -1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if ret.boundaries_idx[j_bd_] == i_bd:
@@ -2889,11 +3044,15 @@ def func_task_sum_each_boundary(
             i_bd_ = N_BOUNDARIES - 1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if i_bd_ == j_bd_:
-                ret.boundaries_volume[j_bd_] = ret.boundaries_volume[j_bd_] + volume
+                if not ret.is_confined or is_facing:
+                    ret.boundaries_volume[j_bd_] = ret.boundaries_volume[j_bd_] + volume
+                    for i in qd.static(range(3)):
+                        ret.boundaries_volume_grad[j_bd_, i] = ret.boundaries_volume_grad[j_bd_, i] + volume_grad[i]
+                    ret.boundaries_vel_flux[j_bd_] = ret.boundaries_vel_flux[j_bd_] + vel_flux
+                    ret.boundaries_surface_dist[j_bd_] = qd.min(ret.boundaries_surface_dist[j_bd_], surface_dist)
                 for i in qd.static(range(3)):
-                    ret.boundaries_volume_grad[j_bd_, i] = ret.boundaries_volume_grad[j_bd_, i] + volume_grad[i]
-                ret.boundaries_vel_flux[j_bd_] = ret.boundaries_vel_flux[j_bd_] + vel_flux
-                ret.boundaries_surface_dist[j_bd_] = qd.min(ret.boundaries_surface_dist[j_bd_], surface_dist)
+                    ret.pressure_volume_grad[j_bd_, i] = ret.pressure_volume_grad[j_bd_, i] + volume_grad[i]
+                    ret.pressure_moment_gravity[j_bd_, i] = ret.pressure_moment_gravity[j_bd_, i] + moment_gravity[i]
 
 
 @qd.func
@@ -3148,6 +3307,392 @@ def func_sph_point_response(
     return translation, rotation
 
 
+@qd.func
+def func_sph_boundary_contact_classify(
+    i_p_: int,
+    i_p: int,
+    i_b: int,
+    i_w: int,
+    sph_state: SPHState,
+    links_state: LinksState,
+    sph_boundaries: SPHBoundaries,
+    sph_info: SPHInfo,
+    links_info: LinksInfo,
+    legacy_coupler_config: qd.template(),
+):
+    boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_w]
+    contact_width = sph_info.drop_diameter[None] if boundaries_idx[1] != -1 else sph_info.particle_size[None]
+    dist = sph_state.boundary.surface_dist[i_p, i_w]
+    own = sph_info.particle_volume[None] * sph_info.w_norm[None]
+    volume = sph_info.particle_volume[None] / sph_state.inv_weight[i_p_, i_w]
+    fraction = qd.math.clamp((volume - own) / (sph_info.sheet_volume[None] - own), 0.0, 1.0)
+    covered = fraction**2 * (3.0 - 2.0 * fraction)
+    is_bounded = dist < 0.5 * contact_width
+    crossing_speed = gs.qd_float(0.0)
+    has_shear = False
+    is_confined = False
+    if qd.static(legacy_coupler_config.has_rigid_sph):
+        is_bounded = is_bounded or sph_state.boundary.is_film[i_p, i_w] != 0
+        is_confined = (
+            sph_state.boundary.is_film[i_p, i_w] != 0
+            and dist > 0.0
+            and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
+        )
+    if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
+        if qd.static(legacy_coupler_config.has_rigid_sph):
+            crossing_speed = func_sph_crossing_speed(
+                i_p_,
+                i_p,
+                i_b,
+                i_w,
+                sph_state,
+                links_state,
+                sph_boundaries,
+                sph_info,
+                links_info,
+                legacy_coupler_config,
+            )
+        is_bounded = is_bounded or crossing_speed > 0.0
+        has_shear = (
+            sph_info.particles.slip_length[i_p] >= 0.0
+            and sph_info.particles.mu[i_p] > 0.0
+            and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
+        )
+        if has_shear:
+            is_bounded = is_bounded or dist < sph_info.particle_size[None]
+        is_bounded = is_bounded or (
+            dist < sph_info.wall_radius[None] and covered > 0.0 and sph_info.particles.surface_tension[i_p] > 0.0
+        )
+    return is_bounded, crossing_speed, has_shear, covered, is_confined
+
+
+@qd.func
+def func_sph_boundary_contact_solve(
+    i_p_: int,
+    i_p: int,
+    i_b: int,
+    i_w: int,
+    crossing_speed: float,
+    covered: float,
+    ret: qd.template(),
+    sph_state: SPHState,
+    geoms_state: GeomsState,
+    links_state: LinksState,
+    sph_boundaries: SPHBoundaries,
+    sph_info: SPHInfo,
+    geoms_info: GeomsInfo,
+    links_info: LinksInfo,
+    entities_info: EntitiesInfo,
+    legacy_coupler_info: LegacyCouplerInfo,
+    legacy_coupler_config: qd.template(),
+    has_shear: bool,
+    is_confined: bool,
+):
+    N_BOUNDARIES = qd.static(4)
+    film_width = gs.qd_float(0.0)
+    drop_compression_speed = gs.qd_float(0.0)
+    film_boundaries_idx = qd.Vector([-1, -1], dt=gs.qd_int)
+    pos = sph_state.particles_reordered.pos[i_p_, i_w]
+    vel_free = sph_state.particles_reordered.vel[i_p_, i_w]
+    if ret.boundaries_idx[1] == -1:
+        volume_grad = sph_state.boundary.volume_grad[i_p, i_w]
+        ret.boundaries_volume_grad[0, :] = volume_grad
+        ret.boundaries_vel_flux[0] = sph_state.boundary.vel_flux[i_p, i_w]
+        ret.boundaries_surface_dist[0] = sph_state.boundary.surface_dist[i_p, i_w]
+    else:
+        # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that
+        # encloses it, which turns it negative
+        for i_bd_ in qd.static(range(N_BOUNDARIES)):
+            if ret.boundaries_volume[i_bd_] < -1e-3:
+                ret.boundaries_surface_dist[i_bd_] = -ret.boundaries_surface_dist[i_bd_]
+    # The approach velocity of the particle toward each boundary close to it, along the volume gradient of the
+    # boundary relative to its segments, is bounded from below by zero
+    normals = qd.Matrix.zero(gs.qd_float, 4, 3)
+    bounds = qd.Vector.zero(gs.qd_float, 4)
+    mass_ratios = qd.Vector.zero(gs.qd_float, 4)
+    bounds_bd_idx = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
+    n_bounds = 0
+    # A drop can bridge two nearby faces even after the surrounding sheet drains
+    limit = sph_info.drop_diameter[None]
+    is_film = is_confined
+    if is_confined:
+        # Infer the available thickness from liquid neighbors alone. A solid cannot fill a dry gap
+        limit = func_liquid_thickness(sph_state.inv_weight[i_p_, i_w], sph_info)
+    elif ret.boundaries_idx[1] >= 0 and ret.boundaries_idx[2] == -1:
+        is_film = func_spans_gap(ret.boundaries_surface_dist[:2], ret.boundaries_volume_grad[:2, :], limit)
+    pos_shift = qd.Vector.zero(gs.qd_float, 3)
+    n_links = 0
+    if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
+        n_links = links_state.pos.shape[0]
+    contact_dv = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
+    contact_couple = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
+    n_boundaries = 1 if ret.boundaries_idx[1] == -1 else N_BOUNDARIES
+    for i_bd_ in range(n_boundaries):
+        volume_grad = ret.boundaries_volume_grad[i_bd_, :]
+        boundary_grad_norm = volume_grad.norm()
+        surface_dist = ret.boundaries_surface_dist[i_bd_]
+        i_bd = ret.boundaries_idx[i_bd_]
+        if i_bd != -1 and boundary_grad_norm > 0.0:
+            normal = -volume_grad / boundary_grad_norm
+            bound = gs.qd_float(0.0)
+            is_rigid = False
+            has_face_bounds = False
+            mass_ratio = gs.qd_float(0.0)
+            if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
+                # The sides closing a plane against the domain contribute to its kernel volume but are not
+                # contact surfaces. Use the actual plane even at a domain corner.
+                if 0 <= i_bd < n_links:
+                    I_l = [i_bd, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_bd
+                    i_g = links_info.geom_start[I_l]
+                    shear_ratio = gs.qd_float(0.0)
+                    drop_ratio = gs.qd_float(0.0)
+                    if qd.static(legacy_coupler_config.has_rigid_sph):
+                        if not links_info.is_fixed[I_l]:
+                            mass = sph_info.particles.mass[i_p]
+                            offset = pos - links_state.root_COM[i_bd, i_b] - links_state.inertial_pos[i_bd, i_b]
+                            invweight = links_info.invweight[I_l]
+                            translation, rotation = func_sph_point_response(
+                                i_bd,
+                                i_b,
+                                pos,
+                                normal,
+                                links_state,
+                                links_info,
+                                entities_info,
+                                legacy_coupler_config,
+                            )
+                            inv_mass = translation + rotation
+                            n_contacts = sph_boundaries.links_n_contacts[i_bd, i_b]
+                            if is_film and is_confined:
+                                n_contacts = sph_boundaries.links_n_film[i_bd, i_b]
+                            # By Cauchy-Schwarz, the energy of the combined impulses is bounded by the sum of
+                            # their individual energies times the count. Torques add at an edge too.
+                            mass_ratio = n_contacts * mass * inv_mass
+                            # Upper bound on inverse mass along any tangent
+                            inv_mass_max = invweight[0] + invweight[1] * offset.norm_sqr()
+                            shear_ratio = sph_boundaries.links_n_shear[i_bd, i_b] * mass * inv_mass_max
+                            drop_ratio = sph_boundaries.links_n_contacts[i_bd, i_b] * mass * inv_mass_max
+                        elif links_info.geom_end[I_l] == i_g + 1:
+                            if geoms_info.type[i_g] == gs.GEOM_TYPE.PLANE:
+                                normal = qd_transform_by_quat(geoms_info.data[i_g][:3], geoms_state.quat[i_g, i_b])
+                                surface_dist = (pos - geoms_state.pos[i_g, i_b]).dot(normal)
+                    # A pressure gradient averages all faces in the support ball. At an inside edge that average
+                    # tilts a point impulse towards the other face. The sweep instead projects each face in
+                    # contact. Opposing walls enclosing a film need a joint solve.
+                    if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
+                        is_indexed = links_info.is_fixed[I_l] != 0 or sph_boundaries.n_local_segments[None] > 0
+                        has_face_bounds = is_indexed and geoms_info.type[i_g] != gs.GEOM_TYPE.PLANE and not is_film
+                    # The integral of the wall gradient magnitude over a flat half-space is one half. Spread the
+                    # Navier shear stress over the first liquid layer.
+                    spacing = sph_info.particle_size[None]
+                    dv = qd.Vector.zero(gs.qd_float, 3)
+                    dt = sph_info.substep_dt[None]
+                    is_rigid = True
+                    wall_vel = func_vel_at_point(i_bd, i_b, pos, links_state)
+                    if qd.static(legacy_coupler_config.has_rigid_sph):
+                        wall_vel = wall_vel + dt * sph_boundaries.links_gravity[i_bd, i_b]
+                    bound = normal.dot(wall_vel)
+                    relative = wall_vel - vel_free
+                    normal_speed = relative.dot(normal)
+                    slip = relative - normal * normal_speed
+                    has_shear_impulse = has_shear and surface_dist < spacing
+                    if has_shear_impulse:
+                        # The particle velocity represents a layer one spacing thick. Use the center of the
+                        # liquid side of that layer to estimate shear, even when the sample touches the wall.
+                        wall_dist = qd.max(0.0, surface_dist)
+                        centroid = 0.5 * (wall_dist + qd.max(wall_dist, 0.5 * spacing))
+                        distance = sph_info.particles.slip_length[i_p] + centroid
+                        shear = 2.0 * sph_info.particles.mu[i_p] * dt * boundary_grad_norm * sph_info.shear_scale[None]
+                        # Integrate the relative velocity implicitly, sharing the response of the link among its
+                        # wet samples. Pure rigid rotation has zero relative velocity.
+                        dv = (shear / (distance + shear * (1.0 + shear_ratio))) * slip
+                    if (
+                        ret.boundaries_idx[1] == -1
+                        and surface_dist < 0.5 * spacing
+                        and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] >= 0.0
+                    ):
+                        # Furmidge force, with the unknown footprint included in the measured retention
+                        # coefficient. Bound the impulse by the relative speed and recoil.
+                        width = sph_info.drop_diameter[None]
+                        tension = sph_info.particles.surface_tension[i_p]
+                        force_limit = sph_boundaries.links_drop_retention[i_bd] * tension * width
+                        speed = slip.norm()
+                        # A tangent slide can project slightly outward after rounding the wall normal
+                        is_separating = normal_speed < -legacy_coupler_info.VELOCITY_TOL[None] * speed
+                        if force_limit > 0.0 and speed > 0.0 and not is_separating:
+                            dv_limit = dt * force_limit / sph_info.particles.mass[i_p]
+                            dv = qd.min(1.0 / (1.0 + drop_ratio), dv_limit / speed) * slip
+                            has_shear_impulse = True
+                    couple = qd.Vector.zero(gs.qd_float, 3)
+                    radius = sph_info.wall_radius[None]
+                    is_wet = surface_dist < radius and covered > 0.0 and sph_info.particles.surface_tension[i_p] > 0.0
+                    if is_wet:
+                        # Differential of the solid volume gradient at the tangent plane
+                        q = qd.abs(surface_dist) / radius
+                        curvature = 32.0 * q * (1.0 - q) ** 3
+                        if q < 0.5:
+                            curvature = q * (16.0 - 96.0 * q**2 * (1.0 - q))
+                        curvature = qd.select(surface_dist < 0.0, -curvature, curvature) / radius**2
+                        stress = sph_state.capillary_stress[i_p_, i_w]
+                        # Rotating the solid rotates its part of the color gradient. The resulting couple
+                        # balances the torque of the liquid's tangential capillary stress.
+                        couple = -covered * sph_info.particle_volume[None] * volume_grad.cross(stress)
+                        potential = sph_state.cohesion[i_p_, i_w] * sph_info.wall_cohesion_weight[None]
+                        pressure = potential * boundary_grad_norm / (16.0 * qd.math.pi)
+                        strength = pressure + curvature * stress.dot(normal)
+                        dv = dv - (dt * covered * strength / sph_info.particles.rho0[i_p]) * normal
+                    if crossing_speed > 0.0:
+                        # The only active normal is orthogonal to the shear impulse. Its reaction acts at the
+                        # same point as the approach velocity.
+                        dv = dv + (crossing_speed / (1.0 + mass_ratio)) * normal
+                        if surface_dist >= 0.5 * spacing:
+                            clearance = surface_dist - 0.5 * spacing
+                            pos_shift = pos_shift - clearance * normal
+                    if crossing_speed > 0.0 or has_shear_impulse or is_wet:
+                        contact_dv[i_bd_, :] = dv
+                        contact_couple[i_bd_, :] = couple
+                        vel_free = vel_free + dv
+            if not has_face_bounds and (is_film or surface_dist < 0.5 * sph_info.particle_size[None]):
+                for i in qd.static(range(3)):
+                    normals[n_bounds, i] = normal[i]
+                if not is_rigid:
+                    bound = -ret.boundaries_vel_flux[i_bd_] / boundary_grad_norm
+                bounds[n_bounds] = bound
+                mass_ratios[n_bounds] = mass_ratio
+                bounds_bd_idx[n_bounds] = i_bd_
+                n_bounds = n_bounds + 1
+                if surface_dist < 0.0:
+                    pos_shift = pos_shift - surface_dist * normal
+    # The compressed layer follows the linear equation of state of the bulk. Its elastic energy per mass is half
+    # the squared sound speed times the squared strain. Integrate with the effective masses of both faces.
+    squeeze = qd.Vector.zero(gs.qd_float, 4)
+    if qd.static(sph_state.boundary.film.width is not None):
+        alignment = -normals[0, :].dot(normals[1, :])
+        if is_film and n_bounds == 2 and alignment > 0.0 and mass_ratios.max() > 0.0:
+            i_first = bounds_bd_idx[0]
+            i_second = bounds_bd_idx[1]
+            h = ret.boundaries_surface_dist[i_first] + ret.boundaries_surface_dist[i_second]
+            grad = normals[0, :] + normals[1, :]
+            closing = bounds[0] + bounds[1] - grad.dot(vel_free)
+            film_boundaries_idx = qd.Vector([ret.boundaries_idx[i_first], ret.boundaries_idx[i_second]])
+            is_same_pair = (sph_state.boundary.film.boundaries_idx[i_p, i_b] == film_boundaries_idx).all()
+            response = grad.norm_sqr() + mass_ratios[0] + mass_ratios[1]
+            # Once the sheet breaks up, its drops drain around the edge. The pressure mode and its
+            # facing-surface quadrature require the same support. A matching pair of links alone cannot sustain
+            # a film.
+            if is_confined:
+                if is_same_pair:
+                    film_width = sph_state.boundary.film.width[i_p, i_b]
+                # Contact starts unloaded. The first closing displacement belongs to this step
+                film_width = qd.max(film_width, qd.min(h, limit))
+            impulse = gs.qd_float(0.0)
+            if film_width > 0.0:
+                # Where liquid neighbors support a second layer, the estimated rest thickness exceeds one drop
+                # diameter. Pressure then acts over the column cross section as soon as compression begins.
+                if qd.min(h, film_width) > sph_info.drop_diameter[None]:
+                    # Closing between opposite faces cancels from the sample's normal velocity. Project this
+                    # part of the divergence with the compliance of the wall flux. Compression that persists
+                    # after drainage is in the measured density.
+                    dt = sph_info.substep_dt[None]
+                    advance = qd.max(0.0, dt * closing - qd.max(0.0, h - film_width))
+                    if advance > 0.0:
+                        travel = advance / closing
+                        compliance = sph_info.impulse_compliance[None] * film_width**2 / alignment
+                        impulse = advance * travel / (compliance + response * travel**2)
+                else:
+                    # The last layer survives a two-layer film draining. Its unloaded thickness cannot include
+                    # the part of the column already squeezed out.
+                    film_width = qd.min(film_width, sph_info.drop_diameter[None])
+                    dt = sph_info.substep_dt[None]
+                    # Bulk projection covers motion outside the unloaded film. Integrate squeeze only while the
+                    # free trajectory compresses the film, including late contact or early release.
+                    depth = film_width - h
+                    if depth < 0.0:
+                        if closing > 0.0:
+                            dt = dt + depth / closing
+                            h = film_width
+                            depth = 0.0
+                    elif closing < 0.0:
+                        dt = qd.min(dt, -depth / closing)
+                    if dt > 0.0 and (depth > 0.0 or closing > 0.0):
+                        # Integrate the pressure over the wetted part of the wall at the midpoint. h_mid = h -
+                        # dt/2 * (closing - response * impulse/2) impulse = dt * covered * c^2 * alignment *
+                        # (1/h_mid - 1/film_width)
+                        compression_rate = (2.0 * depth / dt + closing) * covered
+                        u = 2.0 * h / dt - closing
+                        scale = film_width * sph_info.impulse_compliance[None] / (dt * alignment)
+                        a = 0.5 * scale * response
+                        b = scale * u + 0.5 * covered * response
+                        root = qd.sqrt(b**2 + 4.0 * a * compression_rate)
+                        # Evaluate the positive root without subtractive cancellation
+                        if b >= 0.0:
+                            impulse = 2.0 * compression_rate / (root + b)
+                        else:
+                            impulse = (root - b) / (2.0 * a)
+            else:
+                # An isolated drop drains sideways at an edge even while the geometric gap closes. Integrate its
+                # compression with the same normals and effective masses as its reaction.
+                if is_same_pair and sph_state.boundary.film.width[i_p, i_b] <= 0.0:
+                    drop_compression_speed = sph_state.boundary.film.drop_compression_speed[i_p, i_b]
+                weight = qd.sqrt(alignment)
+                drop_compression_speed = qd.max(0.0, drop_compression_speed + weight * closing) / (
+                    1.0 + alignment * response
+                )
+                impulse = weight * drop_compression_speed
+            squeeze[0] = impulse
+            squeeze[1] = impulse
+            vel_free = vel_free + impulse * grad
+            bounds = bounds - mass_ratios * squeeze
+            for i_bound in qd.static(range(2)):
+                i_bd_ = bounds_bd_idx[i_bound]
+                clearance = ret.boundaries_surface_dist[i_bd_] - 0.5 * sph_info.particle_size[None]
+                bounds[i_bound] = bounds[i_bound] - qd.max(clearance, 0.0) / sph_info.substep_dt[None]
+    vel = vel_free
+    lambdas = qd.Vector.zero(gs.qd_float, 4)
+    if n_bounds > 0:
+        violation_tol = legacy_coupler_info.VELOCITY_TOL[None] * (1.0 + vel_free.norm())
+        vel, lambdas = func_project_on_bounds(
+            vel_free, normals, bounds, mass_ratios, violation_tol, legacy_coupler_info, n_bounds
+        )
+    lambdas = lambdas + squeeze
+    # Give a rigid link the opposite impulse at the particle. Dividing by a vanishing volume gradient at
+    # the edge of support would amplify roundoff when the segments integrate that gradient again.
+    boundaries_impulse_coef = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
+    for i_bound in qd.static(range(N_BOUNDARIES)):
+        if i_bound < n_bounds:
+            i_bd_ = bounds_bd_idx[i_bound]
+            i_bd = ret.boundaries_idx[i_bd_]
+            if 0 <= i_bd < n_links:
+                contact_dv[i_bd_, :] = contact_dv[i_bd_, :] + lambdas[i_bound] * normals[i_bound, :]
+            elif qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+                volume_grad = ret.boundaries_volume_grad[i_bd_, :]
+                boundaries_impulse_coef[i_bd_] = sph_info.particles.mass[i_p] * lambdas[i_bound] / volume_grad.norm()
+    if qd.static(legacy_coupler_config.has_rigid_sph):
+        for i_bd_ in range(n_boundaries):
+            i_l = ret.boundaries_idx[i_bd_]
+            if 0 <= i_l < n_links:
+                I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
+                if not links_info.is_fixed[I_l]:
+                    dv = contact_dv[i_bd_, :]
+                    couple = contact_couple[i_bd_, :]
+                    if (dv != 0.0).any() or (couple != 0.0).any():
+                        force = -(sph_info.particles.mass[i_p] / sph_info.substep_dt[None]) * dv
+                        func_add_external_wrench(
+                            i_l,
+                            i_b,
+                            pos,
+                            force,
+                            couple,
+                            links_state,
+                            is_exact=legacy_coupler_config.is_external_wrench_exact,
+                        )
+    sph_state.particles_reordered.vel[i_p_, i_w] = vel
+    sph_state.particles_reordered.pos[i_p_, i_w] = pos + pos_shift
+    if qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
+        sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = boundaries_impulse_coef
+    return film_width, drop_compression_speed, film_boundaries_idx
+
+
 @qd.kernel(fastcache=True)
 def kernel_sph_boundary_contacts(
     i_b_start: int,
@@ -3164,38 +3709,21 @@ def kernel_sph_boundary_contacts(
     legacy_coupler_config: qd.template(),
 ):
     """Exchange normal contact impulses and viscous shear between the liquid and its boundaries."""
-    # A particle reaching a boundary loses its velocity into the boundary, relative to it, the boundary taking the
-    # opposite impulse. The density solve holds the liquid off the boundary only where the particle has enough liquid
-    # neighbors, which a particle at the free surface lacks. Each boundary near the particle bounds the velocity along
-    # its own volume gradient, and the bounds are met jointly: a particle pressed between two boundaries, as under a
-    # link resting on another, meets both, where their summed gradient cancels along the direction between them. A
-    # particle inside a boundary is moved out to its surface, since the bound only stops it from moving further in.
-    # On GPU, the lanes of a subgroup take a particle together, as they do to place the segments
+    # Single-boundary particles (the vast majority) take their sums directly with one thread per particle, while
+    # multi-boundary particles are compacted and resolved cooperatively with a subgroup per particle.
     N_PARTICLE_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
     N_BOUNDARIES = qd.static(4)
-    n_particles = sph_state.particles_reordered.pos.shape[0]
-    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_PARTICLE_LANES):
-        i_w, i_p_ = i_wp // n_particles, i_wp % n_particles
+    for i_w in range(n_envs):
+        sph_boundaries.n_multi_bd_particles[i_w] = 0
+
+    for i_w, i_p_ in qd.ndrange(n_envs, sph_state.particles_reordered.pos.shape[0]):
         i_b = i_b_start + i_w
-        i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-        is_bounded = False
-        crossing_speed = gs.qd_float(0.0)
-        has_shear = False
-        covered = gs.qd_float(0.0)
         if sph_state.particles_reordered.is_active[i_p_, i_w]:
+            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_w]
-            contact_width = sph_info.drop_diameter[None] if boundaries_idx[1] != -1 else sph_info.particle_size[None]
-            dist = sph_state.boundary.surface_dist[i_p, i_w]
-            own = sph_info.particle_volume[None] * sph_info.w_norm[None]
-            volume = sph_info.particle_volume[None] / sph_state.inv_weight[i_p_, i_w]
-            fraction = qd.math.clamp((volume - own) / (sph_info.sheet_volume[None] - own), 0.0, 1.0)
-            covered = fraction**2 * (3.0 - 2.0 * fraction)
-            is_bounded = dist < 0.5 * contact_width
-            if qd.static(legacy_coupler_config.has_rigid_sph):
-                is_bounded = is_bounded or sph_state.boundary.is_film[i_p, i_w] != 0
-            if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
-                if qd.static(legacy_coupler_config.has_rigid_sph):
-                    crossing_speed = func_sph_crossing_speed(
+            if boundaries_idx[1] == -1:
+                if boundaries_idx[0] != -1:
+                    is_bounded, crossing_speed, has_shear, covered, is_confined = func_sph_boundary_contact_classify(
                         i_p_,
                         i_p,
                         i_b,
@@ -3207,38 +3735,96 @@ def kernel_sph_boundary_contacts(
                         links_info,
                         legacy_coupler_config,
                     )
-                is_bounded = is_bounded or crossing_speed > 0.0
-                has_shear = (
-                    sph_info.particles.slip_length[i_p] >= 0.0
-                    and sph_info.particles.mu[i_p] > 0.0
-                    and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
+                    if is_bounded:
+                        ret = qd.Struct(
+                            is_confined=is_confined,
+                            boundaries_idx=boundaries_idx,
+                            boundaries_volume=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+                            boundaries_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
+                            boundaries_vel_flux=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+                            boundaries_surface_dist=qd.Vector([1e9] * N_BOUNDARIES, dt=gs.qd_float),
+                        )
+                        func_sph_boundary_contact_solve(
+                            i_p_,
+                            i_p,
+                            i_b,
+                            i_w,
+                            crossing_speed,
+                            covered,
+                            ret,
+                            sph_state,
+                            geoms_state,
+                            links_state,
+                            sph_boundaries,
+                            sph_info,
+                            geoms_info,
+                            links_info,
+                            entities_info,
+                            legacy_coupler_info,
+                            legacy_coupler_config,
+                            has_shear=has_shear,
+                            is_confined=is_confined,
+                        )
+                if qd.static(sph_state.boundary.film.width is not None):
+                    sph_state.boundary.film.width[i_p, i_b] = 0.0
+                    sph_state.boundary.film.drop_compression_speed[i_p, i_b] = 0.0
+                    sph_state.boundary.film.boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
+            else:
+                is_bounded, _, _, _, _ = func_sph_boundary_contact_classify(
+                    i_p_,
+                    i_p,
+                    i_b,
+                    i_w,
+                    sph_state,
+                    links_state,
+                    sph_boundaries,
+                    sph_info,
+                    links_info,
+                    legacy_coupler_config,
                 )
-                if has_shear:
-                    is_bounded = is_bounded or dist < sph_info.particle_size[None]
-                is_bounded = is_bounded or (
-                    dist < sph_info.wall_radius[None]
-                    and covered > 0.0
-                    and sph_info.particles.surface_tension[i_p] > 0.0
-                )
-        # The kernel volume, its gradient, the rate the moving segments change it and the signed distance to the surface
-        # of each boundary around the particle. A particle around a single boundary takes them from its sums over all
-        # the segments around it.
-        is_confined = False
-        if qd.static(legacy_coupler_config.has_rigid_sph):
-            is_confined = (
-                sph_state.boundary.is_film[i_p, i_w] != 0
-                and sph_state.boundary.surface_dist[i_p, i_w] > 0.0
-                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] < 0.0
+                needs_pressure = False
+                if qd.static(legacy_coupler_config.has_rigid_sph):
+                    needs_pressure = boundaries_idx[3] != -2 and (
+                        sph_state.boundary.impulse_coef[i_p, i_w] != 0.0
+                        or sph_state.boundary.impulse_gravity_coef[i_p, i_w] != 0.0
+                    )
+                if is_bounded or needs_pressure:
+                    i_mp_ = qd.atomic_add(sph_boundaries.n_multi_bd_particles[i_w], 1)
+                    sph_boundaries.multi_bd_particles_idx[i_mp_, i_w] = i_p_
+                elif qd.static(sph_state.boundary.film.width is not None):
+                    sph_state.boundary.film.width[i_p, i_b] = 0.0
+                    sph_state.boundary.film.drop_compression_speed[i_p, i_b] = 0.0
+                    sph_state.boundary.film.boundaries_idx[i_p, i_b] = qd.Vector([-1, -1], dt=gs.qd_int)
+
+    for i_wmp, i_lane in qd.ndrange(n_envs * sph_state.particles_reordered.pos.shape[0], N_PARTICLE_LANES):
+        n_particles = sph_state.particles_reordered.pos.shape[0]
+        i_w, i_mp_ = i_wmp // n_particles, i_wmp % n_particles
+        if i_mp_ < sph_boundaries.n_multi_bd_particles[i_w]:
+            i_b = i_b_start + i_w
+            i_p_ = sph_boundaries.multi_bd_particles_idx[i_mp_, i_w]
+            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+            is_bounded, crossing_speed, has_shear, covered, is_confined = func_sph_boundary_contact_classify(
+                i_p_,
+                i_p,
+                i_b,
+                i_w,
+                sph_state,
+                links_state,
+                sph_boundaries,
+                sph_info,
+                links_info,
+                legacy_coupler_config,
             )
-        ret = qd.Struct(
-            is_confined=is_confined,
-            boundaries_idx=sph_state.boundary.boundaries_idx[i_p, i_w],
-            boundaries_volume=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
-            boundaries_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
-            boundaries_vel_flux=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
-            boundaries_surface_dist=qd.Vector([1e9] * N_BOUNDARIES, dt=gs.qd_float),
-        )
-        if is_bounded and ret.boundaries_idx[1] != -1:
+            ret = qd.Struct(
+                is_confined=is_confined,
+                boundaries_idx=sph_state.boundary.boundaries_idx[i_p, i_w],
+                boundaries_volume=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+                boundaries_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
+                boundaries_vel_flux=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+                boundaries_surface_dist=qd.Vector([1e9] * N_BOUNDARIES, dt=gs.qd_float),
+                pressure_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
+                pressure_moment_gravity=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
+            )
             func_boundary_walk(
                 i_lane,
                 i_b,
@@ -3260,326 +3846,70 @@ def kernel_sph_boundary_contacts(
                     ret.boundaries_surface_dist[i_bd_] = qd_block_min(ret.boundaries_surface_dist[i_bd_])
                     for i in qd.static(range(3)):
                         ret.boundaries_volume_grad[i_bd_, i] = qd_block_sum(ret.boundaries_volume_grad[i_bd_, i])
-        film_width = gs.qd_float(0.0)
-        drop_compression_speed = gs.qd_float(0.0)
-        film_boundaries_idx = qd.Vector([-1, -1], dt=gs.qd_int)
-        if is_bounded and i_lane == 0:
-            pos = sph_state.particles_reordered.pos[i_p_, i_w]
-            vel_free = sph_state.particles_reordered.vel[i_p_, i_w]
-            if ret.boundaries_idx[1] == -1:
-                volume_grad = sph_state.boundary.volume_grad[i_p, i_w]
-                ret.boundaries_volume_grad[0, :] = volume_grad
-                ret.boundaries_vel_flux[0] = sph_state.boundary.vel_flux[i_p, i_w]
-                ret.boundaries_surface_dist[0] = sph_state.boundary.surface_dist[i_p, i_w]
-            else:
-                # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that
-                # encloses it, which turns it negative
-                for i_bd_ in qd.static(range(N_BOUNDARIES)):
-                    if ret.boundaries_volume[i_bd_] < -1e-3:
-                        ret.boundaries_surface_dist[i_bd_] = -ret.boundaries_surface_dist[i_bd_]
-            # The approach velocity of the particle toward each boundary close to it, along the volume gradient of the
-            # boundary relative to its segments, is bounded from below by zero
-            normals = qd.Matrix.zero(gs.qd_float, 4, 3)
-            bounds = qd.Vector.zero(gs.qd_float, 4)
-            mass_ratios = qd.Vector.zero(gs.qd_float, 4)
-            bounds_bd_idx = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
-            n_bounds = 0
-            # A drop can bridge two nearby faces even after the surrounding sheet drains
-            limit = sph_info.drop_diameter[None]
-            is_film = is_confined
-            if is_confined:
-                # Infer the available thickness from liquid neighbors alone. A solid cannot fill a dry gap
-                limit = func_liquid_thickness(sph_state.inv_weight[i_p_, i_w], sph_info)
-            elif ret.boundaries_idx[1] >= 0 and ret.boundaries_idx[2] == -1:
-                is_film = func_spans_gap(ret.boundaries_surface_dist[:2], ret.boundaries_volume_grad[:2, :], limit)
-            pos_shift = qd.Vector.zero(gs.qd_float, 3)
-            n_links = 0
-            if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
-                n_links = links_state.pos.shape[0]
-            contact_dv = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
-            contact_couple = qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3)
-            for i_bd_ in range(N_BOUNDARIES):
-                volume_grad = ret.boundaries_volume_grad[i_bd_, :]
-                boundary_grad_norm = volume_grad.norm()
-                surface_dist = ret.boundaries_surface_dist[i_bd_]
-                i_bd = ret.boundaries_idx[i_bd_]
-                if i_bd != -1 and boundary_grad_norm > 0.0:
-                    normal = -volume_grad / boundary_grad_norm
-                    bound = gs.qd_float(0.0)
-                    is_rigid = False
-                    has_face_bounds = False
-                    mass_ratio = gs.qd_float(0.0)
-                    if qd.static(legacy_coupler_config.has_rigid_sph or legacy_coupler_config.has_fixed_rigid_sph):
-                        # The sides closing a plane against the domain contribute to its kernel volume but are not
-                        # contact surfaces. Use the actual plane even at a domain corner.
-                        if 0 <= i_bd < n_links:
-                            I_l = [i_bd, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_bd
-                            i_g = links_info.geom_start[I_l]
-                            shear_ratio = gs.qd_float(0.0)
-                            drop_ratio = gs.qd_float(0.0)
-                            if qd.static(legacy_coupler_config.has_rigid_sph):
-                                if not links_info.is_fixed[I_l]:
-                                    mass = sph_info.particles.mass[i_p]
-                                    offset = pos - links_state.root_COM[i_bd, i_b] - links_state.inertial_pos[i_bd, i_b]
-                                    invweight = links_info.invweight[I_l]
-                                    translation, rotation = func_sph_point_response(
-                                        i_bd,
-                                        i_b,
-                                        pos,
-                                        normal,
-                                        links_state,
-                                        links_info,
-                                        entities_info,
-                                        legacy_coupler_config,
-                                    )
-                                    inv_mass = translation + rotation
-                                    n_contacts = sph_boundaries.links_n_contacts[i_bd, i_b]
-                                    if is_film and is_confined:
-                                        n_contacts = sph_boundaries.links_n_film[i_bd, i_b]
-                                    # By Cauchy-Schwarz, the energy of the combined impulses is bounded by the sum of
-                                    # their individual energies times the count. Torques add at an edge too.
-                                    mass_ratio = n_contacts * mass * inv_mass
-                                    # Upper bound on inverse mass along any tangent
-                                    inv_mass_max = invweight[0] + invweight[1] * offset.norm_sqr()
-                                    shear_ratio = sph_boundaries.links_n_shear[i_bd, i_b] * mass * inv_mass_max
-                                    drop_ratio = sph_boundaries.links_n_contacts[i_bd, i_b] * mass * inv_mass_max
-                                elif links_info.geom_end[I_l] == i_g + 1:
-                                    if geoms_info.type[i_g] == gs.GEOM_TYPE.PLANE:
-                                        normal = qd_transform_by_quat(
-                                            geoms_info.data[i_g][:3], geoms_state.quat[i_g, i_b]
-                                        )
-                                        surface_dist = (pos - geoms_state.pos[i_g, i_b]).dot(normal)
-                            # A pressure gradient averages all faces in the support ball. At an inside edge that average
-                            # tilts a point impulse towards the other face. The sweep instead projects each face in
-                            # contact. Opposing walls enclosing a film need a joint solve.
-                            if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
-                                is_indexed = links_info.is_fixed[I_l] != 0 or sph_boundaries.n_local_segments[None] > 0
-                                has_face_bounds = (
-                                    is_indexed and geoms_info.type[i_g] != gs.GEOM_TYPE.PLANE and not is_film
-                                )
-                            # The integral of the wall gradient magnitude over a flat half-space is one half. Spread the
-                            # Navier shear stress over the first liquid layer.
-                            spacing = sph_info.particle_size[None]
-                            dv = qd.Vector.zero(gs.qd_float, 3)
+                        if qd.static(legacy_coupler_config.has_rigid_sph):
+                            ret.pressure_volume_grad[i_bd_, i] = qd_block_sum(ret.pressure_volume_grad[i_bd_, i])
+                            ret.pressure_moment_gravity[i_bd_, i] = qd_block_sum(ret.pressure_moment_gravity[i_bd_, i])
+            if i_lane == 0:
+                # Apply the per-link pressure reaction of this multi-boundary particle before any contact shift
+                if qd.static(legacy_coupler_config.has_rigid_sph):
+                    if ret.boundaries_idx[3] != -2:
+                        coef = sph_state.boundary.impulse_coef[i_p, i_w]
+                        gravity_coef = sph_state.boundary.impulse_gravity_coef[i_p, i_w]
+                        if coef != 0.0 or gravity_coef != 0.0:
+                            pos_init = sph_state.particles.pos[i_p, i_b]
                             dt = sph_info.substep_dt[None]
-                            is_rigid = True
-                            wall_vel = func_vel_at_point(i_bd, i_b, pos, links_state)
-                            if qd.static(legacy_coupler_config.has_rigid_sph):
-                                wall_vel = wall_vel + dt * sph_boundaries.links_gravity[i_bd, i_b]
-                            bound = normal.dot(wall_vel)
-                            relative = wall_vel - vel_free
-                            normal_speed = relative.dot(normal)
-                            slip = relative - normal * normal_speed
-                            has_shear_impulse = has_shear and surface_dist < spacing
-                            if has_shear_impulse:
-                                # The particle velocity represents a layer one spacing thick. Use the center of the
-                                # liquid side of that layer to estimate shear, even when the sample touches the wall.
-                                wall_dist = qd.max(0.0, surface_dist)
-                                centroid = 0.5 * (wall_dist + qd.max(wall_dist, 0.5 * spacing))
-                                distance = sph_info.particles.slip_length[i_p] + centroid
-                                shear = (
-                                    2.0
-                                    * sph_info.particles.mu[i_p]
-                                    * dt
-                                    * boundary_grad_norm
-                                    * sph_info.shear_scale[None]
-                                )
-                                # Integrate the relative velocity implicitly, sharing the response of the link among its
-                                # wet samples. Pure rigid rotation has zero relative velocity.
-                                dv = (shear / (distance + shear * (1.0 + shear_ratio))) * slip
-                            if (
-                                ret.boundaries_idx[1] == -1
-                                and surface_dist < 0.5 * spacing
-                                and sph_state.particles_reordered.dfsph_factor[i_p_, i_w] >= 0.0
-                            ):
-                                # Furmidge force, with the unknown footprint included in the measured retention
-                                # coefficient. Bound the impulse by the relative speed and recoil.
-                                width = sph_info.drop_diameter[None]
-                                tension = sph_info.particles.surface_tension[i_p]
-                                force_limit = sph_boundaries.links_drop_retention[i_bd] * tension * width
-                                speed = slip.norm()
-                                # A tangent slide can project slightly outward after rounding the wall normal
-                                is_separating = normal_speed < -legacy_coupler_info.VELOCITY_TOL[None] * speed
-                                if force_limit > 0.0 and speed > 0.0 and not is_separating:
-                                    dv_limit = dt * force_limit / sph_info.particles.mass[i_p]
-                                    dv = qd.min(1.0 / (1.0 + drop_ratio), dv_limit / speed) * slip
-                                    has_shear_impulse = True
-                            couple = qd.Vector.zero(gs.qd_float, 3)
-                            radius = sph_info.wall_radius[None]
-                            is_wet = (
-                                surface_dist < radius
-                                and covered > 0.0
-                                and sph_info.particles.surface_tension[i_p] > 0.0
-                            )
-                            if is_wet:
-                                # Differential of the solid volume gradient at the tangent plane
-                                q = qd.abs(surface_dist) / radius
-                                curvature = 32.0 * q * (1.0 - q) ** 3
-                                if q < 0.5:
-                                    curvature = q * (16.0 - 96.0 * q**2 * (1.0 - q))
-                                curvature = qd.select(surface_dist < 0.0, -curvature, curvature) / radius**2
-                                stress = sph_state.capillary_stress[i_p_, i_w]
-                                # Rotating the solid rotates its part of the color gradient. The resulting couple
-                                # balances the torque of the liquid's tangential capillary stress.
-                                couple = -covered * sph_info.particle_volume[None] * volume_grad.cross(stress)
-                                potential = sph_state.cohesion[i_p_, i_w] * sph_info.wall_cohesion_weight[None]
-                                pressure = potential * boundary_grad_norm / (16.0 * qd.math.pi)
-                                strength = pressure + curvature * stress.dot(normal)
-                                dv = dv - (dt * covered * strength / sph_info.particles.rho0[i_p]) * normal
-                            if crossing_speed > 0.0:
-                                # The only active normal is orthogonal to the shear impulse. Its reaction acts at the
-                                # same point as the approach velocity.
-                                dv = dv + (crossing_speed / (1.0 + mass_ratio)) * normal
-                                if surface_dist >= 0.5 * spacing:
-                                    clearance = surface_dist - 0.5 * spacing
-                                    pos_shift = pos_shift - clearance * normal
-                            if crossing_speed > 0.0 or has_shear_impulse or is_wet:
-                                contact_dv[i_bd_, :] = dv
-                                contact_couple[i_bd_, :] = couple
-                                vel_free = vel_free + dv
-                    if not has_face_bounds and (is_film or surface_dist < 0.5 * sph_info.particle_size[None]):
-                        for i in qd.static(range(3)):
-                            normals[n_bounds, i] = normal[i]
-                        if not is_rigid:
-                            bound = -ret.boundaries_vel_flux[i_bd_] / boundary_grad_norm
-                        bounds[n_bounds] = bound
-                        mass_ratios[n_bounds] = mass_ratio
-                        bounds_bd_idx[n_bounds] = i_bd_
-                        n_bounds = n_bounds + 1
-                        if surface_dist < 0.0:
-                            pos_shift = pos_shift - surface_dist * normal
-            # The compressed layer follows the linear equation of state of the bulk. Its elastic energy per mass is half
-            # the squared sound speed times the squared strain. Integrate with the effective masses of both faces.
-            squeeze = qd.Vector.zero(gs.qd_float, 4)
-            if qd.static(sph_state.boundary.film.width is not None):
-                alignment = -normals[0, :].dot(normals[1, :])
-                if is_film and n_bounds == 2 and alignment > 0.0 and mass_ratios.max() > 0.0:
-                    i_first = bounds_bd_idx[0]
-                    i_second = bounds_bd_idx[1]
-                    h = ret.boundaries_surface_dist[i_first] + ret.boundaries_surface_dist[i_second]
-                    grad = normals[0, :] + normals[1, :]
-                    closing = bounds[0] + bounds[1] - grad.dot(vel_free)
-                    film_boundaries_idx = qd.Vector([ret.boundaries_idx[i_first], ret.boundaries_idx[i_second]])
-                    is_same_pair = (sph_state.boundary.film.boundaries_idx[i_p, i_b] == film_boundaries_idx).all()
-                    response = grad.norm_sqr() + mass_ratios[0] + mass_ratios[1]
-                    # Once the sheet breaks up, its drops drain around the edge. The pressure mode and its
-                    # facing-surface quadrature require the same support. A matching pair of links alone cannot sustain
-                    # a film.
-                    if is_confined:
-                        if is_same_pair:
-                            film_width = sph_state.boundary.film.width[i_p, i_b]
-                        # Contact starts unloaded. The first closing displacement belongs to this step
-                        film_width = qd.max(film_width, qd.min(h, limit))
-                    impulse = gs.qd_float(0.0)
-                    if film_width > 0.0:
-                        # Where liquid neighbors support a second layer, the estimated rest thickness exceeds one drop
-                        # diameter. Pressure then acts over the column cross section as soon as compression begins.
-                        if qd.min(h, film_width) > sph_info.drop_diameter[None]:
-                            # Closing between opposite faces cancels from the sample's normal velocity. Project this
-                            # part of the divergence with the compliance of the wall flux. Compression that persists
-                            # after drainage is in the measured density.
-                            dt = sph_info.substep_dt[None]
-                            advance = qd.max(0.0, dt * closing - qd.max(0.0, h - film_width))
-                            if advance > 0.0:
-                                travel = advance / closing
-                                compliance = sph_info.impulse_compliance[None] * film_width**2 / alignment
-                                impulse = advance * travel / (compliance + response * travel**2)
-                        else:
-                            # The last layer survives a two-layer film draining. Its unloaded thickness cannot include
-                            # the part of the column already squeezed out.
-                            film_width = qd.min(film_width, sph_info.drop_diameter[None])
-                            dt = sph_info.substep_dt[None]
-                            # Bulk projection covers motion outside the unloaded film. Integrate squeeze only while the
-                            # free trajectory compresses the film, including late contact or early release.
-                            depth = film_width - h
-                            if depth < 0.0:
-                                if closing > 0.0:
-                                    dt = dt + depth / closing
-                                    h = film_width
-                                    depth = 0.0
-                            elif closing < 0.0:
-                                dt = qd.min(dt, -depth / closing)
-                            if dt > 0.0 and (depth > 0.0 or closing > 0.0):
-                                # Integrate the pressure over the wetted part of the wall at the midpoint. h_mid = h -
-                                # dt/2 * (closing - response * impulse/2) impulse = dt * covered * c^2 * alignment *
-                                # (1/h_mid - 1/film_width)
-                                compression_rate = (2.0 * depth / dt + closing) * covered
-                                u = 2.0 * h / dt - closing
-                                scale = film_width * sph_info.impulse_compliance[None] / (dt * alignment)
-                                a = 0.5 * scale * response
-                                b = scale * u + 0.5 * covered * response
-                                root = qd.sqrt(b**2 + 4.0 * a * compression_rate)
-                                # Evaluate the positive root without subtractive cancellation
-                                if b >= 0.0:
-                                    impulse = 2.0 * compression_rate / (root + b)
-                                else:
-                                    impulse = (root - b) / (2.0 * a)
-                    else:
-                        # An isolated drop drains sideways at an edge even while the geometric gap closes. Integrate its
-                        # compression with the same normals and effective masses as its reaction.
-                        if is_same_pair and sph_state.boundary.film.width[i_p, i_b] <= 0.0:
-                            drop_compression_speed = sph_state.boundary.film.drop_compression_speed[i_p, i_b]
-                        weight = qd.sqrt(alignment)
-                        drop_compression_speed = qd.max(0.0, drop_compression_speed + weight * closing) / (
-                            1.0 + alignment * response
-                        )
-                        impulse = weight * drop_compression_speed
-                    squeeze[0] = impulse
-                    squeeze[1] = impulse
-                    vel_free = vel_free + impulse * grad
-                    bounds = bounds - mass_ratios * squeeze
-                    for i_bound in qd.static(range(2)):
-                        i_bd_ = bounds_bd_idx[i_bound]
-                        clearance = ret.boundaries_surface_dist[i_bd_] - 0.5 * sph_info.particle_size[None]
-                        bounds[i_bound] = bounds[i_bound] - qd.max(clearance, 0.0) / sph_info.substep_dt[None]
-            violation_tol = legacy_coupler_info.VELOCITY_TOL[None] * (1.0 + vel_free.norm())
-            vel, lambdas = func_project_on_bounds(
-                vel_free, normals, bounds, mass_ratios, violation_tol, legacy_coupler_info, n_bounds
-            )
-            lambdas = lambdas + squeeze
-            # Give a rigid link the opposite impulse at the particle. Dividing by a vanishing volume gradient at
-            # the edge of support would amplify roundoff when the segments integrate that gradient again.
-            boundaries_impulse_coef = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
-            for i_bound in qd.static(range(N_BOUNDARIES)):
-                if i_bound < n_bounds:
-                    i_bd_ = bounds_bd_idx[i_bound]
-                    i_bd = ret.boundaries_idx[i_bd_]
-                    if 0 <= i_bd < n_links:
-                        contact_dv[i_bd_, :] = contact_dv[i_bd_, :] + lambdas[i_bound] * normals[i_bound, :]
-                    elif qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
-                        volume_grad = ret.boundaries_volume_grad[i_bd_, :]
-                        boundaries_impulse_coef[i_bd_] = (
-                            sph_info.particles.mass[i_p] * lambdas[i_bound] / volume_grad.norm()
-                        )
-            if qd.static(legacy_coupler_config.has_rigid_sph):
-                for i_bd_ in range(N_BOUNDARIES):
-                    i_l = ret.boundaries_idx[i_bd_]
-                    if 0 <= i_l < n_links:
-                        I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
-                        if not links_info.is_fixed[I_l]:
-                            dv = contact_dv[i_bd_, :]
-                            couple = contact_couple[i_bd_, :]
-                            if (dv != 0.0).any() or (couple != 0.0).any():
-                                force = -(sph_info.particles.mass[i_p] / sph_info.substep_dt[None]) * dv
-                                func_add_external_wrench(
-                                    i_l,
-                                    i_b,
-                                    pos,
-                                    force,
-                                    couple,
-                                    links_state,
-                                    is_exact=legacy_coupler_config.is_external_wrench_exact,
-                                )
-            sph_state.particles_reordered.vel[i_p_, i_w] = vel
-            sph_state.particles_reordered.pos[i_p_, i_w] = pos + pos_shift
-            if qd.static(sph_state.boundary.boundaries_impulse_coef is not None):
-                sph_state.boundary.boundaries_impulse_coef[i_p, i_w] = boundaries_impulse_coef
-
-        if qd.static(sph_state.boundary.film.width is not None):
-            if i_lane == 0 and sph_state.particles_reordered.is_active[i_p_, i_w]:
-                sph_state.boundary.film.width[i_p, i_b] = film_width
-                sph_state.boundary.film.drop_compression_speed[i_p, i_b] = drop_compression_speed
-                sph_state.boundary.film.boundaries_idx[i_p, i_b] = film_boundaries_idx
+                            n_links = links_state.pos.shape[0]
+                            for i_bd_ in qd.static(range(N_BOUNDARIES)):
+                                i_l = ret.boundaries_idx[i_bd_]
+                                if 0 <= i_l < n_links:
+                                    I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
+                                    if (
+                                        not links_info.is_fixed[I_l]
+                                        and sph_boundaries.links_need_segment_impulse[i_l, i_b] == 0
+                                    ):
+                                        force = (
+                                            coef * ret.pressure_volume_grad[i_bd_, :]
+                                            + gravity_coef * ret.pressure_moment_gravity[i_bd_, :]
+                                        ) / dt
+                                        if (force != 0.0).any():
+                                            func_add_external_wrench(
+                                                i_l,
+                                                i_b,
+                                                pos_init,
+                                                force,
+                                                torque=qd.Vector.zero(gs.qd_float, 3),
+                                                links_state=links_state,
+                                                is_exact=legacy_coupler_config.is_external_wrench_exact,
+                                            )
+                film_width = gs.qd_float(0.0)
+                drop_compression_speed = gs.qd_float(0.0)
+                film_boundaries_idx = qd.Vector([-1, -1], dt=gs.qd_int)
+                if is_bounded:
+                    film_width, drop_compression_speed, film_boundaries_idx = func_sph_boundary_contact_solve(
+                        i_p_,
+                        i_p,
+                        i_b,
+                        i_w,
+                        crossing_speed,
+                        covered,
+                        ret,
+                        sph_state,
+                        geoms_state,
+                        links_state,
+                        sph_boundaries,
+                        sph_info,
+                        geoms_info,
+                        links_info,
+                        entities_info,
+                        legacy_coupler_info,
+                        legacy_coupler_config,
+                        has_shear=has_shear,
+                        is_confined=is_confined,
+                    )
+                if qd.static(sph_state.boundary.film.width is not None):
+                    sph_state.boundary.film.width[i_p, i_b] = film_width
+                    sph_state.boundary.film.drop_compression_speed[i_p, i_b] = drop_compression_speed
+                    sph_state.boundary.film.boundaries_idx[i_p, i_b] = film_boundaries_idx
 
 
 @qd.func
@@ -3628,14 +3958,16 @@ def kernel_sweep_sph_walls(
     """Resolve a swept particle against individual faces where the pressure normal averages a corner."""
     if qd.static(legacy_coupler_config.has_rigid_sph):
         for i_l, i_w in qd.ndrange(sph_boundaries.links_n_impacts.shape[0], n_envs):
+            if i_l == 0 and i_w == 0:
+                sph_boundaries.has_swept_impacts[None] = 0
             i_b = i_b_start + i_w
             sph_boundaries.links_n_impacts[i_l, i_b] = 0
 
-    n_particles = sph_state.particles_reordered.pos.shape[0]
     # Give a particle a subgroup so even a long list of triangles at a mesh seam can be tested concurrently. All lanes
     # follow the same projected path.
     N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
-    for i_wp, i_lane in qd.ndrange(n_envs * n_particles, N_LANES):
+    for i_wp, i_lane in qd.ndrange(n_envs * sph_state.particles_reordered.pos.shape[0], N_LANES):
+        n_particles = sph_state.particles_reordered.pos.shape[0]
         i_w, i_p_ = i_wp // n_particles, i_wp % n_particles
         i_b = i_b_start + i_w
         swept_link = -1
@@ -3681,7 +4013,16 @@ def kernel_sweep_sph_walls(
                         rotation = qd_rotvec_to_R(rotvec=dt * ang)
                         rotated = rotation @ arm
                         relative = vel - translation + (arm - rotated) / dt
-                if has_contact or reach < (shift + dt * relative).norm():
+                step_world = shift + dt * relative
+                pos_lo = qd.min(pos, pos + step_world)
+                pos_hi = qd.max(pos, pos + step_world)
+                box_lower = sph_boundaries.near_fixed_geoms_lower[i_src - 1, i_b]
+                box_upper = sph_boundaries.near_fixed_geoms_upper[i_src - 1, i_b]
+                if (
+                    (has_contact or reach < step_world.norm())
+                    and (pos_hi >= box_lower).all()
+                    and (pos_lo <= box_upper).all()
+                ):
                     quat = geoms_state.quat[i_g, i_b]
                     local = qd_inv_transform_by_trans_quat(pos, geoms_state.pos[i_g, i_b], quat)
                     rot_start = qd_quat_to_R(quat, legacy_coupler_info.EPS[None])
@@ -3690,11 +4031,11 @@ def kernel_sweep_sph_walls(
                         if not is_fixed:
                             rot = rotation @ rot_start
                     local_vel = rot.transpose() @ relative
-                    step = rot.transpose() @ (shift + dt * relative)
+                    step = rot.transpose() @ step_world
                     ds = qd.Vector.zero(gs.qd_float, 3)
                     dv = qd.Vector.zero(gs.qd_float, 3)
-                    # Project the earliest crossing first. Sliding along its face can expose a second face in a corner,
-                    # independent of triangle order.
+                    # Project the earliest crossing first. Sliding along its face can expose a second face in a
+                    # corner, independent of triangle order.
                     last_normal = qd.Vector.zero(gs.qd_float, 3)
                     hit = gs.qd_float(2.0)
                     is_crossing = True
@@ -3703,14 +4044,14 @@ def kernel_sweep_sph_walls(
                             radius_particle = 0.5 * sph_info.particle_size[None]
                             first = gs.qd_float(2.0)
                             normal = qd.Vector.zero(gs.qd_float, 3)
-                            # Each face is registered out to one kernel radius. A short path needs only its starting
-                            # cell. Space the queries of a longer path by at most that radius and bound their number by
-                            # the size of the mesh grid.
+                            # Each face is registered out to one wall kernel radius. A short path needs only its
+                            # starting cell. Space the queries of a longer path by at most that radius and bound their
+                            # number by the size of the mesh grid.
                             lower = sph_boundaries.fixed_geoms_grid_lower[i_fg]
                             res = sph_boundaries.fixed_geoms_grid_res[i_fg]
                             cell_size = sph_boundaries.fixed_cell_size[None]
                             length = step.norm()
-                            radius = sph_info.support_radius[None]
+                            radius = sph_info.wall_radius[None]
                             start_fraction = gs.qd_float(0.0)
                             stride = gs.qd_float(0.0)
                             n_probes = 1
@@ -3779,6 +4120,8 @@ def kernel_sweep_sph_walls(
                                                     # adjacent triangle.
                                                     is_recovery = i_axis == 0 and reach <= eps and d < -eps
                                                     is_on_face = False
+                                                    area_twice = cross.norm()
+                                                    area_bound = 2.0 * eps * area_twice
                                                     for i_end in qd.static(range(2)):
                                                         p_face = local
                                                         if i_end == 1 and not is_recovery:
@@ -3787,7 +4130,9 @@ def kernel_sweep_sph_walls(
                                                         u = s.dot(b - a)
                                                         v = -s.dot(c - a)
                                                         is_on_face = is_on_face or (
-                                                            u >= 0.0 and v >= 0.0 and u + v <= cross.norm()
+                                                            u >= -area_bound
+                                                            and v >= -area_bound
+                                                            and u + v <= area_twice + area_bound
                                                         )
                                                     if is_recovery:
                                                         # A point inside the solid can be closest to an edge. On the
@@ -3866,11 +4211,12 @@ def kernel_sweep_sph_walls(
                 sph_state.particles_reordered.vel[i_p_, i_w] = vel
         if qd.static(legacy_coupler_config.has_rigid_sph):
             if i_lane == 0 and sph_boundaries.n_local_segments[None] > 0:
-                sph_boundaries.swept_normal[i_p_, i_w] = swept_normal
-                sph_boundaries.swept_link_idx[i_p_, i_w] = swept_link
                 sph_boundaries.approach_vel[i_p_, i_w] = approach_vel
                 if approach_vel.norm_sqr() > 0.0:
+                    sph_boundaries.swept_normal[i_p_, i_w] = swept_normal
+                    sph_boundaries.swept_link_idx[i_p_, i_w] = swept_link
                     qd.atomic_add(sph_boundaries.links_n_impacts[swept_link, i_b], 1)
+                    sph_boundaries.has_swept_impacts[None] = 1
 
 
 @qd.kernel(fastcache=True)
@@ -3891,12 +4237,13 @@ def kernel_apply_sph_impacts(
     # The first update shares the link inertia between all hits. Simultaneous hits can have cancelling torques or
     # forces, in which case that estimate leaves a residual approach. Read the resulting rigid velocity at each hit
     # before any thread updates the wrench for the next iteration.
-    for i_w, i_p_ in qd.ndrange(n_envs, sph_boundaries.swept_link_idx.shape[0]):
-        if not first:
-            i_b = i_b_start + i_w
+    N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
+    for i_w, i_p_ in qd.ndrange(n_envs, sph_boundaries.approach_vel.shape[0]):
+        if not first and sph_boundaries.has_swept_impacts[None] != 0:
             approach = sph_boundaries.approach_vel[i_p_, i_w]
             correction = qd.Vector.zero(gs.qd_float, 3)
             if approach.norm_sqr() > 0.0:
+                i_b = i_b_start + i_w
                 i_l = sph_boundaries.swept_link_idx[i_p_, i_w]
                 I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
                 i_e = links_info.entity_idx[I_l]
@@ -3906,7 +4253,13 @@ def kernel_apply_sph_impacts(
                     arm = pos - links_state.root_COM[i_l, i_b]
                     dt = sph_info.substep_dt[None]
                     com_vel, ang = func_sph_body_motion(
-                        i_l, i_b, links_state, sph_boundaries, links_info, rigid_info, legacy_coupler_config
+                        i_l,
+                        i_b,
+                        links_state,
+                        sph_boundaries,
+                        links_info,
+                        rigid_info,
+                        legacy_coupler_config,
                     )
                     normal = sph_boundaries.swept_normal[i_p_, i_w]
                     normal_next = qd_rotvec_to_R(rotvec=dt * ang) @ normal
@@ -3917,40 +4270,57 @@ def kernel_apply_sph_impacts(
                         correction = speed * normal_next
             sph_boundaries.approach_vel[i_p_, i_w] = correction
 
-    for i_w, i_p_ in qd.ndrange(n_envs, sph_boundaries.swept_link_idx.shape[0]):
-        i_b = i_b_start + i_w
-        approach = sph_boundaries.approach_vel[i_p_, i_w]
-        if approach.norm_sqr() > 0.0:
-            i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            i_l = sph_boundaries.swept_link_idx[i_p_, i_w]
-            pos = sph_state.particles.pos[i_p, i_b]
-            normal = approach.normalized()
-            translation, rotation = func_sph_point_response(
-                i_l, i_b, pos, normal, links_state, links_info, entities_info, legacy_coupler_config
-            )
-            mass = sph_info.particles.mass[i_p]
-            # The impact cancels relative velocity. Further iterations act only when the rigid reaction would still
-            # carry the face through the particle in this substep.
-            inv_mass = translation + rotation
-            if not first:
-                I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
-                scale = sph_boundaries.angular_response[None]
-                if links_info.inertial_pos[I_l].norm_sqr() > 0.0:
-                    translation = scale * translation
-                inv_mass = translation + scale * rotation
-            response = 1.0 + sph_boundaries.links_n_impacts[i_l, i_b] * mass * inv_mass
-            dv = approach / response
-            sph_state.particles_reordered.vel[i_p_, i_w] = sph_state.particles_reordered.vel[i_p_, i_w] + dv
-            force = -(mass / sph_info.substep_dt[None]) * dv
-            func_add_external_wrench(
-                i_l,
-                i_b,
-                pos,
-                force,
-                torque=qd.Vector.zero(gs.qd_float, 3),
-                links_state=links_state,
-                is_exact=legacy_coupler_config.is_external_wrench_exact,
-            )
+    for i_wc, i_lane in qd.ndrange(n_envs * ((sph_boundaries.approach_vel.shape[0] + N_LANES - 1) // N_LANES), N_LANES):
+        if sph_boundaries.has_swept_impacts[None] != 0:
+            n_particles = sph_boundaries.approach_vel.shape[0]
+            n_chunks = (n_particles + N_LANES - 1) // N_LANES
+            i_w, i_chunk_ = i_wc // n_chunks, i_wc % n_chunks
+            i_p_ = i_chunk_ * N_LANES + i_lane
+            i_b = i_b_start + i_w
+            i_l = -1
+            force = qd.Vector.zero(gs.qd_float, 3)
+            moment = qd.Vector.zero(gs.qd_float, 3)
+            if i_p_ < n_particles:
+                approach = sph_boundaries.approach_vel[i_p_, i_w]
+                if approach.norm_sqr() > 0.0:
+                    i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
+                    i_l = sph_boundaries.swept_link_idx[i_p_, i_w]
+                    pos = sph_state.particles.pos[i_p, i_b]
+                    normal = approach.normalized()
+                    translation, rotation = func_sph_point_response(
+                        i_l, i_b, pos, normal, links_state, links_info, entities_info, legacy_coupler_config
+                    )
+                    mass = sph_info.particles.mass[i_p]
+                    # The impact cancels relative velocity. Further iterations act only when the rigid reaction
+                    # would still carry the face through the particle in this substep.
+                    inv_mass = translation + rotation
+                    if not first:
+                        I_l = [i_l, i_b] if qd.static(legacy_coupler_config.batch_links_info) else i_l
+                        scale = sph_boundaries.angular_response[None]
+                        if links_info.inertial_pos[I_l].norm_sqr() > 0.0:
+                            translation = scale * translation
+                        inv_mass = translation + scale * rotation
+                    response = 1.0 + sph_boundaries.links_n_impacts[i_l, i_b] * mass * inv_mass
+                    dv = approach / response
+                    sph_state.particles_reordered.vel[i_p_, i_w] = sph_state.particles_reordered.vel[i_p_, i_w] + dv
+                    force = -(mass / sph_info.substep_dt[None]) * dv
+                    moment = (pos - links_state.root_COM[i_l, i_b]).cross(force)
+            is_tail = i_l >= 0
+            if qd.static(N_LANES > 1):
+                i_l_prev, i_l_next = qd_slot_neighbors(i_lane, i_l)
+                for i in qd.static(range(3)):
+                    force[i], is_tail = qd_segmented_sum(i_lane, i_l, i_l_prev, i_l_next, force[i])
+                    moment[i], is_tail = qd_segmented_sum(i_lane, i_l, i_l_prev, i_l_next, moment[i])
+            if is_tail:
+                func_add_external_wrench(
+                    i_l,
+                    i_b,
+                    links_state.root_COM[i_l, i_b],
+                    force,
+                    moment,
+                    links_state,
+                    is_exact=legacy_coupler_config.is_external_wrench_exact,
+                )
 
 
 @qd.kernel(fastcache=True)
@@ -3994,16 +4364,23 @@ def kernel_sph_boundaries_impulse(
         n_particles_wet = 0
         i_sg = -1
         is_wet = False
-        if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
-            i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
-            is_wet = qd.cast(sph_boundaries.segments_is_wet[i_sg, i_b], qd.u1)
-        # Sum over the liquid again only where the total impulse cannot be assigned to one rigid link. FEM still needs
-        # the individual segment impulses.
-        is_impulse_needed = is_wet
+        is_impulse_needed = False
+        if qd.static(legacy_coupler_config.has_fem_sph):
+            if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
+                i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
+                is_wet = qd.cast(sph_boundaries.segments_is_wet[i_sg, i_b], qd.u1)
+                is_impulse_needed = is_wet
         if qd.static(legacy_coupler_config.has_rigid_sph):
-            if is_wet and i_sg >= n_fem_segments:
-                i_l = sph_boundaries.segments_boundary_idx[i_sg]
-                is_impulse_needed = sph_boundaries.links_need_segment_impulse[i_l, i_b] != 0
+            if sph_boundaries.has_link_needing_segment_impulse[i_b] != 0:
+                if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
+                    i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
+                    is_wet = qd.cast(sph_boundaries.segments_is_wet[i_sg, i_b], qd.u1)
+                    if is_wet and i_sg >= n_fem_segments:
+                        i_l = sph_boundaries.segments_boundary_idx[i_sg]
+                        is_impulse_needed = sph_boundaries.links_need_segment_impulse[i_l, i_b] != 0
+            elif qd.static(legacy_coupler_config.has_fem_sph):
+                if is_wet and i_sg >= n_fem_segments:
+                    is_impulse_needed = False
         if is_impulse_needed:
             corners = qd.Matrix.zero(gs.qd_float, 3, 3)
             normal = qd.Vector.zero(gs.qd_float, 3)
@@ -4025,9 +4402,10 @@ def kernel_sph_boundaries_impulse(
             if qd.static(legacy_coupler_config.has_rigid_sph):
                 if i_sg >= n_fem_segments:
                     gravity = gravity - sph_boundaries.links_gravity[i_bd, i_b]
-            reach = support_radius + extent
-            cell_lo = func_hash_pos_to_cell(centroid - reach, sph_state.hash_grid)
-            cell_hi = func_hash_pos_to_cell(centroid + reach, sph_state.hash_grid) + 1
+            tri_lo = qd.min(corners[0, :], qd.min(corners[1, :], corners[2, :])) - support_radius
+            tri_hi = qd.max(corners[0, :], qd.max(corners[1, :], corners[2, :])) + support_radius
+            cell_lo = func_hash_pos_to_cell(tri_lo, sph_state.hash_grid)
+            cell_hi = func_hash_pos_to_cell(tri_hi, sph_state.hash_grid) + 1
             cell_start = func_hash_wrap_cell(cell_lo, sph_state.hash_grid)
             n_cells = qd.min(cell_hi - cell_lo, sph_state.hash_grid.grid_res[None])
             n_cells_box = n_cells[0] * n_cells[1] * n_cells[2]
@@ -4139,16 +4517,18 @@ def kernel_sph_boundaries_impulse(
             moment = qd.Vector.zero(gs.qd_float, 3)
             pos = qd.Vector.zero(gs.qd_float, 3)
             if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
-                i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
-                if i_sg >= n_fem_segments and sph_boundaries.segments_is_wet[i_sg, i_b]:
-                    i_l = sph_boundaries.segments_boundary_idx[i_sg]
-                    force = sph_boundaries.segments_impulse[i_sg, i_b]
-                    moment = sph_boundaries.segments_angular_impulse[i_sg, i_b]
-                    pos = sph_boundaries.segments.centroid[i_sg, i_b]
+                if sph_boundaries.has_link_needing_segment_impulse[i_b] != 0:
+                    i_sg = sph_boundaries.hash_grid.particles_idx[i_sg_, i_b]
+                    if i_sg >= n_fem_segments and sph_boundaries.segments_is_wet[i_sg, i_b]:
+                        i_l = sph_boundaries.segments_boundary_idx[i_sg]
+                        force = sph_boundaries.segments_impulse[i_sg, i_b]
+                        moment = sph_boundaries.segments_angular_impulse[i_sg, i_b]
+                        pos = sph_boundaries.segments.centroid[i_sg, i_b]
             elif n_segments <= i_sg_ < n_segments + n_particles:
                 i_p = i_sg_ - n_segments
-                i_link = sph_state.boundary.boundaries_idx[i_p, i_w][0]
-                if 0 <= i_link < sph_boundaries.links_need_segment_impulse.shape[0]:
+                pair = sph_state.boundary.boundaries_idx[i_p, i_w]
+                i_link = pair[0]
+                if pair[1] == -1 and 0 <= i_link < sph_boundaries.links_need_segment_impulse.shape[0]:
                     if sph_boundaries.links_need_segment_impulse[i_link, i_b] == 0:
                         i_l = i_link
                         pos = sph_state.particles.pos[i_p, i_b]

@@ -1610,8 +1610,14 @@ class JITRenderer:
                 if buffer_id >= 0:
                     gl.glBindBuffer(GL_ARRAY_BUFFER, buffer_id)
                     if offset == 0 and size == buffer_size:
-                        gl.glBufferData(GL_ARRAY_BUFFER, buffer_size, address_to_ptr(0), GL_STREAM_DRAW)
-                    gl.glBufferSubData(GL_ARRAY_BUFFER, offset, size, address_to_ptr(updates[i, 3]))
+                        gl.glBufferData(
+                            GL_ARRAY_BUFFER,
+                            buffer_size,
+                            address_to_ptr(updates[i, 3] if size > 0 else 0),
+                            GL_STREAM_DRAW,
+                        )
+                    elif size > 0:
+                        gl.glBufferSubData(GL_ARRAY_BUFFER, offset, size, address_to_ptr(updates[i, 3]))
             gl.glBindBuffer(GL_ARRAY_BUFFER, 0)
 
         self._forward_pass = forward_pass
@@ -1859,6 +1865,8 @@ class JITRenderer:
         for primitive, primitive_data in zip(primitives, data):
             self._buffer[(primitive, buffer_name)] = primitive_data
             i = self._primitive_index.get(primitive)
+            if i is not None and buffer_name == "element":
+                self.n_indices[i] = primitive_data.size
             if i is not None and len(primitive_data) and buffer_name == "pos":
                 self.bounds_geom[i, 0] = primitive_data.min(axis=0)
                 self.bounds_geom[i, 1] = primitive_data.max(axis=0)
@@ -1902,7 +1910,8 @@ class JITRenderer:
         updates = []
         buffers = []
         for (primitive, buffer_name), data in self._buffer.items():
-            buffer = np.ascontiguousarray(data, dtype=np.float32)
+            dtype = np.uint32 if buffer_name == "element" else np.float32
+            buffer = np.ascontiguousarray(data, dtype=dtype)
             buffers.append(buffer)
             # A primitive removed from the scene since the update was queued holds no buffer, which the upload skips
             buffer_id = primitive.buffers_id.get(buffer_name, -1)

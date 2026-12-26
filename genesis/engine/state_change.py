@@ -30,7 +30,7 @@ from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import indices_to_mask
+from genesis.utils.misc import indices_to_mask, register_fast_launch_tracker
 
 
 class StateChange(gs.IntEnum):
@@ -2180,6 +2180,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
 
 # The tracker of every launch, installed once the first change log tracks arrays
 _LAUNCH_TRACKER = _LaunchTracker()
+register_fast_launch_tracker(_LAUNCH_TRACKER)
 
 
 def _install_launch_tracker() -> None:

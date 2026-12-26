@@ -1232,6 +1232,8 @@ class _FastLaunchEntry(NamedTuple):
     compiled_kernel_data: Any
     cached_ctx: Any
     use_graph: bool
+    graph_do_while_levels: tuple[tuple[int, int], ...]
+    is_positional_full: bool
     lcache: dict
     args_hash: tuple
 
@@ -1239,6 +1241,12 @@ class _FastLaunchEntry(NamedTuple):
 _quadrants_callable_call = QuadrantsCallable.__call__
 _FAST_LAUNCH_CACHE: dict[tuple, _FastLaunchEntry] = {}
 _FAST_LAUNCH_WEAKREFS: dict[tuple, list[weakref.ref]] = {}
+_FAST_LAUNCH_TRACKER: Any = None
+
+
+def register_fast_launch_tracker(tracker: Any) -> None:
+    global _FAST_LAUNCH_TRACKER
+    _FAST_LAUNCH_TRACKER = tracker
 
 
 def _clear_fast_launch_cache() -> None:
@@ -1255,7 +1263,8 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
     kernel = self._primal
     if isinstance(kernel, Kernel):
         rt = kernel.runtime
-        if rt.target_tape is None and not rt.fwd_mode_manager:
+        tape = rt.target_tape
+        if (tape is None or tape is _FAST_LAUNCH_TRACKER) and not rt.fwd_mode_manager:
             if kwargs:
                 key_sig = (id(self), tuple(map(id, args)), tuple((k, id(v)) for k, v in kwargs.items()))
             else:
@@ -1263,10 +1272,26 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
             entry = _FAST_LAUNCH_CACHE.get(key_sig)
             if entry is not None:
                 if rt.prog is entry.prog and entry.args_hash in entry.lcache:
+                    if tape is not None and not rt.grad_replaced and (not tape.is_suspended or tape.is_refreshing):
+                        if entry.is_positional_full:
+                            tape.insert(kernel, args)
+                        else:
+                            tape.insert(
+                                kernel,
+                                kernel.fuse_args(
+                                    is_func=False,
+                                    is_pyfunc=False,
+                                    py_args=args,
+                                    kwargs=kwargs,
+                                    kernel_compile_context=None,
+                                ),
+                            )
                     # 'prog.launch_kernel' consumes its launch context, so copy from the cached backup on each launch.
                     launch_ctx = entry.t_kernel.make_launch_context()
                     launch_ctx.copy(entry.cached_ctx)
                     launch_ctx.use_graph = entry.use_graph
+                    for cond_cpp_arg_id, parent_id in entry.graph_do_while_levels:
+                        launch_ctx.add_graph_do_while_level(cond_cpp_arg_id, parent_id)
                     entry.prog.launch_kernel(entry.compiled_kernel_data, launch_ctx)
                     return None
                 _FAST_LAUNCH_CACHE.pop(key_sig, None)
@@ -1280,13 +1305,18 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
         and not kernel.use_checkpoints
         and not kernel.return_type
         and not kernel.has_print
-        and not kernel.graph_do_while_levels
         and "qd_stream" not in kwargs
         and "_qd_from_checkpoint" not in kwargs
     ):
         rt = kernel.runtime
         prog = rt.prog
-        if rt.target_tape is None and not rt.fwd_mode_manager and prog is not None and not prog.config().debug:
+        tape = rt.target_tape
+        if (
+            (tape is None or tape is _FAST_LAUNCH_TRACKER)
+            and not rt.fwd_mode_manager
+            and prog is not None
+            and not prog.config().debug
+        ):
             compiled_key = kernel._current_launch.compiled_kernel_key
             if compiled_key is not None:
                 t_kernel = kernel._materialized_kernels.get(compiled_key)
@@ -1296,6 +1326,7 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
                     py_args = kernel.fuse_args(
                         is_func=False, is_pyfunc=False, py_args=args, kwargs=kwargs, kernel_compile_context=None
                     )
+                    is_positional_full = not kwargs and len(args) == len(py_args)
                     unwrap_indices = kernel._tensor_unwrap_indices
                     if unwrap_indices:
                         py_args_l = None
@@ -1337,6 +1368,10 @@ def _quadrants_callable_fast_call(self, *args, **kwargs):
                                 compiled_kernel_data=compiled_kernel_data,
                                 cached_ctx=cached_ctx,
                                 use_graph=kernel.use_graph and _GRAPH_ENABLED,
+                                graph_do_while_levels=tuple(
+                                    (level.cond_cpp_arg_id, level.parent_id) for level in kernel.graph_do_while_levels
+                                ),
+                                is_positional_full=is_positional_full,
                                 lcache=lcache,
                                 args_hash=args_hash,
                             )

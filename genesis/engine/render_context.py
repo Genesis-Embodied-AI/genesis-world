@@ -452,6 +452,8 @@ class DynamicMesh(Shape):
     """Whether the ray casting on visual geoms hits the mesh (see 'MeshGeometry.is_ray_target')."""
     textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
     """The dynamic textures of the mesh (see 'MeshGeometry.textures')."""
+    normals: torch.Tensor | None = dataclasses.field(default=None, kw_only=True, metadata=PER_ENV)
+    """Optional precomputed smooth vertex normals per environment, None to compute from faces."""
 
 
 @dataclass(frozen=True, eq=False)
