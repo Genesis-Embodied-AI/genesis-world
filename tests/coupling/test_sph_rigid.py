@@ -2038,9 +2038,11 @@ def test_degenerate_faces_wall_pressure(show_viewer, tol):
         )
         liquids.append(
             scene.add_entity(
+                # The liquid starts off the distance at which its particles touch the wall, where rounding alone decides
+                # which of them do
                 morph=gs.morphs.Box(
                     size=(0.1, 0.1, 0.1),
-                    pos=(pos[0], pos[1], 0.1),
+                    pos=(pos[0], pos[1], 0.103),
                 ),
                 material=gs.materials.SPH.Liquid(),
             )

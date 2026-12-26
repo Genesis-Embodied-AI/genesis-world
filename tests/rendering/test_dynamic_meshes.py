@@ -630,6 +630,8 @@ def test_emitter_surface_growth(renderer, show_viewer):
 
     # The emitted liquid takes the place of the other one, growing from an empty surface until both look the same
     rgb_ref, *_ = camera.render()
+    render_context = scene.sim.render_context
+    surface_ref, _ = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
     particles_pos = liquid.get_particles_pos()
     liquid.set_particles_active(actives=False)
     camera.render()
@@ -638,7 +640,10 @@ def test_emitter_surface_growth(renderer, show_viewer):
         emitter.entity.set_particles_active(actives=True, particles_idx_local=particles_idx_local)
         emitter.entity.set_particles_pos(particles_pos[particles_idx_local], particles_idx_local=particles_idx_local)
         rgb, *_ = camera.render()
-    assert_allclose(rgb, rgb_ref, atol=5.0)
+    _, surface = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
+    assert_equal(surface.verts, surface_ref.verts)
+    assert_equal(surface.faces, surface_ref.faces)
+    assert_equal(rgb, rgb_ref)
 
 
 @pytest.mark.required
