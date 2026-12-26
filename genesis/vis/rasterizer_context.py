@@ -1078,7 +1078,7 @@ class RasterizerContext(BuildableMixin):
             self._lights_tracker.append(changelog.track(StateChange.VISUAL))
 
     def _get_lights_values(self, lights):
-        """Return the color, the radiance and the pose of each light in the rendered environments."""
+        """Return the color, the intensity and the pose of each light in the rendered environments."""
         color = tensor_to_array(lights.color[self._rendered_envs_t], dtype=np.float32)
         # In double precision, since an intensity may exceed the largest single value where its product does not
         dimmer = tensor_to_array(lights.dimmer[self._rendered_envs_t], dtype=np.float64)

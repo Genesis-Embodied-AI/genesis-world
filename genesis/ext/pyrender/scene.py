@@ -84,8 +84,8 @@ class Scene:
     def nodes_revision(self):
         """int : Counter of the changes to the nodes of the scene.
 
-        It advances when a node is added or removed, and when a mesh is moved. The transforms of the instances of a
-        primitive and the lights leave it alone (see 'revision' and 'lights_revision').
+        It advances when a node is added or removed, lights included, and when a mesh is moved. The transforms of the
+        instances of a primitive and the values of the lights leave it alone (see 'revision' and 'lights_revision').
         """
         return self._nodes_revision
 

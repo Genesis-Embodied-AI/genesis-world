@@ -330,9 +330,10 @@ class BatchRenderer(BuildableMixin, RBC):
             self._lights.extend(scene_br._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
             scene_lights = scene.get_lights()
-            colors, dimmers, positions, quats = map(
-                tensor_to_array, (scene_lights.color, scene_lights.dimmer, scene_lights.pos, scene_lights.quat)
-            )
+            colors, positions, quats = map(tensor_to_array, (scene_lights.color, scene_lights.pos, scene_lights.quat))
+            # In double precision, since an intensity may exceed the largest single value where its product does not
+            dimmers = tensor_to_array(scene_lights.dimmer, dtype=np.float64)
+            directions = -gu.quat_to_R(quats)[..., 2]
             for i, (light, options) in enumerate(zip(scene._lights.lights, scene_lights.options)):
                 if light.is_attached:
                     gs.raise_exception("BatchRenderer does not support a light attached to a link.")
@@ -347,10 +348,15 @@ class BatchRenderer(BuildableMixin, RBC):
                         )
                 if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
                     gs.raise_exception("BatchRenderer does not support 'inner_angle' on spot lights.")
-                if not all(
-                    np.allclose(values[:, i], values[0, i], rtol=0.0, atol=gs.EPS)
-                    for values in (colors, dimmers, positions, quats)
-                ):
+                # The dimmer scales an intensity of any magnitude, so that only a relative gap bounds what it changes.
+                # A light is drawn along its direction alone, which a point light lacks.
+                is_shared = all(
+                    np.allclose(values[:, i], values[0, i], rtol=gs.EPS, atol=0.0)
+                    for values in (colors, dimmers, positions)
+                )
+                if not isinstance(options, gs.lights.PointLight):
+                    is_shared &= np.allclose(directions[:, i], directions[0, i], rtol=0.0, atol=10.0 * gs.EPS)
+                if not is_shared:
                     gs.raise_exception("BatchRenderer does not support per-environment lighting.")
                 color = tuple(colors[0, i].tolist())
                 intensity = float(options.emission * dimmers[0, i])
@@ -362,7 +368,7 @@ class BatchRenderer(BuildableMixin, RBC):
                     cutoff = options.outer_angle
                 self.add_light(
                     pos=tuple(positions[0, i].tolist()),
-                    dir=tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist()),
+                    dir=tuple(directions[0, i].tolist()),
                     color=color,
                     intensity=intensity,
                     directional=isinstance(options, gs.lights.DirectionalLight),
@@ -454,10 +460,10 @@ class BatchRenderer(BuildableMixin, RBC):
             The sequence of normal images associated with each camera.
         """
 
-        if self._visualizer.scene._lights.lights_written:
+        if self._visualizer.scene._lights.get_lights_written():
             gs.raise_exception(
-                "BatchRenderer draws the lights as the scene was built, and some changed since. Restore them with "
-                "'scene.reset()', or render with the Rasterizer."
+                "BatchRenderer draws the lights as the scene was built, and some changed since. Detach the lights "
+                "attached since with 'light.detach()' then call 'scene.reset()', or render with the Rasterizer."
             )
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')

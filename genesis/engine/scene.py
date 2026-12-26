@@ -283,7 +283,7 @@ class Scene(BuildableMixin, RBC):
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
         self._lights = LightArray(self._sim.solvers)
         for options in self.options.vis.lights or ():
-            self._lights.add(options.to_light())
+            self._lights.add(LightDescription(options.to_light()))
 
         # visualizer
         self._visualizer = Visualizer(
@@ -707,7 +707,7 @@ class Scene(BuildableMixin, RBC):
                 "'scene.add_light(options)', and the RayTracer cameras ignore them. Use 'scene.add_mesh_light' with "
                 "RayTracer."
             )
-        light = self._lights.add(options)
+        light = self._lights.add(LightDescription(options))
         self._desc.lights.append(light.desc)
         return light
 
@@ -1108,7 +1108,7 @@ class Scene(BuildableMixin, RBC):
 
             # The deprecated 'VisOptions.lights=[]' asks for a scene without any light
             if not self._lights.lights and self.options.vis.lights is None:
-                self._lights.add(DEFAULT_LIGHT)
+                self._lights.add(LightDescription(DEFAULT_LIGHT))
             attachments = [light.desc.attachment for light in self._lights.lights]
             # Built before the simulator so camera sensors building with it can read the lights
             self._lights.build(
@@ -1954,9 +1954,10 @@ class Scene(BuildableMixin, RBC):
                     for kind, count in sorted(kinds.items())
                 )
                 report(f"A scene holding {listing} {ending}")
-        if self._lights.lights_written:
+        n_lights_written = len(self._lights.get_lights_written())
+        if n_lights_written:
             gs.logger.warning(
-                f"{len(self._lights.lights_written)} light(s) changed since the scene was built. The file holds them "
+                f"{n_lights_written} light(s) changed since the scene was built. The file holds them "
                 "as they were at the build."
             )
 
@@ -2061,7 +2062,7 @@ class Scene(BuildableMixin, RBC):
         options = described.options.model_copy(update=updates)
         scene = cls(show_viewer=show_viewer, options=options)
         for light_desc in described.lights:
-            light = scene._lights.add(light_desc.options, light_desc.patches, light_desc.attachment)
+            light = scene._lights.add(light_desc)
             scene._desc.lights.append(light.desc)
         # 'add_entity' would resolve a material and a surface the description already holds, and read the asset it
         # replaces.
@@ -2318,7 +2319,7 @@ class Scene(BuildableMixin, RBC):
         return self._sim.sensors
 
     def get_lights(self) -> Lights:
-        """Return the built lights of the scene, those attached to a link standing where their link does.
+        """Return the built lights of the scene, those attached to a link at their pose in the frame of the link.
 
         A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
         change logs of the record tell which lights changed, and in which environments (see 'Lights.changelogs').

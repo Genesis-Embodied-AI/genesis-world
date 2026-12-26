@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
@@ -362,11 +363,12 @@ class InteractiveScene:
                             attachment.resolve(scene)
                         except gs.GenesisException as e:
                             gs.logger.warning(
-                                "A light is detached, and stands where its options and its setters place it, since "
-                                f"the link it was attached to is not found: {e}"
+                                f"The '{type(light_desc.options).__name__}' at index {len(scene.desc.lights)} is "
+                                f"detached from its link, which the edited scene does not identify: {e} Attach it "
+                                "again with 'link.attach_light'."
                             )
                             attachment = None
-                    light = scene._lights.add(light_desc.options, light_desc.patches, attachment)
+                    light = scene._lights.add(dataclasses.replace(light_desc, attachment=attachment))
                     scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
