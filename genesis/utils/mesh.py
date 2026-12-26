@@ -1277,12 +1277,16 @@ class MeshInfoGroup:
 
 @wraps(trimesh.load, assigned=())
 def load_trimesh(*args, skip_materials_on_failure=False, **kwargs):
-    """Load a mesh file through 'trimesh.load', reading by default the files it references wherever they are on disk.
+    """Load a mesh file through 'trimesh.load', converting declared length units to meters.
 
     trimesh refuses a referenced file (glTF buffer, OBJ material library, texture) whose resolved path leaves the folder
     of the mesh file. The Hugging Face cache stores every file as a symlink to a blob elsewhere, and assets commonly
     reference '../textures/...', so the default resolver of a file path accepts any path, at the cost of letting an
     asset read any file on disk. A resolver given by the caller is used as is.
+
+    Format loaders such as COLLADA keep raw vertex coordinates and record the document length unit in metadata. When a
+    loaded geometry or scene declares a length unit other than meters, its vertices and scene-graph translations are
+    scaled to meters while preserving cached vertex normals.
 
     Parameters
     ----------
@@ -1304,13 +1308,46 @@ def load_trimesh(*args, skip_materials_on_failure=False, **kwargs):
     if load_args.arguments.get("resolver") is None and isinstance(file_obj, (str, Path)):
         load_args.arguments["resolver"] = trimesh.resolvers.FilePathResolver(file_obj, allow_anywhere=True)
     try:
-        return trimesh.load(*load_args.args, **load_args.kwargs)
+        loaded = trimesh.load(*load_args.args, **load_args.kwargs)
     except Exception as e:
         if not skip_materials_on_failure:
             raise
         gs.logger.warning(f"Failed to load mesh '{file_obj}' with its materials, loading it without them: {e}")
         load_args.arguments["kwargs"] = {**load_args.arguments.get("kwargs", {}), "skip_materials": True}
-        return trimesh.load(*load_args.args, **load_args.kwargs)
+        loaded = trimesh.load(*load_args.args, **load_args.kwargs)
+
+    if isinstance(loaded, trimesh.parent.Geometry) and loaded.units is not None and loaded.units != "meters":
+        try:
+            unit_scale = trimesh.units.unit_conversion(loaded.units, "meters")
+        except (AttributeError, TypeError, ValueError) as e:
+            gs.raise_exception_from(f"Invalid mesh length unit '{loaded.units}' in '{file_obj}'.", e)
+        if not (unit_scale > 0.0 and math.isfinite(unit_scale)):
+            gs.raise_exception(f"Invalid mesh length unit '{loaded.units}' in '{file_obj}'.")
+        has_unit_scale = not math.isclose(unit_scale, 1.0, rel_tol=1e-9, abs_tol=0.0)
+        if isinstance(loaded, trimesh.Scene):
+            # Converting units through trimesh copies the geometries without their cached vertex normals and flattens
+            # the scene graph.
+            seen_ids = set()
+            for geom in loaded.geometry.values():
+                if id(geom) not in seen_ids:
+                    seen_ids.add(id(geom))
+                    if has_unit_scale:
+                        geom.apply_scale(unit_scale)
+                    geom.units = "meters"
+            if "units" in loaded.metadata:
+                loaded.metadata["units"] = "meters"
+            if has_unit_scale:
+                for (parent, child), data in list(loaded.graph.transforms.edge_data.items()):
+                    if "matrix" in data:
+                        matrix = data["matrix"].copy()
+                        matrix[:3, 3] *= unit_scale
+                        loaded.graph.update(frame_from=parent, frame_to=child, **{**data, "matrix": matrix})
+        else:
+            if has_unit_scale:
+                loaded.apply_scale(unit_scale)
+            loaded.units = "meters"
+
+    return loaded
 
 
 def load_mesh(file):
