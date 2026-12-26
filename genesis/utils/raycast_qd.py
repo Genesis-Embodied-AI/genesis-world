@@ -69,14 +69,14 @@ class WorldMeshes(Data, kind=DataKind.CONSTANT, shape=(WORLD_MESHES, ENVS)):
     is_active: qd.Tensor = field(bool)
 
 
-# Sensors and geoms of the closest-point queries a mask of geoms restricts (see CandidateGeoms)
+# Sensors and geoms of the queries a mask of geoms restricts (see CandidateGeoms)
 CANDIDATE_SENSORS = Size("candidate_sensors")
 CANDIDATE_GEOMS = Size("candidate_geoms")
 
 
 class CandidateGeoms(Data, kind=DataKind.SCRATCH, shape=(CANDIDATE_SENSORS, CANDIDATE_GEOMS, ENVS)):
-    """The geoms of a solver that the closest-point queries of each sensor may reach in each environment, or in every
-    environment for a single one."""
+    """The geoms of a solver, or the meshes of a ray-cast target, that the queries of each sensor may reach in each
+    environment, or in every environment for a single one."""
 
     is_candidate: qd.Tensor = field(bool)
 
@@ -362,7 +362,7 @@ def kernel_cast_ray(
     ray_direction: qd.types.ndarray(ndim=1),
     target: qd.template(),
 ):
-    """Cast one ray of common direction against the target of each environment in parallel (see func_cast).
+    """Cast one ray of common direction against the target of each environment in parallel (see RayQuery.func_cast).
 
     rays_start[i_b] is the start of the ray in the coordinates of environment i_b, and the closest hit of that
     environment is written to the result of the target (see RaycastResult), the environments outside envs_idx being
@@ -378,7 +378,7 @@ def kernel_cast_ray(
         i_b = envs_idx[i_b_]
         ray_start = qd.Vector([rays_start[i_b, 0], rays_start[i_b, 1], rays_start[i_b, 2]], dt=gs.qd_float)
         # The target records the mesh and the normal of the closest hit (see RaycastTarget)
-        distance = target.func_cast(i_b, i_b, ray_start, ray_dir, max_range)
+        distance = target.rays.func_cast(i_b, i_b, ray_start, ray_dir, max_range)
         if target.hits.mesh_idx[i_b] >= 0:
             target.hits.distance[i_b] = distance
             target.hits.hit_point[i_b] = ray_start + distance * ray_dir
@@ -407,6 +407,8 @@ class RaycasterInfo(Data, kind=DataKind.CONSTANT):
     sensors_max_range: qd.Tensor = field(float, shape=(RAYCAST_SENSORS,))
     sensors_no_hit_value: qd.Tensor = field(float, shape=(RAYCAST_SENSORS,))
     sensors_return_world_frame: qd.Tensor = field(bool, shape=(RAYCAST_SENSORS,))
+    sensors_is_ray_aligned: qd.Tensor = field(bool, shape=(RAYCAST_SENSORS,))
+    sensors_is_yaw_aligned: qd.Tensor = field(bool, shape=(RAYCAST_SENSORS,))
 
 
 class RaycasterScratch(Data, kind=DataKind.SCRATCH, shape=(RAYCAST_SENSORS, ENVS)):
@@ -421,13 +423,17 @@ def func_cast_rays(
     raycaster_state: RaycasterState,
     raycaster_scratch: RaycasterScratch,
     raycaster_info: RaycasterInfo,
-    target: qd.template(),
+    rays: qd.template(),
     eps: float,
     has_any_points: qd.template(),
     is_merge: qd.template(),
     is_last: qd.template(),
 ):
-    """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast)."""
+    """
+    Cast every ray of every sensor in every environment against the meshes of a target (see RayQuery.func_cast).
+
+    The query index of a ray is its sensor, which selects the meshes it may reach (see RaycastTarget.build_ray_query).
+    """
     B = raycaster_state.distances.shape[1]
     # On GPU the environment varies fastest so a warp reads the same trees; eoa flips to env-outer on CPU
     for i_ray, i_b in qd.ndrange(raycaster_info.rays_start.shape[0], B, axes=qd.static(eoa(raycaster_state.distances))):
@@ -438,7 +444,7 @@ def func_cast_rays(
         ray_dir_local = raycaster_info.rays_dir[i_ray]
         ray_dir = gu.qd_normalize(gu.qd_transform_by_quat(ray_dir_local, sensor_quat), eps)
         max_range = raycaster_info.sensors_max_range[i_s]
-        distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
+        distance = rays.func_cast(i_b, i_s, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
         # A launch merging into the output of an earlier one keeps a hit only where it is closer
@@ -467,24 +473,24 @@ def func_cast_rays(
                 raycaster_state.distances[i_ray, i_b] = raycaster_info.sensors_no_hit_value[i_s]
 
 
-# Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
+# Fastcache stays off for a kernel taking a ray query (see RaycastTarget)
 @qd.kernel
 def kernel_cast_rays(
     raycaster_state: RaycasterState,
     raycaster_scratch: RaycasterScratch,
     raycaster_info: RaycasterInfo,
-    target: qd.template(),
+    rays: qd.template(),
     eps: float,
     has_any_points: qd.template(),
     is_merge: qd.template(),
     is_last: qd.template(),
 ):
-    """Cast every ray of every sensor in every environment against a target (see func_cast_rays)."""
+    """Cast every ray of every sensor in every environment against the meshes of a target (see func_cast_rays)."""
     func_cast_rays(
         raycaster_state,
         raycaster_scratch,
         raycaster_info,
-        target,
+        rays,
         eps=eps,
         has_any_points=has_any_points,
         is_merge=is_merge,
@@ -567,7 +573,8 @@ class RayTriangles:
     those of the meshes, and the mesh is the instance i_inst the walk entered (see InstancesQuery). With it, the
     vertices are those of each environment in the world, each face giving its mesh (see WorldFaces). With `hits`, it
     records the mesh and the outward normal in the world of the closest crossing of each environment, the query index
-    being the environment (see RaycastResult).
+    being the environment (see RaycastResult). With `candidate_geoms`, the query index is the sensor of the ray, which
+    crosses only the meshes it may reach (see CandidateGeoms).
     """
 
     is_instance_level = False
@@ -580,6 +587,7 @@ class RayTriangles:
         EPS: qd.Tensor,
         faces_mesh_idx: qd.Tensor | None,
         hits: RaycastResult | None,
+        candidate_geoms: CandidateGeoms | None,
     ) -> None:
         self.verts = verts
         self.faces_verts_idx = faces_verts_idx
@@ -587,8 +595,10 @@ class RayTriangles:
         self.EPS = EPS
         self.faces_mesh_idx = faces_mesh_idx
         self.hits = hits
+        self.candidate_geoms = candidate_geoms
         self.is_world_verts = faces_mesh_idx is not None
         self.is_recording_hits = hits is not None
+        self.has_candidate_geoms = candidate_geoms is not None
         # The start and the direction of the ray, then its projection (see ray_projection)
         self.Query = qd.types.struct(
             start=qd.types.vector(3, gs.qd_float),
@@ -613,7 +623,11 @@ class RayTriangles:
 
     @qd.func
     def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
-        return True
+        is_kept = True
+        if qd.static(self.has_candidate_geoms):
+            i_b_ = i_b if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
+            is_kept = self.candidate_geoms.is_candidate[i_query, i_inst, i_b_]
+        return is_kept
 
     @qd.func
     def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
@@ -625,26 +639,69 @@ class RayTriangles:
 
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
-        tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for i_v_ in qd.static(range(3)):
-            i_v = self.faces_verts_idx[i_elem][i_v_]
-            if qd.static(self.is_world_verts):
-                tri_verts[:, i_v_] = self.verts[i_v, i_b]
-            else:
-                tri_verts[:, i_v_] = self.verts[i_v]
-        v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
-        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.EPS[None])
-        if distance >= 0.0 and distance < bound:
-            bound = distance
-            if qd.static(self.is_recording_hits):
-                normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
+        # The faces of every mesh share the tree of an environment in the world, so the meshes are filtered per face
+        is_kept = True
+        if qd.static(self.is_world_verts and self.has_candidate_geoms):
+            i_m = self.faces_mesh_idx[i_elem]
+            is_kept = self.func_is_instance_kept(i_b, i_query, i_m)
+        if is_kept:
+            tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
+            for i_v_ in qd.static(range(3)):
+                i_v = self.faces_verts_idx[i_elem][i_v_]
                 if qd.static(self.is_world_verts):
-                    self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
+                    tri_verts[:, i_v_] = self.verts[i_v, i_b]
                 else:
-                    self.hits.mesh_idx[i_query] = i_inst
-                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
-                self.hits.normal[i_query] = normal
+                    tri_verts[:, i_v_] = self.verts[i_v]
+            v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
+            distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.EPS[None])
+            if distance >= 0.0 and distance < bound:
+                bound = distance
+                if qd.static(self.is_recording_hits):
+                    normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
+                    if qd.static(self.is_world_verts):
+                        self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
+                    else:
+                        self.hits.mesh_idx[i_query] = i_inst
+                        normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
+                    self.hits.normal[i_query] = normal
         return bound
+
+
+@qd.data_oriented
+class RayQuery:
+    """The ray casts against the meshes of a target, walking the tree of each environment with a visitor.
+
+    For a RaycastTarget, the tree spans the meshes as instances, each with a tree over its triangles, and the visitor is
+    an InstancesQuery over a RayTriangles. For a RaycastWorldTarget, the tree spans the faces of every mesh in the
+    world, and the visitor is a RayTriangles alone.
+    """
+
+    def __init__(self, visitor, bvh_state: BVHState, EPS: qd.Tensor) -> None:
+        self.visitor = visitor
+        self.bvh_state = bvh_state
+        self.EPS = EPS
+
+    @qd.func
+    def func_cast(
+        self, i_b: int, i_query: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
+    ) -> float:
+        """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
+        `max_range` without hit or for a direction too short to define a ray."""
+        distance = max_range
+        axes, shear, is_valid = ray_projection(ray_dir, self.EPS[None])
+        if is_valid:
+            distance = func_bvh_traverse(
+                i_b,
+                i_query,
+                i_node_root=0,
+                leaf_offset=self.bvh_state.tree.leaves_idx.shape[1] - 1,
+                leaf_base=0,
+                query=self.visitor.Query(start=ray_start, dir=ray_dir, shear=shear, axes=axes),
+                bound=max_range,
+                tree=self.bvh_state.tree,
+                visitor=self.visitor,
+            )
+        return distance
 
 
 @qd.data_oriented
@@ -785,8 +842,9 @@ class RaycastTarget:
     The trees of the meshes lie under a top-level tree per environment over them, each mesh an instance. The hits name a
     mesh by its position in the batch, whose segmentation keys are those of `meshes_seg_keys`, None for a mesh the ray
     casting leaves out. `is_visual` tells whether the meshes are visual meshes, which their scoped context refreshes, or
-    collision meshes, posed by the forward kinematics of their solver. With `hits`, its ray casts record the mesh and
-    the normal of the closest hit of each environment there. 'update' fits the top-level trees to the current poses.
+    collision meshes, posed by the forward kinematics of their solver. `rays` casts rays against every mesh (see
+    RayQuery), and with `hits` records the mesh and the normal of the closest hit of each environment there. 'update'
+    fits the top-level trees to the current poses.
     """
 
     def __init__(
@@ -824,13 +882,7 @@ class RaycastTarget:
         bvh = get_bvh_data(len(batch.envs), len(geometries))
         self.bvh_state = bvh.state
         self.bvh_config = bvh.config
-        self.ray_query = InstancesQuery(
-            RayTriangles(
-                self.verts_init_pos, self.faces_verts_idx, self.poses, self.info.EPS, faces_mesh_idx=None, hits=hits
-            ),
-            self.meshes,
-            self.poses,
-        )
+        self.rays = self.build_ray_query(candidate_geoms=None)
 
     def update(self) -> None:
         """Fit the top-level trees to the current poses of the meshes, once their scoped context refreshed them since
@@ -872,27 +924,21 @@ class RaycastTarget:
         )
         return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.bvh_state)
 
-    @qd.func
-    def func_cast(
-        self, i_b: int, i_query: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
-    ) -> float:
-        """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
-        `max_range` without hit or for a direction too short to define a ray."""
-        distance = max_range
-        axes, shear, is_valid = ray_projection(ray_dir, self.info.EPS[None])
-        if is_valid:
-            distance = func_bvh_traverse(
-                i_b,
-                i_query,
-                i_node_root=0,
-                leaf_offset=self.bvh_state.tree.leaves_idx.shape[1] - 1,
-                leaf_base=0,
-                query=self.ray_query.Query(start=ray_start, dir=ray_dir, shear=shear, axes=axes),
-                bound=max_range,
-                tree=self.bvh_state.tree,
-                visitor=self.ray_query,
-            )
-        return distance
+    def build_ray_query(self, candidate_geoms: CandidateGeoms | None) -> RayQuery:
+        """Return the ray casts against the meshes.
+
+        When `candidate_geoms` is given, each sensor reaches only its candidate meshes (see CandidateGeoms).
+        """
+        ray_triangles = RayTriangles(
+            self.verts_init_pos,
+            self.faces_verts_idx,
+            self.poses,
+            self.info.EPS,
+            faces_mesh_idx=None,
+            hits=self.hits,
+            candidate_geoms=candidate_geoms,
+        )
+        return RayQuery(InstancesQuery(ray_triangles, self.meshes, self.poses), self.bvh_state, self.info.EPS)
 
 
 @qd.data_oriented
@@ -933,14 +979,7 @@ class RaycastWorldTarget(RaycastTarget):
         bvh = get_bvh_data(n_envs, len(faces_verts_idx))
         self.bvh_state = bvh.state
         self.bvh_config = bvh.config
-        self.ray_query = RayTriangles(
-            self.verts_pos,
-            self.faces.verts_idx,
-            None,
-            self.info.EPS,
-            faces_mesh_idx=self.faces.mesh_idx,
-            hits=hits,
-        )
+        self.rays = self.build_ray_query(candidate_geoms=None)
 
     def update(self) -> None:
         """Build the trees of the environments over the faces at their current positions, once the scoped context of the
@@ -949,6 +988,18 @@ class RaycastWorldTarget(RaycastTarget):
         if self.geometry_tracker.pull() is None:
             return
         kernel_fit_world_faces(self.verts_pos, self.bvh_state, self.faces, self.meshes, self.bvh_config, eps=gs.EPS)
+
+    def build_ray_query(self, candidate_geoms: CandidateGeoms | None) -> RayQuery:
+        ray_triangles = RayTriangles(
+            self.verts_pos,
+            self.faces.verts_idx,
+            None,
+            self.info.EPS,
+            faces_mesh_idx=self.faces.mesh_idx,
+            hits=self.hits,
+            candidate_geoms=candidate_geoms,
+        )
+        return RayQuery(ray_triangles, self.bvh_state, self.info.EPS)
 
 
 def get_raycast_targets(
