@@ -1,4 +1,3 @@
-import functools
 from collections.abc import Iterator, Sequence
 from enum import auto
 from typing import TYPE_CHECKING, ClassVar
@@ -7,6 +6,7 @@ import numpy as np
 import torch
 
 import quadrants as qd
+from quadrants.lang.util import to_numpy_type
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -16,6 +16,13 @@ from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import MPMEntity
 from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.materials import MPM
+from genesis.engine.materials.MPM.base import MPM_MODEL, func_corotated_stress, func_volumetric_stress
+from genesis.engine.materials.MPM.elastic import func_neohookean_stress
+from genesis.engine.materials.MPM.elasto_plastic import func_von_mises_projection, func_yield_clamp
+from genesis.engine.materials.MPM.liquid import func_liquid_projection
+from genesis.engine.materials.MPM.muscle import func_muscle_stress
+from genesis.engine.materials.MPM.sand import func_sand_projection, func_sand_stress
+from genesis.engine.materials.MPM.snow import func_snow_hardening, func_snow_plastic_volume_ratio
 from genesis.engine.render_context import (
     LABELS_HUE_STEP,
     Points,
@@ -32,7 +39,6 @@ from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
-from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     ENVS,
     Config,
@@ -71,6 +77,8 @@ GRID_Z = Size("grid_z")
 # The tiles of cells of the grid, and the groups of environments a warp gathers the cells of a tile for (see MPMTiles)
 TILES = Size("tiles")
 ENVS_GROUPS = Size("envs_groups")
+# The distinct materials of the entities (see MPMMaterials)
+MATERIALS = Size("materials")
 # The arrays of the sparse reset of the grid, which the backward pass leaves out (see MPMGrid)
 SPARSE_GRID_RESET = "sparse_grid_reset"
 # The arrays of the compatible particle-in-cell (CPIC) separation of the particles from the cells by the rigid geoms
@@ -129,6 +137,26 @@ class MPMParticlesInfo(Data, kind=DataKind.INFO, shape=(PARTICLES,)):
     is_free: qd.Tensor = field(bool)
     muscle_group: qd.Tensor = field(int)
     muscle_direction: qd.Tensor = field((float, 3))
+
+
+class MPMMaterials(Data, kind=DataKind.CONSTANT, shape=(MATERIALS,)):
+    """
+    Model parameters of the distinct materials of the material point method (MPM) entities, one value per material.
+
+    `model` is the constitutive model of a material (see MPM_MODEL) and `mu` and `lam` its Lame parameters. The yield
+    bounds, the von Mises yield stress and the coefficient `sand_alpha` of the Drucker-Prager yield surface belong to
+    the plastic models reading them. `is_muscle` marks a muscle, whose active stiffness is `muscle_stiffness`.
+    """
+
+    model: qd.Tensor = field(int)
+    mu: qd.Tensor = field(float)
+    lam: qd.Tensor = field(float)
+    yield_lower: qd.Tensor = field(float)
+    yield_higher: qd.Tensor = field(float)
+    von_mises_yield_stress: qd.Tensor = field(float)
+    sand_alpha: qd.Tensor = field(float)
+    is_muscle: qd.Tensor = field(bool)
+    muscle_stiffness: qd.Tensor = field(float)
 
 
 class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS)):
@@ -190,6 +218,7 @@ class MPMInfo(Data, kind=DataKind.CONSTANT):
     """Model parameters of the material point method (MPM) solver."""
 
     particles: MPMParticlesInfo
+    materials: MPMMaterials
     boundary: CubeBoundary
     gravity: qd.Tensor = field((float, 3), shape=(ENVS,), kind=DataKind.INFO)
     substep_dt: qd.Tensor = field(float, shape=())
@@ -237,6 +266,16 @@ class MPMConfig(Config):
     # Whether the transfer to the grid and the coupling forces sum in a fixed order across threads, with
     # `use_deterministic_algorithms` (see kernel_transfer_particles_to_grid and 'cfrc_external_sums' in LinksState)
     is_deterministic: bool
+    # The constitutive models the materials use, and whether some material is a muscle (see func_particle_material)
+    has_corotated: bool
+    has_neohookean: bool
+    has_von_mises: bool
+    has_yield_clamp: bool
+    has_liquid: bool
+    has_viscous_liquid: bool
+    has_sand: bool
+    has_snow: bool
+    has_muscle: bool
 
 
 class MPMData(Data):
@@ -281,6 +320,7 @@ class MPMData(Data):
         super().__init__(
             sizes=dict(
                 particles=solver.n_particles,
+                materials=len(solver._materials_idx),
                 envs=solver.n_envs_,
                 grid_x=grid_x,
                 grid_y=grid_y,
@@ -306,73 +346,6 @@ class MPMData(Data):
             unused=unused,
             requires_grad=solver._requires_grad,
         )
-
-
-@qd.data_oriented
-class MPMMaterials:
-    """
-    The distinct materials of the material point method (MPM) entities.
-
-    The kernels dispatch the particles to them by material index.
-    """
-
-    def __init__(self, materials: tuple[MPM.Base, ...]) -> None:
-        self.materials = materials
-
-    @qd.func
-    def update_F_S_Jp(
-        self,
-        i_mat: int,
-        J: float,
-        F_tmp: qd.types.matrix(3, 3),
-        U: qd.types.matrix(3, 3),
-        S: qd.types.matrix(3, 3),
-        V: qd.types.matrix(3, 3),
-        Jp: float,
-        eps: float,
-    ):
-        """
-        Return the deformation gradient, its singular values and the plastic volume ratio once plasticity applies.
-
-        The particle is of the material `i_mat`, the other arguments being those of 'MPM.Base.update_F_S_Jp'.
-        """
-        F_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
-        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_proj = gs.qd_float(1.0)
-        for j_mat in qd.static(range(len(self.materials))):
-            if i_mat == j_mat:
-                F_proj, S_proj, Jp_proj = self.materials[j_mat].update_F_S_Jp(J, F_tmp, U, S, V, Jp, eps)
-        return F_proj, S_proj, Jp_proj
-
-    @qd.func
-    def update_stress(
-        self,
-        i_mat: int,
-        U: qd.types.matrix(3, 3),
-        S: qd.types.matrix(3, 3),
-        V: qd.types.matrix(3, 3),
-        F_tmp: qd.types.matrix(3, 3),
-        F_new: qd.types.matrix(3, 3),
-        J: float,
-        Jp: float,
-        actu: float,
-        m_dir: qd.types.vector(3),
-    ):
-        """
-        Return the stress of a particle (see 'MPM.Base.update_stress').
-
-        The particle is of the material `i_mat`.
-        """
-        stress = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for j_mat in qd.static(range(len(self.materials))):
-            if i_mat == j_mat:
-                stress = self.materials[j_mat].update_stress(U, S, V, F_tmp, F_new, J, Jp, actu, m_dir)
-        return stress
-
-
-# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
-# MPMMaterials containers are shared via OwnedCache to keep the in-process kernel cache hot across interactive rebuilds.
-_MPM_MATERIALS_CACHE = OwnedCache()
 
 
 class MPMSolver(ParticleSolver):
@@ -418,8 +391,8 @@ class MPMSolver(ParticleSolver):
 Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upper_bound'."""
             )
 
-        # The index of each distinct material of the entities, which the kernels dispatch the particles by. Equal
-        # materials share an index, and so the branches of the kernels they compile.
+        # The index of each distinct material of the entities, by which the particles read the parameters of their
+        # material (see MPMMaterials). Equal materials share an index.
         self._materials_idx: dict[MPM.Base, int] = {}
 
         # The particles stay a few cells away from the walls, where the stencil of a particle reaches outside the grid
@@ -430,7 +403,6 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.mpm_config: MPMConfig | None = None
         self.particle_constraints: MPMParticleConstraints | None = None
         self.data_manager: MPMData | None = None
-        self._mpm_materials: MPMMaterials | None = None
         # Whether a particle was ever attached, which gates the launch of the constraint kernel
         self._is_constrained = False
 
@@ -443,17 +415,27 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
                 "CPIC is not supported in differentiable mode yet. Submit a feature request if you need it."
             )
 
+        materials = tuple(self._materials_idx)
+        models = {m.model_id for m in materials}
         # When no material reads U, S, V, the transfer to the grid takes J from the determinant of the advected
-        # deformation gradient, which spares the singular value decomposition. The backward pass reverses it alone.
+        # deformation gradient, which spares the singular value decomposition. The neo-Hookean model and the inviscid
+        # liquid alone leave U, S, V unread (see func_particle_material). The backward pass always decomposes.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
         self.mpm_config = MPMConfig(
-            is_svd_needed=self._requires_grad or any([material.needs_svd for material in self._materials_idx]),
+            is_svd_needed=self._requires_grad or bool(models - {MPM_MODEL.NEOHOOKEAN, MPM_MODEL.LIQUID}),
             requires_grad=self._requires_grad,
             is_cpic=self._enable_CPIC and self._sim.rigid_solver.is_active,
             is_deterministic=requires_deterministic_accumulation(),
+            has_corotated=MPM_MODEL.COROTATED in models,
+            has_neohookean=MPM_MODEL.NEOHOOKEAN in models,
+            has_von_mises=MPM_MODEL.VON_MISES in models,
+            has_yield_clamp=MPM_MODEL.YIELD_CLAMP in models,
+            has_liquid=MPM_MODEL.LIQUID in models,
+            has_viscous_liquid=MPM_MODEL.VISCOUS_LIQUID in models,
+            has_sand=MPM_MODEL.SAND in models,
+            has_snow=MPM_MODEL.SNOW in models,
+            has_muscle=any([isinstance(m, MPM.Muscle) for m in materials]),
         )
-        materials = tuple(self._materials_idx)
-        self._mpm_materials = _MPM_MATERIALS_CACHE.get(self, materials, functools.partial(MPMMaterials, materials))
 
         self.data_manager = MPMData(self)
         self.mpm_state = self.data_manager.mpm_state
@@ -463,6 +445,30 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         )
         if self.is_active:
             kernel_clear_particle_constraints(self.particle_constraints)
+            # A parameter that a material does not have is stored as zero, and no model of that material reads it
+            materials_info = self.mpm_info.materials
+            materials_values = [
+                (materials_info.model, [m.model_id for m in materials]),
+                (materials_info.mu, [m.mu for m in materials]),
+                (materials_info.lam, [m.lam for m in materials]),
+                (
+                    materials_info.yield_lower,
+                    [m.yield_lower if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (
+                    materials_info.yield_higher,
+                    [m.yield_higher if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (
+                    materials_info.von_mises_yield_stress,
+                    [m.von_mises_yield_stress if isinstance(m, MPM.ElastoPlastic) else 0.0 for m in materials],
+                ),
+                (materials_info.sand_alpha, [m.alpha if isinstance(m, MPM.Sand) else 0.0 for m in materials]),
+                (materials_info.is_muscle, [isinstance(m, MPM.Muscle) for m in materials]),
+                (materials_info.muscle_stiffness, [m.E if isinstance(m, MPM.Muscle) else 0.0 for m in materials]),
+            ]
+            for array, values in materials_values:
+                array.from_numpy(np.array(values, dtype=to_numpy_type(array.dtype)))
         # The errors of each env, raised at the beginning of the next step (see 'Solver.register_errors')
         self.register_errors(
             self.data_manager.errno,
@@ -559,7 +565,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
             rigid_solver.rigid_info,
             rigid_solver.collider.sdf.sdf_info,
             self.mpm_config,
-            self._mpm_materials,
             is_backward=False,
         )
 
@@ -865,6 +870,120 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
 
 # ------------------------------------------------------------------------------------
+# ------------------------------------ materials -------------------------------------
+# ------------------------------------------------------------------------------------
+
+# The materials of the particles are dispatched at compile time on the constitutive models present in the scene (see
+# MPMConfig), each particle taking the branch of its own model at runtime.
+
+
+@qd.func
+def func_particle_material(
+    i_mat: int,
+    J: float,
+    F_tmp: qd.types.matrix(3, 3),
+    U: qd.types.matrix(3, 3),
+    S: qd.types.matrix(3, 3),
+    V: qd.types.matrix(3, 3),
+    Jp: float,
+    actu: float,
+    muscle_direction: qd.types.vector(3),
+    mpm_info: MPMInfo,
+    mpm_config: qd.template(),
+    eps: float,
+):
+    """
+    Return the deformation gradient and the plastic state of a particle once plasticity applies, and its stress.
+
+    The stress is the Kirchhoff stress. The plastic state `Jp` is the plastic volume ratio of the snow and the
+    logarithmic volume correction of the sand, and the one given is the one the substep starts from.
+    """
+    # U, S, V hold the singular value decomposition only when MPMConfig.is_svd_needed, which every model reading them
+    # must therefore set (see the build of MPMConfig).
+    qd.static_assert(
+        mpm_config.is_svd_needed
+        or not (
+            mpm_config.has_corotated
+            or mpm_config.has_von_mises
+            or mpm_config.has_yield_clamp
+            or mpm_config.has_viscous_liquid
+            or mpm_config.has_sand
+            or mpm_config.has_snow
+        ),
+        "a constitutive model of the scene reads the singular value decomposition, which is skipped",
+    )
+    model = mpm_info.materials.model[i_mat]
+    mu = mpm_info.materials.mu[i_mat]
+    lam = mpm_info.materials.lam[i_mat]
+
+    F_proj = F_tmp
+    S_proj = S
+    Jp_proj = Jp
+    if qd.static(mpm_config.has_von_mises):
+        if model == MPM_MODEL.VON_MISES:
+            F_proj = func_von_mises_projection(
+                mu, mpm_info.materials.von_mises_yield_stress[i_mat], F_tmp, U, S, V, eps
+            )
+    if qd.static(mpm_config.has_yield_clamp or mpm_config.has_snow):
+        if model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW:
+            S_proj = func_yield_clamp(mpm_info.materials.yield_lower[i_mat], mpm_info.materials.yield_higher[i_mat], S)
+            if qd.static(mpm_config.has_snow):
+                if model == MPM_MODEL.SNOW:
+                    Jp_proj = func_snow_plastic_volume_ratio(S, S_proj, Jp)
+    if qd.static(mpm_config.has_sand):
+        if model == MPM_MODEL.SAND:
+            S_proj, Jp_proj = func_sand_projection(mu, lam, mpm_info.materials.sand_alpha[i_mat], S, Jp, eps)
+    if qd.static(mpm_config.has_yield_clamp or mpm_config.has_snow or mpm_config.has_sand):
+        if model == MPM_MODEL.YIELD_CLAMP or model == MPM_MODEL.SNOW or model == MPM_MODEL.SAND:
+            F_proj = U @ S_proj @ V.transpose()
+    if qd.static(mpm_config.has_liquid or mpm_config.has_viscous_liquid):
+        if model == MPM_MODEL.LIQUID or model == MPM_MODEL.VISCOUS_LIQUID:
+            F_proj = func_liquid_projection(J)
+
+    # The corotated models share one instance of their stress, each picking its deformation gradient and its Lame
+    # parameters. A viscous liquid reads the advected deformation gradient, whose shear the plasticity removes, and
+    # the snow hardens with the plastic volume ratio it starts the substep from.
+    stress = qd.Matrix.zero(gs.qd_float, 3, 3)
+    if qd.static(
+        mpm_config.has_corotated
+        or mpm_config.has_von_mises
+        or mpm_config.has_yield_clamp
+        or mpm_config.has_viscous_liquid
+        or mpm_config.has_snow
+    ):
+        if (
+            model == MPM_MODEL.COROTATED
+            or model == MPM_MODEL.VON_MISES
+            or model == MPM_MODEL.YIELD_CLAMP
+            or model == MPM_MODEL.VISCOUS_LIQUID
+            or model == MPM_MODEL.SNOW
+        ):
+            F_stress = F_proj
+            hardening = gs.qd_float(1.0)
+            if qd.static(mpm_config.has_viscous_liquid):
+                if model == MPM_MODEL.VISCOUS_LIQUID:
+                    F_stress = F_tmp
+            if qd.static(mpm_config.has_snow):
+                if model == MPM_MODEL.SNOW:
+                    hardening = func_snow_hardening(Jp)
+            R = U @ V.transpose()
+            stress = func_corotated_stress(mu=mu * hardening, lam=lam * hardening, J=J, F=F_stress, R=R)
+    if qd.static(mpm_config.has_neohookean):
+        if model == MPM_MODEL.NEOHOOKEAN:
+            stress = func_neohookean_stress(mu, lam, J, F_tmp)
+    if qd.static(mpm_config.has_liquid):
+        if model == MPM_MODEL.LIQUID:
+            stress = func_volumetric_stress(lam, J)
+    if qd.static(mpm_config.has_sand):
+        if model == MPM_MODEL.SAND:
+            stress = func_sand_stress(mu, lam, F_proj, U, S_proj, V)
+    if qd.static(mpm_config.has_muscle):
+        if mpm_info.materials.is_muscle[i_mat]:
+            stress += func_muscle_stress(mpm_info.materials.muscle_stiffness[i_mat], actu, F_tmp, muscle_direction)
+    return F_proj, Jp_proj, stress
+
+
+# ------------------------------------------------------------------------------------
 # ------------------------------------- kernels --------------------------------------
 # ------------------------------------------------------------------------------------
 
@@ -946,7 +1065,6 @@ def kernel_transfer_particles_to_grid(
     rigid_info: RigidInfo,
     sdf_info: SDFInfo,
     mpm_config: qd.template(),
-    mpm_materials: qd.template(),
     is_backward: qd.template(),
 ):
     """
@@ -974,7 +1092,7 @@ def kernel_transfer_particles_to_grid(
             else:
                 J = mpm_state.particles.F_tmp[i_p, i_b].determinant()
             i_mat = mpm_info.particles.material_idx[i_p]
-            F_proj, S_proj, Jp_proj = mpm_materials.update_F_S_Jp(
+            F_proj, Jp_proj, stress = func_particle_material(
                 i_mat,
                 J,
                 mpm_state.particles.F_tmp[i_p, i_b],
@@ -982,26 +1100,14 @@ def kernel_transfer_particles_to_grid(
                 mpm_state.particles.S[i_p, i_b],
                 mpm_state.particles.V[i_p, i_b],
                 mpm_state.particles.Jp[i_p, i_b],
+                mpm_state.particles.actu[i_p, i_b],
+                mpm_info.particles.muscle_direction[i_p],
+                mpm_info,
+                mpm_config,
                 mpm_info.EPS[None],
             )
             mpm_state.particles.F_next[i_p, i_b] = F_proj
             mpm_state.particles.Jp_next[i_p, i_b] = Jp_proj
-
-            # The stress takes both the advected deformation gradient and the one once plasticity applies: the elastic
-            # materials read the latter, while a viscous liquid reads the former, whose shear the plasticity removes.
-            # The plastic volume ratio is the one the substep starts from, which the snow alone reads.
-            stress = mpm_materials.update_stress(
-                i_mat,
-                mpm_state.particles.U[i_p, i_b],
-                S_proj,
-                mpm_state.particles.V[i_p, i_b],
-                mpm_state.particles.F_tmp[i_p, i_b],
-                F_proj,
-                J,
-                mpm_state.particles.Jp[i_p, i_b],
-                mpm_state.particles.actu[i_p, i_b],
-                mpm_info.particles.muscle_direction[i_p],
-            )
             mass = mpm_info.particles.mass[i_p]
             affine_momentum = mpm_info.stress_scale[None] * stress + mass * mpm_state.particles.C[i_p, i_b]
             if qd.static(mpm_config.is_deterministic and not is_backward):

@@ -8,10 +8,10 @@ import genesis as gs
 from genesis.constants import STRUCTURE
 
 from ..base import SamplerType
+from .base import MPM_MODEL
 from .elasto_plastic import ElastoPlastic
 
 
-@qd.data_oriented
 class Snow(ElastoPlastic):
     """
     The snow material class for MPM.
@@ -50,25 +50,21 @@ class Snow(ElastoPlastic):
         data["use_von_mises"] = False
         return data
 
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_proj = Jp
-        for i in qd.static(range(3)):
-            S_proj[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
-            Jp_proj *= S[i, i] / S_proj[i, i]
-        F_proj = U @ S_proj @ V.transpose()
-        return F_proj, S_proj, Jp_proj
+    @property
+    def model_id(self) -> MPM_MODEL:
+        return MPM_MODEL.SNOW
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        # Hardening coefficient: material harder when compressed
-        hardening = qd.exp(10 * (1.0 - Jp))
-        mu_hardened, lam_hardened = self.mu * hardening, self.lam * hardening
 
-        R = U @ V.transpose()
-        stress = 2 * mu_hardened * (F_new - R) @ F_new.transpose() + qd.Matrix.identity(
-            gs.qd_float, 3
-        ) * lam_hardened * J * (J - 1)
+@qd.func
+def func_snow_plastic_volume_ratio(S: qd.types.matrix(3, 3), S_proj: qd.types.matrix(3, 3), Jp: float):
+    """Return the plastic volume ratio of the snow, which takes the volume change that the yield clamp removes."""
+    Jp_proj = Jp
+    for i in qd.static(range(3)):
+        Jp_proj *= S[i, i] / S_proj[i, i]
+    return Jp_proj
 
-        return stress
+
+@qd.func
+def func_snow_hardening(Jp: float):
+    """Return the factor of the Lame parameters of the snow, which hardens as its plastic volume ratio decreases."""
+    return qd.exp(10 * (1.0 - Jp))

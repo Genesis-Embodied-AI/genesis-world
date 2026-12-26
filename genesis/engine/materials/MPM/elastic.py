@@ -5,10 +5,9 @@ import quadrants as qd
 import genesis as gs
 from genesis.typing import PositiveFloat
 
-from .base import Base
+from .base import MPM_MODEL, Base
 
 
-@qd.data_oriented
 class Elastic(Base):
     """
     The elastic material class for MPM.
@@ -29,27 +28,11 @@ class Elastic(Base):
     model: Literal["corotation", "neohooken"] = "corotation"
 
     @property
-    def needs_svd(self) -> bool:
-        # The corotated stress reads U @ V.T, while the neo-Hookean one reads F_tmp and J alone
-        return self.model == "corotation"
+    def model_id(self) -> MPM_MODEL:
+        return MPM_MODEL.COROTATED if self.model == "corotation" else MPM_MODEL.NEOHOOKEAN
 
-    @qd.func
-    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        return F_tmp, S, Jp
 
-    @qd.func
-    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        return self._func_update_stress_elastic(U, S, V, F_tmp, F_new, J)
-
-    @qd.func
-    def _func_update_stress_elastic(self, U, S, V, F_tmp, F_proj, J):
-        stress = qd.Matrix.zero(gs.qd_float, 3, 3)
-        if qd.static(self.model == "corotation"):
-            stress = 2 * self.mu * (F_proj - U @ V.transpose()) @ F_proj.transpose() + qd.Matrix.identity(
-                gs.qd_float, 3
-            ) * self.lam * J * (J - 1)
-        else:
-            stress = self.mu * (F_tmp @ F_tmp.transpose()) + qd.Matrix.identity(gs.qd_float, 3) * (
-                self.lam * qd.log(J) - self.mu
-            )
-        return stress
+@qd.func
+def func_neohookean_stress(mu: float, lam: float, J: float, F: qd.types.matrix(3, 3)):
+    """Return the Kirchhoff stress of the neo-Hookean model."""
+    return mu * (F @ F.transpose()) + qd.Matrix.identity(gs.qd_float, 3) * (lam * qd.log(J) - mu)
