@@ -46,7 +46,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, mutation_scope, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -410,14 +410,15 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         The states precede the restart, which starts the rollout of the autograd graph anew after them. A system holding
         state outside its data, absent from the state, restarts alone (see 'CheckpointMixin').
         """
-        for system in self._active_systems:
-            if system.is_checkpointable:
-                system.set_state(state.solvers[type(system).__name__], envs_idx)
-        assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
-        self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
-        self._restart(envs_idx)
-        # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
-        self._render_context.reset(envs_idx)
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
+            for system in self._active_systems:
+                if system.is_checkpointable:
+                    system.set_state(state.solvers[type(system).__name__], envs_idx)
+            assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
+            self._sensor_manager.reset(envs_idx=envs_idx, state=state.sensors)
+            self._restart(envs_idx)
+            # The appearance the render context holds, such as the variant of DynamicVertices shown, returns to its start
+            self._render_context.reset(envs_idx)
 
     def _restart(self, envs_idx=None):
         """Restart the coupler and the autograd graph of the rollout."""
@@ -518,18 +519,19 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         """
         # The record was checked against every component by the scene (see 'Scene.__setstate__'). The restart precedes
         # the state, whose gradients it would zero otherwise.
-        self._restart()
-        for name, system in self.checkpoint_systems.items():
-            system.__setstate__(state.systems[name])
-        self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
-        for solver in self._active_solvers:
-            name = type(solver).__name__
-            saved = state.logs[name]
-            solver.changelog.restore(
-                saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
-            )
-            if saved.is_input_stale:
-                solver.changelog.mark_stale(StateChange.INPUT)
+        with mutation_scope(*self._active_solvers):
+            self._restart()
+            for name, system in self.checkpoint_systems.items():
+                system.__setstate__(state.systems[name])
+            self._steps[:] = torch.as_tensor(state.steps, device=gs.device)
+            for solver in self._active_solvers:
+                name = type(solver).__name__
+                saved = state.logs[name]
+                solver.changelog.restore(
+                    saved.is_modified, invalidations_applied=DataKind.DERIVED in state.systems[name].kinds
+                )
+                if saved.is_input_stale:
+                    solver.changelog.mark_stale(StateChange.INPUT)
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -712,9 +714,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             gs.raise_exception(f"Entity not found for uid: '{uid}'.")
 
     def set_gravity(self, gravity, envs_idx=None):
-        for solver in self._solvers:
-            if solver.is_active and isinstance(solver, GravityMixin):
-                solver.set_gravity(gravity, envs_idx)
+        with mutation_scope(*self._active_solvers, envs_idx=envs_idx):
+            for solver in self._solvers:
+                if solver.is_active and isinstance(solver, GravityMixin):
+                    solver.set_gravity(gravity, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

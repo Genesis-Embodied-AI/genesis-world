@@ -328,9 +328,6 @@ class SPHSolver(ParticleSolver):
         self._hash_grid_cell_size = options.hash_grid_cell_size
         self._hash_grid_res = options._hash_grid_res
 
-        # Coefficient for computing stable timestep
-        self._stable_dt_coef = 1.0
-
         self.sph_state: SPHState | None = None
         self.sph_info: SPHInfo | None = None
         self.sph_config: SPHConfig | None = None
@@ -504,16 +501,16 @@ class SPHSolver(ParticleSolver):
             for entity in self.entities:
                 entity._add_to_solver()
 
-            # Compute stable timestep for the given particle properties (mu) and support radius and print warning
-            # if the current timestep is larger than the stable timestep. This formula is derived from
-            # 'func_task_compute_non_pressure_forces', which computes the acceleration due to non-pressure forces. The
+            # The explicit integration of the viscosity diverges past a timestep set by the largest eigenvalue of its
+            # discrete operator (see 'func_task_compute_non_pressure_forces'). With particles one particle size apart, it
+            # is 0.037 * support_radius**2 / mu on a regular lattice, and down to 0.025 with disordered particles. The
             # timestep is compared through its product with the viscosity, which is zero for an inviscid liquid.
-            mu_max = max([entity.material.mu for entity in self._entities])
-            if self.substep_dt * mu_max > self._stable_dt_coef * viscosity_eps:
-                stable_dt = self._stable_dt_coef * viscosity_eps / mu_max
+            dt_mu_max = 0.025 * self._support_radius**2
+            mu_max = max(entity.material.mu for entity in self._entities)
+            if self.substep_dt * mu_max > dt_mu_max:
                 gs.logger.warning(
-                    f"""Current timestep ({self.substep_dt:.4g}) is larger than the stable timestep ({stable_dt:.4g}) for SPH
-solver. Please consider reducing the timestep, liquid viscosity (mu), or increasing the particle size."""
+                    f"The viscosity of SPH liquids may be unstable for substeps above {dt_mu_max / mu_max:.4g}s (currently "
+                    f"{self.substep_dt:.4g}s). Consider reducing the timestep or 'mu', or increasing the particle size."
                 )
 
         self._build_gravity(self.sph_info.gravity)

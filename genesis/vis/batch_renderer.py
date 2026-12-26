@@ -7,8 +7,9 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
 from genesis.engine.render_context import DynamicMesh
-from genesis.repr_base import RBC
+from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.vis import FisheyeLens
+from genesis.repr_base import RBC
 from genesis.utils.geom import pixels_ray_cosine
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
@@ -283,6 +284,8 @@ class BatchRenderer(BuildableMixin, RBC):
         self._renderer = None
         self._geom_retriever = GenesisGeomRetriever(self._visualizer.scene.rigid_solver, vis_options.segmentation_level)
         self._data_cache = {}
+        # See 'RasterizerContext.update'
+        self._trackers: list[Tracker] = []
         self._t = -1
 
     def add_light(self, pos, dir, color, intensity, directional, castshadow, cutoff, attenuation):
@@ -299,6 +302,8 @@ class BatchRenderer(BuildableMixin, RBC):
         if gs.backend != gs.cuda:
             gs.raise_exception("BatchRenderer requires CUDA backend.")
         gpu_id = gs.device.index if gs.device.index is not None else 0
+
+        self._trackers = [solver.changelog.track(*StateChange) for solver in self._visualizer.scene.sim.active_solvers]
 
         # Extract the complete list of non-debug cameras
         self._cameras = gs.List(
@@ -457,7 +462,8 @@ class BatchRenderer(BuildableMixin, RBC):
         """
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')
-        if self._t < self._visualizer.scene.sim.cur_step_global:
+        is_modified = any([tracker.pull() is not None for tracker in self._trackers])
+        if is_modified or self._t < self._visualizer.scene.sim.cur_step_global:
             self._data_cache.clear()
 
         # Fetch available cached data
@@ -539,6 +545,7 @@ class BatchRenderer(BuildableMixin, RBC):
     def destroy(self):
         self._is_built = False
         self._lights.clear()
+        self._trackers.clear()
         self._data_cache.clear()
         if self._renderer is not None:
             del self._renderer.madrona
