@@ -385,6 +385,7 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
+    assert [light.is_attached for light in restored.lights] == [True, False]
     restored_lights = restored.get_lights()
     expected_warm = gs.lights.Kelvin(2700.0).rgb
     assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
