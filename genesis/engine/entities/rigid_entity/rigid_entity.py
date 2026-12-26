@@ -2031,7 +2031,8 @@ class RigidEntity(KinematicEntity):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         allow_fast_approx : bool
             Whether to approximate each collision geometry by its pre-computed AABB in geometry-local frame, which is
-            faster but looser than the box of its vertices.
+            faster but looser than the box of its vertices. The approximate box of a plane spans the whole plane rather
+            than the size it is drawn at. Defaults to False.
 
         Returns
         -------

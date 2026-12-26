@@ -137,6 +137,12 @@ def sphere_plane_spin():
 
 
 @pytest.fixture(scope="session")
+def finite_plane():
+    """Generate an MJCF model holding a plane alone, drawn 1 m wide."""
+    return _build_plane_contact_model("finite_plane", condim="3", friction="1. 0.5 0.5", plane_size="0.5 0.5 0.1")
+
+
+@pytest.fixture(scope="session")
 def humanoid_ball_floor():
     """The humanoid model with its floor plane swapped for a large sphere. The reference engine resolves plane-capsule
     pairs with a dedicated primitive whose analytic second cap contact the perturbation-based multi-contact cannot

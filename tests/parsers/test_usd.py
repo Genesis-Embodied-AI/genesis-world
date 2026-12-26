@@ -635,6 +635,40 @@ def test_oriented_capsule(oriented_capsule_usd, show_viewer, tol):
     assert -5e-4 < capsule_aabb_min_z < 0.0
 
 
+@pytest.mark.required
+def test_oriented_plane(oriented_planes_usd, show_viewer):
+    RADIUS = 0.1
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(-7.0, -7.0, 0.0),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.0, 3.0, 2.0),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.USD(
+            file=oriented_planes_usd,
+            fixed=True,
+        ),
+    )
+    sphere = scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(RADIUS, RADIUS, 0.0),
+            radius=RADIUS,
+        ),
+    )
+    scene.build()
+
+    # Gravity pulls the sphere into the corner of both planes, each holding it back along its own axis
+    for _ in range(10):
+        scene.step()
+    assert_allclose(sphere.get_pos(), (RADIUS, RADIUS, 0.0), atol=5e-4)
+
+
 @pytest.mark.slow  # ~200s
 @pytest.mark.required
 def test_ant_capsule_axis_collision(show_viewer):

@@ -1509,7 +1509,9 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     else:
         assert all_aabbs.ndim == 3
     assert all_aabbs.shape[-3:] == (len(aabbs), 2, 3)
-    assert_allclose(aabbs[:4], all_aabbs.swapaxes(-3, 0)[:4], atol=gs.EPS)
+    # The box of the plane spans the whole plane along its tangent directions, beyond what is drawn
+    assert_allclose(aabbs[0][..., 2], all_aabbs.swapaxes(-3, 0)[0, ..., 2], atol=gs.EPS)
+    assert_allclose(aabbs[1:4], all_aabbs.swapaxes(-3, 0)[1:4], atol=gs.EPS)
     with pytest.raises(AssertionError):
         assert_allclose(aabbs[4:], all_aabbs.swapaxes(-3, 0)[4:], atol=gs.EPS)
 

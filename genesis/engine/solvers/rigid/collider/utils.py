@@ -129,8 +129,8 @@ def func_is_geom_boxes_overlap(
 
     The oriented box of a geom is its rest-pose box moved with it. It bounds a convex geom much tighter than the
     world-aligned box of a rotated geom, so the separating axis test of both oriented boxes drops most of the pairs that
-    the world-aligned boxes keep without any contact. Planes and terrains collide beyond their box, and non-convex geoms
-    go through their own detection, so their pairs keep the world-aligned test alone.
+    the world-aligned boxes keep without any contact. The box of a plane spans the whole plane, terrains collide beyond
+    their box, and non-convex geoms go through their own detection, so their pairs keep the world-aligned test alone.
     """
     is_overlapping = not (
         (dyn_state.geoms.aabb_max[i_ga, i_b] <= dyn_state.geoms.aabb_min[i_gb, i_b]).any()
