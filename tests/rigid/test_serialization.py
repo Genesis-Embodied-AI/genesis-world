@@ -80,9 +80,10 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
         material=gs.materials.Rigid() if requires_grad else gs.materials.Kinematic(),
     )
     light = scene.add_light(
-        gs.lights.PointLight(),
+        gs.lights.PointLight(
+            dimmer=0.25,
+        ),
     )
-    light.set_dimmer(0.25)
     scene.entities[1].base_link.attach_light(light, pos=(0.0, 0.0, 0.2))
     return scene
 
@@ -103,14 +104,16 @@ def test_export_and_load(
         show_viewer=show_viewer,
     )
     light = scene.add_light(
-        gs.lights.DirectionalLight(),
+        gs.lights.DirectionalLight(
+            color=gs.lights.Kelvin(2700.0),
+            dimmer=0.25,
+        ),
     )
-    light.set_dimmer(0.25, envs_idx=slice(np.int64(1), None) if n_envs else None)
-    light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
-    panel = scene.add_light(
+    scene.add_light(
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(100.0),
-            pos=(0.0, 0.0, 2.0),
+            pos=(0.5, 0.0, 1.0),
+            quat=(0.0, 1.0, 0.0, 0.0),
             shape=gs.lights.Disc(
                 radii=0.2,
             ),
@@ -333,8 +336,6 @@ def test_export_and_load(
         ),
     )
     kinematic_arm.links[-1].attach_light(light, quat=(0.0, 1.0, 0.0, 0.0))
-    panel.set_pos((0.5, 0.0, 1.0), envs_idx=1 if n_envs else None)
-    panel.set_quat((0.0, 1.0, 0.0, 0.0), envs_idx=1 if n_envs else None)
     scene.register_pre_step_callback(lambda: None)
     scene.build(n_envs=n_envs)
 
@@ -387,18 +388,15 @@ def test_export_and_load(
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
     assert [light.is_attached for light in restored.lights] == [True, False]
     restored_lights = restored.get_lights()
-    expected_warm = gs.lights.Kelvin(2700.0).rgb
-    assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.25) if n_envs else 0.25)
+    assert_equal(restored_lights.dimmer[:, 0], 0.25)
     assert_equal(restored_lights.color, scene.get_lights().color)
-    assert_allclose(
-        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
-    )
+    assert_allclose(restored_lights.color[:, 0], gs.lights.Kelvin(2700.0).rgb, tol=tol)
     assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
     assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
     assert_equal(restored_lights.quat[:, 0], light_quat)
-    assert_equal(restored_lights.pos[-1, 1], (0.5, 0.0, 1.0))
-    assert_equal(restored_lights.quat[-1, 1], (0.0, 1.0, 0.0, 0.0))
+    assert_equal(restored_lights.pos[:, 1], (0.5, 0.0, 1.0))
+    assert_equal(restored_lights.quat[:, 1], (0.0, 1.0, 0.0, 0.0))
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)

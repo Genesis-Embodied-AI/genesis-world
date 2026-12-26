@@ -281,9 +281,7 @@ class Scene(BuildableMixin, RBC):
         self._render_context: "SceneScopedRenderContext | None" = None
 
         # Every light of the scene in the order it is declared, those of 'VisOptions.lights' first
-        self._lights = LightArray(self._sim.solvers)
-        for options in self.options.vis.lights or ():
-            self._lights.add(LightDescription(options.to_light()))
+        self._lights = LightArray(self._sim.solvers, [light.to_light() for light in self.options.vis.lights or ()])
 
         # visualizer
         self._visualizer = Visualizer(
@@ -645,14 +643,14 @@ class Scene(BuildableMixin, RBC):
         """
         Add a light to every environment of the scene, which the rasterizer draws.
 
-        The options give the light the same color, dimmer and pose in every environment. Its handle then sets each of
-        them per environment, before or after the scene builds, and ``link.attach_light(light)`` makes it follow a link.
+        The options give the light the same color, dimmer and pose in every environment. Once the scene is built, its
+        handle sets each of them per environment, until a reset of the scene restores those of the options.
+        ``link.attach_light(light)`` makes it follow a link, before or after the scene builds.
 
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
         sensors. The interactive viewer and the cameras showing the environments side by side leave shadows out of some
         environments (see ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light.
-        The batch renderer requires each light to be the same in every environment, to stay as the build finds it, and to
-        be attached to no link.
+        The batch renderer requires each light to stay as its options state it, and to be attached to no link.
 
         Parameters
         ----------

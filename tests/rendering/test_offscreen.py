@@ -2448,8 +2448,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             dir=(1.0, 0.0, -1.0),
         ),
     )
-    sun.set_color((1.0, 0.0, 0.0), envs_idx=1)
-    sun.set_dimmer(0.0, envs_idx=[2, 3])
     sun_opposite = scene.add_light(
         gs.lights.DirectionalLight(
             intensity=gs.lights.Lux(2.0),
@@ -2457,9 +2455,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             dir=(-1.0, 0.0, -1.0),
         ),
     )
-    sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
-    # A spot light, off at first, aiming at the box from the right in environments 0 and 1, and from the left in the
-    # others, then a lamp shining from the same places in every direction
     spot = scene.add_light(
         gs.lights.SpotLight(
             intensity=1.0,
@@ -2476,10 +2471,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             pos=(0.0, 0.0, 1.0),
         ),
     )
-    for light in (spot, lamp):
-        light.set_pos((-0.6, 0.0, 0.6))
-        light.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
-    spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
     # Two bulbs over the box, which follow it, the first one of a short range
     glow = scene.add_light(
         gs.lights.PointLight(
@@ -2489,7 +2480,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
         ),
     )
     box.base_link.attach_light(glow, pos=(0.0, 0.0, 0.2))
-    glow.set_dimmer(1.0, envs_idx=[False, False, True, False])
     bulb = scene.add_light(
         gs.lights.PointLight(
             intensity=0.02,
@@ -2499,7 +2489,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
         ),
     )
     box.base_link.attach_light(bulb)
-    # A tube, off at first, its lower end being the right one in environments 0 and 1, and the left one in the others
     tube = scene.add_light(
         gs.lights.AreaLight(
             intensity=2.0,
@@ -2511,7 +2500,6 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
             ),
         ),
     )
-    tube.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(CAM_XY, CAM_XY, CAM_HEIGHT),
@@ -2522,7 +2510,19 @@ def test_light_per_env(split_envs, renderer, show_viewer, tol):
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb_init = cam.render()[0]
 
-    images = rgb_init if split_envs else np.broadcast_to(rgb_init, (N_ENVS, *rgb_init.shape))
+    sun.set_color((1.0, 0.0, 0.0), envs_idx=1)
+    sun.set_dimmer(0.0, envs_idx=[2, 3])
+    sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
+    # The spot light aims at the box from the right in environments 0 and 1, and from the left in the others. The lamp
+    # shines from the same places in every direction, and the lower end of the tube is on the same side.
+    for light in (spot, lamp):
+        light.set_pos((-0.6, 0.0, 0.6))
+        light.set_pos([[0.6, 0.0, 0.6], [0.4, 0.0, 0.8]], envs_idx=slice(0, 2))
+    spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
+    tube.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
+    glow.set_dimmer(1.0, envs_idx=[False, False, True, False])
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
     envs_offset = np.zeros((N_ENVS, 3)) if split_envs else scene.envs_offset - scene.envs_offset[0]
     pixel_size = 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * pixel_size
@@ -2728,8 +2728,6 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
             pos=(-0.6, 0.0, 0.9),
         ),
     )
-    for env_idx, color in enumerate(((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))):
-        bulb.set_color(color, envs_idx=env_idx)
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, CAM_HEIGHT),
@@ -2738,6 +2736,7 @@ def test_light_grid_view_shared_floor(env_spacing, renderer, show_viewer):
         fov=40.0,
     )
     scene.build(n_envs=3, env_spacing=env_spacing, n_envs_per_row=3)
+    bulb.set_color([(0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
     rgb = cam.render()[0]
 
     coords = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(20.0)) / RES
@@ -2968,9 +2967,8 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     )
     lights_options = (*shadow_lights, *matched_lights, *shape_lights, *dark_lights)
     n_envs = len(lights_options)
-    for i_light, options in enumerate(lights_options):
-        light = scene.add_light(options)
-        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+    for options in lights_options:
+        scene.add_light(options)
     with pytest.raises(gs.GenesisException):
         scene.add_light(gs.lights.LightOptions())
     cam = scene.add_camera(
@@ -2981,6 +2979,8 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
         fov=40.0,
     )
     scene.build(n_envs=n_envs)
+    for i_light, light in enumerate(scene.lights):
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
     rgb_shadow, rgb_matched, rgb_shape, rgb_dark = np.split(
         cam.render()[0],
         np.cumsum([len(shadow_lights), len(matched_lights), len(shape_lights)]),

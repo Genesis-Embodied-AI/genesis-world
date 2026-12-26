@@ -29,24 +29,6 @@ if TYPE_CHECKING:
     from genesis.typing import FArrayType, IndexType
 
 
-class LightPatch(NamedTuple):
-    """The values given to a light in some environments before the scene builds.
-
-    Each value holds for all these environments, or has one row per environment.
-    """
-
-    envs_idx: np.ndarray | slice | int | None
-    """The index, the indices or the mask of the environments they are set in, None for all of them."""
-    color: np.ndarray | None = None
-    """The color in linear RGB, None to leave it."""
-    dimmer: np.ndarray | None = None
-    """The dimmer, None to leave it."""
-    pos: np.ndarray | None = None
-    """The position in the frame of the environment, None to leave it."""
-    quat: np.ndarray | None = None
-    """The orientation (see 'Lights.quat'), None to leave it."""
-
-
 @dataclasses.dataclass
 class LightAttachment:
     """Describe the link a light is attached to, and the pose of the light in the frame of the link."""
@@ -74,11 +56,9 @@ class LightAttachment:
 
 @dataclasses.dataclass
 class LightDescription:
-    """Describe one light as the scene builds: its options, what its handle set per environment and its link."""
+    """Describe one light as the scene builds: its options and its link."""
 
     options: LightOptions
-    patches: list[LightPatch] = dataclasses.field(default_factory=list)
-    """The values set before the scene builds, in the order they were set."""
     attachment: LightAttachment | None = None
     """The link the light is attached to as the scene builds, None for a light standing in the world."""
 
@@ -117,8 +97,13 @@ class LightArray(BatchedMixin):
     next read alone (see 'refresh'), so that a step that nothing renders costs nothing.
     """
 
-    def __init__(self, solvers: "Sequence[Solver]") -> None:
+    def __init__(self, solvers: "Sequence[Solver]", options: "Sequence[LightOptions]") -> None:
+        # The first lights are those of the deprecated 'VisOptions.lights'. A file and a rebuild create them again from
+        # the options of the scene, which hold no attachment.
+        self.n_undescribed = len(options)
         self.lights: list[Light] = []
+        for light_options in options:
+            self.add(LightDescription(light_options))
         # None until the lights build
         self.data: Lights | None = None
         # The link each light follows once the lights are built, None for a light standing in the world, and the pose of
@@ -147,7 +132,7 @@ class LightArray(BatchedMixin):
         return light
 
     def build(self, n_envs: int, links: "Sequence[KinematicLink | None]", invalidate: Callable[[], None]) -> None:
-        """Allocate the data of the lights, and write into it what their handles set so far.
+        """Allocate the data of the lights, and write their options into it.
 
         Parameters
         ----------
@@ -187,21 +172,6 @@ class LightArray(BatchedMixin):
             self.set_dimmer(np.array(options.dimmer), i)
             self.set_pos(options_pos, i)
             self.set_quat(options_quat, i)
-            for patch in light.desc.patches:
-                # Checked here alone, since reading the indices synchronizes the device, which a setter avoids
-                envs_idx = tensor_to_array(self.sanitize_envs_idx(patch.envs_idx))
-                if ((envs_idx < 0) | (envs_idx >= self.n_envs_)).any():
-                    gs.raise_exception(f"'envs_idx' out of range: {patch.envs_idx} for {self.n_envs_} environments.")
-                for value, set_value in (
-                    (patch.color, self.set_color),
-                    (patch.dimmer, self.set_dimmer),
-                    (patch.pos, self.set_pos),
-                    (patch.quat, self.set_quat),
-                ):
-                    if value is not None:
-                        set_value(value, i, patch.envs_idx)
-            # Checked once every patch is written, since a patch may lower a dimmer too large for the light
-            _check_radiance(options.emission, tensor_to_array(dimmer[:, i]))
             attachment = light.desc.attachment
             if attachment is not None:
                 self._offsets_pos[i] = torch.as_tensor(attachment.pos, dtype=gs.tc_float, device=gs.device)
@@ -329,8 +299,8 @@ class LightArray(BatchedMixin):
 class Light(BuildableMixin, RBC):
     """A light of the scene, in every environment, with a color, a dimmer and a pose per environment.
 
-    Its setters run before and after the scene builds. A reset of the scene restores the values that each environment
-    had as the scene was built, except for the pose of a light attached to a link, which keeps following the link.
+    Its options give these values as the scene builds, and its setters change them from then on. A reset of the scene
+    restores those of the options, except for the pose of a light attached to a link, which keeps following the link.
     """
 
     def __init__(self, array: LightArray, idx: int, desc: LightDescription) -> None:
@@ -339,7 +309,8 @@ class Light(BuildableMixin, RBC):
         # A copy, so that the options may serve another light once edited. Constructing it resolves the edits they went
         # through since their own construction, such as an intensity given without its unit.
         options = type(desc.options)(**dict(desc.options.model_copy(deep=True)))
-        self._desc = LightDescription(options, list(desc.patches), desc.attachment)
+        _check_radiance(options.emission, np.array(options.dimmer))
+        self._desc = LightDescription(options, desc.attachment)
 
     @property
     def desc(self) -> LightDescription:
@@ -362,6 +333,7 @@ class Light(BuildableMixin, RBC):
     # -------------------------------------- setters -------------------------------------
     # ------------------------------------------------------------------------------------
 
+    @gs.assert_built
     def set_color(self, color: "FArrayType | Kelvin", envs_idx: "IndexType | None" = None) -> None:
         """
         Set the color of the light in some environments.
@@ -378,11 +350,9 @@ class Light(BuildableMixin, RBC):
         color = _sanitize_vectors(color.rgb if isinstance(color, Kelvin) else color, 3, "color")
         if not ((color >= 0.0) & (color <= 1.0)).all():
             gs.raise_exception(f"Each channel of the color of a light must be in [0, 1], got {color.tolist()}.")
-        if self._is_built:
-            self._array.set_color(color, self._idx, envs_idx)
-        else:
-            self._add_patch(envs_idx, color=color)
+        self._array.set_color(color, self._idx, envs_idx)
 
+    @gs.assert_built
     def set_dimmer(self, dimmer: "float | FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
         Set the dimmer of the light in some environments.
@@ -395,17 +365,13 @@ class Light(BuildableMixin, RBC):
         envs_idx : None | int | array_like, optional
             The environments to set it in (see 'set_color'). Defaults to None.
         """
-        # A copy, since a value set before the scene builds outlives the call
-        dimmer = np.array(tensor_to_array(dimmer, dtype=gs.np_float))
+        dimmer = tensor_to_array(dimmer, dtype=gs.np_float)
         if not ((dimmer >= 0.0) & (dimmer <= FLOAT32_MAX)).all():
             gs.raise_exception(f"The dimmer of a light must be nonnegative and finite, got {dimmer.tolist()}.")
-        if self._is_built:
-            _check_radiance(self.options.emission, dimmer)
-            self._array.set_dimmer(dimmer, self._idx, envs_idx)
-        else:
-            # A later call may still lower the dimmer, which 'LightArray.build' checks
-            self._add_patch(envs_idx, dimmer=dimmer)
+        _check_radiance(self.options.emission, dimmer)
+        self._array.set_dimmer(dimmer, self._idx, envs_idx)
 
+    @gs.assert_built
     def set_pos(self, pos: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
         Set the position of a point, a spot or an area light in some environments.
@@ -423,11 +389,9 @@ class Light(BuildableMixin, RBC):
             gs.raise_exception("A directional light has no position. Orient it with 'set_dir'.")
         self._check_detached()
         pos = _sanitize_vectors(pos, 3, "pos")
-        if self._is_built:
-            self._array.set_pos(pos, self._idx, envs_idx)
-        else:
-            self._add_patch(envs_idx, pos=pos)
+        self._array.set_pos(pos, self._idx, envs_idx)
 
+    @gs.assert_built
     def set_quat(self, quat: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
         Set the orientation of the light in some environments.
@@ -444,11 +408,9 @@ class Light(BuildableMixin, RBC):
         """
         self._check_detached()
         quat = _sanitize_vectors(quat, 4, "quat", is_direction=True)
-        if self._is_built:
-            self._array.set_quat(quat, self._idx, envs_idx)
-        else:
-            self._add_patch(envs_idx, quat=quat)
+        self._array.set_quat(quat, self._idx, envs_idx)
 
+    @gs.assert_built
     def set_dir(self, dir: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
         Set the direction that a directional light travels in, in some environments.
@@ -471,8 +433,8 @@ class Light(BuildableMixin, RBC):
         """
         Detach the light from its link, in every environment.
 
-        The light keeps the pose it has in each environment. Before the scene builds, it stands where its options and
-        its setters place it instead. It has no effect on a light attached to no link.
+        The light keeps the pose it has in each environment. Before the scene builds, it stands where its options place
+        it instead. It has no effect on a light attached to no link.
         """
         if not self._is_built:
             self._desc.attachment = None
@@ -496,6 +458,11 @@ class Light(BuildableMixin, RBC):
         if self._is_built:
             self._array.set_link(self._idx, link, pos, quat)
         else:
+            if self._idx < self._array.n_undescribed:
+                gs.raise_exception(
+                    "A light of 'VisOptions.lights' cannot be attached before the scene builds. Add it with "
+                    "'scene.add_light' instead."
+                )
             # Select the link by name rather than by index where its entity gives the name to no other link, since the
             # name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
             links_name = tuple(other.name for other in link.entity.links)
@@ -505,11 +472,6 @@ class Light(BuildableMixin, RBC):
                 selector = gs.indices.Link.at(link.idx_local)
             selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
             self._desc.attachment = LightAttachment(selector, pos, quat, links_name)
-
-    def _add_patch(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
-        if envs_idx is not None and not isinstance(envs_idx, (slice, int)):
-            envs_idx = np.array(tensor_to_array(envs_idx))
-        self._desc.patches.append(LightPatch(envs_idx, **values))
 
     def _check_detached(self) -> None:
         if self.is_attached:
@@ -631,7 +593,7 @@ def _check_radiance(emission: float, dimmer: np.ndarray) -> None:
 
 
 def _sanitize_vectors(values: "FArrayType", size: int, name: str, *, is_direction: bool = False) -> np.ndarray:
-    # A copy, since the values set before the scene builds outlive the call
+    # A copy, since the pose of an attachment outlives the call
     values = np.array(tensor_to_array(values, dtype=gs.np_float))
     if values.ndim not in (1, 2) or values.shape[-1] != size or not (np.abs(values) <= FLOAT32_MAX).all():
         gs.raise_exception(

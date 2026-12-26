@@ -132,12 +132,12 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
         ),
         show_viewer=show_viewer,
     )
-    sun = scene.add_light(
+    scene.add_light(
         gs.lights.DirectionalLight(
             intensity=20.0,
+            color=(1.0, 0.0, 0.0),
         ),
     )
-    sun.set_color((1.0, 0.0, 0.0))
     scene.add_entity(
         morph=gs.morphs.Plane(
             pos=(0.0, 1.0, 0.0),

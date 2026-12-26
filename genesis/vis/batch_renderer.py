@@ -335,12 +335,8 @@ class BatchRenderer(BuildableMixin, RBC):
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
-            scene_lights = scene.get_lights()
-            colors, positions, quats = map(tensor_to_array, (scene_lights.color, scene_lights.pos, scene_lights.quat))
-            # In double precision, since an intensity may exceed the largest single value where its product does not
-            dimmers = tensor_to_array(scene_lights.dimmer, dtype=np.float64)
-            directions = -gu.quat_to_R(quats)[..., 2]
-            for i, (light, options) in enumerate(zip(scene.lights, scene_lights.options)):
+            for light in scene.lights:
+                options = light.options
                 if light.is_attached:
                     gs.raise_exception("BatchRenderer does not support a light attached to a link.")
                 if isinstance(options, gs.lights.AreaLight):
@@ -354,29 +350,16 @@ class BatchRenderer(BuildableMixin, RBC):
                         )
                 if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
                     gs.raise_exception("BatchRenderer does not support 'inner_angle' on spot lights.")
-                # The dimmer scales an intensity of any magnitude, so that only a relative gap bounds what it changes.
-                # A light is drawn along its direction alone, which a point light lacks.
-                is_shared = all(
-                    np.allclose(values[:, i], values[0, i], rtol=gs.EPS, atol=0.0)
-                    for values in (colors, dimmers, positions)
-                )
-                if not isinstance(options, gs.lights.PointLight):
-                    is_shared &= np.allclose(directions[:, i], directions[0, i], rtol=0.0, atol=10.0 * gs.EPS)
-                if not is_shared:
-                    gs.raise_exception("BatchRenderer does not support per-environment lighting.")
-                color = tuple(colors[0, i].tolist())
-                intensity = float(options.emission * dimmers[0, i])
                 if isinstance(options, gs.lights.DirectionalLight):
-                    cutoff = 45.0
-                elif isinstance(options, gs.lights.PointLight):
-                    cutoff = 180.0
+                    pos, dir, cutoff = (0.0, 0.0, 0.0), options.dir, 45.0
                 else:
-                    cutoff = options.outer_angle
+                    pos, dir = options.pos, tuple(-gu.quat_to_R(np.array(options.quat))[:, 2])
+                    cutoff = options.outer_angle if isinstance(options, gs.lights.SpotLight) else 180.0
                 self.add_light(
-                    pos=tuple(positions[0, i].tolist()),
-                    dir=tuple(directions[0, i].tolist()),
-                    color=color,
-                    intensity=intensity,
+                    pos=pos,
+                    dir=dir,
+                    color=options.rgb,
+                    intensity=options.emission * options.dimmer,
                     directional=isinstance(options, gs.lights.DirectionalLight),
                     castshadow=options.enable_shadows,
                     cutoff=cutoff,
