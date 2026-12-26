@@ -46,7 +46,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, notify_once, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -404,6 +404,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # A scene destroyed again after a failed build frees nothing twice
         self._active_systems.clear()
 
+    @notify_once()
     def reset(self, state: SimState, envs_idx=None):
         """Put the given environments back in a state 'get_state' returned, all of them if None.
 
@@ -509,6 +510,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             items = (item for item in system.data if isinstance(item, DataItem) and item.kind in record.kinds)
             check_data(items, record.arrays)
 
+    @notify_once()
     def __setstate__(self, state: SimulatorCheckpoint) -> None:
         """Put the built simulation back in a state '__getstate__' read.
 
@@ -711,6 +713,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 return match
             gs.raise_exception(f"Entity not found for uid: '{uid}'.")
 
+    @notify_once()
     def set_gravity(self, gravity, envs_idx=None):
         for solver in self._solvers:
             if solver.is_active and isinstance(solver, GravityMixin):

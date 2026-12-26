@@ -7,6 +7,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
+from genesis.engine.state_change import notify_once
 from genesis.repr_base import RBC
 
 
@@ -45,6 +46,7 @@ class Emitter(RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
+    @notify_once()
     def emit(
         self,
         droplet_shape,

@@ -286,7 +286,7 @@ class RasterizerContext(BuildableMixin):
 
         # A change of the render context outside a step, such as a write of the appearance of an entity, shows at the
         # next sync, which a sync between two steps skips otherwise (see 'update').
-        def on_change(change: StateChange, **indices: IndexType | None) -> None:
+        def on_change(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
             self._t = -1
 
         self.sim.render_context.subscribe(Subscriber(to=frozenset(StateChange), callback=on_change))

@@ -17,6 +17,7 @@ from genesis.engine.materials.FEM.cloth import Cloth
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import LinksState
+from genesis.engine.state_change import notify_once
 from genesis.options.solvers import IPCCouplerOptions, RigidOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, Data, DataKind, field
@@ -897,6 +898,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         """Preprocessing step before coupling"""
         pass
 
+    @notify_once()
     def couple(self):
         """
         Execute IPC coupling step with per-entity coupling types.

@@ -9,6 +9,7 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
+from genesis.engine.state_change import notify_once
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -840,6 +841,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         return self._solver.get_links_ang(links_idx, envs_idx)
 
     @gs.assert_built
+    @notify_once()
     def set_pos(self, pos, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set position of the entity's base link.
@@ -865,6 +867,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_base_links_pos(pos, self.base_link_idx, envs_idx, relative=relative)
 
     @gs.assert_built
+    @notify_once()
     def set_quat(self, quat, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set quaternion of the entity's base link.
@@ -889,6 +892,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_base_links_quat(quat, self.base_link_idx, envs_idx, relative=relative)
 
     @gs.assert_built
+    @notify_once()
     def set_qpos(self, qpos, qs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's qpos.
@@ -928,6 +932,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         self._solver.set_dofs_velocity(velocity, dofs_idx, envs_idx)
 
     @gs.assert_built
+    @notify_once()
     def set_dofs_position(self, position, dofs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's dofs' position.

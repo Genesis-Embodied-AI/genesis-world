@@ -1392,7 +1392,7 @@ class RenderContext:
                 if scoped_context.changelog is not None:
                     scoped_context.changelog.add(StateChange.VISUAL)
         for subscriber in self._subscribers:
-            subscriber.notify(StateChange.VISUAL)
+            subscriber.notify((StateChange.VISUAL,))
 
     def invalidate(
         self,
@@ -1416,7 +1416,7 @@ class RenderContext:
             if scoped_contexts is None or record.scoped_context in scoped_contexts:
                 record.is_shapes_stale = record.is_markers_stale = True
         for subscriber in self._subscribers:
-            subscriber.notify(change)
+            subscriber.notify((change,))
 
     def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped contexts hold in some environments, as a reset of the scene asks."""

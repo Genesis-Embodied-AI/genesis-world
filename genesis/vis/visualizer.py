@@ -210,11 +210,11 @@ class Visualizer(BuildableMixin, RBC):
         # Every category counts, since a shape or a marker may follow any of them (see 'Shape.invalidated_by'), the
         # nodes of the shapes whose scoped context refreshed alone being updated (see 'RasterizerContext._sync_shapes').
         # The window only repaints when a refresh is due, so that a loop of setters does not pay one repaint per call.
-        on_setter = Subscriber(to=frozenset(StateChange), callback=lambda change, **indices: self.sync())
+        on_setter = Subscriber(to=frozenset(StateChange), callback=lambda changes, **indices: self.sync())
         for solver in self._scene.sim.active_solvers:
             solver.changelog.subscribe(on_setter)
         self._scene.sim.render_context.subscribe(
-            Subscriber(to=frozenset((StateChange.VISUAL,)), callback=lambda change, **indices: self.sync())
+            Subscriber(to=frozenset((StateChange.VISUAL,)), callback=lambda changes, **indices: self.sync())
         )
 
         if self._viewer is not None:
