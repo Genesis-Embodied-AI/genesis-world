@@ -571,6 +571,7 @@ class Raytracer(BuildableMixin):
 
     @gs.assert_built
     def update_scene(self):
+        self.visualizer.sync()
         if self._t >= self.scene.sim.cur_step_global:
             if self.camera_updated:
                 self._scene.update_scene(time=self._t)

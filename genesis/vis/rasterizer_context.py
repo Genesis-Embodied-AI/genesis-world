@@ -1120,6 +1120,8 @@ class RasterizerContext(BuildableMixin):
 
         The nodes of a shape are updated once the render context refreshed it, after a change of state of its solver.
         """
+        self.visualizer.sync()
+
         # Early return if already updated previously
         if self._t >= self.scene.sim.cur_step_global:
             return

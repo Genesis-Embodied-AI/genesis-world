@@ -457,6 +457,7 @@ class BatchRenderer(BuildableMixin, RBC):
         """
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')
+        self._visualizer.sync()
         if self._t < self._visualizer.scene.sim.cur_step_global:
             self._data_cache.clear()
 
