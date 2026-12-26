@@ -10,7 +10,12 @@ import torch
 import genesis as gs
 from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
-from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
+from genesis.options.solvers import (
+    IPCCouplerOptions,
+    LegacyCouplerOptions,
+    NativeIPCCouplerOptions,
+    SAPCouplerOptions,
+)
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
@@ -29,7 +34,7 @@ from genesis.utils.misc import (
 from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
 
-from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
+from .couplers import IPCCoupler, LegacyCoupler, NativeIPCCoupler, SAPCoupler
 from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
 from .entities import HybridEntity
 from .entities.hybrid_entity import HybridEntityDescription
@@ -160,10 +165,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             self._coupler = LegacyCoupler(self, options.coupler)
         elif isinstance(options.coupler, IPCCouplerOptions):
             self._coupler = IPCCoupler(self, options.coupler)
+        elif isinstance(options.coupler, NativeIPCCouplerOptions):
+            self._coupler = NativeIPCCoupler(
+                rigid_solver=self.rigid_solver,
+                fem_solver=self.fem_solver,
+                options=options.coupler,
+            )
         else:
             gs.raise_exception(
                 f"Coupler options {options.coupler} not supported. Please use SAPCouplerOptions, "
-                "LegacyCouplerOptions, or IPCCouplerOptions."
+                "LegacyCouplerOptions, IPCCouplerOptions, or NativeIPCCouplerOptions."
             )
 
         # entities
@@ -293,11 +304,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver._sim_state = self.sim_state
 
         # solvers
-        # IPCCoupler needs full substep flow for pre/post coupling phases
-        self._rigid_only = self.rigid_solver.is_active and not isinstance(self._coupler, (SAPCoupler, IPCCoupler))
-        # The SAP coupler solves every FEM vertex from its momentum residual, which the quadratic energy of the models
-        # of the implicit solver makes exact (see grad_ref in kernel_init_sap_solve of sap_coupler.py).
-        self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler)
+        has_cloth = any(isinstance(entity.material, gs.materials.FEM.Cloth) for entity in self.fem_solver.entities)
+        is_native_ipc_active = isinstance(self._coupler, NativeIPCCoupler) and has_cloth
+        # IPCCoupler and active NativeIPCCoupler need full substep flow for pre/post coupling phases
+        self._rigid_only = self.rigid_solver.is_active and not (
+            isinstance(self._coupler, (SAPCoupler, IPCCoupler)) or is_native_ipc_active
+        )
+        # The SAP coupler and active NativeIPCCoupler solve FEM vertices themselves instead of FEMSolver's free solve
+        self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler) or is_native_ipc_active
         for solver in self._solvers:
             solver.build(n_envs)
             if solver.is_active:
@@ -309,7 +323,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # A coupler exchanges state once per substep, so it is built once the rate that loop runs at is known.
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
-        self._coupler.build(n_envs)
+        if isinstance(self._coupler, NativeIPCCoupler):
+            self._coupler.build(n_envs, substep_dt=self._substep_dt, is_active=is_native_ipc_active)
+        else:
+            self._coupler.build(n_envs)
         # The errors and the checkpoints of every system are handled at each step without further checks
         for system in self._active_systems:
             if not isinstance(system, ErrnoMixin):
