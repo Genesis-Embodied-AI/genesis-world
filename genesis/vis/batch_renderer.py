@@ -6,7 +6,6 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
-from genesis.engine.light import LightsChange
 from genesis.engine.render_context import DynamicMesh
 from genesis.options.vis import FisheyeLens
 from genesis.repr_base import RBC
@@ -332,7 +331,9 @@ class BatchRenderer(BuildableMixin, RBC):
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
             scene_lights = scene.get_lights()
             colors, dimmers, positions, quats = map(tensor_to_array, scene_lights[1:])
-            for i, options in enumerate(scene_lights.options):
+            for i, (light, options) in enumerate(zip(scene._lights.lights, scene_lights.options)):
+                if light.is_attached:
+                    gs.raise_exception("BatchRenderer does not support a light attached to a link.")
                 if isinstance(options, gs.lights.AreaLight):
                     gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
                 if isinstance(options, gs.lights.PositionedLight):
@@ -345,42 +346,28 @@ class BatchRenderer(BuildableMixin, RBC):
                 if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
                     gs.raise_exception("BatchRenderer does not support 'inner_angle' on spot lights.")
                 if not all(
-                    np.allclose(values[:, i], values[0, i], atol=gs.EPS)
+                    np.allclose(values[:, i], values[0, i], rtol=0.0, atol=gs.EPS)
                     for values in (colors, dimmers, positions, quats)
                 ):
                     gs.raise_exception("BatchRenderer does not support per-environment lighting.")
                 color = tuple(colors[0, i].tolist())
                 intensity = float(options.emission * dimmers[0, i])
                 if isinstance(options, gs.lights.DirectionalLight):
-                    pos = (0.0, 0.0, 0.0)
-                    direction = tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist())
-                    directional = True
                     cutoff = 45.0
                 elif isinstance(options, gs.lights.PointLight):
-                    pos = tuple(positions[0, i].tolist())
-                    direction = (0.0, 0.0, -1.0)
-                    directional = False
                     cutoff = 180.0
                 else:
-                    pos = tuple(positions[0, i].tolist())
-                    direction = tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist())
-                    directional = False
                     cutoff = options.outer_angle
                 self.add_light(
-                    pos=pos,
-                    dir=direction,
+                    pos=tuple(positions[0, i].tolist()),
+                    dir=tuple((-gu.quat_to_R(quats[0, i])[:, 2]).tolist()),
                     color=color,
                     intensity=intensity,
-                    directional=directional,
+                    directional=isinstance(options, gs.lights.DirectionalLight),
                     castshadow=options.enable_shadows,
                     cutoff=cutoff,
                     attenuation=0.0,
                 )
-
-            def on_change(change: LightsChange) -> None:
-                gs.raise_exception("BatchRenderer does not support changing the lights once the scene is built.")
-
-            scene.subscribe_lights(on_change)
 
         # Make sure that all cameras have identical resolution
         try:
@@ -464,6 +451,12 @@ class BatchRenderer(BuildableMixin, RBC):
         normal_arr : tuple of arrays
             The sequence of normal images associated with each camera.
         """
+
+        if self._visualizer.scene._lights.lights_written:
+            gs.raise_exception(
+                "BatchRenderer draws the lights as the scene was built, and some changed since. Restore them with "
+                "'scene.reset()', or render with the Rasterizer."
+            )
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')
         if self._t < self._visualizer.scene.sim.cur_step_global:

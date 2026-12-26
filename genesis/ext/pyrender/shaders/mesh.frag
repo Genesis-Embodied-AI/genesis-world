@@ -83,9 +83,10 @@ uniform PlanarShadow spot_lights[MAX_SPOT_LIGHTS];
 // directional, 1 point, 2 spot, 3 area), the bounds of the falloff of a spot light and its range (0 for none), then the
 // slot of its shadow maps (-1 for none), the shape and the area of an area light (see 'AreaShape' in constants.py),
 // then the dimensions of that shape. Then each environment holds one texel with its offset in the grid and the shadow
-// maps of the directional lights that it shares with the first one (bit i for slot i), then three texels per light with
-// its radiance, its position and its direction (the -z axis of the light) there, in the frame of the environment, whose
-// fourth components hold its x axis (see 'JITRenderer.set_light').
+// maps of the directional lights that it shares with the first one (bit i for slot i), then one texel per light with
+// its radiance. Then come two texels per light with its position and its direction (the -z axis of the light) in the
+// frame of the environment, once per environment, or once for all of them where they share the poses. The fourth
+// components of the radiance and of the pose hold its x axis (see 'JITRenderer.set_light').
 uniform samplerBuffer lights;
 // The environment whose lights a pass drawing one environment reads. A pass drawing the environments side by side reads
 // the lights of the environment of each instance, and draws the shadow maps from where the lights stand in this one.
@@ -388,20 +389,22 @@ void main()
     // The environment that a surface mirrors is a sky above the horizon, as bright as a surface of albedo 0.5 facing up
     // under the directional lights, and the ambient light below it
     vec3 sky = ambient_light;
-    int n_lights = int(texelFetch(lights, 0).x);
+    ivec4 header = ivec4(texelFetch(lights, 0));
+    int n_lights = header.x;
     int row = env_offset_scale > 0.5 ? env_row : lights_row;
     // A primitive drawn as is in every environment, such as a floor that all of them share, takes the environment of
     // the cell of the lattice each fragment falls in, the first one for an empty cell.
     // See 'envs_lattice_texels' in jit_render.py.
     if (row < 0) {
-        int lattice_texel = int(texelFetch(lights, 0).y);
+        int lattice_texel = header.y;
         vec4 lattice_start_scale = texelFetch(lights, lattice_texel);
         ivec2 n_cells = ivec2(texelFetch(lights, lattice_texel + 1).xy);
         vec2 cell_coords = round((frag_position.xy - lattice_start_scale.xy) * lattice_start_scale.zw);
         ivec2 cell = clamp(ivec2(cell_coords), ivec2(0), n_cells - 1);
         row = max(int(texelFetch(lights, lattice_texel + 2 + cell.y * n_cells.x + cell.x).x), 0);
     }
-    int env_texel = 1 + 3 * n_lights + row * (1 + 3 * n_lights);
+    int env_texel = 1 + 3 * n_lights + row * (1 + n_lights);
+    int poses_texel = header.z + row * header.w;
     vec4 offset_shared_slots = texelFetch(lights, env_texel);
     vec3 grid_offset = env_offset_scale * offset_shared_slots.xyz;
     int shared_slots = int(offset_shared_slots.w + 0.5);
@@ -409,10 +412,9 @@ void main()
         int texel = 1 + 3 * i;
         vec4 kind_inner_outer_range = texelFetch(lights, texel);
         vec4 slot_shape_area = texelFetch(lights, texel + 1);
-        int light_env_texel = env_texel + 1 + 3 * i;
-        vec4 radiance_x_axis = texelFetch(lights, light_env_texel);
-        vec4 position_x_axis = texelFetch(lights, light_env_texel + 1);
-        vec4 direction_x_axis = texelFetch(lights, light_env_texel + 2);
+        vec4 radiance_x_axis = texelFetch(lights, env_texel + 1 + i);
+        vec4 position_x_axis = texelFetch(lights, poses_texel + 2 * i);
+        vec4 direction_x_axis = texelFetch(lights, poses_texel + 2 * i + 1);
         vec3 direction = direction_x_axis.xyz;
         float range = kind_inner_outer_range.w;
         int shadow_slot = int(floor(slot_shape_area.x + 0.5));
@@ -426,7 +428,8 @@ void main()
         // An area light casts the shadows of a point light at its center
         int shadow_kind = kind == 3 ? 1 : kind;
         vec3 radiance = radiance_x_axis.xyz;
-        vec3 l = normalize(-1.0 * direction); // Vector towards light
+        // The direction toward the light
+        vec3 l = normalize(-1.0 * direction);
         float dist = 0.0;
         if (kind == 0) {
             sky += 0.5 * radiance * max(-direction.z, 0.0) / PI;
@@ -437,7 +440,7 @@ void main()
             // being the semi-axes of an ellipse of that area, keeps the irradiance below pi times the luminance, its
             // value next to an infinite emitting plane, and makes it exact on the axis of a disc or an ellipse.
             vec3 z_axis = -direction;
-            vec3 x_axis = vec3(radiance_x_axis.w, position_x_axis.w, direction_x_axis.w);
+            vec3 x_axis = vec3(position_x_axis.w, direction_x_axis.w, radiance_x_axis.w);
             mat3 light_rot = mat3(x_axis, cross(z_axis, x_axis), z_axis);
             vec3 p = transpose(light_rot) * (frag_position - position);
             int shape = int(slot_shape_area.y + 0.5);

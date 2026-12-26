@@ -288,7 +288,7 @@ class Scene:
         return pose
 
     def set_pose(self, node, pose):
-        """Set the pose of a node relative to its parent, which leaves a light where its own poses place it.
+        """Set the pose of a node relative to its parent, except for a light, which holds poses of its own.
 
         Parameters
         ----------
@@ -297,11 +297,11 @@ class Scene:
         pose : (4, 4) float
             The homogeneous transform from the frame of the node to that of its parent.
         """
+        assert node.light is None
         node.matrix = pose
         if node.mesh is not None:
             self._bounds = None
-            # Moving a mesh changes what every renderer draws, where moving a camera changes the viewpoint only. A light
-            # holds poses of its own (see 'Light').
+            # Moving a mesh changes what every renderer draws, where moving a camera changes the viewpoint only.
             self._revision += 1
             self._nodes_revision += 1
 

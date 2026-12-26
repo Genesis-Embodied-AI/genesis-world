@@ -744,19 +744,25 @@ class JITRenderer:
                 "with 'VisOptions(split_envs=True)' renders them in every environment.",
             )
 
-        # A header holding the number of lights and the first texel of the lattice of the environments, the texels of
-        # each light, then for each environment its offset in the grid and the shadow maps it shares with the first
-        # environment (see 'envs_shared_slots'), followed by the texels of each light there. The lattice comes last (see
-        # 'envs_lattice_texels' for what it holds).
+        # A header holding the number of lights, the first texel of the lattice of the environments, the first texel of
+        # the poses and the number of texels from the poses of an environment to those of the next one, 0 where one set
+        # of poses stands for every environment. Then come the texels of each light, those of each environment, the
+        # poses and the lattice (see 'envs_lattice_texels' for what it holds).
         # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the range
         # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light, then
         # the dimensions of that shape.
-        # Three texels per light and environment: the radiance, the position and the direction (-z axis of the light),
-        # whose fourth components hold the x axis of the light.
+        # Per environment, one texel with its offset in the grid and the shadow maps it shares with the first one (see
+        # 'envs_shared_slots'), then one texel per light with its radiance.
+        # Two texels per light and set of poses: the position and the direction (-z axis of the light). Their fourth
+        # components and that of the radiance hold the x axis of the light.
         if is_texels_stale:
-            header = np.array(((n, 1 + 3 * n + n_envs * (1 + 3 * n), 0.0, 0.0),), np.float32)
+            n_poses = 1 if self._is_lights_pose_shared else n_envs
+            poses_start = 1 + 3 * n + n_envs * (1 + n)
+            lattice_start = poses_start + 2 * n * n_poses
+            header = np.array(((n, lattice_start, poses_start, 2 * n if n_poses > 1 else 0),), np.float32)
             lights_texels = np.zeros((n, 3, 4), np.float32)
-            envs_texels = np.zeros((n_envs, 1 + 3 * n, 4), np.float32)
+            envs_texels = np.zeros((n_envs, 1 + n, 4), np.float32)
+            poses_texels = np.zeros((n_poses, n, 2, 4), np.float32)
             envs_texels[:, 0, :3] = self.envs_offset
             envs_texels[:, 0, 3] = envs_shared_slots
             for i, node in enumerate(light_nodes):
@@ -773,15 +779,14 @@ class JITRenderer:
                 if isinstance(light, AreaLight):
                     lights_texels[i, 1, 1:3] = light.shape, light.area
                     lights_texels[i, 2, :3] = light.dimensions
-                light_texels = envs_texels[:, 1 + 3 * i : 4 + 3 * i]
-                light_texels[:, 0, :3] = light.intensity[:, None] * light.color
-                light_texels[:, 1, :3] = light.poses[:, :3, 3]
-                light_texels[:, 2, :3] = -light.poses[:, :3, 2]
-                light_texels[:, :, 3] = light.poses[:, :3, 0]
+                envs_texels[:, 1 + i, :3] = light.intensity[:, None] * light.color
+                envs_texels[:, 1 + i, 3] = light.poses[:, 2, 0]
+                poses_texels[:, i, 0, :3] = light.poses[:n_poses, :3, 3]
+                poses_texels[:, i, 1, :3] = -light.poses[:n_poses, :3, 2]
+                poses_texels[:, i, :, 3] = light.poses[:n_poses, :2, 0]
             lights_texels[:, 1, 0] = self.lights_shadow_slot
-            self.lights_texels = np.concatenate(
-                (header, lights_texels.reshape((-1, 4)), envs_texels.reshape((-1, 4)), self.envs_lattice_texels)
-            )
+            blocks = (header, lights_texels, envs_texels, poses_texels, self.envs_lattice_texels)
+            self.lights_texels = np.concatenate([block.reshape((-1, 4)) for block in blocks])
             self._lights_texels_revision = scene.lights_revision
             self._is_lights_uploaded = False
 

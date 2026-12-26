@@ -126,7 +126,8 @@ def unnamed_bodies_chain():
         body = ET.SubElement(body, "body", pos="0.3 0 0")
         ET.SubElement(body, "geom", type="box", size="0.05 0.05 0.05")
         ET.SubElement(body, "joint", type="hinge", axis="0 0 1")
-    return ET.tostring(mjcf, encoding="unicode")
+    body.set("name", "tip[0]")
+    return mjcf
 
 
 @pytest.mark.required
@@ -219,7 +220,7 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
     child_c.attach(parent_c, parent_c.base_link.name)
     linkage = scene.add_entity(
         morph=gs.morphs.MJCF(
-            file=unnamed_bodies_chain,
+            file=ET.tostring(unnamed_bodies_chain, encoding="unicode"),
             pos=(0.0, 4.0, 0.5),
         ),
         name="linkage",
@@ -231,6 +232,13 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
         ),
     )
     linkage.links[1].attach_light(lamp, pos=(0.0, 0.0, 0.1))
+    tip_lamp = scene.add_light(
+        gs.lights.PointLight(
+            intensity=1.0,
+            dimmer=0.0,
+        ),
+    )
+    linkage.get_link("tip[0]").attach_light(tip_lamp)
     scene.build()
     assert_allclose(lamp.get_pos(), (0.3, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
@@ -287,7 +295,11 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
 
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    # The linkage gains a body, which renumbers its links.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+    post = ET.Element("body", pos="0 0.5 0")
+    ET.SubElement(post, "geom", type="box", size="0.05 0.05 0.05")
+    unnamed_bodies_chain.find("worldbody").insert(0, post)
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -299,6 +311,12 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
                 "morph": gs.morphs.Box(
                     size=(0.2, 0.2, 0.2),
                     pos=(1.0, 0.0, 0.5),
+                ),
+            },
+            "linkage": {
+                "morph": gs.morphs.MJCF(
+                    file=ET.tostring(unnamed_bodies_chain, encoding="unicode"),
+                    pos=(0.0, 4.0, 0.5),
                 ),
             },
         }
@@ -314,9 +332,11 @@ def test_interactive_scene_rebuild(unnamed_bodies_chain, show_viewer, tol):
         "child_b",
         "parent_c",
         "parent_copy",
+        "linkage",
     ]
     # The light of the removed parent_b stands where its options place it
     assert_allclose(scene.get_lights().pos[0, 1], (0.0, 0.0, 0.2), tol=tol)
+    assert_allclose(scene.get_lights().pos[0, 3], (0.9, 4.0, 0.5), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")

@@ -2338,7 +2338,7 @@ class Scene(BuildableMixin, RBC):
         Parameters
         ----------
         on_change : Callable[[LightsChange], None]
-            The function, which takes the lights and the environments that changed.
+            The function, which takes the lights and the environments that may have changed.
         """
         if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")

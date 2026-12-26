@@ -362,8 +362,8 @@ class InteractiveScene:
                             attachment.resolve(scene)
                         except gs.GenesisException as e:
                             gs.logger.warning(
-                                f"A light attached to entity '{attachment.entity_name}' is detached, and stands where "
-                                f"its options and its setters place it, since its link is gone: {e}"
+                                "A light is detached, and stands where its options and its setters place it, since "
+                                f"the link it was attached to is not found: {e}"
                             )
                             attachment = None
                     light = scene._lights.add(light_desc.options, light_desc.patches, attachment)
