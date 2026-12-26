@@ -1114,7 +1114,7 @@ class Scene(BuildableMixin, RBC):
             # Built before the simulator so camera sensors building with it can read the lights
             self._lights.build(
                 n_envs,
-                links=[None if attachment is None else attachment.anchor.resolve(self) for attachment in attachments],
+                links=[None if attachment is None else attachment.resolve(self) for attachment in attachments],
                 invalidate=partial(self._sim.render_context.invalidate, (), change=StateChange.VISUAL),
             )
 

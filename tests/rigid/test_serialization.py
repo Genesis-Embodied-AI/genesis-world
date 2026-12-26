@@ -15,9 +15,8 @@ import torch
 import trimesh
 
 import genesis as gs
-from genesis.engine.anchor import EntityAnchor, LinkAnchor
 from genesis.engine.scene import SCENE_FORMAT, description_digest
-from genesis.engine.sensors.base_sensor import FieldSpec, Sensor, SensorArray
+from genesis.engine.sensors.base_sensor import EntityAnchor, FieldSpec, LinkAnchor, Sensor, SensorArray
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.assets import get_asset_path
