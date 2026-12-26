@@ -1867,9 +1867,12 @@ class JITRenderer:
             i = self._primitive_index.get(primitive)
             if i is not None and buffer_name == "element":
                 self.n_indices[i] = primitive_data.size
-            if i is not None and len(primitive_data) and buffer_name == "pos":
-                self.bounds_geom[i, 0] = primitive_data.min(axis=0)
-                self.bounds_geom[i, 1] = primitive_data.max(axis=0)
+            if i is not None and buffer_name == "pos":
+                if len(primitive_data):
+                    self.bounds_geom[i, 0] = primitive_data.min(axis=0)
+                    self.bounds_geom[i, 1] = primitive_data.max(axis=0)
+                else:
+                    self.bounds_geom[i] = 0.0
                 # The bounds of the instances follow the new box. A placed primitive refreshes them in bulk.
                 if not self.is_instance_placed[i]:
                     instance_poses = primitive.poses

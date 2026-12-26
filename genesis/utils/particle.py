@@ -462,11 +462,24 @@ def _particles_to_mesh_arrays(positions, radius, backend, pos_bounds=None):
                 in_box_t = (
                     (drops_t >= verts_t.amin(dim=0) - drop_radius) & (drops_t <= verts_t.amax(dim=0) + drop_radius)
                 ).all(dim=1)
-                reach = (4.0 + sqrt(3.0)) * radius + drop_radius
-                near_mask_t = in_box_t & (torch.cdist(drops_t, liquid_t).amin(dim=1) <= reach)
-                near_drops_idx = tensor_to_array(torch.nonzero(near_mask_t, as_tuple=False)[:, 0], dtype=np.int64)
-                if len(near_drops_idx):
-                    touches[near_drops_idx] = _drops_touch_mesh(drops[near_drops_idx], drop_radius, vertices, faces)
+                in_box_idx_t = torch.nonzero(in_box_t, as_tuple=False)[:, 0]
+                if len(in_box_idx_t):
+                    reach = (4.0 + sqrt(3.0)) * radius + drop_radius
+                    cand_drops_t = drops_t[in_box_idx_t]
+                    near_cand_t = torch.zeros(len(in_box_idx_t), dtype=torch.bool, device=drops_t.device)
+                    for i_d in range(0, len(in_box_idx_t), 64):
+                        chunk_drops = cand_drops_t[i_d : i_d + 64]
+                        min_dist = torch.full(
+                            (len(chunk_drops),), float("inf"), dtype=drops_t.dtype, device=drops_t.device
+                        )
+                        for i_l in range(0, len(liquid_t), 4096):
+                            min_dist = torch.minimum(
+                                min_dist, torch.cdist(chunk_drops, liquid_t[i_l : i_l + 4096]).amin(dim=1)
+                            )
+                        near_cand_t[i_d : i_d + 64] = min_dist <= reach
+                    near_drops_idx = tensor_to_array(in_box_idx_t[near_cand_t], dtype=np.int64)
+                    if len(near_drops_idx):
+                        touches[near_drops_idx] = _drops_touch_mesh(drops[near_drops_idx], drop_radius, vertices, faces)
             touching, free = drops[touches], drops[~touches]
             if len(touching):
                 touching_verts = (touching[:, None, :] + offsets).reshape((-1, 3))
@@ -584,6 +597,30 @@ def _point_triangle_dist_sq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz):
 
 
 @nb.jit(nopython=True, cache=True)
+def _edge_orient_sign(py, pz, i_u, uy, uz, i_v, vy, vz):
+    """Return the nonzero sign (+1 / -1) of orient2d((py + eps, pz + eps^2), U, V) in the (y, z) plane.
+
+    Canonicalizing by vertex index gives opposite nonzero signs on shared edges (Simulation of Simplicity), making
+    the +x ray parity test watertight along shared edges and vertices.
+    """
+    flip = 1
+    if i_u > i_v:
+        uy, vy = vy, uy
+        uz, vz = vz, uz
+        flip = -1
+    d0 = (uy - py) * (vz - pz) - (uz - pz) * (vy - py)
+    if d0 != 0.0:
+        return flip if d0 > 0.0 else -flip
+    d1 = uz - vz
+    if d1 != 0.0:
+        return flip if d1 > 0.0 else -flip
+    d2 = vy - uy
+    if d2 != 0.0:
+        return flip if d2 > 0.0 else -flip
+    return 0
+
+
+@nb.jit(nopython=True, cache=True)
 def _drops_touch_mesh(drops, drop_radius, vertices, faces):
     """Return whether each candidate drop sphere intersects or lies inside the closed liquid mesh."""
     n_drops = len(drops)
@@ -613,21 +650,24 @@ def _drops_touch_mesh(drops, drop_radius, vertices, faces):
                     if _point_triangle_dist_sq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) <= r_sq:
                         is_hit = True
                         break
-                # Ray +x parity test for drops strictly enclosed inside the mesh
+                # Watertight +x ray parity test for drops strictly enclosed inside the mesh
                 if fx_hi >= px and fy_lo <= py <= fy_hi and fz_lo <= pz <= fz_hi:
                     e1y, e1z = by - ay, bz - az
                     e2y, e2z = cy - ay, cz - az
                     det = e1y * e2z - e1z * e2y
                     if det != 0.0:
-                        inv_det = 1.0 / det
-                        ty, tz = py - ay, pz - az
-                        u = (ty * e2z - tz * e2y) * inv_det
-                        if 0.0 <= u <= 1.0:
+                        sign = 1 if det > 0.0 else -1
+                        if (
+                            _edge_orient_sign(py, pz, i0, ay, az, i1, by, bz) == sign
+                            and _edge_orient_sign(py, pz, i1, by, bz, i2, cy, cz) == sign
+                            and _edge_orient_sign(py, pz, i2, cy, cz, i0, ay, az) == sign
+                        ):
+                            inv_det = 1.0 / det
+                            ty, tz = py - ay, pz - az
+                            u = (ty * e2z - tz * e2y) * inv_det
                             v = (e1y * tz - e1z * ty) * inv_det
-                            if v >= 0.0 and u + v <= 1.0:
-                                ix = ax + u * (bx - ax) + v * (cx - ax)
-                                if ix > px:
-                                    n_cross += 1
+                            if ax + u * (bx - ax) + v * (cx - ax) > px:
+                                n_cross += 1
         touches[i_d] = is_hit or ((n_cross & 1) == 1)
     return touches
 

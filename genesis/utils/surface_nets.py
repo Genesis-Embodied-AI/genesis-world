@@ -626,24 +626,27 @@ def kernel_fill_split_and_count(
             cell_meta[i_cell, 4] = cfg
 
     for i_axis in qd.static(range(3)):
-        for i_cell in range(n_cells):
-            cfg = cell_meta[i_cell, 4]
-            split = lut[OFF_SPLIT_CONFIG + cfg * 6 + 2 * i_axis]
-            if split >= 0:
-                i_blk = cell_meta[i_cell, 0]
-                lx = cell_meta[i_cell, 1]
-                ly = cell_meta[i_cell, 2]
-                lz = cell_meta[i_cell, 3]
-                ux = lut[OFF_AXES + i_axis * 3]
-                uy = lut[OFF_AXES + i_axis * 3 + 1]
-                uz = lut[OFF_AXES + i_axis * 3 + 2]
-                j_cell = func_neighbor_cell_id(i_blk, lx, ly, lz, -ux, -uy, -uz, blk_cells, nbr_blk)
-                if j_cell >= 0:
-                    other_cfg = cell_meta[j_cell, 4]
-                    other_split = lut[OFF_SPLIT_CONFIG + other_cfg * 6 + 2 * i_axis + 1]
-                    if other_split >= 0:
-                        cell_meta[i_cell, 4] = split
-                        cell_meta[j_cell, 4] = other_split
+        # Checkerboard by axis coordinate parity so each pair (i_cell, i_cell - e_axis) is owned by at most one thread.
+        for parity in qd.static(range(2)):
+            for i_cell in range(n_cells):
+                if (cell_meta[i_cell, 1 + i_axis] & 1) == parity:
+                    cfg = cell_meta[i_cell, 4]
+                    split = lut[OFF_SPLIT_CONFIG + cfg * 6 + 2 * i_axis]
+                    if split >= 0:
+                        i_blk = cell_meta[i_cell, 0]
+                        lx = cell_meta[i_cell, 1]
+                        ly = cell_meta[i_cell, 2]
+                        lz = cell_meta[i_cell, 3]
+                        ux = lut[OFF_AXES + i_axis * 3]
+                        uy = lut[OFF_AXES + i_axis * 3 + 1]
+                        uz = lut[OFF_AXES + i_axis * 3 + 2]
+                        j_cell = func_neighbor_cell_id(i_blk, lx, ly, lz, -ux, -uy, -uz, blk_cells, nbr_blk)
+                        if j_cell >= 0:
+                            other_cfg = cell_meta[j_cell, 4]
+                            other_split = lut[OFF_SPLIT_CONFIG + other_cfg * 6 + 2 * i_axis + 1]
+                            if other_split >= 0:
+                                cell_meta[i_cell, 4] = split
+                                cell_meta[j_cell, 4] = other_split
 
     for i_cell in range(n_cells):
         cfg = cell_meta[i_cell, 4]
@@ -1054,7 +1057,7 @@ def isolated_particles(
         counts = torch.bincount(keys, minlength=n_slots)
         cell_start = torch.empty(n_slots + 1, dtype=gs.tc_int, device=device)
         cell_start[0] = 0
-        torch.cumsum(counts, dim=0, out=cell_start[1:])
+        torch.cumsum(counts, dim=0, dtype=gs.tc_int, out=cell_start[1:])
         _sync_mps(device)
         kernel_isolated_particles(
             pts,
@@ -1145,7 +1148,7 @@ def surface_nets(
 
         p_offset = torch.empty(n_pts + 1, dtype=gs.tc_int, device=device)
         p_offset[0] = 0
-        torch.cumsum(p_bcount, dim=0, out=p_offset[1:])
+        torch.cumsum(p_bcount, dim=0, dtype=gs.tc_int, out=p_offset[1:])
         n_density, n_blks, total_pairs = torch.stack((n_blks_buf[0], n_blks_buf[1], p_offset[n_pts])).tolist()
         if n_density == 0:
             return (
@@ -1217,7 +1220,7 @@ def surface_nets(
 
     blk_cell_start = torch.empty(n_blks + 1, dtype=gs.tc_int, device=device)
     blk_cell_start[0] = 0
-    torch.cumsum(blk_n_cells, dim=0, out=blk_cell_start[1:])
+    torch.cumsum(blk_n_cells, dim=0, dtype=gs.tc_int, out=blk_cell_start[1:])
     n_cells = int(blk_cell_start[n_blks].item())
     if n_cells == 0:
         return (
@@ -1248,7 +1251,7 @@ def surface_nets(
 
     cq_start = torch.empty((2, n_cells + 1), dtype=gs.tc_int, device=device)
     cq_start[:, 0] = 0
-    torch.cumsum(cell_counts, dim=1, out=cq_start[:, 1:])
+    torch.cumsum(cell_counts, dim=1, dtype=gs.tc_int, out=cq_start[:, 1:])
     n_verts, n_quads = cq_start[:, n_cells].tolist()
 
     v_buf = torch.empty((3, n_verts, 3), dtype=gs.tc_float, device=device)
