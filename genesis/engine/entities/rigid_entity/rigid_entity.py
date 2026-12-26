@@ -9,6 +9,7 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
+from genesis.engine.state_change import setter
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -839,7 +840,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         links_idx = self._get_global_idx(links_idx_local, self.n_links, self._link_start, unsafe=True)
         return self._solver.get_links_ang(links_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_pos(self, pos, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set position of the entity's base link.
@@ -864,7 +865,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             self.zero_all_dofs_velocity(envs_idx=envs_idx)
         self._solver.set_base_links_pos(pos, self.base_link_idx, envs_idx, relative=relative)
 
-    @gs.assert_built
+    @setter
     def set_quat(self, quat, envs_idx=None, *, zero_velocity=False, relative=True):
         """
         Set quaternion of the entity's base link.
@@ -888,7 +889,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             self.zero_all_dofs_velocity(envs_idx=envs_idx)
         self._solver.set_base_links_quat(quat, self.base_link_idx, envs_idx, relative=relative)
 
-    @gs.assert_built
+    @setter
     def set_qpos(self, qpos, qs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's qpos.
@@ -910,7 +911,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             self.zero_all_dofs_velocity(envs_idx=envs_idx)
         self._solver.set_qpos(qpos, qs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_velocity(self, velocity=None, dofs_idx_local=None, envs_idx=None):
         """
         Set the entity's dofs' velocity.
@@ -927,7 +928,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_velocity(velocity, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_position(self, position, dofs_idx_local=None, envs_idx=None, *, zero_velocity=False):
         """
         Set the entity's dofs' position.
@@ -1054,7 +1055,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         return self._solver.get_dofs_vel_limit(dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def zero_all_dofs_velocity(self, envs_idx=None):
         """
         Zero the velocity of all the entity's dofs.
@@ -1238,7 +1239,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         variant: "int | str | Sequence[int | str] | None" = None,
     ) -> None: ...
 
-    @gs.assert_built
+    @setter
     def set_vverts(
         self,
         vverts: "np.typing.ArrayLike | None" = None,
@@ -2177,7 +2178,7 @@ class RigidEntity(KinematicEntity):
         links_idx = self._get_global_idx(links_idx_local, self.n_links, self._link_start, unsafe=True)
         return self._solver.get_links_acc_ang(links_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def apply_links_external_wrench(
         self,
         force=None,
@@ -2323,7 +2324,7 @@ class RigidEntity(KinematicEntity):
     # ----------------------------- base pos/quat get/set --------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @setter
     def set_pos(self, pos, envs_idx=None, *, zero_velocity=True, relative=True):
         """
         Set position of the entity's base link.
@@ -2354,7 +2355,7 @@ class RigidEntity(KinematicEntity):
             )
         super().set_pos(pos, envs_idx, zero_velocity=zero_velocity, relative=relative)
 
-    @gs.assert_built
+    @setter
     def set_quat(self, quat, envs_idx=None, *, zero_velocity=True, relative=True):
         """
         Set quaternion of the entity's base link.
@@ -2422,7 +2423,7 @@ class RigidEntity(KinematicEntity):
     # --------------------------------- qpos get/set -------------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @setter
     def set_qpos(self, qpos, qs_idx_local=None, envs_idx=None, *, zero_velocity=True):
         """
         Set the entity's qpos.
@@ -2446,7 +2447,7 @@ class RigidEntity(KinematicEntity):
             gs.raise_exception("This method is not supported by `RigidMaterial.coup_type='external_articulation'`.")
         super().set_qpos(qpos, qs_idx_local, envs_idx, zero_velocity=zero_velocity)
 
-    @gs.assert_built
+    @setter
     def set_dofs_kp(self, kp, dofs_idx_local=None, envs_idx=None):
         """
         Set the entity's dofs' positional gains for the PD controller.
@@ -2463,7 +2464,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_kp(kp, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_kv(self, kv, dofs_idx_local=None, envs_idx=None):
         """
         Set the entity's dofs' velocity gains for the PD controller.
@@ -2480,7 +2481,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_kv(kv, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_act_gain(self, act_gain, dofs_idx_local=None, envs_idx=None):
         """
         Set the actuator gain for the entity's dofs. Invalidates PD-reducibility.
@@ -2497,7 +2498,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_act_gain(act_gain, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_act_bias(self, bias0, bias1, bias2, dofs_idx_local=None, envs_idx=None):
         """
         Set the actuator bias for the entity's dofs.
@@ -2518,7 +2519,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_act_bias(bias0, bias1, bias2, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_force_range(self, lower, upper, dofs_idx_local=None, envs_idx=None):
         """
         Set the entity's dofs' force range.
@@ -2537,7 +2538,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_force_range(lower, upper, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_limit(self, lower, upper, dofs_idx_local=None, envs_idx=None):
         """
         Set the positional limits for the entity's dofs.
@@ -2557,7 +2558,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_limit(lower, upper, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_vel_limit(self, vel_limit, dofs_idx_local=None, envs_idx=None):
         """
         Set the velocity limits (maximum absolute speed) for the entity's dofs.
@@ -2574,7 +2575,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_vel_limit(vel_limit, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None):
         """
         Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its neutral position.
@@ -2598,7 +2599,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_stiffness(stiffness, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_invweight(self, invweight, dofs_idx_local=None, envs_idx=None):
         raise DeprecationError(
             "This method has been removed because dof invweights are supposed to be a by-product of link properties "
@@ -2606,17 +2607,17 @@ class RigidEntity(KinematicEntity):
             "considering setters instead."
         )
 
-    @gs.assert_built
+    @setter
     def set_dofs_armature(self, armature, dofs_idx_local=None, envs_idx=None):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_armature(armature, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_damping(self, damping, dofs_idx_local=None, envs_idx=None):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_damping(damping, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_dofs_frictionloss(self, frictionloss, dofs_idx_local=None, envs_idx=None):
         """
         Set the entity's dofs' friction loss.
@@ -2636,7 +2637,7 @@ class RigidEntity(KinematicEntity):
     # ----------------------------- DOF property setters ---------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @setter
     def set_dofs_position(self, position, dofs_idx_local=None, envs_idx=None, *, zero_velocity=True):
         """
         Set the entity's dofs' position.
@@ -2664,7 +2665,7 @@ class RigidEntity(KinematicEntity):
     # ---------------------------------- PD control --------------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @setter
     def control_dofs_force(self, force, dofs_idx_local=None, envs_idx=None):
         """
         Control the entity's dofs' motor force. This is used for force/torque control.
@@ -2686,7 +2687,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.control_dofs_force(force, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def control_dofs_velocity(self, velocity, dofs_idx_local=None, envs_idx=None):
         """
         Set the PD controller's target velocity for the entity's dofs. This is used for velocity control.
@@ -2708,7 +2709,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.control_dofs_velocity(velocity, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def control_dofs_position(self, position, dofs_idx_local=None, envs_idx=None):
         """
         Set the position controller's target position for the entity's dofs. The controller is a proportional term
@@ -2731,7 +2732,7 @@ class RigidEntity(KinematicEntity):
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.control_dofs_position(position, dofs_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def control_dofs_position_velocity(self, position, velocity, dofs_idx_local=None, envs_idx=None):
         """
         Set a PD controller's target position and velocity for the entity's dofs. This is used for position control.
@@ -3277,7 +3278,7 @@ class RigidEntity(KinematicEntity):
 
         self._solver.set_geoms_friction_ratio(geoms_friction_ratio, geoms_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_friction(self, friction):
         """
         Set the sliding friction coefficient of all geometries of the rigid entity.
@@ -3298,7 +3299,7 @@ class RigidEntity(KinematicEntity):
         """
         self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 
-    @gs.assert_built
+    @setter
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of all geometries of the rigid entity.
@@ -3316,7 +3317,7 @@ class RigidEntity(KinematicEntity):
         """
         self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
 
-    @gs.assert_built
+    @setter
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of all geometries of the rigid entity.
@@ -3338,7 +3339,7 @@ class RigidEntity(KinematicEntity):
     # --------------------------------- mass / inertia -----------------------------------
     # ------------------------------------------------------------------------------------
 
-    @gs.assert_built
+    @setter
     def set_links_mass(self, mass, links_idx_local=None, envs_idx=None):
         """
         Set the mass of the given links, in kg.
@@ -3359,7 +3360,7 @@ class RigidEntity(KinematicEntity):
         links_idx = self._get_global_idx(links_idx_local, self.n_links, self._link_start, unsafe=True)
         self._solver.set_links_mass(mass, links_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_links_invweight(self, invweight, links_idx_local=None, envs_idx=None):
         """
         Removed: Genesis computes the inverse weights of a link from its mass, its center of mass, its inertia and
@@ -3367,7 +3368,7 @@ class RigidEntity(KinematicEntity):
         """
         raise DeprecationError("This method has been removed because links invweights are supposed to be a by-product.")
 
-    @gs.assert_built
+    @setter
     def set_links_COM(self, com, links_idx_local=None, envs_idx=None):
         """
         Set the center of mass (COM) of the given links, as an offset in their local frame.
@@ -3384,7 +3385,7 @@ class RigidEntity(KinematicEntity):
         links_idx = self._get_global_idx(links_idx_local, self.n_links, self._link_start, unsafe=True)
         self._solver.set_links_COM(com, links_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_links_inertia(self, inertia, links_idx_local=None, envs_idx=None):
         """
         Set the inertia matrix of the given links, expressed in their inertial frame.
@@ -3402,7 +3403,7 @@ class RigidEntity(KinematicEntity):
         links_idx = self._get_global_idx(links_idx_local, self.n_links, self._link_start, unsafe=True)
         self._solver.set_links_inertia(inertia, links_idx, envs_idx)
 
-    @gs.assert_built
+    @setter
     def set_mass(self, mass, envs_idx=None):
         """
         Set the total mass of the entity, in kg, keeping the ratios between the masses of its links.

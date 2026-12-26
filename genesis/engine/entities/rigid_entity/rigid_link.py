@@ -5,6 +5,7 @@ import torch
 
 import genesis as gs
 from genesis.constants import link_ref_frame
+from genesis.engine.state_change import setter
 from genesis.repr_base import RBC
 from genesis.typing import LaxPositiveFArrayType
 from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch
@@ -561,7 +562,7 @@ class RigidLink(KinematicLink):
         verts = self.get_verts()
         return torch.stack((verts.min(dim=-2).values, verts.max(dim=-2).values), dim=-2)
 
-    @gs.assert_built
+    @setter
     def apply_external_wrench(
         self,
         force=None,
@@ -619,7 +620,7 @@ class RigidLink(KinematicLink):
         """
         self.apply_external_wrench(torque=torque, envs_idx=envs_idx, ref=ref, local=local)
 
-    @gs.assert_built
+    @setter
     def set_mass(self, mass: LaxPositiveFArrayType):
         """
         Set the mass of the link, in kg.
@@ -645,7 +646,7 @@ class RigidLink(KinematicLink):
 
         self._solver.set_links_mass(mass, self._idx)
 
-    @gs.assert_built
+    @setter
     def set_COM(self, com):
         """
         Set the center of mass (COM) of the link, as an offset in the link's local frame.
@@ -657,7 +658,7 @@ class RigidLink(KinematicLink):
         """
         self._solver.set_links_COM(com, self._idx)
 
-    @gs.assert_built
+    @setter
     def set_inertia(self, inertia):
         """
         Set the inertia matrix of the link, expressed in its inertial frame.
@@ -707,7 +708,7 @@ class RigidLink(KinematicLink):
         """
         return self._solver.get_links_mass(self._idx, envs_idx)[..., 0]
 
-    @gs.assert_built
+    @setter
     def set_friction(self, friction):
         """
         Set the sliding friction coefficient of all the link's geoms.
@@ -719,7 +720,7 @@ class RigidLink(KinematicLink):
         """
         self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 
-    @gs.assert_built
+    @setter
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
@@ -731,7 +732,7 @@ class RigidLink(KinematicLink):
         """
         self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
 
-    @gs.assert_built
+    @setter
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of all the link's geoms (see 'gs.materials.Rigid').

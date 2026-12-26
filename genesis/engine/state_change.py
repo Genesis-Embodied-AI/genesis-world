@@ -28,7 +28,7 @@ from quadrants.lang import impl
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
-from genesis.utils.call_chain import PENDING_CALLS, call_chain
+from genesis.utils.misc import assert_built
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import indices_to_mask, register_fast_launch_tracker
@@ -1638,6 +1638,45 @@ class SubscriberCallback(Protocol):
     def __call__(self, changes: frozenset[StateChange], **indices: IndexType | None) -> None: ...
 
 
+# The callbacks waiting for the outermost setter of the current thread to return, None outside any setter
+_PENDING_CALLBACKS: ContextVar[dict["Subscriber", functools.partial[None]] | None] = ContextVar(
+    "pending_callbacks", default=None
+)
+
+
+class _SetterChain:
+    # A class, cheaper to enter than a generator, since every setter enters one
+    __slots__ = ("_token",)
+
+    def __enter__(self) -> None:
+        self._token = _PENDING_CALLBACKS.set({}) if _PENDING_CALLBACKS.get() is None else None
+
+    def __exit__(self, *exc_info: Any) -> None:
+        if self._token is None:
+            return
+        pending = _PENDING_CALLBACKS.get()
+        # The chain is over before the callbacks run, since they may call setters of their own
+        _PENDING_CALLBACKS.reset(self._token)
+        for callback in pending.values():
+            callback()
+
+
+def setter(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Flag a public method changing the state or the appearance of the scene, refusing a call until it is built.
+
+    It replaces 'gs.assert_built' on such a method. The setters a flagged method calls form one chain with it, so that a
+    subscriber reacting once per chain is called back as the outermost one returns, even if it raises (see
+    'Subscriber').
+    """
+
+    @functools.wraps(method)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with _SetterChain():
+            return method(self, *args, **kwargs)
+
+    return assert_built(wrapper)
+
+
 class Subscriber:
     """A callback that a trackable calls inside a tagged method, as its state changes.
 
@@ -1653,7 +1692,7 @@ class Subscriber:
         The function called back with the categories that changed and the indices they changed at.
     once_per_chain : bool, optional
         Whether the subscriber is called back once for all the setters a public method calls, as this method returns,
-        rather than inside each of them (see 'call_chain'). It suits an expensive callback, such as drawing the scene.
+        rather than inside each of them (see 'setter'). It suits an expensive callback, such as drawing the scene.
         A callback marking something stale must run at once instead, since a later call of the chain may read it.
         Defaults to False.
     """
@@ -1676,7 +1715,7 @@ class Subscriber:
         changes = frozenset(change for change in self.to if change in changes)
         if not changes:
             return
-        pending = PENDING_CALLS.get()
+        pending = _PENDING_CALLBACKS.get()
         if pending is None or not self.once_per_chain:
             self.callback(changes, **indices)
             return
@@ -2443,8 +2482,8 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             finally:
                 for log, previous_mask in previous_masks:
                     log._write_mask = previous_mask
-            # A setter of a solver called on its own is a chain by itself
-            with call_chain():
+            # A tagged method called on its own is a chain by itself
+            with _SetterChain():
                 for log, previous_mask in previous_masks:
                     if previous_mask is not None:
                         continue

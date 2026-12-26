@@ -7,6 +7,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
+from genesis.engine.state_change import setter
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin
 
@@ -50,7 +51,7 @@ class Emitter(BuildableMixin, RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
-    @gs.assert_built
+    @setter
     def emit(
         self,
         droplet_shape,

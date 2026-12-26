@@ -46,7 +46,7 @@ from .solvers.base_solver import (
     TimeBasedMixin,
     kernel_set_time,
 )
-from .state_change import REFRESH_POLICY, StateChange, untracked_launches
+from .state_change import REFRESH_POLICY, StateChange, setter, untracked_launches
 from .states.solvers import ChangeLogCheckpoint, SimState, SimulatorCheckpoint, SystemCheckpoint
 
 if TYPE_CHECKING:
@@ -711,7 +711,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 return match
             gs.raise_exception(f"Entity not found for uid: '{uid}'.")
 
-    @gs.assert_built
+    @setter
     def set_gravity(self, gravity, envs_idx=None):
         for solver in self._solvers:
             if solver.is_active and isinstance(solver, GravityMixin):

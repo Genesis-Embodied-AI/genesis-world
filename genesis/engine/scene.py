@@ -41,7 +41,7 @@ from genesis.engine.render_context import (
     StaticMeshBatch,
 )
 from genesis.engine.sensors.base_sensor import SensorDescription
-from genesis.engine.state_change import StateChange
+from genesis.engine.state_change import StateChange, setter
 from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
@@ -1158,7 +1158,7 @@ class Scene(BuildableMixin, RBC):
             if not is_done:
                 self.destroy()
 
-    @gs.assert_built
+    @setter
     def reset(self, state: SimState | None = None, envs_idx=None):
         """
         Resets the scene to its initial state.
@@ -2180,7 +2180,7 @@ class Scene(BuildableMixin, RBC):
         scene.__setstate__(state)
         return scene
 
-    @gs.assert_built
+    @setter
     def __setstate__(self, state: SceneCheckpoint) -> None:
         """Put this built scene in the state a checkpoint holds, as if it had run to there.
 
