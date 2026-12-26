@@ -142,8 +142,10 @@ class SignedDistanceFieldDescription:
             wall_thickness = mu.get_wall_thickness(sdf_verts, sdf_faces, quantile=0.25)
             # Curved non-convex meshes (threads, gear teeth, rounded rims) also fit 2 cells across each curved feature
             # diameter (2 * feature_radius), matching the wall-thickness rule without bloating sharp polyhedra, whose
-            # creases are handled by exact closest-triangle refinement.
-            feature_radius = mu.get_curved_feature_radius(sdf_verts, sdf_faces, quantile=0.25)
+            # creases are handled by exact closest-triangle refinement. The quantile is lower than for the walls: the
+            # crests and roots of a thread cover a small share of its surface, yet a grid too coarse for them fills the
+            # clearance between two threads with contacts. A few noisy triangles cover too little to matter.
+            feature_radius = mu.get_curved_feature_radius(sdf_verts, sdf_faces, quantile=0.05)
             cell_size_target = min(cell_size_target, wall_thickness / 2.0, feature_radius)
         cell_size = gs.EPS + np.clip(cell_size_target, cell_size_lower, cell_size_upper)
         return cls(
