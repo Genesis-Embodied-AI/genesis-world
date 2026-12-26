@@ -618,8 +618,11 @@ def _get_options_pose(options: LightOptions) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _sanitize_values(values, shape: tuple[int, ...], name: str) -> np.ndarray:
-    # A copy, since the values set before the scene builds outlive the call
-    values = np.array(tensor_to_array(values, dtype=gs.np_float))
+    try:
+        # A copy, since the values set before the scene builds outlive the call
+        values = np.array(tensor_to_array(values, dtype=gs.np_float))
+    except (TypeError, ValueError) as e:
+        gs.raise_exception_from(f"'{name}' must be an array of numbers, got {values!r}.", e)
     if values.ndim not in (len(shape), len(shape) + 1) or values.shape[values.ndim - len(shape) :] != shape:
         gs.raise_exception(
             f"'{name}' must have shape {shape}, with one more leading dimension for a value per environment where the "
