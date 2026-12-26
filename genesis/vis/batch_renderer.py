@@ -325,6 +325,7 @@ class BatchRenderer(BuildableMixin, RBC):
         # Merge scene lights: inherit positional lights from the scene's batch renderer (if another instance owns them),
         # then append any explicit scene lights (or fall back to the default scene light when no lights exist at all).
         scene = self._visualizer.scene
+        self._lights_written = scene._lights.lights_written
         scene_br = scene.visualizer._batch_renderer
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
@@ -460,7 +461,7 @@ class BatchRenderer(BuildableMixin, RBC):
             The sequence of normal images associated with each camera.
         """
 
-        if self._visualizer.scene._lights.get_lights_written():
+        if self._lights_written:
             gs.raise_exception(
                 "BatchRenderer draws the lights as the scene was built, and some changed since. Detach the lights "
                 "attached since with 'light.detach()' then call 'scene.reset()', or render with the Rasterizer."

@@ -2,7 +2,6 @@
 
 import dataclasses
 import glob
-from collections import defaultdict
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -11,14 +10,15 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.entities.rigid_entity.rigid_link import SolverLinkGroup, group_links_by_solver
 from genesis.engine.state_change import ChangeLog, StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
 from genesis.utils.misc import (
+    BatchedMixin,
     BuildableMixin,
     assign_indexed_tensor,
     broadcast_tensor,
-    sanitize_index,
     tensor_to_array,
 )
 
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.scene import Scene
     from genesis.engine.solvers.base_solver import Solver
-    from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.typing import FArrayType, IndexType
 
 
@@ -106,31 +105,7 @@ class Lights(NamedTuple):
     """
 
 
-class _LinkFrame(NamedTuple):
-    """The link that drives the pose of a light, and the pose of the light in its frame."""
-
-    link: "KinematicLink"
-    pos: np.ndarray
-    quat: np.ndarray
-
-
-class _Followers(NamedTuple):
-    """The lights attached to the links of one solver, whose poses are computed at once."""
-
-    solver: "KinematicSolver"
-    tracker: Tracker
-    links_idx: torch.Tensor
-    lights_idx: torch.Tensor
-    changelogs: tuple[ChangeLog, ...]
-    pos: torch.Tensor
-    """The position of each light in the frame of its link."""
-    quat: torch.Tensor
-    """The orientation of each light in the frame of its link."""
-    is_positioned: torch.Tensor
-    """Whether each light has a position, which a directional one lacks."""
-
-
-class LightArray:
+class LightArray(BatchedMixin):
     """The lights of a scene, which owns the data the renderers read (see 'Lights').
 
     The setters, the attachments and the resets write the data at once. A light attached to a link follows it at the
@@ -141,21 +116,25 @@ class LightArray:
         self.lights: list[Light] = []
         # None until the lights build
         self.data: Lights | None = None
-        # The link each light follows once the lights are built, None for a light standing in the world
-        self.frames: list[_LinkFrame | None] = []
-        # The lights given values or a link since the scene was built, some of which a reset may have restored since, and
-        # whether the values of each light differ from those of the build in each environment (see 'get_lights_written')
-        self._lights_written: set[int] = set()
-        self._envs_is_written: torch.Tensor | None = None
+        # The link each light follows once the lights are built, None for a light standing in the world, and the pose of
+        # the light in the frame of the link
+        self.links: list[KinematicLink | None] = []
+        self._offsets_pos: torch.Tensor | None = None
+        self._offsets_quat: torch.Tensor | None = None
+        # Whether each light has a position, which a directional one lacks
+        self._is_positioned: torch.Tensor | None = None
+        # The lights given values or a link since the scene was built, until a reset of every environment restores them.
+        # A file leaves these changes out, and 'BatchRenderer' does not draw them.
+        self.lights_written: set[int] = set()
+        # The lights attached or detached since the scene was built, which a reset leaves on their current link
+        self._lights_relinked: set[int] = set()
         # The solvers of the scene, whose links the lights may follow
         self.solvers = solvers
-        self.n_envs = 0
         self._invalidate: Callable[[], None] | None = None
         # None once an attachment changed, until the next refresh
-        self._followers: list[_Followers] | None = None
-        # The data and the links as the scene was built, None until 'record_init'
+        self._link_groups: list[tuple[SolverLinkGroup, Tracker]] | None = None
+        # The data as the scene was built, None until 'record_init'
         self._init_data: Lights | None = None
-        self._init_frames: tuple[_LinkFrame | None, ...] = ()
 
     def add(self, desc: LightDescription) -> "Light":
         light = Light(self, len(self.lights), desc)
@@ -174,8 +153,8 @@ class LightArray:
         invalidate : Callable
             The function making the renderers draw again, called after a change between two steps.
         """
-        self.n_envs = n_envs
-        shape = (max(n_envs, 1), len(self.lights))
+        super().build(n_envs)
+        shape = (self.n_envs_, len(self.lights))
         color, dimmer, pos, quat = (
             torch.zeros((*shape, *value_shape), dtype=gs.tc_float, device=gs.device)
             for value_shape in ((3,), (), (3,), (4,))
@@ -186,22 +165,40 @@ class LightArray:
             dimmer,
             pos,
             quat,
-            tuple(ChangeLog(shape[0]) for _ in self.lights),
+            tuple(ChangeLog(self.n_envs_) for _ in self.lights),
+        )
+        self.links = list(links)
+        self._offsets_pos = torch.zeros((len(self.lights), 3), dtype=gs.tc_float, device=gs.device)
+        self._offsets_quat = torch.zeros((len(self.lights), 4), dtype=gs.tc_float, device=gs.device)
+        self._is_positioned = torch.tensor(
+            [[not isinstance(light.options, DirectionalLight)] for light in self.lights],
+            dtype=torch.bool,
+            device=gs.device,
         )
         for i, light in enumerate(self.lights):
             options = light.options
             options_pos, options_quat = _get_options_pose(options)
-            self.write(i, None, color=np.array(options.rgb), pos=options_pos, quat=options_quat)
-            dimmer[:, i] = options.dimmer
+            self.set_color(np.array(options.rgb), i)
+            self.set_dimmer(np.array(options.dimmer), i)
+            self.set_pos(options_pos, i)
+            self.set_quat(options_quat, i)
             for patch in light.desc.patches:
-                self.write(i, *patch)
+                for value, set_value in (
+                    (patch.color, self.set_color),
+                    (patch.dimmer, self.set_dimmer),
+                    (patch.pos, self.set_pos),
+                    (patch.quat, self.set_quat),
+                ):
+                    if value is not None:
+                        set_value(value, i, patch.envs_idx)
             # Checked once every patch is written, since a patch may lower a dimmer too large for the light
             _check_radiance(options.emission, tensor_to_array(dimmer[:, i]))
             attachment = light.desc.attachment
-            self.frames.append(None if attachment is None else _LinkFrame(links[i], attachment.pos, attachment.quat))
+            if attachment is not None:
+                self._offsets_pos[i] = torch.as_tensor(attachment.pos, dtype=gs.tc_float, device=gs.device)
+                self._offsets_quat[i] = torch.as_tensor(attachment.quat, dtype=gs.tc_float, device=gs.device)
             light._is_built = True
-        self._lights_written.clear()
-        self._envs_is_written = torch.zeros(shape, dtype=torch.bool, device=gs.device)
+        self.lights_written.clear()
         self._invalidate = invalidate
 
     def record_init(self) -> None:
@@ -213,60 +210,46 @@ class LightArray:
             pos=self.data.pos.clone(),
             quat=self.data.quat.clone(),
         )
-        self._init_frames = tuple(self.frames)
 
-    def sanitize_envs_idx(self, envs_idx: "IndexType | None") -> torch.Tensor:
-        """Return the indices of some environments, all of them for None, refusing those out of range."""
-        if envs_idx is not None and self.n_envs == 0:
-            gs.raise_exception("A scene without parallel environments takes 'envs_idx=None' alone.")
-        n_envs_ = max(self.n_envs, 1)
-        selected_envs_idx = sanitize_index(envs_idx, -1, n_envs_, 0, "envs_idx")
-        if envs_idx is not None:
-            # 'Simulator.sanitize_envs_idx' leaves this check out, since reading the indices synchronizes the host.
-            # The lights are written rarely next to the steps.
-            host_envs_idx = tensor_to_array(selected_envs_idx)
-            if ((host_envs_idx < 0) | (host_envs_idx >= n_envs_)).any():
-                gs.raise_exception(f"'envs_idx' out of range: {host_envs_idx.tolist()} for {n_envs_} environments.")
-        return selected_envs_idx
+    def set_color(self, color: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(color, self.data.color, light_idx, envs_idx)
 
-    def write(
+    def set_dimmer(self, dimmer: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(dimmer, self.data.dimmer, light_idx, envs_idx)
+
+    def set_pos(self, pos: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(pos, self.data.pos, light_idx, envs_idx)
+
+    def set_quat(self, quat: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        self._set_field(quat, self.data.quat, light_idx, envs_idx)
+
+    def _set_field(self, value: np.ndarray, target: torch.Tensor, light_idx: int, envs_idx: "IndexType | None") -> None:
+        envs_idx = self.sanitize_envs_idx(envs_idx)
+        value = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *target.shape[2:]), ("envs_idx",))
+        assign_indexed_tensor(target, (envs_idx, light_idx), value)
+        self.lights_written.add(light_idx)
+        self.data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
+        # None as the scene builds
+        if self._invalidate is not None:
+            self._invalidate()
+
+    def set_link(
         self,
         light_idx: int,
-        envs_idx: "IndexType | None",
-        color: np.ndarray | None = None,
-        dimmer: np.ndarray | None = None,
+        link: "KinematicLink | None",
         pos: np.ndarray | None = None,
         quat: np.ndarray | None = None,
     ) -> None:
-        """Write the values given to a light (see 'LightPatch')."""
-        is_selection = envs_idx is not None
-        envs_idx = self.sanitize_envs_idx(envs_idx)
-        if not len(envs_idx):
-            return
-        if is_selection and len(torch.unique(envs_idx)) < len(envs_idx):
-            gs.raise_exception(f"'envs_idx' must hold distinct indices, got {envs_idx.tolist()}.")
-        data = self.data
-        for tensor, value in ((data.color, color), (data.dimmer, dimmer), (data.pos, pos), (data.quat, quat)):
-            if value is not None:
-                rows = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *tensor.shape[2:]), ("envs_idx",))
-                assign_indexed_tensor(tensor, (envs_idx, light_idx), rows)
-        self._lights_written.add(light_idx)
-        data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
-        # None as the scene builds
-        if self._invalidate is not None:
-            self._envs_is_written[envs_idx, light_idx] = True
-            self._invalidate()
-
-    def set_frame(self, light_idx: int, frame: _LinkFrame | None) -> None:
-        """Make a light follow a link, or stand where it is for None."""
+        """Make a light follow a link at a pose given in the frame of the link, or stand where it is for None."""
         # A light leaving its link stands at the latest pose of the link
         self.refresh()
-        self.frames[light_idx] = frame
-        self._followers = None
-        self._lights_written.add(light_idx)
-        # A light that a link moved stands elsewhere than at the build, once detached
-        self._envs_is_written[:, light_idx] = True
-        if frame is not None:
+        self.links[light_idx] = link
+        self._link_groups = None
+        self._lights_relinked.add(light_idx)
+        self.lights_written.add(light_idx)
+        if link is not None:
+            self._offsets_pos[light_idx] = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
+            self._offsets_quat[light_idx] = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
             self.refresh()
             self._invalidate()
 
@@ -274,71 +257,44 @@ class LightArray:
         """Move the lights attached to a link to their pose in the frame of the link.
 
         The lights following the links of a solver count as changed after every step and every setter placing links,
-        whichever links moved.
+        whichever links moved. A step leaves out the lights following a fixed link, which it never moves.
         """
-        if self._followers is None:
-            groups = defaultdict(list)
-            for i, frame in enumerate(self.frames):
-                if frame is not None:
-                    groups[frame.link.entity.solver].append(i)
-            self._followers = []
-            for solver, lights_idx in groups.items():
-                frames = [self.frames[i] for i in lights_idx]
-                is_positioned = [[not isinstance(self.lights[i].options, DirectionalLight)] for i in lights_idx]
-                self._followers.append(
-                    _Followers(
-                        solver,
-                        solver.changelog.track(StateChange.GEOMETRY),
-                        torch.tensor([frame.link.idx for frame in frames], dtype=gs.tc_int, device=gs.device),
-                        torch.tensor(lights_idx, dtype=gs.tc_int, device=gs.device),
-                        tuple(self.data.changelogs[i] for i in lights_idx),
-                        # A file written in double precision holds poses of that precision
-                        torch.as_tensor(np.stack([frame.pos for frame in frames]), dtype=gs.tc_float, device=gs.device),
-                        torch.as_tensor(
-                            np.stack([frame.quat for frame in frames]), dtype=gs.tc_float, device=gs.device
-                        ),
-                        torch.tensor(is_positioned, dtype=torch.bool, device=gs.device),
-                    )
-                )
-        for followers in self._followers:
-            record = followers.tracker.pull()
+        if self._link_groups is None:
+            self._link_groups = []
+            for is_fixed in (False, True):
+                links = [link if link is not None and link.is_fixed == is_fixed else None for link in self.links]
+                for group in group_links_by_solver(links):
+                    tracker = Tracker(group.solver.changelog, StateChange.GEOMETRY, follow_commits=not is_fixed)
+                    self._link_groups.append((group, tracker))
+        for (solver, links_idx, lights_idx), tracker in self._link_groups:
+            record = tracker.pull()
             if record is None:
                 continue
             with torch.no_grad():
-                links_pos = followers.solver.get_links_pos(followers.links_idx, relative=False)
-                links_quat = followers.solver.get_links_quat(followers.links_idx, relative=False)
-                pos, quat = gu.transform_pos_quat_by_trans_quat(followers.pos, followers.quat, links_pos, links_quat)
-                self.data.pos[:, followers.lights_idx] = torch.where(followers.is_positioned, pos, 0.0)
-                self.data.quat[:, followers.lights_idx] = quat
+                pos, quat = gu.transform_pos_quat_by_trans_quat(
+                    self._offsets_pos[lights_idx],
+                    self._offsets_quat[lights_idx],
+                    solver.get_links_pos(links_idx, relative=False),
+                    solver.get_links_quat(links_idx, relative=False),
+                )
+                self.data.pos[:, lights_idx] = torch.where(self._is_positioned[lights_idx], pos, 0.0)
+                self.data.quat[:, lights_idx] = quat
             # A copy, since the record may hold the mask given to a setter, which its caller is free to write afterward
             envs_mask = None if record.envs is None else record.envs.clone()
-            for changelog in followers.changelogs:
-                changelog.add(StateChange.VISUAL, envs_idx=envs_mask)
-
-    def get_lights_written(self) -> list[int]:
-        """Return the indices of the lights whose values or link differ from those of the build.
-
-        A file leaves these changes out, and 'BatchRenderer' does not draw them. A reset restores the values in the
-        environments it covers, and leaves the link as it is.
-        """
-        if self._lights_written:
-            is_written = tensor_to_array(self._envs_is_written).any(axis=0)
-            self._lights_written = {
-                i for i in self._lights_written if is_written[i] or self.frames[i] is not self._init_frames[i]
-            }
-        return sorted(self._lights_written)
+            for i in tensor_to_array(lights_idx):
+                self.data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_mask)
 
     def reset(self, envs_idx: "IndexType | None") -> None:
         """Restore the values some environments had as the scene was built.
 
         A light attached to a link keeps following it.
         """
-        if self._init_data is None or not self._lights_written:
+        if self._init_data is None or not self.lights_written:
             return
         envs_idx = self.sanitize_envs_idx(envs_idx)
         data, init_data = self.data, self._init_data
-        written_idx = sorted(self._lights_written)
-        detached_idx = [i for i in written_idx if self.frames[i] is None]
+        written_idx = sorted(self.lights_written)
+        detached_idx = [i for i in written_idx if self.links[i] is None]
         lights_idx, detached_lights_idx = (
             torch.tensor(idx, dtype=gs.tc_int, device=gs.device) for idx in (written_idx, detached_idx)
         )
@@ -349,9 +305,15 @@ class LightArray:
             (data.quat, init_data.quat, detached_lights_idx),
         ):
             tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
-        self._envs_is_written[envs_idx] = False
         for i in written_idx:
             data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_idx)
+        # A reset of every environment leaves the lights as the scene was built, but for those on another link
+        if len(envs_idx) == self.n_envs_:
+            self.lights_written.intersection_update(
+                i
+                for i in self._lights_relinked
+                if self.links[i] is not None or self.lights[i].desc.attachment is not None
+            )
         self._invalidate()
 
 
@@ -384,7 +346,7 @@ class Light(BuildableMixin, RBC):
     def is_attached(self) -> bool:
         """Whether the light follows a link (see ``link.attach_light``)."""
         if self._is_built:
-            return self._array.frames[self._idx] is not None
+            return self._array.links[self._idx] is not None
         return self._desc.attachment is not None
 
     # ------------------------------------------------------------------------------------
@@ -404,10 +366,13 @@ class Light(BuildableMixin, RBC):
             The environments to set it in, every environment if None. A scene without parallel environments takes None
             alone. Defaults to None.
         """
-        color = _sanitize_values(color.rgb if isinstance(color, Kelvin) else color, (3,), "color")
+        color = _to_array(color.rgb if isinstance(color, Kelvin) else color)
         if not ((color >= 0.0) & (color <= 1.0)).all():
             gs.raise_exception(f"Each channel of the color of a light must be in [0, 1], got {color.tolist()}.")
-        self._write(envs_idx, color=color)
+        if self._is_built:
+            self._array.set_color(color, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, color=color)
 
     def set_dimmer(self, dimmer: "float | FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
@@ -421,13 +386,16 @@ class Light(BuildableMixin, RBC):
         envs_idx : None | int | array_like, optional
             The environments to set it in (see 'set_color'). Defaults to None.
         """
-        dimmer = _sanitize_values(dimmer, (), "dimmer")
-        if (dimmer < 0.0).any():
+        dimmer = _to_array(dimmer)
+        if not (dimmer >= 0.0).all():
             gs.raise_exception(f"The dimmer of a light must be nonnegative, got {dimmer.tolist()}.")
         # Before the scene builds, a later call may still lower the dimmer, which 'LightArray.build' checks
         if self._is_built:
             _check_radiance(self.options.emission, dimmer)
-        self._write(envs_idx, dimmer=dimmer)
+        if self._is_built:
+            self._array.set_dimmer(dimmer, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, dimmer=dimmer)
 
     def set_pos(self, pos: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
@@ -444,7 +412,12 @@ class Light(BuildableMixin, RBC):
         """
         if isinstance(self.options, DirectionalLight):
             gs.raise_exception("A directional light has no position. Orient it with 'set_dir'.")
-        self._write_pose(envs_idx, pos=_sanitize_values(pos, (3,), "pos"))
+        self._check_detached()
+        pos = _to_array(pos)
+        if self._is_built:
+            self._array.set_pos(pos, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, pos=pos)
 
     def set_quat(self, quat: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
@@ -460,7 +433,12 @@ class Light(BuildableMixin, RBC):
         envs_idx : None | int | array_like, optional
             The environments to set it in (see 'set_color'). Defaults to None.
         """
-        self._write_pose(envs_idx, quat=_sanitize_directions(quat, (4,), "quat"))
+        self._check_detached()
+        quat = gu.normalize(_to_array(quat))
+        if self._is_built:
+            self._array.set_quat(quat, self._idx, envs_idx)
+        else:
+            self._add_patch(envs_idx, quat=quat)
 
     def set_dir(self, dir: "FArrayType", envs_idx: "IndexType | None" = None) -> None:
         """
@@ -477,8 +455,7 @@ class Light(BuildableMixin, RBC):
         """
         if not isinstance(self.options, DirectionalLight):
             gs.raise_exception("'set_dir' orients a directional light alone. Use 'set_quat'.")
-        dir = _sanitize_directions(dir, (3,), "dir")
-        self._write_pose(envs_idx, quat=gu.R_to_quat(gu.z_up_to_R(-dir)))
+        self.set_quat(gu.R_to_quat(gu.z_up_to_R(-gu.normalize(_to_array(dir)))), envs_idx)
 
     def detach(self) -> None:
         """
@@ -490,7 +467,7 @@ class Light(BuildableMixin, RBC):
         if not self._is_built:
             self._desc.attachment = None
         elif self.is_attached:
-            self._array.set_frame(self._idx, None)
+            self._array.set_link(self._idx, None)
 
     def _attach(self, link: "KinematicLink", pos: "FArrayType | None", quat: "FArrayType | None") -> None:
         """Attach the light to a link (see 'KinematicLink.attach_light')."""
@@ -502,37 +479,30 @@ class Light(BuildableMixin, RBC):
             pos, quat = _get_options_pose(self.options)
         elif pos is not None and isinstance(self.options, DirectionalLight):
             gs.raise_exception("A directional light has no position. Attach it with 'quat' alone.")
-        pos = gu.zero_pos() if pos is None else _sanitize_values(pos, (3,), "pos")
-        quat = gu.identity_quat() if quat is None else _sanitize_directions(quat, (4,), "quat")
-        if pos.ndim > 1 or quat.ndim > 1:
+        pos = gu.zero_pos() if pos is None else _to_array(pos)
+        quat = gu.identity_quat() if quat is None else gu.normalize(_to_array(quat))
+        if pos.shape != (3,) or quat.shape != (4,):
             gs.raise_exception("A light is attached at the same pose in the frame of the link in every environment.")
         if self._is_built:
-            self._array.set_frame(self._idx, _LinkFrame(link, pos, quat))
+            self._array.set_link(self._idx, link, pos, quat)
         else:
-            # Select the link by name rather than by index, since the name outlives an edit of the entity that renumbers
-            # its links (see 'InteractiveScene.rebuild')
-            n_matches = [other.name for other in link.entity.links].count(link.name)
-            if n_matches != 1:
-                gs.raise_exception(
-                    f"Expected one link to attach the light to, but {n_matches} links of entity '{link.entity.name}' "
-                    f"are named '{link.name}'. Give the link a name of its own."
-                )
-            selector = gs.indices.Link.named(glob.escape(link.name))
+            # Select the link by name rather than by index where its entity gives the name to no other link, since the
+            # name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
+            if [other.name for other in link.entity.links].count(link.name) == 1:
+                selector = gs.indices.Link.named(glob.escape(link.name))
+            else:
+                selector = gs.indices.Link.at(link.idx_local)
             selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
             self._desc.attachment = LightAttachment(selector, pos, quat)
 
-    def _write(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
-        if self._is_built:
-            self._array.write(self._idx, envs_idx, **values)
-            return
+    def _add_patch(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
         if envs_idx is not None and not isinstance(envs_idx, (slice, int, float)):
             envs_idx = np.array(tensor_to_array(envs_idx))
         self._desc.patches.append(LightPatch(envs_idx, **values))
 
-    def _write_pose(self, envs_idx: "IndexType | None", **values: np.ndarray) -> None:
+    def _check_detached(self) -> None:
         if self.is_attached:
             gs.raise_exception("The pose of a light attached to a link follows the link. Call 'light.detach()' first.")
-        self._write(envs_idx, **values)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- getters -------------------------------------
@@ -649,27 +619,6 @@ def _check_radiance(emission: float, dimmer: np.ndarray) -> None:
         )
 
 
-def _sanitize_values(values, shape: tuple[int, ...], name: str) -> np.ndarray:
-    try:
-        # A copy, since the values set before the scene builds outlive the call
-        values = np.array(tensor_to_array(values, dtype=gs.np_float))
-    except (TypeError, ValueError) as e:
-        gs.raise_exception_from(f"'{name}' must be an array of numbers, got {values!r}.", e)
-    if values.ndim not in (len(shape), len(shape) + 1) or values.shape[values.ndim - len(shape) :] != shape:
-        gs.raise_exception(
-            f"'{name}' must have shape {shape}, with one more leading dimension for a value per environment where the "
-            f"function takes one, got {values.shape}."
-        )
-    # The renderers store the values in single precision
-    if not (np.abs(values) <= FLOAT32_MAX).all():
-        gs.raise_exception(f"'{name}' must be finite in single precision, got {values.tolist()}.")
-    return values
-
-
-def _sanitize_directions(values, shape: tuple[int, ...], name: str) -> np.ndarray:
-    values = _sanitize_values(values, shape, name)
-    # Scaled by its largest component first, since the square of a large one overflows
-    values_max = np.abs(values).max(axis=-1, keepdims=True)
-    if (values_max <= 0.0).any():
-        gs.raise_exception(f"'{name}' must be nonzero, got {values.tolist()}.")
-    return gu.normalize(values / values_max)
+def _to_array(values) -> np.ndarray:
+    # A copy, since the values set before the scene builds outlive the call
+    return np.array(tensor_to_array(values, dtype=gs.np_float))

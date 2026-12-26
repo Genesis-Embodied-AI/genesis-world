@@ -317,7 +317,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
             if group.solver.n_envs == 0:
                 pos = pos[None]
                 quat = quat[None]
-            cols = group.sensor_cols
+            cols = group.cols
             sensors_pos[:, cols, :] = transform_by_trans_quat(offsets_pos[:, cols, :], pos, quat)
             sensors_quat[:, cols, :] = transform_quat_by_quat(offsets_quat[:, cols, :], quat)
         if gs.use_zerocopy:

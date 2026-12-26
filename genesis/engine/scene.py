@@ -1954,10 +1954,9 @@ class Scene(BuildableMixin, RBC):
                     for kind, count in sorted(kinds.items())
                 )
                 report(f"A scene holding {listing} {ending}")
-        n_lights_written = len(self._lights.get_lights_written())
-        if n_lights_written:
+        if self._lights.lights_written:
             gs.logger.warning(
-                f"{n_lights_written} light(s) changed since the scene was built. The file holds them "
+                f"{len(self._lights.lights_written)} light(s) changed since the scene was built. The file holds them "
                 "as they were at the build."
             )
 

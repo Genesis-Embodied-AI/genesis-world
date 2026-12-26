@@ -249,7 +249,8 @@ class RasterizerContext(BuildableMixin):
 
         self.jit = JITRenderer(self._scene, self.scene.envs_offset[self.rendered_envs_idx], env_spacing)
 
-        self.add_lights(scene.get_lights())
+        self._get_lights = scene.get_lights
+        self.add_lights(self._get_lights())
 
         if self.show_world_frame:
             self.on_world_frame()
@@ -1047,7 +1048,7 @@ class RasterizerContext(BuildableMixin):
 
             # The read moves the lights attached to a link, which their trackers report.
             # Every tracker is pulled, so that none reports the same change at the next update.
-            lights = self.scene.get_lights()
+            lights = self._get_lights()
             if any([tracker.pull() is not None for tracker in self._lights_tracker]):
                 for node, values in zip(self._lights_node, self._get_lights_values(lights)):
                     node.light.color, node.light.intensity, node.light.poses = values
