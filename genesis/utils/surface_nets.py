@@ -246,12 +246,8 @@ def kernel_mark_density_and_halo_blocks(
                         blk_coords[i_blk, 2] = bz
                         blk_slots[i_blk] = i_slot
 
-    for i_blk in range(n_grid_slots):
-        if i_blk == 0:
-            n_blks_buf[0] = n_blks_buf[1]
-        if i_blk < n_blks_buf[1]:
-            i_slot = blk_slots[i_blk]
-            dense_map[i_slot] = i_blk
+    for _ in range(1):
+        n_blks_buf[0] = n_blks_buf[1]
 
     for i_blk in range(n_grid_slots):
         if i_blk < n_blks_buf[0]:
@@ -275,7 +271,7 @@ def kernel_mark_density_and_halo_blocks(
 
 
 @qd.kernel(fastcache=True)
-def kernel_build_field_and_count_cells(
+def kernel_build_field_and_mark_cells(
     points: qd.types.ndarray(),
     blk_coords: qd.types.ndarray(),
     blk_slots: qd.types.ndarray(),
@@ -285,8 +281,8 @@ def kernel_build_field_and_count_cells(
     nbr_blk: qd.types.ndarray(),
     lut: qd.types.ndarray(),
     vol: qd.types.ndarray(),
+    density_fixed: qd.types.ndarray(),
     blk_cells: qd.types.ndarray(),
-    blk_n_cells: qd.types.ndarray(),
     n_density: int,
     n_blks: int,
     sx: int,
@@ -310,10 +306,12 @@ def kernel_build_field_and_count_cells(
     CH_BLEND = qd.static(3)
     CH_FIELD = qd.static(4)
     BLK_SIGNS = qd.static(0)
-    BLK_CELL_ID = qd.static(1)
     OFF_CORNERS = qd.static(0)
+    # The threads add the particles in any order, which a sum of floats depends on, whereas integers add exactly. The
+    # scale leaves room for thousands of particles at the same position.
+    DENSITY_SCALE = qd.static(2.0**20)
 
-    for i_blk in range(n_density, n_blks):
+    for i_blk in range(n_blks):
         if is_dense:
             i_slot = blk_slots[i_blk]
             dense_map[i_slot] = i_blk
@@ -340,7 +338,6 @@ def kernel_build_field_and_count_cells(
                         i_pair = i_pair + 1
 
     for i_blk in range(n_blks):
-        blk_n_cells[i_blk] = 0
         if is_dense:
             bx0 = blk_coords[i_blk, 0] - min_x
             by0 = blk_coords[i_blk, 1] - min_y
@@ -366,7 +363,7 @@ def kernel_build_field_and_count_cells(
         ix = rem >> 8
         iy = (rem >> 4) & 15
         iz = rem & 15
-        vol[CH_DENSITY, i_blk, ix, iy, iz] = 0.0
+        density_fixed[i_blk, ix, iy, iz] = 0
         vol[CH_NEAREST, i_blk, ix, iy, iz] = 0.0
 
     n_pairs = pair_bp.shape[0]
@@ -403,8 +400,16 @@ def kernel_build_field_and_count_cells(
                 u = 1.0 - (dx**2 + dy**2 + dz**2) * 0.0625
                 if u > 0.0:
                     w = poly6 * u**3
-                    qd.atomic_add(vol[CH_DENSITY, i_blk, ix, iy, iz], w)
+                    qd.atomic_add(density_fixed[i_blk, ix, iy, iz], qd.round(w * DENSITY_SCALE, gs.qd_int))
                     qd.atomic_max(vol[CH_NEAREST, i_blk, ix, iy, iz], w)
+
+    for i_vox in range(n_density * 4096):
+        i_blk = i_vox >> 12
+        rem = i_vox & 4095
+        ix = rem >> 8
+        iy = (rem >> 4) & 15
+        iz = rem & 15
+        vol[CH_DENSITY, i_blk, ix, iy, iz] = qd.cast(density_fixed[i_blk, ix, iy, iz], gs.qd_float) / DENSITY_SCALE
 
     for i_vox in range(n_density * 4096):
         i_blk = i_vox >> 12
@@ -542,12 +547,7 @@ def kernel_build_field_and_count_cells(
             )
             if val < 0.0:
                 signs = signs | (1 << i_corner)
-        blk_cells[BLK_CELL_ID, i_blk, ix, iy, iz] = -1
-        if signs != 0 and signs != 255:
-            blk_cells[BLK_SIGNS, i_blk, ix, iy, iz] = signs
-            qd.atomic_add(blk_n_cells[i_blk], 1)
-        else:
-            blk_cells[BLK_SIGNS, i_blk, ix, iy, iz] = 0
+        blk_cells[BLK_SIGNS, i_blk, ix, iy, iz] = qd.select(signs == 255, 0, signs)
 
 
 @qd.kernel(fastcache=True)
@@ -555,7 +555,6 @@ def kernel_fill_split_and_count(
     vol: qd.types.ndarray(),
     nbr_blk: qd.types.ndarray(),
     blk_cells: qd.types.ndarray(),
-    blk_fill: qd.types.ndarray(),
     lut: qd.types.ndarray(),
     cell_meta: qd.types.ndarray(),
     cell_samples: qd.types.ndarray(),
@@ -585,8 +584,7 @@ def kernel_fill_split_and_count(
         iz = rem & 15
         signs = blk_cells[BLK_SIGNS, i_blk, ix, iy, iz]
         if signs != 0:
-            i_cell = qd.atomic_add(blk_fill[i_blk], 1)
-            blk_cells[BLK_CELL_ID, i_blk, ix, iy, iz] = i_cell
+            i_cell = blk_cells[BLK_CELL_ID, i_blk, ix, iy, iz]
             cell_meta[i_cell, 0] = i_blk
             cell_meta[i_cell, 1] = ix
             cell_meta[i_cell, 2] = iy
@@ -707,6 +705,7 @@ def kernel_extract_smooth_triangulate(
     lut: qd.types.ndarray(),
     nbr26_weights: qd.types.ndarray(),
     v_buf: qd.types.ndarray(),
+    normals_fixed: qd.types.ndarray(),
     v_aux: qd.types.ndarray(),
     vert_cell: qd.types.ndarray(),
     quads: qd.types.ndarray(),
@@ -727,6 +726,12 @@ def kernel_extract_smooth_triangulate(
     OFF_AXES = qd.static(14329)
     OFF_INCIDENT_EDGES = qd.static(14338)
     OFF_NBR26_OFFSETS = qd.static(14350)
+    # The normals add as integers, for the same reason as the density in kernel_build_field_and_mark_cells
+    NORMAL_SCALE = qd.static(2.0**20)
+    # Both diagonals of a flat or symmetric quad are equivalent. Without a margin, the rounding of the vertices would
+    # pick one, and the shading of a liquid would flicker with the slightest motion of its particles. Diagonals whose
+    # cosines are this close bend the surface alike, while rounding changes the cosines by far less.
+    DIAGONAL_MARGIN = qd.static(1e-3)
 
     for i_cell in range(n_cells):
         i_blk = cell_meta[i_cell, 0]
@@ -781,9 +786,6 @@ def kernel_extract_smooth_triangulate(
             v_buf[V_POS, i_v, 0] = cx_i + px
             v_buf[V_POS, i_v, 1] = cy_i + py
             v_buf[V_POS, i_v, 2] = cz_i + pz
-            v_buf[V_NRM, i_v, 0] = 0.0
-            v_buf[V_NRM, i_v, 1] = 0.0
-            v_buf[V_NRM, i_v, 2] = 0.0
             v_aux[1, i_v] = strength_i
             vert_cell[i_v] = i_cell
 
@@ -889,40 +891,38 @@ def kernel_extract_smooth_triangulate(
         agree1 = (m0x * m1x + m0y * m1y + m0z * m1z) / norm1
 
         i_f = 2 * i_q
-        # Both diagonals of a flat or symmetric quad are equivalent. Without a margin, the rounding of the density, which
-        # depends on the order the threads sum the particles in, would pick one and change the shading at every redraw.
-        if agree1 > agree0 + 1e-3:
+        if agree1 > agree0 + DIAGONAL_MARGIN:
             faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = v0, va, vb
             faces[i_f + 1, 0], faces[i_f + 1, 1], faces[i_f + 1, 2] = va, v2, vb
             for i_corner in qd.static((0, 1, 2)):
                 v_a = v0 if qd.static(i_corner == 0) else (va if qd.static(i_corner == 1) else vb)
-                qd.atomic_add(v_buf[V_NRM, v_a, 0], m0x)
-                qd.atomic_add(v_buf[V_NRM, v_a, 1], m0y)
-                qd.atomic_add(v_buf[V_NRM, v_a, 2], m0z)
+                qd.atomic_add(normals_fixed[v_a, 0], qd.round(m0x * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_a, 1], qd.round(m0y * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_a, 2], qd.round(m0z * NORMAL_SCALE, gs.qd_int))
                 v_b = va if qd.static(i_corner == 0) else (v2 if qd.static(i_corner == 1) else vb)
-                qd.atomic_add(v_buf[V_NRM, v_b, 0], m1x)
-                qd.atomic_add(v_buf[V_NRM, v_b, 1], m1y)
-                qd.atomic_add(v_buf[V_NRM, v_b, 2], m1z)
+                qd.atomic_add(normals_fixed[v_b, 0], qd.round(m1x * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_b, 1], qd.round(m1y * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_b, 2], qd.round(m1z * NORMAL_SCALE, gs.qd_int))
         else:
             faces[i_f, 0], faces[i_f, 1], faces[i_f, 2] = v0, va, v2
             faces[i_f + 1, 0], faces[i_f + 1, 1], faces[i_f + 1, 2] = v0, v2, vb
             for i_corner in qd.static((0, 1, 2)):
                 v_a = v0 if qd.static(i_corner == 0) else (va if qd.static(i_corner == 1) else v2)
-                qd.atomic_add(v_buf[V_NRM, v_a, 0], n0x)
-                qd.atomic_add(v_buf[V_NRM, v_a, 1], n0y)
-                qd.atomic_add(v_buf[V_NRM, v_a, 2], n0z)
+                qd.atomic_add(normals_fixed[v_a, 0], qd.round(n0x * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_a, 1], qd.round(n0y * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_a, 2], qd.round(n0z * NORMAL_SCALE, gs.qd_int))
                 v_b = v0 if qd.static(i_corner == 0) else (v2 if qd.static(i_corner == 1) else vb)
-                qd.atomic_add(v_buf[V_NRM, v_b, 0], n1x)
-                qd.atomic_add(v_buf[V_NRM, v_b, 1], n1y)
-                qd.atomic_add(v_buf[V_NRM, v_b, 2], n1z)
+                qd.atomic_add(normals_fixed[v_b, 0], qd.round(n1x * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_b, 1], qd.round(n1y * NORMAL_SCALE, gs.qd_int))
+                qd.atomic_add(normals_fixed[v_b, 2], qd.round(n1z * NORMAL_SCALE, gs.qd_int))
 
     for i_v in range(n_verts):
         v_buf[V_POS, i_v, 0] = v_buf[V_POS, i_v, 0] * radius
         v_buf[V_POS, i_v, 1] = v_buf[V_POS, i_v, 1] * radius
         v_buf[V_POS, i_v, 2] = v_buf[V_POS, i_v, 2] * radius
-        nx = v_buf[V_NRM, i_v, 0]
-        ny = v_buf[V_NRM, i_v, 1]
-        nz = v_buf[V_NRM, i_v, 2]
+        nx = qd.cast(normals_fixed[i_v, 0], gs.qd_float)
+        ny = qd.cast(normals_fixed[i_v, 1], gs.qd_float)
+        nz = qd.cast(normals_fixed[i_v, 2], gs.qd_float)
         inv_len = 1.0 / qd.max(qd.sqrt(nx**2 + ny**2 + nz**2), 1e-10)
         v_buf[V_NRM, i_v, 0] = nx * inv_len
         v_buf[V_NRM, i_v, 1] = ny * inv_len
@@ -1154,6 +1154,12 @@ def surface_nets(
                 torch.empty((0, 3), dtype=gs.tc_int, device=device),
                 torch.empty((0, 3), dtype=gs.tc_float, device=device),
             )
+        # The threads register the blocks in any order. Numbering them by slot gives the vertices and faces of the mesh
+        # the same order at every call.
+        blk_order = torch.cat(
+            (torch.argsort(blk_slots[:n_density]), n_density + torch.argsort(blk_slots[n_density:n_blks]))
+        )
+        blk_slots, blk_coords = blk_slots[blk_order], blk_coords[blk_order]
         pair_bp = torch.empty((total_pairs, 2), dtype=gs.tc_int, device=device)
         nbr_blk = torch.empty((n_blks, 27), dtype=gs.tc_int, device=device)
     else:
@@ -1173,8 +1179,8 @@ def surface_nets(
         p_offset = torch.empty(1, dtype=gs.tc_int, device=device)
 
     vol = torch.empty((5, n_density, 16, 16, 16), dtype=gs.tc_float, device=device)
+    density_fixed = torch.empty((n_density, 16, 16, 16), dtype=gs.tc_int, device=device)
     blk_cells = torch.empty((2, n_blks, 16, 16, 16), dtype=gs.tc_int, device=device)
-    blk_n_cells = torch.empty(n_blks, dtype=gs.tc_int, device=device)
 
     poly6 = float(315.0 / (512.0 * math.pi))
     radius_sq = (3.0 / (32.0 * math.pi)) ** (2.0 / 3.0)
@@ -1186,7 +1192,7 @@ def surface_nets(
     inv_sheet_minus_line = float(1.0 / (sheet_peak - line_peak))
 
     _sync_mps(device)
-    kernel_build_field_and_count_cells(
+    kernel_build_field_and_mark_cells(
         pts,
         blk_coords,
         blk_slots,
@@ -1196,8 +1202,8 @@ def surface_nets(
         nbr_blk,
         lut,
         vol,
+        density_fixed,
         blk_cells,
-        blk_n_cells,
         n_density,
         n_blks,
         sx,
@@ -1216,10 +1222,10 @@ def surface_nets(
     )
     _sync_qd_mps(device)
 
-    blk_cell_start = torch.empty(n_blks + 1, dtype=gs.tc_int, device=device)
-    blk_cell_start[0] = 0
-    torch.cumsum(blk_n_cells, dim=0, dtype=gs.tc_int, out=blk_cell_start[1:])
-    n_cells = int(blk_cell_start[n_blks].item())
+    # The cells are numbered by voxel, for the same reason as the blocks
+    is_active = blk_cells[0].flatten() != 0
+    cells_end = torch.cumsum(is_active, dim=0, dtype=gs.tc_int)
+    n_cells = int(cells_end[-1].item())
     if n_cells == 0:
         return (
             torch.empty((0, 3), dtype=gs.tc_float, device=device),
@@ -1227,7 +1233,7 @@ def surface_nets(
             torch.empty((0, 3), dtype=gs.tc_float, device=device),
         )
 
-    blk_fill = blk_cell_start[:-1].clone()
+    blk_cells[1] = torch.where(is_active, cells_end - 1, -1).reshape(blk_cells[1].shape)
     cell_meta = torch.empty((n_cells, 5), dtype=gs.tc_int, device=device)
     cell_samples = torch.empty((n_cells, 9), dtype=gs.tc_float, device=device)
     cell_counts = torch.empty((2, n_cells), dtype=gs.tc_int, device=device)
@@ -1236,7 +1242,6 @@ def surface_nets(
         vol,
         nbr_blk,
         blk_cells,
-        blk_fill,
         lut,
         cell_meta,
         cell_samples,
@@ -1253,6 +1258,7 @@ def surface_nets(
     n_verts, n_quads = cq_start[:, n_cells].tolist()
 
     v_buf = torch.empty((3, n_verts, 3), dtype=gs.tc_float, device=device)
+    normals_fixed = torch.zeros((n_verts, 3), dtype=gs.tc_int, device=device)
     v_aux = torch.empty((2, n_verts), dtype=gs.tc_float, device=device)
     vert_cell = torch.empty(n_verts, dtype=gs.tc_int, device=device)
     quads = torch.empty((n_quads, 5), dtype=gs.tc_int, device=device)
@@ -1269,6 +1275,7 @@ def surface_nets(
         lut,
         nbr26_weights,
         v_buf,
+        normals_fixed,
         v_aux,
         vert_cell,
         quads,

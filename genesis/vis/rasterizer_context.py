@@ -754,6 +754,7 @@ class RasterizerContext(BuildableMixin):
                 shape_nodes.rows_shown = rows_shown.copy()
                 faces = tensor_to_array(shape.faces)
                 colors = None if shape.colors is None else self._read(shape.colors, shape_nodes, arrays_host)
+                normals = None if shape.normals is None else self._read(shape.normals, shape_nodes, arrays_host)
                 for i_r, (env_i, vverts) in enumerate(zip(nodes_env, verts)):
                     if not rows_shown[i_r]:
                         nodes.append(None)
@@ -770,6 +771,7 @@ class RasterizerContext(BuildableMixin):
                         is_marker=is_marker,
                         views=views,
                         inst_tints=None if tints is None else tints[i_r, None],
+                        normals=None if normals is None else normals[i_r],
                         **_get_material_factors(shape.surface)._asdict(),
                     )
                     nodes.append(self._add_node_seg(mesh_node, seg_keys=None if is_marker else shape.seg_keys))
