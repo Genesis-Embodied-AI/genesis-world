@@ -880,7 +880,7 @@ def kernel_init_equality_fields(
         dyn_info.equalities.eq_obj1id[i_eq, i_b] = equalities_eq_obj1id[i_eq]
         dyn_info.equalities.eq_obj2id[i_eq, i_b] = equalities_eq_obj2id[i_eq]
         dyn_info.equalities.eq_type[i_eq, i_b] = equalities_eq_type[i_eq]
-        for i in qd.static(range(11)):
+        for i in range(equalities_eq_data.shape[1]):
             dyn_info.equalities.eq_data[i_eq, i_b][i] = equalities_eq_data[i_eq, i]
         for i in qd.static(range(7)):
             dyn_info.equalities.sol_params[i_eq, i_b][i] = equalities_sol_params[i_eq, i]
