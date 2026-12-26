@@ -282,7 +282,7 @@ def test_insulated_heat_diffusion(show_viewer, tol):
 @pytest.mark.required
 def test_grid_cooling_and_link_rotation(show_viewer, tol):
     DT = 0.002
-    N_STEPS = 20
+    N_STEPS = 100
     BOX_SIZE = (0.04, 0.02, 0.01)
     T_BASE = 80.0
     T_HOT = 120.0
@@ -437,14 +437,14 @@ def test_grid_cooling_and_link_rotation(show_viewer, tol):
         q_conv = H_CONV * (t_expected - T_AMB)
         t_expected -= DT * area * (q_rad + q_conv) / (RHO * CP * vol)
 
-    assert_allclose(sensor_aligned.read_ground_truth(), t_expected, atol=tol)
-    assert_allclose(sensor_yaw90.read_ground_truth(), sensor_aligned.read_ground_truth(), atol=tol)
-    assert_allclose(sensor_tilted_multi.read_ground_truth().mean(dim=(-3, -2, -1)), t_expected, atol=tol)
+    assert_allclose(sensor_aligned.read_ground_truth(), t_expected, tol=tol)
+    assert_allclose(sensor_yaw90.read_ground_truth(), sensor_aligned.read_ground_truth(), tol=tol)
+    assert_allclose(sensor_tilted_multi.read_ground_truth().mean(dim=(-3, -2, -1)), t_expected, tol=tol)
     link_temps = sensor_aligned.link_temperatures
-    assert_allclose(link_temps[..., box_aligned.base_link_idx], t_expected, atol=tol)
-    assert_allclose(link_temps[..., box_yaw90.base_link_idx], t_expected, atol=tol)
+    assert_allclose(link_temps[..., box_aligned.base_link_idx], t_expected, tol=tol)
+    assert_allclose(link_temps[..., box_yaw90.base_link_idx], t_expected, tol=tol)
 
     pad_aligned_t = sensor_pad_aligned.read_ground_truth()
     pad_yaw90_t = sensor_pad_yaw90.read_ground_truth()
     assert ((pad_yaw90_t > T_BASE) & (pad_yaw90_t < T_HOT)).all()
-    assert_allclose(pad_yaw90_t, pad_aligned_t, atol=5 * tol)
+    assert_allclose(pad_yaw90_t, pad_aligned_t, tol=tol)
