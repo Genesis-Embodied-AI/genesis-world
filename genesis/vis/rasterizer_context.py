@@ -778,12 +778,13 @@ class RasterizerContext(BuildableMixin):
                             node.mesh.primitives[0].inst_tints = tints[i_r, None]
                             self.jit.update_buffer(node.mesh.primitives, "inst_tint", (tints[i_r, None],))
         elif isinstance(shape, Points):
-            # An inactive point is placed out of sight, so that the nodes keep one instance per point
             poss = self._read(shape.pos, shape_nodes, arrays_host)
+            # The points drawn in each row. The inactive ones are left out rather than placed out of sight, where they
+            # would cost as much to draw and stretch the bounds of the scene, which the shadow maps are fitted to.
+            rows_shown = [slice(None)] * len(poss)
             if shape.is_active is not None:
                 # The flags are integers on Metal (see 'gs.qd_bool'), which masks read as indices
-                is_active = self._read(shape.is_active, shape_nodes, arrays_host, dtype=np.bool_)
-                poss = np.where(is_active[..., None], poss, gu.nowhere())
+                rows_shown = self._read(shape.is_active, shape_nodes, arrays_host, dtype=np.bool_)
             # Points drawn as pixels hold their positions in their vertices, which only new nodes take
             if not is_new and shape.radius == 0.0:
                 self._remove_nodes(shape_nodes)
@@ -807,20 +808,21 @@ class RasterizerContext(BuildableMixin):
                     shape_nodes.tets_mesh.visual = mu.surface_uvs_to_trimesh_visual(
                         shape.surface, n_verts=len(shape_nodes.tets_mesh.vertices)
                     )
-                    vels = self._read(shape.vel, shape_nodes, arrays_host)
                 material_factors = _get_material_factors(shape.surface)._asdict()
-                for i_r, (env_i, pos) in enumerate(zip(nodes_env, poss)):
+                for env_i, pos, is_shown in zip(nodes_env, poss, rows_shown):
                     if sphere is None:
                         mesh_node = pyrender.Mesh.from_points(
-                            pos, colors=colors, is_marker=is_marker, envs=env_i, views=views
+                            pos[is_shown],
+                            colors=None if colors is None else colors[is_shown],
+                            is_marker=is_marker,
+                            envs=env_i,
+                            views=views,
                         )
                     elif is_tets:
-                        tets_mesh = shape_nodes.tets_mesh.copy()
-                        tets_mesh.vertices = mu.transform_tets_mesh_verts(
-                            tets_mesh.vertices, positions=pos, zs=vels[i_r]
-                        )
+                        # The buffers holding the static attributes of the vertices are sized for every particle, and
+                        # the vertices of those shown are written below.
                         mesh_node = pyrender.Mesh.from_trimesh(
-                            tets_mesh,
+                            shape_nodes.tets_mesh,
                             smooth=False,
                             envs=env_i,
                             views=views,
@@ -830,22 +832,28 @@ class RasterizerContext(BuildableMixin):
                         mesh_node = pyrender.Mesh.from_trimesh(
                             sphere,
                             smooth=True,
-                            poses=gu.trans_to_T(pos),
+                            poses=gu.trans_to_T(pos[is_shown]),
                             envs=env_i,
                             is_marker=is_marker,
                             views=views,
+                            max_instances=len(pos),
                             **material_factors,
                         )
                     nodes.append(self._add_node_seg(mesh_node, seg_keys=None if is_marker else shape.seg_keys))
-            elif shape_nodes.tets_mesh is not None:
+            if shape_nodes.tets_mesh is not None:
                 vels = self._read(shape.vel, shape_nodes, arrays_host)
-                for node, pos, vel in zip(nodes, poss, vels):
-                    tets_verts = mu.transform_tets_mesh_verts(shape_nodes.tets_mesh.vertices, positions=pos, zs=vel)
-                    self._update_vertices(node, tets_verts)
-            else:
-                for node, pos in zip(nodes, poss):
+                tets_verts = shape_nodes.tets_mesh.vertices.reshape((poss.shape[1], -1, 3))
+                for node, pos, vel, is_shown in zip(nodes, poss, vels, rows_shown):
+                    verts = tets_verts[is_shown].reshape((-1, 3))
+                    verts = mu.transform_tets_mesh_verts(verts, positions=pos[is_shown], zs=vel[is_shown])
+                    # The vertices are split per face, and the faces of the tetrahedra follow one another
+                    n_faces = len(verts) // tets_verts.shape[1] * (len(shape_nodes.tets_mesh.faces) // len(tets_verts))
+                    node.mesh.primitives[0].vertex_mapping = shape_nodes.tets_mesh.faces[:n_faces].reshape((-1,))
+                    self._update_vertices(node, verts)
+            elif not is_new:
+                for node, pos, is_shown in zip(nodes, poss, rows_shown):
                     primitive = node.mesh.primitives[0]
-                    primitive.poses = gu.trans_to_T(pos)
+                    primitive.poses = gu.trans_to_T(pos[is_shown])
                     self.jit.update_poses((primitive,), primitive.poses[np.newaxis])
         elif isinstance(shape, (Arrows, CircularArrows)):
             # Each rendered environment holds batched arrow geometry so tube/shaft radii and arrowhead proportions stay

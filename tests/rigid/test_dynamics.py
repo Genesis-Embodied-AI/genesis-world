@@ -1,5 +1,6 @@
 from itertools import product
 import math
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -538,7 +539,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.approximate_implicitfast])
 def test_energy_analytical_and_conservation(
-    spring_double_pendulum, implicit_inertial_origin_chain, show_viewer, tol, integrator
+    spring_double_pendulum, slide_and_ball_joints, implicit_inertial_origin_chain, show_viewer, tol, integrator
 ):
     g = 9.81
     dt = 0.001
@@ -589,6 +590,13 @@ def test_energy_analytical_and_conservation(
         ),
     )
     arm_load.attach(arm, parent_link_name="arm_lower", pos=(0.2, 0.0, 0.0))
+    # Pendulums whose ball joint has unequal stiffnesses on its three dofs, a slide joint moving the same link
+    pendulums = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ET.tostring(slide_and_ball_joints, encoding="unicode"),
+            pos=(0.0, -1.0, 0.0),
+        ),
+    )
     # Three copies of a tumbling free body, high enough to fall for the whole horizon: one link, a root with a fixed
     # child, and one link with armature on its angular DOFs.
     tumblers = [
@@ -730,6 +738,36 @@ def test_energy_analytical_and_conservation(
     ke_rot = torch.stack(ke_tumblers) - 0.5 * tumblers_mass * vel_tumblers[1:].square().sum(dim=-1)
     if integrator != gs.integrator.Euler:
         assert_allclose(ke_rot, ke_rot[0], tol=10.0 * tol)
+
+    # The stiffness of a free joint gives it neither a spring nor its energy
+    pe = tumblers[0].get_potential_energy()
+    tumblers[0].set_dofs_stiffness(100.0)
+    assert_equal(tumblers[0].get_potential_energy(), pe)
+
+    # The spring of a ball joint derives from its energy whatever the stiffnesses of its dofs: from rest, it exerts the
+    # opposite of the gradient of that energy along the angular velocity of the joint, which turns the child frame
+    rigid_solver.set_gravity((0.0, 0.0, 0.0))
+    pendulums_qpos = tensor_to_array(pendulums.get_qpos())
+    balls = [joint for joint in pendulums.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+    for joint in balls:
+        pendulums.set_dofs_stiffness([0.5, 2.0, 5.0], dofs_idx_local=joint.dofs_idx_local)
+        pendulums_qpos[joint.qs_idx_local] = gu.rotvec_to_quat(np.array((1.2, -0.7, 0.9)))
+    pendulums.set_qpos(pendulums_qpos)
+    scene.step()
+    torque = tensor_to_array(pendulums.get_dofs_actuator_force())
+    eps, fd_tol = (1e-6, 1e-9) if gs.np_float == np.float64 else (1e-2, 2e-5)
+    for joint in balls:
+        quat = pendulums_qpos[joint.qs_idx_local]
+        for i, i_d in enumerate(joint.dofs_idx_local):
+            energies = []
+            for sign in (1.0, -1.0):
+                pendulums_qpos[joint.qs_idx_local] = gu.transform_quat_by_quat(
+                    gu.rotvec_to_quat(sign * eps * np.eye(3)[i]), quat
+                )
+                pendulums.set_qpos(pendulums_qpos)
+                energies.append(tensor_to_array(pendulums.get_potential_energy()))
+            pendulums_qpos[joint.qs_idx_local] = quat
+            assert_allclose(torque[i_d], -(energies[0] - energies[1]) / (2.0 * eps), tol=fd_tol)
 
 
 @pytest.mark.required

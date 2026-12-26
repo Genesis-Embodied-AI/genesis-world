@@ -1,6 +1,7 @@
 from itertools import product
 import sys
 from typing import TYPE_CHECKING
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -308,7 +309,7 @@ def test_joint_anchor_getters(n_envs):
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 @pytest.mark.parametrize("model_name", ["pendulum"])
-def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
+def test_inverse_kinematics_multilink(xml_path, slide_and_ball_joints, show_viewer, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             rendered_envs_idx=(1,),
@@ -336,6 +337,11 @@ def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
             file=xml_path,
             pos=(0.0, -0.5, 0.0),
             fixed=True,
+        ),
+    )
+    slide_and_ball = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ET.tostring(slide_and_ball_joints, encoding="unicode"),
         ),
     )
     scene.build(n_envs=2)
@@ -394,6 +400,17 @@ def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
         damping=damping,
     )
     assert_allclose(qpos, np.sin(theta) / (1.0 + damping**2), tol=tol)
+
+    # A slide joint following a ball joint on one link reaches a target along its axis alone, the ball joint staying put
+    link, slide = slide_and_ball.get_link("ball_slide"), slide_and_ball.get_joint("ball_slide_slide")
+    qpos = slide_and_ball.inverse_kinematics_multilink(
+        links=(link,),
+        poss=(link.get_pos() + 0.2 * slide.get_anchor_axis(),),
+        pos_tol=tol,
+    )
+    qpos_expected = slide_and_ball.get_qpos()
+    qpos_expected[:, slide.qs_idx_local] = 0.2
+    assert_allclose(qpos, qpos_expected, tol=tol)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])

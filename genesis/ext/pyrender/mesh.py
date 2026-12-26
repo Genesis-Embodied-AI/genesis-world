@@ -108,6 +108,7 @@ class Mesh:
         ior=1.5,
         is_transparent=None,
         normals=None,
+        max_instances=None,
     ):
         """Create a mesh drawing a triangle mesh of trimesh.
 
@@ -151,6 +152,8 @@ class Mesh:
             to None.
         normals : (n, 3) float, optional
             Supplied vertex normals for smooth shading. By default the faces determine the normals as on vertex updates.
+        max_instances : int, optional
+            The number of instances 'poses' may grow to (see Primitive). Defaults to None, for a fixed number.
 
         Returns
         -------
@@ -202,6 +205,7 @@ class Mesh:
             is_floor=is_floor,
             envs=envs,
             inst_tints=inst_tints,
+            max_instances=max_instances,
         )
         # Trimesh weights face normals by angle. Use the same area weighting here as when the vertices move.
         if normals is None:

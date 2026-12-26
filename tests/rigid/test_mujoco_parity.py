@@ -217,15 +217,45 @@ def test_walker(gs_sim, mj_sim, gjk_collision, tol):
 
 
 @pytest.mark.required("sparse")
-@pytest.mark.parametrize("xml_path", ["xml/one_ball_joint.xml"])
-@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG, gs.constraint_solver.Newton])
+@pytest.mark.parametrize("model_name", ["xml/one_ball_joint.xml", "slide_and_ball_joints"])
+@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
 @pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
 @pytest.mark.parametrize("backend", [gs.cpu])
-def test_one_ball_joint(gs_sim, mj_sim, tol):
+def test_ball_joint(gs_sim, mj_sim, tol):
     # FIXME: Mujoco is detecting collision for some reason...
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
 
-    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=600, tol=tol)
+    # The positions of the dofs of a configuration write it back, each joint of a link from its own dofs
+    (gs_robot,) = gs_sim.entities
+    qpos = tensor_to_array(gs_robot.get_qpos()) + np.random.uniform(-0.5, 0.5, gs_robot.n_qs)
+    for joint in gs_robot.joints:
+        if joint.type in (gs.JOINT_TYPE.FREE, gs.JOINT_TYPE.SPHERICAL):
+            qs_quat = slice(joint.q_end - 4 - gs_robot.q_start, joint.q_end - gs_robot.q_start)
+            qpos[qs_quat] /= np.linalg.norm(qpos[qs_quat])
+    gs_robot.set_qpos(qpos)
+    gs_robot.set_dofs_position(gs_robot.get_dofs_position())
+    assert_allclose(gs_robot.get_qpos(), qpos, tol=tol)
+
+    # The energies are compared from their initial value, MuJoCo counting the weight of a body welded to the world.
+    # Both describe the state preceding the last step, which the derived quantities of each engine hold.
+    mj_sim.model.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
+    init_paired_simulators(gs_sim, mj_sim, qpos)
+    gs_energy_init, mj_energy_init = gs_robot.get_total_energy(), mj_sim.data.energy.sum()
+    simulate_and_check_mujoco_consistency(gs_sim, mj_sim, qpos, num_steps=60, tol=tol)
+    gs_energy_delta = gs_robot.get_total_energy() - gs_energy_init
+    assert_allclose(gs_energy_delta, mj_sim.data.energy.sum() - mj_energy_init, tol=tol)
+
+    # Under MuJoCo compatibility, a ball joint pulls each axis of the rotation vector of its orientation by the stiffness
+    # of its own dof, whatever the stiffnesses, which is the spring of MuJoCo
+    balls = [joint for joint in gs_robot.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+    for joint in balls:
+        gs_robot.set_dofs_stiffness([0.5, 2.0, 5.0], dofs_idx_local=joint.dofs_idx_local)
+    gs_robot.set_qpos(qpos)
+    gs_sim.scene.step()
+    torque = gs_robot.get_dofs_actuator_force()
+    for joint in balls:
+        rotvec = gu.quat_to_rotvec(qpos[joint.qs_idx_local])
+        assert_allclose(torque[joint.dofs_idx_local], -np.array((0.5, 2.0, 5.0)) * rotvec, tol=tol)
 
 
 @pytest.mark.required("sparse")

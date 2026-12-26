@@ -240,12 +240,12 @@ def bind_lighting(
 
 
 @nb.jit(nopython=True, cache=True)
-def compute_bounds(pose, instance_bounds, grid_offset_bounds, is_floor, is_marker, corners, scene_bounds):
+def compute_bounds(pose, instance_bounds, grid_offset_bounds, is_floor, is_unbounded, corners, scene_bounds):
     """Compute the world corners of the bounds of each primitive, and the bounds of the scene.
 
     The grid pass moves an instance by its offset after the node pose (see 'mesh.vert'), so its bounds widen the world
     bounds by the range of the offsets. The scene bounds follow 'Scene.bounds': a floor counts by its centre alone, and
-    a marker for nothing.
+    a marker or an empty primitive for nothing.
 
     Parameters
     ----------
@@ -257,8 +257,8 @@ def compute_bounds(pose, instance_bounds, grid_offset_bounds, is_floor, is_marke
         The range of the offsets the grid pass moves the instances of each primitive by.
     is_floor : np.ndarray
         Whether each primitive is a floor.
-    is_marker : np.ndarray
-        Whether each primitive is a marker.
+    is_unbounded : np.ndarray
+        Whether each primitive counts for nothing in the bounds of the scene.
     corners : np.ndarray
         The output corners of each primitive, for a pass drawing one environment (0) and for the grid pass (1).
     scene_bounds : np.ndarray
@@ -291,7 +291,7 @@ def compute_bounds(pose, instance_bounds, grid_offset_bounds, is_floor, is_marke
             for a in range(3):
                 i_corner = CORNER_INDICES[c, a]
                 corners[1, i, c, a] = grid_box[i_corner // 3, a] + grid_offset_bounds[i, i_corner // 3, a]
-        if is_marker[i]:
+        if is_unbounded[i]:
             continue
         is_bounded = True
         for i_pass in range(2):
@@ -463,7 +463,7 @@ class JITRenderer:
                 self.instance_bounds,
                 self.grid_offset_bounds,
                 self.is_floor,
-                self.is_marker,
+                self.is_marker | (self.n_instances == 0) | (self.n_indices == 0),
                 self.corners,
                 scene_bounds,
             )
@@ -832,8 +832,10 @@ class JITRenderer:
             self.pose[i] = self._scene.get_pose(node_list[i])
             # Update single placements and per-environment placements together. A cloud of instances (particles)
             # updates its bounds with its poses in 'update_poses'.
-            self.is_instance_placed[i] = primitive.poses is not None and (
-                len(primitive.poses) == 1 or primitive.is_env_instanced
+            self.is_instance_placed[i] = (
+                primitive.poses is not None
+                and primitive.max_instances is None
+                and (len(primitive.poses) == 1 or primitive.is_env_instanced)
             )
             # A primitive without vertices keeps its zero bounds.
             positions = primitive.positions
@@ -889,16 +891,22 @@ class JITRenderer:
             self.inst_tint_buffer_id[i] = primitive.buffers_id.get("inst_tint", 0)
             self.inst_attr_start[i] = primitive._inst_attr_start
 
-        # The transforms of the instances of every primitive, those of primitive i in rows 'instances_start[i]' to
-        # 'instances_start[i + 1]', transposed as the shaders read them (see 'INST_M_LOC' in renderer.py). They move
-        # together in one GL buffer, which the vertex array of each primitive reads at its rows, so that the poses that
-        # changed upload at once (see 'update_poses').
+        # The transforms of the instances of every primitive, transposed as the shaders read them (see 'INST_M_LOC' in
+        # renderer.py). Those of primitive i start at row 'instances_start[i]', with room up to 'instances_start[i + 1]'
+        # for a number of instances that grows (see 'Primitive.max_instances'). They move together in one GL buffer,
+        # which the vertex array of each primitive reads at its rows, so that the poses that changed upload at once (see
+        # 'update_poses').
         self.instances_start = np.zeros(n + 1, np.int64)
-        np.cumsum(self.n_instances, out=self.instances_start[1:])
+        max_instances = [
+            n_instances if primitive.max_instances is None else primitive.max_instances
+            for primitive, n_instances in zip(primitive_list, self.n_instances)
+        ]
+        np.cumsum(max_instances, out=self.instances_start[1:])
         self.instances_pose = np.empty((self.instances_start[-1], 4, 4), np.float32)
         for i, primitive in enumerate(primitive_list):
             poses = np.eye(4)[np.newaxis] if primitive.poses is None else primitive.poses
-            self.instances_pose[self.instances_start[i] : self.instances_start[i + 1]] = poses.swapaxes(1, 2)
+            instance_start = self.instances_start[i]
+            self.instances_pose[instance_start : instance_start + len(poses)] = poses.swapaxes(1, 2)
         # The primitives whose transforms changed since the last upload
         self.is_pose_changed = np.ones(n, np.bool_)
         if self.instances_buffer is not None:
@@ -1868,6 +1876,8 @@ class JITRenderer:
             if i is not None and buffer_name == "element":
                 self.n_indices[i] = primitive_data.size
             if i is not None and buffer_name == "pos":
+                if primitive.indices is None:
+                    self.n_indices[i] = -len(primitive_data)
                 if len(primitive_data):
                     self.bounds_geom[i, 0] = primitive_data.min(axis=0)
                     self.bounds_geom[i, 1] = primitive_data.max(axis=0)
@@ -1891,14 +1901,16 @@ class JITRenderer:
         Parameters
         ----------
         primitives : Sequence[Primitive]
-            The primitives, each with the number of instances it was drawn with so far.
+            The primitives, each with the number of instances it was drawn with so far, or any number up to
+            'Primitive.max_instances' for one stating it.
         poses : np.ndarray
             The transform of each instance of each primitive, one row per primitive.
         """
         idx = np.fromiter((self._primitive_index.get(primitive, -1) for primitive in primitives), int, len(primitives))
         is_drawn = idx >= 0
         idx, poses = idx[is_drawn], poses[is_drawn]
-        assert (self.n_instances[idx] == poses.shape[1]).all()
+        assert (poses.shape[1] <= self.instances_start[idx + 1] - self.instances_start[idx]).all()
+        self.n_instances[idx] = poses.shape[1]
         rows = self.instances_start[idx, np.newaxis] + np.arange(poses.shape[1])
         self.instances_pose[rows] = poses.swapaxes(-1, -2)
         self.is_pose_changed[idx] = True

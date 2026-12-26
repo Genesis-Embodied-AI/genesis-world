@@ -2175,13 +2175,7 @@ def euler_to_R(euler_xyz):
 
 
 @nb.jit(nopython=True, cache=True)
-def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-    """Compute the angle-axis representation of a single or a batch of quaternions (qw, qx, qy, qz).
-
-    :param quat: N-dimensional array whose last dimension gathers the 4 quaternion coordinates (qw, qx, qy, qz).
-    :param out: Pre-allocated array into which to store the result. If not provided, a new array is freshly-allocated
-                and returned, which is slower.
-    """
+def _np_quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     assert quat.ndim >= 1
     B = quat.shape[:-1]
     if out is None:
@@ -2212,6 +2206,49 @@ def quat_to_rotvec(quat: np.ndarray, out: np.ndarray | None = None) -> np.ndarra
     if out is None:
         return out_
     return None
+
+
+def _tc_quat_to_rotvec(quat: torch.Tensor) -> torch.Tensor:
+    # Same evaluation as '_np_quat_to_rotvec'
+    q_w, q_vec = quat[..., :1], quat[..., 1:]
+    s_sq = q_vec.square().sum(dim=-1, keepdim=True)
+    w_sq = q_w.square()
+    is_series = s_sq < 1e-2 * w_sq
+    ratio_sq = torch.where(is_series, s_sq, 0.0) / torch.where(is_series, w_sq, 1.0)
+    inv_sinc_series = torch.zeros_like(ratio_sq)
+    for coef in [(-1) ** n / (2 * n + 1) for n in range(7, -1, -1)]:
+        inv_sinc_series = inv_sinc_series * ratio_sq + coef
+    w_abs = q_w.abs()
+    s = torch.sqrt(torch.where(is_series, 1.0, s_sq))
+    inv_sinc = torch.where(
+        is_series, 2.0 / torch.where(is_series, w_abs, 1.0) * inv_sinc_series, 2.0 * torch.atan2(s, w_abs) / s
+    )
+    return torch.where(q_w < 0.0, -1.0, 1.0) * inv_sinc * q_vec
+
+
+def quat_to_rotvec(quat, out=None):
+    """Compute the angle-axis representation of a single or a batch of quaternions (qw, qx, qy, qz).
+
+    The rotation vector has an angle of at most pi.
+
+    Parameters
+    ----------
+    quat : torch.Tensor | np.ndarray
+        N-dimensional array whose last dimension gathers the 4 quaternion coordinates (qw, qx, qy, qz).
+    out : np.ndarray, optional
+        Pre-allocated array into which to store the result of a numpy input, then returning None. Defaults to None,
+        which allocates the returned array.
+
+    Returns
+    -------
+    rotvec : torch.Tensor | np.ndarray | None
+        The rotation vectors, whose last dimension gathers their 3 coordinates.
+    """
+    if isinstance(quat, torch.Tensor):
+        return _tc_quat_to_rotvec(quat)
+    if isinstance(quat, np.ndarray):
+        return _np_quat_to_rotvec(quat, out)
+    gs.raise_exception(f"the input must be either torch.Tensor or np.ndarray. got: {type(quat)=}")
 
 
 @nb.jit(nopython=True, cache=True)
@@ -2307,7 +2344,7 @@ def R_to_rotvec(R: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
     # The quaternion path (Shepperd + arctan2) is preferred over direct Rodrigues formula theta from arccos of trace)
     # because the latter is catastrophically imprecise for near-identity rotations in float32 (the trace is ~3.0 and
     # arccos amplifies rounding).
-    return quat_to_rotvec(_np_R_to_quat(R), out=out)
+    return _np_quat_to_rotvec(_np_R_to_quat(R), out=out)
 
 
 @nb.jit(nopython=True, cache=True)

@@ -524,7 +524,7 @@ def grad_spherical():
     mjcf = ET.Element("mujoco", model="spherical")
     worldbody = ET.SubElement(mjcf, "worldbody")
     body = ET.SubElement(worldbody, "body", name="ball", pos="0 0 0")
-    ET.SubElement(body, "joint", type="ball")
+    ET.SubElement(body, "joint", type="ball", stiffness="2.0")
     ET.SubElement(body, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
     ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")

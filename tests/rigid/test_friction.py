@@ -882,8 +882,10 @@ def test_elliptic_cone_push_isotropy(is_box_mesh, scale, precision, show_viewer,
     # solve does with it, and holding roll and pitch would keep the stance flat however the contacts load it, which is
     # what the manifold below is there to check.
     pusher.control_dofs_position(push_end[:, :2], dofs_idx_local=[0, 1])
-    # The pillar is held at its env's own yaw, so every env simulates one rigidly rotated copy of the same scene.
-    pusher.control_dofs_position(yaw_euler[:, 2:], dofs_idx_local=[5])
+    # The pillar is held at its env's own yaw, so every env simulates one rigidly rotated copy of the same scene. Roll
+    # and pitch have no gain: their targets only complete the orientation, which Euler angles do not split alike in
+    # every env once the pillar tilts.
+    pusher.control_dofs_position(yaw_euler, dofs_idx_local=[3, 4, 5])
     # Every quantity is compared at every step rather than only the settled pose: a difference that appears once is
     # amplified by the steps that follow, so the end state cannot say which quantity broke first.
     box_quat_inv = gu.inv_quat(box_quat)

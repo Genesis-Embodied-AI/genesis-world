@@ -2576,6 +2576,25 @@ class RigidEntity(KinematicEntity):
 
     @gs.assert_built
     def set_dofs_stiffness(self, stiffness, dofs_idx_local=None, envs_idx=None):
+        """
+        Set the stiffness of the joint springs of the entity's dofs, pulling each joint toward its neutral position.
+
+        The three dofs of a ball joint make one spring, which pulls its orientation back along the shortest rotation to
+        the neutral one. It is meant for deflections well below half a turn. A physical spring keeps winding up past
+        that point, whereas this one is at its strongest there and abruptly reverses, pulling from the opposite side.
+
+        Free joints have no spring.
+
+        Parameters
+        ----------
+        stiffness : float | array_like
+            The stiffness of each dof, in N/m for a translation and N.m/rad for a rotation.
+        dofs_idx_local : None | array_like, optional
+            The indices of the dofs to set. If None, all the dofs of the entity will be set. Defaults to None.
+        envs_idx : None | array_like, optional
+            The indices of the environments, which requires `RigidOptions.batch_dofs_info`. If None, all environments
+            will be considered. Defaults to None.
+        """
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs, self._dof_start, unsafe=True)
         self._solver.set_dofs_stiffness(stiffness, dofs_idx, envs_idx)
 
@@ -3014,7 +3033,8 @@ class RigidEntity(KinematicEntity):
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links of the entity free to move, where ``p_i`` is the
         center-of-mass position of link *i* and ``g`` is the gravity vector obtained from the solver. Its joint springs
         contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``, the elastic energy stored by holding each DOF away
-        from its neutral position.
+        from its neutral position. The deflection of the three DOFs of a ball joint is the rotation vector from its
+        neutral orientation.
 
         Parameters
         ----------
