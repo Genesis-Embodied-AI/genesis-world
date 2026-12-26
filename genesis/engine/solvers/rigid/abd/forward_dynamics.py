@@ -1678,79 +1678,40 @@ def func_torque_and_passive_force(
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         if dyn_info.links.n_dofs[I_l] > 0:
             is_actuated = False
-            i_j = dyn_info.links.joint_start[I_l]
-            I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-            joint_type = dyn_info.joints.type[I_j]
+            for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
+                I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+                joint_type = dyn_info.joints.type[I_j]
+                i_d_start = dyn_info.joints.dof_start[I_j]
+                i_d_end = dyn_info.joints.dof_end[I_j]
+                # The last three dofs of a free or ball joint hold the Euler angles of its orientation, whose position
+                # control takes the rotation to the target instead of the difference of the angles. The target of a dof in
+                # another control mode is its current angle, and its force is the one of its own mode.
+                has_rotation = joint_type == gs.JOINT_TYPE.FREE or joint_type == gs.JOINT_TYPE.SPHERICAL
+                i_d_rot_start = i_d_end - 3
 
-            for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
-                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-                force = gs.qd_float(0.0)
-                if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.FORCE:
-                    force = dyn_state.dofs.ctrl_force[i_d, i_b]
-                elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.VELOCITY:
-                    force = -dyn_info.dofs.act_bias[I_d][2] * (
-                        dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b]
-                    )
-                elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION and not (
-                    joint_type == gs.JOINT_TYPE.FREE and i_d >= dyn_info.links.dof_start[I_l] + 3
-                ):
-                    # Unified formula for GENERAL and POSITION modes, factored for float32 stability.
-                    # For PD (act_gain == -act_bias[1], act_bias[0] == 0), the residual terms vanish.
-                    force = (
-                        dyn_info.dofs.act_gain[I_d] * (dyn_state.dofs.ctrl_pos[i_d, i_b] - dyn_state.dofs.pos[i_d, i_b])
-                        + dyn_info.dofs.act_bias[I_d][0]
-                        + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1]) * dyn_state.dofs.pos[i_d, i_b]
-                        + dyn_info.dofs.act_bias[I_d][2]
-                        * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
-                    )
-
-                dyn_state.dofs.qf_applied[i_d, i_b] = qd.math.clamp(
-                    force, dyn_info.dofs.force_range[I_d][0], dyn_info.dofs.force_range[I_d][1]
-                )
-
-                if qd.abs(force) > EPS:
-                    is_actuated = True
-
-            i_d_start = dyn_info.links.dof_start[I_l]
-            if joint_type == gs.JOINT_TYPE.FREE and (
-                dyn_state.dofs.ctrl_mode[i_d_start + 3, i_b] == gs.CTRL_MODE.POSITION
-                or dyn_state.dofs.ctrl_mode[i_d_start + 4, i_b] == gs.CTRL_MODE.POSITION
-                or dyn_state.dofs.ctrl_mode[i_d_start + 5, i_b] == gs.CTRL_MODE.POSITION
-            ):
-                xyz = qd.Vector(
-                    [
-                        dyn_state.dofs.pos[0 + 3 + i_d_start, i_b],
-                        dyn_state.dofs.pos[1 + 3 + i_d_start, i_b],
-                        dyn_state.dofs.pos[2 + 3 + i_d_start, i_b],
-                    ],
-                    dt=gs.qd_float,
-                )
-
-                ctrl_xyz = qd.Vector(
-                    [
-                        dyn_state.dofs.ctrl_pos[0 + 3 + i_d_start, i_b],
-                        dyn_state.dofs.ctrl_pos[1 + 3 + i_d_start, i_b],
-                        dyn_state.dofs.ctrl_pos[2 + 3 + i_d_start, i_b],
-                    ],
-                    dt=gs.qd_float,
-                )
-
-                quat = gu.qd_xyz_to_quat(xyz)
-                ctrl_quat = gu.qd_xyz_to_quat(ctrl_xyz)
-
-                quat_delta = gu.qd_transform_quat_by_quat(ctrl_quat, gu.qd_inv_quat(quat))
-                rotvec = gu.qd_quat_to_rotvec(quat_delta)
-
-                for i in qd.static(range(3)):
-                    i_d = i_d_start + 3 + i
+                for i_d in range(i_d_start, i_d_end):
                     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-                    force = (
-                        dyn_info.dofs.act_gain[I_d] * rotvec[i]
-                        + dyn_info.dofs.act_bias[I_d][0]
-                        + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1]) * dyn_state.dofs.pos[i_d, i_b]
-                        + dyn_info.dofs.act_bias[I_d][2]
-                        * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
-                    )
+                    force = gs.qd_float(0.0)
+                    if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.FORCE:
+                        force = dyn_state.dofs.ctrl_force[i_d, i_b]
+                    elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.VELOCITY:
+                        force = -dyn_info.dofs.act_bias[I_d][2] * (
+                            dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b]
+                        )
+                    elif dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION and not (
+                        has_rotation and i_d >= i_d_rot_start
+                    ):
+                        # Unified formula for GENERAL and POSITION modes, factored for float32 stability.
+                        # For PD (act_gain == -act_bias[1], act_bias[0] == 0), the residual terms vanish.
+                        force = (
+                            dyn_info.dofs.act_gain[I_d]
+                            * (dyn_state.dofs.ctrl_pos[i_d, i_b] - dyn_state.dofs.pos[i_d, i_b])
+                            + dyn_info.dofs.act_bias[I_d][0]
+                            + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1])
+                            * dyn_state.dofs.pos[i_d, i_b]
+                            + dyn_info.dofs.act_bias[I_d][2]
+                            * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
+                        )
 
                     dyn_state.dofs.qf_applied[i_d, i_b] = qd.math.clamp(
                         force, dyn_info.dofs.force_range[I_d][0], dyn_info.dofs.force_range[I_d][1]
@@ -1758,6 +1719,42 @@ def func_torque_and_passive_force(
 
                     if qd.abs(force) > EPS:
                         is_actuated = True
+
+                if has_rotation:
+                    if (
+                        dyn_state.dofs.ctrl_mode[i_d_rot_start, i_b] == gs.CTRL_MODE.POSITION
+                        or dyn_state.dofs.ctrl_mode[i_d_rot_start + 1, i_b] == gs.CTRL_MODE.POSITION
+                        or dyn_state.dofs.ctrl_mode[i_d_rot_start + 2, i_b] == gs.CTRL_MODE.POSITION
+                    ):
+                        xyz = qd.Vector([dyn_state.dofs.pos[i_d_rot_start + i, i_b] for i in range(3)], dt=gs.qd_float)
+                        ctrl_xyz = xyz
+                        for i in qd.static(range(3)):
+                            if dyn_state.dofs.ctrl_mode[i_d_rot_start + i, i_b] == gs.CTRL_MODE.POSITION:
+                                ctrl_xyz[i] = dyn_state.dofs.ctrl_pos[i_d_rot_start + i, i_b]
+                        quat = gu.qd_xyz_to_quat(xyz)
+                        ctrl_quat = gu.qd_xyz_to_quat(ctrl_xyz)
+                        quat_delta = gu.qd_transform_quat_by_quat(ctrl_quat, gu.qd_inv_quat(quat))
+                        rotvec = gu.qd_quat_to_rotvec(quat_delta)
+
+                        for i in qd.static(range(3)):
+                            i_d = i_d_rot_start + i
+                            if dyn_state.dofs.ctrl_mode[i_d, i_b] == gs.CTRL_MODE.POSITION:
+                                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                                force = (
+                                    dyn_info.dofs.act_gain[I_d] * rotvec[i]
+                                    + dyn_info.dofs.act_bias[I_d][0]
+                                    + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1])
+                                    * dyn_state.dofs.pos[i_d, i_b]
+                                    + dyn_info.dofs.act_bias[I_d][2]
+                                    * (dyn_state.dofs.vel[i_d, i_b] - dyn_state.dofs.ctrl_vel[i_d, i_b])
+                                )
+
+                                dyn_state.dofs.qf_applied[i_d, i_b] = qd.math.clamp(
+                                    force, dyn_info.dofs.force_range[I_d][0], dyn_info.dofs.force_range[I_d][1]
+                                )
+
+                                if qd.abs(force) > EPS:
+                                    is_actuated = True
 
             if qd.static(rigid_config.use_hibernation):
                 # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
@@ -1782,24 +1779,47 @@ def func_torque_and_passive_force(
         if is_awake:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-            if dyn_info.links.n_dofs[I_l] > 0:
-                i_j = dyn_info.links.joint_start[I_l]
+            for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
                 joint_type = dyn_info.joints.type[I_j]
+                i_d_start = dyn_info.joints.dof_start[I_j]
 
-                if joint_type != gs.JOINT_TYPE.FREE and joint_type != gs.JOINT_TYPE.FIXED:
-                    i_d_start = dyn_info.links.dof_start[I_l]
-                    i_d_end = dyn_info.links.dof_end[I_l]
-
-                    for i_d_ in range(i_d_end - i_d_start):
-                        I_d = [i_d_start + i_d_, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i_d_
-                        # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
-                        func_add_safe_backward(
-                            [i_d_start + i_d_, i_b],
-                            -dyn_state.dofs.pos[i_d_start + i_d_, i_b] * dyn_info.dofs.stiffness[I_d],
-                            dyn_state.dofs.qf_passive,
-                            BW,
+                if joint_type == gs.JOINT_TYPE.SPHERICAL:
+                    # The spring stores 0.5 * r^T K r, with r the rotation vector of the joint orientation relative to
+                    # its neutral one and K the diagonal of the stiffnesses of its dofs (see get_potential_energy). The
+                    # Euler angles of 'dofs.pos' derive from no potential.
+                    i_q_start = dyn_info.joints.q_start[I_j]
+                    quat = qd.Vector([rigid_info.qpos[i_q_start + i, i_b] for i in range(4)], dt=gs.qd_float)
+                    quat0 = qd.Vector([rigid_info.qpos0[i_q_start + i, i_b] for i in range(4)], dt=gs.qd_float)
+                    rotvec = gu.qd_quat_to_rotvec(gu.qd_quat_mul(gu.qd_inv_quat(quat0), quat))
+                    stiffness_rotvec = qd.Vector.zero(gs.qd_float, 3)
+                    for i in qd.static(range(3)):
+                        I_d = [i_d_start + i, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i
+                        stiffness_rotvec[i] = dyn_info.dofs.stiffness[I_d] * rotvec[i]
+                    # MuJoCo pulls each component of r by its own stiffness, which is the gradient of the energy for
+                    # equal stiffnesses alone, K r being along r then. The dofs are the angular velocity w in the child
+                    # frame, which moves r at dr/dt = Jr^-1(r) w, so the gradient is the torque -Jr^-T(r) K r, with
+                    # Jr^-T(r) = I - 0.5 [r]x + c [r]x^2 and c = 1 / theta^2 - cot(theta / 2) / (2 theta).
+                    torque = -stiffness_rotvec
+                    if qd.static(not rigid_config.enable_mujoco_compatibility):
+                        # c = -(d(sinc) / d(theta) / theta) / sinc with sinc = sin(theta / 2) / theta, accurate down to
+                        # theta = 0, where c tends to 1 / 12
+                        _, sinc_half, sinc_half_deriv = gu.qd_half_angle_terms(rotvec.norm_sqr())
+                        rotvec_cross = rotvec.cross(stiffness_rotvec)
+                        torque = (
+                            torque + 0.5 * rotvec_cross + (sinc_half_deriv / sinc_half) * rotvec.cross(rotvec_cross)
                         )
+                    for i in qd.static(range(3)):
+                        func_add_safe_backward([i_d_start + i, i_b], torque[i], dyn_state.dofs.qf_passive, BW)
+                elif joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
+                    I_d = [i_d_start, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start
+                    # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
+                    func_add_safe_backward(
+                        [i_d_start, i_b],
+                        -dyn_state.dofs.pos[i_d_start, i_b] * dyn_info.dofs.stiffness[I_d],
+                        dyn_state.dofs.qf_passive,
+                        BW,
+                    )
 
 
 @qd.func
@@ -2298,67 +2318,64 @@ def func_integrate(
                         is_midpoint_ang = True
                         is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
-                i_d_start = dyn_info.links.dof_start[I_l]
-                i_q_start = dyn_info.links.q_start[I_l]
-                i_q_end = dyn_info.links.q_end[I_l]
+                # A link may carry several joints, each integrated by its own type from its own coordinates
+                for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
+                    I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+                    joint_type = dyn_info.joints.type[I_j]
+                    i_q_start = dyn_info.joints.q_start[I_j]
+                    i_d_start = dyn_info.joints.dof_start[I_j]
 
-                i_j = dyn_info.links.joint_start[I_l]
-                I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-                joint_type = dyn_info.joints.type[I_j]
-
-                if joint_type == gs.JOINT_TYPE.FREE:
-                    pos = qd.Vector(
-                        [
-                            rigid_info.qpos[i_q_start, i_b],
-                            rigid_info.qpos[i_q_start + 1, i_b],
-                            rigid_info.qpos[i_q_start + 2, i_b],
-                        ]
-                    )
-                    vel = qd.Vector(
-                        [
-                            dyn_state.dofs.vel_next[i_d_start, i_b],
-                            dyn_state.dofs.vel_next[i_d_start + 1, i_b],
-                            dyn_state.dofs.vel_next[i_d_start + 2, i_b],
-                        ]
-                    )
-                    if is_midpoint_vel:
+                    if joint_type == gs.JOINT_TYPE.FREE:
+                        pos = qd.Vector(
+                            [
+                                rigid_info.qpos[i_q_start, i_b],
+                                rigid_info.qpos[i_q_start + 1, i_b],
+                                rigid_info.qpos[i_q_start + 2, i_b],
+                            ]
+                        )
+                        vel = qd.Vector(
+                            [
+                                dyn_state.dofs.vel_next[i_d_start, i_b],
+                                dyn_state.dofs.vel_next[i_d_start + 1, i_b],
+                                dyn_state.dofs.vel_next[i_d_start + 2, i_b],
+                            ]
+                        )
+                        if is_midpoint_vel:
+                            for i in qd.static(range(3)):
+                                vel[i] = 0.5 * (vel[i] + dyn_state.dofs.vel[i_d_start + i, i_b])
+                        pos_next = pos + vel * rigid_info.substep_dt[None]
                         for i in qd.static(range(3)):
-                            vel[i] = 0.5 * (vel[i] + dyn_state.dofs.vel[i_d_start + i, i_b])
-                    pos_next = pos + vel * rigid_info.substep_dt[None]
-                    for i in qd.static(range(3)):
-                        rigid_info.qpos_next[i_q_start + i, i_b] = pos_next[i]
-                if joint_type == gs.JOINT_TYPE.SPHERICAL or joint_type == gs.JOINT_TYPE.FREE:
-                    rot_offset = 3 if joint_type == gs.JOINT_TYPE.FREE else 0
-                    quat = qd.Vector(
-                        [
-                            rigid_info.qpos[i_q_start + rot_offset + 0, i_b],
-                            rigid_info.qpos[i_q_start + rot_offset + 1, i_b],
-                            rigid_info.qpos[i_q_start + rot_offset + 2, i_b],
-                            rigid_info.qpos[i_q_start + rot_offset + 3, i_b],
-                        ]
-                    )
-                    ang = qd.Vector(
-                        [
-                            dyn_state.dofs.vel_next[i_d_start + rot_offset + 0, i_b],
-                            dyn_state.dofs.vel_next[i_d_start + rot_offset + 1, i_b],
-                            dyn_state.dofs.vel_next[i_d_start + rot_offset + 2, i_b],
-                        ]
-                    )
-                    if is_midpoint_ang:
-                        for i in qd.static(range(3)):
-                            ang[i] = 0.5 * (ang[i] + dyn_state.dofs.vel[i_d_start + rot_offset + i, i_b])
-                    dquat = gu.qd_rotvec_to_quat(ang * rigid_info.substep_dt[None])
-                    quat_next = gu.qd_transform_quat_by_quat(dquat, quat)
-                    for i in qd.static(range(4)):
-                        rigid_info.qpos_next[i_q_start + i + rot_offset, i_b] = quat_next[i]
-                else:
-                    for i_q_ in range(i_q_end - i_q_start):
-                        i_q = i_q_start + i_q_
-                        if i_q < i_q_end:
-                            rigid_info.qpos_next[i_q, i_b] = (
-                                rigid_info.qpos[i_q, i_b]
-                                + dyn_state.dofs.vel_next[i_d_start + i_q_, i_b] * rigid_info.substep_dt[None]
-                            )
+                            rigid_info.qpos_next[i_q_start + i, i_b] = pos_next[i]
+                    if joint_type == gs.JOINT_TYPE.SPHERICAL or joint_type == gs.JOINT_TYPE.FREE:
+                        rot_offset = 3 if joint_type == gs.JOINT_TYPE.FREE else 0
+                        quat = qd.Vector(
+                            [
+                                rigid_info.qpos[i_q_start + rot_offset + 0, i_b],
+                                rigid_info.qpos[i_q_start + rot_offset + 1, i_b],
+                                rigid_info.qpos[i_q_start + rot_offset + 2, i_b],
+                                rigid_info.qpos[i_q_start + rot_offset + 3, i_b],
+                            ]
+                        )
+                        ang = qd.Vector(
+                            [
+                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 0, i_b],
+                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 1, i_b],
+                                dyn_state.dofs.vel_next[i_d_start + rot_offset + 2, i_b],
+                            ]
+                        )
+                        if is_midpoint_ang:
+                            for i in qd.static(range(3)):
+                                ang[i] = 0.5 * (ang[i] + dyn_state.dofs.vel[i_d_start + rot_offset + i, i_b])
+                        dquat = gu.qd_rotvec_to_quat(ang * rigid_info.substep_dt[None])
+                        quat_next = gu.qd_transform_quat_by_quat(dquat, quat)
+                        for i in qd.static(range(4)):
+                            rigid_info.qpos_next[i_q_start + i + rot_offset, i_b] = quat_next[i]
+                    elif joint_type != gs.JOINT_TYPE.FIXED:
+                        # A revolute or prismatic joint holds one coordinate, moved by its one dof
+                        rigid_info.qpos_next[i_q_start, i_b] = (
+                            rigid_info.qpos[i_q_start, i_b]
+                            + dyn_state.dofs.vel_next[i_d_start, i_b] * rigid_info.substep_dt[None]
+                        )
 
 
 @qd.func

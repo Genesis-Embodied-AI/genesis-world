@@ -3,6 +3,7 @@ import pytest
 import torch
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.utils.misc import qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -106,6 +107,49 @@ def test_position_control(show_viewer):
         robot.control_dofs_position_velocity(pos_target, vel_target, envs_idx=1)
         scene.step()
         assert_allclose(pos_target, robot.get_dofs_position(envs_idx=1), tol=1e-2)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("model_name", ["slide_and_ball_joints"])
+def test_position_control_ball_joint(xml_path, show_viewer, tol):
+    KP = 50.0
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -2.5, 1.5),
+            camera_lookat=(0.5, 0.0, 1.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    robot = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    robot.set_dofs_kp(KP)
+    robot.set_dofs_kv(5.0)
+
+    # From rest, the drive of a ball joint pulls along the rotation to its target, expressed in the frame of the link,
+    # and that of the slide joint moving the same link along its own axis. A dof under force control receives its force,
+    # and leaves its angle out of the rotation the others pull along.
+    pos, target = 2.0 * torch.rand((2, 2, robot.n_dofs), dtype=gs.tc_float, device=gs.device) - 1.0
+    balls = [joint for joint in robot.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+    robot.control_dofs_position(target)
+    for forced_dofs_idx in ([], [joint.dofs_idx_local[1] for joint in balls]):
+        target[:, forced_dofs_idx] = pos[:, forced_dofs_idx]
+        force = KP * (target - pos)
+        for joint in balls:
+            quat, quat_target = [gu.xyz_to_quat(xyz[:, joint.dofs_idx_local]) for xyz in (pos, target)]
+            quat_error = gu.transform_quat_by_quat(quat_target, gu.inv_quat(quat))
+            force[:, joint.dofs_idx_local] = KP * gu.quat_to_rotvec(quat_error)
+        if forced_dofs_idx:
+            force[:, forced_dofs_idx] = 3.0
+            robot.control_dofs_force(3.0, dofs_idx_local=forced_dofs_idx)
+        robot.set_dofs_position(pos)
+        scene.step()
+        assert_allclose(robot.get_dofs_control_force(), force, tol=tol)
 
 
 @pytest.mark.required

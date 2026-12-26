@@ -3243,8 +3243,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links free to move, where ``p_i`` is the center of
         mass (COM) position of link *i*. A link fixed to the world is left out, as it is of the mass of an entity: its
         potential is a constant of the scene. Joint springs contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``,
-        the elastic energy stored by holding each DOF away from its neutral position. Both are state functions, so
-        their sum with the kinetic energy is conserved by a passive, frictionless, contact-free model.
+        the elastic energy stored by holding each DOF away from its neutral position. The deflection of the three DOFs
+        of a ball joint is the rotation vector from its neutral orientation. Both are state functions, so their sum with
+        the kinetic energy is conserved by a passive, frictionless, contact-free model. The one exception is a ball
+        joint with different stiffnesses on its DOFs under MuJoCo compatibility, whose spring derives from no energy.
 
         Contacts contribute nothing: they are resolved by the constraint solver, which stabilizes a penetration
         rather than storing it as an elastic potential.
@@ -3277,10 +3279,26 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
 
         # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
-        # energy integrates directly against it whatever the neutral configuration.
-        dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
+        # energy integrates directly against it whatever the neutral configuration. A ball joint holds the Euler angles
+        # of its orientation there instead, while its spring stores the energy of the rotation vector of that
+        # orientation relative to its neutral one (see func_torque_and_passive_force). The orientation is recovered
+        # from those angles rather than read from 'qpos', so that every term describes the state the other derived
+        # quantities describe, which precedes the integration of the last step under MuJoCo compatibility.
+        dofs_deflection = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, transpose=True, copy=True)
+        # A free joint has no spring, whatever the stiffness of its dofs
+        free_dofs_idx = [i_d for joint in self.joints if joint.type == gs.JOINT_TYPE.FREE for i_d in joint.dofs_idx]
+        dofs_deflection[..., free_dofs_idx] = 0.0
+        spherical_joints = [joint for joint in self.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
+        if spherical_joints:
+            joints_qs_idx = [joint.q_start + i for joint in spherical_joints for i in range(4)]
+            joints_dofs_idx = [joint.dof_start + i for joint in spherical_joints for i in range(3)]
+            quat = gu.xyz_to_quat(dofs_deflection[..., joints_dofs_idx].unflatten(-1, (-1, 3)))
+            quat0 = qd_to_torch(self.rigid_info.qpos0, envs_idx, joints_qs_idx, transpose=True)
+            quat_rel = gu.transform_quat_by_quat(quat, gu.inv_quat(quat0.unflatten(-1, (-1, 4))))
+            dofs_deflection[..., joints_dofs_idx] = gu.quat_to_rotvec(quat_rel).flatten(-2)
+        dofs_deflection = dofs_deflection[(..., *indices_to_mask(dofs_idx))]
         stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos**2, dim=-1)
+        spring_energy = 0.5 * torch.sum(stiffness * dofs_deflection**2, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]
 

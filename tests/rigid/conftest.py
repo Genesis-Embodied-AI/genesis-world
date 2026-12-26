@@ -1164,6 +1164,30 @@ def compound_joint():
 
 
 @pytest.fixture(scope="session")
+def slide_and_ball_joints():
+    """Generate an MJCF model of two pendulums moving through a slide and a ball joint each, in either order.
+
+    Every joint carries a spring.
+    """
+    mjcf = ET.Element("mujoco", model="slide_and_ball_joints")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for name, pos, joints_type in (
+        ("slide_ball", "0 0 1", ("slide", "ball")),
+        ("ball_slide", "1 0 1", ("ball", "slide")),
+    ):
+        body = ET.SubElement(worldbody, "body", name=name, pos=pos)
+        for joint_type in joints_type:
+            stiffness = {"slide": "30", "ball": "1"}[joint_type]
+            ET.SubElement(
+                body, "joint", name=f"{name}_{joint_type}", type=joint_type, axis="0.3 -0.2 1", stiffness=stiffness
+            )
+        ET.SubElement(
+            body, "geom", type="capsule", size="0.02", fromto="0 0 0 0.1 0.05 -0.3", contype="0", conaffinity="0"
+        )
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def depth_first_tree_mjcf():
     # A kinematic tree where breadth-first and depth-first orderings differ: root A has a child A1, and a sibling root
     # B has none, so depth-first visits A, A1, B (A's subtree contiguous) while breadth-first would give A, B, A1.
