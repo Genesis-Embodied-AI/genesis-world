@@ -952,3 +952,256 @@ def func_triangle_affine_coords(
         (v3 - point).cross(v1 - point).dot(unit_normal) * normal_norm_inv,
         (v1 - point).cross(v2 - point).dot(unit_normal) * normal_norm_inv,
     )
+
+
+@qd.func
+def func_differentiable_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    i_b: int,
+    i_c: int,
+    penetration_ref: float,
+    g_pos: qd.types.vector(3),
+    g_norm: qd.types.vector(3),
+    g_pen_weighted: float,
+    g_pen_unweighted: float,
+    dyn_state: DynState,
+    diff_contact_input: DiffContactInput,
+    collider_info: ColliderInfo,
+):
+    """Manual reverse of func_differentiable_contact.
+
+    Propagates upstream adjoints (g_pos, g_norm, g_pen_weighted on penetration * weight, and g_pen_unweighted on
+    unweighted penetration written to penetration_ref) back to (pos_a, quat_a, pos_b, quat_b, penetration_ref).
+    """
+    EPS_BOUNDARY = collider_info.DIFF_CONTACT_EPS_BOUNDARY[None]
+    EPS_DISTANCE = collider_info.DIFF_CONTACT_EPS_DISTANCE[None]
+
+    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+
+    v1_a_local = diff_contact_input.v1_a_local[i_c, i_b]
+    v2_a_local = diff_contact_input.v2_a_local[i_c, i_b]
+    v3_a_local = diff_contact_input.v3_a_local[i_c, i_b]
+    v1_b_local = diff_contact_input.v1_b_local[i_c, i_b]
+    v2_b_local = diff_contact_input.v2_b_local[i_c, i_b]
+    v3_b_local = diff_contact_input.v3_b_local[i_c, i_b]
+    support_a_local = diff_contact_input.support_a_local[i_c, i_b]
+    support_b_local = diff_contact_input.support_b_local[i_c, i_b]
+
+    # Forward recomputation
+    v1_a = gu.qd_transform_by_trans_quat(v1_a_local, pos_a, quat_a)
+    v2_a = gu.qd_transform_by_trans_quat(v2_a_local, pos_a, quat_a)
+    v3_a = gu.qd_transform_by_trans_quat(v3_a_local, pos_a, quat_a)
+    v1_b = gu.qd_transform_by_trans_quat(v1_b_local, pos_b, quat_b)
+    v2_b = gu.qd_transform_by_trans_quat(v2_b_local, pos_b, quat_b)
+    v3_b = gu.qd_transform_by_trans_quat(v3_b_local, pos_b, quat_b)
+
+    mink_1 = v1_a - v1_b
+    mink_2 = v2_a - v2_b
+    mink_3 = v3_a - v3_b
+    face_center = (mink_1 + mink_2 + mink_3) / gs.qd_float(3.0)
+
+    edge_12 = mink_2 - mink_1
+    edge_13 = mink_3 - mink_1
+    normal = edge_12.cross(edge_13)
+    normal_norm = normal.norm()
+    normal_norm_inv = gs.qd_float(1.0) / normal_norm
+    face_normal = normal * normal_norm_inv
+
+    dist_1 = face_normal.dot(mink_1)
+    proj_origin = face_normal * dist_1
+    d1 = mink_1 - proj_origin
+    d2 = mink_2 - proj_origin
+    d3 = mink_3 - proj_origin
+    c0 = d2.cross(d3)
+    c1 = d3.cross(d1)
+    c2 = d1.cross(d2)
+    lam0 = c0.dot(face_normal) * normal_norm_inv
+    lam1 = c1.dot(face_normal) * normal_norm_inv
+    lam2 = c2.dot(face_normal) * normal_norm_inv
+
+    pen_raw = face_normal.dot(face_center)
+    penetration = qd.max(pen_raw, gs.qd_float(0.0))
+
+    support_a = gu.qd_transform_by_trans_quat(support_a_local, pos_a, quat_a)
+    support_b = gu.qd_transform_by_trans_quat(support_b_local, pos_b, quat_b)
+    mink = support_a - support_b
+
+    bd_raw = mink.dot(face_normal) - face_center.dot(face_normal)
+    boundary_dist = qd.max(bd_raw, gs.qd_float(0.0))
+    b_ratio = boundary_dist / EPS_BOUNDARY
+    boundary_weight = gs.qd_float(1.0) - qd.math.clamp(b_ratio, gs.qd_float(0.0), gs.qd_float(1.0))
+
+    distance_weight = gs.qd_float(1.0)
+    d_ratio = gs.qd_float(0.0)
+    if penetration_ref >= gs.qd_float(0.0):
+        d_ratio = (penetration - penetration_ref) / EPS_DISTANCE
+        distance_weight = gs.qd_float(1.0) - qd.math.clamp(d_ratio, gs.qd_float(0.0), gs.qd_float(1.0))
+
+    weight = distance_weight * boundary_weight
+
+    # Reverse pass
+    g_pen = g_pen_weighted * weight + g_pen_unweighted
+    g_weight = g_pen_weighted * penetration
+    g_distance_weight = g_weight * boundary_weight
+    g_boundary_weight = g_weight * distance_weight
+
+    g_penetration_ref = gs.qd_float(0.0)
+    if penetration_ref >= gs.qd_float(0.0):
+        if d_ratio > gs.qd_float(0.0) and d_ratio < gs.qd_float(1.0):
+            g_d_pen = -g_distance_weight / EPS_DISTANCE
+            g_pen = g_pen + g_d_pen
+            g_penetration_ref = -g_d_pen
+
+    g_face_normal = -g_norm
+    g_face_center = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_mink = gs.qd_vec3(0.0, 0.0, 0.0)
+    if bd_raw > gs.qd_float(0.0) and b_ratio < gs.qd_float(1.0):
+        g_bd = -g_boundary_weight / EPS_BOUNDARY
+        g_mink = g_bd * face_normal
+        g_face_center = g_face_center - g_bd * face_normal
+        g_face_normal = g_face_normal + g_bd * (mink - face_center)
+
+    g_support_a = g_mink
+    g_support_b = -g_mink
+
+    if pen_raw > gs.qd_float(0.0):
+        g_face_normal = g_face_normal + g_pen * face_center
+        g_face_center = g_face_center + g_pen * face_normal
+
+    g_witness = gs.qd_float(0.5) * g_pos
+    g_v1_a = g_witness * lam0
+    g_v2_a = g_witness * lam1
+    g_v3_a = g_witness * lam2
+    g_v1_b = g_witness * lam0
+    g_v2_b = g_witness * lam1
+    g_v3_b = g_witness * lam2
+
+    g_lam0 = g_witness.dot(v1_a + v1_b)
+    g_lam1 = g_witness.dot(v2_a + v2_b)
+    g_lam2 = g_witness.dot(v3_a + v3_b)
+
+    # Reverse func_triangle_affine_coords
+    g_normal_norm = -(g_lam0 * lam0 + g_lam1 * lam1 + g_lam2 * lam2) * normal_norm_inv
+    s0 = g_lam0 * normal_norm_inv
+    s1 = g_lam1 * normal_norm_inv
+    s2 = g_lam2 * normal_norm_inv
+
+    g_face_normal = g_face_normal + s0 * c0 + s1 * c1 + s2 * c2
+    g_d1 = s1 * face_normal.cross(d3) + s2 * d2.cross(face_normal)
+    g_d2 = s0 * d3.cross(face_normal) + s2 * face_normal.cross(d1)
+    g_d3 = s0 * face_normal.cross(d2) + s1 * d1.cross(face_normal)
+
+    g_mink_1 = g_d1
+    g_mink_2 = g_d2
+    g_mink_3 = g_d3
+    g_proj_origin = -(g_d1 + g_d2 + g_d3)
+
+    # Reverse proj_origin = face_normal * face_normal.dot(mink_1)
+    g_dist_1 = g_proj_origin.dot(face_normal)
+    g_face_normal = g_face_normal + g_proj_origin * dist_1 + g_dist_1 * mink_1
+    g_mink_1 = g_mink_1 + g_dist_1 * face_normal
+
+    # Reverse face_normal = normal / normal_norm
+    g_normal_norm = g_normal_norm - g_face_normal.dot(face_normal) * normal_norm_inv
+    g_normal = g_face_normal * normal_norm_inv + g_normal_norm * face_normal
+
+    # Reverse normal = (mink_2 - mink_1) x (mink_3 - mink_1)
+    g_edge_12 = edge_13.cross(g_normal)
+    g_edge_13 = g_normal.cross(edge_12)
+    g_mink_1 = g_mink_1 - (g_edge_12 + g_edge_13)
+    g_mink_2 = g_mink_2 + g_edge_12
+    g_mink_3 = g_mink_3 + g_edge_13
+
+    # Reverse face_center = (mink_1 + mink_2 + mink_3) / 3
+    g_fc_third = g_face_center / gs.qd_float(3.0)
+    g_mink_1 = g_mink_1 + g_fc_third
+    g_mink_2 = g_mink_2 + g_fc_third
+    g_mink_3 = g_mink_3 + g_fc_third
+
+    # Reverse mink_i = v_i_a - v_i_b
+    g_v1_a = g_v1_a + g_mink_1
+    g_v2_a = g_v2_a + g_mink_2
+    g_v3_a = g_v3_a + g_mink_3
+    g_v1_b = g_v1_b - g_mink_1
+    g_v2_b = g_v2_b - g_mink_2
+    g_v3_b = g_v3_b - g_mink_3
+
+    # Reverse world transforms of vertices and support points
+    g_pos_a = g_v1_a + g_v2_a + g_v3_a + g_support_a
+    g_quat_a = (
+        gu.qd_transform_by_quat_grad_quat(v1_a_local, quat_a, g_v1_a)
+        + gu.qd_transform_by_quat_grad_quat(v2_a_local, quat_a, g_v2_a)
+        + gu.qd_transform_by_quat_grad_quat(v3_a_local, quat_a, g_v3_a)
+        + gu.qd_transform_by_quat_grad_quat(support_a_local, quat_a, g_support_a)
+    )
+    g_pos_b = g_v1_b + g_v2_b + g_v3_b + g_support_b
+    g_quat_b = (
+        gu.qd_transform_by_quat_grad_quat(v1_b_local, quat_b, g_v1_b)
+        + gu.qd_transform_by_quat_grad_quat(v2_b_local, quat_b, g_v2_b)
+        + gu.qd_transform_by_quat_grad_quat(v3_b_local, quat_b, g_v3_b)
+        + gu.qd_transform_by_quat_grad_quat(support_b_local, quat_b, g_support_b)
+    )
+
+    return g_pos_a, g_quat_a, g_pos_b, g_quat_b, g_penetration_ref
+
+
+@qd.func
+def func_differentiable_plane_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    i_b: int,
+    i_c: int,
+    g_pos: qd.types.vector(3),
+    g_norm: qd.types.vector(3),
+    g_pen: float,
+    dyn_state: DynState,
+    diff_contact_input: DiffContactInput,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Manual reverse of func_differentiable_plane_contact.
+
+    Propagates upstream adjoints (g_pos, g_norm, g_pen) back to (pos_a, quat_a, pos_b, quat_b).
+    """
+    EPS = rigid_info.EPS[None]
+    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+
+    plane_dir_local = gs.qd_vec3(
+        dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2]
+    )
+    plane_dir = gu.qd_transform_by_quat(plane_dir_local, quat_a)
+    plane_dir_norm = qd.max(plane_dir.norm(), EPS)
+    normal = -plane_dir / plane_dir_norm
+
+    radius = gs.qd_float(0.0)
+    geom_type_b = dyn_info.geoms.type[i_gb]
+    if geom_type_b == gs.GEOM_TYPE.SPHERE or geom_type_b == gs.GEOM_TYPE.CAPSULE:
+        radius = dyn_info.geoms.data[i_gb][0]
+
+    core_local = diff_contact_input.core_local[i_c, i_b]
+    core_world = gu.qd_transform_by_trans_quat(core_local, pos_b, quat_b)
+    v_world = core_world + radius * normal
+    diff_va = v_world - pos_a
+    pen_raw = normal.dot(diff_va)
+
+    g_pen_raw = gs.qd_float(0.0) if diff_contact_input.has_zero_penetration[i_c, i_b] else g_pen
+    g_pen_raw = g_pen_raw - gs.qd_float(0.5) * g_pos.dot(normal)
+    g_normal = g_norm - gs.qd_float(0.5) * pen_raw * g_pos + g_pen_raw * diff_va
+    g_v_world = g_pos + g_pen_raw * normal
+    g_pos_a = -g_pen_raw * normal
+    g_normal = g_normal + radius * g_v_world
+
+    g_pos_b = g_v_world
+    g_quat_b = gu.qd_transform_by_quat_grad_quat(core_local, quat_b, g_v_world)
+
+    g_plane_dir = (normal * normal.dot(g_normal) - g_normal) / plane_dir_norm
+    g_quat_a = gu.qd_transform_by_quat_grad_quat(plane_dir_local, quat_a, g_plane_dir)
+
+    return g_pos_a, g_quat_a, g_pos_b, g_quat_b

@@ -4561,6 +4561,1251 @@ def kernel_narrowphase_diff_convex_vs_convex(
 
 
 @qd.func
+def _func_transform_by_quat_fast_grad_quat(
+    v: qd.types.vector(3),
+    quat: qd.types.vector(4),
+    g_out: qd.types.vector(3),
+) -> qd.types.vector(4):
+    """Adjoint of gu.qd_transform_by_quat_fast(v, quat) with respect to quat (no |q|^2 normalization)."""
+    q_w, q_x, q_y, q_z = quat
+    u = gs.qd_vec3(q_x, q_y, q_z)
+    t = gs.qd_float(2.0) * u.cross(v)
+    g_t = q_w * g_out + g_out.cross(u)
+    g_qw = t.dot(g_out)
+    g_u = t.cross(g_out) + gs.qd_float(2.0) * v.cross(g_t)
+    return qd.Vector([g_qw, g_u[0], g_u[1], g_u[2]], dt=gs.qd_float)
+
+
+@qd.func
+def _func_quat_to_R_grad_quat(
+    quat: qd.types.vector(4),
+    eps: float,
+    g_R: qd.types.matrix(3, 3),
+) -> qd.types.vector(4):
+    """Adjoint of gu.qd_quat_to_R(quat, eps) with respect to quat."""
+    g_quat = qd.Vector.zero(gs.qd_float, 4)
+    d = quat.norm_sqr()
+    if d > eps:
+        s = gs.qd_float(2.0) / d
+        w, x, y, z = quat
+        xs, ys, zs = x * s, y * s, z * s
+
+        g_xx = -(g_R[1, 1] + g_R[2, 2])
+        g_yy = -(g_R[0, 0] + g_R[2, 2])
+        g_zz = -(g_R[0, 0] + g_R[1, 1])
+        g_xy = g_R[0, 1] + g_R[1, 0]
+        g_xz = g_R[0, 2] + g_R[2, 0]
+        g_yz = g_R[1, 2] + g_R[2, 1]
+        g_wx = g_R[2, 1] - g_R[1, 2]
+        g_wy = g_R[0, 2] - g_R[2, 0]
+        g_wz = g_R[1, 0] - g_R[0, 1]
+
+        g_w = g_wx * xs + g_wy * ys + g_wz * zs
+        g_x = g_xx * xs + g_xy * ys + g_xz * zs
+        g_y = g_yy * ys + g_yz * zs
+        g_z = g_zz * zs
+
+        g_xs = g_wx * w + g_xx * x
+        g_ys = g_wy * w + g_xy * x + g_yy * y
+        g_zs = g_wz * w + g_xz * x + g_yz * y + g_zz * z
+
+        g_x = g_x + g_xs * s
+        g_y = g_y + g_ys * s
+        g_z = g_z + g_zs * s
+        g_s = g_xs * x + g_ys * y + g_zs * z
+
+        g_d = -g_s * (s / d)
+        g_quat = qd.Vector([g_w, g_x, g_y, g_z], dt=gs.qd_float) + (gs.qd_float(2.0) * g_d) * quat
+    return g_quat
+
+
+@qd.func
+def _func_orthogonals_grad(
+    a: qd.types.vector(3),
+    g_c: qd.types.vector(3),
+    g_b: qd.types.vector(3),
+) -> qd.types.vector(3):
+    """Adjoint of gu.qd_orthogonals(a) returning (c, b) = (b x a, normalize(b_raw(a)))."""
+    b_raw = gs.qd_vec3(0.0, 0.0, 0.0)
+    is_y_small = qd.abs(a[1]) < gs.qd_float(0.5)
+    if is_y_small:
+        b_raw = gs.qd_vec3(-a[0] * a[1], gs.qd_float(1.0) - a[1] ** 2, -a[2] * a[1])
+    else:
+        b_raw = gs.qd_vec3(-a[0] * a[2], -a[1] * a[2], gs.qd_float(1.0) - a[2] ** 2)
+    b_norm = b_raw.norm()
+    b = b_raw / b_norm
+
+    g_b_tot = g_b + a.cross(g_c)
+    g_a = g_c.cross(b)
+    g_b_raw = (g_b_tot - b * b.dot(g_b_tot)) / b_norm
+
+    if is_y_small:
+        g_a[0] = g_a[0] - g_b_raw[0] * a[1]
+        g_a[1] = g_a[1] - g_b_raw[0] * a[0] - gs.qd_float(2.0) * g_b_raw[1] * a[1] - g_b_raw[2] * a[2]
+        g_a[2] = g_a[2] - g_b_raw[2] * a[1]
+    else:
+        g_a[0] = g_a[0] - g_b_raw[0] * a[2]
+        g_a[1] = g_a[1] - g_b_raw[1] * a[2]
+        g_a[2] = g_a[2] - g_b_raw[0] * a[0] - g_b_raw[1] * a[1] - gs.qd_float(2.0) * g_b_raw[2] * a[2]
+    return g_a
+
+
+@qd.func
+def _func_rotate_frame_bw(
+    pos: qd.types.vector(3),
+    quat: qd.types.vector(4),
+    contact_pos: qd.types.vector(3),
+    quat_rot: qd.types.vector(4),
+    g_pos_out: qd.types.vector(3),
+    g_quat_out: qd.types.vector(4),
+):
+    """Adjoint of contact.func_rotate_frame(pos, quat, contact_pos, quat_rot)."""
+    arm = contact_pos - pos
+    g_pos_inv = gu.qd_inv_transform_by_quat(g_pos_out, quat_rot)
+    g_pos = g_pos_inv
+    g_contact_pos = g_pos_out - g_pos_inv
+    g_quat_rot = gu.qd_transform_by_quat_grad_quat(arm, quat_rot, -g_pos_out)
+
+    vec_q = gu.qd_quat_mul(quat_rot, quat)
+    vec_q_norm = vec_q.norm()
+    quat_rotated = vec_q / vec_q_norm
+    g_vec_q = (g_quat_out - quat_rotated * quat_rotated.dot(g_quat_out)) / vec_q_norm
+    g_quat_rot = g_quat_rot + gu.qd_quat_mul_grad_lhs(quat_rot, quat, g_vec_q)
+    g_quat = gu.qd_quat_mul_grad_rhs(quat_rot, quat, g_vec_q)
+
+    return g_pos, g_quat, g_contact_pos, g_quat_rot
+
+
+@qd.func
+def _func_closest_points_on_segments_bw(
+    seg_a_p1: qd.types.vector(3),
+    seg_a_p2: qd.types.vector(3),
+    seg_b_p1: qd.types.vector(3),
+    seg_b_p2: qd.types.vector(3),
+    eps: float,
+    g_closest_a: qd.types.vector(3),
+    g_closest_b: qd.types.vector(3),
+):
+    """Adjoint of utils.func_closest_points_on_segments with respect to all four endpoints."""
+    d_a = seg_a_p2 - seg_a_p1
+    d_b = seg_b_p2 - seg_b_p1
+    r = seg_a_p1 - seg_b_p1
+
+    a = d_a.dot(d_a)
+    e = d_a.dot(d_b)
+    b = d_b.dot(d_b)
+    c = d_a.dot(r)
+    f = d_b.dot(r)
+
+    denom = a * b - e * e
+    eps_sqr = eps * eps
+    is_a_valid = a > eps_sqr * (a + b)
+    is_b_valid = b > eps_sqr * (a + b)
+
+    s = gs.qd_float(0.5)
+    t = gs.qd_float(0.5)
+    is_parallel = denom <= eps * a * b
+
+    # Forward values needed for reverse
+    s_b_1 = gs.qd_float(0.0)
+    s_b_2 = gs.qd_float(0.0)
+    s_min = gs.qd_float(0.0)
+    s_max = gs.qd_float(0.0)
+    s_mode = gs.qd_int(0)  # 0: midpoint, 1: s_low, 2: s_high
+    s0_raw = gs.qd_float(0.0)
+    s0 = gs.qd_float(0.0)
+    t_raw = gs.qd_float(0.0)
+    s_raw = gs.qd_float(0.0)
+
+    if is_parallel:
+        if is_a_valid:
+            s_b_1 = -c / a
+            s_b_2 = (e - c) / a
+            s_min = qd.min(s_b_1, s_b_2)
+            s_max = qd.max(s_b_1, s_b_2)
+            s_low = qd.math.clamp(s_min, gs.qd_float(0.0), gs.qd_float(1.0))
+            s_high = qd.math.clamp(s_max, gs.qd_float(0.0), gs.qd_float(1.0))
+            s_ends = qd.Vector([s_low, s_high], dt=gs.qd_float)
+            dist_sqr_ends = qd.Vector.zero(gs.qd_float, 2)
+            for i_end in qd.static(range(2)):
+                t_end = gs.qd_float(0.5)
+                if is_b_valid:
+                    t_end = qd.math.clamp((e * s_ends[i_end] + f) / b, gs.qd_float(0.0), gs.qd_float(1.0))
+                dist_sqr_ends[i_end] = (r + s_ends[i_end] * d_a - t_end * d_b).norm_sqr()
+            coords_max_sqr = qd.max(
+                qd.max(seg_a_p1.norm_sqr(), seg_a_p2.norm_sqr()),
+                qd.max(seg_b_p1.norm_sqr(), seg_b_p2.norm_sqr()),
+            )
+            dist_max_sqr = qd.max(dist_sqr_ends[0], dist_sqr_ends[1])
+            dist_sqr_diff = dist_sqr_ends[0] - dist_sqr_ends[1]
+            eps_coords_sqr = eps_sqr * coords_max_sqr
+            dist_sqr_tol_sqr = gs.qd_float(64.0) * eps_coords_sqr * (dist_max_sqr + eps_coords_sqr)
+            s = gs.qd_float(0.5) * (s_low + s_high)
+            s_mode = 0
+            if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
+                if dist_sqr_diff < gs.qd_float(0.0):
+                    s = s_low
+                    s_mode = 1
+                else:
+                    s = s_high
+                    s_mode = 2
+        if is_b_valid:
+            t_raw = (e * s + f) / b
+            t = qd.math.clamp(t_raw, gs.qd_float(0.0), gs.qd_float(1.0))
+    else:
+        s0_raw = (e * f - b * c) / denom
+        s0 = qd.math.clamp(s0_raw, gs.qd_float(0.0), gs.qd_float(1.0))
+        t_raw = (e * s0 + f) / b
+        t = qd.math.clamp(t_raw, gs.qd_float(0.0), gs.qd_float(1.0))
+        s_raw = (e * t - c) / a
+        s = qd.math.clamp(s_raw, gs.qd_float(0.0), gs.qd_float(1.0))
+
+    # Reverse of seg_a_closest = seg_a_p1 + s * d_a, seg_b_closest = seg_b_p1 + t * d_b
+    g_p1_a = g_closest_a
+    g_p1_b = g_closest_b
+    g_d_a = s * g_closest_a
+    g_d_b = t * g_closest_b
+    g_s = g_closest_a.dot(d_a)
+    g_t = g_closest_b.dot(d_b)
+
+    g_a = gs.qd_float(0.0)
+    g_b = gs.qd_float(0.0)
+    g_e = gs.qd_float(0.0)
+    g_c = gs.qd_float(0.0)
+    g_f = gs.qd_float(0.0)
+
+    if is_parallel:
+        if is_b_valid and t_raw > gs.qd_float(0.0) and t_raw < gs.qd_float(1.0):
+            inv_b = gs.qd_float(1.0) / b
+            g_e = g_e + g_t * s * inv_b
+            g_s = g_s + g_t * e * inv_b
+            g_f = g_f + g_t * inv_b
+            g_b = g_b - g_t * t_raw * inv_b
+        if is_a_valid:
+            g_s_low = gs.qd_float(0.0)
+            g_s_high = gs.qd_float(0.0)
+            if s_mode == 0:
+                g_s_low = gs.qd_float(0.5) * g_s
+                g_s_high = gs.qd_float(0.5) * g_s
+            elif s_mode == 1:
+                g_s_low = g_s
+            else:
+                g_s_high = g_s
+            g_s_min = g_s_low if (s_min > gs.qd_float(0.0) and s_min < gs.qd_float(1.0)) else gs.qd_float(0.0)
+            g_s_max = g_s_high if (s_max > gs.qd_float(0.0) and s_max < gs.qd_float(1.0)) else gs.qd_float(0.0)
+            g_sb1 = g_s_min if s_b_1 <= s_b_2 else g_s_max
+            g_sb2 = g_s_max if s_b_1 <= s_b_2 else g_s_min
+            inv_a = gs.qd_float(1.0) / a
+            g_c = g_c - (g_sb1 + g_sb2) * inv_a
+            g_e = g_e + g_sb2 * inv_a
+            g_a = g_a - (g_sb1 * s_b_1 + g_sb2 * s_b_2) * inv_a
+    else:
+        if s_raw > gs.qd_float(0.0) and s_raw < gs.qd_float(1.0):
+            inv_a = gs.qd_float(1.0) / a
+            g_e = g_e + g_s * t * inv_a
+            g_t = g_t + g_s * e * inv_a
+            g_c = g_c - g_s * inv_a
+            g_a = g_a - g_s * s_raw * inv_a
+        g_s0 = gs.qd_float(0.0)
+        if t_raw > gs.qd_float(0.0) and t_raw < gs.qd_float(1.0):
+            inv_b = gs.qd_float(1.0) / b
+            g_e = g_e + g_t * s0 * inv_b
+            g_s0 = g_t * e * inv_b
+            g_f = g_f + g_t * inv_b
+            g_b = g_b - g_t * t_raw * inv_b
+        if s0_raw > gs.qd_float(0.0) and s0_raw < gs.qd_float(1.0):
+            inv_d = gs.qd_float(1.0) / denom
+            g_num = g_s0 * inv_d
+            g_denom = -g_s0 * s0_raw * inv_d
+            g_e = g_e + g_num * f - gs.qd_float(2.0) * e * g_denom
+            g_f = g_f + g_num * e
+            g_b = g_b - g_num * c + a * g_denom
+            g_c = g_c - g_num * b
+            g_a = g_a + b * g_denom
+
+    g_d_a = g_d_a + gs.qd_float(2.0) * g_a * d_a + g_e * d_b + g_c * r
+    g_d_b = g_d_b + gs.qd_float(2.0) * g_b * d_b + g_e * d_a + g_f * r
+    g_r = g_c * d_a + g_f * d_b
+
+    g_p1_a = g_p1_a - g_d_a + g_r
+    g_p2_a = g_d_a
+    g_p1_b = g_p1_b - g_d_b - g_r
+    g_p2_b = g_d_b
+
+    return g_p1_a, g_p2_a, g_p1_b, g_p2_b
+
+
+@qd.func
+def _func_sphere_sphere_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    pos_a: qd.types.vector(3),
+    pos_b: qd.types.vector(3),
+    g_norm: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_pen: float,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Adjoint of capsule_contact.func_sphere_sphere_contact."""
+    EPS = rigid_info.EPS[None]
+    radius_a = dyn_info.geoms.data[i_ga][0]
+    radius_b = dyn_info.geoms.data[i_gb][0]
+
+    diff = pos_a - pos_b
+    dist_sq = diff.dot(diff)
+    combined_radius = radius_a + radius_b
+
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    if dist_sq < combined_radius * combined_radius:
+        dist = qd.sqrt(dist_sq) if dist_sq > gs.qd_float(0.0) else gs.qd_float(0.0)
+        normal_unit = gs.qd_vec3(1.0, 0.0, 0.0)
+        if dist > EPS:
+            normal_unit = diff / dist
+        pen = combined_radius - dist
+
+        g_pos_a = g_pos
+        g_pen_tot = g_pen + gs.qd_float(0.5) * g_pos.dot(normal_unit)
+        g_n = g_norm - (radius_a - gs.qd_float(0.5) * pen) * g_pos
+        g_dist = -g_pen_tot
+
+        g_diff = gs.qd_vec3(0.0, 0.0, 0.0)
+        if dist > EPS:
+            inv_dist = gs.qd_float(1.0) / dist
+            g_diff = g_diff + g_n * inv_dist
+            g_dist = g_dist - g_n.dot(normal_unit) * inv_dist
+        if dist_sq > gs.qd_float(0.0):
+            g_diff = g_diff + g_dist * (diff / dist)
+
+        g_pos_a = g_pos_a + g_diff
+        g_pos_b = -g_diff
+
+    return g_pos_a, g_pos_b
+
+
+@qd.func
+def _func_sphere_capsule_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    pos_a: qd.types.vector(3),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
+    g_norm: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_pen: float,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Adjoint of capsule_contact.func_sphere_capsule_contact."""
+    EPS = rigid_info.EPS[None]
+    sphere_radius = dyn_info.geoms.data[i_ga][0]
+    capsule_radius = dyn_info.geoms.data[i_gb][0]
+    capsule_half_length = gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][1]
+
+    local_z = gs.qd_vec3(0.0, 0.0, 1.0)
+    capsule_axis = gu.qd_transform_by_quat_fast(local_z, quat_b)
+    v1_b = pos_b - capsule_half_length * capsule_axis
+    v2_b = pos_b + capsule_half_length * capsule_axis
+    segment_vec = v2_b - v1_b
+    segment_length_sq = segment_vec.dot(segment_vec)
+
+    t_raw = gs.qd_float(0.5)
+    t = gs.qd_float(0.5)
+    if segment_length_sq > EPS:
+        t_raw = (pos_a - v1_b).dot(segment_vec) / segment_length_sq
+        t = qd.math.clamp(t_raw, gs.qd_float(0.0), gs.qd_float(1.0))
+
+    closest_point = v1_b + t * segment_vec
+    diff = pos_a - closest_point
+    dist_sq = diff.dot(diff)
+    combined_radius = sphere_radius + capsule_radius
+
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+
+    if dist_sq < combined_radius * combined_radius:
+        dist = qd.sqrt(dist_sq) if dist_sq > gs.qd_float(0.0) else gs.qd_float(0.0)
+        normal_unit = gs.qd_vec3(1.0, 0.0, 0.0)
+        if dist > EPS:
+            normal_unit = diff / dist
+        elif qd.abs(capsule_axis[0]) < gs.qd_float(0.9):
+            normal_unit = gu.qd_i_cross_vec(capsule_axis)
+        else:
+            normal_unit = gu.qd_j_cross_vec(capsule_axis)
+        pen = combined_radius - dist
+
+        g_pos_a = g_pos
+        g_pen_tot = g_pen + gs.qd_float(0.5) * g_pos.dot(normal_unit)
+        g_n = g_norm - (sphere_radius - gs.qd_float(0.5) * pen) * g_pos
+        g_dist = -g_pen_tot
+
+        g_diff = gs.qd_vec3(0.0, 0.0, 0.0)
+        g_capsule_axis = gs.qd_vec3(0.0, 0.0, 0.0)
+        if dist > EPS:
+            inv_dist = gs.qd_float(1.0) / dist
+            g_diff = g_diff + g_n * inv_dist
+            g_dist = g_dist - g_n.dot(normal_unit) * inv_dist
+        elif qd.abs(capsule_axis[0]) < gs.qd_float(0.9):
+            g_capsule_axis = g_capsule_axis + gs.qd_vec3(0.0, g_n[2], -g_n[1])
+        else:
+            g_capsule_axis = g_capsule_axis + gs.qd_vec3(-g_n[2], 0.0, g_n[0])
+
+        if dist_sq > gs.qd_float(0.0):
+            g_diff = g_diff + g_dist * (diff / dist)
+
+        g_pos_a = g_pos_a + g_diff
+        g_closest = -g_diff
+
+        g_v1_b = g_closest
+        g_seg = t * g_closest
+        g_t = g_closest.dot(segment_vec)
+
+        if segment_length_sq > EPS and t_raw > gs.qd_float(0.0) and t_raw < gs.qd_float(1.0):
+            inv_len_sq = gs.qd_float(1.0) / segment_length_sq
+            rel = pos_a - v1_b
+            g_rel = (g_t * inv_len_sq) * segment_vec
+            g_pos_a = g_pos_a + g_rel
+            g_v1_b = g_v1_b - g_rel
+            g_seg = g_seg + (g_t * inv_len_sq) * (rel - gs.qd_float(2.0) * t_raw * segment_vec)
+
+        g_v2_b = g_seg
+        g_v1_b = g_v1_b - g_seg
+
+        g_pos_b = g_v1_b + g_v2_b
+        g_capsule_axis = g_capsule_axis + capsule_half_length * (g_v2_b - g_v1_b)
+        g_quat_b = _func_transform_by_quat_fast_grad_quat(local_z, quat_b, g_capsule_axis)
+
+    return g_pos_a, g_pos_b, g_quat_b
+
+
+@qd.func
+def _func_sphere_box_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    pos_a: qd.types.vector(3),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
+    g_norm: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_pen: float,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Adjoint of box_contact.func_sphere_box_contact."""
+    EPS = rigid_info.EPS[None]
+    sphere_radius = dyn_info.geoms.data[i_ga][0]
+    box_half_size = gs.qd_vec3(
+        gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][0],
+        gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][1],
+        gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][2],
+    )
+
+    rel = pos_a - pos_b
+    quat_b_inv = gu.qd_inv_quat(quat_b)
+    center_local = gu.qd_transform_by_quat(rel, quat_b_inv)
+    point_local = gs.qd_vec3(
+        qd.math.clamp(center_local[0], -box_half_size[0], box_half_size[0]),
+        qd.math.clamp(center_local[1], -box_half_size[1], box_half_size[1]),
+        qd.math.clamp(center_local[2], -box_half_size[2], box_half_size[2]),
+    )
+    diff_local = center_local - point_local
+    dist_sq = diff_local.dot(diff_local)
+
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+
+    if dist_sq < sphere_radius * sphere_radius:
+        normal_local = gs.qd_vec3(1.0, 0.0, 0.0)
+        pen = gs.qd_float(0.0)
+        dist = gs.qd_float(0.0)
+        i_min = gs.qd_int(0)
+        if dist_sq > EPS:
+            dist = qd.sqrt(dist_sq)
+            normal_local = diff_local / dist
+            pen = sphere_radius - dist
+        else:
+            gaps = box_half_size - qd.abs(center_local)
+            sign_x = gs.qd_float(1.0) if center_local[0] >= gs.qd_float(0.0) else gs.qd_float(-1.0)
+            sign_y = gs.qd_float(1.0) if center_local[1] >= gs.qd_float(0.0) else gs.qd_float(-1.0)
+            sign_z = gs.qd_float(1.0) if center_local[2] >= gs.qd_float(0.0) else gs.qd_float(-1.0)
+            normal_local = gs.qd_vec3(sign_x, 0.0, 0.0)
+            gap_min = gaps[0]
+            i_min = 0
+            if gaps[1] < gap_min:
+                gap_min = gaps[1]
+                normal_local = gs.qd_vec3(0.0, sign_y, 0.0)
+                i_min = 1
+            if gaps[2] < gap_min:
+                gap_min = gaps[2]
+                normal_local = gs.qd_vec3(0.0, 0.0, sign_z)
+                i_min = 2
+            pen = sphere_radius + gap_min
+
+        normal_unit = gu.qd_transform_by_quat(normal_local, quat_b)
+
+        g_pos_a = g_pos
+        g_pen_tot = g_pen + gs.qd_float(0.5) * g_pos.dot(normal_unit)
+        g_n_unit = g_norm - (sphere_radius - gs.qd_float(0.5) * pen) * g_pos
+
+        g_n_local = gu.qd_inv_transform_by_quat(g_n_unit, quat_b)
+        g_quat_b = gu.qd_transform_by_quat_grad_quat(normal_local, quat_b, g_n_unit)
+
+        g_center_local = gs.qd_vec3(0.0, 0.0, 0.0)
+        if dist_sq > EPS:
+            inv_dist = gs.qd_float(1.0) / dist
+            g_dist = -g_pen_tot - g_n_local.dot(normal_local) * inv_dist
+            g_diff_local = g_n_local * inv_dist + g_dist * normal_local
+            for k in qd.static(range(3)):
+                if center_local[k] < -box_half_size[k] or center_local[k] > box_half_size[k]:
+                    g_center_local[k] = g_diff_local[k]
+        else:
+            for k in qd.static(range(3)):
+                if k == i_min:
+                    if center_local[k] > gs.qd_float(0.0):
+                        g_center_local[k] = -g_pen_tot
+                    elif center_local[k] < gs.qd_float(0.0):
+                        g_center_local[k] = g_pen_tot
+
+        g_rel = gu.qd_transform_by_quat(g_center_local, quat_b)
+        g_pos_a = g_pos_a + g_rel
+        g_pos_b = -g_rel
+        g_qb_inv = gu.qd_transform_by_quat_grad_quat(rel, quat_b_inv, g_center_local)
+        g_quat_b = g_quat_b + qd.Vector([g_qb_inv[0], -g_qb_inv[1], -g_qb_inv[2], -g_qb_inv[3]], dt=gs.qd_float)
+
+    return g_pos_a, g_pos_b, g_quat_b
+
+
+@qd.func
+def _func_capsule_capsule_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    pos_a: qd.types.vector(3),
+    quat_a: qd.types.vector(4),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
+    g_norm: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_pen: float,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Adjoint of capsule_contact.func_capsule_capsule_contact."""
+    EPS = rigid_info.EPS[None]
+    radius_a = dyn_info.geoms.data[i_ga][0]
+    half_length_a = gs.qd_float(0.5) * dyn_info.geoms.data[i_ga][1]
+    radius_b = dyn_info.geoms.data[i_gb][0]
+    half_length_b = gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][1]
+
+    local_z = gs.qd_vec3(0.0, 0.0, 1.0)
+    axis_a_unit = gu.qd_transform_by_quat_fast(local_z, quat_a)
+    axis_b_unit = gu.qd_transform_by_quat_fast(local_z, quat_b)
+
+    v1_a = pos_a - half_length_a * axis_a_unit
+    v2_a = pos_a + half_length_a * axis_a_unit
+    v1_b = pos_b - half_length_b * axis_b_unit
+    v2_b = pos_b + half_length_b * axis_b_unit
+
+    closest_a, closest_b = func_closest_points_on_segments(v1_a, v2_a, v1_b, v2_b, EPS)
+    diff = closest_a - closest_b
+    dist_sq = diff.dot(diff)
+    combined_radius = radius_a + radius_b
+
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_a = qd.Vector.zero(gs.qd_float, 4)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+
+    if dist_sq < combined_radius * combined_radius:
+        dist = qd.sqrt(dist_sq) if dist_sq > gs.qd_float(0.0) else gs.qd_float(0.0)
+        normal_unit = gs.qd_vec3(1.0, 0.0, 0.0)
+        normal_dir = axis_a_unit.cross(axis_b_unit)
+        normal_dir_len_sq = normal_dir.norm_sqr()
+        if dist > EPS:
+            normal_unit = diff / dist
+        elif normal_dir_len_sq > EPS:
+            normal_unit = normal_dir / qd.sqrt(normal_dir_len_sq)
+        elif qd.abs(axis_a_unit[0]) < gs.qd_float(0.9):
+            normal_unit = gu.qd_i_cross_vec(axis_a_unit)
+        else:
+            normal_unit = gu.qd_j_cross_vec(axis_a_unit)
+        pen = combined_radius - dist
+
+        g_closest_a = g_pos
+        g_closest_b = gs.qd_vec3(0.0, 0.0, 0.0)
+        g_pen_tot = g_pen + gs.qd_float(0.5) * g_pos.dot(normal_unit)
+        g_n = g_norm - (radius_a - gs.qd_float(0.5) * pen) * g_pos
+        g_dist = -g_pen_tot
+
+        g_diff = gs.qd_vec3(0.0, 0.0, 0.0)
+        g_axis_a = gs.qd_vec3(0.0, 0.0, 0.0)
+        g_axis_b = gs.qd_vec3(0.0, 0.0, 0.0)
+        if dist > EPS:
+            inv_dist = gs.qd_float(1.0) / dist
+            g_diff = g_diff + g_n * inv_dist
+            g_dist = g_dist - g_n.dot(normal_unit) * inv_dist
+        elif normal_dir_len_sq > EPS:
+            nd_norm = qd.sqrt(normal_dir_len_sq)
+            g_nd = (g_n - normal_unit * g_n.dot(normal_unit)) / nd_norm
+            g_axis_a = g_axis_a + axis_b_unit.cross(g_nd)
+            g_axis_b = g_axis_b + g_nd.cross(axis_a_unit)
+        elif qd.abs(axis_a_unit[0]) < gs.qd_float(0.9):
+            g_axis_a = g_axis_a + gs.qd_vec3(0.0, g_n[2], -g_n[1])
+        else:
+            g_axis_a = g_axis_a + gs.qd_vec3(-g_n[2], 0.0, g_n[0])
+
+        if dist_sq > gs.qd_float(0.0):
+            g_diff = g_diff + g_dist * (diff / dist)
+
+        g_closest_a = g_closest_a + g_diff
+        g_closest_b = g_closest_b - g_diff
+
+        g_v1_a, g_v2_a, g_v1_b, g_v2_b = _func_closest_points_on_segments_bw(
+            v1_a, v2_a, v1_b, v2_b, EPS, g_closest_a, g_closest_b
+        )
+
+        g_pos_a = g_v1_a + g_v2_a
+        g_axis_a = g_axis_a + half_length_a * (g_v2_a - g_v1_a)
+        g_pos_b = g_v1_b + g_v2_b
+        g_axis_b = g_axis_b + half_length_b * (g_v2_b - g_v1_b)
+
+        g_quat_a = _func_transform_by_quat_fast_grad_quat(local_z, quat_a, g_axis_a)
+        g_quat_b = _func_transform_by_quat_fast_grad_quat(local_z, quat_b, g_axis_b)
+
+    return g_pos_a, g_quat_a, g_pos_b, g_quat_b
+
+
+@qd.func
+def func_analytic_contact_bw(
+    i_ga: int,
+    i_gb: int,
+    pos_a: qd.types.vector(3),
+    quat_a: qd.types.vector(4),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
+    g_norm: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_pen: float,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+):
+    """Manual reverse of func_analytic_contact for all four analytic primitive pairs."""
+    is_analytic = True
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_a = qd.Vector.zero(gs.qd_float, 4)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+    type_a = dyn_info.geoms.type[i_ga]
+    type_b = dyn_info.geoms.type[i_gb]
+
+    if type_a == gs.GEOM_TYPE.CAPSULE and type_b == gs.GEOM_TYPE.CAPSULE:
+        g_pos_a, g_quat_a, g_pos_b, g_quat_b = _func_capsule_capsule_contact_bw(
+            i_ga, i_gb, pos_a, quat_a, pos_b, quat_b, g_norm, g_pos, g_pen, dyn_info, rigid_info
+        )
+    elif type_a == gs.GEOM_TYPE.SPHERE and type_b == gs.GEOM_TYPE.SPHERE:
+        g_pos_a, g_pos_b = _func_sphere_sphere_contact_bw(
+            i_ga, i_gb, pos_a, pos_b, g_norm, g_pos, g_pen, dyn_info, rigid_info
+        )
+    elif type_a == gs.GEOM_TYPE.SPHERE and type_b == gs.GEOM_TYPE.CAPSULE:
+        g_pos_a, g_pos_b, g_quat_b = _func_sphere_capsule_contact_bw(
+            i_ga, i_gb, pos_a, pos_b, quat_b, g_norm, g_pos, g_pen, dyn_info, rigid_info
+        )
+    elif type_a == gs.GEOM_TYPE.SPHERE and type_b == gs.GEOM_TYPE.BOX:
+        g_pos_a, g_pos_b, g_quat_b = _func_sphere_box_contact_bw(
+            i_ga, i_gb, pos_a, pos_b, quat_b, g_norm, g_pos, g_pen, dyn_info, rigid_info
+        )
+    else:
+        is_analytic = False
+
+    return is_analytic, g_pos_a, g_quat_a, g_pos_b, g_quat_b
+
+
+@qd.func
+def _func_perturbed_capsule_capsule_bw(
+    i_ga: int,
+    i_gb: int,
+    i_b: int,
+    i_c: int,
+    i_c0: int,
+    g_pos_out: qd.types.vector(3),
+    g_norm_out: qd.types.vector(3),
+    g_pen_out: float,
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    collider_info: ColliderInfo,
+    mpr_info: MPRInfo,
+    rigid_config: qd.template(),
+):
+    """Manual reverse of the perturbed capsule-capsule branch in kernel_narrowphase_diff_convex_vs_convex."""
+    EPS = rigid_info.EPS[None]
+    MC_PERTURBATION = collider_info.MC_PERTURBATION[None]
+    local_z = gs.qd_vec3(0.0, 0.0, 1.0)
+
+    pos_a = dyn_state.geoms.pos[i_ga, i_b]
+    quat_a = dyn_state.geoms.quat[i_ga, i_b]
+    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+    normal_0 = collider_state.contact_data.normal[i_c0, i_b]
+    contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
+    penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
+    i_det = collider_state.diff_contact_input.detection_idx[i_c, i_b]
+
+    # --- Forward Stage 1: func_contact_orthogonals ---
+    axis_1 = gs.qd_vec3(0.0, 0.0, 0.0)
+    axis_2 = gs.qd_vec3(0.0, 0.0, 0.0)
+    world_axis = gs.qd_vec3(0.0, 0.0, 0.0)
+    proj = gs.qd_vec3(0.0, 0.0, 0.0)
+    proj_norm = gs.qd_float(1.0)
+    axis_1_init = gs.qd_vec3(0.0, 0.0, 0.0)
+    is_a_ref = False
+    quat_g2i = qd.Vector.zero(gs.qd_float, 4)
+    quat_ref = qd.Vector.zero(gs.qd_float, 4)
+    q_in_raw = qd.Vector.zero(gs.qd_float, 4)
+    quat_inertial = qd.Vector.zero(gs.qd_float, 4)
+    rot_ortho = qd.Matrix.identity(gs.qd_float, 3)
+    n_local = gs.qd_vec3(0.0, 0.0, 0.0)
+    a1_loc = gs.qd_vec3(0.0, 0.0, 0.0)
+    a2_loc = gs.qd_vec3(0.0, 0.0, 0.0)
+    inv_sqrt2 = qd.sqrt(gs.qd_float(0.5))
+
+    if qd.static(rigid_config.enable_mujoco_compatibility):
+        if qd.abs(normal_0[1]) < gs.qd_float(0.5):
+            world_axis[1] = gs.qd_float(1.0)
+        else:
+            world_axis[2] = gs.qd_float(1.0)
+        proj = world_axis - normal_0.dot(world_axis) * normal_0
+        proj_norm = proj.norm()
+        axis_1_init = proj / proj_norm
+        axis_2 = normal_0.cross(axis_1_init)
+        axis_1 = axis_2.cross(normal_0)
+    else:
+        size_a = rigid_info.geoms_AABB0[i_ga, 7]
+        vol_a = size_a[0] * size_a[1] * size_a[2]
+        size_b = rigid_info.geoms_AABB0[i_gb, 7]
+        vol_b = size_b[0] * size_b[1] * size_b[2]
+        is_a_ref = vol_a < vol_b
+        i_g_ref = i_ga if is_a_ref else i_gb
+        i_l = dyn_info.geoms.link_idx[i_g_ref]
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        quat_g2i = gu.qd_transform_quat_by_quat(
+            dyn_info.links.inertial_quat[I_l], gu.qd_inv_quat(dyn_info.geoms.quat[i_g_ref])
+        )
+        quat_ref = quat_a if is_a_ref else quat_b
+        q_in_raw = gu.qd_quat_mul(quat_ref, quat_g2i)
+        quat_inertial = q_in_raw.normalized()
+        rot_ortho = gu.qd_quat_to_R(quat_inertial, EPS)
+        n_local = rot_ortho.transpose() @ normal_0
+        a1_loc, a2_loc = gu.qd_orthogonals(n_local)
+        axis_1 = inv_sqrt2 * (rot_ortho @ (a1_loc + a2_loc))
+        axis_2 = inv_sqrt2 * (rot_ortho @ (a2_loc - a1_loc))
+
+    # --- Forward Stage 2: func_perturb_geom_pair ---
+    rotvec = gs.qd_vec3(0.0, 0.0, 0.0)
+    if qd.static(rigid_config.enable_mujoco_compatibility):
+        i_axis = (i_det - 1) // 2
+        angle_sign = gs.qd_float(2 * ((i_det - 1) % 2) - 1)
+        axis_sel = axis_1 if i_axis == 0 else axis_2
+        rotvec = (angle_sign * MC_PERTURBATION) * axis_sel
+    else:
+        axis_sel = gs.qd_vec3(0.0, 0.0, 0.0)
+        if i_det == 1:
+            axis_sel = axis_1
+        elif i_det == 2:
+            axis_sel = -axis_1
+        elif i_det == 3:
+            axis_sel = axis_2
+        elif i_det == 4:
+            axis_sel = -axis_2
+        rotvec = MC_PERTURBATION * axis_sel
+
+    quat_rot = gu.qd_rotvec_to_quat(rotvec)
+    quat_rot_inv = gu.qd_inv_quat(quat_rot)
+    arm_a = contact_pos_0 - pos_a
+    pos_a_p = pos_a - (gu.qd_transform_by_quat(arm_a, quat_rot) - arm_a)
+    quat_a_p = gu.qd_transform_quat_by_quat(quat_a, quat_rot)
+    arm_b = contact_pos_0 - pos_b
+    pos_b_p = pos_b - (gu.qd_transform_by_quat(arm_b, quat_rot_inv) - arm_b)
+    quat_b_p = gu.qd_transform_quat_by_quat(quat_b, quat_rot_inv)
+
+    # --- Forward Stage 3: func_capsule_capsule_contact on perturbed poses ---
+    _, normal_p, contact_pos_p, pen_p = capsule_contact.func_capsule_capsule_contact(
+        i_ga, i_gb, pos_a_p, quat_a_p, pos_b_p, quat_b_p, dyn_info, rigid_info
+    )
+
+    # --- Forward Stage 4: func_recompute_perturbed_contact (capsule-capsule, has_no_portal=True) ---
+    R = gu.qd_quat_to_R(quat_rot, EPS)
+    R_inv = R.transpose()
+    wa_p = contact_pos_p - gs.qd_float(0.5) * pen_p * normal_p
+    wb_p = contact_pos_p + gs.qd_float(0.5) * pen_p * normal_p
+    da_p = wa_p - contact_pos_0
+    db_p = wb_p - contact_pos_0
+    wa = R_inv @ da_p + contact_pos_0
+    wb = R @ db_p + contact_pos_0
+    diff_w = wb - wa
+
+    tan_nb = R @ normal_p
+    tan_na = R_inv @ normal_p
+    slope_b = tan_nb.dot(normal_0)
+    slope_a = tan_na.dot(normal_0)
+    is_wb_anchor = slope_a > slope_b
+    tan_n = tan_na if is_wb_anchor else tan_nb
+    tan_slope = slope_a if is_wb_anchor else slope_b
+    has_depth_est = tan_slope >= qd.cos(gs.qd_float(2.0) * MC_PERTURBATION)
+
+    contact_normal = normal_0
+    depth_pre = gs.qd_float(0.0)
+    cpos_pre = gs.qd_vec3(0.0, 0.0, 0.0)
+    if has_depth_est:
+        depth_pre = tan_n.dot(diff_w) / tan_slope
+        cpos_pre = wa + gs.qd_float(0.5) * depth_pre * normal_0
+        if is_wb_anchor:
+            cpos_pre = wb - gs.qd_float(0.5) * depth_pre * normal_0
+    else:
+        contact_normal = normal_p
+        depth_pre = contact_normal.dot(diff_w)
+        cpos_pre = gs.qd_float(0.5) * (wa + wb)
+
+    # --- Forward Stage 5: func_apply_smooth_refinement (capsule-capsule) ---
+    r_a = dyn_info.geoms.data[i_ga][0]
+    hl_a = gs.qd_float(0.5) * dyn_info.geoms.data[i_ga][1]
+    r_b = dyn_info.geoms.data[i_gb][0]
+    hl_b = gs.qd_float(0.5) * dyn_info.geoms.data[i_gb][1]
+    sa_in = cpos_pre - gs.qd_float(0.5) * depth_pre * contact_normal
+    sb_in = cpos_pre + gs.qd_float(0.5) * depth_pre * contact_normal
+    ax_a = gu.qd_transform_by_quat_fast(local_z, quat_a)
+    ax_b = gu.qd_transform_by_quat_fast(local_z, quat_b)
+    ta_raw = (sa_in - pos_a).dot(ax_a)
+    ta = qd.math.clamp(ta_raw, -hl_a, hl_a)
+    sa = pos_a + ta * ax_a - r_a * contact_normal
+    tb_raw = (sb_in - pos_b).dot(ax_b)
+    tb = qd.math.clamp(tb_raw, -hl_b, hl_b)
+    sb = pos_b + tb * ax_b + r_b * contact_normal
+    depth_ref = contact_normal.dot(sb - sa)
+
+    depth_mid = depth_pre
+    cpos_mid = cpos_pre
+    if qd.static(not rigid_config.enable_mujoco_compatibility):
+        depth_mid = qd.select(depth_pre < gs.qd_float(0.0), depth_ref, qd.max(depth_ref, gs.qd_float(0.0)))
+        cpos_mid = gs.qd_float(0.5) * (sa + sb)
+
+    # --- Forward Stage 6: move towards contact 0 & clamp depth >= 0 ---
+    geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
+    depth_noise = qd.max(EPS * geom_pair_scale, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
+    is_moved = has_depth_est and depth_mid < gs.qd_float(0.0) and (penetration_0 - depth_mid) > depth_noise
+
+    # ==================== Reverse Pass ====================
+    g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_a = qd.Vector.zero(gs.qd_float, 4)
+    g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+    g_norm_0 = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_cpos_0 = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_pen_0 = gs.qd_float(0.0)
+
+    # Reverse Stage 6
+    g_depth_mid = g_pen_out if depth_mid > gs.qd_float(0.0) else gs.qd_float(0.0)
+    g_cpos_mid = g_pos_out
+    if is_moved:
+        denom = depth_mid - penetration_0
+        alpha = depth_mid / denom
+        g_cpos_mid = (gs.qd_float(1.0) - alpha) * g_pos_out
+        g_cpos_0 = g_cpos_0 + alpha * g_pos_out
+        g_alpha = g_pos_out.dot(contact_pos_0 - cpos_mid)
+        inv_denom_sq = gs.qd_float(1.0) / (denom * denom)
+        g_depth_mid = g_depth_mid - g_alpha * penetration_0 * inv_denom_sq
+        g_pen_0 = g_pen_0 + g_alpha * depth_mid * inv_denom_sq
+    g_cnorm = g_norm_out
+
+    # Reverse Stage 5
+    g_cpos_pre = g_cpos_mid
+    g_depth_pre = g_depth_mid
+    if qd.static(not rigid_config.enable_mujoco_compatibility):
+        g_sa = gs.qd_float(0.5) * g_cpos_mid
+        g_sb = gs.qd_float(0.5) * g_cpos_mid
+        g_depth_ref = (
+            g_depth_mid if (depth_pre < gs.qd_float(0.0) or depth_ref > gs.qd_float(0.0)) else gs.qd_float(0.0)
+        )
+        g_cnorm = g_cnorm + g_depth_ref * (sb - sa)
+        g_sb = g_sb + g_depth_ref * contact_normal
+        g_sa = g_sa - g_depth_ref * contact_normal
+
+        g_pos_a = g_pos_a + g_sa
+        g_ax_a = ta * g_sa
+        g_ta = g_sa.dot(ax_a)
+        g_cnorm = g_cnorm - r_a * g_sa
+
+        g_pos_b = g_pos_b + g_sb
+        g_ax_b = tb * g_sb
+        g_tb = g_sb.dot(ax_b)
+        g_cnorm = g_cnorm + r_b * g_sb
+
+        g_sa_in = gs.qd_vec3(0.0, 0.0, 0.0)
+        if ta_raw > -hl_a and ta_raw < hl_a:
+            g_sa_in = g_ta * ax_a
+            g_pos_a = g_pos_a - g_ta * ax_a
+            g_ax_a = g_ax_a + g_ta * (sa_in - pos_a)
+
+        g_sb_in = gs.qd_vec3(0.0, 0.0, 0.0)
+        if tb_raw > -hl_b and tb_raw < hl_b:
+            g_sb_in = g_tb * ax_b
+            g_pos_b = g_pos_b - g_tb * ax_b
+            g_ax_b = g_ax_b + g_tb * (sb_in - pos_b)
+
+        g_quat_a = g_quat_a + _func_transform_by_quat_fast_grad_quat(local_z, quat_a, g_ax_a)
+        g_quat_b = g_quat_b + _func_transform_by_quat_fast_grad_quat(local_z, quat_b, g_ax_b)
+
+        g_cpos_pre = g_sa_in + g_sb_in
+        g_depth_pre = gs.qd_float(0.5) * (g_sb_in - g_sa_in).dot(contact_normal)
+        g_cnorm = g_cnorm + gs.qd_float(0.5) * depth_pre * (g_sb_in - g_sa_in)
+
+    # Reverse Stage 4
+    g_wa = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_wb = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_normal_p = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_R = qd.Matrix.zero(gs.qd_float, 3, 3)
+
+    if has_depth_est:
+        g_norm_0 = g_norm_0 + g_cnorm
+        if is_wb_anchor:
+            g_wb = g_wb + g_cpos_pre
+            g_depth_pre = g_depth_pre - gs.qd_float(0.5) * g_cpos_pre.dot(normal_0)
+            g_norm_0 = g_norm_0 - gs.qd_float(0.5) * depth_pre * g_cpos_pre
+        else:
+            g_wa = g_wa + g_cpos_pre
+            g_depth_pre = g_depth_pre + gs.qd_float(0.5) * g_cpos_pre.dot(normal_0)
+            g_norm_0 = g_norm_0 + gs.qd_float(0.5) * depth_pre * g_cpos_pre
+        inv_slope = gs.qd_float(1.0) / tan_slope
+        g_tan_n = (g_depth_pre * inv_slope) * diff_w
+        g_diff_w = (g_depth_pre * inv_slope) * tan_n
+        g_tan_slope = -g_depth_pre * depth_pre * inv_slope
+        g_wb = g_wb + g_diff_w
+        g_wa = g_wa - g_diff_w
+
+        g_tan_n = g_tan_n + g_tan_slope * normal_0
+        g_norm_0 = g_norm_0 + g_tan_slope * tan_n
+
+        if is_wb_anchor:
+            g_R = g_R + normal_p.outer_product(g_tan_n)
+            g_normal_p = g_normal_p + R @ g_tan_n
+        else:
+            g_R = g_R + g_tan_n.outer_product(normal_p)
+            g_normal_p = g_normal_p + R_inv @ g_tan_n
+    else:
+        g_wa = g_wa + gs.qd_float(0.5) * g_cpos_pre
+        g_wb = g_wb + gs.qd_float(0.5) * g_cpos_pre
+        g_cnorm = g_cnorm + g_depth_pre * diff_w
+        g_wb = g_wb + g_depth_pre * contact_normal
+        g_wa = g_wa - g_depth_pre * contact_normal
+        g_normal_p = g_normal_p + g_cnorm
+
+    g_R = g_R + da_p.outer_product(g_wa) + g_wb.outer_product(db_p)
+    g_wa_p = R @ g_wa
+    g_wb_p = R_inv @ g_wb
+    g_cpos_0 = g_cpos_0 + (g_wa - g_wa_p) + (g_wb - g_wb_p)
+
+    g_cpos_p = g_wa_p + g_wb_p
+    g_pen_p = gs.qd_float(0.5) * (g_wb_p - g_wa_p).dot(normal_p)
+    g_normal_p = g_normal_p + gs.qd_float(0.5) * pen_p * (g_wb_p - g_wa_p)
+
+    g_quat_rot = _func_quat_to_R_grad_quat(quat_rot, EPS, g_R)
+
+    # Reverse Stage 3
+    g_pos_a_p, g_quat_a_p, g_pos_b_p, g_quat_b_p = _func_capsule_capsule_contact_bw(
+        i_ga, i_gb, pos_a_p, quat_a_p, pos_b_p, quat_b_p, g_normal_p, g_cpos_p, g_pen_p, dyn_info, rigid_info
+    )
+
+    # Reverse Stage 2
+    g_pa_rf, g_qa_rf, g_c0_a, g_qr_a = _func_rotate_frame_bw(
+        pos_a, quat_a, contact_pos_0, quat_rot, g_pos_a_p, g_quat_a_p
+    )
+    g_pb_rf, g_qb_rf, g_c0_b, g_qri_b = _func_rotate_frame_bw(
+        pos_b, quat_b, contact_pos_0, quat_rot_inv, g_pos_b_p, g_quat_b_p
+    )
+    g_pos_a = g_pos_a + g_pa_rf
+    g_quat_a = g_quat_a + g_qa_rf
+    g_pos_b = g_pos_b + g_pb_rf
+    g_quat_b = g_quat_b + g_qb_rf
+    g_cpos_0 = g_cpos_0 + g_c0_a + g_c0_b
+    g_quat_rot = g_quat_rot + g_qr_a + qd.Vector([g_qri_b[0], -g_qri_b[1], -g_qri_b[2], -g_qri_b[3]], dt=gs.qd_float)
+
+    g_rotvec = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, g_quat_rot)
+    g_axis_1 = gs.qd_vec3(0.0, 0.0, 0.0)
+    g_axis_2 = gs.qd_vec3(0.0, 0.0, 0.0)
+    if qd.static(rigid_config.enable_mujoco_compatibility):
+        i_axis = (i_det - 1) // 2
+        angle_sign = gs.qd_float(2 * ((i_det - 1) % 2) - 1)
+        g_axis_sel = (angle_sign * MC_PERTURBATION) * g_rotvec
+        if i_axis == 0:
+            g_axis_1 = g_axis_sel
+        else:
+            g_axis_2 = g_axis_sel
+    else:
+        g_axis_sel = MC_PERTURBATION * g_rotvec
+        if i_det == 1:
+            g_axis_1 = g_axis_sel
+        elif i_det == 2:
+            g_axis_1 = -g_axis_sel
+        elif i_det == 3:
+            g_axis_2 = g_axis_sel
+        elif i_det == 4:
+            g_axis_2 = -g_axis_sel
+
+    # Reverse Stage 1
+    if qd.static(rigid_config.enable_mujoco_compatibility):
+        g_axis_2 = g_axis_2 + normal_0.cross(g_axis_1)
+        g_norm_0 = g_norm_0 + g_axis_1.cross(axis_2)
+        g_norm_0 = g_norm_0 + axis_1_init.cross(g_axis_2)
+        g_a1_init = g_axis_2.cross(normal_0)
+        g_proj = (g_a1_init - axis_1_init * axis_1_init.dot(g_a1_init)) / proj_norm
+        g_norm_0 = g_norm_0 - g_proj.dot(normal_0) * world_axis - normal_0.dot(world_axis) * g_proj
+    else:
+        g_s1 = inv_sqrt2 * g_axis_1
+        g_s2 = inv_sqrt2 * g_axis_2
+        v1_loc = a1_loc + a2_loc
+        v2_loc = a2_loc - a1_loc
+        g_rot_o = g_s1.outer_product(v1_loc) + g_s2.outer_product(v2_loc)
+        g_v1_loc = rot_ortho.transpose() @ g_s1
+        g_v2_loc = rot_ortho.transpose() @ g_s2
+        g_a1_loc = g_v1_loc - g_v2_loc
+        g_a2_loc = g_v1_loc + g_v2_loc
+        g_n_local = _func_orthogonals_grad(n_local, g_a1_loc, g_a2_loc)
+        g_rot_o = g_rot_o + normal_0.outer_product(g_n_local)
+        g_norm_0 = g_norm_0 + rot_ortho @ g_n_local
+        g_qi = _func_quat_to_R_grad_quat(quat_inertial, EPS, g_rot_o)
+        g_q_in_raw = (g_qi - quat_inertial * quat_inertial.dot(g_qi)) / q_in_raw.norm()
+        g_quat_ref = gu.qd_quat_mul_grad_lhs(quat_ref, quat_g2i, g_q_in_raw)
+        if is_a_ref:
+            g_quat_a = g_quat_a + g_quat_ref
+        else:
+            g_quat_b = g_quat_b + g_quat_ref
+
+    return g_pos_a, g_quat_a, g_pos_b, g_quat_b, g_norm_0, g_cpos_0, g_pen_0
+
+
+@qd.kernel(fastcache=True)
+def kernel_manual_narrowphase_diff_bw(
+    dyn_state: DynState,
+    collider_state: ColliderState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    collider_info: ColliderInfo,
+    mpr_info: MPRInfo,
+    rigid_config: qd.template(),
+):
+    """Two-phase manual reverse of kernel_narrowphase_diff_convex_vs_convex with zero extra struct fields.
+
+    Phase A reverses non-reference (perturbed / moved) contacts i_c != ref_idx[i_c, i_b] and accumulates their
+    dependencies into the reference contact's contact_data.*.grad or diff_contact_input.penetration_ref.grad.
+    Phase B then reverses reference contacts i_c == ref_idx[i_c, i_b] and consumes all remaining contact adjoints.
+    Both phases clear every consumed contact_data.{pos, normal, penetration}.grad and penetration_ref.grad entry.
+    """
+    N_LANES = qd.static(1 if rigid_config.backend == gs.cpu else 32)
+    B = collider_state.active_links_idx.shape[1]
+
+    # Phase A: non-reference contacts (i_c != i_c0)
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_contacts = collider_state.n_contacts[i_b]
+        n_chunks = (n_contacts + N_LANES - 1) // N_LANES
+        for i_chunk_ in range(n_chunks):
+            i_c = i_chunk_ * N_LANES + i_lane
+            if i_c < n_contacts:
+                i_c0 = collider_state.diff_contact_input.ref_idx[i_c, i_b]
+                if i_c != i_c0:
+                    g_pos = collider_state.contact_data.pos.grad[i_c, i_b]
+                    g_norm = collider_state.contact_data.normal.grad[i_c, i_b]
+                    g_pen = collider_state.contact_data.penetration.grad[i_c, i_b]
+
+                    collider_state.contact_data.pos.grad[i_c, i_b] = gs.qd_vec3(0.0, 0.0, 0.0)
+                    collider_state.contact_data.normal.grad[i_c, i_b] = gs.qd_vec3(0.0, 0.0, 0.0)
+                    collider_state.contact_data.penetration.grad[i_c, i_b] = gs.qd_float(0.0)
+                    collider_state.diff_contact_input.penetration_ref.grad[i_c, i_b] = gs.qd_float(0.0)
+
+                    if (
+                        g_pos.norm_sqr() > gs.qd_float(0.0)
+                        or g_norm.norm_sqr() > gs.qd_float(0.0)
+                        or g_pen != gs.qd_float(0.0)
+                    ):
+                        i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
+                        i_gb = collider_state.diff_contact_input.geom_b_idx[i_c, i_b]
+                        type_a = dyn_info.geoms.type[i_ga]
+                        type_b = dyn_info.geoms.type[i_gb]
+
+                        g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+                        g_quat_a = qd.Vector.zero(gs.qd_float, 4)
+                        g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+                        g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+
+                        if type_a == gs.GEOM_TYPE.CAPSULE and type_b == gs.GEOM_TYPE.CAPSULE:
+                            g_pos_a, g_quat_a, g_pos_b, g_quat_b, g_norm_0, g_cpos_0, g_pen_0 = (
+                                _func_perturbed_capsule_capsule_bw(
+                                    i_ga,
+                                    i_gb,
+                                    i_b,
+                                    i_c,
+                                    i_c0,
+                                    g_pos,
+                                    g_norm,
+                                    g_pen,
+                                    dyn_state,
+                                    collider_state,
+                                    dyn_info,
+                                    rigid_info,
+                                    collider_info,
+                                    mpr_info,
+                                    rigid_config,
+                                )
+                            )
+                            qd.atomic_add(collider_state.contact_data.normal.grad[i_c0, i_b], g_norm_0)
+                            qd.atomic_add(collider_state.contact_data.pos.grad[i_c0, i_b], g_cpos_0)
+                            qd.atomic_add(collider_state.contact_data.penetration.grad[i_c0, i_b], g_pen_0)
+                        elif type_a == gs.GEOM_TYPE.PLANE:
+                            cpos_raw, _, pen_raw, _ = diff_gjk.func_differentiable_plane_contact(
+                                i_ga, i_gb, i_b, i_c, dyn_state, collider_state.diff_contact_input, dyn_info
+                            )
+                            cpos_0 = collider_state.contact_data.pos[i_c0, i_b]
+                            pen_0 = collider_state.contact_data.penetration[i_c0, i_b]
+                            denom = pen_raw - pen_0
+                            alpha = pen_raw / denom
+                            inv_denom_sq = gs.qd_float(1.0) / (denom * denom)
+                            g_alpha = g_pos.dot(cpos_0 - cpos_raw)
+                            g_cpos_raw = (gs.qd_float(1.0) - alpha) * g_pos
+                            g_pen_raw = -g_alpha * pen_0 * inv_denom_sq
+                            qd.atomic_add(collider_state.contact_data.pos.grad[i_c0, i_b], alpha * g_pos)
+                            qd.atomic_add(
+                                collider_state.contact_data.penetration.grad[i_c0, i_b],
+                                g_alpha * pen_raw * inv_denom_sq,
+                            )
+                            g_pos_a, g_quat_a, g_pos_b, g_quat_b = diff_gjk.func_differentiable_plane_contact_bw(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                i_c,
+                                g_cpos_raw,
+                                g_norm,
+                                g_pen_raw,
+                                dyn_state,
+                                collider_state.diff_contact_input,
+                                dyn_info,
+                                rigid_info,
+                            )
+                        else:
+                            penetration_ref = collider_state.diff_contact_input.penetration_ref[i_c0, i_b]
+                            g_pos_a, g_quat_a, g_pos_b, g_quat_b, g_pen_ref_out = (
+                                diff_gjk.func_differentiable_contact_bw(
+                                    i_ga,
+                                    i_gb,
+                                    i_b,
+                                    i_c,
+                                    penetration_ref,
+                                    g_pos,
+                                    g_norm,
+                                    g_pen,
+                                    gs.qd_float(0.0),
+                                    dyn_state,
+                                    collider_state.diff_contact_input,
+                                    collider_info,
+                                )
+                            )
+                            if g_pen_ref_out != gs.qd_float(0.0):
+                                qd.atomic_add(
+                                    collider_state.diff_contact_input.penetration_ref.grad[i_c0, i_b], g_pen_ref_out
+                                )
+
+                        qd.atomic_add(dyn_state.geoms.pos.grad[i_ga, i_b], g_pos_a)
+                        qd.atomic_add(dyn_state.geoms.quat.grad[i_ga, i_b], g_quat_a)
+                        qd.atomic_add(dyn_state.geoms.pos.grad[i_gb, i_b], g_pos_b)
+                        qd.atomic_add(dyn_state.geoms.quat.grad[i_gb, i_b], g_quat_b)
+
+    # Phase B: reference contacts (i_c == i_c0)
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_b, i_lane in qd.ndrange(B, N_LANES):
+        n_contacts = collider_state.n_contacts[i_b]
+        n_chunks = (n_contacts + N_LANES - 1) // N_LANES
+        for i_chunk_ in range(n_chunks):
+            i_c = i_chunk_ * N_LANES + i_lane
+            if i_c < n_contacts:
+                i_c0 = collider_state.diff_contact_input.ref_idx[i_c, i_b]
+                if i_c == i_c0:
+                    g_pos = collider_state.contact_data.pos.grad[i_c, i_b]
+                    g_norm = collider_state.contact_data.normal.grad[i_c, i_b]
+                    g_pen = collider_state.contact_data.penetration.grad[i_c, i_b]
+                    g_pen_ref = collider_state.diff_contact_input.penetration_ref.grad[i_c, i_b]
+
+                    collider_state.contact_data.pos.grad[i_c, i_b] = gs.qd_vec3(0.0, 0.0, 0.0)
+                    collider_state.contact_data.normal.grad[i_c, i_b] = gs.qd_vec3(0.0, 0.0, 0.0)
+                    collider_state.contact_data.penetration.grad[i_c, i_b] = gs.qd_float(0.0)
+                    collider_state.diff_contact_input.penetration_ref.grad[i_c, i_b] = gs.qd_float(0.0)
+
+                    if (
+                        g_pos.norm_sqr() > gs.qd_float(0.0)
+                        or g_norm.norm_sqr() > gs.qd_float(0.0)
+                        or g_pen != gs.qd_float(0.0)
+                        or g_pen_ref != gs.qd_float(0.0)
+                    ):
+                        i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
+                        i_gb = collider_state.diff_contact_input.geom_b_idx[i_c, i_b]
+
+                        g_pos_a = gs.qd_vec3(0.0, 0.0, 0.0)
+                        g_quat_a = qd.Vector.zero(gs.qd_float, 4)
+                        g_pos_b = gs.qd_vec3(0.0, 0.0, 0.0)
+                        g_quat_b = qd.Vector.zero(gs.qd_float, 4)
+
+                        if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
+                            g_pos_a, g_quat_a, g_pos_b, g_quat_b = diff_gjk.func_differentiable_plane_contact_bw(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                i_c,
+                                g_pos,
+                                g_norm,
+                                g_pen + g_pen_ref,
+                                dyn_state,
+                                collider_state.diff_contact_input,
+                                dyn_info,
+                                rigid_info,
+                            )
+                        else:
+                            is_analytic, g_pos_a, g_quat_a, g_pos_b, g_quat_b = func_analytic_contact_bw(
+                                i_ga,
+                                i_gb,
+                                dyn_state.geoms.pos[i_ga, i_b],
+                                dyn_state.geoms.quat[i_ga, i_b],
+                                dyn_state.geoms.pos[i_gb, i_b],
+                                dyn_state.geoms.quat[i_gb, i_b],
+                                g_norm,
+                                g_pos,
+                                g_pen + g_pen_ref,
+                                dyn_info,
+                                rigid_info,
+                            )
+                            if not is_analytic:
+                                g_pos_a, g_quat_a, g_pos_b, g_quat_b, _ = diff_gjk.func_differentiable_contact_bw(
+                                    i_ga,
+                                    i_gb,
+                                    i_b,
+                                    i_c,
+                                    gs.qd_float(-1.0),
+                                    g_pos,
+                                    g_norm,
+                                    g_pen,
+                                    g_pen_ref,
+                                    dyn_state,
+                                    collider_state.diff_contact_input,
+                                    collider_info,
+                                )
+
+                        qd.atomic_add(dyn_state.geoms.pos.grad[i_ga, i_b], g_pos_a)
+                        qd.atomic_add(dyn_state.geoms.quat.grad[i_ga, i_b], g_quat_a)
+                        qd.atomic_add(dyn_state.geoms.pos.grad[i_gb, i_b], g_pos_b)
+                        qd.atomic_add(dyn_state.geoms.quat.grad[i_gb, i_b], g_quat_b)
+
+
+@qd.func
 def func_narrowphase_convex_specializations(
     envs_mask: qd.template(),
     dyn_state: DynState,

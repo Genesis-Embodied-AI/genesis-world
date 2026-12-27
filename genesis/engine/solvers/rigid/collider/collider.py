@@ -68,7 +68,7 @@ from .narrowphase import (
     func_narrowphase_convex_specializations,
     func_narrowphase_convex_vs_convex,
     func_narrowphase_multicontact,
-    kernel_narrowphase_diff_convex_vs_convex,
+    kernel_manual_narrowphase_diff_bw,
 )
 from .nonconvex import func_narrowphase_nonconvex_vs_nonterrain
 from .support_field import SupportFieldInfo
@@ -1717,24 +1717,18 @@ def reverse_detection(
     """
     Reverse a detection of the collisions, from the contacts it left, through the differentiable narrow phase.
 
-    The narrow phase recomputes each contact from the geom poses and the inputs the detection saved for it, which its
-    autodiff reverses in place of the detection itself (see kernel_narrowphase_diff_convex_vs_convex). Autodiff clears
-    the adjoint of every contact it recomputes once consumed, so that those of the substep before start from zero.
+    The manual reverse kernel propagates contact adjoints back to geom poses in two phases (non-reference perturbed /
+    moved contacts first, then reference contacts) and clears every consumed contact adjoint so that those of the
+    substep before start from zero (see kernel_manual_narrowphase_diff_bw).
     """
-    kernel_narrowphase_diff_convex_vs_convex.grad(
+    kernel_manual_narrowphase_diff_bw(
         dyn_state,
         collider_state,
-        mpr_state,
-        gjk_state,
-        collider_state.diff_contact_input,
         dyn_info,
         rigid_info,
         collider_info,
         mpr_info,
-        gjk_info,
         rigid_config,
-        collider_config,
-        errno,
     )
 
 
