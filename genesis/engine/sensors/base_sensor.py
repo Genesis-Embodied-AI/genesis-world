@@ -14,6 +14,7 @@ import typing_extensions
 import quadrants as qd
 
 import genesis as gs
+from genesis.engine.attachment import Anchor, group_links_by_solver
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
@@ -53,10 +54,8 @@ from genesis.utils.ring_buffer import RingCursor, TensorRingBuffer
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import RigidSolver
-    from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.states.solvers import SystemCheckpoint
     from genesis.recorders.base_recorder import Recorder, RecorderOptions
 
@@ -821,58 +820,15 @@ class SharedSensorContext(ABC):
 
 
 @dataclass
-class SensorAnchor(ABC):
-    """Describe what a sensor is attached to, so a scene recreated from its description can re-attach it.
-
-    Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
-    ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
-    """
-
-    @abstractmethod
-    def resolve(self, scene: "Scene") -> Any:
-        """Return the runtime anchor object in ``scene`` that this description names."""
-
-    @staticmethod
-    def from_target(anchor: "Entity | KinematicLink | None") -> "SensorAnchor | None":
-        """Build the serializable ``SensorAnchor`` for a runtime anchor target."""
-        if anchor is None:
-            return None
-        if isinstance(anchor, Entity):
-            return EntityAnchor(entity_name=anchor.name)
-        return LinkAnchor(entity_name=anchor.entity.name, link_idx_local=anchor.idx_local)
-
-
-@dataclass
-class EntityAnchor(SensorAnchor):
-    """Attach a sensor to an entity as a whole, identified by its scene name."""
-
-    entity_name: str
-
-    def resolve(self, scene: "Scene") -> Entity:
-        return scene.get_entity(name=self.entity_name)
-
-
-@dataclass
-class LinkAnchor(SensorAnchor):
-    """Attach a sensor to one link of a kinematic entity, identified by entity name and local link index."""
-
-    entity_name: str
-    link_idx_local: int
-
-    def resolve(self, scene: "Scene") -> "KinematicLink":
-        return scene.get_entity(name=self.entity_name).links[self.link_idx_local]
-
-
-@dataclass
 class SensorDescription:
     """Describe one sensor as it was added to a scene: its options and what it is attached to.
 
-    ``anchor`` is None for a static sensor, or a ``SensorAnchor`` describing the entity, link, or other scene target
+    ``anchor`` is None for a static sensor, or an ``Anchor`` describing the entity, link, or other scene target
     the sensor is attached to.
     """
 
     options: SensorOptions
-    anchor: SensorAnchor | None = None
+    anchor: Anchor | None = None
 
 
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
@@ -947,7 +903,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         self._idx_local: int = self._array.n_sensors
         self._desc: SensorDescription = SensorDescription(
             options=self._options,
-            anchor=SensorAnchor.from_target(anchor),
+            anchor=Anchor.from_target(anchor),
         )
 
     @property
@@ -1705,20 +1661,13 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         self._check_envs_idx(envs_idx)
         self._fill_caches(envs_idx, self._reset_value)
 
-    def _sanitize_envs_idx(self, envs_idx: IndexType | None) -> torch.Tensor:
-        """Sanitize an environment selection into a 1-D device index tensor without reaching up to the simulator."""
-        if envs_idx is None:
-            return self._envs_idx
-        self._check_envs_idx(envs_idx)
-        return sanitize_index(envs_idx, -1, self.n_envs_, 0, "envs_idx")
-
     def _fill_qd_field(self, target: qd.Tensor, envs_idx: IndexType | None, value: float | torch.Tensor) -> None:
         """Fill a per-environment Quadrants field through its zero-copy view or a kernel."""
         if gs.use_zerocopy:
             view = qd_to_torch(target, transpose=True, copy=False)
             assign_indexed_tensor(view, indices_to_mask(envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_field_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1730,7 +1679,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             view = qd_to_torch(target, transpose=True, copy=False).transpose(0, 1)
             assign_indexed_tensor(view, indices_to_mask(None, envs_idx), value)
             return
-        envs_idx_san = self._sanitize_envs_idx(envs_idx)
+        envs_idx_san = self.sanitize_envs_idx(envs_idx)
         if isinstance(value, torch.Tensor):
             _kernel_fill_ring_per_elem(envs_idx_san, value.contiguous(), target)
         else:
@@ -1906,7 +1855,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
             items_idx_san = torch.tensor([idx % n_items], dtype=gs.tc_int, device=gs.device)
         else:
             items_idx_san = sanitize_index(items_idx, -1, n_items, 0, "sensors_idx")
-        return items_idx_san, self._sanitize_envs_idx(envs_idx), is_scalar_item
+        return items_idx_san, self.sanitize_envs_idx(envs_idx), is_scalar_item
 
     @staticmethod
     def _write_torch_field(
@@ -2055,14 +2004,6 @@ def func_sensor_link_vel(i_l: int, i_b: int, pos: qd.types.vector(3), links_stat
     return vel, ang
 
 
-class _SolverLinkGroup(NamedTuple):
-    """Sensors attached to one kinematic solver: solver-local link indices and sensor indices in the array."""
-
-    solver: "KinematicSolver"
-    links_idx: torch.Tensor
-    sensor_cols: torch.Tensor
-
-
 class LinkAttachedSensorArrayMixin:
     """Array of sensors attached to a link, holding their attachment links and pose offsets per environment."""
 
@@ -2136,21 +2077,7 @@ class KinematicSensorArrayMixin(LinkAttachedSensorArrayMixin):
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        groups: dict["KinematicSolver", tuple[list[int], list[int]]] = {}
-        for i_s, sensor in enumerate(self._sensors):
-            link = sensor.link
-            if link is not None:
-                links_idx, sensor_cols = groups.setdefault(link.entity.solver, ([], []))
-                links_idx.append(sensor.link_idx)
-                sensor_cols.append(i_s)
-        self.solver_groups = [
-            _SolverLinkGroup(
-                solver=solver,
-                links_idx=torch.tensor(links_idx, dtype=gs.tc_int, device=gs.device),
-                sensor_cols=torch.tensor(sensor_cols, dtype=gs.tc_int, device=gs.device),
-            )
-            for solver, (links_idx, sensor_cols) in groups.items()
-        ]
+        self.solver_groups = group_links_by_solver([sensor.link for sensor in self._sensors])
 
 
 class RigidSensorArrayMixin(LinkAttachedSensorArrayMixin):

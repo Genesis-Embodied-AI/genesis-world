@@ -15,8 +15,9 @@ import torch
 import trimesh
 
 import genesis as gs
+from genesis.engine.attachment import EntityAnchor, LinkAnchor
 from genesis.engine.scene import SCENE_FORMAT, description_digest
-from genesis.engine.sensors.base_sensor import EntityAnchor, FieldSpec, LinkAnchor, Sensor, SensorArray
+from genesis.engine.sensors.base_sensor import FieldSpec, Sensor, SensorArray
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.assets import get_asset_path
@@ -79,6 +80,12 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
         ),
         material=gs.materials.Rigid() if requires_grad else gs.materials.Kinematic(),
     )
+    light = scene.add_light(
+        gs.lights.PointLight(
+            dimmer=0.25,
+        ),
+    )
+    scene.entities[1].base_link.attach_light(light, pos=(0.0, 0.0, 0.2))
     return scene
 
 
@@ -98,14 +105,16 @@ def test_export_and_load(
         show_viewer=show_viewer,
     )
     light = scene.add_light(
-        gs.lights.DirectionalLight(),
+        gs.lights.DirectionalLight(
+            color=gs.lights.Kelvin(2700.0),
+            dimmer=0.25,
+        ),
     )
-    light.set_dimmer(0.5, envs_idx=slice(np.int64(1), None) if n_envs else None)
-    light.set_color(gs.lights.Kelvin(2700.0), envs_idx=1 if n_envs else None)
     scene.add_light(
         gs.lights.AreaLight(
             intensity=gs.lights.Lumen(100.0),
-            pos=(0.0, 0.0, 2.0),
+            pos=(0.5, 0.0, 1.0),
+            quat=(0.0, 1.0, 0.0, 0.0),
             shape=gs.lights.Disc(
                 radii=0.2,
             ),
@@ -327,17 +336,21 @@ def test_export_and_load(
             filename=str(tmp_path / "recorded.csv"),
         ),
     )
+    kinematic_arm.links[-1].attach_light(light, quat=(0.0, 1.0, 0.0, 0.0))
     scene.register_pre_step_callback(lambda: None)
     scene.build(n_envs=n_envs)
 
     # Where the driven entity stands before it is driven anywhere, which is the configuration a file carries.
     driven_rest = kinematic_arm.get_links_pos()
+    light_quat = light.get_quat()
+    assert_allclose(light.get_dir(), (0.0, 0.0, 1.0), tol=tol)
     kinematic_arm.set_dofs_position(0.2)
     # An anchored link reports the pose it received, not its geometry's anchor frame. A restored entity must report
     # the same.
     anchored_pos = anchored.get_pos()
     anchored_quat = anchored.get_quat()
     stretched.set_vverts(stretched.vgeoms[0].init_vverts + 0.01)
+    light.set_dimmer(0.5)
     anchored.set_texture(variant=1)
     for _ in range(20):
         scene.step()
@@ -353,6 +366,7 @@ def test_export_and_load(
     assert "CSVFileWriter" not in left_out
     assert "pre_step_callback" in left_out
     assert "visual vertices" in left_out
+    assert "1 light(s) changed" in left_out
     assert "dynamic textures" in left_out
     # The manifest records each asset by bare filename, so the archive reads the same on any machine.
     with zipfile.ZipFile(exported) as archive:
@@ -373,16 +387,17 @@ def test_export_and_load(
     assert_equal(restored.options.rigid.dt, scene.options.rigid.dt)
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
-    restored_lights = restored.get_lights()
-    expected_warm = gs.lights.Kelvin(2700.0).rgb
-    assert_equal(restored_lights.dimmer[:, 0], (1.0, 0.5) if n_envs else 0.5)
-    assert_equal(restored_lights.color, scene.get_lights().color)
-    assert_allclose(
-        restored_lights.color[:, 0], ((1.0, 1.0, 1.0), expected_warm) if n_envs else (expected_warm,), tol=tol
-    )
+    assert [light.is_attached for light in restored.lights] == [True, False]
+    restored_lights = restored.read_lights()
+    assert_equal(restored_lights.dimmer[:, 0], 0.25)
+    assert_equal(restored_lights.color, scene.read_lights().color)
+    assert_allclose(restored_lights.color[:, 0], gs.lights.Kelvin(2700.0).rgb, tol=tol)
     assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
-    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
+    assert_equal(restored_lights.options[1].emission, scene.read_lights().options[1].emission)
+    assert_equal(restored_lights.quat[:, 0], light_quat)
+    assert_equal(restored_lights.pos[:, 1], (0.5, 0.0, 1.0))
+    assert_equal(restored_lights.quat[:, 1], (0.0, 1.0, 0.0, 0.0))
     assert_equal(restored.entities[1].material.friction, box.material.friction)
     # A texture is drawn from its pixels, which travel, and the name of the image is all that is kept of its path.
     assert_equal(restored.entities[1].surface.diffuse_texture.image_array, box.surface.diffuse_texture.image_array)
@@ -499,11 +514,14 @@ def test_export_and_load(
 
     # A reset of every environment shows the authored appearance again, which a file then carries in full
     scene.reset()
+    assert_equal(light.get_dimmer(), 0.25)
     caplog.clear()
     with caplog.at_level("WARNING"):
         scene.export(tmp_path / f"reset{SCENE_FORMAT}")
     left_out = " ".join(record.getMessage() for record in caplog.records)
-    assert "visual vertices" not in left_out and "dynamic textures" not in left_out
+    assert (
+        "visual vertices" not in left_out and "dynamic textures" not in left_out and "light(s) changed" not in left_out
+    )
 
     # Particle, finite element and hybrid entities need substeps far below the time step of the rigid scene, so they
     # stand in a scene of their own
@@ -850,6 +868,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     landing_dofs_acc = scene.rigid_solver.get_dofs_acc()
     landing_links_pos, landing_links_quat = scene.rigid_solver.get_links_pos(), scene.rigid_solver.get_links_quat()
     landing_ghost_pos = ghost.get_links_pos()
+    landing_light_pos = scene.read_lights().pos.clone()
     landing_contacts = box.get_contacts()
 
     twin_scene = pickle.loads(scene_bytes)
@@ -865,6 +884,9 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for _ in range(10):
         twin_scene.step()
     resumed_state = twin_scene.rigid_solver.get_state()
+    twin_lights = twin_scene.read_lights()
+    assert_equal(twin_lights.dimmer, 0.25)
+    assert_equal(twin_lights.pos, landing_light_pos)
     for name in ("rigid_info.qpos", "dyn_state.dofs.vel", "dyn_state.fixed_roots.pos", "dyn_state.fixed_roots.quat"):
         assert_equal(resumed_state.arrays[name], landing_state.arrays[name])
     assert_equal(twin_scene.rigid_solver.get_dofs_acc(), landing_dofs_acc)
@@ -898,6 +920,9 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for name in ARRAYS_NAMES:
         assert_equal(resumed_state.arrays[name], landing_state.arrays[name])
     assert_equal(loaded_scene.entities[1].get_contacts()["force_a"], landing_contacts["force_a"])
+    loaded_lights = loaded_scene.read_lights()
+    assert_equal(loaded_lights.dimmer, 0.25)
+    assert_equal(loaded_lights.pos, landing_light_pos)
 
     # A record names every array, so a restore raises on a missing or extra array and names the difference. A restore
     # of a record with another 'n_envs' raises and names both counts.

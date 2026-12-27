@@ -82,16 +82,12 @@ class Scene:
 
     @property
     def nodes_revision(self):
-        """int : Counter of the changes to the nodes of the scene.
-
-        It advances when a node is added or removed, and when a mesh, a light or a node carrying them is moved. The
-        transforms of the instances of a primitive leave it alone (see 'revision').
-        """
+        """int : Counter of the changes to the nodes of the scene, when a node is added, removed or moved."""
         return self._nodes_revision
 
     @property
     def lights_revision(self):
-        """int : Counter of the changes to the lights of the scene, when a light node is added, removed or moved."""
+        """int : Counter of the changes to the lights of the scene, when a light node is changed."""
         return self._lights_revision
 
     @property
@@ -102,6 +98,11 @@ class Scene:
     def bump_revision(self):
         """Advance the revision for a change made outside the scene API, such as a GPU buffer update."""
         self._revision += 1
+
+    def bump_lights_revision(self):
+        """Advance the revision for a change made outside the scene API to a light."""
+        self._revision += 1
+        self._lights_revision += 1
 
     @property
     def meshes(self):
@@ -290,15 +291,13 @@ class Scene:
         pose : (4, 4) float
             The homogeneous transform from the frame of the node to that of its parent.
         """
+        assert node.light is None
         node.matrix = pose
         if node.mesh is not None:
             self._bounds = None
-        # Moving a camera changes the viewpoint only. Moving a mesh or a light changes what every renderer draws.
-        if node.mesh is not None or node.light is not None:
+            # Moving a mesh changes what every renderer draws, where moving a camera changes the viewpoint only.
             self._revision += 1
             self._nodes_revision += 1
-        if node.light is not None:
-            self._lights_revision += 1
 
     def _remove_node(self, node):
         self.nodes.remove(node)

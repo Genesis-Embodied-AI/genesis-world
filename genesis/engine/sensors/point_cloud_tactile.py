@@ -1728,7 +1728,7 @@ class ElastomerTaxelSensorArray(
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
             else:
-                _kernel_elastomer_reset_surface(self._sanitize_envs_idx(envs_idx), surface)
+                _kernel_elastomer_reset_surface(self.sanitize_envs_idx(envs_idx), surface)
 
     def _apply_transform(self, data: torch.Tensor, timeline: "TensorRingBuffer", *, is_measured: bool) -> None:
         super()._apply_transform(data, timeline, is_measured=is_measured)

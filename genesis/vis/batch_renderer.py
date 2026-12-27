@@ -6,6 +6,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
+from genesis.engine.light import LightsData
 from genesis.engine.render_context import DynamicMesh
 from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.vis import FisheyeLens
@@ -280,6 +281,8 @@ class BatchRenderer(BuildableMixin, RBC):
     def __init__(self, visualizer, renderer_options, vis_options):
         self._visualizer = visualizer
         self._lights = gs.List()
+        # The values of the lights of the scene among '_lights', None if it holds none of them
+        self._scene_lights_data: LightsData | None = None
         self._use_rasterizer = renderer_options.use_rasterizer
         self._renderer = None
         self._geom_retriever = GenesisGeomRetriever(self._visualizer.scene.rigid_solver, vis_options.segmentation_level)
@@ -333,9 +336,17 @@ class BatchRenderer(BuildableMixin, RBC):
         scene_br = scene.visualizer._batch_renderer
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
-        if scene._lights or not self._lights:
-            scene_lights = scene.get_lights()
-            for i, options in enumerate(scene_lights.options):
+        if scene.desc.lights or scene.options.vis.lights or not self._lights:
+            self._scene_lights_data = lights_data = scene.read_lights()
+            self._trackers += [changelog.track(StateChange.VISUAL) for changelog in lights_data.changelogs]
+            colors, dimmers, positions, quats = (
+                tensor_to_array(values[0])
+                for values in (lights_data.color, lights_data.dimmer, lights_data.pos, lights_data.quat)
+            )
+            directions = -gu.quat_to_R(quats)[..., 2]
+            for i, (light, options) in enumerate(zip(scene.lights, lights_data.options)):
+                if light.is_attached:
+                    gs.raise_exception("BatchRenderer does not support a light attached to a link.")
                 if isinstance(options, gs.lights.AreaLight):
                     gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
                 if isinstance(options, gs.lights.PositionedLight):
@@ -345,34 +356,20 @@ class BatchRenderer(BuildableMixin, RBC):
                         gs.raise_exception(
                             f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
                         )
-                if scene_lights.color.shape[0] > 1 and not (
-                    np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
-                    and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
-                ):
-                    gs.raise_exception("BatchRenderer does not support per-environment lighting.")
-                color = tuple(scene_lights.color[0, i].tolist())
-                intensity = float(options.emission * scene_lights.dimmer[0, i])
+                if isinstance(options, gs.lights.SpotLight) and options.inner_angle > 0.0:
+                    gs.logger.warning("BatchRenderer ignores 'inner_angle' and draws the full cone of a spot light.")
                 if isinstance(options, gs.lights.DirectionalLight):
-                    pos = (0.0, 0.0, 0.0)
-                    direction = options.dir
-                    directional = True
                     cutoff = 45.0
                 elif isinstance(options, gs.lights.PointLight):
-                    pos = tuple(scene_lights.pos[0, i].tolist())
-                    direction = (0.0, 0.0, -1.0)
-                    directional = False
                     cutoff = 180.0
                 else:
-                    pos = tuple(scene_lights.pos[0, i].tolist())
-                    direction = tuple((-gu.quat_to_R(scene_lights.quat[0, i])[:, 2]).tolist())
-                    directional = False
                     cutoff = options.outer_angle
                 self.add_light(
-                    pos=pos,
-                    dir=direction,
-                    color=color,
-                    intensity=intensity,
-                    directional=directional,
+                    pos=tuple(positions[i].tolist()),
+                    dir=tuple(directions[i].tolist()),
+                    color=tuple(colors[i].tolist()),
+                    intensity=lights_data.emission[i] * float(dimmers[i]),
+                    directional=isinstance(options, gs.lights.DirectionalLight),
                     castshadow=options.enable_shadows,
                     cutoff=cutoff,
                     attenuation=0.0,
@@ -461,7 +458,7 @@ class BatchRenderer(BuildableMixin, RBC):
             The sequence of normal images associated with each camera.
         """
 
-        # The images are rendered again once the scene or one of the cameras changed (see 'reset')
+        # The images are rendered again once the scene, its lights or one of the cameras changed (see 'reset')
         is_modified = any([tracker.pull() is not None for tracker in self._trackers])
         if is_modified or self._t < self._visualizer.scene.sim.cur_step_global:
             self._data_cache.clear()
@@ -477,6 +474,13 @@ class BatchRenderer(BuildableMixin, RBC):
         # Early return if everything requested is already cached
         if not any(needed):
             return tuple(arr if req else None for req, arr in zip(request, cached))
+
+        if self._scene_lights_data is not None and self._scene_lights_data.is_changed.any():
+            gs.raise_exception(
+                "BatchRenderer draws the lights as the scene was built, and some were set or attached since. Detach "
+                "the lights attached since with 'light.detach()' then call 'scene.reset()', or render with the "
+                "Rasterizer."
+            )
 
         # Update scene
         self.update_scene()
@@ -546,6 +550,7 @@ class BatchRenderer(BuildableMixin, RBC):
         self._is_built = False
         self._lights.clear()
         self._trackers.clear()
+        self._scene_lights_data = None
         self._data_cache.clear()
         if self._renderer is not None:
             del self._renderer.madrona

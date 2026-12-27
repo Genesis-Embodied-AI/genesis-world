@@ -1,10 +1,11 @@
 import contextlib
+import dataclasses
 from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
-from genesis.engine.light import Light
+from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -242,6 +243,12 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
+        n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
+        if n_lights_changed > 0:
+            gs.logger.warning(
+                f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they "
+                "were at the build."
+            )
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
             for name, kwargs in self._entities_kwargs.items()
@@ -356,9 +363,18 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
+                entities = {entity.name: entity for entity in scene.entities}
                 for light_desc in lights_desc:
-                    light = Light(light_desc.options, light_desc.patches)
-                    scene._lights.append(light)
+                    attachment = light_desc.attachment
+                    if attachment is not None:
+                        anchor, entity = attachment.anchor, entities.get(attachment.anchor.entity_name)
+                        if not isinstance(entity, KinematicEntity) or anchor.link_idx_local >= entity.n_links:
+                            gs.logger.warning(
+                                f"The light at index {len(scene.lights)} is detached, since the rebuilt scene does not "
+                                f"have its link in entity '{anchor.entity_name}'."
+                            )
+                            attachment = None
+                    light = scene._lights.add(dataclasses.replace(light_desc, attachment=attachment))
                     scene._desc.lights.append(light.desc)
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)

@@ -4,6 +4,7 @@ import functools
 import gc
 import itertools
 import weakref
+import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import numpy as np
@@ -118,8 +119,9 @@ def test_rebuild_cache_persistence():
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["chain_with_tip"])
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(show_viewer, tol):
+def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -133,8 +135,9 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     scene.add_light(
         gs.lights.DirectionalLight(
             intensity=20.0,
+            color=(1.0, 0.0, 0.0),
         ),
-    ).set_color((1.0, 0.0, 0.0))
+    )
     scene.add_entity(
         morph=gs.morphs.Plane(
             pos=(0.0, 1.0, 0.0),
@@ -180,6 +183,14 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_b",
     )
     child_b.attach(parent_b, parent_b.base_link.name)
+    parent_b.base_link.attach_light(
+        scene.add_light(
+            gs.lights.PointLight(
+                dimmer=0.0,
+                pos=(0.0, 0.0, 0.2),
+            ),
+        )
+    )
     parent_c = scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
@@ -195,9 +206,26 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         name="child_c",
     )
     child_c.attach(parent_c, parent_c.base_link.name)
+    linkage = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=xml_path,
+            pos=(0.0, 4.0, 0.5),
+        ),
+        name="linkage",
+    )
+    lamp = scene.add_light(
+        gs.lights.PointLight(
+            dimmer=0.0,
+        ),
+    )
+    linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
     scene.build()
+    assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
     scene.step()
+    # Changes made since the scene was built, which a rebuild leaves out
+    scene.lights[0].set_color((0.0, 1.0, 0.0))
+    lamp.detach()
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 
@@ -211,7 +239,15 @@ def test_interactive_scene_rebuild(show_viewer, tol):
             ),
         ],
     )
-    scene.step()
+    with caplog.at_level("WARNING"):
+        scene.step()
+    assert any("2 light(s) changed" in record.getMessage() for record in caplog.records)
+    assert_allclose(
+        scene.read_lights().pos[0, 1],
+        scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
+        tol=tol,
+    )
+    assert_allclose(scene.read_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
     rgb = scene.sensors[0].read().rgb
     assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
@@ -226,6 +262,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "child_b",
         "parent_c",
         "child_c",
+        "linkage",
     ]
 
     # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset
@@ -244,6 +281,8 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+    mjcf = ET.parse(xml_path).getroot()
+    mjcf.find("worldbody/body/geom").set("size", "0.04 0.04 0.04")
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -255,6 +294,12 @@ def test_interactive_scene_rebuild(show_viewer, tol):
                 "morph": gs.morphs.Box(
                     size=(0.2, 0.2, 0.2),
                     pos=(1.0, 0.0, 0.5),
+                ),
+            },
+            "linkage": {
+                "morph": gs.morphs.MJCF(
+                    file=ET.tostring(mjcf, encoding="unicode"),
+                    pos=(0.0, 4.0, 0.5),
                 ),
             },
         }
@@ -270,7 +315,10 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         "child_b",
         "parent_c",
         "parent_copy",
+        "linkage",
     ]
+    # The light of the removed parent_b stands where its options place it, and that of the edited linkage follows its tip
+    assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")

@@ -283,6 +283,49 @@ class BatchedMixin:
         if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
             raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
 
+    def sanitize_envs_idx(self, envs_idx: gs.typing.IndexType | None, *, boolean_mask: bool = False) -> torch.Tensor:
+        """Return the indices of the given parallel environments as a tensor, all of them if None.
+
+        A unit-step slice, an integer or a list of consecutive indices returns a view of the environment indices.
+        A kernel that accepts a boolean mask can keep it with 'boolean_mask=True' to avoid a device synchronization.
+        A scene without parallel environments takes no selection.
+        """
+        # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
+        # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
+        if envs_idx is None:
+            return self._envs_idx
+
+        self._check_envs_idx(envs_idx)
+
+        if (
+            isinstance(envs_idx, torch.Tensor)
+            and envs_idx.ndim == 1
+            and envs_idx.dtype in (torch.int32, torch.int64)
+            and envs_idx.device == gs.device
+        ):
+            # Gathering the environment numbers wraps negative indices and produces contiguous indices in one launch
+            return self._envs_idx[envs_idx]
+        if isinstance(envs_idx, (slice, range)) and (envs_idx.step is None or envs_idx.step > 0):
+            # A stepped slice creates a strided Torch view, but Quadrants kernels require contiguous indices
+            return self._envs_idx[envs_idx].contiguous()
+        if isinstance(envs_idx, (int, np.integer)):
+            if envs_idx < 0:
+                envs_idx = envs_idx + self.n_envs
+            return self._envs_idx[envs_idx : envs_idx + 1]
+        if isinstance(envs_idx, (list, tuple)) and envs_idx and not isinstance(envs_idx[0], bool):
+            # A contiguous run of indices given on the host, such as the environments a renderer draws, takes the view
+            # of a slice rather than a copy of the indices on the device. A list of booleans is a mask.
+            start, n_envs = envs_idx[0], len(envs_idx)
+            if (
+                isinstance(start, (int, np.integer))
+                and 0 <= start
+                and start + n_envs <= self.n_envs
+                and list(envs_idx) == list(range(start, start + n_envs))
+            ):
+                return self._envs_idx if n_envs == self.n_envs else self._envs_idx[start : start + n_envs]
+
+        return sanitize_index(envs_idx, -1, self.n_envs, 0, "envs_idx", boolean_mask=boolean_mask)
+
 
 def with_lock(method):
     """Acquire ``self._lock`` before running the wrapped method."""
