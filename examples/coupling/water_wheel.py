@@ -72,7 +72,7 @@ def main():
     )
     scene.build(n_envs=0)
 
-    horizon = 500 if "PYTEST_VERSION" not in os.environ else 5
+    horizon = 1000 if "PYTEST_VERSION" not in os.environ else 5
     for i in range(horizon):
         emitter.emit(
             pos=np.array([0.5, 1.0, 3.5]),

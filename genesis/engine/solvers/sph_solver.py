@@ -132,9 +132,6 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(SPH_ENTITIES, ENVS)):
     divergence_step: qd.Tensor = field(float)
     parent_idx: qd.Tensor = field(int)
     group_idx: qd.Tensor = field(int)
-    # The share of the relaxation that the density solve applies, and the error of its previous pass
-    density_step: qd.Tensor = field(float)
-    density_err_prev: qd.Tensor = field(float)
 
 
 class SPHSolveLoop(Data, kind=DataKind.SCRATCH, shape=()):
@@ -278,8 +275,6 @@ class SPHInfo(Data, kind=DataKind.CONSTANT):
     impulse_compliance: qd.Tensor = field(float, shape=())
     PRESSURE_MOMENTUM: qd.Tensor = field(float, shape=())
     JACOBI_RELAXATION: qd.Tensor = field(float, shape=())
-    # The smallest share of the relaxation that a diverging density solve falls back to
-    DENSITY_STEP_MIN: qd.Tensor = field(float, shape=())
     # The share of the pressure of the previous substep that warm-starts the density solve
     WARM_START_SCALE: qd.Tensor = field(float, shape=())
     # The sum of squared kernel gradients below which a particle takes no pressure
@@ -481,7 +476,6 @@ class SPHSolver(ParticleSolver):
                 impulse_compliance=impulse_compliance,
                 PRESSURE_MOMENTUM=0.5,
                 JACOBI_RELAXATION=0.5,
-                DENSITY_STEP_MIN=0.125,
                 # A larger share saves density iterations, but leaves undamped a breathing mode of the pressure that the
                 # average density error barely sees, which the loss of the other half damps.
                 WARM_START_SCALE=0.9,
@@ -1358,7 +1352,6 @@ def func_initialize_pressure_solve(i_b_start: int, n_envs: int, sph_state: SPHSt
     """Start all groups together, reusing the groups from the divergence solve for the density solve."""
     for i_g, i_w in qd.ndrange(sph_state.envs_solve.is_solving.shape[0], n_envs):
         i_b = i_b_start + i_w
-        sph_state.envs_solve.density_step[i_g, i_b] = 1.0
         sph_state.envs_solve.is_solving[i_g, i_b] = True
         if qd.static(not solve_density):
             sph_state.envs_solve.n_active_particles[i_g, i_b] = 0
@@ -1764,12 +1757,7 @@ def func_store_density_error(
         kappa = -sph_state.particles_reordered.p[i_p_, i_w] / rho0
         # p = rho0 * c^2 * (rho_rel_next - 1) in the compressed liquid
         err_rel = rho_rel_next - 1.0 + kappa * sph_info.particles.inv_sound_speed_sq[i_p]
-        dkappa = (
-            sph_state.envs_solve.density_step[i_g, i_b]
-            * sph_info.JACOBI_RELAXATION[None]
-            * err_rel
-            * sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
-        )
+        dkappa = sph_info.JACOBI_RELAXATION[None] * err_rel * sph_state.particles_reordered.dfsph_factor[i_p_, i_w]
         # Momentum acts on the last projected pressure change. The warm start is an initial guess
         if sph_state.solve_loop.has_correction[None]:
             previous = sph_state.particles_kappa_reordered[i_p_, i_w]
@@ -2183,15 +2171,6 @@ def func_update_convergence(
             if i_lane == 0:
                 if not qd_isfinite(err):
                     qd.atomic_or(sph_state.errno[i_b], SPH_ERROR_CODE.INVALID_PRESSURE_SOLVE)
-                if qd.static(solve_density):
-                    # The full relaxation overshoots where particles have more neighbors than usual, such as those pressed
-                    # against a wall, whose pressure then alternates between two values until the iterations run out. An
-                    # error that grows reveals it. A smaller relaxation from the start would slow down every other solve.
-                    if n_passes > 1 and err > sph_state.envs_solve.density_err_prev[i_g, i_b]:
-                        sph_state.envs_solve.density_step[i_g, i_b] = qd.max(
-                            0.5 * sph_state.envs_solve.density_step[i_g, i_b], sph_info.DENSITY_STEP_MIN[None]
-                        )
-                    sph_state.envs_solve.density_err_prev[i_g, i_b] = err
                 if is_stoppable and err <= err_tol * sph_state.envs_solve.n_active_particles[i_g, i_b]:
                     sph_state.envs_solve.is_solving[i_g, i_b] = False
                 elif n_iters < max_iters:
