@@ -565,9 +565,14 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     particle_size = emitter.entity.particle_size
     while emitter.next_particle <= emitter.max_particles // 2:
         emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
-    box_pos = box.get_particles_pos()
+    n_emitted = emitter.next_particle
     emitter.emit(droplet_shape="omni", droplet_size=20.0 * particle_size)
-    assert_equal(box.get_particles_pos(), box_pos)
+    # The particles are released by the next step alone
+    assert not emitter.entity.get_particles_active().any()
+    box_pos = box.get_particles_pos()
+    scene.step()
+    assert emitter.entity.get_particles_active()[..., :n_emitted].all()
+    assert_allclose(box.get_particles_pos(), box_pos, atol=0.5 * particle_size)
 
     for droplet_size in (0.0, float("nan"), float("inf")):
         with pytest.raises(gs.GenesisException):
@@ -583,7 +588,11 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     speed = 0.4 * particle_size / scene.dt
     for _ in range(2):
         emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+    # A reset drops the emissions waiting for a step as well
+    emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
     scene.reset()
+    scene.step()
+    assert not emitter.entity.get_particles_active().any()
     for _ in range(2):
         emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
         assert emitter.next_particle == 0

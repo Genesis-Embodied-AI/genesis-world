@@ -227,8 +227,6 @@ class RasterizerContext(BuildableMixin):
         self.split_envs = options.split_envs
         # The step of the latest sync (see 'update')
         self._t = -1
-        # Whether a setter left the next 'update' to the frame that shows its change
-        self.is_update_deferred = False
 
         # nodes
         self.world_frame_node = None
@@ -1130,8 +1128,6 @@ class RasterizerContext(BuildableMixin):
 
         The nodes of a shape are updated once the render context refreshed it, after a change of state of its solver.
         """
-        self.is_update_deferred = False
-
         # Every tracker is pulled, whichever of them reports a change
         is_modified = any([tracker.pull() is not None for tracker in self._trackers])
 

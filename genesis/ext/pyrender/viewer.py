@@ -689,11 +689,6 @@ class Viewer(pyglet.window.Window):
             return
 
         with self.render_lock:
-            # A setter may leave syncing the scene to the frame that shows it. The lock keeps a step from starting in
-            # another thread meanwhile (see 'Visualizer.finish_deferred_update').
-            if self.gs_context.is_update_deferred:
-                self.gs_context.update()
-
             # Make OpenGL context current
             self.switch_to()
 

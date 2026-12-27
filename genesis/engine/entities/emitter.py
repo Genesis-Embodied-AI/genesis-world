@@ -1,4 +1,5 @@
 import numbers
+from typing import NamedTuple
 
 import numpy as np
 import torch
@@ -10,6 +11,17 @@ from genesis.engine.entities.particle_entity import ParticleEntity, check_partic
 from genesis.engine.state_change import mutation_scope
 from genesis.repr_base import RBC
 from genesis.utils.misc import BuildableMixin
+
+
+class Emission(NamedTuple):
+    """The particles a call to 'Emitter.emit' releases at the next step."""
+
+    particles_idx: torch.Tensor
+    """The indices of the particles in their entity."""
+    positions: np.ndarray
+    """The position of each particle."""
+    velocities: np.ndarray
+    """The velocity of each particle, or a single one for all of them."""
 
 
 class Emitter(BuildableMixin, RBC):
@@ -34,6 +46,7 @@ class Emitter(BuildableMixin, RBC):
         self._next_particle = 0
 
         self._acc_droplet_len = 0.0  # accumulated droplet length to be emitted
+        self._pending_emissions: list[Emission] = []
 
         gs.logger.info(
             f"Creating ~<{self.__repr_name__()}>~. id: ~~~<{self._uid}>~~~, max_particles: ~<{max_particles}>~, "
@@ -48,7 +61,10 @@ class Emitter(BuildableMixin, RBC):
     def reset(self):
         """
         Reset the emitter's internal particle index and accumulated droplet length to start emitting from the beginning.
+
+        The emissions no step released yet are dropped.
         """
+        self._pending_emissions.clear()
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
@@ -65,7 +81,10 @@ class Emitter(BuildableMixin, RBC):
         p_size=None,
     ):
         """
-        Emit particles in a specified shape and direction from a nozzle.
+        Emit particles in a specified shape and direction from a nozzle, at the start of the next step.
+
+        An emission is an input of the simulation, as a control command is. The state of the scene and what the cameras
+        and the viewer show are left as they are until the next `Scene.step`.
 
         Parameters
         ----------
@@ -188,13 +207,22 @@ class Emitter(BuildableMixin, RBC):
         particles_idx = torch.arange(
             self._next_particle, self._next_particle + n_particles, dtype=gs.tc_int, device=gs.device
         )
-        with mutation_scope(self._entity.solver):
-            self._entity.set_particles_pos(positions, particles_idx)
-            self._entity.set_particles_vel(vels, particles_idx)
-            self._entity.set_particles_active(gs.ACTIVE, particles_idx)
+        self._pending_emissions.append(Emission(particles_idx, positions, vels))
         self._next_particle = (self._next_particle + n_particles) % self._entity.n_particles
 
-        gs.logger.debug(f"Emitted {n_particles} particles. Next particle index: {self._next_particle}.")
+        gs.logger.debug(f"Emitting {n_particles} particles. Next particle index: {self._next_particle}.")
+
+    def release_particles(self) -> None:
+        """Release the particles emitted since the last step, which the scene calls as a step starts."""
+        if not self._pending_emissions:
+            return
+        # The refresh of the viewer at the end of the step shows the particles
+        with mutation_scope(self._entity.solver, is_notifying=False):
+            for particles_idx, positions, velocities in self._pending_emissions:
+                self._entity.set_particles_pos(positions, particles_idx)
+                self._entity.set_particles_vel(velocities, particles_idx)
+                self._entity.set_particles_active(gs.ACTIVE, particles_idx)
+        self._pending_emissions.clear()
 
     @property
     def uid(self):

@@ -1683,15 +1683,21 @@ class mutation_scope:
         The trackables the block changes, such as solvers.
     envs_idx : IndexType | None, optional
         The environments the block changes, all of them if None. Defaults to None.
+    is_notifying : bool, optional
+        Whether the outermost block notifies the subscribers. False suits the inputs a step applies as it starts, whose
+        result the step shows itself. The trackers report the changes in either case. Defaults to True.
     """
 
     # A class, cheaper to enter than a generator, since every setter enters one
-    __slots__ = ("_logs_items", "_envs_idx", "_previous_masks")
+    __slots__ = ("_logs_items", "_envs_idx", "_is_notifying", "_previous_masks")
 
-    def __init__(self, *trackables: "TrackableMixin", envs_idx: IndexType | None = None) -> None:
+    def __init__(
+        self, *trackables: "TrackableMixin", envs_idx: IndexType | None = None, is_notifying: bool = True
+    ) -> None:
         # The items each change log is written at, which the tagged methods alone name (see 'ItemsMask')
         self._logs_items = [(trackable.changelog, None) for trackable in trackables]
         self._envs_idx = envs_idx
+        self._is_notifying = is_notifying
 
     def __enter__(self) -> None:
         # The innermost block supplies the mask, and the outermost one gathers the changes of all of them
@@ -1706,7 +1712,7 @@ class mutation_scope:
         subscribers_changes: dict[Subscriber, set[int]] = {}
         for log, previous_mask in self._previous_masks:
             log._write_mask = previous_mask
-            if previous_mask is None:
+            if previous_mask is None and self._is_notifying:
                 for subscriber in log._subscribers:
                     subscribers_changes.setdefault(subscriber, set()).update(log._mutation_changes)
         for subscriber, changes in subscribers_changes.items():
