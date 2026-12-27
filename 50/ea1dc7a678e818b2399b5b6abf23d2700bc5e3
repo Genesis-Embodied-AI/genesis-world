@@ -1,0 +1,20 @@
+genesis/ext/pyrender/jit_render.py
+  s_144bd290bfc74a::t_664c79f7dd8a7d 220,223-224,233,662,674-675,679-681,689-690,723-724,734-735,746,767,773-774,786
+  s_144bd290bfc74a::t_e4ee6500cd7934 669-672
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "50ea1dc7a678e818b2399b5b6abf23d2700bc5e3",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
