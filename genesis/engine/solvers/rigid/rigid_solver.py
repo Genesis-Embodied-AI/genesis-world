@@ -703,12 +703,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
 
-            def get_moved_links(state_version: int) -> torch.Tensor:
-                """Return whether each link may have moved since the state had the given version."""
+            def get_moved_links(clock: int) -> torch.Tensor:
+                """Return whether each link may have moved since the given clock."""
                 # A link counts as moving in the substep it falls asleep, since under MuJoCo compatibility this substep
                 # still brings its pose to the configuration the previous one integrated.
                 is_moved = qd_to_torch(solver.dyn_state.links.is_hibernated, transpose=True) == 0
-                is_moved |= qd_to_torch(solver.island_state.links_sleep_version, transpose=True) >= state_version
+                is_moved |= qd_to_torch(solver.island_state.links_sleep_clock, transpose=True) >= clock
                 is_moved &= ~links_is_fixed
                 return is_moved
 
@@ -1716,9 +1716,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     constraint_solver._n_iterations,
                 )
             # A constant without hibernation, since a kernel relaunches faster with the arguments of its last launch
-            state_version = self.changelog.state_version if self._use_hibernation else 0
+            clock = self.changelog.clock if self._use_hibernation else 0
             kernel_substep_post(
-                state_version,
+                clock,
                 self.dyn_state,
                 self.island_state,
                 collider.collider_state,
@@ -3800,7 +3800,7 @@ def kernel_substep_inequality(
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_post(
-    state_version: int,
+    clock: int,
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
@@ -3828,7 +3828,7 @@ def kernel_substep_post(
             for i_b in range(island_state.n_islands.shape[0]):
                 for i_island in range(island_state.n_islands[i_b]):
                     func_hibernate_island_if_settled(
-                        i_island, i_b, state_version, dyn_state, island_state, dyn_info, rigid_info, rigid_config
+                        i_island, i_b, clock, dyn_state, island_state, dyn_info, rigid_info, rigid_config
                     )
     func_step_2(dyn_state, dyn_info, rigid_info, rigid_config, errno)
 

@@ -207,8 +207,6 @@ class Tracker:
         # the tracker last pulled them (see '_Counters'), before any clock value for a tracker never pulled.
         self._seen_clock = -1
         self._seen_n_masks = (0,) * len(self._items)
-        # The version of the state at the last pull (see 'ChangeLog.state_version')
-        self._seen_state_version = 0
 
     def is_modified(self, *changes: StateChange) -> bool:
         """Whether the trackable changed since the tracker was last pulled, read on the host.
@@ -251,7 +249,7 @@ class Tracker:
                 is_all = True
             elif not is_all:
                 masks += counters.masks[seen_n_masks - counters.n_dropped :]
-        self._seen_clock, self._seen_state_version = log._clock, log.state_version
+        self._seen_clock = log._clock
         self._seen_n_masks = tuple(
             [log_counters[change].n_dropped + len(log_counters[change].masks) for change, _ in self._items]
         )
@@ -270,7 +268,7 @@ class Tracker:
         log, seen_clock = self._log, self._seen_clock
         if log._get_moved_items is None or seen_clock < 0 or log._versions[StateChange.GEOMETRY] > seen_clock:
             return None
-        return log._get_moved_items(self._seen_state_version)
+        return log._get_moved_items(seen_clock)
 
 
 class TrackedCache:
@@ -972,15 +970,15 @@ class ChangeLog:
         Parameters
         ----------
         get_moved_items : Callable[[int], torch.Tensor]
-            Returns the mask of the items, by environment then item, that the simulation may have moved since the state
-            had the given 'state_version'.
+            Returns the mask of the items, by environment then item, that the simulation may have moved since the
+            given 'clock'.
         """
         self._get_moved_items = get_moved_items
 
     @property
-    def state_version(self) -> int:
-        """The version of the state, which every substep and every restore increases and which never goes back."""
-        return self._n_commits
+    def clock(self) -> int:
+        """The count of the changes recorded so far, which every substep increases and which never goes back."""
+        return self._clock
 
     def mark_stale(self, *items: StateChange | Any) -> None:
         """Request a refresh in every environment before the next launch accesses the selected arrays.
