@@ -154,7 +154,7 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
 
     # A small ground whose corners all stay in view, since a software renderer misdraws geometry that leaves the view
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.3, 0.0),
             plane_size=(1.0, 1.2),
         ),
@@ -278,6 +278,105 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
         )
         assert not ((PINK_LOWER <= rgb_arr) & (rgb_arr <= PINK_UPPER)).all(axis=-1).any()
         scene.step()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_tactile_debug_markers(show_viewer, n_envs, tol):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.25, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+        name="plane",
+    )
+    box_a = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.10),
+        )
+    )
+    box_b = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.5, 0.0, 0.10),
+        )
+    )
+
+    # Probe 0 sits on the bottom face (touching the plane); probe 1 sits on the top face (not in contact).
+    probes_bottom_top = ((0.0, 0.0, -0.1), (0.0, 0.0, 0.1))
+    normals_bottom_top = ((0.0, 0.0, -1.0), (0.0, 0.0, 1.0))
+    depth_rgb = (0.2, 0.8, 0.4)
+    prox_rgb = (0.9, 0.4, 0.1)
+
+    depth_sensor = box_a.add_sensor(
+        gs.sensors.ContactDepthProbe(
+            probe_local_pos=probes_bottom_top,
+            probe_radius=0.02,
+            debug_probe_color=depth_rgb,
+            debug_contact_color=depth_rgb,
+            draw_debug=True,
+        )
+    )
+    box_a.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+            draw_debug=True,
+        )
+    )
+    box_a.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+        )
+    )
+    box_b.add_sensor(
+        gs.sensors.ProximityTaxel(
+            probe_local_pos=probes_bottom_top,
+            probe_local_normal=normals_bottom_top,
+            probe_radius=0.02,
+            track_link_idx=gs.indices.Entity.named("plane"),
+            debug_probe_color=prox_rgb,
+            draw_debug=True,
+        )
+    )
+
+    scene.build(n_envs=n_envs)
+    for _ in range(3):
+        scene.step()
+
+    # Confirm mixed contact state so the union check catches overwriting probe activity with contact activity.
+    depths = depth_sensor.read()
+    assert (depths[..., 0] > 0.0).all()
+    assert_equal(depths[..., 1], 0.0)
+
+    scene.sim.render_context.get_markers()
+    scene.step()
+    markers = scene.sim.render_context.get_markers()
+
+    # Matching probe and contact colors share one Points marker whose activity is the union of both groups.
+    (depth_centers,) = (m for m in markers if isinstance(m, Points) and m.color == (*depth_rgb, 1.0))
+    assert depth_centers.is_active.all()
+
+    # Non-contiguous ProximityTaxel debug selection [0, 2] draws 4 probes (2 on box_a + 2 on box_b), skipping sensor 1.
+    (prox_centers,) = (m for m in markers if isinstance(m, Points) and m.color == (*prox_rgb, 1.0))
+    local_probes = torch.tensor(probes_bottom_top, dtype=gs.tc_float, device=gs.device)
+    expected_a = gu.transform_by_trans_quat(local_probes, box_a.get_pos()[..., None, :], box_a.get_quat()[..., None, :])
+    expected_b = gu.transform_by_trans_quat(local_probes, box_b.get_pos()[..., None, :], box_b.get_quat()[..., None, :])
+    expected_pos = torch.cat((expected_a, expected_b), dim=-2)
+    actual_pos = prox_centers.pos[0] if n_envs == 0 else prox_centers.pos
+    assert_allclose(actual_pos, expected_pos, tol=tol)
 
 
 @pytest.mark.required
@@ -543,14 +642,14 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            pos=(-0.15, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
+            pos=(-0.15, 0.0, 0.0),
         ),
     )
     box_torque = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.15, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
+            pos=(0.15, 0.0, 0.0),
         ),
     )
     cam = scene.add_camera(
@@ -612,8 +711,8 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.35, 0.0, 0.10),
             radius=0.10,
+            pos=(-0.35, 0.0, 0.10),
         ),
         material=gs.materials.Rigid(
             friction=0.1,
@@ -623,9 +722,9 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
         visualize_contact=True,
     )
     box_imu = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.35, 0.0, 0.40),
+        gs.morphs.Box(
             size=(0.14, 0.14, 0.14),
+            pos=(0.35, 0.0, 0.40),
         ),
     )
     box_imu.add_sensor(
@@ -733,6 +832,67 @@ def test_islands_colors_single_tree(renderer, show_viewer):
 
 
 @pytest.mark.required
+def test_debug_particle_tracking(renderer):
+    RES = (160, 120)
+
+    if "GS_DISABLE_OFFSCREEN_MARKERS" in os.environ:
+        pytest.skip("Offscreen rendering of markers is forcibly disabled. Skipping...")
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        vis_options=gs.options.VisOptions(
+            ambient_light=(1.0, 1.0, 1.0),
+            lights=[],
+            debug=True,
+            split_envs=True,
+        ),
+        renderer=renderer,
+        show_viewer=False,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.12, 0.12, 0.12),
+            pos=(0.0, 0.0, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(
+            sampler="regular",
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -0.8, 0.2),
+        lookat=(0.0, 0.0, 0.2),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=2)
+
+    # Both markers start on the left. In the second environment one particle moves right and the other disappears.
+    liquid.set_particles_pos(poss=[(-0.15, -0.2, 0.15), (-0.15, -0.2, 0.25)], particles_idx_local=[1, 5])
+    marker = scene.draw_debug_particles(liquid, particles_idx_local=[1, 5], radius=0.04, color=(0.0, 1.0, 0.0, 1.0))
+    before, *_ = cam.render()
+    liquid.set_particles_pos(poss=(0.15, -0.2, 0.15), particles_idx_local=1, envs_idx=1)
+    liquid.set_particles_active(actives=False, particles_idx_local=5, envs_idx=1)
+    after, *_ = cam.render()
+
+    for rgb, right in ((before, False), (after, True)):
+        green = np.isclose(rgb, (0, 255, 0), atol=3.0).all(axis=-1)
+        halves = green.reshape(2, RES[1], 2, RES[0] // 2).any(axis=(1, 3))
+        assert_equal(halves, [[True, False], [not right, right]])
+
+    scene.clear_debug_object(marker)
+    cleared, *_ = cam.render()
+    assert not np.isclose(cleared, (0, 255, 0), atol=3.0).all(axis=-1).any()
+
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[0], radius=0.0)
+    with pytest.raises(gs.GenesisException):
+        scene.draw_debug_particles(liquid, particles_idx_local=[liquid.n_particles])
+
+
+@pytest.mark.required
 def test_muscle_groups_colors(renderer):
     RES = (160, 120)
     MUSCLE_COLOR = (0.5, 0.5, 0.5)
@@ -750,8 +910,8 @@ def test_muscle_groups_colors(renderer):
     )
     muscle = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.15),
         ),
         material=gs.materials.MPM.Muscle(
             sampler="regular",

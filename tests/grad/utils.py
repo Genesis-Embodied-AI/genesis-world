@@ -105,6 +105,7 @@ def assert_grad_matches_fd(
 
     # Finite-difference reference on the production scene: perturb each entry of each input by +/- eps, re-run the
     # full trajectory for both signs, and central-difference the loss.
+    max_fd_grad = 0.0
     for i_input in x_anas:
         fd_grad = np.zeros_like(base[i_input])
         for i_entry in range(base[i_input].size):
@@ -124,6 +125,7 @@ def assert_grad_matches_fd(
                     pair.scene_fd.step()
                 perturbed.append(float(loss_fn(pair.scene_fd, pair.entity_fd)))
             fd_grad.reshape(-1)[i_entry] = (perturbed[0] - perturbed[1]) / (2.0 * eps)
+        max_fd_grad = max(max_fd_grad, float(np.abs(fd_grad).max()))
         assert_allclose(
             ana_grads[i_input],
             fd_grad,
@@ -131,3 +133,7 @@ def assert_grad_matches_fd(
             atol=atol,
             err_msg=f"input {i_input}: FD vs analytical mismatch",
         )
+    # Ensure the check is non-vacuous: a zero analytical gradient must fail assert_allclose.
+    assert max_fd_grad > atol / (1.0 - rtol), (
+        f"FD gradient magnitude ({max_fd_grad:.3e}) does not clear atol ({atol:.1e})"
+    )

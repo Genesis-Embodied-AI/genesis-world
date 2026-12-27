@@ -200,8 +200,8 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     )
     box_spec = gs.entities.Rigid(
         morph=gs.morphs.Box(
-            pos=(5.0, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
+            pos=(5.0, 0.0, 0.0),
         ),
         material=gs.materials.Rigid(
             rho=500.0,
@@ -214,8 +214,8 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     # A fixed link estimates its inertia once a moving parent carries it, with the density its geoms resolved to
     fixed_box_spec = gs.entities.Rigid(
         morph=gs.morphs.Box(
-            pos=(5.0, 0.0, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(5.0, 0.0, 0.2),
             fixed=True,
         ),
         material=gs.materials.Rigid(

@@ -15,10 +15,9 @@ from uipc import builtin
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.utils.misc import tensor_to_array, geometric_mean, harmonic_mean
+from genesis.utils.misc import geometric_mean, harmonic_mean, tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 from .utils import (
     find_ipc_geometries,
     get_ipc_merged_geometry,
@@ -64,10 +63,9 @@ def test_objects_freefall(n_envs, n_substeps, show_viewer):
         show_viewer=show_viewer,
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=1.5,
             pos=(0.0, 0.0, 1.5),
             euler=(0, 0, 0),
@@ -228,8 +226,8 @@ def test_ground_clearance(n_envs, show_viewer):
     for y, resistance in ((-0.4, 1e2), (-0.2, 1e3), (0.0, 1e4), (0.2, 1e5), (0.4, 1e6)):
         cube = scene.add_entity(
             gs.morphs.Box(
-                pos=(0.0, y, 0.05),
                 size=(0.08, 0.08, 0.08),
+                pos=(0.0, y, 0.05),
             ),
             material=gs.materials.Rigid(
                 rho=200.0,
@@ -296,8 +294,8 @@ def test_ground_sliding(n_envs, show_viewer):
     for y, mu in ((-0.4, 0.0), (-0.2, 0.01), (0.0, 0.04), (0.2, 0.09), (0.4, 0.16)):
         cube = scene.add_entity(
             gs.morphs.Box(
-                pos=(0.0, y, 0.12),
                 size=(0.08, 0.08, 0.08),
+                pos=(0.0, y, 0.12),
             ),
             material=gs.materials.Rigid(
                 coup_friction=mu,
@@ -350,8 +348,8 @@ def test_contact_pair_friction_resistance(enable_rigid_rigid_contact):
     )
     rigid_a = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, 0.0, 0.12),
         ),
         material=gs.materials.Rigid(
             coup_friction=0.25,
@@ -361,8 +359,8 @@ def test_contact_pair_friction_resistance(enable_rigid_rigid_contact):
     )
     rigid_b = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.2, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(0.2, 0.0, 0.12),
         ),
         material=gs.materials.Rigid(
             coup_friction=0.64,
@@ -372,8 +370,8 @@ def test_contact_pair_friction_resistance(enable_rigid_rigid_contact):
     )
     rigid_c = scene.add_entity(
         gs.morphs.Box(
-            pos=(-0.2, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(-0.2, 0.0, 0.12),
         ),
         material=gs.materials.Rigid(
             coup_friction=0.16,
@@ -383,8 +381,8 @@ def test_contact_pair_friction_resistance(enable_rigid_rigid_contact):
     )
     fem = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.4, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(0.4, 0.0, 0.12),
         ),
         material=gs.materials.FEM.Elastic(
             E=5e4,
@@ -460,10 +458,9 @@ def test_objects_colliding(n_envs, show_viewer):
         ),
     )
 
-    asset_path = get_hf_dataset(pattern="IPC/grid20x20.obj")
     cloth = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/IPC/grid20x20.obj",
+            file="meshes/ipc/grid20x20.obj",
             scale=1.5,
             pos=(0.0, 0.0, 0.2),
             euler=(90, 0, 0),
@@ -583,8 +580,8 @@ def test_momentum_conservation(n_envs, show_viewer):
 
     blob = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.3, 0.0, 0.4),
             radius=0.1,
+            pos=(0.3, 0.0, 0.4),
         ),
         material=gs.materials.FEM.Elastic(
             E=1.0e5,
@@ -597,8 +594,8 @@ def test_momentum_conservation(n_envs, show_viewer):
 
     rigid_cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.4),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.4),
             euler=(0, 0, 0),
         ),
         material=gs.materials.Rigid(

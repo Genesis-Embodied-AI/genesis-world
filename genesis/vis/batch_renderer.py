@@ -4,10 +4,12 @@ import numpy as np
 import torch
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
 from genesis.engine.render_context import DynamicMesh
-from genesis.repr_base import RBC
+from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.vis import FisheyeLens
+from genesis.repr_base import RBC
 from genesis.utils.geom import pixels_ray_cosine
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
@@ -282,6 +284,8 @@ class BatchRenderer(BuildableMixin, RBC):
         self._renderer = None
         self._geom_retriever = GenesisGeomRetriever(self._visualizer.scene.rigid_solver, vis_options.segmentation_level)
         self._data_cache = {}
+        # See 'RasterizerContext.update'
+        self._trackers: list[Tracker] = []
         self._t = -1
 
     def add_light(self, pos, dir, color, intensity, directional, castshadow, cutoff, attenuation):
@@ -298,6 +302,8 @@ class BatchRenderer(BuildableMixin, RBC):
         if gs.backend != gs.cuda:
             gs.raise_exception("BatchRenderer requires CUDA backend.")
         gpu_id = gs.device.index if gs.device.index is not None else 0
+
+        self._trackers = [solver.changelog.track(*StateChange) for solver in self._visualizer.scene.sim.active_solvers]
 
         # Extract the complete list of non-debug cameras
         self._cameras = gs.List(
@@ -320,6 +326,57 @@ class BatchRenderer(BuildableMixin, RBC):
 
         # Build the geometry retriever
         self._geom_retriever.build()
+
+        # Merge scene lights: inherit positional lights from the scene's batch renderer (if another instance owns them),
+        # then append any explicit scene lights (or fall back to the default scene light when no lights exist at all).
+        scene = self._visualizer.scene
+        scene_br = scene.visualizer._batch_renderer
+        if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
+            self._lights.extend(scene_br._lights)
+        if scene._lights or not self._lights:
+            scene_lights = scene.get_lights()
+            for i, options in enumerate(scene_lights.options):
+                if isinstance(options, gs.lights.AreaLight):
+                    gs.raise_exception("BatchRenderer does not support 'gs.lights.AreaLight'.")
+                if isinstance(options, gs.lights.PositionedLight):
+                    if options.range is not None:
+                        gs.raise_exception("BatchRenderer does not support 'range' on lights.")
+                    if options.texture is not None:
+                        gs.raise_exception(
+                            f"BatchRenderer does not support 'texture' on lights, got {options.texture!r}."
+                        )
+                if scene_lights.color.shape[0] > 1 and not (
+                    np.allclose(scene_lights.color[:, i], scene_lights.color[0, i], atol=gs.EPS)
+                    and np.allclose(scene_lights.dimmer[:, i], scene_lights.dimmer[0, i], atol=gs.EPS)
+                ):
+                    gs.raise_exception("BatchRenderer does not support per-environment lighting.")
+                color = tuple(scene_lights.color[0, i].tolist())
+                intensity = float(options.emission * scene_lights.dimmer[0, i])
+                if isinstance(options, gs.lights.DirectionalLight):
+                    pos = (0.0, 0.0, 0.0)
+                    direction = options.dir
+                    directional = True
+                    cutoff = 45.0
+                elif isinstance(options, gs.lights.PointLight):
+                    pos = tuple(scene_lights.pos[0, i].tolist())
+                    direction = (0.0, 0.0, -1.0)
+                    directional = False
+                    cutoff = 180.0
+                else:
+                    pos = tuple(scene_lights.pos[0, i].tolist())
+                    direction = tuple((-gu.quat_to_R(scene_lights.quat[0, i])[:, 2]).tolist())
+                    directional = False
+                    cutoff = options.outer_angle
+                self.add_light(
+                    pos=pos,
+                    dir=direction,
+                    color=color,
+                    intensity=intensity,
+                    directional=directional,
+                    castshadow=options.enable_shadows,
+                    cutoff=cutoff,
+                    attenuation=0.0,
+                )
 
         # Make sure that all cameras have identical resolution
         try:
@@ -405,7 +462,8 @@ class BatchRenderer(BuildableMixin, RBC):
         """
 
         # The images are rendered again once the scene or one of the cameras changed (see 'reset')
-        if self._t < self._visualizer.scene.sim.cur_step_global:
+        is_modified = any([tracker.pull() is not None for tracker in self._trackers])
+        if is_modified or self._t < self._visualizer.scene.sim.cur_step_global:
             self._data_cache.clear()
 
         # Fetch available cached data
@@ -487,6 +545,7 @@ class BatchRenderer(BuildableMixin, RBC):
     def destroy(self):
         self._is_built = False
         self._lights.clear()
+        self._trackers.clear()
         self._data_cache.clear()
         if self._renderer is not None:
             del self._renderer.madrona

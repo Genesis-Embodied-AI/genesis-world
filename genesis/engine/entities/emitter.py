@@ -7,10 +7,12 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.particle as pu
 from genesis.engine.entities.particle_entity import ParticleEntity, check_particles_inside_boundary
+from genesis.engine.state_change import mutation_scope
 from genesis.repr_base import RBC
+from genesis.utils.misc import BuildableMixin
 
 
-class Emitter(RBC):
+class Emitter(BuildableMixin, RBC):
     """
     A particle emitter for fluid or material simulation.
 
@@ -38,6 +40,11 @@ class Emitter(RBC):
             f"entity: ~<{entity._repr_briefer()}>~."
         )
 
+    # An emitter is built with its entity, whose built state guards the emission
+    @property
+    def _is_built(self) -> bool:
+        return self._entity._is_built
+
     def reset(self):
         """
         Reset the emitter's internal particle index and accumulated droplet length to start emitting from the beginning.
@@ -45,6 +52,7 @@ class Emitter(RBC):
         self._next_particle = 0
         self._acc_droplet_len = 0.0
 
+    @gs.assert_built
     def emit(
         self,
         droplet_shape,
@@ -108,16 +116,16 @@ class Emitter(RBC):
         if droplet_shape == "omni":
             if not 0.0 < droplet_size < float("inf"):
                 gs.raise_exception(f"The size of an omni droplet must be positive and finite, got {droplet_size}.")
-            positions_ = pu.shell_to_particles(
+            offsets = pu.shell_to_particles(
                 p_size=p_size,
                 outer_radius=droplet_size / 2,
                 inner_radius=0.2 * droplet_size,
                 sampler=self._entity.sampler,
             )
-            positions = np.asarray(pos, dtype=gs.np_float) + positions_
-            dists = np.linalg.norm(positions_, axis=1)
+            positions = np.asarray(pos, dtype=gs.np_float) + offsets
+            dists = np.linalg.norm(offsets, axis=1)
             positions[dists < gs.EPS] = gs.EPS
-            vels = (speed / (dists[:, None] + gs.EPS)) * positions_
+            vels = (speed / (dists[:, None] + gs.EPS)) * offsets
         else:
             if droplet_length is None:
                 # Use the speed to determine the length of the droplet in the emitting direction
@@ -133,33 +141,33 @@ class Emitter(RBC):
                 return
 
             if droplet_shape == "circle":
-                positions = pu.cylinder_to_particles(
+                offsets = pu.cylinder_to_particles(
                     p_size=p_size,
                     radius=droplet_size / 2,
                     height=droplet_length,
                     sampler=self._entity.sampler,
                 )
             elif droplet_shape == "sphere":  # sphere droplet ignores droplet_length
-                positions = pu.sphere_to_particles(
+                offsets = pu.sphere_to_particles(
                     p_size=p_size,
                     radius=droplet_size / 2,
                     sampler=self._entity.sampler,
                 )
             elif droplet_shape == "square":
-                positions = pu.box_to_particles(
+                offsets = pu.box_to_particles(
                     p_size=p_size,
                     size=np.array([droplet_size, droplet_size, droplet_length]),
                     sampler=self._entity.sampler,
                 )
             else:
-                positions = pu.box_to_particles(
+                offsets = pu.box_to_particles(
                     p_size=p_size,
                     size=np.array([droplet_size[0], droplet_size[1], droplet_length]),
                     sampler=self._entity.sampler,
                 )
 
             positions = gu.transform_by_trans_R(
-                positions.astype(gs.np_float, copy=False),
+                offsets.astype(gs.np_float, copy=False),
                 np.asarray(pos, dtype=gs.np_float),
                 gu.z_up_to_R(direction) @ gu.axis_angle_to_R(np.array([0.0, 0.0, 1.0], dtype=gs.np_float), theta),
             )
@@ -180,9 +188,10 @@ class Emitter(RBC):
         particles_idx = torch.arange(
             self._next_particle, self._next_particle + n_particles, dtype=gs.tc_int, device=gs.device
         )
-        self._entity.set_particles_pos(positions, particles_idx)
-        self._entity.set_particles_vel(vels, particles_idx)
-        self._entity.set_particles_active(gs.ACTIVE, particles_idx)
+        with mutation_scope(self._entity.solver):
+            self._entity.set_particles_pos(positions, particles_idx)
+            self._entity.set_particles_vel(vels, particles_idx)
+            self._entity.set_particles_active(gs.ACTIVE, particles_idx)
         self._next_particle = (self._next_particle + n_particles) % self._entity.n_particles
 
         gs.logger.debug(f"Emitted {n_particles} particles. Next particle index: {self._next_particle}.")

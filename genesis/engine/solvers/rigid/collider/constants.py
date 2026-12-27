@@ -2,7 +2,7 @@
 Constants and enums for the collider module.
 """
 
-from enum import IntEnum
+from enum import IntEnum, IntFlag, auto
 
 
 class CCD_ALGORITHM_CODE(IntEnum):
@@ -126,7 +126,7 @@ class CONTACT_ORDER(IntEnum):
 
 class MULTICONTACT_SLOT(IntEnum):
     """
-    What a candidate slot of the split multi-contact pass holds, which decides how the gather accepts it.
+    What a contact slot of the split multi-contact pass holds, which decides how the gather accepts it.
     """
 
     # No contact, either a detection that found none or one that did not run
@@ -143,9 +143,9 @@ class MULTICONTACT_ENTRY(IntEnum):
     runs for it (see func_narrowphase_multicontact).
     """
 
-    # Stored in slot 0 without Gilbert-Johnson-Keerthi (GJK): the Minkowski portal refinement (MPR) seed of the contact0
-    # kernel, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it resolves
-    # analytically
+    # Stored in slot 0 without Gilbert-Johnson-Keerthi (GJK): the Minkowski portal refinement (MPR) seed of the
+    # contact 0 pass, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it
+    # resolves analytically
     SEED = 0
     # Left to the first stage of the pass, which detects it with Gilbert-Johnson-Keerthi (GJK)
     GJK = 1
@@ -170,3 +170,40 @@ class EPA_POLY_INIT_RETURN_CODE(IntEnum):
     P3_MISSING_ORIGIN = 6
     P3_ORIGIN_ON_FACE = 7
     P4_FALLBACK3 = 9
+
+
+class MESH_REFINE_MODE(IntEnum):
+    """Exact closest-triangle refinement policy for a geometry in non-convex collision detection."""
+
+    # Non-mesh or non-watertight geometry without exact LBVH closest-triangle refinement
+    NONE = auto()
+    # Watertight curved mesh refined only when its SDF cells are coarse relative to the paired geometry
+    CURVED = auto()
+    # Watertight polyhedron with sharp creases always refined with exact LBVH closest-triangle queries
+    FLAT = auto()
+
+
+class NONCONVEX_PAIR_FLAG(IntFlag):
+    """Precomputed per-valid-geom-pair routing and refinement flags for non-convex collision detection."""
+
+    NONE = 0
+    # Pair belongs to the non-convex non-terrain narrowphase
+    IS_NONCONVEX = auto()
+    # Swap the ascending-index pair (i_ga < i_gb) into canonical narrowphase order
+    SWAP = auto()
+    # Route to the BVH + LBVH / edge-edge / smooth-primitive refined pass instead of the fast curved pass
+    IS_REFINED = auto()
+    # Enable exact LBVH closest-triangle refinement when testing against canonical geom a (phase 1)
+    REFINE_A = auto()
+    # Enable exact LBVH closest-triangle refinement when testing against canonical geom b (phase 0)
+    REFINE_B = auto()
+
+
+class CONTACT_SLOT(IntEnum):
+    """Column offsets inside the packed per-slot accumulator array of the non-convex narrowphase."""
+
+    W = 0
+    PEN = 1
+    POS = 2
+    NORMAL = 5
+    STRIDE = 8

@@ -1,4 +1,4 @@
-"""Punctual lights of the rasterizer, as the KHR_lights_punctual extension of glTF 2.0 defines them."""
+"""The lights of the rasterizer: those of the KHR_lights_punctual extension of glTF 2.0, and area lights."""
 
 from abc import ABC, abstractmethod
 
@@ -16,7 +16,6 @@ from .constants import (
 )
 from .sampler import Sampler
 from .texture import CubeMapTexture, Texture
-from .utils import format_color_vector
 
 
 class Light(ABC):
@@ -24,10 +23,11 @@ class Light(ABC):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
-        The brightness of the light, in lux for a directional light and in candela for a point or a spot light.
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
+        The brightness of the light in each rendered environment: in lux for a directional light, in candela for a
+        point or a spot light, and in nit for an area light.
     """
 
     light_type: int
@@ -36,12 +36,14 @@ class Light(ABC):
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
 
     def __init__(self, color, intensity):
-        self.color = format_color_vector(color, 3)
+        self.color = color
         self.intensity = intensity
+        # Whether the light may take one of the shadow slots (see 'lights_shadow_slot' in 'JITRenderer.set_light')
+        self.enable_shadows = True
         self._shadow_texture = None
         self._transmittance_texture = None
-        # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
-        # rendered. See Scene.revision and ViewFlags.
+        # (scene revision, environment index, kind of view, is_grid) the shadow texture holds a map for, None until one
+        # is rendered. See Scene.revision and ViewFlags.
         self.shadow_map_revision = None
 
     @property
@@ -92,9 +94,9 @@ class DirectionalLight(Light):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The illuminance of the light, in lux.
     """
 
@@ -116,14 +118,20 @@ class PointLight(Light):
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The luminous intensity of the light, in candela.
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
 
     light_type = LightType.POINT
     shadow_flag = RenderFlags.SHADOWS_POINT
+
+    def __init__(self, color, intensity, range=None):
+        super().__init__(color, intensity)
+        self.range = range
 
     def generate_shadow_texture(self):
         # The depth cube map is compared texel by texel, while the tint of the light, which varies slowly across a
@@ -142,24 +150,30 @@ class PointLight(Light):
 class SpotLight(Light):
     """A light shining in a cone from its position, whose intensity decays as the inverse square distance.
 
-    The intensity fades from the axis of the cone to its edge.
+    The intensity is full within the inner cone and fades out to zero at the edge of the outer cone.
 
     Parameters
     ----------
-    color : (3,) float
-        The RGB color of the light, in linear space.
-    intensity : float
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
         The luminous intensity of the light on the axis of its cone, in candela.
-    cone_angle : float
-        The angle between the axis of the cone and its edge, in radians, in (0, pi / 2).
+    inner_cone_angle : float
+        The angle between the axis and the edge of the cone of full intensity, in radians.
+    outer_cone_angle : float
+        The angle between the axis of the cone and its edge, in radians, in (inner_cone_angle, pi / 2).
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
     """
 
     light_type = LightType.SPOT
     shadow_flag = RenderFlags.SHADOWS_SPOT
 
-    def __init__(self, color, intensity, cone_angle):
+    def __init__(self, color, intensity, inner_cone_angle, outer_cone_angle, range=None):
         super().__init__(color, intensity)
-        self.cone_angle = cone_angle
+        self.inner_cone_angle = inner_cone_angle
+        self.outer_cone_angle = outer_cone_angle
+        self.range = range
 
     def generate_shadow_texture(self):
         # The shadow camera of a spot light projects in perspective from a near plane close to the light (see 'Texture')
@@ -170,3 +184,35 @@ class SpotLight(Light):
             data_format=GL_FLOAT,
         )
         self.transmittance_texture = _make_transmittance_texture(GL_FLOAT)
+
+
+class AreaLight(PointLight):
+    """A light emitted by a surface, whose shadows are those of a point light at its center.
+
+    A surface receives the light of the shape as if it all came from the point of the shape facing it. The irradiance
+    there is that of an ellipse of the same projected area, which stays below pi times the luminance. It is exact on the
+    axis of a disc or an ellipse, and approximate for the other shapes and away from the axis. A flat shape emits along
+    the -z axis of its node.
+
+    Parameters
+    ----------
+    color : (n_envs, 3) float
+        The RGB color of the light in linear space in each rendered environment.
+    intensity : (n_envs,) float
+        The luminance of the surface of the light in nit in each rendered environment.
+    shape : int
+        The shape of the surface (see AreaShape in constants.py).
+    dimensions : (3,) float
+        The half-extents of a rectangle along x and y, the radii of a disc along x and y, the radii of a sphere along x,
+        y and z, or the half-length of a tube along x and its radii along y and z, in meters.
+    area : float
+        The area of the emitting surface, in square meters.
+    range : float | None, optional
+        The distance at which the light fades out to zero, None for a light reaching every distance. Defaults to None.
+    """
+
+    def __init__(self, color, intensity, shape, dimensions, area, range=None):
+        super().__init__(color, intensity, range)
+        self.shape = shape
+        self.dimensions = dimensions
+        self.area = area

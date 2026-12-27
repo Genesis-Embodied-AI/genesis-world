@@ -1,3 +1,4 @@
+import enum
 import math
 import sys
 from collections.abc import Mapping, Sequence
@@ -24,11 +25,17 @@ def _coerce_int(v):
 def _normalize(vec):
     if not is_sequence(vec):
         raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
-    sq_norm = 0.0
     for e in vec:
         if is_sequence(e):
             raise PydanticCustomError("invalid_type", "Input should be a valid sequence of scalars", {"value": vec})
-        sq_norm += e**2
+    # Scale by the largest component first when outside safe squaring bounds, avoiding overflow/underflow warnings on
+    # narrow dtypes such as float32 arrays and tensors
+    vec_max = max(map(abs, vec), default=0.0)
+    if not vec_max > 0.0:
+        raise PydanticCustomError("zero_division", "Cannot be normalized", {"value": vec})
+    if not 1e-18 <= vec_max <= 1e18:
+        vec = tuple(e / vec_max for e in vec)
+    sq_norm = sum(e * e for e in vec)
     # A vector of unit norm up to rounding is kept as is, so validating a value again leaves it bit for bit. A rescaled
     # vector has a squared norm within a few units in the last place of one, so a description read back from a file
     # holds the very values it was written with.
@@ -86,6 +93,7 @@ class _FrozenDictValidator:
 
 _K = TypeVar("_K")
 _V = TypeVar("_V")
+_E = TypeVar("_E", bound=enum.StrEnum)
 
 
 # type aliases
@@ -138,6 +146,7 @@ if TYPE_CHECKING:
     NDArrayType = np.ndarray
     PathType = str | PurePath
     FrozenDictType = frozendict[_K, _V]
+    StrEnumType = _E | str
 else:
     ValidFloat = Annotated[float, Field(allow_inf_nan=False, strict=False)]
     NonNegativeFloat = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=False)]
@@ -232,6 +241,7 @@ else:
     FGridArrayType = Annotated[NDArrayType, BeforeValidator(_to_float_grid)]
     PathType = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, PurePath) else v)]
     FrozenDictType = Annotated[frozendict[_K, _V], _FrozenDictValidator]
+    StrEnumType = Annotated[_E, Field(strict=False)]
 
 
 # An index of environments, or of the elements of an entity, as the runtime getters and setters take it

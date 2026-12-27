@@ -34,11 +34,11 @@ def func_closest_points_on_segments(
     a_squared_len = segment_a_dir.dot(segment_a_dir)
     dot_product_dir = segment_a_dir.dot(segment_b_dir)
     b_squared_len = segment_b_dir.dot(segment_b_dir)
-    d = segment_a_dir.dot(vec_between_segment_origins)
-    e = segment_b_dir.dot(vec_between_segment_origins)
+    proj_a = segment_a_dir.dot(vec_between_segment_origins)
+    proj_b = segment_b_dir.dot(vec_between_segment_origins)
 
-    denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
-    eps_sqr = eps * eps
+    denom = a_squared_len * b_squared_len - dot_product_dir**2
+    eps_sqr = eps**2
     is_a_valid = a_squared_len > eps_sqr * (a_squared_len + b_squared_len)
     is_b_valid = b_squared_len > eps_sqr * (a_squared_len + b_squared_len)
 
@@ -50,8 +50,8 @@ def func_closest_points_on_segments(
         # parallel test still have their closest points at one end of the overlap, which the midpoint can miss by
         # enough to reject a collision.
         if is_a_valid:
-            s_b_1 = -d / a_squared_len
-            s_b_2 = (dot_product_dir - d) / a_squared_len
+            s_b_1 = -proj_a / a_squared_len
+            s_b_2 = (dot_product_dir - proj_a) / a_squared_len
             s_low = qd.math.clamp(qd.min(s_b_1, s_b_2), 0.0, 1.0)
             s_high = qd.math.clamp(qd.max(s_b_1, s_b_2), 0.0, 1.0)
             s_ends = qd.Vector([s_low, s_high])
@@ -59,7 +59,7 @@ def func_closest_points_on_segments(
             for i_end in qd.static(range(2)):
                 t_end = gs.qd_float(0.5)
                 if is_b_valid:
-                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + e) / b_squared_len, 0.0, 1.0)
+                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + proj_b) / b_squared_len, 0.0, 1.0)
                 dist_sqr_ends[i_end] = (
                     vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
                 ).norm_sqr()
@@ -76,20 +76,20 @@ def func_closest_points_on_segments(
             # Factor 64 allows 4 ulps of endpoint rounding in ||v||^2 (2 * 4 = 8, squared = 64)
             dist_sqr_tol_sqr = 64.0 * eps_coords_sqr * (dist_max_sqr + eps_coords_sqr)
             s = 0.5 * (s_low + s_high)
-            if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
+            if dist_sqr_diff**2 > dist_sqr_tol_sqr:
                 s = s_low if dist_sqr_diff < 0.0 else s_high
         if is_b_valid:
-            t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
+            t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
-        s = (dot_product_dir * e - b_squared_len * d) / denom
+        s = (dot_product_dir * proj_b - b_squared_len * proj_a) / denom
         s = qd.math.clamp(s, 0.0, 1.0)
 
         # Recompute t for clamped s
-        t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
+        t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
 
         # Recompute s for clamped t (ensures we're on segment boundaries)
-        s = qd.math.clamp((dot_product_dir * t - d) / a_squared_len, 0.0, 1.0)
+        s = qd.math.clamp((dot_product_dir * t - proj_a) / a_squared_len, 0.0, 1.0)
 
     seg_a_closest = seg_a_p1 + s * segment_a_dir
     seg_b_closest = seg_b_p1 + t * segment_b_dir
@@ -110,7 +110,7 @@ def func_det3(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.types.vecto
 
 
 @qd.func
-def func_point_in_geom_aabb(i_g: int, i_b: int, point: qd.types.vector(3), expansion: float, dyn_state: DynState):
+def func_is_point_in_geom_aabb(i_g: int, i_b: int, point: qd.types.vector(3), expansion: float, dyn_state: DynState):
     aabb_min = dyn_state.geoms.aabb_min[i_g, i_b] - expansion
     aabb_max = dyn_state.geoms.aabb_max[i_g, i_b] + expansion
     return (point > aabb_min).all() and (point < aabb_max).all()
@@ -129,8 +129,8 @@ def func_is_geom_boxes_overlap(
 
     The oriented box of a geom is its rest-pose box moved with it. It bounds a convex geom much tighter than the
     world-aligned box of a rotated geom, so the separating axis test of both oriented boxes drops most of the pairs that
-    the world-aligned boxes keep without any contact. Planes and terrains collide beyond their box, and non-convex geoms
-    go through their own detection, so their pairs keep the world-aligned test alone.
+    the world-aligned boxes keep without any contact. The box of a plane spans the whole plane, terrains collide beyond
+    their box, and non-convex geoms go through their own detection, so their pairs keep the world-aligned test alone.
     """
     is_overlapping = not (
         (dyn_state.geoms.aabb_max[i_ga, i_b] <= dyn_state.geoms.aabb_min[i_gb, i_b]).any()
@@ -146,10 +146,10 @@ def func_is_geom_boxes_overlap(
         and dyn_info.geoms.type[i_gb] != GEOM_TYPE.TERRAIN
     ):
         EPS = rigid_info.EPS[None]
-        half_a = 0.5 * (rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0])
-        half_b = 0.5 * (rigid_info.geoms_init_AABB[i_gb, 7] - rigid_info.geoms_init_AABB[i_gb, 0])
-        center_a = 0.5 * (rigid_info.geoms_init_AABB[i_ga, 7] + rigid_info.geoms_init_AABB[i_ga, 0])
-        center_b = 0.5 * (rigid_info.geoms_init_AABB[i_gb, 7] + rigid_info.geoms_init_AABB[i_gb, 0])
+        half_a = 0.5 * (rigid_info.geoms_AABB0[i_ga, 7] - rigid_info.geoms_AABB0[i_ga, 0])
+        half_b = 0.5 * (rigid_info.geoms_AABB0[i_gb, 7] - rigid_info.geoms_AABB0[i_gb, 0])
+        center_a = 0.5 * (rigid_info.geoms_AABB0[i_ga, 7] + rigid_info.geoms_AABB0[i_ga, 0])
+        center_b = 0.5 * (rigid_info.geoms_AABB0[i_gb, 7] + rigid_info.geoms_AABB0[i_gb, 0])
 
         # The axes of box b and the offset of its center, in the frame of box a
         quat_a = dyn_state.geoms.quat[i_ga, i_b]
@@ -169,21 +169,22 @@ def func_is_geom_boxes_overlap(
             qd.abs(R_ab.transpose() @ offset) <= extent_b + margin
         ).all()
 
-        # The axes crossing axis i_3 of box a with axis j_3 of box b, which lie in the plane of the other axes i_31 and
-        # i_32 of box a and project box b on its other axes j_31 and j_32. They stay unnormalized: the margin grows
-        # relative to both projections as the edges turn parallel, which only keeps more pairs.
-        for i_3 in qd.static(range(3)):
-            i_31, i_32 = qd.static((i_3 + 1) % 3, (i_3 + 2) % 3)
-            for j_3 in qd.static(range(3)):
-                j_31, j_32 = qd.static((j_3 + 1) % 3, (j_3 + 2) % 3)
-                extent = (
-                    half_a[i_31] * R_ab_abs[i_32, j_3]
-                    + half_a[i_32] * R_ab_abs[i_31, j_3]
-                    + half_b[j_31] * R_ab_abs[i_3, j_32]
-                    + half_b[j_32] * R_ab_abs[i_3, j_31]
-                )
-                if qd.abs(offset[i_32] * R_ab[i_31, j_3] - offset[i_31] * R_ab[i_32, j_3]) > extent + margin:
-                    is_overlapping = False
+        # The axes crossing axis i of box a with axis j of box b, which lie in the plane of the other axes i_next and
+        # i_prev of box a and project box b on its other axes j_next and j_prev. They stay unnormalized: the margin
+        # grows relative to both projections as the edges turn parallel, which only keeps more pairs.
+        if is_overlapping:
+            for i in qd.static(range(3)):
+                i_next, i_prev = (i + 1) % 3, (i + 2) % 3
+                for j in qd.static(range(3)):
+                    j_next, j_prev = (j + 1) % 3, (j + 2) % 3
+                    extent = (
+                        half_a[i_next] * R_ab_abs[i_prev, j]
+                        + half_a[i_prev] * R_ab_abs[i_next, j]
+                        + half_b[j_next] * R_ab_abs[i, j_prev]
+                        + half_b[j_prev] * R_ab_abs[i, j_next]
+                    )
+                    if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
+                        is_overlapping = False
     return is_overlapping
 
 

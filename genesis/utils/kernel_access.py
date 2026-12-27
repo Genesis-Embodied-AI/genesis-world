@@ -5,8 +5,9 @@ Quadrants records the struct members a compiled kernel uses, but not which of th
 is compiled, so both are read from the Python source of the function and of the funcs and kernels it calls. The backward
 pass of a recorded substep saves the values a launch overwrites that an earlier launch reads (see LaunchRecorder), and
 the change logs follow the arrays every launch writes and the arrays the derived ones are computed from (see
-'genesis.engine.state_change'). The analysis over-approximates: both branches of a static condition count, so an access
-it reports may never happen, which costs a copy or a refresh, never a gradient or a stale value.
+'genesis.engine.state_change'). The source analysis over-approximates by counting both branches of a static condition;
+callers with access to a compiled kernel (see '_LaunchTracker' in 'genesis.engine.state_change') filter dataclass
+fields against the compiled parameter set so dead static branches are not recorded as reads or writes.
 """
 
 import ast

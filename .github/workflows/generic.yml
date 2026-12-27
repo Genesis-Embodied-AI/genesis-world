@@ -68,6 +68,7 @@ jobs:
 
     env:
       HF_HUB_DOWNLOAD_TIMEOUT: "60"
+      GS_HF_ASSETS_ACCEPT_DOWNLOAD: "1"
       FORCE_COLOR: "1"
       PY_COLORS: "1"
       GS_ENABLE_NDARRAY: ${{ matrix.GS_ENABLE_NDARRAY }}
@@ -141,6 +142,11 @@ jobs:
         shell: bash
         run: |
           pip install ".[dev,render,usd]"
+
+      - name: Verify Hugging Face assets manifest
+        if: matrix.OS == 'ubuntu-24.04' && matrix.PYTHON_VERSION == '3.12' && matrix.GS_ENABLE_NDARRAY == '1'
+        run: |
+          python -m genesis.utils.assets --check
 
       - name: Run unit tests
         run: |

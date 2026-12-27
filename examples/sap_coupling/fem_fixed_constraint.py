@@ -4,8 +4,6 @@ import os
 
 import torch
 
-from huggingface_hub import snapshot_download
-
 import genesis as gs
 import genesis.utils.geom as gu
 
@@ -44,16 +42,9 @@ def main():
         ),
         show_viewer=args.vis,
     )
-    asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="4d96c3512df4421d4dd3d626055d0d1ebdfdd7cc",
-        allow_patterns="cube8.obj",
-        max_workers=1,
-    )
     cube = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/cube8.obj",
+            file="meshes/cube8.obj",
             pos=(0.0, 0.0, 0.7),
             scale=0.1,
         ),

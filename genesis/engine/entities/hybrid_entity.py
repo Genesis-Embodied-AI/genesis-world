@@ -72,6 +72,10 @@ class HybridEntityDescription(EntityDescription):
     part_soft_name: str
     muscle_groups: HybridMuscleGroupsDescription | None = None
 
+    @property
+    def owned_entities(self) -> tuple[str, ...]:
+        return (self.part_rigid_name, self.part_soft_name)
+
     @classmethod
     def resolve(cls, spec: "gs.entities.Hybrid", surface: Surface, add_part: Callable[..., Entity]) -> Self:
         """Add the rigid and the soft parts of an entity spec to the scene, and associate the soft part with the links.
@@ -157,7 +161,7 @@ class HybridEntity(Entity):
     A hybrid simulation entity composed of both rigid and soft components.
 
     This class encapsulates logic for initializing, coupling, and simulating
-    a physically hybrid object that has rigid bodies (e.g., from URDF or meshes)
+    a physically hybrid object that has rigid parts (e.g., from URDF or meshes)
     and soft materials (e.g., MPM). The coupling allows for bi-directional force
     and motion interaction between the rigid and soft parts during simulation.
 
@@ -234,7 +238,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            A tensor containing the position values of the rigid body's degrees of freedom.
+            A tensor containing the position values of the degrees of freedom of the rigid part.
         """
         return self._part_rigid.get_dofs_position(*args, **kwargs)
 
@@ -250,7 +254,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            A tensor containing the velocity values of the rigid body's degrees of freedom.
+            A tensor containing the velocity values of the degrees of freedom of the rigid part.
         """
         return self._part_rigid.get_dofs_velocity(*args, **kwargs)
 
@@ -266,7 +270,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            A tensor representing forces acting on the rigid body's degrees of freedom.
+            A tensor representing forces acting on the degrees of freedom of the rigid part.
         """
         return self._part_rigid.get_dofs_force(*args, **kwargs)
 
@@ -282,7 +286,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            A tensor containing the control force values for the rigid body's degrees of freedom.
+            A tensor containing the control force values for the degrees of freedom of the rigid part.
         """
         return self._part_rigid.get_dofs_control_force(*args, **kwargs)
 
@@ -320,7 +324,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            Control output for position adjustment of the rigid body's DOFs.
+            Control output for position adjustment of the DOFs of the rigid part.
         """
         return self._part_rigid.control_dofs_position(*args, **kwargs)
 
@@ -336,7 +340,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            Control output for position adjustment of the rigid body's DOFs.
+            Control output for position adjustment of the DOFs of the rigid part.
         """
         return self._part_rigid.control_dofs_position_velocity(*args, **kwargs)
 
@@ -352,7 +356,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            Control output for velocity adjustment of the rigid body's DOFs.
+            Control output for velocity adjustment of the DOFs of the rigid part.
         """
         self._part_rigid.control_dofs_velocity(*args, **kwargs)
 
@@ -368,7 +372,7 @@ class HybridEntity(Entity):
         Returns
         -------
         torch.Tensor
-            Control output for force adjustment of the rigid body's DOFs.
+            Control output for force adjustment of the DOFs of the rigid part.
         """
         self._part_rigid.control_dofs_force(*args, **kwargs)
 
@@ -386,7 +390,7 @@ class HybridEntity(Entity):
         if muscle_groups is not None and muscle_groups.particles_group is not None:
             self._part_soft.set_muscle(
                 muscle_group=torch.tensor(muscle_groups.particles_group, dtype=gs.tc_int, device=gs.device)
-                # no muscle direction as the soft body is actuated by rigid parts
+                # no muscle direction as the soft part is actuated by rigid parts
             )
 
         self._is_built = True

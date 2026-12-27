@@ -17,10 +17,11 @@ import genesis.utils.geom as gu
 import genesis.utils.gltf as gltf_utils
 import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
+from genesis.utils.assets import get_asset_path
 from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from .conftest import (
     check_gs_textures,
     check_gs_tm_meshes,
@@ -115,7 +116,7 @@ def test_morph_scale(scale, mesh_file, mesh_urdf):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("mesh_file", ["glb/combined_transform.glb", "yup_zup_coverage/cannon_y_-z.stl"])
+@pytest.mark.parametrize("mesh_file", ["meshes/glb/combined_transform.glb", "meshes/yup_zup_coverage/cannon_y_-z.stl"])
 def test_urdf_scale(mesh_urdf, show_viewer):
     SCALE_FACTOR = 2.0
 
@@ -152,50 +153,48 @@ def test_urdf_scale(mesh_urdf, show_viewer):
 def test_mesh_yup(show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
 
-    asset_path = get_hf_dataset(pattern="yup_zup_coverage/*")
-
     glb_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y.glb",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_y.glb",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
         ),
     )
     glb_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z.glb",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_z.glb",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=True,
         ),
     )
     stl_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.stl",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_y_-z.stl",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
         ),
     )
     stl_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z_y.stl",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_z_y.stl",
             convexify=False,
             fixed=True,
         ),
     )
     obj_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.obj",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_y_-z.obj",
             convexify=False,
             fixed=True,
             file_meshes_are_zup=False,
         ),
     )
     obj_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=f"{asset_path}/yup_zup_coverage/cannon_z_y.obj",
+        gs.morphs.Mesh(
+            file="meshes/yup_zup_coverage/cannon_z_y.obj",
             convexify=False,
             fixed=True,
         ),
@@ -231,7 +230,7 @@ def test_mesh_yup(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize(
     "mesh_file, file_meshes_are_zup",
-    [("yup_zup_coverage/cannon_z.glb", True), ("yup_zup_coverage/cannon_y_-z.stl", False)],
+    [("meshes/yup_zup_coverage/cannon_z.glb", True), ("meshes/yup_zup_coverage/cannon_y_-z.stl", False)],
 )
 def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
@@ -263,8 +262,8 @@ def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
 @pytest.mark.parametrize(
     "mesh_file, color",
     [
-        ("1707/base_link.stl", (255, 255, 255, 255)),
-        ("allegro_hand/meshes/visual/link_3.0.obj", (1, 1, 1, 255)),
+        ("meshes/1707/base_link.stl", (255, 255, 255, 255)),
+        ("urdf/allegro_hand/meshes/visual/link_3.0.obj", (1, 1, 1, 255)),
     ],
 )
 def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
@@ -305,8 +304,8 @@ def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
 @pytest.mark.parametrize(
     "glb_file",
     [
-        "glb/combined_srt.glb",
-        "glb/combined_transform.glb",
+        "meshes/glb/combined_srt.glb",
+        "meshes/glb/combined_transform.glb",
         "normal_accessor_zero_glb",
         "texcoord_0_accessor_zero_glb",
         "texcoord_1_accessor_zero_glb",
@@ -317,7 +316,7 @@ def test_urdf_mesh_processing(mesh_path, mesh_urdf, color, show_viewer):
 def test_glb_parse_geometry(request, glb_file, tol):
     # An asset-relative path resolves through the dataset. A bare name is the fixture generating the file.
     if "/" in glb_file:
-        glb_path = os.path.join(get_hf_dataset(pattern=glb_file), glb_file)
+        glb_path = get_asset_path(glb_file)
     else:
         glb_path = request.getfixturevalue(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
@@ -358,11 +357,12 @@ def test_glb_parse_geometry(request, glb_file, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("glb_file", ["glb/tycoon_draco_no_normal.glb", "glb/tycoon_with_normal_draco.glb"])
+@pytest.mark.parametrize(
+    "glb_file", ["meshes/glb/tycoon_draco_no_normal.glb", "meshes/glb/tycoon_with_normal_draco.glb"]
+)
 def test_glb_draco_missing_normals_texcoord(glb_file):
     # Normals and tex_coord are not always present in GLB files, typically for Draco-compressed ones.
-    asset_path = get_hf_dataset(pattern=glb_file)
-    glb_path = os.path.join(asset_path, glb_file)
+    glb_path = get_asset_path(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
         glb_path,
         group_by_material=False,
@@ -421,10 +421,9 @@ def test_glb_material_variants(material_variants_glb):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("glb_file", ["glb/chopper.glb"])
+@pytest.mark.parametrize("glb_file", ["meshes/glb/chopper.glb"])
 def test_glb_parse_material(glb_file):
-    asset_path = get_hf_dataset(pattern=glb_file)
-    glb_file = os.path.join(asset_path, glb_file)
+    glb_file = get_asset_path(glb_file)
     gs_meshes = gltf_utils.parse_mesh_glb(
         glb_file,
         group_by_material=True,
@@ -726,7 +725,7 @@ def test_float_texture_conversion(show_viewer, n_channels, float_type):
         show_FPS=False,
     )
     entity = scene.add_entity(
-        morph=gs.morphs.MeshSet(
+        gs.morphs.MeshSet(
             files=(mesh,),
         ),
     )
@@ -745,10 +744,9 @@ def test_2_channels_luminance_alpha_textures(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    asset_path = get_hf_dataset(pattern="fridge/*")
     fridge = scene.add_entity(
         gs.morphs.URDF(
-            file=f"{asset_path}/fridge/fridge.urdf",
+            file="urdf/fridge/fridge.urdf",
             fixed=True,
         )
     )
@@ -859,7 +857,7 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
     scene = gs.Scene()
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=textured_mjcf,
             scale=SCALE,
         ),
@@ -924,48 +922,66 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset"])
-def test_surface_reconstruction(recon_backend, show_viewer):
+@pytest.mark.parametrize("recon_backend", ["splashsurf", "levelset", "surface_nets"])
+def test_surface_reconstruction(recon_backend, show_viewer, tol):
+    CAMERA_POS = (3.5, 0.0, 0.2)
+    LOOKAT = (0.0, 0.0, 0.2)
+    CENTERS = ((0.0, -0.2, 0.2), (0.0, 0.2, 0.2))
     # The particle size differs from the one of MPM, so that each solver must reconstruct its liquid at its own size
+    PARTICLE_SIZE = 0.04
+
+    sph_options = gs.options.SPHOptions(
+        particle_size=PARTICLE_SIZE,
+    )
+    pbd_options = gs.options.PBDOptions(
+        particle_size=PARTICLE_SIZE,
+    )
+    # Exercise each solver's default on the same scene as the explicit choice for the other solver.
+    if recon_backend != "surface_nets":
+        sph_options.vis = gs.options.ParticleVisOptions(
+            recon_backend=recon_backend,
+        )
+    if recon_backend != "splashsurf":
+        pbd_options.vis = gs.options.PBDVisOptions(
+            recon_backend=recon_backend,
+        )
     scene = gs.Scene(
-        sph_options=gs.options.SPHOptions(
-            particle_size=0.04,
-            vis=gs.options.ParticleVisOptions(
-                recon_backend=recon_backend,
-            ),
-        ),
-        pbd_options=gs.options.PBDOptions(
-            particle_size=0.04,
-            vis=gs.options.PBDVisOptions(
-                recon_backend=recon_backend,
-            ),
+        sph_options=sph_options,
+        pbd_options=pbd_options,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=CAMERA_POS,
+            camera_lookat=LOOKAT,
         ),
         show_viewer=show_viewer,
     )
     # The liquids of both solvers are placed symmetrically with respect to the camera, so that they look the same
     liquids = []
-    for material, pos_y in ((gs.materials.SPH.Liquid(), -0.2), (gs.materials.PBD.Liquid(), 0.2)):
+    for material, center in zip((gs.materials.SPH.Liquid(), gs.materials.PBD.Liquid()), CENTERS):
         liquids.append(
             scene.add_entity(
-                material=material,
                 morph=gs.morphs.Box(
-                    pos=(0.0, pos_y, 0.2),
                     size=(0.25, 0.25, 0.4),
+                    pos=center,
                 ),
+                material=material,
                 surface=gs.surfaces.Default(
                     color=(0.2, 0.6, 1.0, 1.0),
                 ),
             )
         )
     cam = scene.add_camera(
-        pos=(3.5, 0.0, 0.2),
-        lookat=(0.0, 0.0, 0.2),
+        pos=CAMERA_POS,
+        lookat=LOOKAT,
         GUI=show_viewer,
     )
     scene.build()
+    if recon_backend == "surface_nets":
+        assert scene.sph_solver.options.vis.recon_backend == "surface_nets"
+    elif recon_backend == "splashsurf":
+        assert scene.pbd_solver.options.vis.recon_backend == "splashsurf"
 
     # Both liquids fill the same box, so their surfaces cover the same area of the image
-    _, _, seg, _ = cam.render(rgb=False, depth=False, segmentation=True, colorize_seg=False, normal=False)
+    _, _, seg, _ = cam.render(rgb=False, segmentation=True, colorize_seg=False)
     seg_idx = {seg_key: idx for idx, seg_key in scene.segmentation_idx_dict.items()}
     liquids_n_pixels = np.array([(seg == seg_idx[liquid.idx]).sum() for liquid in liquids])
     assert (liquids_n_pixels > 0).all()
@@ -987,6 +1003,32 @@ def test_surface_reconstruction(recon_backend, show_viewer):
     for shape in render_context.get_shapes(debug=False):
         if isinstance(shape, DynamicMesh):
             assert (shape.verts[..., :2] > -1.0).all()
+
+    if recon_backend == "surface_nets":
+        # A detached drop remains visible even when there are no other particles to reconstruct a surface from.
+        liquid = liquids[0]
+        liquid.set_particles_active(actives=False)
+        liquid.set_particles_pos(LOOKAT, particles_idx_local=0)
+        liquid.set_particles_active(actives=True, particles_idx_local=0)
+        _, _, seg, _ = cam.render(rgb=False, segmentation=True, colorize_seg=False)
+        assert seg[seg.shape[0] // 2, seg.shape[1] // 2] == seg_idx[liquid.idx]
+
+        # One drop touches the center of the face of a small cube of liquid, between four particles.
+        # Only the drop farther out should have a surface of its own.
+        cube = np.indices((2, 2, 2)).reshape(3, -1).T - (1.0, 0.5, 0.5)
+        positions = PARTICLE_SIZE * np.vstack((cube, (1.05, 0.0, 0.0), (3.0, 0.0, 0.0)))
+        particles_idx_local = slice(len(positions))
+        for liquid, center in zip(liquids, CENTERS):
+            liquid.set_particles_active(actives=False)
+            liquid.set_particles_pos(poss=positions + center, particles_idx_local=particles_idx_local)
+            liquid.set_particles_active(actives=True, particles_idx_local=particles_idx_local)
+        surfaces = [shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh)]
+        assert len(surfaces) == len(liquids)
+        for shape in surfaces:
+            mesh = trimesh.Trimesh(tensor_to_array(shape.verts[0]), tensor_to_array(shape.faces), process=False)
+            assert mesh.is_volume
+            assert mesh.body_count == 2
+            assert_allclose(min(part.volume for part in mesh.split()) / PARTICLE_SIZE**3, 1.0, tol=tol)
 
 
 # ==================== Mesh Processing/Caching Tests ====================
@@ -1040,7 +1082,7 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
     for file, scale, pos, quat in zip(files, SCALES, POSES, QUATS):
         scene = gs.Scene(show_viewer=False)
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file=file,
                 scale=scale,
                 pos=pos,
@@ -1080,40 +1122,42 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     scene = gs.Scene()
     tori = [
         scene.add_entity(
-            morph=gs.morphs.MJCF(
+            gs.morphs.MJCF(
                 file=mjcf,
             ),
         )
         for mjcf in two_tori_mjcfs
     ]
+    axis_path = get_asset_path("meshes/axis.obj")
+    axis_urdf = mesh_urdf.replace(axis_path, os.path.join(os.path.dirname(axis_path), "..", "meshes", "axis.obj"))
     axis = scene.add_entity(
-        morph=gs.morphs.URDF(
-            file=mesh_urdf,
+        gs.morphs.URDF(
+            file=axis_urdf,
         ),
     )
     scene.build()
 
-    axis_path = os.path.join(gs.utils.get_assets_dir(), "meshes", "axis.obj")
     assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
 
     cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
-    for entity, suffix in zip(tori, ("a", "b")):
+    for entity, mjcf, suffix in zip(tori, two_tori_mjcfs, ("a", "b", "c")):
         torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
         torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
-        # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
-        # which comes from both, while the cap differs in friction and stays apart. The second entity reuses what the
-        # post-processing of the first gives, and its geoms still come from its own file.
+        tet = (mjcf, "tet") if os.path.isfile(mjcf) else None
+        # The overlapping tori share their values, so post-processing merges them before decomposing the union into
+        # pieces coming from both, while the cap and inline tetrahedron differ in friction and stay apart. Later
+        # entities reuse the first entity's post-processing, and their geoms still come from their own files.
         geoms_assets = [
             tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
             for geom in entity.geoms
         ]
-        assert len(geoms_assets) > 2
-        assert set(geoms_assets) == {(torus_a, torus_b), (cap,)}
+        assert len(geoms_assets) > 3
+        assert set(geoms_assets) == {(torus_a, torus_b), (cap,), () if tet is None else (tet,)}
         vgeoms_asset = [
             (vgeom.asset.file, vgeom.asset.mesh) if isinstance(vgeom.asset, MjcfAsset) else vgeom.asset
             for vgeom in entity.vgeoms
         ]
-        assert vgeoms_asset == [torus_a, torus_b, cap]
+        assert vgeoms_asset == [torus_a, torus_b, cap, tet]
 
 
 # ==================== Decimation Tests ====================

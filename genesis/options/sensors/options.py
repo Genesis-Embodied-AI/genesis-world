@@ -110,9 +110,9 @@ class SensorOptions[SensorT: "Sensor"](Options):
     """
     Base class for all sensor options.
 
-    Each sensor should have their own options class that inherits from this class.
-    The associated sensor class registers itself via ``Sensor.__init_subclass__`` when parameterized
-    with this options class, e.g. ``class MySensor(Sensor[MyOptions, MyMetadata, MyData]): ...``
+    Each sensor type has its own options class that inherits from this class. The sensor handle class registers
+    itself via ``Sensor.__init_subclass__`` when parameterized with this options class and its array, e.g.
+    ``class MySensor(Sensor[MyOptions, MySensorArray]): ...``
 
     Parameters
     ----------
@@ -221,8 +221,9 @@ class SimpleSensorOptions[SensorT: "Sensor"](SensorOptions[SensorT]):
     Options carrying SimpleSensor's imperfection parameters.
 
     Interpreted by ``_apply_hardware_imperfections`` as perturbations introduced by the embedded sampler when it
-    snapshots the sensor into shared memory. Inherited by every ``SimpleSensor``-derived options class; Camera
-    (deriving from ``Sensor`` directly) stays on plain ``SensorOptions``.
+    snapshots the sensor into shared memory. Inherited by every ``SimpleSensor``-derived options class but the IMU,
+    which derives them from those of its instruments; Camera (deriving from ``Sensor`` directly) stays on plain
+    ``SensorOptions``.
 
     Parameters
     ----------
@@ -482,7 +483,7 @@ class TemperatureGrid(
             warn_once(type(self), "The key -1 of 'properties_dict' is deprecated. Set 'default_properties' instead.")
 
 
-class IMU(RigidSensorOptionsMixin["IMUSensor"], SimpleSensorOptions["IMUSensor"]):
+class IMU(RigidSensorOptionsMixin["IMUSensor"], SensorOptions["IMUSensor"]):
     """
     IMU sensor returns the linear acceleration (accelerometer) and angular velocity (gyroscope)
     of the associated entity link.
@@ -569,14 +570,22 @@ class IMU(RigidSensorOptionsMixin["IMUSensor"], SimpleSensorOptions["IMUSensor"]
     debug_mag_color: UnitIntervalVec4Type = (0.0, 0.0, 1.0, 0.6)
     debug_mag_scale: PositiveFloat = 0.5
 
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
+    # The imperfections of the measurement are those of its instruments, laid in the order of the triplets
+    @property
+    def resolution(self) -> tuple[float, ...]:
+        return self.acc_resolution + self.gyro_resolution + self.mag_resolution
 
-        # FIXME: Resolution should be made private or converted to properties in mixin to prevent setting them directly
-        self.resolution = self.acc_resolution + self.gyro_resolution + self.mag_resolution
-        self.bias = self.acc_bias + self.gyro_bias + self.mag_bias
-        self.random_walk = self.acc_random_walk + self.gyro_random_walk + self.mag_random_walk
-        self.noise = self.acc_noise + self.gyro_noise + self.mag_noise
+    @property
+    def bias(self) -> tuple[float, ...]:
+        return self.acc_bias + self.gyro_bias + self.mag_bias
+
+    @property
+    def noise(self) -> tuple[float, ...]:
+        return self.acc_noise + self.gyro_noise + self.mag_noise
+
+    @property
+    def random_walk(self) -> tuple[float, ...]:
+        return self.acc_random_walk + self.gyro_random_walk + self.mag_random_walk
 
 
 class SurfaceDistanceProbe(
@@ -624,7 +633,7 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
     no_hit_value : float, optional
         The value to return for no hit. Defaults to max_range if not specified.
     return_world_frame : bool, optional
-        Whether to return points in the world frame. Defaults to False (local frame).
+        Whether to return points in the world frame. Defaults to False (sensor local frame).
     return_points : bool, optional
         Whether to return the per-ray hit points. Defaults to True. When False, ``read().points`` is None and only
         the hit distances are measured, cutting the sensor's memory footprint and per-step cost to about a quarter.

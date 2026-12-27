@@ -53,8 +53,8 @@ def resolve_sampler(sampler: str) -> str:
     # The material validates its sampler on construction alone, which an assignment or a copy bypasses
     if not isinstance(sampler, str) or not SAMPLER_PATTERN.fullmatch(sampler):
         gs.raise_exception(
-            "The sampler should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', or 'regular'. "
-            f"Got: {sampler!r}."
+            "The sampler should be 'pbs', 'pbs-<res>' with a positive resolution, 'random', 'regular' "
+            f"or 'regular-min-volume'. Got: {sampler!r}."
         )
     return "pbs-32" if sampler == "pbs" else sampler
 
@@ -270,8 +270,10 @@ class ParticleEntity(Entity):
         # A value without one entry per particle places the center of mass, each particle keeping its initial offset
         shape = np.shape(value)
         if len(shape) == 1 or (len(shape) == 2 and shape[0] != self._n_particles):
-            value = self._init_particles_offset + broadcast_tensor(value, gs.tc_float, (*shape[:-1], 1, 3))
-        self.set_particles_pos(value, envs_idx=envs_idx)
+            particles_pos = self._init_particles_offset + broadcast_tensor(value, gs.tc_float, (*shape[:-1], 1, 3))
+        else:
+            particles_pos = value
+        self.set_particles_pos(particles_pos, envs_idx=envs_idx)
 
     @gs.assert_built
     def set_particles_pos(self, poss, particles_idx_local=None, envs_idx=None):

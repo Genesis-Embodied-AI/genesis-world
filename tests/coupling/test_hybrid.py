@@ -9,7 +9,6 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.slow  # ~300s
@@ -42,12 +41,12 @@ def test_rigid_mpm_muscle(show_viewer):
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.85, 0.1, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.85, 0.1, 0.1),
         ),
         material=gs.materials.MPM.Elastic(),
     )
@@ -75,8 +74,8 @@ def test_rigid_mpm_muscle(show_viewer):
     )
     ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=BALL_POS_INIT,
             radius=0.12,
+            pos=BALL_POS_INIT,
         ),
         material=gs.materials.Rigid(
             rho=1000,
@@ -102,10 +101,7 @@ def test_rigid_mpm_muscle(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("substeps", [1, 10])
-def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
-    # This test is aimining at two things:
-    # 1) When substep = 1, the rigid object should be affected by the MPM particles
-    # 2) Regardless of substeps, as far as the substep dt is the same, they should give consistent results
+def test_rigid_mpm_legacy_coupling(substeps, show_viewer):
     substep_dt = 4e-4
     horizon_substeps = 100
 
@@ -132,7 +128,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     )
 
     plane = scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     obj_rigid = scene.add_entity(
@@ -140,19 +136,19 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
             rho=1.0,
         ),
         morph=gs.morphs.Box(
-            pos=(0.0, -0.25, 0.1),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, -0.25, 0.1),
         ),
         surface=gs.surfaces.Default(
             color=(1.0, 0.4, 0.4),
         ),
     )
 
-    obj_sand = scene.add_entity(
+    liquid = scene.add_entity(
         material=gs.materials.MPM.Liquid(),
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.2),
             size=(0.3, 0.3, 0.3),
+            pos=(0.0, 0.0, 0.2),
         ),
         surface=gs.surfaces.Default(
             color=(0.3, 0.3, 1.0),
@@ -165,20 +161,23 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     for i in range(horizon):
         scene.step()
 
-    # Check that the sand moved the box along the negative Y direction
-    pos = obj_rigid.get_pos()
-    assert (pos[..., 1] + 0.25 < 0.0).all()
+    # The liquid pushes the box along the negative Y direction.
+    qpos = obj_rigid.get_qpos()
+    velocity = obj_rigid.get_dofs_velocity()
+    particles_pos = liquid.get_particles_pos()
+    assert (qpos[:, 1] < -0.25).all()
 
-    # Resetting one environment leaves the other one as it was
-    sand_pos = obj_sand.get_particles_pos()
+    # Resetting one environment leaves the other one as it was.
     scene.reset(envs_idx=[1])
-    assert_equal(obj_rigid.get_pos()[0], pos[0])
-    assert_equal(obj_sand.get_particles_pos()[0], sand_pos[0])
+    assert_equal(obj_rigid.get_qpos()[0], qpos[0])
+    assert_equal(liquid.get_particles_pos()[0], particles_pos[0])
 
-    # A rollout after a reset starts free of the coupling wrench the previous one left
+    # The liquid and the box must repeat the same motion even while the other environment keeps advancing.
     for i in range(horizon):
         scene.step()
-    assert_allclose(obj_rigid.get_pos()[1], pos[1], tol=tol)
+    assert_equal(obj_rigid.get_qpos()[1], qpos[1])
+    assert_equal(obj_rigid.get_dofs_velocity()[1], velocity[1])
+    assert_equal(liquid.get_particles_pos()[1], particles_pos[1])
 
 
 @pytest.mark.required
@@ -215,18 +214,16 @@ def test_mesh_mpm_build(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "liquid_material_type",
+    "liquid_solver, particle_size, fix_particles",
     [
-        gs.materials.SPH.Liquid,
-        pytest.param(
-            gs.materials.PBD.Liquid,
-            marks=pytest.mark.xfail(
-                reason="PBD particles each take the whole momentum their MPM cell loses, and weigh their density."
-            ),
-        ),
+        ("sph", 0.02, False),
+        # Several liquid particles share one MPM cell.
+        ("sph", 0.01, False),
+        ("pbd", 0.01, False),
+        ("pbd", 0.01, True),
     ],
 )
-def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
+def test_mpm_particle_momentum_exchange(liquid_solver, particle_size, fix_particles, show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-4,
@@ -234,6 +231,12 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.15, -0.1, 0.0),
             upper_bound=(0.15, 0.1, 0.2),
+        ),
+        sph_options=gs.options.SPHOptions(
+            particle_size=particle_size,
+        ),
+        pbd_options=gs.options.PBDOptions(
+            particle_size=particle_size,
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -0.5, 0.3),
@@ -243,22 +246,36 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
     )
     cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.1),
             size=(0.06, 0.06, 0.06),
+            pos=(0.0, 0.0, 0.1),
         ),
         material=gs.materials.MPM.Elastic(),
     )
+    if liquid_solver == "sph":
+        liquid_material = gs.materials.SPH.Liquid()
+    elif fix_particles:
+        # Isolate the grid exchange from the reaction of the fixed particles to liquid constraints.
+        liquid_material = gs.materials.PBD.Liquid(
+            density_relaxation=0.0,
+            viscosity_relaxation=0.0,
+        )
+    else:
+        liquid_material = gs.materials.PBD.Liquid()
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.1),
             size=(0.06, 0.06, 0.06),
+            pos=(0.0, 0.0, 0.1),
         ),
-        material=liquid_material_type(),
+        material=liquid_material,
     )
     scene.build(n_envs=2)
 
+    # In the second environment only free particles can receive momentum from the grid.
+    if fix_particles:
+        liquid.fix_particles(particles_idx_local=range(0, liquid.n_particles, 2), envs_idx=1)
     cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
     cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+    assert_allclose(liquid.get_mass(), liquid.n_particles * liquid.particle_size**3 * liquid.material.rho, tol=tol)
     momentum_init = cube.get_mass() * cube.get_particles_vel()[..., 0].mean(dim=-1)
     scene.step()
 
@@ -269,6 +286,11 @@ def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
     momentum = cube.get_mass() * cube_vel + liquid.get_mass() * liquid_vel
     assert (cube_vel.abs() < 0.9).all()
     assert_allclose(momentum, momentum_init, tol=tol)
+
+    # Sharing a cell's momentum cannot inject kinetic energy into the direction of exchange
+    twice_energy = cube.get_mass() * cube.get_particles_vel()[..., 0].square().mean(dim=-1)
+    twice_energy += liquid.get_mass() * liquid.get_particles_vel()[..., 0].square().mean(dim=-1)
+    assert (twice_energy <= cube.get_mass()).all()
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup
@@ -326,8 +348,8 @@ def test_deformable_parallel(show_viewer):
     )
     water = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.15, 0.22),
             size=(0.25, 0.25, 0.4),
+            pos=(0.15, 0.15, 0.22),
         ),
         material=gs.materials.SPH.Liquid(),
         surface=gs.surfaces.Default(
@@ -336,8 +358,8 @@ def test_deformable_parallel(show_viewer):
     )
     mpm_cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.6, 0, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.6, 0, 0.1),
         ),
         material=gs.materials.MPM.Elastic(
             rho=200,
@@ -348,8 +370,8 @@ def test_deformable_parallel(show_viewer):
     )
     entity_fem = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.8, 0.8, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.8, 0.8, 0.1),
         ),
         material=gs.materials.FEM.Elastic(
             E=3.0e4,
@@ -426,8 +448,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.0675),
             size=(0.1, 0.1, 0.035),
+            pos=(0.0, 0.0, 0.0675),
         ),
         material=gs.materials.MPM.Elastic(),
     )
@@ -438,8 +460,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     # stay under the tolerance. Meanwhile, single precision takes a softer material.
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, 0.0, 0.12),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e6 if precision == "64" else 1e5,
@@ -447,8 +469,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     )
     fem = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.4, 0.0, 0.5),
             size=(0.1, 0.1, 0.1),
+            pos=(0.4, 0.0, 0.5),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e6 if precision == "64" else 1e5,
@@ -513,7 +535,7 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     )
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/wheel/fancy_wheel.urdf",
             pos=(0.5, 0.25, 1.6),
             euler=(0, 0, 0),
@@ -530,8 +552,8 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, -1.0, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(0.5, -1.0, 0.2),
         ),
         material=material_type(),
     )
@@ -600,10 +622,10 @@ def test_sap_rigid_rigid_hydroelastic_contact(batch_links_info, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.5),
             fixed=True,
@@ -659,17 +681,16 @@ def test_sap_rigid_rigid_hydroelastic_contact(batch_links_info, show_viewer):
             coup_friction=MU,
         ),
     )
-    asset_path = get_hf_dataset(pattern="heavy_three_joint_link.xml")
     robot_1 = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/heavy_three_joint_link.xml",
+            file="xml/heavy_three_joint_link.xml",
             pos=(-0.2, -0.26, PLANES_HEIGHT[0]),
             scale=0.3,
         ),
     )
     robot_2 = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/heavy_three_joint_link.xml",
+            file="xml/heavy_three_joint_link.xml",
             pos=(0.17, -0.26, PLANES_HEIGHT[0] + 0.1),
             euler=(0.0, 0.0, 90.0),
             scale=0.3,
@@ -772,12 +793,12 @@ def test_sap_equality_constraints(show_viewer, xml_path, n_envs, is_batched, tol
         show_viewer=show_viewer,
     )
     ground = scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.0, GROUND_HEIGHT),
         ),
     )
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             scale=SCALE,
         ),
@@ -902,7 +923,7 @@ def test_sap_equality_constraints(show_viewer, xml_path, n_envs, is_batched, tol
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["box_on_masked_stick"])
-def test_sap_rigid_floor_contact(xml_path, asset_tmp_path, show_viewer):
+def test_sap_rigid_floor_contact(xml_path, show_viewer):
     SLAB_SIZE = (0.4, 0.4, 0.2)
     CUBE_SIZE = (0.1, 0.1, 0.1)
     RHO = 1000.0
@@ -978,11 +999,9 @@ def test_sap_rigid_floor_contact(xml_path, asset_tmp_path, show_viewer):
     # A small cube whose faces are split into 4 triangles, with 9 vertices on its bottom face instead of 4
     cube_mesh = trimesh.creation.box(CUBE_SIZE)
     refined_cube_mesh = cube_mesh.subdivide()
-    refined_cube_path = str(asset_tmp_path / "refined_cube.obj")
-    refined_cube_mesh.export(refined_cube_path)
     refined_cube = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=refined_cube_path,
+        morph=gs.morphs.MeshSet(
+            files=(refined_cube_mesh,),
             pos=(0.0, -0.6, 0.5 * CUBE_SIZE[2]),
             decimate=False,
             convexify=False,
@@ -1086,10 +1105,10 @@ def test_sap_long_kinematic_chain(xml_path, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     chain = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             pos=(0.0, 0.0, CHAIN_HALF_HEIGHT),
         ),
@@ -1137,8 +1156,8 @@ def test_sap_fem_vs_robot(enable_lagged_friction, show_viewer):
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, PLANE_HEIGHT + SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, PLANE_HEIGHT + SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -1146,10 +1165,9 @@ def test_sap_fem_vs_robot(enable_lagged_friction, show_viewer):
             model="linear_corotated",
         ),
     )
-    asset_path = get_hf_dataset(pattern="cross.xml")
     robot = scene.add_entity(
         gs.morphs.MJCF(
-            file=f"{asset_path}/cross.xml",
+            file="xml/cross.xml",
             pos=(0.0, 0.0, PLANE_HEIGHT + 2 * SPHERE_RADIUS + 0.04),
             scale=0.5,
         ),
@@ -1208,20 +1226,20 @@ def test_sap_coupler_implicit_damping(integrator, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     # A resting FEM sphere keeps the SAP solve running, which the damped cube floating away from it goes through
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(),
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 0.5),
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
+            pos=(1.0, 0.0, 0.5),
         ),
     )
     scene.build()

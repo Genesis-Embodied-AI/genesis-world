@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 CoupType = Literal["two_way_soft_constraint", "external_articulation", "ipc_only"]
 
 # The friction coefficients a rigid material and the geom quantities set on selections share (see 'gs.options.Geom')
-FrictionType = Annotated[ValidFloat, Field(ge=0.01, le=5.0)]
+FrictionType = Annotated[ValidFloat, Field(ge=0.0, le=5.0)]
 FrictionTorsionalType = Annotated[ValidFloat, Field(ge=0.0)]
 FrictionRollingType = Annotated[ValidFloat, Field(ge=0.0)]
 
@@ -57,6 +57,11 @@ class Rigid(Kinematic["RigidEntity"]):
     coup_restitution : float, optional
         Restitution coefficient in collision coupling. Should be between 0 and 1. Default is 0.0. The coupling with SPH
         liquids depends on none of these three parameters.
+    sph_drop_retention : float, optional
+        Dimensionless resistance to sliding for isolated droplets of smoothed particle hydrodynamics (SPH) liquid in the
+        legacy coupler. The tangential force limit is this coefficient times surface tension times the diameter of a
+        sphere of the particle's volume. It approximates contact angle hysteresis and depends on both materials. The
+        default 0 disables retention. Resolved layers use the liquid's slip length instead.
     sdf_cell_size : float, optional
         Cell size in SDF grid in meters. Defines grid resolution. Default is 0.005.
     sdf_min_res : int, optional
@@ -71,7 +76,7 @@ class Rigid(Kinematic["RigidEntity"]):
         articulated robots, ``'two_way_soft_constraint'`` for floating-base robots, and
         ``'ipc_only'`` for non-articulated objects. Valid values:
           - 'two_way_soft_constraint': Two-way soft coupling.
-          - 'external_articulation': Joint-level coupling for articulated bodies. Joint positions will be coupled at
+          - 'external_articulation': Joint-level coupling for articulated entities. Joint positions will be coupled at
             the DOF level.
           - 'ipc_only': IPC controls entity, transforms copied to Genesis (one-way). Only supported by rigid
             non-articulated objects.
@@ -102,6 +107,7 @@ class Rigid(Kinematic["RigidEntity"]):
     coup_friction: NonNegativeFloat = 0.1
     coup_softness: NonNegativeFloat = 0.002
     coup_restitution: Annotated[ValidFloat, Field(ge=0.0, le=1.0)] = 0.0
+    sph_drop_retention: NonNegativeFloat = 0.0
     sdf_cell_size: PositiveFloat = 0.005
     sdf_min_res: Annotated[StrictInt, Field(ge=16)] = 32
     sdf_max_res: Annotated[StrictInt, Field(ge=16)] = 128

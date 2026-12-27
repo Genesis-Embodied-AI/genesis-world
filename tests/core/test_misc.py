@@ -1,28 +1,47 @@
 """Tests for the entity naming system."""
 
+import functools
 import gc
 import itertools
-import os
+import weakref
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+
 import trimesh
+
+import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
+from genesis.engine.interactive_scene import InteractiveScene
+from genesis.engine.sensors.camera import RasterizerCameraSensorArray
+from genesis.engine.solvers.rigid.collider.collider import kernel_detection
+from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
+from genesis.engine.state_change import REFRESH_POLICY, ChangeLog, StateChange, Subscriber, Tracker
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
-from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
+from genesis.utils.data import ENVS, Data, DataKind, Size, field, iter_data, iter_state_arrays
+from genesis.utils.misc import (
+    assign_indexed_tensor,
+    broadcast_tensor,
+    indices_to_mask,
+    qd_from_torch,
+    qd_to_torch,
+    sanitize_index,
+)
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.required
 def test_scene_destroy_simulator_cleanup():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.build()
     scene.step()
@@ -39,7 +58,7 @@ def test_scene_destroy_simulator_cleanup():
 def test_scene_destroy_idempotent():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.build()
     scene.step()
@@ -53,18 +72,23 @@ def test_scene_destroy_idempotent():
 
 @pytest.mark.required
 def test_rebuild_cache_persistence():
+    force_field = gs.force_fields.Constant()
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck/duck.obj",
             scale=0.001,
         ),
     )
+    scene.add_force_field(force_field)
     scene.build()
+    scene.step()
     duck_verts = scene.entities[0].vgeoms[0].trimesh.vertices
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
 
-    # A rebuilt scene shares the data of the destroyed one while its release is disabled, and loads it anew otherwise.
-    # The destroyed scene sits in reference cycles, which only a garbage collection frees.
+    # A rebuilt scene shares the cached mesh data and already-materialized kernels while release is disabled, and loads
+    # meshes anew otherwise. The destroyed scene sits in reference cycles, which only a garbage collection frees.
     for is_release_disabled in (True, False):
         if is_release_disabled:
             disable_owned_cache_release()
@@ -72,20 +96,203 @@ def test_rebuild_cache_persistence():
         scene = gs.Scene(show_viewer=False)
         gc.collect()
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file="meshes/duck/duck.obj",
                 scale=0.001,
             ),
         )
+        scene.add_force_field(force_field)
+        scene.build()
+        scene.step()
         enable_owned_cache_release()
         assert np.shares_memory(scene.entities[0].vgeoms[0].trimesh.vertices, duck_verts) == is_release_disabled
+        if is_release_disabled and gs.use_ndarray:
+            for kernel in kernels:
+                assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
+
+    # Dropping a scene with a force field without calling destroy() must still release the cached container
+    scene_ref = weakref.ref(scene)
+    del scene
+    gc.collect()
+    assert scene_ref() is None
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("performance_mode", [False])
+def test_interactive_scene_rebuild(show_viewer, tol):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, 2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_light(
+        gs.lights.DirectionalLight(
+            intensity=20.0,
+        ),
+    ).set_color((1.0, 0.0, 0.0))
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            pos=(0.0, 1.0, 0.0),
+            plane_size=(3.0, 3.0),
+        ),
+        name="plane",
+    )
+    parent_a = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        name="parent_a",
+    )
+    child_a1 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        name="child_a1",
+    )
+    child_a1.attach(parent_a, parent_a.base_link.name)
+    child_a2 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.3, 0.8),
+        ),
+        name="child_a2",
+    )
+    child_a2.attach(parent_a, parent_a.base_link.name)
+    parent_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 1.0, 0.5),
+        ),
+        name="parent_b",
+    )
+    child_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 1.0, 0.8),
+        ),
+        name="child_b",
+    )
+    child_b.attach(parent_b, parent_b.base_link.name)
+    parent_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 2.0, 0.5),
+        ),
+        name="parent_c",
+    )
+    child_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 2.0, 0.8),
+        ),
+        name="child_c",
+    )
+    child_c.attach(parent_c, parent_c.base_link.name)
+    scene.build()
+    interactive_scene = InteractiveScene(scene)
+    scene.step()
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, lights, and materialized kernels
+    interactive_scene.rebuild(
+        sensors_kwargs=[
+            gs.sensors.RasterizerCameraOptions(
+                res=(128, 128),
+                pos=(2.0, 1.0, 3.5),
+                lookat=(0.0, 1.0, 0.0),
+            ),
+        ],
+    )
+    scene.step()
+    rgb = scene.sensors[0].read().rgb
+    assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a1",
+        "child_a2",
+        "parent_b",
+        "child_b",
+        "parent_c",
+        "child_c",
+    ]
+
+    # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset
+    parent_a_rebuilt = scene.get_entity("parent_a")
+    child_a1_rebuilt = scene.get_entity("child_a1")
+    child_a2_rebuilt = scene.get_entity("child_a2")
+    rel_offset_a1 = child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    rel_offset_a2 = child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    parent_a_rebuilt.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_rebuilt.get_pos()[0] > 0.01
+    assert_allclose(child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a1, tol=tol)
+    assert_allclose(child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a2, tol=tol)
+
+    # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
+    # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+    interactive_scene.rebuild(
+        entities_kwargs={
+            "plane": {"spec": scene.get_entity("plane").spec},
+            "parent_a": {"spec": parent_a_rebuilt.spec},
+            "child_a2": {"spec": child_a2_rebuilt.spec},
+            "child_b": {"spec": scene.get_entity("child_b").spec},
+            "parent_c": {"spec": scene.get_entity("parent_c").spec},
+            "parent_copy": {
+                "morph": gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                    pos=(1.0, 0.0, 0.5),
+                ),
+            },
+        }
+    )
+    scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a2",
+        "child_b",
+        "parent_c",
+        "parent_copy",
+    ]
+    parent_a_kept = scene.get_entity("parent_a")
+    child_a2_kept = scene.get_entity("child_a2")
+    child_b_solo = scene.get_entity("child_b")
+    parent_c_solo = scene.get_entity("parent_c")
+    parent_copy = scene.get_entity("parent_copy")
+    assert child_b_solo.n_dofs == 6
+    assert parent_c_solo.n_dofs == 6
+    assert_allclose(parent_copy.get_pos(), (1.0, 0.0, 0.5), tol=tol)
+    rel_offset_kept = child_a2_kept.get_pos() - parent_a_kept.get_pos()
+    parent_a_kept.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_kept.get_pos()[0] > 0.01
+    assert_allclose(child_a2_kept.get_pos() - parent_a_kept.get_pos(), rel_offset_kept, tol=tol)
+    assert child_b_solo.get_pos()[2] < 0.8
+    assert parent_c_solo.get_pos()[2] < 0.5
+    assert parent_copy.get_pos()[2] < 0.5
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("raise_before_build", [True, False])
 def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
-    from genesis.engine.sensors.camera import RasterizerCameraSensor
-
     scene = gs.Scene(show_viewer=False)
     camera = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
@@ -93,44 +300,42 @@ def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
         )
     )
 
-    # The shared metadata outlives its entry in the sensor manager through this reference, so its fields stay readable
-    shared_metadata = camera._shared_metadata
+    # The array outlives its entry in the sensor manager through this reference, so its fields stay readable
+    array = camera._array
 
-    # Inject a bug either at build entry (no metadata population) or after the original build populated the renderer,
-    # the context, the sensors and the image cache.
-    original_build = RasterizerCameraSensor.build
+    # Inject a bug either at build entry (no renderer yet) or after the original build populated renderer and context.
+    original_build = RasterizerCameraSensorArray.build
 
-    def buggy_build(self):
+    def buggy_build(self, n_envs):
         if not raise_before_build:
-            original_build(self)
+            original_build(self, n_envs)
         raise RuntimeError("injected camera build failure")
 
-    monkeypatch.setattr(RasterizerCameraSensor, "build", buggy_build)
+    monkeypatch.setattr(RasterizerCameraSensorArray, "build", buggy_build)
 
-    # Count the teardowns of the shared metadata through an instance-level shadow, which leaves the class and every other
-    # metadata instance untouched, and is removed before any finalizer can fire.
-    original_destroy = shared_metadata.destroy
+    # Count the teardowns of the array through an instance-level shadow, which leaves the class and every other array
+    # untouched, and is removed before any finalizer can fire.
+    original_destroy = array.destroy
     destroy_call_count = [0]
 
     def tracked_destroy():
         destroy_call_count[0] += 1
         original_destroy()
 
-    shared_metadata.destroy = tracked_destroy
+    array.destroy = tracked_destroy
     try:
         # The aborted build is torn down at once, from whatever state it reached
         with pytest.raises(RuntimeError, match="injected camera build failure"):
             scene.build()
         assert destroy_call_count[0] == 1
-        assert shared_metadata.renderer is None
-        assert shared_metadata.context is None
-        assert shared_metadata.sensors is None
-        assert shared_metadata.image_cache is None
+        assert array.renderer is None
+        assert array.context is None
+        assert not array.images
 
         # Destroying the scene afterwards tears nothing down twice
         scene.destroy()
     finally:
-        del shared_metadata.destroy
+        del array.destroy
     assert destroy_call_count[0] == 1
 
 
@@ -314,6 +519,7 @@ def test_morph_orientation_offset_resolution():
         (range(-2, 1), (2, 3, 0)),
         (slice(-2, None), (2, 3)),
         (slice(-1, None, -1), (3, 2, 1, 0)),
+        ([False, True, False, True], (1, 3)),
         (np.array((False, True, False, True)), (1, 3)),
         (torch.tensor((False, True, False, True)), (1, 3)),
     ),
@@ -329,6 +535,7 @@ def test_sanitize_index(index, expected):
         {0, 1},
         [[0, 1]],
         ["a"],
+        [True],
         np.array((True,), dtype=bool),
         torch.tensor((True,), dtype=torch.bool),
     ),
@@ -409,6 +616,59 @@ def test_tensor_read_write_mixed_selection():
                     for i_0, i_1, entry in zip(idx_0_block[i], rows_block[i], values_block[i]):
                         expected[i_0, i_1] = entry
                 assert_equal(tensor, expected)
+
+    # Device index tensors of one or several entries stay on the device for reads and writes unless 'allow_fancy=False'.
+    device_selections = (
+        (torch.tensor((2,), dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((-1,), dtype=torch.int64, device=gs.device), np.array((3,))),
+        (torch.tensor(2, dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((3, 0), dtype=torch.int32, device=gs.device), np.array((3, 0))),
+    )
+    col_int32 = torch.tensor((1, 4), dtype=torch.int32, device=gs.device)
+    col_bool = torch.tensor((True, False, True, False, False), dtype=torch.bool, device=gs.device)
+    for selection_0, idx_0 in device_selections:
+        for selection_1, idx_1, is_bool_col in (
+            (None, np.arange(5), False),
+            (col_int32, np.array((1, 4)), False),
+            (col_bool, np.array((0, 2)), True),
+        ):
+            idx = np.ix_(idx_0, idx_1)
+            if not is_bool_col:
+                tensor_read = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+                with no_cuda_sync():
+                    read_out = tensor_read[indices_to_mask(selection_0, selection_1, boolean_mask=False)]
+                assert_equal(read_out, tensor_ref[idx])
+            for dtype in (gs.tc_float, torch.uint32):
+                tensor_scalar = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                tensor_block = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                block_np = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
+                block = torch.as_tensor(block_np, dtype=dtype, device=gs.device)
+                with no_cuda_sync():
+                    mask = indices_to_mask(selection_0, selection_1)
+                    assign_indexed_tensor(tensor_scalar, mask, 7)
+                    assign_indexed_tensor(tensor_block, mask, block)
+                expected_scalar = tensor_ref.copy()
+                expected_scalar[idx] = 7
+                assert_equal(tensor_scalar, expected_scalar)
+                expected_block = tensor_ref.copy()
+                expected_block[idx] = block_np
+                assert_equal(tensor_block, expected_block)
+
+    # 'allow_fancy=False' turns a single-element device tensor into a slice view and rejects multi-element selections.
+    single_idx = torch.tensor((2,), dtype=torch.int32, device=gs.device)
+    assert isinstance(indices_to_mask(single_idx)[0], slice if gs.device.type == "cpu" else torch.Tensor)
+    tensor_view_src = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+    view_mask = indices_to_mask(single_idx, allow_fancy=False)
+    assert isinstance(view_mask[0], slice)
+    view = tensor_view_src[view_mask]
+    view.fill_(99)
+    expected_view = tensor_ref.copy()
+    expected_view[2:3] = 99
+    assert_equal(tensor_view_src, expected_view)
+    assert_equal(tensor_ref[indices_to_mask(single_idx, to_torch=False)], tensor_ref[2:3])
+    for fancy_selection in (col_int32, col_bool):
+        with pytest.raises(gs.GenesisException):
+            indices_to_mask(fancy_selection, allow_fancy=False)
 
 
 @pytest.mark.required
@@ -494,6 +754,16 @@ def test_fps_cache_round_trip():
 
 @pytest.mark.cache(False)
 @pytest.mark.required
+def test_mesh_particle_sampling_cache():
+    # A change smaller than the noise of a mesh re-export can round the fitted grid up by a whole layer.
+    for width, n_layers in ((0.10499998, 10), (0.10500002, 11), (0.10499998, 10)):
+        mesh = gs.Mesh.from_trimesh(trimesh.creation.box((width, 0.04, 0.03)))
+        particles = mesh.particlize(p_size=0.01, sampler="regular")
+        assert particles.shape == (n_layers * 4 * 3, 3)
+
+
+@pytest.mark.cache(False)
+@pytest.mark.required
 def test_gs_mesh_sample_point_cloud_wrapper():
     mesh = trimesh.creation.box((0.2, 0.4, 0.6))
     gmesh = gs.Mesh.from_trimesh(mesh)
@@ -507,9 +777,6 @@ def test_gs_mesh_sample_point_cloud_wrapper():
 
 @pytest.mark.required
 def test_solver_state_change_trackers(show_viewer):
-    # Imported lazily: the solver package pulls in quadrants kernels that need gs.qd_float, set only by gs.init.
-    from genesis.engine.state_change import StateChange, Subscriber
-
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, -2.0, 1.5),
@@ -528,12 +795,13 @@ def test_solver_state_change_trackers(show_viewer):
 
     solver = scene.rigid_solver
 
-    # An eager subscriber is called back inside the setter, with the environments it was given
+    # An eager subscriber is called back once per setter, whatever the setters this one calls, with the categories that
+    # changed among its own and the environments given
     eager_events = []
     solver.changelog.subscribe(
         Subscriber(
-            to=frozenset({StateChange.GEOMETRY}),
-            callback=lambda change, **indices: eager_events.append((change, indices["envs_idx"])),
+            to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}),
+            callback=lambda changes, **indices: eager_events.append((changes, indices["envs_idx"])),
         )
     )
     # A tracker reports every environment modified until its first pull, then the changes of its categories since its
@@ -547,7 +815,7 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_tracker.pull() is None
 
     cube.set_pos([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], zero_velocity=False)
-    assert eager_events == [(StateChange.GEOMETRY, None)]
+    assert eager_events == [(frozenset({StateChange.GEOMETRY}), None)]
     assert not dynamics_tracker.is_modified()
     record = geometry_tracker.pull()
     assert record.changes == frozenset({StateChange.GEOMETRY})
@@ -557,8 +825,8 @@ def test_solver_state_change_trackers(show_viewer):
 
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
-    assert eager_events[1] == (StateChange.GEOMETRY, [1])
-    assert_equal(tensor_to_array(geometry_tracker.pull().envs), [False, True])
+    assert eager_events[1:] == [(frozenset({StateChange.GEOMETRY}), [1])]
+    assert_equal(geometry_tracker.pull().envs, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)
@@ -574,6 +842,15 @@ def test_solver_state_change_trackers(show_viewer):
     cube.set_pos([[0.0, 0.0, 4.0], [0.0, 0.0, 5.0]])
     assert geometry_dynamics_tracker.is_modified(StateChange.DYNAMICS)
     assert geometry_dynamics_tracker.pull().changes == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
+    eager_events.clear()
+    cube.set_pos([[0.0, 0.0, 6.0]], envs_idx=[1], zero_velocity=True)
+    assert eager_events == [(frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}), [1])]
+
+    # A setter that raises still calls back for the setters it called
+    eager_events.clear()
+    with pytest.raises(gs.GenesisException):
+        cube.set_pos([[0.0, 0.0, 4.0]] * 3, zero_velocity=True)
+    assert eager_events == [(frozenset({StateChange.DYNAMICS}), None)]
 
     # A setter modifies the solver until the next step commits it, which reports every environment modified
     assert solver.changelog.is_modified(StateChange.GEOMETRY)
@@ -593,9 +870,341 @@ def test_solver_state_change_trackers(show_viewer):
     assert_equal(cube.get_links_acc(), links_acc)
     assert not solver.changelog.is_modified()
 
-    # A whole-state restore reaches every environment
+    # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
+    # one of them
+    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, track_item_indices=True)
+    assert items_tracker.pull().masks is None
+    cube.set_dofs_position([0.5], dofs_idx_local=[2], envs_idx=[1])
+    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().masks
+    assert name == "dofs_idx"
+    assert_equal(envs_idx, [1])
+    assert_equal(dofs_idx, [cube.dof_start + 2])
+    scene.step()
+    assert items_tracker.pull().masks is None
+
+    # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
+    model_tracker = solver.changelog.track(StateChange.MODEL)
+    model_tracker.pull()
     scene.reset()
     assert geometry_tracker.pull().envs is None
+    assert model_tracker.pull() is None
+
+
+@pytest.mark.required
+def test_changelog_refresh():
+    ENVS = Size("envs")
+
+    class _DummyData(Data):
+        pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
+        vel: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.DYNAMICS)
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
+        derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
+        scratch: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.SCRATCH)
+        chained: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
+        command: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.INPUT)
+
+    @qd.kernel
+    def kernel_optional_write(envs_idx: qd.Tensor, data: _DummyData, write_geom: qd.template()):
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
+            data.vel[i_b] = 1.0
+            if qd.static(write_geom):
+                data.pos[i_b] = 2.0
+                data.warm_start[i_b] = 3.0
+
+    @qd.kernel
+    def kernel_clear_warm_start(envs_idx: qd.Tensor, data: _DummyData, reset_warm_start: qd.template()):
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
+            data.derived[i_b] = 0.0
+            if qd.static(reset_warm_start):
+                data.warm_start[i_b] = 0.0
+
+    @qd.kernel
+    def kernel_masked_clear_warm_start(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.warm_start[i_b] = 0.0
+
+    @qd.kernel
+    def kernel_clear_command(data: _DummyData):
+        for i_b in range(data.command.shape[0]):
+            data.command[i_b] = 0.0
+
+    @qd.kernel
+    def kernel_refresh_derived(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.derived[i_b] = data.vel[i_b]
+
+    @qd.kernel
+    def kernel_chain(data: _DummyData):
+        for i_b in range(data.chained.shape[0]):
+            data.chained[i_b] = 2.0 * data.derived[i_b]
+
+    N_ENVS = 3
+    data = _DummyData(sizes={ENVS: N_ENVS})
+    changelog = ChangeLog(N_ENVS)
+    changelog.register_arrays(iter_data(SimpleNamespace(data=data), "data"))
+
+    all_envs_mask = torch.ones(N_ENVS, dtype=torch.bool, device=gs.device)
+    sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
+
+    def write_array(array, values):
+        qd_from_torch(array, values)
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+    def refresh_warm_start(envs_mask=None):
+        kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, data)
+
+    def refresh_derived(envs_mask=None):
+        kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, data)
+
+    def clear_command():
+        kernel_clear_command(data)
+
+    changelog.register_refresh(refresh_warm_start)
+    changelog.register_refresh(clear_command)
+    write_array(data.warm_start, sentinel)
+    changelog.commit()
+
+    env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
+    geom_tracker = changelog.track(StateChange.GEOMETRY)
+    dyn_tracker = changelog.track(StateChange.DYNAMICS)
+    geom_tracker.pull()
+    dyn_tracker.pull()
+
+    # Inactive qd.static(False) branches leave GEOMETRY and warm-start tracking untouched
+    kernel_optional_write(env_0, data, write_geom=False)
+    assert geom_tracker.pull() is None
+    assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
+
+    # Enabling the static branch on the same kernel records the GEOMETRY write and warm-start update
+    kernel_optional_write(env_0, data, write_geom=True)
+    assert_equal(geom_tracker.pull().envs, [True, False, False])
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
+
+    # Re-invoking with False hits the False specialization and records DYNAMICS alone
+    kernel_optional_write(env_0, data, write_geom=False)
+    assert geom_tracker.pull() is None
+    assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
+
+    # An unrelated DYNAMICS change in env 1 followed by a partial warm-start restore in env 0 keeps env 1 warm
+    write_array(data.warm_start, sentinel)
+    changelog.commit()
+    changelog.add(data.vel, envs_idx=[1])
+    changelog.add(data.pos, data.warm_start, envs_idx=[0])
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
+
+    # A GEOMETRY change in env 2 followed by a partial warm-start restore in env 0 refreshes env 2 alone
+    changelog.add(data.pos, envs_idx=[2])
+    changelog.add(data.pos, data.warm_start, envs_idx=[0])
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 2.0, 0.0])
+
+    # A warm-start write reading no sources stays invalidated by a subsequent GEOMETRY change
+    write_array(data.warm_start, sentinel)
+    kernel_clear_warm_start(env_0, data, reset_warm_start=True)
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
+    write_array(data.warm_start, sentinel)
+    changelog.add(data.pos, envs_idx=[0])
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
+
+    # A clear kernel with reset_warm_start=False leaves warm-start staleness intact in other environments
+    write_array(data.warm_start, sentinel)
+    changelog.add(data.pos, envs_idx=[1])
+    kernel_clear_warm_start(env_0, data, reset_warm_start=False)
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
+
+    # Restoring a modified checkpoint invalidates warm starts in every env, while an unmodified restore keeps them fresh
+    write_array(data.warm_start, sentinel)
+    changelog.restore(is_modified=True)
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 0.0, 0.0])
+
+    write_array(data.warm_start, sentinel)
+    changelog.restore(is_modified=False)
+    changelog.refresh_states()
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
+
+    # Saving an exact frame applies per-environment invalidations and leaves expired inputs available for inspection.
+    write_array(data.command, sentinel)
+    changelog.mark_stale(StateChange.INPUT)
+    changelog.add(data.pos, envs_idx=[1])
+    changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert not changelog.is_stale(data.warm_start)
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
+    assert changelog.is_stale(StateChange.INPUT)
+    assert_equal(qd_to_torch(data.command), sentinel)
+
+    # Clearing the input must leave later invalidations pending for the next unfiltered refresh.
+    changelog.add(data.pos, envs_idx=[2])
+    changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
+    assert not changelog.is_stale(StateChange.INPUT)
+    assert_equal(qd_to_torch(data.command), 0.0)
+    assert changelog.is_stale(data.warm_start)
+    changelog.refresh_states()
+    assert not changelog.is_stale(data.warm_start)
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 0.0])
+
+    # Marking an array explicitly selects every environment and preserves its registered policy.
+    changelog.mark_stale(data.warm_start)
+    changelog.refresh_states(policy=REFRESH_POLICY.EXPLICIT)
+    assert changelog.is_stale(data.warm_start)
+    changelog.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert_equal(qd_to_torch(data.warm_start), 0.0)
+
+    # Partial is_fresh checks follow invalidated_by categories and excluded arrays
+    changelog.commit()
+    changelog.add(data.vel, envs_idx=[0])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
+    changelog.add(data.pos, envs_idx=[1])
+    assert not changelog.is_fresh(data.derived)
+    assert changelog.is_fresh(data.derived, envs_idx=[0])
+    assert not changelog.is_fresh(data.derived, envs_idx=[1])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
+    changelog.add(data.vel, envs_idx=[2])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
+
+    # Registering a derived refresh makes subsequent reads and chained kernels follow its sources
+    kernel_chain(data)
+    changelog.register_refresh(refresh_derived)
+    changelog.commit()
+    write_array(data.vel, torch.tensor([4.0, 5.0, 6.0], dtype=gs.tc_float, device=gs.device))
+    changelog.add(data.vel)
+    assert not changelog.is_fresh(data.derived)
+    kernel_chain(data)
+    assert_equal(qd_to_torch(data.chained), [8.0, 10.0, 12.0])
+    changelog.add(data.vel, envs_idx=[1])
+    assert not changelog.is_fresh(data.chained)
+
+    # A partial launch leaves the skipped environments pending. Applying the remaining mask refreshes them.
+    manual_data = _DummyData(sizes={ENVS: N_ENVS})
+    manual_log = ChangeLog(N_ENVS)
+    manual_log.register_arrays(iter_data(SimpleNamespace(data=manual_data), "data"))
+    write_array(manual_data.vel, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    write_array(manual_data.derived, torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.commit()
+    write_array(manual_data.vel, torch.tensor([10.0, 20.0, 30.0], dtype=gs.tc_float, device=gs.device))
+    manual_log.add(manual_data.pos, envs_idx=[0, 2])
+    assert qd_to_torch(manual_data.derived) is None
+    stale_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(stale_envs_mask, [True, False, True])
+    env_0_mask = torch.tensor([True, False, False], dtype=torch.bool, device=gs.device)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(env_0_mask, manual_data)
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[0, 1])
+    assert not manual_log.is_fresh(manual_data.derived, envs_idx=[2])
+    remaining_envs_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(remaining_envs_mask, [False, False, True])
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(remaining_envs_mask, manual_data)
+    assert manual_log.is_fresh(manual_data.derived)
+    assert_equal(qd_to_torch(manual_data.derived), [10.0, 2.0, 30.0])
+
+    manual_log.add(manual_data.pos, envs_idx=[1])
+    env_1_mask = manual_log.get_stale_envs_mask(manual_data.derived)
+    assert_equal(env_1_mask, [False, True, False])
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
+    kernel_refresh_derived(env_1_mask, manual_data)
+    assert manual_log.is_fresh(manual_data.derived)
+    assert_equal(qd_to_torch(manual_data.derived), [10.0, 20.0, 30.0])
+
+    # Independent derived writes must keep separate dependency clocks, even across a checkpoint restore.
+    manual_log.add(manual_data.chained)
+    manual_log.add(manual_data.pos, envs_idx=[0])
+    manual_log.add(manual_data.vel, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[0])
+    assert not manual_log.is_fresh(manual_data.chained, excluded=(manual_data.pos,), envs_idx=[1])
+    manual_log.add(manual_data.derived)
+    assert not manual_log.is_fresh(manual_data.chained)
+    manual_log.add(manual_data.derived, manual_data.chained, envs_idx=[0])
+    assert manual_log.is_fresh(manual_data.derived, envs_idx=[1])
+    assert not manual_log.is_fresh(manual_data.chained, envs_idx=[1])
+    assert manual_log.is_fresh(manual_data.chained, excluded=(manual_data.vel,), envs_idx=[1])
+    manual_log.restore(is_modified=False)
+    assert manual_log.is_fresh(manual_data.chained)
+
+    # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
+    item_data = _DummyData(sizes={ENVS: N_ENVS})
+    item_log = ChangeLog(N_ENVS)
+    item_log.register_arrays(iter_data(SimpleNamespace(data=item_data), "data"))
+    item_log.commit()
+
+    refreshed = []
+
+    def refresh_item_warm_start(record):
+        refreshed.append(record)
+        kernel_masked_clear_warm_start(all_envs_mask, item_data)
+
+    items_refresh_tracker = Tracker(
+        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, track_item_indices=True
+    )
+    item_log.register_refresh(refresh_item_warm_start, tracker=items_refresh_tracker)
+    scratch_tracker = item_log.track(item_data.scratch)
+    scratch_tracker.pull()
+    item_log.add(item_data.pos, envs_idx=[0])
+    item_log.restore(is_modified=False)
+    assert scratch_tracker.pull().envs is None
+    item_log.refresh_states()
+    assert not refreshed
+    item_log.add(item_data.pos, envs_idx=[1])
+    item_log.refresh_states(policy=REFRESH_POLICY.INVALIDATION)
+    assert not refreshed
+    item_log.refresh_states(policy=REFRESH_POLICY.TRACKED)
+    assert len(refreshed) == 1
+    assert_equal(refreshed[0].envs, [False, True, False])
+
+
+@pytest.mark.required
+def test_changelog_trackable_release():
+    ENVS = Size("envs")
+
+    class _DummyData(Data):
+        warm_start: qd.Tensor = field(
+            float, shape=(ENVS,), kind=DataKind.WARM_START, invalidated_by=(StateChange.GEOMETRY,)
+        )
+
+    @qd.kernel
+    def kernel_write_warm_start(envs_idx: qd.Tensor, data: _DummyData):
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
+            data.warm_start[i_b] = 3.0
+
+    @qd.kernel
+    def kernel_masked_clear_warm_start(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.warm_start[i_b] = 0.0
+
+    N_ENVS = 2
+    all_envs_mask = torch.ones(N_ENVS, dtype=torch.bool, device=gs.device)
+    env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
+
+    def refresh_owner_warm_start(owner, envs_mask=None):
+        kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, owner.data)
+
+    # A partial state refresh binding its owner allows the trackable and its data to be collected after kernel launches
+    owner = SimpleNamespace(data=_DummyData(sizes={ENVS: N_ENVS}), changelog=ChangeLog(N_ENVS))
+    owner.changelog.register_arrays(iter_data(owner, "data"))
+    owner.changelog.register_refresh(functools.partial(refresh_owner_warm_start, owner))
+    kernel_write_warm_start(env_0, owner.data)
+    owner_data_ref = weakref.ref(owner.data)
+    del owner
+    gc.collect()
+    assert owner_data_ref() is None
 
 
 def test_per_solver_gravity():
@@ -613,8 +1222,8 @@ def test_per_solver_gravity():
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.5),
             radius=0.1,
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.MPM.Liquid(),
     )
@@ -659,7 +1268,7 @@ def test_per_env_time(show_viewer, n_envs, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
@@ -717,14 +1326,14 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=show_viewer,
     )
     ball = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -758,14 +1367,14 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=False,
     )
     ball_from_substeps = scene_from_substeps.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
     scene_from_substeps.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -802,7 +1411,7 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=False,
     )
     ball_differentiable = scene_differentiable.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
@@ -823,7 +1432,7 @@ def test_derived_substeps(show_viewer, tol):
             show_viewer=False,
         )
         scene.add_entity(gs.morphs.Sphere(pos=(0.0, 0.0, 1.0)))
-        scene.add_entity(gs.morphs.Box(pos=(1.0, 0.0, 1.0), size=(0.02, 0.02, 0.02)), gs.materials.PBD.Particle())
+        scene.add_entity(gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(1.0, 0.0, 1.0)), gs.materials.PBD.Particle())
         scene.build()
 
     # A rate is settled for the solvers the entities made active, and only for those: what an interval would imply for
@@ -879,10 +1488,88 @@ def test_warn_solver_numerical_stability(boxes_size, caplog):
     for i, size in enumerate(boxes_size):
         scene.add_entity(
             gs.morphs.Box(
-                pos=(float(i), 0.0, 0.5 * size),
                 size=(size, size, size),
+                pos=(float(i), 0.0, 0.5 * size),
             ),
         )
     with caplog.at_level("WARNING"):
         scene.build()
     assert any("too small for the constraint solver" in record.message for record in caplog.records)
+
+
+@pytest.mark.required
+def test_data_kind_inheritance():
+    ITEMS = Size("items")
+
+    class _Leaf(Data):
+        x: qd.Tensor = field(float)
+
+    class _Mid(Data):
+        leaf: _Leaf
+
+    class _OwnKind(Data, kind=DataKind.SCRATCH):
+        val: qd.Tensor = field(float)
+        override_leaf: qd.Tensor = field(float, kind=DataKind.DERIVED)
+
+    class _ConstLeaf(Data):
+        eps: qd.Tensor = field(float, shape=())
+        arr: qd.Tensor = field(float, shape=(ITEMS,))
+
+    class _ConstRoot(Data, kind=DataKind.CONSTANT):
+        sub: _ConstLeaf
+
+    class _Root(Data, kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,)):
+        inherited: _Mid = field(shape=(ITEMS, ENVS))
+        own_kind: _OwnKind = field(shape=(ITEMS, ENVS))
+        field_override: _OwnKind = field(shape=(ITEMS, ENVS), kind=DataKind.INFO, invalidated_by=(StateChange.MODEL,))
+        direct: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
+
+    root = _Root(sizes={"items": 2, "envs": 3})
+    items = {item.name: item for item in iter_data(SimpleNamespace(root=root), "root")}
+
+    # Kind and shape propagate into nested Data structs whose own kind is None, while class-level invalidated_by stays
+    # scoped to direct arrays of the struct.
+    assert items["root.inherited.leaf.x"].kind == DataKind.STATE
+    assert items["root.inherited.leaf.x"].invalidated_by is None
+    assert items["root.inherited.leaf.x"].envs_axis == 1
+
+    # A nested Data struct declaring its own kind overrides the enclosing default.
+    assert items["root.own_kind.val"].kind == DataKind.SCRATCH
+    assert items["root.own_kind.val"].invalidated_by is None
+    assert items["root.own_kind.override_leaf"].kind == DataKind.DERIVED
+
+    # Field-level kind/invalidated_by override a member's class defaults, while deeper leaf specs still take precedence.
+    assert items["root.field_override.val"].kind == DataKind.INFO
+    assert items["root.field_override.val"].invalidated_by == (StateChange.MODEL,)
+    assert items["root.field_override.override_leaf"].kind == DataKind.DERIVED
+    assert items["root.field_override.override_leaf"].invalidated_by == (StateChange.MODEL,)
+
+    assert items["root.direct"].kind == DataKind.DERIVED
+    assert items["root.direct"].invalidated_by == (StateChange.GEOMETRY,)
+    assert items["root.direct"].envs_axis == 0
+
+    # iter_state_arrays resolves kinds identically to iter_data (excluding INFO and CONSTANT).
+    state_paths = {path for path, _ in iter_state_arrays(root)}
+    assert state_paths == {
+        ("inherited", "leaf", "x"),
+        ("own_kind", "val"),
+        ("own_kind", "override_leaf"),
+        ("field_override", "override_leaf"),
+        ("direct",),
+    }
+
+    # Nested Data with kind=None inside a CONSTANT root recognizes scalar constants and yields no state arrays.
+    const_root = _ConstRoot(sizes={"items": 2}, values={"sub": {"eps": 1e-4}})
+    const_items = {item.name: item for item in iter_data(SimpleNamespace(c=const_root), "c")}
+    assert const_items["c.sub.eps"].kind == DataKind.CONSTANT
+    assert const_items["c.sub.arr"].kind == DataKind.CONSTANT
+    assert list(iter_state_arrays(const_root)) == []
+
+    # Bare per-env array preserves explicit envs_axis; untyped nested Data raises when no kind is given anywhere.
+    bare = torch.zeros(3, dtype=gs.tc_int, device=gs.device)
+    (bare_item,) = list(iter_data(SimpleNamespace(bare=bare), "bare", DataKind.STATE, envs_axis=0))
+    assert bare_item.envs_axis == 0
+
+    untyped = _Leaf()
+    with pytest.raises(gs.GenesisException, match="gives a kind"):
+        list(iter_data(SimpleNamespace(u=untyped), "u"))

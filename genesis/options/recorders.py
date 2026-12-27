@@ -132,14 +132,19 @@ class NPZFile(BaseFileWriterOptions):
 
 class TrajectoryFile(BaseFileWriterOptions):
     """
-    Record the scene state at every sampled step into a '.gstraj' file, which 'Scene.load_trajectory' opens to seek and
-    replay. Recording starts with the build and stops with 'Scene.stop_recording'.
+    Record each sampled step in a standalone '.gstraj' file from scene build until 'Scene.stop_recording'. Call
+    'Scene.load_trajectory' to inspect a frame or rerun a step on another backend without the original assets.
 
     The file contains the scene as 'Scene.export' writes it, then one frame per sampled step, the last being the state
     the recording stopped at. Every frame is kept: the recorder runs on the stepping thread and compresses and writes
     each completed chunk on a thread of its own while the simulation steps on. A chunk waits for the write of the
     previous one, so recording slows the simulation only when the disk cannot keep up, and a crash keeps every completed
     chunk.
+
+    The first frame also stores the model parameters of the scene (masses, friction coefficients, the weld and screw
+    constraints added at runtime...), and so does the first frame following any change of them. While runtime
+    constraints are in use, resetting an environment counts as such a change, since it removes those of the
+    environments it resets (see 'RigidSolver.add_weld_constraint').
 
     Exact mode replays bit-for-bit, and the simulation resumes from any frame exactly as it ran, but recording slows the
     simulation down significantly for large batch sizes. Minimal mode stores only the bare minimum state, which makes

@@ -1,7 +1,30 @@
 import numbers
+import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum
 
 import numpy as np
+import torch
+
+import genesis as gs
+
+
+@contextmanager
+def no_cuda_sync() -> Iterator[None]:
+    """Raise on synchronizing CUDA operations within the block, leaving other backends untouched."""
+    if gs.device.type != "cuda":
+        yield
+        return
+    prev_mode = torch.cuda.get_sync_debug_mode()
+    # PyTorch warns once that synchronization debug mode is a prototype, which the test suite turns into an error
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Synchronization debug mode")
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        yield
+    finally:
+        torch.cuda.set_sync_debug_mode(prev_mode)
 
 
 def pprint_oneline(data, delimiter, digits=None):

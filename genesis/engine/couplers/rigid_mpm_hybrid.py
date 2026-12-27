@@ -42,7 +42,7 @@ class RigidMPMHybridInfo(Data, kind=DataKind.CONSTANT):
 @reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_update_hybrid_soft_part(
-    dt: float,
+    step_dt: float,
     mpm_state: MPMState,
     links_state: LinksState,
     mpm_info: MPMInfo,
@@ -58,38 +58,38 @@ def kernel_update_hybrid_soft_part(
     integrated them, past the grid-to-particle transfer. Their forces add exactly to the coupling forces of the links
     with `is_deterministic` (see func_add_external_wrench), except in the variant autodiff reverses (`is_backward`).
     """
-    for i_hp, i_b in qd.ndrange(
+    for i_p_, i_b in qd.ndrange(
         rigid_mpm_hybrid_info.particles_idx.shape[0],
         mpm_state.particles.pos.shape[1],
         axes=qd.static(eoa(mpm_state.particles.pos)),
     ):
-        i_p = rigid_mpm_hybrid_info.particles_idx[i_hp]
+        i_p = rigid_mpm_hybrid_info.particles_idx[i_p_]
         if mpm_state.particles.is_active[i_p, i_b]:
-            i_group_start = rigid_mpm_hybrid_info.particles_group_start[i_hp]
+            i_group_start = rigid_mpm_hybrid_info.particles_group_start[i_p_]
             i_group = i_group_start + mpm_info.particles.muscle_group[i_p]
             i_l = rigid_mpm_hybrid_info.groups_link_idx[i_group]
             i_g = rigid_mpm_hybrid_info.groups_geom_idx[i_group]
             trans_local_to_global = rigid_mpm_hybrid_info.groups_trans_local_to_global[i_group]
             quat_local_to_global = rigid_mpm_hybrid_info.groups_quat_local_to_global[i_group]
 
-            g_pos_0 = geoms_info.pos[i_g]
-            g_quat_0 = geoms_info.quat[i_g]
+            geom_pos = geoms_info.pos[i_g]
+            geom_quat = geoms_info.quat[i_g]
 
             # The target position follows the link in minimal coordinates
-            x_init_local = gu.qd_inv_transform_by_trans_quat(
-                rigid_mpm_hybrid_info.particles_init_pos[i_hp], trans_local_to_global, quat_local_to_global
+            pos_init_local = gu.qd_inv_transform_by_trans_quat(
+                rigid_mpm_hybrid_info.particles_init_pos[i_p_], trans_local_to_global, quat_local_to_global
             )
-            scaled_pos = gu.qd_transform_by_quat(gu.qd_inv_transform_by_quat(g_pos_0, g_quat_0), g_quat_0)
-            tx_pos, tx_quat = gu.qd_transform_pos_quat_by_trans_quat(
-                scaled_pos, g_quat_0, links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
+            scaled_pos = gu.qd_transform_by_quat(gu.qd_inv_transform_by_quat(geom_pos, geom_quat), geom_quat)
+            geom_pos_world, geom_quat_world = gu.qd_transform_pos_quat_by_trans_quat(
+                scaled_pos, geom_quat, links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
             )
-            new_x_pos = gu.qd_transform_by_trans_quat(x_init_local, trans=tx_pos, quat=tx_quat)
+            pos_ref = gu.qd_transform_by_trans_quat(pos_init_local, trans=geom_pos_world, quat=geom_quat_world)
 
             # The velocity closing the gap over the step moves the soft part incrementally over its substeps
-            x_pos = mpm_state.particles.pos[i_p, i_b]
-            xd_vel = (new_x_pos - x_pos) / dt
-            vel_d = (xd_vel - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
-                -dt * rigid_mpm_hybrid_info.groups_damping[i_group]
+            pos = mpm_state.particles.pos[i_p, i_b]
+            vel_ref = (pos_ref - pos) / step_dt
+            vel_delta = (vel_ref - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
+                -step_dt * rigid_mpm_hybrid_info.groups_damping[i_group]
             )
 
             # Soft-to-rigid coupling, the step integrating the force
@@ -98,8 +98,8 @@ def kernel_update_hybrid_soft_part(
             func_add_external_wrench(
                 i_l,
                 i_b,
-                x_pos,
-                force=-mass_real * (vel_d / dt),
+                pos,
+                force=-mass_real * (vel_delta / step_dt),
                 torque=qd.Vector.zero(gs.qd_float, 3),
                 links_state=links_state,
                 is_exact=mpm_config.is_deterministic and not is_backward,
@@ -107,7 +107,7 @@ def kernel_update_hybrid_soft_part(
 
             # Rigid-to-soft coupling, which may feed an unstable loop back
             func_add_particle_vel(
-                i_p, i_b, vel=vel_d * rigid_mpm_hybrid_info.groups_soft_dv_coef[i_group], mpm_state=mpm_state
+                i_p, i_b, vel=vel_delta * rigid_mpm_hybrid_info.groups_soft_dv_coef[i_group], mpm_state=mpm_state
             )
 
 

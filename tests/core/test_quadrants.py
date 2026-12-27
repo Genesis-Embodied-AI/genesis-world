@@ -12,11 +12,12 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
-from genesis.engine.solvers.rigid.constraint.solver import linear_to_lower_tri
+from genesis.engine.solvers.rigid.constraint.solver import func_linear_to_lower_tri
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
+from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import qd_to_numpy, qd_to_torch
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 RET_SUCCESS = 42
@@ -117,9 +118,9 @@ def gs_static_child(args: list[str]):
 
     scene.step()
     assert qd_to_numpy(scene.rigid_solver.collider.collider_state.n_contacts) == args.expected_num_contacts
-    assert kernel_detection._primal.src_ll_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
-    assert kernel_detection._primal.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
-    assert kernel_detection._primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_validated == args.expected_src_ll_cache_hit
+    assert kernel_detection._primal.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
 
     sys.exit(RET_SUCCESS)
 
@@ -213,8 +214,8 @@ def gs_num_envs_child(args: list[str]):
 
     for kernel in (kernel_substep_dynamics, kernel_detection):
         assert kernel._primal.fe_ll_cache_observations.cache_hit == args.expected_fe_ll_cache_hit
-        assert kernel._primal.src_ll_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
-        assert kernel._primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+        assert kernel._primal.src_keyed_cache_observations.cache_key_generated == args.expected_use_src_ll_cache
+        assert kernel._primal.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
 
     sys.exit(RET_SUCCESS)
 
@@ -273,7 +274,8 @@ def change_scene(args: list[str]):
 
     _initialize_genesis(backend=args.backend)
 
-    kernel_primal = kernel_substep_dynamics._primal
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {}
     for i_build in range(2):
         scene = gs.Scene(
             rigid_options=gs.options.RigidOptions(
@@ -299,6 +301,8 @@ def change_scene(args: list[str]):
                 )
             )
         scene.build(n_envs=args.n_envs)
+        if i_build == 1:
+            enable_owned_cache_release()
 
         for _ in range(60):
             scene.step()
@@ -315,12 +319,19 @@ def change_scene(args: list[str]):
         assert_allclose(z, 0.2, atol=1e-3)
 
         if i_build == 0:
-            assert kernel_primal.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
-            assert kernel_primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
-            n_kernels = len(kernel_primal.materialized_kernels)
+            for kernel in kernels:
+                assert kernel.src_keyed_cache_observations.cache_validated == args.expected_src_ll_cache_hit
+                assert kernel.src_keyed_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+            kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
+            disable_owned_cache_release()
 
-    # The same scene built again in the process reuses the kernels compiled for the first one
-    assert len(kernel_primal.materialized_kernels) == n_kernels
+        scene.destroy()
+        del scene
+        gc.collect()
+
+    # Rebuilding with owned-cache release disabled (as InteractiveScene does) keeps the in-process kernel cache hot
+    for kernel in kernels:
+        assert len(kernel._materialized_kernels) == kernels_n_materialized[kernel]
 
     sys.exit(RET_SUCCESS)
 
@@ -336,7 +347,7 @@ def change_scene(args: list[str]):
         ("cpu", [(2, 0), (4, 4)]),
     ],
 )
-def test_ndarray_no_recompilation(
+def test_ndarray_kernel_cache(
     list_n_objs_n_envs: list[tuple[int, int]], test_backend: str, tmp_path: pathlib.Path
 ) -> None:
     # Iterate to make sure stuff is really being read from cache
@@ -384,15 +395,12 @@ def test_linear_to_lower_tri(n_dofs):
     @qd.kernel
     def compute_indices():
         for i_pair in range(n_lower_tri):
-            i_d1, i_d2 = linear_to_lower_tri(i_pair)
+            i_d1, i_d2 = func_linear_to_lower_tri(i_pair)
             result_row[i_pair] = i_d1
             result_col[i_pair] = i_d2
 
     compute_indices()
     qd.sync()
-
-    rows = result_row.to_numpy()
-    cols = result_col.to_numpy()
 
     expected_row = np.zeros(n_lower_tri, dtype=np.int32)
     expected_col = np.zeros(n_lower_tri, dtype=np.int32)
@@ -403,8 +411,8 @@ def test_linear_to_lower_tri(n_dofs):
             expected_col[idx] = c
             idx += 1
 
-    np.testing.assert_array_equal(rows, expected_row)
-    np.testing.assert_array_equal(cols, expected_col)
+    assert_equal(result_row, expected_row)
+    assert_equal(result_col, expected_col)
 
 
 # The following lines are critical for the test to work

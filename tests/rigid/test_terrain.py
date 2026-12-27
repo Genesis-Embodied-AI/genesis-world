@@ -12,7 +12,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
-from genesis.utils.misc import get_assets_dir, tensor_to_array
+from genesis.utils.assets import get_asset_path
+from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.collision import get_terrain_contacts_quality
@@ -69,7 +70,7 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(**terrain_kwargs),
+        gs.morphs.Terrain(**terrain_kwargs),
     )
     # The cube comes as a primitive, as the mesh of its corners, or as a mesh with hundreds of vertices at random
     # places, as that of a scanned object
@@ -79,8 +80,8 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     obj = scene.add_entity(
         morph=(
             gs.morphs.Box(
-                pos=(1.0, 1.0, 1.0),
                 size=(OBJ_SIZE,) * 3,
+                pos=(1.0, 1.0, 1.0),
             )
             if geom_mode == "primitive"
             else gs.morphs.MeshSet(
@@ -125,7 +126,7 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     if is_named:
         scene = gs.Scene()
         terrain_2 = scene.add_entity(
-            morph=gs.morphs.Terrain(**{**terrain_kwargs, **dict(randomize=True)}),
+            gs.morphs.Terrain(**{**terrain_kwargs, **dict(randomize=True)}),
         )
         terrain_2_mesh = terrain_2.geoms[0].mesh
         assert_allclose(terrain_mesh.verts, terrain_2_mesh.verts, tol=tol)
@@ -172,7 +173,7 @@ def test_get_terrain_height(n_envs, tol):
 
     scene = gs.Scene(show_viewer=False)
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(2.0, -1.0, 0.3),
             quat=quat_yaw,
             batch_fixed_verts=True,
@@ -182,7 +183,7 @@ def test_get_terrain_height(n_envs, tol):
         ),
     )
     visual_terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(30.0, 40.0, 3.0),
             quat=gu.xyz_to_quat(np.array((0.0, 0.0, 37.0)), degrees=True),
             collision=False,
@@ -192,7 +193,7 @@ def test_get_terrain_height(n_envs, tol):
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
         ),
     )
@@ -275,7 +276,7 @@ def test_subterrain_parameters(show_viewer):
     random_uniform_parameters = {"min_height": HEIGHT, "max_height": HEIGHT, "step": HEIGHT, "downsampled_scale": 5.0}
     scene_ref = gs.Scene(show_viewer=show_viewer)
     terrain_ref = scene_ref.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             n_subterrains=(1, 2),
             subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
@@ -289,7 +290,7 @@ def test_subterrain_parameters(show_viewer):
 
     scene_test = gs.Scene(show_viewer=show_viewer)
     terrain_test = scene_test.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             n_subterrains=(1, 2),
             subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
@@ -311,7 +312,7 @@ def test_subterrain_parameters(show_viewer):
 
 def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     horizontal_scale = 2.0
-    path_terrain = os.path.join(get_assets_dir(), "meshes", "terrain_45.obj")
+    path_terrain = get_asset_path("meshes/terrain_45.obj")
 
     hf_terrain, xs, ys = tu.mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
 
@@ -345,7 +346,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         show_FPS=False,
     )
     terrain_heightfield = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
             height_field=hf_terrain,
@@ -354,8 +355,8 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     )
     ball = scene.add_entity(
         gs.morphs.Sphere(
-            pos=(10, 15, 7),
             radius=1,
+            pos=(10, 15, 7),
         ),
     )
     scene.build()
@@ -439,7 +440,7 @@ def test_geoms_on_face_or_edge_rest(
         show_viewer=show_viewer,
     )
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -513,8 +514,8 @@ def test_geoms_on_face_or_edge_rest(
         cylinder = scene.add_entity(
             morph=(
                 gs.morphs.Cylinder(
-                    height=CYLINDER_HEIGHT,
                     radius=CYLINDER_RADIUS,
+                    height=CYLINDER_HEIGHT,
                 )
                 if is_primitive
                 else gs.morphs.MeshSet(
@@ -531,8 +532,8 @@ def test_geoms_on_face_or_edge_rest(
         lying_cylinder = scene.add_entity(
             morph=(
                 gs.morphs.Cylinder(
-                    height=4.0 * CYLINDER_HEIGHT,
                     radius=0.5 * CYLINDER_RADIUS,
+                    height=4.0 * CYLINDER_HEIGHT,
                 )
                 if is_primitive
                 else gs.morphs.MeshSet(
@@ -550,8 +551,8 @@ def test_geoms_on_face_or_edge_rest(
             standing_cylinder = scene.add_entity(
                 morph=(
                     gs.morphs.Cylinder(
-                        height=4.0 * CYLINDER_HEIGHT,
                         radius=0.5 * CYLINDER_RADIUS,
+                        height=4.0 * CYLINDER_HEIGHT,
                     )
                     if is_primitive
                     else gs.morphs.MeshSet(
@@ -822,7 +823,7 @@ def test_pyramid_corner_rest(geom_mode, show_viewer):
     # walls do.
     pos_delta = tensor_to_array(pyramid.get_pos()) - pos_init
     assert_allclose(pos_delta[:, :2], (CLEARANCE, -CLEARANCE), atol=2e-4)
-    assert_allclose(tensor_to_array(pyramid.get_pos())[:, 2], 0.5 * PYRAMID_HEIGHT, atol=2e-4)
+    assert_allclose(pyramid.get_pos()[:, 2], 0.5 * PYRAMID_HEIGHT, atol=2e-4)
     assert_allclose(gu.quat_to_rotvec(tensor_to_array(pyramid.get_quat())), 0.0, atol=2e-3)
     assert_allclose(pyramid.get_dofs_velocity(), 0.0, atol=2e-2)
 
@@ -863,7 +864,7 @@ def test_box_edge_wall_rest(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(10.0 + 26.0 * HORIZONTAL_SCALE, -10.0 + 53.0 * HORIZONTAL_SCALE, -1.0),
             horizontal_scale=HORIZONTAL_SCALE,
             vertical_scale=VERTICAL_SCALE,
@@ -937,7 +938,7 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(samples_x[0], samples_y[0], 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -953,8 +954,8 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
     cylinder = scene.add_entity(
         morph=(
             gs.morphs.Cylinder(
-                height=CYLINDER_LENGTH,
                 radius=CYLINDER_RADIUS,
+                height=CYLINDER_LENGTH,
             )
             if geom_mode == "primitive"
             else gs.morphs.MeshSet(
@@ -1035,7 +1036,7 @@ def test_contact_patch_quality(horizontal_scale, geom_mode, show_viewer):
     )
     n_cells = max(round(2.0 / horizontal_scale), 1)
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(-1.0, -1.0, 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
@@ -1059,8 +1060,8 @@ def test_contact_patch_quality(horizontal_scale, geom_mode, show_viewer):
                     )
                     if i_shape == 0
                     else gs.morphs.Cylinder(
-                        height=CYLINDER_HEIGHT,
                         radius=CYLINDER_RADIUS,
+                        height=CYLINDER_HEIGHT,
                         pos=pos,
                     )
                 )
@@ -1137,7 +1138,7 @@ def test_box_rough_terrain_rest(geom_mode, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=HORIZONTAL_SCALE,
             vertical_scale=1.0,
             height_field=height_field,

@@ -301,7 +301,7 @@ class Policy(nn.Module):
 
         # Feature fusion layer to combine stereo features
         vision_encoder_conv_out_channels = config["vision_encoder"]["conv_layers"][-1]["out_channels"]
-        vision_encoder_output_dim = vision_encoder_conv_out_channels * 4 * 4
+        vision_encoder_output_dim = vision_encoder_conv_out_channels * 4**2
 
         self.feature_fusion = nn.Sequential(
             nn.Linear(vision_encoder_output_dim * 2, vision_encoder_output_dim),  # 2 cameras

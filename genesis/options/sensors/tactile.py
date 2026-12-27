@@ -1,14 +1,16 @@
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
+import torch
 
-from pydantic import Field, StrictBool
+from pydantic import BeforeValidator, Field, StrictBool
 
 import genesis as gs
 from genesis.typing import (
     FArrayType,
     FGridType,
     IArrayType,
+    NDArrayType,
     NonNegativeFloat,
     NonNegativeInt,
     PositiveFArrayType,
@@ -19,6 +21,7 @@ from genesis.typing import (
     UnitIntervalVec4Type,
     Vec2FType,
 )
+from genesis.utils.misc import tensor_to_array
 
 from .options import (
     ContactFilterOptionsMixin,
@@ -83,16 +86,21 @@ class ViscoelasticHysteresisOptionsMixin[SensorT: "Sensor"](SensorOptions[Sensor
             )
 
 
-def _validate_crosstalk_kernel(kernel) -> None:
-    """
-    Validate an explicit crosstalk kernel: 2D ``(N, M)`` or 3D ``(G, N, M)`` with ``G`` in {1, 2, 3}, odd spatial dims
-    (center tap), and finite entries.
+def _coerce_crosstalk_kernel(kernel) -> np.ndarray | None:
+    """Coerce and validate an explicit crosstalk kernel as a float64 array.
 
-    The conservation (sum ~ 1) check is a build-time warning in ``tactile_shared.build_crosstalk_kernels`` (where the
-    logger is available); the self tap is intentionally allowed to be < 1, which is how a conservative kernel shares a
-    peak with its neighbors.
+    Must be 2D ``(N, M)`` or 3D ``(G, N, M)`` with ``G`` in {1, 2, 3}, odd spatial dims (center tap), and finite
+    entries. The conservation (sum ~ 1) check is a build-time warning in ``tactile_shared.build_crosstalk_kernels``
+    (where the logger is available); the self tap is intentionally allowed to be < 1, which is how a conservative
+    kernel shares a peak with its neighbors.
     """
-    arr = np.asarray(kernel, dtype=float)
+    if kernel is None:
+        return None
+    arr = (
+        tensor_to_array(kernel, dtype=np.float64)
+        if isinstance(kernel, torch.Tensor)
+        else np.asarray(kernel, dtype=np.float64)
+    )
     if arr.ndim not in (2, 3):
         gs.raise_exception(f"crosstalk_kernel must be 2D (N, M) or 3D (G, N, M); got shape {arr.shape}.")
     if arr.ndim == 3 and arr.shape[0] not in (1, 2, 3):
@@ -102,6 +110,7 @@ def _validate_crosstalk_kernel(kernel) -> None:
         gs.raise_exception(f"crosstalk_kernel spatial dims must be odd (center tap); got ({n_rows}, {n_cols}).")
     if not np.all(np.isfinite(arr)):
         gs.raise_exception("crosstalk_kernel entries must be finite.")
+    return arr
 
 
 class SpatialCrosstalkOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -135,9 +144,8 @@ class SpatialCrosstalkOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
 
     crosstalk_strength: NonNegativeFloat = 0.0
     crosstalk_sigma: NonNegativeFloat = 0.0
-    # 2D (N, M) or 3D (G, N, M) float array; shape is validated in model_post_init (pydantic's nested-tuple unions
-    # do not cleanly disambiguate the 2D/3D float case).
-    crosstalk_kernel: Any | None = None
+    # 2D (N, M) or 3D (G, N, M) float64 array; coerced and validated by _coerce_crosstalk_kernel.
+    crosstalk_kernel: Annotated[NDArrayType | None, BeforeValidator(_coerce_crosstalk_kernel)] = None
 
     @property
     def is_crosstalk_enabled(self) -> bool:
@@ -152,8 +160,6 @@ class SpatialCrosstalkOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
                 f"crosstalk_sigma ({self.crosstalk_sigma}) must be > 0 when crosstalk_strength "
                 f"({self.crosstalk_strength}) > 0."
             )
-        if self.crosstalk_kernel is not None:
-            _validate_crosstalk_kernel(self.crosstalk_kernel)
 
 
 class TactileProbeSensorOptionsMixin[SensorT: "Sensor"](ProbeSensorOptionsMixin[SensorT]):

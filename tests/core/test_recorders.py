@@ -47,7 +47,7 @@ def test_vector_field_plotter_subplots(mpl_agg_backend, png_snapshot):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.5),
         )
@@ -214,11 +214,11 @@ def test_file_writers(tmp_path):
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.06),
         ),
@@ -358,7 +358,7 @@ def test_error_handling(tmp_path, caplog):
         show_viewer=False,
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 1.0),
         ),
@@ -460,10 +460,10 @@ def test_video_writer(tmp_path):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 1.0),
         ),

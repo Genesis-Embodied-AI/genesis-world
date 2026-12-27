@@ -626,21 +626,21 @@ class Joint(_OrdinalIndex):
             links = entity.links
             links_ancestors: list[set[int]] = []
             for i_l, link in enumerate(links):
-                i_p = link.parent_idx - entity.link_start if link.idx != link.root_idx else -1
-                links_ancestors.append({i_p, *links_ancestors[i_p]} if 0 <= i_p < i_l else set())
+                i_pl = link.parent_idx - entity.link_start if link.idx != link.root_idx else -1
+                links_ancestors.append({i_pl, *links_ancestors[i_pl]} if 0 <= i_pl < i_l else set())
             links_path = Link._get_links_path(entity)
             starts = None if self.between_start is None else set(self.between_start._resolve_keys(links_path).tolist())
             ends = (
                 range(len(links)) if self.between_end is None else self.between_end._resolve_keys(links_path).tolist()
             )
-            for i_s in starts or ():
-                if not any(i_s in links_ancestors[i_e] for i_e in ends):
-                    gs.raise_exception(f"Link '{links[i_s].name}' starts no path down to an end link.")
+            for i_l_start in starts or ():
+                if not any(i_l_start in links_ancestors[i_l_end] for i_l_end in ends):
+                    gs.raise_exception(f"Link '{links[i_l_start].name}' starts no path down to an end link.")
             if self.between_end is not None and starts is not None:
-                for i_e in ends:
-                    if not links_ancestors[i_e] & starts:
-                        gs.raise_exception(f"Link '{links[i_e].name}' ends no path down from a start link.")
-            for i_l in {i_l for i_e in ends for i_l in (i_e, *links_ancestors[i_e])}:
+                for i_l_end in ends:
+                    if not links_ancestors[i_l_end] & starts:
+                        gs.raise_exception(f"Link '{links[i_l_end].name}' ends no path down from a start link.")
+            for i_l in {i_l for i_l_end in ends for i_l in (i_l_end, *links_ancestors[i_l_end])}:
                 if starts is None or links_ancestors[i_l] & starts:
                     links_idx_selected.add(links[i_l].idx)
         return np.flatnonzero([joint.link.idx in links_idx_selected for joint in joints])

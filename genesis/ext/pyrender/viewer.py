@@ -603,6 +603,7 @@ class Viewer(pyglet.window.Window):
         self._offscreen_pending_render = _OffscreenRequest(
             camera_node, render_target, rgb, depth, seg, normal, split_envs, env_idx, debug_view
         )
+        self._offscreen_result = None
         if self._run_in_thread:
             # Send offscreen request
             self._offscreen_event.set()
@@ -611,6 +612,9 @@ class Viewer(pyglet.window.Window):
         else:
             # Force offscreen rendering synchronously
             self._event_loop_step_offscreen()
+        if self._offscreen_result is None:
+            # A viewer closing before it serves the request releases the caller without any image
+            gs.raise_exception_from("Viewer already closed.", self._exception)
         return self._offscreen_result
 
     def wait_until_initialized(self):
@@ -1115,13 +1119,11 @@ class Viewer(pyglet.window.Window):
         if auto_refresh:
             is_invalid = False
             try:
+                # Closing the window, from its button or with 'close', clears '_is_active', which ends the loop quietly
                 while self._is_active:
                     try:
                         self.refresh()
                         is_invalid = False
-                    except AttributeError:
-                        # The graphical window has been closed manually
-                        pass
                     except pyglet.gl.GLException as e:
                         # Refresh may fail in rare occurrences due to what looks like a race condition.
                         # Trying once in such a case is usually sufficent to succeed without risking deadlock.
@@ -1143,11 +1145,7 @@ class Viewer(pyglet.window.Window):
             gs.raise_exception("'Viewer.run' can only be called manually from main thread on MacOS.")
 
         while self._is_active:
-            try:
-                self.refresh()
-            except AttributeError:
-                # The graphical window has been closed manually
-                pass
+            self.refresh()
         self.on_close()
 
     def refresh(self):

@@ -34,7 +34,7 @@ def _batch_render_scene(
         surface=surface,
     )
     scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )

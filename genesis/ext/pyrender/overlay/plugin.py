@@ -9,7 +9,6 @@ import time
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy.spatial.transform import Rotation as R
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -637,10 +636,8 @@ class ImGuiOverlayPlugin(ViewerPlugin):
         if self._controlled_env_idx is not None:
             pos = pos[self._controlled_env_idx]
             quat_wxyz = quat_wxyz[self._controlled_env_idx]
-        rot = R.from_quat([quat_wxyz[1], quat_wxyz[2], quat_wxyz[3], quat_wxyz[0]])  # scipy uses x,y,z,w
-
         obj_mat = np.eye(4)
-        obj_mat[:3, :3] = rot.as_matrix()
+        obj_mat[:3, :3] = gu.quat_to_R(quat_wxyz)
         obj_mat[:3, 3] = pos
         # ImGuizmo expects column-major (transpose for row-major numpy)
         object_matrix = Matrix16(obj_mat.T.flatten().tolist())
@@ -677,8 +674,7 @@ class ImGuiOverlayPlugin(ViewerPlugin):
         new_mat = np.array(object_matrix.values).reshape(4, 4).T
         self.interactive_scene.pause()
         if self._gizmo_operation == gizmo.OPERATION.rotate:
-            quat_xyzw = R.from_matrix(new_mat[:3, :3]).as_quat()  # scipy: x,y,z,w
-            new_quat_wxyz = np.array([quat_xyzw[3], quat_xyzw[0], quat_xyzw[1], quat_xyzw[2]])
+            new_quat_wxyz = gu.R_to_quat(new_mat[:3, :3])
             # set_quat must be absolute (relative=False), since the KinematicEntity default is relative.
             entity.set_quat(new_quat_wxyz, envs_idx=self._controlled_env_idx, relative=False)
         else:

@@ -276,8 +276,10 @@ def create_modified_narrowphase_file(tmp_path: Path):
         lines, "is_col, normal, contact_pos, penetration = func_sphere_box_contact("
     )
 
-    # Insert errno marker in contact0's GJK path (before gjk.func_gjk call, uses i_b)
-    lines = insert_errno_before_call(lines, "gjk.func_gjk(", ERRNO_CALLED_GJK_K1, "MODIFIED: GJK detection in contact0")
+    # Insert errno marker in contact_0's GJK path (before gjk.func_gjk call, uses i_b)
+    lines = insert_errno_before_call(
+        lines, "gjk.func_gjk(", ERRNO_CALLED_GJK_K1, "MODIFIED: GJK detection in contact_0"
+    )
 
     # Insert errno before GJK calls in the monolithic kernel func_convex_convex_contact (uses i_b). This is the first
     # gjk.func_gjk_contact occurrence; the split path's call lives in _func_multicontact_run_detection, which has no
@@ -296,13 +298,13 @@ def create_modified_narrowphase_file(tmp_path: Path):
         "_func_multicontact_detect(",
         ERRNO_CALLED_GJK_K2,
         "MODIFIED: GJK path in multicontact",
-        "collider_state.work_queue.i_b[i_work]",
+        "collider_state.work_queue.env_idx[i_work]",
     )
 
     content = "\n".join(lines)
 
     # Debug: Check if errno was actually inserted
-    assert content.count(f"|= {ERRNO_CALLED_GJK_K1}") >= 1, "contact0 GJK errno marker not inserted"
+    assert content.count(f"|= {ERRNO_CALLED_GJK_K1}") >= 1, "contact_0 GJK errno marker not inserted"
     assert content.count(f"|= {ERRNO_CALLED_GJK_K2}") >= 1, "multicontact GJK errno marker not inserted"
 
     temp_narrowphase_path = tmp_path / "narrow.py"
@@ -385,12 +387,14 @@ class AnalyticalVsGJKSceneCreator:
         spec.loader.exec_module(narrowphase_modified)
         from genesis.engine.solvers.rigid.collider import collider
 
-        self.monkeypatch.setattr(collider, "func_narrowphase_contact0", narrowphase_modified.func_narrowphase_contact0)
+        self.monkeypatch.setattr(
+            collider, "func_narrowphase_contact_0", narrowphase_modified.func_narrowphase_contact_0
+        )
         self.monkeypatch.setattr(
             collider, "func_narrowphase_multicontact", narrowphase_modified.func_narrowphase_multicontact
         )
         self.monkeypatch.setattr(
-            collider, "func_narrow_phase_convex_vs_convex", narrowphase_modified.func_narrow_phase_convex_vs_convex
+            collider, "func_narrowphase_convex_vs_convex", narrowphase_modified.func_narrowphase_convex_vs_convex
         )
 
     def update_pos_quat_analytical(self, entity_idx: int, pos, euler) -> None:
@@ -415,9 +419,9 @@ class AnalyticalVsGJKSceneCreator:
         errno_val = qd_to_numpy(self.scene_gjk.rigid_solver.data_manager.errno)[0]
         if expect_collision:
             # Kernel1 runs GJK on every pair left by the broad phase (analytical paths are disabled).
-            if self.scene_gjk.rigid_solver.collider._use_split_narrowphase:
-                assert (errno_val & ERRNO_CALLED_GJK_K1) != 0, "GJK scene should use GJK in contact0."
-            # On GPU: multicontact is reached when contact0 detects a collision and enqueues the pair.
+            if self.scene_gjk.rigid_solver.collider._is_split_narrowphase:
+                assert (errno_val & ERRNO_CALLED_GJK_K1) != 0, "GJK scene should use GJK in contact_0."
+            # On GPU: multicontact is reached when contact_0 detects a collision and enqueues the pair.
             # On CPU: the monolithic kernel calls gjk.func_gjk_contact directly (skipping gjk.func_gjk).
             assert (errno_val & ERRNO_CALLED_GJK_K2) != 0, "GJK scene should use GJK for contact generation."
 
@@ -587,41 +591,41 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 10.0, 0.35),
             radius=0.3,
+            pos=(0.0, 10.0, 0.35),
         ),
     )
 
     # Sphere on an upright cylinder's flat cap (y = 11)
     cyl_flat = scene.add_entity(
         gs.morphs.Cylinder(
-            pos=(0.0, 11.0, 0.0),
-            height=0.4,
             radius=0.1,
+            height=0.4,
+            pos=(0.0, 11.0, 0.0),
         ),
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 11.0, 0.28),
             radius=0.1,
+            pos=(0.0, 11.0, 0.28),
         ),
     )
 
     # Crossed horizontal cylinders with unequal radii exercising two-sided smooth refinement through MPR/GJK (y = 12)
     cyl_cross_a = scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.1,
+            height=0.4,
             pos=(0.0, 12.0, 0.0),
             quat=quat_x_pos,
-            height=0.4,
-            radius=0.1,
         ),
     )
     scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.15,
+            height=0.4,
             pos=(0.0, 12.0, 0.23),
             quat=quat_y_pos,
-            height=0.4,
-            radius=0.15,
         ),
     )
 
@@ -1043,7 +1047,7 @@ def test_split_vs_monolithic_narrowphase(
 
     collider = scene.rigid_solver.collider
     assert collider is not None
-    assert collider._use_split_narrowphase, "Expected split narrowphase on GPU backend"
+    assert collider._is_split_narrowphase, "Expected split narrowphase on GPU backend"
 
     test_configs = [
         # (pos_a, euler_a, pos_b, euler_b, pos_box, atol, normal_atol). Analytic capsule-capsule contacts agree
@@ -1075,7 +1079,7 @@ def test_split_vs_monolithic_narrowphase(
         contacts_split = collider.get_contacts(as_tensor=False, to_torch=False)
 
         # Run with monolithic narrowphase
-        monkeypatch.setattr(collider, "_use_split_narrowphase", False)
+        monkeypatch.setattr(collider, "_is_split_narrowphase", False)
         capsule_a.set_qpos((*pos_a, *quat_a))
         capsule_b.set_qpos((*pos_b, *quat_b))
         box.set_pos(pos_box)
@@ -1328,7 +1332,7 @@ def test_maximum_contact_area(show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=[gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
+        [gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
     )
     top = scene.add_entity(
         morph=[gs.morphs.MeshSet(files=(mesh,)) for mesh in tops_mesh],
@@ -1422,7 +1426,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     )
     entities = [
         scene.add_entity(
-            morph=gs.morphs.MeshSet(
+            gs.morphs.MeshSet(
                 files=(mesh,),
                 pos=(4.0 * i_e, 0.0, 0.0),
             ),
@@ -1446,7 +1450,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     ):
         for i_d in range(directions.shape[0]):
             direction = qd.Vector([directions[i_d, 0], directions[i_d, 1], directions[i_d, 2]], dt=gs.qd_float)
-            support, i_v = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
+            support, i_v, _ = support_field._func_support_mesh(i_g, direction, dyn_info, support_field_info)
             supports_idx[i_d] = i_v
             for k in qd.static(range(3)):
                 supports[i_d, k] = support[k]
@@ -1469,7 +1473,7 @@ def test_mesh_support_exactness(show_viewer, tol):
         for i in range(1):
             for i_d in range(directions.shape[0]):
                 direction = gs.qd_vec3(directions[i_d, 0], directions[i_d, 1], directions[i_d, 2])
-                point, point_local, i_v = gjk_support.support_driver(
+                point, point_local, i_v, _ = gjk_support.func_support_driver(
                     i_g,
                     i,
                     i,

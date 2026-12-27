@@ -110,12 +110,12 @@ class Raycaster:
                 target=target,
             )
 
-            # A no-hit env holds +inf, so argmin lands on the closest hitting env; geom_idx then rejects the
+            # A no-hit env holds +inf, so argmin lands on the closest hitting env; mesh_idx then rejects the
             # all-inf case, which would otherwise report env 0 as a hit.
             distances = qd_to_torch(target.hits.distance, copy=None)
             winner = int(distances.argmin())
-            geom_idx = int(qd_to_numpy(target.hits.geom_idx, row_mask=winner, keepdim=False))
-            if geom_idx < 0:
+            mesh_idx = int(qd_to_numpy(target.hits.mesh_idx, row_mask=winner, keepdim=False))
+            if mesh_idx < 0:
                 continue
 
             distance = float(distances[winner])
@@ -125,8 +125,8 @@ class Raycaster:
             normal = qd_to_numpy(target.hits.normal, row_mask=winner, keepdim=False, transpose=True, copy=True)
             # The mesh hit names its geom by its segmentation keys (see GeomKey)
             geom = None
-            if 0 <= geom_idx < len(target.meshes_seg_keys) and target.meshes_seg_keys[geom_idx] is not None:
-                geom_key = target.meshes_seg_keys[geom_idx].geom
+            if 0 <= mesh_idx < len(target.meshes_seg_keys) and target.meshes_seg_keys[mesh_idx] is not None:
+                geom_key = target.meshes_seg_keys[mesh_idx].geom
                 solver = self.scene.entities[geom_key.entity].solver
                 geom = (solver.vgeoms if target.is_visual else solver.geoms)[geom_key.geom]
 

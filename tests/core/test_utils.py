@@ -22,6 +22,7 @@ from scipy.spatial.transform import Rotation, Slerp
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
+from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
@@ -31,7 +32,6 @@ from genesis.utils.watertighten import watertighten_mesh
 
 from ..conftest import TOL_DOUBLE
 from ..utils.assertions import assert_allclose, assert_equal
-from ..utils.assets import get_hf_dataset
 from ..utils.collision import display_collision_pairs, get_genuine_interpenetration
 
 
@@ -136,6 +136,7 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         (gu.qd_xyz_to_quat, gu.xyz_to_quat, [[3]], [[4]]),
         (gu.qd_quat_to_R, gu.quat_to_R, [[4]], [[3, 3]], gs.EPS),
         (gu.qd_quat_to_xyz, gu.quat_to_xyz, [[4]], [[3]], gs.EPS),
+        (gu.qd_quat_to_rotvec, gu.quat_to_rotvec, [[4]], [[3]]),
         (gu.qd_trans_quat_to_T, gu.trans_quat_to_T, [[3], [4]], [[4, 4]], gs.EPS),
         (gu.qd_transform_quat_by_quat, gu.transform_quat_by_quat, [[4], [4]], [[4]]),
         (gu.qd_transform_by_quat, gu.transform_by_quat, [[3], [4]], [[3]]),
@@ -179,8 +180,8 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         kernel(*qd_args, *qd_outs)
 
         for np_out, tc_out, qd_out in zip(np_outs, tc_outs, qd_outs):
-            np.testing.assert_allclose(np_out, qd_out.to_numpy(), atol=1e2 * gs.EPS)
-            np.testing.assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, qd_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -190,6 +191,7 @@ def test_geom_numpy_vs_torch_consistency(batch_shape, tol):
         (gu.quat_to_R, [[4]], [[3, 3]]),
         (gu.quat_to_xyz, [[4]], [[3]]),
         (partial(gu.quat_to_xyz, rpy=True), [[4]], [[3]]),
+        (gu.quat_to_rotvec, [[4]], [[3]]),
         (partial(gu.xyz_to_quat, rpy=True), [[3]], [[4]]),
         (gu.transform_by_quat, [[3], [4]], [[3]]),
         (gu.transform_quat_by_quat, [[4], [4]], [[4]]),
@@ -323,7 +325,7 @@ def test_geom_quadrants_inverse(batch_shape):
         kernel(*qd_value_out_args, *qd_transform_args, *qd_value_inv_out_args)
 
         for qd_value_in_arg, qd_value_inv_out_arg in zip(qd_value_in_args, qd_value_inv_out_args):
-            np.testing.assert_allclose(qd_value_in_arg.to_numpy(), qd_value_inv_out_arg.to_numpy(), atol=1e2 * gs.EPS)
+            assert_allclose(qd_value_in_arg, qd_value_inv_out_arg, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -352,7 +354,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
             kernel = _qd_kernel_wrapper(qd_func, 1, 1, *args)
             kernel(*qd_args[i : (i + 2)])
 
-        np.testing.assert_allclose(qd_args[0].to_numpy(), qd_args[-1].to_numpy(), atol=1e2 * gs.EPS)
+        assert_allclose(qd_args[0], qd_args[-1], atol=1e2 * gs.EPS)
 
     # Rotation angles beyond pi, whose sine is negative
     qd_rotvec = qd.Vector.field(3, dtype=gs.qd_float, shape=batch_shape)
@@ -363,7 +365,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_rotvec.from_numpy(rotvec.astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_rotvec_to_R, 1, 1)(qd_rotvec, qd_R)
     R_true = Rotation.from_rotvec(rotvec.reshape((-1, 3))).as_matrix().reshape((*batch_shape, 3, 3))
-    assert_allclose(qd_R.to_numpy(), R_true, tol=tol)
+    assert_allclose(qd_R, R_true, tol=tol)
 
     qd_A, qd_U, qd_S, qd_V = [qd.Matrix.field(3, 3, dtype=gs.qd_float, shape=batch_shape) for _ in range(4)]
     # Rotations of noisy identities, from nearly repeated to well separated singular values
@@ -372,11 +374,11 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_A.from_numpy((rotation @ (np.eye(3) + noise_scale * np.random.randn(*batch_shape, 3, 3))).astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_svd, 1, 3)(qd_A, qd_U, qd_S, qd_V)
     A, U, S, V = qd_A.to_numpy(), qd_U.to_numpy(), qd_S.to_numpy(), qd_V.to_numpy()
-    np.testing.assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
-    np.testing.assert_allclose(S, S * np.eye(3), atol=0.0)
+    assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
+    assert_equal(S, S * np.eye(3))
     for R in (U, V):
-        np.testing.assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
+        assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
+        assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -402,8 +404,8 @@ def test_geom_tensor_identity(batch_shape, tol):
             np_args[i + 1][:] = py_func(np_args[i])
             tc_args[i + 1][:] = py_func(tc_args[i])
 
-        np.testing.assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(tensor_to_array(tc_args[0]), tensor_to_array(tc_args[-1]), atol=1e2 * gs.EPS)
+        assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
+        assert_allclose(tc_args[0], tc_args[-1], atol=1e2 * gs.EPS)
 
     # Rigid transforms composed with their inverse
     trans = np.random.randn(*batch_shape, 3).astype(gs.np_float)
@@ -715,8 +717,9 @@ def test_mesh_wall_thickness():
             rtol=TOL_DOUBLE,
         )
 
-    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box ten
-    # times larger, the resolution of the wrap following the thickness of its walls at both scales.
+    # The watertight wrap of a tilted open hollow box smaller than 10 cm is the scaled-down wrap of the same box sixteen
+    # times larger, the resolution of the wrap following the thickness of its walls at both scales. A power of two
+    # scales every rounding exactly, so that the decimation of both wraps breaks its ties alike.
     box_outer = trimesh.creation.box(extents=(0.04, 0.04, 0.04))
     box_inner = trimesh.creation.box(extents=(0.032, 0.032, 0.032))
     box_inner.invert()
@@ -724,9 +727,54 @@ def test_mesh_wall_thickness():
     box_hollow.apply_transform(trimesh.transformations.rotation_matrix(0.5, (1.0, 2.0, 3.0)))
     box_open = trimesh.Trimesh(box_hollow.vertices, box_hollow.faces[1:], process=False)
     wrap_small = trimesh.Trimesh(*watertighten_mesh(box_open.vertices, box_open.faces), process=False)
-    wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
+    wrap_large = trimesh.Trimesh(*watertighten_mesh(16.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
-    assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+    assert_allclose(4096.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+def test_mesh_curved_feature_radius(tol):
+    MINOR_RADIUS = 8e-3
+    MAJOR_RADIUS = 8e-2
+
+    # Curvature radius of a smooth curved surface is tessellation-independent and scales linearly with mesh scale.
+    # Polygonal chord/facet discretization on a 24-section (resp. 48-section) torus gives 3.5e-3 (resp. 1.3e-3)
+    # relative error; linear scale invariance holds to machine precision (tol).
+    for minor_sections, max_rel_err in ((24, 5e-3), (48, 2e-3)):
+        torus = trimesh.creation.torus(
+            major_radius=MAJOR_RADIUS,
+            minor_radius=MINOR_RADIUS,
+            major_sections=64,
+            minor_sections=minor_sections,
+        )
+        radius_ref = mu.get_curved_feature_radius(torus.vertices, torus.faces, quantile=0.25)
+        assert_allclose(radius_ref, MINOR_RADIUS, rtol=max_rel_err)
+        for scale in (1e-3, 1e3):
+            radius = mu.get_curved_feature_radius(scale * torus.vertices, torus.faces, quantile=0.25)
+            assert_allclose(radius, scale * radius_ref, tol=tol)
+
+    # Flat / sharp polyhedra return inf so their SDF grids stay coarse (exact LBVH refinement handles their creases)
+    box = trimesh.creation.box(extents=(0.2, 0.2, 0.2))
+    assert np.isinf(mu.get_curved_feature_radius(box.vertices, box.faces))
+    hollow_inner = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
+    hollow_inner.invert()
+    hollow_box = trimesh.util.concatenate((box, hollow_inner))
+    assert np.isinf(mu.get_curved_feature_radius(hollow_box.vertices, hollow_box.faces))
+
+    # Automatic SDF sizing refines a curved mesh with fine curvature (minor radius = 4 mm -> target 4 mm < default
+    # 5 mm) while keeping a same-size flat hollow box at the default 5 mm cell size.
+    FINE_RADIUS = 4e-3
+    torus_mesh = gs.Mesh.from_trimesh(
+        trimesh.creation.torus(
+            major_radius=MAJOR_RADIUS, minor_radius=FINE_RADIUS, major_sections=64, minor_sections=24
+        )
+    )
+    hollow_mesh = gs.Mesh.from_trimesh(hollow_box)
+    material = gs.materials.Rigid(sdf_cell_size=0.005, sdf_min_res=32, sdf_max_res=128)
+    sdf_torus = SignedDistanceFieldDescription.from_geometry(torus_mesh, gs.GEOM_TYPE.MESH, material, max_res=128)
+    sdf_hollow = SignedDistanceFieldDescription.from_geometry(hollow_mesh, gs.GEOM_TYPE.MESH, material, max_res=128)
+    assert max(sdf_torus.cell_size) <= FINE_RADIUS + 1e-4
+    assert_allclose(sdf_hollow.cell_size, 0.005, rtol=1e-3)
 
 
 @pytest.mark.required
@@ -787,7 +835,7 @@ def test_polar_pure_rotation(is_pure, side, tol):
     for A in (np_A, np_A[0], torch.tensor(np_A, device=gs.device), torch.tensor(np_A[0], device=gs.device)):
         U, P = map(tensor_to_array, gu.polar(A, pure_rotation=is_pure, side=side))
         assert_allclose(np.linalg.det(U), 1.0 if is_pure else -1.0, tol=tol)
-        assert_allclose(U @ P if side == "right" else P @ U, tensor_to_array(A), tol=tol)
+        assert_allclose(U @ P if side == "right" else P @ U, A, tol=tol)
 
 
 @pytest.mark.required
@@ -1136,7 +1184,7 @@ def test_genuine_interpenetration(show_viewer):
         convexify: [
             scene.add_entity(
                 gs.morphs.MJCF(
-                    file=f"{get_hf_dataset(pattern=f'{name}/*')}/{name}/{xml}",
+                    file=f"xml/{name}/{xml}",
                     convexify=convexify,
                 ),
             )

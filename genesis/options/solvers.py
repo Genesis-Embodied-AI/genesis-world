@@ -4,7 +4,7 @@ import numpy as np
 from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
 
 import genesis as gs
-from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, Vec3FType
+from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, StrEnumType, Vec3FType
 
 from .options import Options
 
@@ -399,7 +399,7 @@ class GravityMixin(Options):
     Parameters
     ----------
     gravity : tuple, optional
-        The acceleration applied to the bodies of this solver, in m/s^2. Each solver has its own, so one subsystem
+        The acceleration applied to the entities of this solver, in m/s^2. Each solver has its own, so one subsystem
         can be simulated weightless next to another. If none, the value carried by `SimOptions` is used. Defaults to
         None.
     """
@@ -471,6 +471,9 @@ class RigidVisOptions(KinematicVisOptions):
     collision_wireframe: StrictBool = False
 
 
+_ReconstructionBackend = Literal["splashsurf", "levelset", "surface_nets"]
+
+
 class ParticleVisOptions(Options):
     """
     Options configuring how the entities of a particle solver (MPM, SPH or PBD) are drawn.
@@ -482,10 +485,11 @@ class ParticleVisOptions(Options):
         debug cameras draw. The box of a large domain clutters the view, and its thin edges render unevenly from one
         renderer to the next. Defaults to False.
     recon_backend : str, optional
-        How the surface of the entities whose material draws one is reconstructed from their particles. 'splashsurf'
-        extracts a smooth and finely tessellated surface from the density of the particles. 'levelset' wraps the union
-        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'openvdb' is a
-        deprecated alias of 'levelset'. Defaults to 'splashsurf'.
+        How to draw a surface around the particles. Use 'surface_nets' for thin streams and detached drops. It
+        preserves the volume of each isolated drop, at extra cost when many drops rejoin the liquid. 'splashsurf'
+        gives a finer mesh for continuous surfaces but can miss individual drops. For faster previews, 'levelset'
+        gives a coarser and bumpier surface. 'openvdb' is a deprecated alias of 'levelset'. Defaults to
+        'surface_nets' for SPH and 'splashsurf' for MPM and PBD.
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
@@ -494,7 +498,7 @@ class ParticleVisOptions(Options):
     """
 
     boundary: StrictBool = False
-    recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
+    recon_backend: _ReconstructionBackend = "surface_nets"
     n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")
@@ -524,6 +528,7 @@ class MPMVisOptions(ParticleVisOptions):
         drawn while the scene holds a muscle. Defaults to True.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     muscle_groups: StrictBool = True
 
 
@@ -544,6 +549,7 @@ class PBDVisOptions(ParticleVisOptions):
         the debug cameras draw. Their state is read back at each frame drawn. Defaults to False.
     """
 
+    recon_backend: _ReconstructionBackend = "splashsurf"
     constraints: StrictBool = False
 
 
@@ -595,17 +601,24 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     disable_constraint: bool, optional
         Whether to disable all constraints. Defaults to False.
     max_collision_pairs : int, optional
-        Maximum number of collision pairs. Defaults to 100.
+        Maximum number of collision pairs. Defaults to 150.
     max_contacts : int, optional
         Maximum number of simultaneous contact points per environment that the constraint solver can handle, which
         determines the size of the contact constraint buffers (3 to 10 constraint rows per contact point depending on
         'friction_cone', 'enable_torsional_friction', and 'enable_rolling_friction'). Defaults to None.
 
-        This limit applies to the final contact points after pruning, not to the candidate contact points that
-        collision detection can emit (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
-        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled
-        (see 'contact_pruning_tolerance'), 32 contact points per candidate link pair but no less than 512, whichever
+        This limit applies to the final contact points after pruning, not to the contact points that collision
+        detection emits before pruning (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
+        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled (see
+        'contact_pruning_tolerance'), 32 contact points per link pair that can collide but no less than 512, whichever
         is smaller.
+    multiplier_collision_broad_phase : int, optional
+        Ratio of the maximum number of geom pairs whose bounding boxes overlap at once in an environment to
+        'max_collision_pairs'. Overlapping bounding boxes do not imply contact, so this budget must exceed the number of
+        pairs in contact. A larger value increases memory usage and can add extra collision-detection work on terrain
+        (capped by the number of colliding geom pairs in the scene). Raise it when the simulation halts with an error
+        reporting too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each
+        other. Defaults to 8.
     integrator : gs.integrator, optional
         Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
         'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
@@ -747,7 +760,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     max_collision_pairs: NonNegativeInt = 150
     max_contacts: NonNegativeInt | None = None
     multiplier_collision_broad_phase: PositiveInt = 8
-    integrator: gs.integrator = gs.integrator.approximate_implicitfast
+    integrator: StrEnumType[gs.integrator] = gs.integrator.approximate_implicitfast
     IK_max_targets: PositiveInt = 6
 
     # batching info
@@ -756,15 +769,15 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     batch_dofs_info: StrictBool = False
 
     # constraint solver
-    constraint_solver: gs.constraint_solver = gs.constraint_solver.Newton
+    constraint_solver: StrEnumType[gs.constraint_solver] = gs.constraint_solver.Newton
     iterations: PositiveInt = 25
     tolerance: PositiveFloat | None = None
     ls_iterations: PositiveInt = 50
     ls_tolerance: PositiveFloat = 1e-2
     noslip_iterations: NonNegativeInt = 0
     noslip_tolerance: PositiveFloat = 1e-6
-    friction_cone: gs.friction_cone | None = None
-    contact_resolution: gs.contact_resolution | None = None
+    friction_cone: StrEnumType[gs.friction_cone] | None = None
+    contact_resolution: StrEnumType[gs.contact_resolution] | None = None
     enable_torsional_friction: StrictBool = False
     enable_rolling_friction: StrictBool = False
     impratio: PositiveFloat | None = None
@@ -789,7 +802,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     enable_contact_patch: StrictBool | None = None
 
     # broadphase configuration
-    broadphase_traversal: gs.broadphase_traversal | None = None
+    broadphase_traversal: StrEnumType[gs.broadphase_traversal] | None = None
 
     vis: RigidVisOptions = Field(default_factory=RigidVisOptions)
 

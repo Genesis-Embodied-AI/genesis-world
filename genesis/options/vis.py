@@ -7,6 +7,7 @@ import numpy as np
 from pydantic import Field, StrictBool, model_validator
 
 import genesis as gs
+import genesis.utils.geom as gu
 from genesis.datatypes import List
 from genesis.typing import (
     IArrayType,
@@ -21,6 +22,7 @@ from genesis.typing import (
 )
 from genesis.utils.serialization import ignore_invalid_load
 
+from . import lights
 from .options import Options
 
 
@@ -129,71 +131,52 @@ class ViewerOptions(Options):
 
 
 class DirectionalLight(Options):
-    """
-    Light coming from infinitely far away along one direction, like the sun, for the rasterizer.
-
-    Parameters
-    ----------
-    dir : tuple of float, shape (3,)
-        The direction the light travels in.
-    color : tuple of float, shape (3,)
-        The color of the light.
-    intensity : float
-        The brightness of the light, the same everywhere in the scene.
-    """
-
     type: Literal["directional"] = "directional"
     dir: Vec3FType
     color: UnitIntervalVec3Type
     intensity: float
 
+    def to_light(self) -> lights.DirectionalLight:
+        gs.logger.warning(
+            "'gs.options.vis.DirectionalLight' is deprecated. Add a 'gs.lights.DirectionalLight' with "
+            "'scene.add_light', its intensity in lux."
+        )
+        return lights.DirectionalLight(intensity=self.intensity, dir=self.dir, color=self.color)
+
 
 class PointLight(Options):
-    """
-    Light shining in every direction from one point, like a bulb, for the rasterizer.
-
-    Parameters
-    ----------
-    pos : tuple of float, shape (3,)
-        The position of the light.
-    color : tuple of float, shape (3,)
-        The color of the light.
-    intensity : float
-        The brightness of the light, which falls with the square of the distance to the light.
-    """
-
     type: Literal["point"] = "point"
     pos: Vec3FType
     color: UnitIntervalVec3Type
     intensity: float
 
+    def to_light(self) -> lights.PointLight:
+        gs.logger.warning(
+            "'gs.options.vis.PointLight' is deprecated. Add a 'gs.lights.PointLight' with 'scene.add_light', its "
+            "intensity in candela."
+        )
+        return lights.PointLight(intensity=self.intensity, pos=self.pos, color=self.color)
+
 
 class SpotLight(Options):
-    """
-    Light shining within a cone from one point, like a torch or a stage spot, for the rasterizer.
-
-    Parameters
-    ----------
-    pos : tuple of float, shape (3,)
-        The position of the light.
-    dir : tuple of float, shape (3,)
-        The direction of the axis of the cone.
-    color : tuple of float, shape (3,)
-        The color of the light.
-    intensity : float
-        The brightness of the light along the axis of the cone, which falls with the square of the distance to the
-        light.
-    cutoff : float, optional
-        The angle in degrees between the axis of the cone and its edge, in (0, 90). The light is the brightest along
-        the axis and fades out towards the edge. Defaults to 45.
-    """
-
     type: Literal["spot"] = "spot"
     pos: Vec3FType
     dir: Vec3FType
     color: UnitIntervalVec3Type
     intensity: float
     cutoff: Annotated[ValidFloat, Field(gt=0.0, lt=90.0)] = 45.0
+
+    def to_light(self) -> lights.SpotLight:
+        gs.logger.warning(
+            "'gs.options.vis.SpotLight' is deprecated. Add a 'gs.lights.SpotLight' with 'scene.add_light', its "
+            "intensity in candela, 'quat' turning the -z axis of the light frame onto the axis of the cone, and "
+            "'outer_angle=cutoff'."
+        )
+        quat = gu.R_to_quat(gu.z_up_to_R(-np.array(self.dir)))
+        # This light fades over 0.001 in cosine at least, so a cone narrower than that is dimmer up to its axis
+        axis_falloff = min((1.0 - np.cos(np.deg2rad(self.cutoff))) / 0.001, 1.0) ** 2
+        intensity = self.intensity * axis_falloff
+        return lights.SpotLight(intensity=intensity, outer_angle=self.cutoff, pos=self.pos, quat=quat, color=self.color)
 
 
 class ThinLens(Options):
@@ -318,19 +301,21 @@ class VisOptions(Options):
     show_cameras : bool
         Whether to render the cameras added to the scene, together with their frustums. Default to False.
     shadow : bool
-        Whether to render shadow. Defaults to True.
+        Whether to render shadows, for the lights setting 'enable_shadows' (see ``gs.lights.DirectionalLight``).
+        Defaults to True.
     plane_reflection : bool
         Whether a plane mirrors the scene in the rasterizer, as much as the reflectance of its surface gives and blurred
         by its roughness. It costs one more render of the scene per frame of each camera. Defaults to False.
     split_envs : bool
         Whether the cameras render each environment in its own world, split from the others, or all the environments
         as if they shared one scene, laid out side by side as the interactive viewer shows them. Split, a camera returns
-        one image per rendered environment, stacked along a leading dimension, each drawn from the same viewpoint with
-        lighting and shadows identical in every environment, at the cost of one render per environment. Merged, a
-        camera returns one image of the whole grid from a viewpoint bound to one environment, which is cheaper and
-        shows the environments next to each other. This is only an option for Rasterizer, and applies to the scene
-        cameras, those showing the debug representation included. Camera sensors and BatchRender always render the
-        environments split. Defaults to False.
+        one image per rendered environment, stacked along a leading dimension, each drawn from the same viewpoint and
+        lit by the lights of its environment, at the cost of one render per environment. Merged, a camera returns one
+        image of the whole grid from a viewpoint bound to one environment, which is cheaper and shows the environments
+        next to each other, each lit by its own lights, with the shadows of point, spot and area lights in the first
+        rendered environment alone. This is only an option for Rasterizer, and applies to the scene cameras, those
+        showing the debug representation included. Camera sensors and BatchRender always render the environments split.
+        Defaults to False.
     background_color : tuple of float, shape (3,)
         The color of the scene background.
     ambient_light : tuple of float, shape (3,)
@@ -362,8 +347,6 @@ class VisOptions(Options):
         Defaults to None.
     n_rendered_envs : int, optional
         This option is deprecated. Please use `rendered_envs_idx` instead.
-    lights : list of dict.
-        Lights added to the scene.
     """
 
     debug: StrictBool = False
@@ -386,7 +369,7 @@ class VisOptions(Options):
     contact_force_scale: PositiveFloat | None = None
     n_support_neighbors: PositiveInt | None = None
     rendered_envs_idx: IArrayType | None = None
-    lights: LightArray = List((DirectionalLight(dir=(-1, -1, -1), color=(1.0, 1.0, 1.0), intensity=5.0),))
+    lights: LightArray | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -400,6 +383,11 @@ class VisOptions(Options):
             if data.get("rendered_envs_idx") is not None:
                 raise ValueError("Cannot specify both 'n_rendered_envs' and 'rendered_envs_idx'.")
             data["rendered_envs_idx"] = tuple(range(n_rendered_envs))
+        if data.get("lights") is not None:
+            gs.logger.warning(
+                "Visualization option 'lights' is deprecated. Add each light with 'scene.add_light(light)', or a light "
+                "of 'dimmer=0.0' alone for a scene without any."
+            )
         env_separate_rigid = data.pop("env_separate_rigid", None)
         if env_separate_rigid is not None:
             gs.logger.warning(

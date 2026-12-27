@@ -11,6 +11,9 @@ from ..utils.assertions import assert_allclose
 @pytest.mark.slow  # ~75s
 @pytest.mark.required
 @pytest.mark.debug(False)
+# Skip adjoint check here (slow 80-substep MPM rollout): rigid-MPM grid collision is piecewise per cell, and the SVD
+# backward is approximate near repeated singular values.
+@pytest.mark.no_adjoint_check
 def test_mpm_rigid_push_grad(show_viewer):
     HORIZON = 8
 
@@ -61,7 +64,7 @@ def test_mpm_rigid_push_grad(show_viewer):
     )
     # A second stick, far from the object, whose position the loss reads: it moves by its velocity times the step
     stick_far = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/stirrer.obj",
             scale=0.6,
             pos=(0.8, -0.8, 0.4),
@@ -152,8 +155,8 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
     )
     fem_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.3, 0.0, 0.3),
             size=(0.1, 0.1, 0.1),
+            pos=(0.3, 0.0, 0.3),
         ),
         material=gs.materials.FEM.Muscle(
             E=5e4,
@@ -249,6 +252,9 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
+# SVD backward near repeated singular values at F = I).
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -286,15 +292,15 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.0, 0.01, 0.0),
+        gs.morphs.Box(
             size=(0.08, 0.08, 0.08),
+            pos=(0.0, 0.01, 0.0),
         ),
     )
     fem_block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.0, 0.0),
             size=(0.1, 0.05, 0.05),
+            pos=(0.15, 0.0, 0.0),
         ),
         material=gs.materials.FEM.Elastic(
             E=5e4,

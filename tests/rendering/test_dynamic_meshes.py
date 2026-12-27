@@ -11,7 +11,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_VIEWER
 from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
-from ..utils.assets import get_hf_dataset
 from .conftest import RENDERER_TYPE
 
 
@@ -69,8 +68,8 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, 0.5, 0.2),
             size=(0.2, 0.2, 0.2),
+            pos=(0.5, 0.5, 0.2),
             euler=(30, 40, 0),
             fixed=True,
         ),
@@ -110,8 +109,8 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     liquid = scene.add_entity(
         spec=gs.entities.SPH(
             morph=gs.morphs.Box(
-                pos=(0.0, 0.0, 0.65),
                 size=(0.4, 0.4, 0.4),
+                pos=(0.0, 0.0, 0.65),
             ),
             material=gs.materials.SPH.Liquid(
                 sampler="random",
@@ -213,10 +212,9 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
     )
 
     # Add PBD cloth with checker texture
-    asset_path = get_hf_dataset(pattern="uv_plane.obj")
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=f"{asset_path}/uv_plane.obj",
+            file="meshes/uv_plane.obj",
             scale=0.4,
             pos=(-0.2, 0.0, 0.4),
         ),
@@ -284,8 +282,8 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
     # lying in a single layer. Turning the bunny about the vertical axis leaves rounding noise across its vertical layers.
     bunny_aligned = scene.add_entity(
         morph=gs.morphs.Mesh(
-            pos=(-0.3, 0.0, 0.3),
             file="meshes/bunny.obj",
+            pos=(-0.3, 0.0, 0.3),
             scale=0.15,
         ),
         material=gs.materials.MPM.Elastic(
@@ -294,9 +292,9 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
     )
     bunny_turned = scene.add_entity(
         morph=gs.morphs.Mesh(
+            file="meshes/bunny.obj",
             pos=(0.3, 0.0, 0.3),
             euler=(0.0, 0.0, -8.0),
-            file="meshes/bunny.obj",
             scale=0.15,
         ),
         material=gs.materials.MPM.Elastic(
@@ -319,7 +317,7 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
         )
         vverts = bunny.vmesh.verts
         assert_allclose(
-            tensor_to_array(bunny_mesh.verts),
+            bunny_mesh.verts,
             (vverts, vverts @ affine_mat.T + affine_offset),
             tol=5e-7 if gs.np_float == np.float32 else 1e-15,
         )
@@ -347,7 +345,7 @@ def test_set_vverts(renderer, show_viewer):
     # aspect 4:3): the Apple Software Renderer misrasterizes geometry whose vertices fall outside the view,
     # breaking the pixel comparisons below.
     plane = scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 1.8, 0.0),
             plane_size=(1.2, 2.0),
         ),
@@ -512,9 +510,9 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
     x, y, z = cube_verts[:, 0] / radius, cube_verts[:, 1] / radius, cube_verts[:, 2] / radius
     sphere_verts = radius * np.column_stack(
         [
-            x * np.sqrt(np.maximum(0.0, 1 - y * y / 2 - z * z / 2 + y * y * z * z / 3)),
-            y * np.sqrt(np.maximum(0.0, 1 - z * z / 2 - x * x / 2 + z * z * x * x / 3)),
-            z * np.sqrt(np.maximum(0.0, 1 - x * x / 2 - y * y / 2 + x * x * y * y / 3)),
+            x * np.sqrt(np.maximum(0.0, 1 - y**2 / 2 - z**2 / 2 + y**2 * z**2 / 3)),
+            y * np.sqrt(np.maximum(0.0, 1 - z**2 / 2 - x**2 / 2 + z**2 * x**2 / 3)),
+            z * np.sqrt(np.maximum(0.0, 1 - x**2 / 2 - y**2 / 2 + x**2 * y**2 / 3)),
         ]
     )
     sphere_tri = trimesh.Trimesh(vertices=sphere_verts, faces=faces_arr, process=False)
@@ -530,14 +528,14 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=radius,
             pos=pos_sphere,
             fixed=True,
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2.0 * radius, 2.0 * radius, 2.0 * radius),
             pos=pos_box,
             fixed=True,
@@ -589,3 +587,128 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
     # Writing vertices takes the batched variant, which these DynamicVertices leave out
     with pytest.raises(gs.GenesisException, match="is_batched=True"):
         deformable.set_vverts(cube_verts)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_emitter_surface_growth(renderer, show_viewer):
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+        show_FPS=False,
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.25, 0.25, 0.4),
+            pos=(0.0, 0.0, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(),
+        surface=gs.surfaces.Default(
+            color=(0.2, 0.6, 1.0, 1.0),
+        ),
+    )
+    emitter = scene.add_emitter(
+        max_particles=liquid.n_particles,
+        spec=gs.entities.SPH(
+            material=gs.materials.SPH.Liquid(),
+            surface=gs.surfaces.Default(
+                color=(0.2, 0.6, 1.0, 1.0),
+            ),
+        ),
+    )
+    camera = scene.add_camera(
+        res=(320, 320),
+        pos=(1.5, 0.0, 0.2),
+        lookat=(0.0, 0.0, 0.2),
+        fov=30,
+        GUI=show_viewer,
+    )
+    scene.build()
+
+    # The emitted liquid takes the place of the other one, growing from an empty surface until both look the same
+    rgb_ref, *_ = camera.render()
+    render_context = scene.sim.render_context
+    surface_ref, _ = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
+    particles_pos = liquid.get_particles_pos()
+    liquid.set_particles_active(actives=False)
+    camera.render()
+    for n_particles in (1, liquid.n_particles):
+        particles_idx_local = slice(n_particles)
+        emitter.entity.set_particles_active(actives=True, particles_idx_local=particles_idx_local)
+        emitter.entity.set_particles_pos(particles_pos[particles_idx_local], particles_idx_local=particles_idx_local)
+        rgb, *_ = camera.render()
+    _, surface = (shape for shape in render_context.get_shapes(debug=False) if isinstance(shape, DynamicMesh))
+    assert_equal(surface.verts, surface_ref.verts)
+    assert_equal(surface.faces, surface_ref.faces)
+    assert_equal(rgb, rgb_ref)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+@pytest.mark.parametrize("render_particle_as", ["sphere", "tet"])
+def test_inactive_particles_shadows(render_particle_as, renderer, show_viewer):
+    RES = (320, 240)
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=0.04,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            render_particle_as=render_particle_as,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.8, 1.6),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, -0.01),
+            size=(1.6, 1.0, 0.02),
+            fixed=True,
+        ),
+    )
+    # The box bounds the scene from above, so that the shadow map covers the same volume whichever particles are shown
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.3, 0.2, 0.3),
+            size=(0.2, 0.2, 0.5),
+            fixed=True,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.5, 0.2, 0.2),
+            size=(0.2, 0.2, 0.2),
+        ),
+        material=gs.materials.SPH.Liquid(
+            sampler="regular",
+        ),
+    )
+    cam = scene.add_camera(
+        res=RES,
+        pos=(0.0, -1.8, 1.6),
+        lookat=(0.0, 0.0, 0.1),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=0)
+
+    frames = [cam.render()[0]]
+    for actives, particles_idx_local in ((False, range(liquid.n_particles // 2)), (False, None), (True, None)):
+        liquid.set_particles_active(actives, particles_idx_local=particles_idx_local)
+        frames.append(cam.render()[0])
+    full, half, empty, restored = frames
+
+    # The left of the image shows the box and its shadow, which hiding particles leaves as they are
+    for frame in (half, empty, restored):
+        assert_equal(frame[:, : RES[0] // 2], full[:, : RES[0] // 2])
+    assert_equal(restored, full)
+    n_pixels_half, n_pixels_empty = ((frame != full).any(axis=-1).sum() for frame in (half, empty))
+    assert 0 < n_pixels_half < n_pixels_empty

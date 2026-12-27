@@ -17,7 +17,8 @@ layout(location = TEXCOORD_0_LOC) in vec2 texcoord_0;
 layout(location = COLOR_0_LOC) in vec4 color_0;
 #endif
 layout(location = INST_M_LOC) in mat4 inst_m;
-layout(location = INST_ENV_OFFSET_LOC) in vec3 inst_env_offset;
+// The offset of the environment of the instance, then its row plus one (see 'JITRenderer._add_primitive_to_context')
+layout(location = INST_ENV_OFFSET_LOC) in vec4 inst_env_offset_row;
 #ifdef INST_TINT_LOC
 // The tint of the instance (see Primitive.inst_tints)
 layout(location = INST_TINT_LOC) in vec4 inst_tint;
@@ -32,62 +33,30 @@ uniform mat4 P;
 uniform float env_offset_scale;
 
 // Outputs
-#ifdef DOUBLE_SIDED
-    out vec3 v_frag_position;
-    #ifdef NORMAL_LOC
-    out vec3 v_frag_normal;
-    #endif
-    #ifdef TEXCOORD_0_LOC
-    out vec2 v_uv_0;
-    #endif
-    #ifdef COLOR_0_LOC
-    out vec4 v_color_multiplier;
-    #endif
-    #ifdef INST_TINT_LOC
-    flat out vec4 v_tint;
-    #endif
-#else
-    out vec3 frag_position;
-    #ifdef NORMAL_LOC
-    out vec3 frag_normal;
-    #endif
-    #ifdef TEXCOORD_0_LOC
-    out vec2 uv_0;
-    #endif
-    #ifdef COLOR_0_LOC
-    out vec4 color_multiplier;
-    #endif
-    #ifdef INST_TINT_LOC
-    flat out vec4 tint;
-    #endif
+out vec3 frag_position;
+#ifdef NORMAL_LOC
+out vec3 frag_normal;
 #endif
+#ifdef TEXCOORD_0_LOC
+out vec2 uv_0;
+#endif
+#ifdef COLOR_0_LOC
+out vec4 color_multiplier;
+#endif
+#ifdef INST_TINT_LOC
+flat out vec4 tint;
+#endif
+// The environment of the instance, whose lights shade it in a pass drawing the environments side by side
+flat out int env_row;
 
 
 void main()
 {
     vec4 world_position = M * inst_m * vec4(position, 1);
-    world_position.xyz += env_offset_scale * inst_env_offset;
+    world_position.xyz += env_offset_scale * inst_env_offset_row.xyz;
+    env_row = int(inst_env_offset_row.w + 0.5) - 1;
     gl_Position = P * V * world_position;
 
-#ifdef DOUBLE_SIDED
-    v_frag_position = world_position.xyz;
-
-    mat4 N = transpose(inverse(M * inst_m));
-
-    #ifdef NORMAL_LOC
-        v_frag_normal = normalize(vec3(N * vec4(normal, 0.0)));
-    #endif
-
-    #ifdef TEXCOORD_0_LOC
-        v_uv_0 = texcoord_0;
-    #endif
-    #ifdef COLOR_0_LOC
-        v_color_multiplier = color_0;
-    #endif
-    #ifdef INST_TINT_LOC
-        v_tint = inst_tint;
-    #endif
-#else
     frag_position = world_position.xyz;
 
     mat4 N = transpose(inverse(M * inst_m));
@@ -105,5 +74,4 @@ void main()
     #ifdef INST_TINT_LOC
         tint = inst_tint;
     #endif
-#endif
 }

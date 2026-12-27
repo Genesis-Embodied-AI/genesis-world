@@ -41,35 +41,41 @@ class Muscle(Elastic):
 
 
 @qd.func
-def func_muscle_fiber_dir(F: qd.types.matrix(3, 3), m_dir: qd.types.vector(3), fiber_length_eps: float):
+def func_muscle_fiber_dir(F: qd.types.matrix(3, 3), muscle_direction: qd.types.vector(3), FIBER_LENGTH_EPS: float):
     """
     Return the direction of the fibers of a muscle element once deformed.
 
-    `m_dir` is the rest direction of the fibers. `fiber_length_eps` is added to the squared length of a fiber before
-    taking its root, which keeps it positive.
+    `muscle_direction` is the rest direction of the fibers. `FIBER_LENGTH_EPS` is added to the squared length of a fiber
+    before taking its root, which keeps it positive.
     """
-    fiber = F @ m_dir
-    return fiber / fiber.norm(fiber_length_eps)
+    fiber = F @ muscle_direction
+    return fiber / fiber.norm(FIBER_LENGTH_EPS)
 
 
 @qd.func
 def func_muscle_stress(
-    stiffness: float, actu: float, F: qd.types.matrix(3, 3), m_dir: qd.types.vector(3), fiber_length_eps: float
+    stiffness: float,
+    actu: float,
+    F: qd.types.matrix(3, 3),
+    muscle_direction: qd.types.vector(3),
+    FIBER_LENGTH_EPS: float,
 ):
     """Return the active stress of the fibers of a muscle element along their deformed direction."""
-    l = (F @ m_dir).norm(fiber_length_eps)
-    return stiffness * (actu / l) * F @ m_dir.outer_product(m_dir)
+    fiber_length = (F @ muscle_direction).norm(FIBER_LENGTH_EPS)
+    return stiffness * (actu / fiber_length) * F @ muscle_direction.outer_product(muscle_direction)
 
 
 @qd.func
-def func_muscle_fiber_stress(stiffness: float, actu: float, m_dir: qd.types.vector(3), fiber_dir: qd.types.vector(3)):
+def func_muscle_fiber_stress(
+    stiffness: float, actu: float, muscle_direction: qd.types.vector(3), fiber_dir: qd.types.vector(3)
+):
     """
     Return the active stress of the fibers of a muscle element along their direction at the start of a substep.
 
     It adds to the gradient of the energy density, the energy density gaining its scalar product with the deformation
     gradient.
     """
-    return stiffness * actu * fiber_dir.outer_product(m_dir)
+    return stiffness * actu * fiber_dir.outer_product(muscle_direction)
 
 
 @qd.func
@@ -77,19 +83,19 @@ def func_muscle_fiber_dir_grad(
     stiffness: float,
     actu: float,
     F_start: qd.types.matrix(3, 3),
-    m_dir: qd.types.vector(3),
+    muscle_direction: qd.types.vector(3),
     gradient_grad: qd.types.matrix(3, 3),
-    fiber_length_eps: float,
+    FIBER_LENGTH_EPS: float,
 ):
     """
     Return the adjoint of the deformation gradient at the start of a substep that the direction of the fibers carries.
 
-    The direction enters the gradient of the energy density through the active stress stiffness * actu * fiber_dir m^T,
-    whose adjoint `gradient_grad` is.
+    The direction enters the gradient of the energy density through the active stress stiffness * actu * fiber_dir
+    muscle_direction^T, whose adjoint `gradient_grad` is.
     """
-    fiber_dir_grad = stiffness * actu * gradient_grad @ m_dir
-    fiber = F_start @ m_dir
-    fiber_length = fiber.norm(fiber_length_eps)
+    fiber_dir_grad = stiffness * actu * gradient_grad @ muscle_direction
+    fiber = F_start @ muscle_direction
+    fiber_length = fiber.norm(FIBER_LENGTH_EPS)
     fiber_dir = fiber / fiber_length
     fiber_grad = (fiber_dir_grad - fiber_dir.dot(fiber_dir_grad) * fiber_dir) / fiber_length
-    return fiber_grad.outer_product(m_dir)
+    return fiber_grad.outer_product(muscle_direction)

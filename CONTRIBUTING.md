@@ -16,9 +16,17 @@ Examples of behavior that we expect:
 Examples of irresponsible and disrespectful behavior:
 
 - Opening many low-effort issues or pull requests, such as bulk output of an automated tool.
+- Fabricating a user story. If you find the need to invent a use case to justify your bug fix, the issue is not worth filing.
 - Automatically posting content (comments, issues, code) in discussions meant for maintainers or community members without checking or understanding it yourself.
 - Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, are not acceptable.
 - Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
+
+### Enforcement of guidelines
+
+We run an automated check on new issues and pull requests from external contributors against these guidelines.
+The bot closes the issues and pull requests that violate them, with a comment listing the violations that close them. Minor violations, such as a pull request title that does not follow the template, are commented on without closing.
+When you edit or comment on an issue or pull request that the bot closed, the bot checks it again, and reopens it once only minor violations remain. An unfixable violation (e.g. a documentation-only pull request) keeps it closed. Draft pull requests are not checked.
+Maintainers may override the automatic check by removing the `guidelines violation` label or reopening the item.
 
 ## Reporting a bug
 
@@ -45,7 +53,13 @@ Feature requests are prioritized against our internal roadmap, with no commitmen
 A pull request must resolve an issue that you opened, by fixing a bug as defined above or implementing a feature request.
 A partial fix is accepted when it stands on its own merits, e.g. by unblocking some of the use cases or fixing some of the failure cases.
 If the issue was already reported by someone else, do not open a duplicate: post on the existing issue a comment that meets every requirement of a new issue, starting with how it blocks you in your own practical application of Genesis World.
-Any other change is not accepted, typo, formatting and documentation fixes included: report those through an issue.
+
+The following kinds of pull requests from external contributors will be **automatically rejected**, as they should stay as issues instead:
+- Formatting and documentation changes, like fixing one typo.
+- Handling invalid input.
+- Adding warnings.
+- Large changes, whose diff exceeds 100,000 characters or is too large for GitHub to render.
+
 We expect all code contributors to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
 The reference docs in [`.github/contributing/`](.github/contributing) cover the architecture, testing, examples and the USD parser in more detail.
 

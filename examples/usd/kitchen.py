@@ -15,20 +15,15 @@ interactive viewer with the MouseInteractionPlugin (drag entities with the mouse
 import argparse
 import os
 
-from huggingface_hub import snapshot_download
-
 import genesis as gs
 from genesis.utils.misc import tensor_to_array
 from genesis.vis.keybindings import Key, KeyAction, Keybind
 
 SAMPLE_ASSETS = {
-    "dishwasher": ("Lightwheel_Kitchen/Dishwasher054/Dishwasher054.usd", ["Lightwheel_Kitchen/Dishwasher054/*"]),
-    "bottle": (
-        "Lightwheel_Kitchen/Kitchen_Other/Kitchen_Bottle006.usd",
-        ["Lightwheel_Kitchen/Kitchen_Other/Kitchen_Bottle006.usd", "Lightwheel_Kitchen/Kitchen_Other/texture/*"],
-    ),
+    "dishwasher": "usd/Lightwheel_Kitchen/Dishwasher054/Dishwasher054.usd",
+    "bottle": "usd/Lightwheel_Kitchen/Kitchen_Other/Kitchen_Bottle006.usd",
 }
-FULL_ROOM_ASSETS = ("Lightwheel_Kitchen/KitchenRoom.usd", ["Lightwheel_Kitchen/*"])
+FULL_ROOM_ASSET = "usd/Lightwheel_Kitchen/KitchenRoom.usd"
 
 
 def main():
@@ -63,31 +58,19 @@ def main():
     scene.add_entity(gs.morphs.Plane())
 
     if args.full:
-        patterns = FULL_ROOM_ASSETS[1]
-        rel_paths = [FULL_ROOM_ASSETS[0]]
+        rel_paths = [FULL_ROOM_ASSET]
         fixed = None  # Keep the scene's authored fixed/free states.
     else:
         selected = list(SAMPLE_ASSETS) if args.asset == "all" else [args.asset]
-        patterns = [pattern for key in selected for pattern in SAMPLE_ASSETS[key][1]]
-        rel_paths = [SAMPLE_ASSETS[key][0] for key in selected]
+        rel_paths = [SAMPLE_ASSETS[key] for key in selected]
         fixed = False  # Free base so every sample (incl. the authored-fixed dishwasher) drops and is draggable.
-
-    asset_path = snapshot_download(
-        repo_type="dataset",
-        repo_id="Genesis-Intelligence/assets",
-        revision="c3d4f971ac7da1ca2257adc7663b3aaea82c9a32",
-        allow_patterns=patterns,
-    )
 
     all_entities = []
     for rel_path in rel_paths:
-        usd_file = os.path.join(asset_path, rel_path)
-        if not os.path.isfile(usd_file):
-            gs.raise_exception(f"USD file not found: {usd_file}")
         gs.logger.info(f"Loading {rel_path} ...")
         entities = scene.add_stage(
             morph=gs.morphs.USD(
-                file=usd_file,
+                file=rel_path,
                 fixed=fixed,
             ),
         )

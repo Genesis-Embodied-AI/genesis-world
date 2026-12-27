@@ -19,10 +19,18 @@ from genesis.ext import urdfpy
 from . import geom as gu
 from . import mesh as mu
 from . import urdf as uu
-from .misc import get_assets_dir, redirect_libc_stderr, unique_rows
+from .assets import get_asset_path, resolve_asset_path
+from .misc import redirect_libc_stderr, unique_rows
 
 
 MIN_TIMECONST = np.finfo(np.double).eps
+
+ASSET_DIR_ATTRS = ("assetdir", "meshdir", "texturedir")
+
+# Attribute of <compiler> that states where MuJoCo searches the files of each kind of included asset
+ASSET_TAG_DIR_ATTR = {"mesh": "meshdir", "texture": "texturedir", "hfield": "assetdir", "skin": "assetdir"}
+
+ASSET_FILE_ATTRS = ("file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback")
 
 
 def get_model_name(file_path):
@@ -56,10 +64,21 @@ def get_model_name(file_path):
         # Inline XML content parses directly; a file path does not and falls back to reading from disk.
         root = ET.fromstring(file_path)
     except ET.ParseError:
-        root = ET.parse(os.path.join(get_assets_dir(), file_path)).getroot()
+        root = ET.parse(get_asset_path(file_path)).getroot()
     if root.tag == "mujoco":
         return root.attrib.get("model")
     return None
+
+
+def _find_included_path(path: str, search_dir: Path, include_dir: Path) -> str:
+    """Return a path stated in an included file, made absolute if only the directory of that file holds it.
+
+    As in MuJoCo, the search directory of the top-level model takes precedence.
+    """
+    if path and not (search_dir / path).exists() and (include_dir / path).exists():
+        # os.path.abspath normalizes '..' without resolving symlinks (preserving extensions).
+        return os.path.abspath(include_dir / path)
+    return path
 
 
 def build_model(
@@ -79,10 +98,10 @@ def build_model(
             mjcf = ET.SubElement(root, "mujoco")
         else:
             # Make sure that it is pointing to a valid XML content (either file path or string)
-            path = os.path.join(get_assets_dir(), xml)
+            path = resolve_asset_path(xml)
             is_valid_path = False
             try:
-                if os.path.exists(path):
+                if path is not None:
                     xml = ET.parse(path)
                     is_valid_path = True
                 else:
@@ -99,79 +118,38 @@ def build_model(
             is_urdf_file = root.tag == "robot"
             mjcf = ET.SubElement(root, "mujoco") if is_urdf_file else root
 
-        # Parse all included sub-models, splicing each <include> element in place inside its parent element. The tree is
-        # walked depth-first in document order with an explicit stack, so that deeply nested models cannot exhaust the
-        # Python recursion limit. Each pending item holds the parent element, the child to visit, the directory of the
-        # file that child comes from, and the chain of resolved files being included, which detects include cycles.
-        compiler_dir_attrs = ("assetdir", "meshdir", "texturedir")
-        asset_tag_attrs = (
-            ("mesh", "meshdir", ("file",)),
-            ("texture", "texturedir", ("file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback")),
-            ("hfield", "assetdir", ("file",)),
-            ("skin", "assetdir", ("file",)),
-        )
-        active_compiler_dirs: dict[str, str] = {}
-        pending = [(mjcf, child, Path(""), ()) for child in reversed(mjcf)]
+        # Parse all included sub-models, splicing the content of each file in place of its <include> element. The tree
+        # is walked depth-first in document order with an explicit stack, so that deeply nested models cannot exhaust
+        # the Python recursion limit. Each pending item holds the parent element, the element to visit, the directory of
+        # the file that element comes from, and the chain of resolved files being included, which detects cycles.
+        model_dir = Path(asset_path)
+        asset_dirs: dict[str, str] = {}
+        included_assets: list[tuple[ET.Element, Path]] = []
+        pending = [(mjcf, elem, model_dir, ()) for elem in reversed(mjcf)]
         while pending:
-            parent_elem, child, current_dir, include_chain = pending.pop()
-            if child.tag == "compiler":
-                active_compiler_dirs.update({k: child.attrib[k] for k in compiler_dir_attrs if k in child.attrib})
+            parent, elem, file_dir, include_chain = pending.pop()
+            if elem.tag == "include":
+                include_path = model_dir / _find_included_path(elem.attrib["file"], model_dir, file_dir)
+                # Cycles are detected on the resolved file, so aliases such as 'sub/../a.xml' or symlinks are caught.
+                include_id = include_path.resolve()
+                if include_id in include_chain:
+                    gs.raise_exception(f"Cyclic <include> of '{include_path}' in MJCF file.")
+                children = tuple(ET.parse(include_path).getroot())
+                elem_idx = tuple(parent).index(elem)
+                parent[elem_idx : elem_idx + 1] = children
+                include_chain = (*include_chain, include_id)
+                pending.extend((parent, child, include_path.parent, include_chain) for child in reversed(children))
                 continue
-            if child.tag != "include":
-                pending.extend((child, grandchild, current_dir, include_chain) for grandchild in reversed(child))
-                continue
-
-            rel_include = Path(child.attrib["file"])
-            candidate = current_dir / rel_include
-            include_path = candidate if (Path(asset_path) / candidate).exists() else rel_include
-            # Cycles are detected on the resolved file, so aliases such as 'sub/../a.xml' or symlinks are caught.
-            include_id = (Path(asset_path) / include_path).resolve()
-            if include_id in include_chain:
-                gs.raise_exception(f"Cyclic <include> of '{include_path}' in MJCF file.")
-            include_root = ET.parse(Path(asset_path) / include_path).getroot()
-
-            local_compiler_dirs = dict(active_compiler_dirs)
-            for inc_comp in include_root.findall("compiler"):
-                for dir_attr in compiler_dir_attrs:
-                    if (
-                        dir_attr in inc_comp.attrib
-                        and not os.path.isabs(inc_comp.attrib[dir_attr])
-                        and (Path(asset_path) / include_path.parent / inc_comp.attrib[dir_attr]).exists()
-                    ):
-                        inc_comp.attrib[dir_attr] = str(include_path.parent / inc_comp.attrib[dir_attr])
-                local_compiler_dirs.update({k: inc_comp.attrib[k] for k in compiler_dir_attrs if k in inc_comp.attrib})
-
-            # Rewrite the asset file paths of the fragment relative to its own directory, unless an active <compiler>
-            # asset/mesh/texture directory already resolves the file. Assets are either nested in an <asset> element of
-            # the fragment, or direct children of it when the <include> sits inside an <asset> element. A per-type
-            # directory authored as empty takes precedence over 'assetdir'.
-            for tag, dir_attr, file_attrs in asset_tag_attrs:
-                comp_dir = local_compiler_dirs.get(dir_attr, local_compiler_dirs.get("assetdir"))
-                for include_elem in (*include_root.findall(f".//asset/{tag}"), *include_root.findall(f"./{tag}")):
-                    for file_attr in file_attrs:
-                        asset_file = include_elem.attrib.get(file_attr)
-                        if asset_file is None or os.path.isabs(asset_file):
-                            continue
-                        if comp_dir is not None:
-                            comp_base = Path(comp_dir) if os.path.isabs(comp_dir) else Path(asset_path) / comp_dir
-                            if (comp_base / asset_file).exists():
-                                continue
-                        if (Path(asset_path) / include_path.parent / asset_file).exists():
-                            # os.path.abspath normalizes '..' without resolving symlinks (preserving extensions).
-                            include_elem.attrib[file_attr] = os.path.abspath(
-                                Path(asset_path) / include_path.parent / asset_file
-                            )
-
-            # Splice the fragment in place of the <include> element, then visit the spliced elements, which may be
-            # <include> elements themselves, with the directory of the fragment.
-            elem_idx = list(parent_elem).index(child)
-            parent_elem.remove(child)
-            for offset, inc_child in enumerate(list(include_root)):
-                parent_elem.insert(elem_idx + offset, inc_child)
-            pending.extend(
-                (parent_elem, inc_child, include_path.parent, (*include_chain, include_id))
-                for inc_child in reversed(include_root)
-            )
+            if elem.tag == "compiler":
+                # As in MuJoCo, 'assetdir' sets every directory, including those that a previous <compiler> stated, and
+                # 'meshdir' and 'texturedir' of the same element override it.
+                for name in ASSET_DIR_ATTRS:
+                    if name in elem.attrib:
+                        asset_dir = _find_included_path(elem.attrib[name], model_dir, file_dir)
+                        asset_dirs.update(dict.fromkeys(ASSET_DIR_ATTRS if name == "assetdir" else (name,), asset_dir))
+            elif include_chain and parent.tag == "asset" and elem.tag in ASSET_TAG_DIR_ATTR:
+                included_assets.append((elem, file_dir))
+            pending.extend((elem, child, file_dir, include_chain) for child in reversed(elem))
 
         # Drop ground planes authored directly under the worldbody so a model that embeds its own floor can be
         # loaded into a scene that already provides a ground. Removing the source geoms before compilation leaves
@@ -182,21 +160,24 @@ def build_model(
                     if geom.attrib.get("type") == "plane":
                         worldbody.remove(geom)
 
-        # Make sure compiler options are defined across every <compiler> block (included fragments may add their own).
+        # Make sure compiler options are defined. The attributes of the last <compiler> element take precedence.
         compilers = mjcf.findall("compiler")
-        if not compilers:
-            compilers = [ET.SubElement(mjcf, "compiler")]
-        compiler = compilers[-1]
+        compiler = compilers[-1] if compilers else ET.SubElement(mjcf, "compiler")
 
-        # Resolve any explicitly authored asset directories on each <compiler>, and seed defaults on the first block
-        # so a later <compiler angle="radian"/> without meshdir does not clobber an earlier meshdir.
-        for comp in compilers:
-            for name in ("assetdir", "meshdir", "texturedir"):
-                if name in comp.attrib:
-                    val = comp.attrib[name]
-                    comp.attrib[name] = val if os.path.isabs(val) else str(Path(asset_path) / val)
-        for name in ("assetdir", "meshdir", "texturedir"):
-            compilers[0].attrib.setdefault(name, str(Path(asset_path)))
+        # Set absolute asset search directories, and rewrite the files that only the directory of an included file holds
+        for name in ASSET_DIR_ATTRS:
+            compiler.attrib[name] = str(model_dir / asset_dirs.get(name, ""))
+        for elem, file_dir in included_assets:
+            search_dir = Path(compiler.attrib[ASSET_TAG_DIR_ATTR[elem.tag]])
+            for name in ASSET_FILE_ATTRS:
+                if name in elem.attrib:
+                    elem.attrib[name] = _find_included_path(elem.attrib[name], search_dir, file_dir)
+
+        # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it against
+        # the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
+        for elem in mjcf.findall(".//asset/mesh[@file]"):
+            if elem.attrib["file"]:
+                elem.attrib["file"] = str(Path(compiler.attrib["meshdir"]) / elem.attrib["file"])
 
         # Set default constraint solver time constant.
         # Note that these default options are ignored when parsing URDF files.
@@ -320,9 +301,9 @@ def parse_xml(morph, surface, rigid_options=None):
     # Every body pair excluded from collision is recorded on the link of its first body, naming the second. A body
     # without geometry has nothing to collide, and leaving it out spares the geometry-less world link removed later on.
     for exclude_signature in mj.exclude_signature:
-        i_b_1, i_b_2 = exclude_signature >> 16, exclude_signature & 0xFFFF
-        if mj.body_geomnum[i_b_1] and mj.body_geomnum[i_b_2]:
-            l_infos[i_b_1].setdefault("contact_exclusions", []).append(l_infos[i_b_2]["name"])
+        i_l1, i_l2 = exclude_signature >> 16, exclude_signature & 0xFFFF
+        if mj.body_geomnum[i_l1] and mj.body_geomnum[i_l2]:
+            l_infos[i_l1].setdefault("contact_exclusions", []).append(l_infos[i_l2]["name"])
 
     # Re-order kinematic tree info
     l_infos, links_j_infos, links_g_infos, _ = uu.order_links_depth_first(l_infos, links_j_infos, links_g_infos)
@@ -844,16 +825,16 @@ def parse_geoms(mj, scale, surface, xml_path):
 
 def parse_equalities(mj, scale):
     eqs_info = []
-    for i_e in range(mj.neq):
-        mj_equality = mj.equality(i_e)
+    for i_eq in range(mj.neq):
+        mj_equality = mj.equality(i_eq)
 
         eq_info = dict()
         eq_info["name"] = mj_equality.name
-        eq_info["data"] = mj.eq_data[i_e]
-        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_e], mj.eq_solimp[i_e]))
+        eq_info["data"] = mj.eq_data[i_eq]
+        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_eq], mj.eq_solimp[i_eq]))
 
-        objs_idx = [mj.eq_obj1id[i_e], mj.eq_obj2id[i_e]]
-        if mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_SITE:
+        objs_idx = [mj.eq_obj1id[i_eq], mj.eq_obj2id[i_eq]]
+        if mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_SITE:
             # Must convert site into relative link position because Genesis does not implement site abstraction
             name_objadr = mj.name_bodyadr
             sites_pos, sites_quat = [], []
@@ -861,25 +842,25 @@ def parse_equalities(mj, scale):
                 objs_idx[i] = mj.site_bodyid[site_idx]
                 sites_pos.append(mj.site_pos[site_idx])
                 sites_quat.append(mj.site_quat[site_idx])
-            if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+            if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[1], sites_pos[0])
                 eq_info["data"][6:10] = gu.transform_quat_by_quat(gu.inv_quat(sites_quat[1]), sites_quat[0])
             else:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[0], sites_pos[1])
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             name_objadr = mj.name_jntadr
-        elif mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_BODY:
+        elif mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_BODY:
             name_objadr = mj.name_bodyadr
         else:
-            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_eq]}")
 
-        if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_CONNECT:
+        if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_CONNECT:
             eq_info["type"] = gs.EQUALITY_TYPE.CONNECT
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
             eq_info["type"] = gs.EQUALITY_TYPE.WELD
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             eq_info["type"] = gs.EQUALITY_TYPE.JOINT
             follower_scale = scale if mj.jnt_type[objs_idx[0]] == mujoco.mjtJoint.mjJNT_SLIDE else 1.0
             driver_scale = (
@@ -891,7 +872,7 @@ def parse_equalities(mj, scale):
             # coordinates and 1.0 for revolute coordinates.
             eq_info["data"][:5] *= follower_scale / driver_scale ** np.arange(5)
         else:
-            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_eq]}")
 
         objs_name = []
         for obj_idx in objs_idx:

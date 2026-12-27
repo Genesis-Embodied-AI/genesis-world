@@ -5,7 +5,6 @@ import genesis as gs
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose
-from ..utils.assets import get_hf_dataset
 
 
 @pytest.mark.slow("gpu")  # gpu ~250s
@@ -109,10 +108,10 @@ def test_pick_and_place(mode, show_viewer):
     )
     # gripper open pos
     qpos[-2:] = 0.04
-    path = franka.plan_path(qpos_goal=qpos, num_waypoints=300, resolution=0.05, max_retry=10)
+    path = franka.plan_path(qpos_goal=qpos, num_waypoints=300, max_retry=2)
     # execute the planned path
     franka.control_dofs_position(np.array([0.15, 0.15]), fingers_dof)
-    for waypoint in path:
+    for waypoint in path.qpos:
         franka.control_dofs_position(waypoint)
         scene.step()
 
@@ -131,8 +130,10 @@ def test_pick_and_place(mode, show_viewer):
         scene.step()
 
     # grasp
+    # The arm lifts the cube of 75 g at up to 20 m/s^2, its motors at their force limit. Holding it takes a friction
+    # force of 2.2 N, hence more than 1.1 N on each finger.
     franka.control_dofs_position(qpos[:-2], motors_dof)
-    franka.control_dofs_force(np.array([-1.0, -1.0]), fingers_dof)
+    franka.control_dofs_force(np.array([-2.0, -2.0]), fingers_dof)
     for i in range(50):
         scene.step()
 
@@ -155,12 +156,11 @@ def test_pick_and_place(mode, show_viewer):
     path = franka.plan_path(
         qpos_goal=qpos,
         num_waypoints=100,
-        resolution=0.05,
-        max_retry=10,
+        max_retry=2,
         ee_link_name="hand",
         with_entity=cube,
     )
-    for waypoint in path:
+    for waypoint in path.qpos:
         franka.control_dofs_position(waypoint[:-2], motors_dof)
         scene.step()
 
@@ -263,8 +263,8 @@ def test_franka_panda_grasp_fem_entity(primitive_type, show_viewer):
     if primitive_type == "sphere":
         obj = scene.add_entity(
             morph=gs.morphs.Sphere(
-                pos=(0.65, 0.0, 0.02),
                 radius=0.02,
+                pos=(0.65, 0.0, 0.02),
             ),
             material=gs.materials.FEM.Elastic(
                 E=1e5,
@@ -274,10 +274,9 @@ def test_franka_panda_grasp_fem_entity(primitive_type, show_viewer):
             ),
         )
     else:  # primitive_type == "box":
-        asset_path = get_hf_dataset(pattern="meshes/cube8.obj")
         obj = scene.add_entity(
             morph=gs.morphs.Mesh(
-                file=f"{asset_path}/meshes/cube8.obj",
+                file="meshes/cube8.obj",
                 pos=(0.65, 0.0, 0.02),
                 scale=0.02,
             ),

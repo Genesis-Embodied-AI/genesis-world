@@ -15,14 +15,14 @@ if TYPE_CHECKING:
 
 class Hybrid(Material["HybridEntity"]):
     """
-    The class for hybrid body material (soft skin actuated by inner rigid skeleton).
+    The class for hybrid entity material (soft skin actuated by inner rigid skeleton).
 
     Parameters
     ----------
     material_rigid : Rigid
-        The material of the rigid body.
+        The material of the rigid part.
     material_soft : MPM.Base
-        The material of the soft body.
+        The material of the soft part.
     use_default_coupling : bool, optional
         Whether to use default solver coupling. Default is False.
     damping : float, optional
@@ -32,15 +32,15 @@ class Hybrid(Material["HybridEntity"]):
     soft_dv_coef : float, optional
         The coefficient to apply delta velocity from rigid to soft. Default is 0.01.
     func_instantiate_rigid_from_soft : callable, optional
-        The function to instantiate rigid body from the geometry of soft body, for a mesh morph. It is called with the
-        keyword arguments 'mesh', 'morph', 'material_rigid', 'material_hybrid' and 'surface', and returns the entity
-        spec of the rigid part, which Genesis adds to the scene. Default is None.
+        The function to instantiate the rigid part from the geometry of the soft part, for a mesh morph. It is called
+        with the keyword arguments 'mesh', 'morph', 'material_rigid', 'material_hybrid' and 'surface', and returns the
+        entity spec of the rigid part, which Genesis adds to the scene. Default is None.
     func_instantiate_soft_from_rigid : callable, optional
-        The function to instantiate soft body from the geometry of rigid body, for a URDF morph. It is called with the
-        keyword arguments 'part_rigid', 'material_soft', 'material_hybrid' and 'surface', and returns the entity spec
-        of the soft part, which Genesis adds to the scene. Default is None.
+        The function to instantiate the soft part from the geometry of the rigid part, for a URDF morph. It is called
+        with the keyword arguments 'part_rigid', 'material_soft', 'material_hybrid' and 'surface', and returns the
+        entity spec of the soft part, which Genesis adds to the scene. Default is None.
     func_instantiate_rigid_soft_association : callable, optional
-        The function that determines the association of the rigid and the soft body. Default is None.
+        The function that determines the association of the rigid and the soft parts. Default is None.
     """
 
     material_rigid: Rigid = ...

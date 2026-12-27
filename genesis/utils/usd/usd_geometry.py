@@ -295,7 +295,8 @@ def parse_prim_geoms(
                         faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
                         face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
                     )
-                    geom_data = AXES_VECTOR[plane_axis_str]
+                    # The normal is local to the geom, whose quat carries the axis of the prim
+                    geom_data = AXES_VECTOR["Z"]
                     gs_type = gs.GEOM_TYPE.PLANE
 
                 case _ if prim.IsA(UsdGeom.Sphere):

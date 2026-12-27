@@ -15,7 +15,7 @@ from genesis.ext import urdfpy
 
 from . import geom as gu
 from . import mesh as mu
-from .misc import get_assets_dir
+from .assets import get_asset_path
 
 
 def get_robot_name(file_path):
@@ -46,7 +46,7 @@ def get_robot_name(file_path):
         # Inline XML content parses directly; a file path does not and falls back to reading from disk.
         root = ET.fromstring(file_path)
     except ET.ParseError:
-        root = ET.parse(os.path.join(get_assets_dir(), file_path)).getroot()
+        root = ET.parse(get_asset_path(file_path)).getroot()
     if root.tag == "robot":
         name = root.attrib.get("name")
         if name:
@@ -147,7 +147,7 @@ def parse_urdf(
             parent_dir = os.getcwd()
             robot = urdfpy.URDF._from_xml(node, node, parent_dir)
         except (ET.ParseError, TypeError):
-            path = os.path.join(get_assets_dir(), morph.file)
+            path = get_asset_path(morph.file)
             parent_dir = os.path.dirname(path)
             robot = urdfpy.URDF.load(path)
     else:
@@ -349,6 +349,7 @@ def parse_urdf(
             j_info["dofs_motion_ang"] = np.zeros((0, 3))
             j_info["dofs_motion_vel"] = np.zeros((0, 3))
             j_info["dofs_limit"] = np.zeros((0, 2))
+            j_info["dofs_vel_limit"] = np.zeros((0,))
             j_info["dofs_stiffness"] = np.zeros((0))
 
             j_info["type"] = gs.JOINT_TYPE.FIXED
@@ -367,6 +368,7 @@ def parse_urdf(
                     ]
                 ]
             )
+            j_info["dofs_vel_limit"] = np.array([joint.limit.velocity if joint.limit.velocity is not None else np.inf])
             j_info["dofs_stiffness"] = np.array([0.0])
 
             j_info["type"] = gs.JOINT_TYPE.REVOLUTE
@@ -377,6 +379,9 @@ def parse_urdf(
             j_info["dofs_motion_ang"] = np.array([joint.axis])
             j_info["dofs_motion_vel"] = np.zeros((1, 3))
             j_info["dofs_limit"] = np.array([[-np.inf, np.inf]])
+            j_info["dofs_vel_limit"] = np.array(
+                [joint.limit.velocity if joint.limit is not None and joint.limit.velocity is not None else np.inf]
+            )
             j_info["dofs_stiffness"] = np.array([0.0])
 
             j_info["type"] = gs.JOINT_TYPE.REVOLUTE
@@ -394,6 +399,9 @@ def parse_urdf(
                     ]
                 ]
             )
+            j_info["dofs_vel_limit"] = np.array(
+                [morph.scale * joint.limit.velocity if joint.limit.velocity is not None else np.inf]
+            )
             j_info["dofs_stiffness"] = np.array([0.0])
 
             j_info["type"] = gs.JOINT_TYPE.PRISMATIC
@@ -404,6 +412,7 @@ def parse_urdf(
             j_info["dofs_motion_ang"] = np.eye(6, 3, -3)
             j_info["dofs_motion_vel"] = np.eye(6, 3)
             j_info["dofs_limit"] = np.tile([-np.inf, np.inf], (6, 1))
+            j_info["dofs_vel_limit"] = np.full((6,), np.inf)
             j_info["dofs_stiffness"] = np.zeros(6)
 
             j_info["type"] = gs.JOINT_TYPE.FREE
@@ -641,9 +650,9 @@ def compose_inertial_properties(mass1, com1, inertia1, mass2, com2, inertia2):
     combined_mass = mass1 + mass2
     # Two massless bodies have no center of mass, the one of the first body standing for it
     combined_com = (mass1 * com1 + mass2 * com2) / combined_mass if combined_mass > 0.0 else com1
-    inertia1_new = translate_inertia(inertia1, mass1, combined_com - com1)
-    inertia2_new = translate_inertia(inertia2, mass2, combined_com - com2)
-    combined_inertia = inertia1_new + inertia2_new
+    inertia1_translated = translate_inertia(inertia1, mass1, combined_com - com1)
+    inertia2_translated = translate_inertia(inertia2, mass2, combined_com - com2)
+    combined_inertia = inertia1_translated + inertia2_translated
     return combined_mass, combined_com, combined_inertia
 
 

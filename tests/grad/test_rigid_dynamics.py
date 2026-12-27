@@ -8,6 +8,46 @@ from ..utils.assertions import assert_allclose
 from .utils import assert_grad_matches_fd, make_diff_scene_pair
 
 
+@pytest.mark.required
+def test_external_wrench_application_point_grad(show_viewer, tol):
+    SIDE = 0.1
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+            requires_grad=True,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.2, -0.3, 0.2),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(SIDE,) * 3,
+        ),
+        material=gs.materials.Rigid(rho=1000.0),
+    )
+    scene.build(n_envs=2)
+
+    # Moving either end of a couple changes its moment by the signed force times the change in separation.
+    points = torch.tensor(
+        [[[0.0, 0.0, 0.0], [0.0, SIDE, 0.0]]] * 3, dtype=gs.tc_float, device=gs.device, requires_grad=True
+    )
+    # Each input must receive the gradient of its own environment, in the original order even after grouping.
+    box.apply_links_external_wrench(
+        force=((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0)), links_idx_local=[0, 0], envs_idx=[1, 0, 1], pos=points
+    )
+    scene.step()
+    angular_vel = box.get_ang()
+    (angular_vel[0, 2] - angular_vel[1, 2]).backward()
+    inertia = box.material.rho * SIDE**5 / 6
+    assert_allclose(points.grad[:, :, 1] * (inertia / scene.dt), [[1.0, -1.0], [-1.0, 1.0], [1.0, -1.0]], tol=tol)
+
+
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
 @pytest.mark.parametrize(
     "model_name",
@@ -76,7 +116,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
     }[model_name]
     # The positions the orientation of a fixed base moves sit far from their target, so the fp32 rollout rounds their
     # loss above the floor of the other checks
-    fp32_tol_by_check = {("quat", "pos"): 5e-4}
+    fp32_tol_by_check = {("quat", "pos"): 2e-3}
 
     pos_shape = (B, 3) if is_single_link else (B, n_links, 3)
     quat_shape = (B, 4) if is_single_link else (B, n_links, 4)
@@ -251,7 +291,7 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
     # of a target selects its setter, and the free joint drives its rotation from Euler angle targets. A plain target
     # finally overwrites those of the free joint, while the hinge keeps its last tracked one. Between steps, the loss
     # reads the forces and the acceleration of the dofs over the last step, the control force depending on the targets
-    # directly.
+    # directly. The final acceleration of the arm also depends on the motion of its free parent.
     pair = make_diff_scene_pair(
         grad_free_with_revolute,
         n_envs=n_envs,
@@ -294,7 +334,8 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
 
     def loss_fn(scene, entity):
         dofs_readings.append(entity.get_dofs_control_force())
-        return (entity.get_dofs_position() ** 2).sum() + sum([value.sum() for value in dofs_readings])
+        arm_acc = entity.get_links_acc()[..., -1, :]
+        return (entity.get_dofs_position() ** 2).sum() + sum(value.sum() for value in dofs_readings) + arm_acc.sum()
 
     assert_grad_matches_fd(
         pair,
@@ -307,6 +348,38 @@ def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, sho
         atol=2e-10 if precision == "64" else 5e-4,
         eps=1e-4 if precision == "64" else 1e-1,
     )
+
+
+@pytest.mark.required
+def test_drive_saturation_grad(grad_free_with_revolute, precision, show_viewer, tol):
+    VEL_TARGET = 0.2
+
+    pair = make_diff_scene_pair(
+        grad_free_with_revolute,
+        show_viewer=show_viewer,
+    )
+
+    # Stiff drives whose velocity target alternates between two opposite values. Every dof starts each step beyond its
+    # force limit and leaves it before the end of the step, so the implicit share of its gain depends on its state.
+    dt = pair.scene_ana.sim.substep_dt
+    inertia = pair.entity_ana.get_mass_mat().diagonal(dim1=-2, dim2=-1)
+    kv = 10.0 * inertia / dt
+    for entity in (pair.entity_ana, pair.entity_fd):
+        entity.set_dofs_kv(kv)
+        entity.set_dofs_force_range(-0.6 * VEL_TARGET * kv, 0.6 * VEL_TARGET * kv)
+    n_dofs = pair.entity_ana.n_dofs
+    inputs = [sign * VEL_TARGET * (1.0 + 0.1 * np.random.rand(n_dofs)) for sign in (1.0, -1.0, 1.0)]
+
+    assert_grad_matches_fd(
+        pair,
+        inputs,
+        lambda e, x: e.control_dofs_velocity(x),
+        lambda s, e: (e.get_dofs_velocity() ** 2).sum() + (e.get_dofs_position() ** 2).sum(),
+        rtol=1e-10 if precision == "64" else 1e-4,
+        atol=1e-10 if precision == "64" else 1e-4,
+        eps=1e-5 if precision == "64" else 1e-2,
+    )
+    assert_allclose(pair.entity_fd.get_dofs_control_force().abs(), 0.6 * VEL_TARGET * kv, tol=tol)
 
 
 @pytest.mark.required

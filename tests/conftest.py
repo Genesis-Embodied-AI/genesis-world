@@ -262,7 +262,7 @@ with lazy_imports():
     import genesis as gs
 
     from .utils.assets import (
-        get_hf_dataset,
+        get_hf_snapshots,
         get_snapshots_digest,
         get_snapshots_revision,
         mark_snapshots_pending,
@@ -1149,8 +1149,8 @@ def initialize_genesis(
             use_deterministic_algorithms=use_deterministic_algorithms,
         )
 
-        if gs.backend != gs.cpu and gs.device.index is not None:
-            # The device torch selected must be one this worker is allowed to use. Anything else - including a
+        if gs.device.type == "cuda":
+            # The CUDA device Torch selected must be one this worker is allowed to use. Anything else - including a
             # -1 meaning the device could not be confirmed - fails hard rather than letting an unverified device
             # through, on every platform.
             device_idx = _torch_get_gpu_idx(gs.device.index)
@@ -1274,48 +1274,8 @@ def gs_sim(
 
 
 @pytest.fixture(scope="session")
-def cube_verts_and_faces():
-    cx, cy, cz = (0.0, 0.0, 0.0)
-    edge_length = 1.0
-
-    h = edge_length / 2.0
-
-    verts = [
-        (cx - h, cy - h, cz - h),  # v0
-        (cx + h, cy - h, cz - h),  # v1
-        (cx + h, cy + h, cz - h),  # v2
-        (cx - h, cy + h, cz - h),  # v3
-        (cx - h, cy - h, cz + h),  # v4
-        (cx + h, cy - h, cz + h),  # v5
-        (cx + h, cy + h, cz + h),  # v6
-        (cx - h, cy + h, cz + h),  # v7
-    ]
-
-    faces = [
-        (1, 2, 3, 4),
-        (5, 6, 7, 8),
-        (1, 2, 6, 5),
-        (2, 3, 7, 6),
-        (3, 4, 8, 7),
-        (4, 1, 5, 8),
-    ]
-    return verts, faces
-
-
-@pytest.fixture(scope="session")
-def box_obj_path(asset_tmp_path, cube_verts_and_faces):
-    """Fixture that generates a temporary cube .obj file"""
-    verts, faces = cube_verts_and_faces
-
-    filename = str(asset_tmp_path / "fixture_box_obj_path.obj")
-    with open(filename, "w", encoding="utf-8") as f:
-        for x, y, z in verts:
-            f.write(f"v {x:.6f} {y:.6f} {z:.6f}\n")
-        f.write("\n")
-        for a, b, c, d in faces:
-            f.write(f"f {a} {b} {c} {d}\n")
-
-    return filename
+def unit_cube_mesh():
+    return gs.utils.mesh.create_box(extents=(1.0, 1.0, 1.0))
 
 
 class PixelMatchSnapshotExtension(PNGImageSnapshotExtension):
@@ -1356,7 +1316,7 @@ def record_snapshots_digest(request, pattern):
     """
     tests_dir = Path(__file__).parent
     if any(fnmatch.fnmatchcase(path, pattern) for path in get_snapshots_revision()):
-        get_hf_dataset(pattern=pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=pattern, local_dir=tests_dir)
         pattern_digest = get_snapshots_digest(pattern)
     else:
         pattern_digest = {}
@@ -1385,7 +1345,7 @@ def png_snapshot(request, snapshot):
             assert path.is_file()
             path.unlink()
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
         # The image goes into a directory of its own per test, inside the one given by '--failure-artifacts-dir'. Its
         # name is shortened to keep the path within the length limit of Windows, and the digest of the full test id
         # keeps the tests sharing that prefix apart.
@@ -1420,7 +1380,7 @@ def load_trajectory_snapshot(request):
     if must_update_snapshot:
         record_snapshots_digest(request, snapshot_lock_pattern)
     else:
-        get_hf_dataset(pattern=snapshot_lock_pattern, repo_name="snapshots", local_dir=tests_dir)
+        get_hf_snapshots(pattern=snapshot_lock_pattern, local_dir=tests_dir)
 
     def load(scene, n_envs, n_steps, show_viewer):
         if must_update_snapshot:

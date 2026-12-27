@@ -4,6 +4,7 @@ import dataclasses
 import enum
 import functools
 import itertools
+import math
 import types
 import warnings
 from collections.abc import Callable, Iterable, Sequence
@@ -19,6 +20,7 @@ import genesis as gs
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
+from genesis.options.surfaces import DiffuseSurface, multiply_opacity
 from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
 from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
 from genesis.utils.misc import (
@@ -168,18 +170,21 @@ def _to_device(array: np.ndarray) -> torch.Tensor:
 class ArrayRef(NamedTuple):
     """Some elements of an array of a scoped context, of a solver or of the host.
 
-    A field of a shape given as an ArrayRef is a read-only view of the array, which the render context makes, its
-    reference kept in 'Shape.refs' for the kernels reading the array itself, such as those of the ray casting.
+    The render context exposes the elements as a read-only tensor. It keeps the reference in 'Shape.refs' for
+    kernels reading the array itself, such as those of the ray casting.
     """
 
     array: "qd.Tensor | torch.Tensor | np.ndarray"
     """The array holding the elements."""
-    cols: "slice | int | None" = None
+    cols: "slice | int | torch.Tensor | None" = None
     """The elements of the array, all of them if None."""
 
     def view(self, is_per_env: bool) -> torch.Tensor:
-        """Return the elements of the array, one row per environment for an array holding a value per environment,
-        viewing the array with zero-copy and copying it otherwise."""
+        """Return the elements of the array, viewing it where possible.
+
+        An array holding a value per environment is returned with one row per environment. A gather can require a copy
+        even with zero-copy enabled.
+        """
         if isinstance(self.array, (torch.Tensor, np.ndarray)):
             # An array of the host, such as a mesh computed in memory, is copied to the device. The view being
             # read-only, a read-only host array, such as the cached vertices of a mesh, may back it on CPU.
@@ -207,7 +212,8 @@ class TextureVariants:
     """The map of the surface of the mesh the texture fills, which sets the format of the images: 8-bit sRGB values in
     the diffuse map, 16-bit linear values in the emissive map."""
     variants: torch.Tensor
-    """The RGBA image of each variant declared other than None, then of the texture the asset gives the map."""
+    """The image of each variant declared other than None, then of the texture the asset gives the map (RGB when
+    opaque, RGBA otherwise)."""
     batched: torch.Tensor | None
     """The image of the batched variant in each environment of the scene, None for a texture without."""
     variants_idx: torch.Tensor
@@ -446,6 +452,8 @@ class DynamicMesh(Shape):
     """Whether the ray casting on visual geoms hits the mesh (see 'MeshGeometry.is_ray_target')."""
     textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
     """The dynamic textures of the mesh (see 'MeshGeometry.textures')."""
+    normals: torch.Tensor | None = dataclasses.field(default=None, kw_only=True, metadata=PER_ENV)
+    """Optional precomputed smooth vertex normals per environment, None to compute from faces."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -860,6 +868,8 @@ class _TextureRecord(NamedTuple):
     # The image each variant declared shows, then the image of the texture of the asset
     images_idx: np.ndarray
     entity: "Entity"
+    # Per-pixel (height, width, 1) float32 alpha multiplier when the surface sets 'opacity' or 'opacity_texture'
+    opacity_scale: torch.Tensor | None = None
 
 
 class DynamicTextures:
@@ -913,12 +923,28 @@ class DynamicTextures:
                         "this asset gives none. Declare the image of the variant instead."
                     )
                 # The images are those of the variants declared other than None, then the texture the asset gives the
-                # map, which every variant left to None shows.
+                # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
+                # multiplies the alpha of every variant and batched write, while an opaque base color discards it.
+                is_diffuse = is_base_color and isinstance(vmesh.surface, DiffuseSurface)
+                is_opaque = is_base_color and vmesh.surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+                surface_opacity = None if (not is_diffuse or is_opaque) else vmesh.surface.opacity_texture
+                if (
+                    isinstance(surface_opacity, ColorTexture)
+                    and len(surface_opacity.color) == 1
+                    and math.isclose(surface_opacity.color[0], 1.0)
+                ):
+                    surface_opacity = None
                 images_idx = np.cumsum(~is_asset) - 1
                 images_idx[is_asset] = np.count_nonzero(~is_asset)
-                sources = [(variant, None) for variant in variants if variant is not None]
+                sources = [(variant, surface_opacity) for variant in variants if variant is not None]
                 if asset_texture is not None:
-                    sources.append((asset_texture, asset_opacity))
+                    if is_opaque:
+                        combined_opacity = None
+                    elif asset_opacity is not None and surface_opacity is not None:
+                        combined_opacity = multiply_opacity(surface_opacity, asset_opacity)
+                    else:
+                        combined_opacity = surface_opacity if surface_opacity is not None else asset_opacity
+                    sources.append((asset_texture, combined_opacity))
                 images_rgba = [
                     mu.texture_to_rgba(
                         source, options.resolution, map_type, as_base_color=is_base_color, opacity=opacity
@@ -926,15 +952,25 @@ class DynamicTextures:
                     for source, opacity in sources
                 ]
                 images = torch.as_tensor(np.stack(images_rgba), device=gs.device)
+                if is_opaque:
+                    images = images[..., :3].contiguous()
                 batched = None
+                opacity_scale = None
                 if options.is_batched:
                     batched = torch.zeros((max(n_envs, 1), *images.shape[1:]), dtype=images.dtype, device=gs.device)
+                    if surface_opacity is not None:
+                        scale_rgba = mu.texture_to_rgba(
+                            surface_opacity, options.resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False
+                        )
+                        opacity_scale = torch.as_tensor(scale_rgba[..., :1], dtype=torch.float32, device=gs.device)
                 variants_idx = torch.full((max(n_envs, 1),), images_idx[0], dtype=gs.tc_int, device=gs.device)
                 texture = TextureVariants(
                     map_type, images, batched, variants_idx, is_base_color, ChangeLog(max(n_envs, 1))
                 )
                 asset_image_idx = len(images) - 1 if asset_texture is not None else NO_ASSET_IMAGE_IDX
-                self._textures_record[texture] = _TextureRecord(options, np.append(images_idx, asset_image_idx), entity)
+                self._textures_record[texture] = _TextureRecord(
+                    options, np.append(images_idx, asset_image_idx), entity, opacity_scale
+                )
                 textures.append(texture)
             if textures:
                 self._vmeshes_textures[vmesh] = tuple(textures)
@@ -1035,8 +1071,16 @@ class DynamicTextures:
                     image = image.mul(255.0).clamp_(0.0, 255.0).round_()
                 else:
                     image = image.clamp(0, 255)
-            if n_channels == 3:
-                image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+            if texture_variants.batched.shape[-1] == 3:
+                image = image[..., :3]
+            else:
+                if n_channels == 3:
+                    image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+                if record.opacity_scale is not None:
+                    scaled_alpha = image[..., 3:4].to(torch.float32) * record.opacity_scale
+                    if texture_variants.map_type == TEXTURE_MAP_TYPE.DIFFUSE:
+                        scaled_alpha = scaled_alpha.round_().clamp_(0.0, 255.0)
+                    image = torch.cat((image[..., :3], scaled_alpha.to(image.dtype)), dim=-1)
             assign_indexed_tensor(texture_variants.batched, mask, image)
             assign_indexed_tensor(texture_variants.variants_idx, mask, -1)
         # The change log keeps the selection until a renderer reads it (see 'ChangeLog.add'), so it records the mask,
@@ -1118,7 +1162,8 @@ class DynamicTextureMixin(BuildableMixin):
         Returns
         -------
         torch.Tensor
-            The RGBA images, 8-bit sRGB values for the diffuse map and 16-bit linear values for the emissive map.
+            The RGB (for opaque base color surfaces) or RGBA images, 8-bit sRGB values for the diffuse map and
+            16-bit linear values for the emissive map.
         """
         return self.solver.render_context.dynamic_textures.get_texture(self, envs_idx, texture_map_type)
 
@@ -1171,7 +1216,7 @@ class _ScopedRecord:
     views_n_shapes_refreshes: dict[str, int] = dataclasses.field(default_factory=dict)
     # The surfaces reconstructed from the particles standing for them
     reconstructed: dict[Points, tuple[DynamicMesh, ...]] = dataclasses.field(default_factory=dict)
-    # The copies, without zero-copy, of the arrays each shape or marker views, refreshed with it
+    # The arrays each shape or marker reads by copy, refreshed with it
     shapes_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     markers_copies: dict[Shape, list[tuple[torch.Tensor, ArrayRef]]] = dataclasses.field(default_factory=dict)
     # Whether the user hid every marker at the latest refresh of the markers, which the next refreshes skip until the
@@ -1248,20 +1293,22 @@ class RenderContext:
 
     def _record_shape(self, record: _ScopedRecord, shape: Shape, is_marker: bool) -> Shape:
         # The render context returns a fork of each object a scoped context returns, and keeps it while the scoped
-        # context returns the same object. The fields given as ArrayRef are resolved into views of their arrays, kept
-        # current by the refreshes of the scoped context: the array itself with zero-copy, a copy refreshed with the
-        # shapes or the markers otherwise.
+        # context returns the same object. A field given as an ArrayRef views the array where possible. The scoped
+        # context refreshes any copies with the shape or marker.
         recorded = self._shapes_record.get(shape)
         if recorded is not None and recorded.returned is shape:
             return recorded.resolved
         values = {}
         refs = {}
+        copies = []
         for shape_field in dataclasses.fields(shape):
             name = shape_field.name
             value = getattr(shape, name)
             if isinstance(value, ArrayRef):
                 refs[name] = value
                 values[name] = value.view(is_per_env=True)
+                if not gs.use_zerocopy or isinstance(value.cols, torch.Tensor):
+                    copies.append((values[name], value))
             elif isinstance(value, np.ndarray) and "torch.Tensor" in str(shape_field.type):
                 # The arrays a scoped context computes on the host are copied to the device once, the texture
                 # coordinates of a mesh staying on the host where the renderers read them. The device arrays are only
@@ -1272,9 +1319,8 @@ class RenderContext:
         envs_idx = self._envs_idx if shape.envs_idx is None else shape.envs_idx
         reads = self._get_reads(record, shape)
         resolved = shape.fork(envs_idx=envs_idx, refs=refs, reads=reads, **values)
-        if not gs.use_zerocopy and refs:
-            shape_copies = [(values[name], ref) for name, ref in refs.items()]
-            (record.markers_copies if is_marker else record.shapes_copies)[shape] = shape_copies
+        if copies:
+            (record.markers_copies if is_marker else record.shapes_copies)[shape] = copies
         self._shapes_record[shape] = _RecordedShape(shape, resolved, record)
         return resolved
 
@@ -1346,7 +1392,7 @@ class RenderContext:
                 if scoped_context.changelog is not None:
                     scoped_context.changelog.add(StateChange.VISUAL)
         for subscriber in self._subscribers:
-            subscriber.notify(StateChange.VISUAL)
+            subscriber.notify((StateChange.VISUAL,))
 
     def invalidate(
         self,
@@ -1370,7 +1416,7 @@ class RenderContext:
             if scoped_contexts is None or record.scoped_context in scoped_contexts:
                 record.is_shapes_stale = record.is_markers_stale = True
         for subscriber in self._subscribers:
-            subscriber.notify(change)
+            subscriber.notify((change,))
 
     def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped contexts hold in some environments, as a reset of the scene asks."""
@@ -1556,7 +1602,7 @@ class RenderContext:
         # items going back and forth reallocates seldom.
         storage = self._markers_storage.get(marker)
         items = marker.start if isinstance(marker, Lines) else marker.pos
-        n_items_before = items.shape[1] if storage is None else storage.n_items
+        n_items_prev = items.shape[1] if storage is None else storage.n_items
         capacity = 0 if storage is None else storage.capacity
         # The rows past the number of items are hidden through the flags, which a resized marker is made with
         assert marker.is_active is not None
@@ -1566,7 +1612,7 @@ class RenderContext:
             for field in dataclasses.fields(marker)
             if isinstance(value := getattr(marker, field.name), torch.Tensor)
             and value.ndim >= 2
-            and value.shape[1] == n_items_before
+            and value.shape[1] == n_items_prev
         ]
         if storage is None or n_items > capacity or n_items < capacity // 4:
             if n_items > capacity:
@@ -1574,7 +1620,7 @@ class RenderContext:
             while n_items < capacity // 4:
                 capacity //= 2
             arrays = {}
-            n_kept = min(n_items_before, n_items)
+            n_kept = min(n_items_prev, n_items)
             for name in names:
                 value = getattr(marker, name)
                 array = torch.zeros((value.shape[0], capacity, *value.shape[2:]), dtype=value.dtype, device=gs.device)
@@ -1586,7 +1632,7 @@ class RenderContext:
                 self._shapes_record.pop(storage.static, None)
             storage = self._markers_storage[marker] = _MarkerStorage(marker, static, capacity, n_items)
         is_active = storage.static.is_active
-        is_active[:, n_items_before:n_items] = True
+        is_active[:, n_items_prev:n_items] = True
         is_active[:, n_items:] = False
         storage.n_items = n_items
         storage.marker = marker.fork(**{name: getattr(storage.static, name)[:, :n_items] for name in names})

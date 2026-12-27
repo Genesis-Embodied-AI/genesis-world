@@ -11,7 +11,7 @@ import argparse
 import xml.etree.ElementTree as ET
 
 import genesis as gs
-from genesis.utils.misc import get_assets_dir
+from genesis.utils.assets import get_asset_path
 
 
 RADIUS = 0.1
@@ -29,7 +29,7 @@ def checkered_ball_mjcf():
         asset,
         "mesh",
         name="ball_visual",
-        file=f"{get_assets_dir()}/meshes/wooden_sphere_OBJ/wooden_sphere.obj",
+        file=get_asset_path("meshes/wooden_sphere_OBJ/wooden_sphere.obj"),
         scale=f"{scale} {scale} {scale}",
     )
     tex_kwargs = {"builtin": "checker", "rgb1": "0.9 0.2 0.2", "rgb2": "1. 0.9 0.3", "width": "128", "height": "128"}

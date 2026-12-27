@@ -21,3 +21,15 @@ def free_box():
         return ET.tostring(mjcf, encoding="unicode")
 
     return build
+
+
+@pytest.fixture
+def sensor_types_registry():
+    """Restore the registry of sensor types after a test defining sensor types of its own, so they stay its own."""
+    # Genesis is imported once the environment of the test worker is set (see pytest_sessionstart)
+    from genesis.engine.sensors.sensor_manager import SensorManager
+
+    registry = dict(SensorManager.SENSOR_TYPES_MAP)
+    yield
+    SensorManager.SENSOR_TYPES_MAP.clear()
+    SensorManager.SENSOR_TYPES_MAP.update(registry)

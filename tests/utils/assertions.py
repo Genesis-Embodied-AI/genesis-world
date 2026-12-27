@@ -3,10 +3,11 @@ import io
 from types import GeneratorType
 
 import numpy as np
+import quadrants as qd
 import torch
 from PIL import Image
 
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 IMG_STD_ERR_THR = 1.0
 IMG_NUM_ERR_THR = 0.001
@@ -25,13 +26,16 @@ def assert_allclose(actual, desired, *, atol=None, rtol=None, tol=None, err_msg=
         atol = 0.0
 
     # Convert input arguments as numpy arrays
-    args = [actual, desired]
-    for i, arg in enumerate(args):
+    args = []
+    for arg in (actual, desired):
         if isinstance(arg, (GeneratorType, map)):
             arg = tuple(arg)
-        if isinstance(arg, (tuple, list)):
-            arg = np.stack([tensor_to_array(val) for val in arg], axis=0)
-        args[i] = tensor_to_array(arg)
+        is_seq = isinstance(arg, (tuple, list))
+        vals = [
+            qd_to_numpy(val) if isinstance(val, (qd.Tensor, qd.Field, qd.Ndarray)) else tensor_to_array(val)
+            for val in (arg if is_seq else (arg,))
+        ]
+        args.append(np.stack(vals, axis=0) if is_seq else vals[0])
 
     # Early return without checking anything is both arrays are empty (0D arrays have size 1).
     if all(e.size == 0 for e in args):

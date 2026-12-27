@@ -52,10 +52,13 @@ class GLWrapper:
             ("glBindTexture", (GLvoid, GLenum, GLuint)),
             ("glEnable", (GLvoid, GLenum)),
             ("glDisable", (GLvoid, GLenum)),
+            ("glDepthMask", (GLvoid, GLboolean)),
+            ("glColorMask", (GLvoid, GLboolean, GLboolean, GLboolean, GLboolean)),
             ("glBlendFunc", (GLvoid, GLenum, GLenum)),
             ("glBlendFuncSeparate", (GLvoid, GLenum, GLenum, GLenum, GLenum)),
             ("glPolygonMode", (GLvoid, GLenum, GLenum)),
             ("glPolygonOffset", (GLvoid, GLfloat, GLfloat)),
+            ("glFrontFace", (GLvoid, GLenum)),
             ("glCullFace", (GLvoid, GLenum)),
             ("glDrawElementsInstanced", (GLvoid, GLenum, GLsizei, GLenum, GLvoidp, GLsizei)),
             ("glDrawArraysInstanced", (GLvoid, GLenum, GLint, GLsizei, GLsizei)),
@@ -71,13 +74,19 @@ class GLWrapper:
         ):
             dll = GL.platform.PLATFORM.GL
             func_type = GL.platform.PLATFORM.functionTypeFor(dll)(*signature)
+            func = None
             try:
-                try:
-                    self.gl_funcs[func_name] = GL.platform.ctypesloader.buildFunction(func_type, func_name, dll)
-                except AttributeError:
-                    pointer = GL.platform.PLATFORM.getExtensionProcedure(func_name.encode())
-                    self.gl_funcs[func_name] = func_type(pointer)
+                func = GL.platform.ctypesloader.buildFunction(func_type, func_name, dll)
             except AttributeError:
+                try:
+                    pointer = GL.platform.PLATFORM.getExtensionProcedure(func_name.encode())
+                except AttributeError:
+                    pointer = None
+                if pointer:
+                    func = func_type(pointer)
+            if func is not None:
+                self.gl_funcs[func_name] = func
+            else:
                 # An OpenGL version older than the one introducing the function, which the passes do without
                 gs.logger.debug(f"OpenGL function '{func_name}' not available on this machine.")
 

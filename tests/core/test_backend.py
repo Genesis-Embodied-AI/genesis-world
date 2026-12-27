@@ -18,6 +18,8 @@ import quadrants as qd
 import genesis as gs
 from genesis.utils.data import ArrayItem, V
 
+from ..utils.assertions import assert_equal
+
 RET_SUCCESS = 42
 RET_SKIP = 43
 
@@ -66,8 +68,7 @@ def test_switching(backend, order, monkeypatch):
                 with pytest.raises(qd.QuadrantsRuntimeTypeError):
                     write_ndarray(t)
             t.fill(cycle_idx + 1)
-            arr = t.to_numpy()
-            np.testing.assert_array_equal(arr, np.full(4, cycle_idx + 1))
+            assert_equal(t, np.full(4, cycle_idx + 1))
 
             v = V(qd.types.vector(3, qd.f32), (2,))
             assert v.to_numpy().shape == (2, 3), (
@@ -77,7 +78,7 @@ def test_switching(backend, order, monkeypatch):
             scene = gs.Scene(show_viewer=False)
             scene.add_entity(gs.morphs.Plane())
             scene.add_entity(
-                morph=gs.morphs.Box(
+                gs.morphs.Box(
                     size=(0.4, 0.4, 0.4),
                     pos=(0.0, 0.0, 0.5),
                 ),
@@ -88,7 +89,7 @@ def test_switching(backend, order, monkeypatch):
 
             rigid_solver = scene.rigid_solver
             data_refs = {
-                item.name: weakref.ref(item.array._unwrap() if isinstance(item.array, qd.Tensor) else item.array)
+                item.name: weakref.ref(item.array._impl if isinstance(item.array, qd.Tensor) else item.array)
                 for item in rigid_solver.data
                 if isinstance(item, ArrayItem)
             }
@@ -122,7 +123,7 @@ def _basic_sim_child(args: list[str]):
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.4, 0.4, 0.4),
             pos=(0.0, 0.0, 0.5),
         ),

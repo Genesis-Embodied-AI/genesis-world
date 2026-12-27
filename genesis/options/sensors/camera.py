@@ -17,6 +17,7 @@ from genesis.typing import (
     Vec3FType,
 )
 
+from ..surfaces import Surface
 from ..vis import FisheyeLens
 from .options import KinematicSensorOptionsMixin
 
@@ -42,9 +43,6 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         Up vector for camera orientation. Default is (0, 0, 1).
     fov : float
         Vertical field of view in degrees. Default is 60.0.
-    lights : list[dict], optional
-        List of lights to add for this camera backend. Each light is a dict with
-        backend-specific parameters. Default is empty list.
     offset_T : array-like, shape (4, 4), optional
         4x4 transformation matrix specifying the camera's pose relative to the attached link.
         If provided, this takes priority over pos_offset and euler_offset. Default is None.
@@ -55,7 +53,6 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
     lookat: Vec3FType = (0.0, 0.0, 0.0)
     up: Vec3FType = (0.0, 0.0, 1.0)
     fov: ValidFloat = Field(default=60.0, gt=0, lt=180)
-    lights: list[dict[str, Any]] = []
     offset_T: Matrix4x4Type | None = None
 
     def model_post_init(self, context: Any) -> None:
@@ -153,10 +150,15 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
     aperture: PositiveFloat = 2.8
     focal_len: PositiveFloat = 0.05
     focus_dist: PositiveFloat = 3.0
-    env_surface: Any = None  # gs.surfaces.Surface
+    env_surface: Surface | None = None
     env_radius: PositiveFloat = 15.0
     env_pos: Vec3FType = (0.0, 0.0, 0.0)
     env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if self.env_surface is not None:
+            self.env_surface.update_texture()
 
 
 class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"]):

@@ -9,7 +9,6 @@ import numpy as np
 import fast_simplification
 import igl
 import trimesh
-from scipy.spatial import ConvexHull, QhullError
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -45,10 +44,14 @@ class SDFGrid:
 
     value: np.ndarray
     """Signed distance at each node."""
-    grad: np.ndarray
-    """Gradient of the signed distance at each node."""
-    closest_verts_idx: np.ndarray
-    """Index of the vertex of the geometry closest to each node."""
+    tile_idx: np.ndarray
+    """Flat offset into 'tiles_coeff' for each active narrow-band tile, -1 outside the narrow band."""
+    tiles_coeff: np.ndarray
+    """Flattened quadratic B-spline coefficients of active narrow-band tiles."""
+    tiles_min_coeff: np.ndarray
+    """Minimum B-spline coefficient of each active narrow-band tile."""
+    coarse_val: np.ndarray
+    """Flattened far-field signed distances sampled on the coarse grid."""
     max_value: float
     """Largest signed distance of the grid."""
     T_mesh_to_sdf: np.ndarray
@@ -364,20 +367,15 @@ class Mesh(RBC, serialization.SerializationMixin):
         geometry has no mass, and composes as a geom of no mass at the origin. The result is shared by reference across
         the meshes of one trimesh.
         """
-        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, and the convex hull
-        # closing a non-watertight one raises when it has fewer than 4 non-coplanar vertices.
-        try:
-            tmesh = trimesh.Trimesh(self.verts, self.faces, process=False)
-            # The watertightness of the mesh is cached and counted on edge keys (see 'is_watertight'), while this fresh
-            # trimesh would group the rows of all its edges again.
-            if not self.is_watertight:
-                gs.logger.warning(
-                    "Mesh is not watertight. Falling back to convex hull for estimating inertial properties."
-                )
-                tmesh = mu.convex_hull(tmesh)
-            volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
-        except QhullError:
-            volume = 0.0
+        # A degenerate geometry carries no inertia: one enclosing no volume has no center of mass, such as the convex hull
+        # closing a non-watertight one whose vertices are coplanar.
+        tmesh = trimesh.Trimesh(self.verts, self.faces, process=False)
+        # The watertightness of the mesh is cached and counted on edge keys (see 'is_watertight'), while this fresh
+        # trimesh would group the rows of all its edges again.
+        if not self.is_watertight:
+            gs.logger.warning("Mesh is not watertight. Falling back to convex hull for estimating inertial properties.")
+            tmesh = mu.convex_hull(tmesh)
+        volume = mu.get_signed_volume(tmesh.vertices, tmesh.faces)
         if volume < 0.0:
             # Inward-facing winding gives a negative volume and inverted mass properties (e.g. a closed terrain block,
             # which bypasses watertighten since it is already watertight). Flip the mesh so that the inertia integral
@@ -393,8 +391,8 @@ class Mesh(RBC, serialization.SerializationMixin):
     def get_sdf_grid(self, sdf: "SignedDistanceFieldDescription") -> SDFGrid:
         """Return the signed distance field (SDF) of the geometry, sampled on a grid centered on its bounding box.
 
-        'sdf' describes the grid. It carries the gradient of the field if the description asks for it, and zeros
-        otherwise. The signed distance is measured against the mesh 'sdf_mesh' of the metadata when it holds one.
+        'sdf' describes the grid. The signed distance is measured against the mesh 'sdf_mesh' of the metadata when it
+        holds one.
 
         The grid is loaded from the preprocessing cache on disk when it holds it, and is computed and stored there
         otherwise. It is shared by reference across the meshes of one trimesh (see 'tmesh_hash').
@@ -411,23 +409,6 @@ class Mesh(RBC, serialization.SerializationMixin):
         by reference across the meshes of one trimesh (see 'tmesh_hash').
         """
         return _get_support_table(self.verts, support_res)
-
-    @cached_by_tmesh
-    def get_vert_adjacency(self):
-        """
-        Get the per-vertex adjacency graph as flat arrays (vert_neighbors, vert_n_neighbors, vert_neighbor_start).
-
-        vert_neighbors concatenates each vertex's neighbor indices, vert_n_neighbors holds the neighbor count of each
-        vertex, and vert_neighbor_start the offset of each vertex's slice into vert_neighbors.
-        """
-        # The unique edges are sorted with their smaller vertex first, so listing them from their larger vertex then
-        # their smaller one and grouping by vertex with a stable sort gives the neighbors of each vertex in order.
-        edges = self.get_unique_edges()
-        verts_idx = np.concatenate((edges[:, 1], edges[:, 0]))
-        vert_neighbors = np.concatenate((edges[:, 0], edges[:, 1]))[np.argsort(verts_idx, kind="stable")]
-        vert_n_neighbors = np.bincount(verts_idx, minlength=len(self.verts))
-        vert_neighbor_start = np.concatenate(((0,), np.cumsum(vert_n_neighbors[:-1])), dtype=gs.np_int)
-        return vert_neighbors.astype(gs.np_int), vert_n_neighbors.astype(gs.np_int), vert_neighbor_start
 
     def copy(self):
         """
@@ -721,7 +702,17 @@ class Mesh(RBC, serialization.SerializationMixin):
                     and isinstance(value, gs.textures.Texture)
                 ):
                     fields[name] = value
-            self._surface = type(surface)(**fields).model_copy(update=shortcuts)
+            new_surface = type(surface)(**fields).model_copy(update=shortcuts)
+            # A dynamic albedo reads the asset's opacity directly for its None variant (see 'DynamicTextures'), so
+            # switching from a static albedo must not inherit the old static opacity_texture unless explicitly set.
+            if (
+                "opacity_texture" not in surface.model_fields_set
+                and isinstance(new_surface, gs.surfaces.DiffuseSurface)
+                and isinstance(new_surface.get_rgba(), gs.textures.DynamicTexture)
+                and not isinstance(self._surface.get_rgba(), gs.textures.DynamicTexture)
+            ):
+                new_surface.opacity_texture = None
+            self._surface = new_surface
             self.update_trimesh_visual()
         if self._uvs is None and any(
             isinstance(texture, gs.textures.DynamicTexture)
@@ -794,7 +785,7 @@ class Mesh(RBC, serialization.SerializationMixin):
         faces_rolled = np.roll(self.faces, 1, axis=1)
         edges_key = np.minimum(self.faces, faces_rolled) * n_verts + np.maximum(self.faces, faces_rolled)
         edges_key = np.sort(edges_key, axis=None)
-        is_edge_start = np.diff(edges_key, prepend=-1, append=n_verts * n_verts) != 0
+        is_edge_start = np.diff(edges_key, prepend=-1, append=n_verts**2) != 0
         return (np.diff(np.flatnonzero(is_edge_start)) == 2).all()
 
     @property
@@ -964,22 +955,11 @@ def _get_sdf_grid(
         query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
 
         # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
-        signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
+        signed_distance, _, _, _ = igl.signed_distance(
             query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
         )
         sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
-
-        # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
-        # it is measured against that mesh
-        closest_faces = sdf_closest_faces
-        if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
-            # Unsigned, since the closest faces alone are read
-            _, closest_faces, *_ = igl.signed_distance(
-                query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
-            )
-        verts_idx = faces[closest_faces]
-        verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
-        sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
+        tile_idx, tiles_coeff, tiles_min_coeff, coarse_val = mu.pack_sparse_bspline_grid(sdf_value, cell_size)
 
         T_mesh_to_centered = np.eye(4)
         T_mesh_to_centered[:3, 3] = -center
@@ -988,22 +968,14 @@ def _get_sdf_grid(
         T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
         T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
 
-        # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
-        # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
-        # the field has a kink, it is the gradient on the side of the closest face found.
-        sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
-        if sdf.has_grad:
-            offset = query_points - closest_points
-            dist = np.linalg.norm(offset, axis=-1, keepdims=True)
-            grad = np.where(
-                dist > gs.EPS,
-                np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
-                sdf_tmesh.face_normals[sdf_closest_faces],
-            )
-            sdf_grad[:] = grad.reshape((*n_nodes, 3))
-
         sdf_grid = SDFGrid(
-            sdf_value, sdf_grad, sdf_closest_verts_idx.reshape(n_nodes), np.max(sdf_value), T_mesh_to_sdf
+            sdf_value,
+            tile_idx,
+            tiles_coeff,
+            tiles_min_coeff,
+            coarse_val,
+            np.max(sdf_value),
+            T_mesh_to_sdf,
         )
         os.makedirs(os.path.dirname(gsd_path), exist_ok=True)
         with open(gsd_path, "wb") as file:
@@ -1056,31 +1028,45 @@ def _get_support_table(verts: np.ndarray, support_res: int) -> SupportTable:
     verts_rank = np.linalg.matrix_rank(verts_centered)
     # Principal axes of the vertices, from the eigenvectors of their 3x3 second moment, of fixed size
     _, _, frame = np.linalg.svd(verts_centered.T @ verts_centered)
+    # The hull judges coplanarity more loosely than the rank does, so a nearly flat geometry takes the flat path
+    hull_faces = mu.get_convex_hull_faces(verts_centered) if verts_rank == 3 else None
+    if hull_faces is not None and not len(hull_faces):
+        verts_rank = 2
     if verts_rank == 3:
-        hull = ConvexHull(verts_centered)
-        hull_vid = hull.vertices
-        faces_idx, i_vert = np.nonzero(hull.neighbors > np.arange(len(hull.simplices))[:, None])
-        faces_normal = hull.equations[:, :3]
-        faces_direction = np.repeat(faces_normal, repeats=3, axis=0)
-        faces_vid = hull.simplices.reshape(-1)
-        arcs_start = faces_normal[faces_idx]
-        arcs_end = faces_normal[hull.neighbors[faces_idx, i_vert]]
-        # The neighbour of a face across its i-th vertex shares the edge made of its two other vertices
-        arcs_vid = np.stack(
-            (hull.simplices[faces_idx, (i_vert + 1) % 3], hull.simplices[faces_idx, (i_vert + 2) % 3]),
-            axis=-1,
+        hull_vid = np.unique(hull_faces)
+        faces_normal = np.cross(
+            verts_centered[hull_faces[:, 1]] - verts_centered[hull_faces[:, 0]],
+            verts_centered[hull_faces[:, 2]] - verts_centered[hull_faces[:, 0]],
         )
+        faces_normal /= np.linalg.norm(faces_normal, axis=1, keepdims=True)
+        faces_direction = np.repeat(faces_normal, repeats=3, axis=0)
+        faces_vid = hull_faces.reshape(-1)
+        # Each edge of the hull is run by two faces in opposite directions, and taken once, from the face running it
+        # from its smaller vertex
+        edges_vid = np.stack((hull_faces, np.roll(hull_faces, -1, axis=1)), axis=-1).reshape((-1, 2))
+        edges_key = edges_vid[:, 0] * len(verts) + edges_vid[:, 1]
+        edges_order = np.argsort(edges_key)
+        edges_idx = np.flatnonzero(edges_vid[:, 0] < edges_vid[:, 1])
+        twins_key = edges_vid[edges_idx, 1] * len(verts) + edges_vid[edges_idx, 0]
+        twins_idx = edges_order[np.searchsorted(edges_key[edges_order], twins_key)]
+        arcs_start = faces_normal[edges_idx // 3]
+        arcs_end = faces_normal[twins_idx // 3]
+        arcs_vid = edges_vid[edges_idx]
     elif verts_rank == 2:
-        outline = ConvexHull(verts_centered @ frame[:2].T)
-        hull_vid = outline.vertices
-        edges_normal = outline.equations[:, :2] @ frame[:2]
+        verts_flat = verts_centered @ frame[:2].T
+        hull_vid = mu.get_convex_polygon(verts_flat)
+        outline_vid = np.stack((hull_vid, np.roll(hull_vid, -1)), axis=-1)
+        outline_dir = verts_flat[outline_vid[:, 1]] - verts_flat[outline_vid[:, 0]]
+        # The outline runs counterclockwise, so its outward normals point to the right of it
+        edges_normal = np.stack((outline_dir[:, 1], -outline_dir[:, 0]), axis=-1) @ frame[:2]
+        edges_normal /= np.linalg.norm(edges_normal, axis=1, keepdims=True)
         faces_normal = np.stack((frame[2], -frame[2]))
         n_edges = len(edges_normal)
         faces_direction = np.repeat(faces_normal, repeats=len(hull_vid), axis=0)
         faces_vid = np.tile(hull_vid, reps=2)
         arcs_start = np.concatenate((np.tile(faces_normal[0], reps=(n_edges, 1)), edges_normal))
         arcs_end = np.concatenate((edges_normal, np.tile(faces_normal[1], reps=(n_edges, 1))))
-        arcs_vid = np.tile(outline.simplices, reps=(2, 1))
+        arcs_vid = np.tile(outline_vid, reps=(2, 1))
     else:
         verts_axial = verts_centered @ frame[0]
         hull_vid = np.array((np.argmin(verts_axial), np.argmax(verts_axial)))
