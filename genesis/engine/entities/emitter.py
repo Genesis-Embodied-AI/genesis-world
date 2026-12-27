@@ -136,7 +136,7 @@ class Emitter(BuildableMixin, RBC):
         Raises
         ------
         Exception
-            If the shape is unsupported, the size is invalid, or the emission would place particles outside the
+            If the shape is unsupported, the size, length or speed is invalid, or the emission would place particles outside the
             simulation boundary.
         """
         assert self._entity is not None
@@ -153,6 +153,12 @@ class Emitter(BuildableMixin, RBC):
             gs.raise_exception("Zero-length direction.")
         else:
             direction = gu.normalize(direction)
+
+        if not np.isfinite(speed) or not (droplet_length is None or np.isfinite(droplet_length)):
+            gs.raise_exception(
+                f"The speed and the length of a droplet must be finite, got speed={speed} and "
+                f"droplet_length={droplet_length}."
+            )
 
         p_size = self._entity.particle_size if p_size is None else p_size
 

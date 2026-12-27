@@ -577,6 +577,9 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     for droplet_size in (0.0, float("nan"), float("inf")):
         with pytest.raises(gs.GenesisException):
             emitter.emit(droplet_shape="omni", droplet_size=droplet_size)
+    for kwargs in (dict(speed=float("nan")), dict(speed=float("inf")), dict(droplet_length=float("nan"))):
+        with pytest.raises(gs.GenesisException):
+            emitter.emit(droplet_shape="circle", droplet_size=0.25, **kwargs)
 
     for i in range(5):
         emitter.emit(droplet_shape="circle", droplet_size=0.25)
