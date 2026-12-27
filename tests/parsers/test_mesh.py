@@ -145,6 +145,58 @@ def test_urdf_scale(mesh_urdf, show_viewer):
     assert_allclose(SCALE_FACTOR * mesh_1.extents, mesh_2.extents, tol=gs.EPS)
 
 
+@pytest.mark.required
+def test_collada_units(non_meter_dae_assets):
+    # pycollada parses float_array sources as float32, bounding vertex and derived-mass precision.
+    COLLADA_TOL = 5e-7
+    RHO = 1000.0
+    robot_urdf, nested_urdf, inch_dae, nested_dae = non_meter_dae_assets
+
+    scene = gs.Scene()
+    robot = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=robot_urdf,
+            fixed=True,
+        ),
+        material=gs.materials.Rigid(
+            rho=RHO,
+        ),
+    )
+    nested = scene.add_entity(
+        gs.morphs.URDF(
+            file=nested_urdf,
+            convexify=False,
+        ),
+    )
+    direct = scene.add_entity(
+        gs.morphs.Mesh(
+            file=inch_dae,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    base_vmesh = robot.links[0].vgeoms[0].vmesh.trimesh
+    assert_allclose(base_vmesh.extents, (0.2, 0.2, 0.2), tol=COLLADA_TOL)
+    assert_allclose(base_vmesh.vertex_normals, (0.6, 0.0, 0.8), tol=COLLADA_TOL)
+    assert_allclose(robot.links[1].vgeoms[0].vmesh.trimesh.extents, (0.2, 0.4, 0.2), tol=COLLADA_TOL)
+    assert_allclose(robot.links[1].get_mass(), RHO * 0.2 * 0.4 * 0.2, tol=COLLADA_TOL)
+
+    vgeom_a, vgeom_b = nested.vgeoms
+    assert_allclose(vgeom_a.vmesh.trimesh.centroid, (0.3, 0.0, 0.0), tol=COLLADA_TOL)
+    assert_allclose(vgeom_b.vmesh.trimesh.centroid, (0.0, 0.4, 0.2), tol=COLLADA_TOL)
+    assert_allclose(vgeom_a.vmesh.trimesh.extents, (0.2, 0.2, 0.2), tol=COLLADA_TOL)
+    assert_allclose(vgeom_b.vmesh.trimesh.extents, (0.2, 0.2, 0.2), tol=COLLADA_TOL)
+    expected_nested_bounds = ((-0.1, -0.1, -0.1), (0.4, 0.5, 0.3))
+    assert_allclose(nested.geoms[0].mesh.trimesh.bounds, expected_nested_bounds, tol=COLLADA_TOL)
+
+    direct_vmesh = direct.vgeoms[0].vmesh.trimesh
+    assert_allclose(direct_vmesh.extents, (0.2, 0.2, 0.2), tol=COLLADA_TOL)
+    assert_allclose(direct_vmesh.vertex_normals, (0.6, 0.0, 0.8), tol=COLLADA_TOL)
+    assert_allclose(direct.geoms[0].mesh.trimesh.extents, (0.2, 0.2, 0.2), tol=COLLADA_TOL)
+
+    assert_allclose(mu.load_mesh(nested_dae).bounds, expected_nested_bounds, tol=COLLADA_TOL)
+
+
 # ==================== Y-Up Coordinate Tests ====================
 
 
