@@ -9,8 +9,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.sensors.base_sensor import LinkAnchor
-from genesis.engine.solvers.kinematic_solver import SolverLinkGroup, group_links_by_solver
+from genesis.engine.attachment import LinkAnchor, SolverLinkGroup, group_links_by_solver
 from genesis.engine.state_change import ChangeLog, StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC

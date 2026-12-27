@@ -1,5 +1,4 @@
 import math
-from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -7,6 +6,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
+from genesis.engine.light import Lights
 from genesis.engine.render_context import DynamicMesh
 from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.vis import FisheyeLens
@@ -16,9 +16,6 @@ from genesis.utils.misc import BuildableMixin, tensor_to_array
 
 from .camera import Camera
 from .rasterizer_context import SEGMENTATION_LEVELS, SegmentationColorMap
-
-if TYPE_CHECKING:
-    from genesis.engine.light import Lights
 
 # Optional imports for platform-specific functionality
 try:
