@@ -622,6 +622,38 @@ def _drops_touch_mesh(drops, drop_radius, vertices, faces):
     n_drops = len(drops)
     n_faces = len(faces)
     touches = np.zeros(n_drops, dtype=np.bool_)
+    if n_drops == 0 or n_faces == 0:
+        return touches
+
+    # Both tests below only concern the faces whose (y, z) box overlaps the one of the drop. The faces are listed per
+    # column of a grid over the (y, z) box of the drops, so that a drop skips the rest of the mesh. The grid takes about
+    # as many columns as there are faces at most, however far apart the drops are.
+    y_lo, y_hi = drops[:, 1].min() - drop_radius, drops[:, 1].max() + drop_radius
+    z_lo, z_hi = drops[:, 2].min() - drop_radius, drops[:, 2].max() + drop_radius
+    cell_size = max(2.0 * drop_radius, max(y_hi - y_lo, z_hi - z_lo) / np.sqrt(n_faces))
+    n_y, n_z = int((y_hi - y_lo) / cell_size) + 1, int((z_hi - z_lo) / cell_size) + 1
+    faces_cells = np.empty((n_faces, 4), dtype=np.int32)
+    columns_start = np.zeros(n_y * n_z + 1, dtype=np.int64)
+    for i_f in range(n_faces):
+        i0, i1, i2 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+        ay, by, cy = vertices[i0, 1], vertices[i1, 1], vertices[i2, 1]
+        az, bz, cz = vertices[i0, 2], vertices[i1, 2], vertices[i2, 2]
+        faces_cells[i_f, 0] = max(int(np.floor((min(ay, min(by, cy)) - y_lo) / cell_size)), 0)
+        faces_cells[i_f, 1] = min(int(np.floor((max(ay, max(by, cy)) - y_lo) / cell_size)), n_y - 1)
+        faces_cells[i_f, 2] = max(int(np.floor((min(az, min(bz, cz)) - z_lo) / cell_size)), 0)
+        faces_cells[i_f, 3] = min(int(np.floor((max(az, max(bz, cz)) - z_lo) / cell_size)), n_z - 1)
+        for i_y in range(faces_cells[i_f, 0], faces_cells[i_f, 1] + 1):
+            for i_z in range(faces_cells[i_f, 2], faces_cells[i_f, 3] + 1):
+                columns_start[i_y * n_z + i_z + 1] += 1
+    columns_start = np.cumsum(columns_start)
+    columns_end = columns_start[:-1].copy()
+    columns_faces = np.empty(columns_start[-1], dtype=np.int32)
+    for i_f in range(n_faces):
+        for i_y in range(faces_cells[i_f, 0], faces_cells[i_f, 1] + 1):
+            for i_z in range(faces_cells[i_f, 2], faces_cells[i_f, 3] + 1):
+                columns_faces[columns_end[i_y * n_z + i_z]] = i_f
+                columns_end[i_y * n_z + i_z] += 1
+
     r_sq = drop_radius**2
     for i_d in range(n_drops):
         px, py, pz = drops[i_d, 0], drops[i_d, 1], drops[i_d, 2]
@@ -630,40 +662,52 @@ def _drops_touch_mesh(drops, drop_radius, vertices, faces):
         min_z, max_z = pz - drop_radius, pz + drop_radius
         is_hit = False
         n_cross = 0
-        for i_f in range(n_faces):
-            i0, i1, i2 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
-            ax, ay, az = vertices[i0, 0], vertices[i0, 1], vertices[i0, 2]
-            bx, by, bz = vertices[i1, 0], vertices[i1, 1], vertices[i1, 2]
-            cx, cy, cz = vertices[i2, 0], vertices[i2, 1], vertices[i2, 2]
-            fy_lo = min(ay, min(by, cy))
-            fy_hi = max(ay, max(by, cy))
-            fz_lo = min(az, min(bz, cz))
-            fz_hi = max(az, max(bz, cz))
-            if fy_hi >= min_y and fy_lo <= max_y and fz_hi >= min_z and fz_lo <= max_z:
-                fx_lo = min(ax, min(bx, cx))
-                fx_hi = max(ax, max(bx, cx))
-                if fx_hi >= min_x and fx_lo <= max_x:
-                    if _point_triangle_dist_sq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) <= r_sq:
-                        is_hit = True
-                        break
-                # Watertight +x ray parity test for drops strictly enclosed inside the mesh
-                if fx_hi >= px and fy_lo <= py <= fy_hi and fz_lo <= pz <= fz_hi:
-                    e1y, e1z = by - ay, bz - az
-                    e2y, e2z = cy - ay, cz - az
-                    det = e1y * e2z - e1z * e2y
-                    if det != 0.0:
-                        sign = 1 if det > 0.0 else -1
-                        if (
-                            _edge_orient_sign(py, pz, i0, ay, az, i1, by, bz) == sign
-                            and _edge_orient_sign(py, pz, i1, by, bz, i2, cy, cz) == sign
-                            and _edge_orient_sign(py, pz, i2, cy, cz, i0, ay, az) == sign
-                        ):
-                            inv_det = 1.0 / det
-                            ty, tz = py - ay, pz - az
-                            u = (ty * e2z - tz * e2y) * inv_det
-                            v = (e1y * tz - e1z * ty) * inv_det
-                            if ax + u * (bx - ax) + v * (cx - ax) > px:
-                                n_cross += 1
+        # A face spanning several columns must count once in the parity test, so the column of the center alone runs it
+        i_y_center, i_z_center = int((py - y_lo) / cell_size), int((pz - z_lo) / cell_size)
+        for i_y in range(max(int((min_y - y_lo) / cell_size), 0), min(int((max_y - y_lo) / cell_size), n_y - 1) + 1):
+            for i_z in range(
+                max(int((min_z - z_lo) / cell_size), 0), min(int((max_z - z_lo) / cell_size), n_z - 1) + 1
+            ):
+                is_center_column = i_y == i_y_center and i_z == i_z_center
+                for i_f_ in range(columns_start[i_y * n_z + i_z], columns_start[i_y * n_z + i_z + 1]):
+                    i_f = columns_faces[i_f_]
+                    i0, i1, i2 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+                    ax, ay, az = vertices[i0, 0], vertices[i0, 1], vertices[i0, 2]
+                    bx, by, bz = vertices[i1, 0], vertices[i1, 1], vertices[i1, 2]
+                    cx, cy, cz = vertices[i2, 0], vertices[i2, 1], vertices[i2, 2]
+                    fy_lo = min(ay, min(by, cy))
+                    fy_hi = max(ay, max(by, cy))
+                    fz_lo = min(az, min(bz, cz))
+                    fz_hi = max(az, max(bz, cz))
+                    if fy_hi >= min_y and fy_lo <= max_y and fz_hi >= min_z and fz_lo <= max_z:
+                        fx_lo = min(ax, min(bx, cx))
+                        fx_hi = max(ax, max(bx, cx))
+                        if fx_hi >= min_x and fx_lo <= max_x:
+                            if _point_triangle_dist_sq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) <= r_sq:
+                                is_hit = True
+                                break
+                        # Watertight +x ray parity test for drops strictly enclosed inside the mesh
+                        if is_center_column and fx_hi >= px and fy_lo <= py <= fy_hi and fz_lo <= pz <= fz_hi:
+                            e1y, e1z = by - ay, bz - az
+                            e2y, e2z = cy - ay, cz - az
+                            det = e1y * e2z - e1z * e2y
+                            if det != 0.0:
+                                sign = 1 if det > 0.0 else -1
+                                if (
+                                    _edge_orient_sign(py, pz, i0, ay, az, i1, by, bz) == sign
+                                    and _edge_orient_sign(py, pz, i1, by, bz, i2, cy, cz) == sign
+                                    and _edge_orient_sign(py, pz, i2, cy, cz, i0, ay, az) == sign
+                                ):
+                                    inv_det = 1.0 / det
+                                    ty, tz = py - ay, pz - az
+                                    u = (ty * e2z - tz * e2y) * inv_det
+                                    v = (e1y * tz - e1z * ty) * inv_det
+                                    if ax + u * (bx - ax) + v * (cx - ax) > px:
+                                        n_cross += 1
+                if is_hit:
+                    break
+            if is_hit:
+                break
         touches[i_d] = is_hit or ((n_cross & 1) == 1)
     return touches
 

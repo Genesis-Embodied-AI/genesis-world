@@ -950,18 +950,26 @@ def _build_sparse_cell_neighbors(
     cell_start = np.empty(n_cells + 1, dtype=gs.np_int)
     cell_start[0] = 0
     np.cumsum(counts, out=cell_start[1:])
-    cell_map = {(int(c[0]), int(c[1]), int(c[2])): idx for idx, c in enumerate(uniq)}
+    # The key of a cell ranks its coordinate among those present along each axis, which keeps it within 64 bits however
+    # far apart the particles are. The cells are sorted by coordinates, hence by key.
+    axes_coords = [np.unique(uniq[:, i]) for i in range(3)]
+    strides = (len(axes_coords[1]) * len(axes_coords[2]), len(axes_coords[2]), 1)
+    axes_rank = np.zeros((3, 3, n_cells), dtype=np.int64)
+    axes_is_present = np.zeros((3, 3, n_cells), dtype=np.bool_)
+    for i in range(3):
+        for i_offset, offset in enumerate((-1, 0, 1)):
+            coords_nbr = uniq[:, i] + offset
+            rank = np.minimum(np.searchsorted(axes_coords[i], coords_nbr), len(axes_coords[i]) - 1)
+            axes_rank[i, i_offset] = rank * strides[i]
+            axes_is_present[i, i_offset] = axes_coords[i][rank] == coords_nbr
+    keys = axes_rank[0, 1] + axes_rank[1, 1] + axes_rank[2, 1]
     nbr_cells = np.full((n_cells, 27), -1, dtype=gs.np_int)
-    for cell_idx, c in enumerate(uniq):
-        cx, cy, cz = int(c[0]), int(c[1]), int(c[2])
-        nbr_idx = 0
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    nb = cell_map.get((cx + dx, cy + dy, cz + dz))
-                    if nb is not None:
-                        nbr_cells[cell_idx, nbr_idx] = nb
-                    nbr_idx += 1
+    for i_nbr, (i_x, i_y, i_z) in enumerate(np.ndindex(3, 3, 3)):
+        keys_nbr = axes_rank[0, i_x] + axes_rank[1, i_y] + axes_rank[2, i_z]
+        cells_nbr = np.minimum(np.searchsorted(keys, keys_nbr), n_cells - 1)
+        is_present = axes_is_present[0, i_x] & axes_is_present[1, i_y] & axes_is_present[2, i_z]
+        is_present &= keys[cells_nbr] == keys_nbr
+        nbr_cells[is_present, i_nbr] = cells_nbr[is_present]
     return cell_id, order, cell_start, nbr_cells
 
 
