@@ -340,7 +340,7 @@ class SPHSolver(ParticleSolver):
         sizes = dict(envs=self.n_envs_, particles=self._n_particles)
         hash_grid_values = dict(cell_size=self._hash_grid_cell_size, grid_res=self._hash_grid_res)
         # Extra lanes hide the latency of the neighbor and boundary walks when one environment underuses the GPU
-        cooperative_limit = get_gpu_core_count() * (4 if self.n_envs_ == 1 else 1)
+        cooperative_limit = get_gpu_core_count() * (16 if self.n_envs_ == 1 else 1)
         self.sph_config = SPHConfig(
             is_domain_thin=self.is_active
             and bool(np.any(self.boundary_upper - self.boundary_lower < 2 * self._support_radius)),
