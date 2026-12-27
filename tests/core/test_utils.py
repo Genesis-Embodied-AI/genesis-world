@@ -735,7 +735,7 @@ def test_convex_hull_nearly_coplanar():
         edges = points_ref[np.roll(faces, -1, axis=1)] - points_ref[faces]
         normals = np.cross(edges[:, 0], edges[:, 1])
         dist_scaled = np.sum((points_ref[:, None] - points_ref[faces[:, 0]]) * normals, axis=-1)
-        assert (dist_scaled < tol_dist * np.linalg.norm(normals, axis=-1) + 2e-15).all()
+        assert (dist_scaled < tol_dist * np.linalg.norm(normals, axis=-1) + 1e-15).all()
 
     # A mesh whose flat faces are bumpy, through the public API
     for R in gu.quat_to_R(gu.random_quaternion(20)):
