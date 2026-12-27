@@ -273,7 +273,7 @@ def func_row_alpha_terms(
     if qd.static(rigid_config.enable_tree_hessian):
         # The slope of the row relative to its value at the start of the search, which the gradient holds (see
         # func_dof_pt0_terms). It vanishes for every row whose regime does not change along the way, where the sum of
-        # the slopes themselves would bury that of the cost under its rounding error in single precision.
+        # the slopes themselves would bury that of the cost under its rounding error in fp32.
         jv_force = gs.qd_float(0.0)
         for i in qd.static(range(CONE_DIM if row_kind == 3 else 1)):
             jv_force = jv_force + constraint_state.jv[i_row + i, i_b] * constraint_state.efc_force[i_row + i, i_b]

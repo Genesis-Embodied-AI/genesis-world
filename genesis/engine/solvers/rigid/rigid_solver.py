@@ -841,17 +841,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
-        # The factorizations along the kinematic trees (see dofs_articulated_sqrt in rigid/data.py) take one thread per
-        # tree and env through O(n_dofs * depth) operations. The dense ones take O(n_dofs * depth^2), which the lanes of
-        # a block share on GPU. The bounds are the chain lengths from which the dense ones take longer over a motion
-        # that includes impacts, where their rounding in single precision stalls the solver and every env waits for the
-        # slowest one. The pyramidal cone converges in fewer iterations, so the lanes keep them ahead for longer. The
-        # backward pass reverses the solution for the assembled matrices, so a differentiable scene keeps the dense
-        # factorizations.
+        # The factorization along the kinematic trees (see func_factor_mass_tree_articulated in abd/forward_dynamics.py)
+        # takes one thread per tree, while the lanes of a block share the dense one on GPU. The bound is the chain
+        # length from which it is faster over a motion that includes impacts, higher on GPU with the pyramidal cone,
+        # which converges in fewer iterations. The backward pass reverses the dense factorization alone.
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
-        is_elliptic = self._options.friction_cone == gs.friction_cone.elliptic
-        enable_tree_factor = max_chain_dofs >= (30 if gs.backend == gs.cpu or is_elliptic else 60)
-        enable_tree_factor &= not self._requires_grad
+        chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
+        enable_tree_factor = max_chain_dofs >= chain_dofs_min and not self._requires_grad
 
         rigid_config = dict(
             backend=gs.backend,
@@ -979,8 +975,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 enable_register_tiled_mass = (
                     enable_tiled_cholesky_mass_matrix
                     and not is_mass_matrix_in_shared
-                    and not self._requires_grad
                     and not enable_tree_factor
+                    and not self._requires_grad
                 )
 
                 # The shared-memory mass factor solves the smooth acceleration while it still holds the factor. A
@@ -988,8 +984,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 enable_fused_smooth_acc_solve = (
                     enable_tiled_cholesky_mass_matrix
                     and is_mass_matrix_in_shared
-                    and not self._requires_grad
                     and not enable_tree_factor
+                    and not self._requires_grad
                 )
 
                 n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)

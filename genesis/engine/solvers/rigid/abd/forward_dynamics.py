@@ -586,10 +586,10 @@ def func_dof_motion(i_d: int, i_b: int, dyn_state: DynState, rigid_info: RigidIn
 
 @qd.func
 def func_eliminate_dof(i_d: int, i_b: int, diag: float, dyn_state: DynState, rigid_info: RigidInfo):
-    """Eliminate one dof of a kinematic tree, whose children are already (see dofs_articulated_sqrt in rigid/data.py).
+    """Eliminate one dof of a kinematic tree, whose children are already, as the articulated-body algorithm (ABA) does.
 
-    Its articulated inertia R^T R leaves its parent R^T R - force force^T / pivot, force being the force R^T R s of its
-    motion s, and pivot the inertia it moves plus diag.
+    Its articulated-body inertia R^T R (see dofs_articulated_sqrt in rigid/data.py) adds R^T R - force force^T / pivot
+    to that of its parent, force being the force R^T R s of its motion s, and pivot the inertia s^T R^T R s + diag.
     """
     i_l = rigid_info.dofs_link_idx[i_d]
     dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
@@ -599,6 +599,8 @@ def func_eliminate_dof(i_d: int, i_b: int, diag: float, dyn_state: DynState, rig
     i_d_parent = rigid_info.dofs_parent_idx[i_d]
     if i_d_parent >= 0:
         force = art_sqrt.transpose() @ momentum
+        # The inertia left at the root of a long chain is too small for fp32 to resolve as a difference of inertias. The
+        # rows of the factor are reflected instead (Householder), then appended to those of the parent by rotations.
         art_sqrt = art_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
         i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
         if i_l_parent != i_l:
@@ -2265,7 +2267,7 @@ def func_compute_qacc(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidI
     # from qf_smooth, as the constraint solve does, so that the backward pass reverses both through one array.
     if qd.static(rigid_config.enable_tree_factor):
         # The smooth force of a dof sums forces over its whole subtree, whose rounding error dwarfs the inertia of a
-        # link in single precision, so the bias forces enter the solve through the links they act on
+        # link in fp32, so the bias forces enter the solve through the links they act on
         qd.loop_config(name="solve_smooth_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b in qd.ndrange(
             rigid_info.trees_root_idx.shape[0],

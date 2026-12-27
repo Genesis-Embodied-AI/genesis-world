@@ -152,31 +152,25 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # run before it left it. The substep then assembles and factors them too, and its integration sets it back (see
     # func_integrate). It describes the mass matrix, which is scratch, so a checkpoint holds neither.
     is_hibernated_mass_mat_updated: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.SCRATCH, labels=DYNAMICS)
-    # Factorization along the kinematic trees (see enable_tree_factor). The mass matrix, like the Hessian of an island
-    # holding one tree, is a nonnegative diagonal plus the sum of a . a^T over 6D rows a acting on the motion of links.
-    # Eliminating the dofs of a tree from its leaves up to its root, the subtree of dof d, which moves with the dofs of
-    # its chain alone, has the articulated inertia R_d^T R_d, R_d being a 6x6 triangular matrix (dofs_articulated_sqrt).
-    # A row is appended to R_d by Givens rotations, and the elimination of a dof is a Householder reflection of its rows
-    # (see func_eliminate_dof), so no large inertia is ever subtracted from another: single precision resolves the
-    # inertia left at the root of a long chain, which the entries of the assembled matrix no longer hold. The factor of
-    # the mass matrix and that of the Hessian are computed one after the other, through the same scratch.
-    # A motion holds the linear velocity of the origin of the link of its dof, then the angular one, and a force or a
-    # row the matching linear and angular parts. The linear part comes first in every array below, the mass of a link
-    # then giving the first three rows of its triangular matrix outright. Each dof stands for the links whose chain it
-    # ends, and dofs_inertia_sqrt is the triangular matrix of their inertia, from the assembly of the mass matrix to the
-    # constraint solve. The motion of a dof and the bias force of a link are computed from the poses and velocities of
-    # the links where they are read (see func_dof_motion and func_add_tree_bias_force in forward_dynamics.py).
+    # Square-root form of the articulated-body algorithm (ABA) of Featherstone, which factors the mass matrix and the
+    # Hessian along the kinematic trees (see func_eliminate_dof in abd/forward_dynamics.py). Each dof stands for the
+    # links whose chain it ends. Every spatial quantity is about the origin of the link of the dof, linear part first,
+    # the mass of a link then giving the first three rows of its triangular factor outright.
+
+    # The upper triangular factor R of the inertia R^T R of the links that each dof stands for. The constraint solve
+    # reads it too, for the products with the mass matrix.
     dofs_inertia_sqrt: qd.Tensor = field((float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The upper triangular factor of the articulated-body inertia of each dof: the inertia that its whole subtree
+    # opposes to a motion of its link while the dofs further down move freely. The mass matrix and the Hessian are
+    # factored one after the other, through this same scratch.
     dofs_articulated_sqrt: qd.Tensor = field(
         (float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR
     )
-    # The inertia that each dof moves once its children are eliminated, its own diagonal terms included: the armature,
-    # the implicit damping and, for the Hessian, the rows acting on this dof alone
+    # The articulated-body inertia along the motion of each dof, plus its own diagonal terms: the armature, the implicit
+    # damping and, for the Hessian, the rows acting on this dof alone
     dofs_articulated_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    # The products with the mass matrix and the constraint Jacobian go through the links too: a force summed over a
-    # whole subtree, or a motion over a whole chain, rounds off more than the light links at the end of a long chain
-    # resolve in single precision. The acceleration of the links that each dof stands for is computed from the root
-    # down, and the force they apply is summed from the leaves up, both about the origin of the link of the dof.
+    # The acceleration of the links that each dof stands for, computed from the root down, and the force that they
+    # apply, summed from the leaves up (see func_update_gradient_per_island in constraint/solver.py)
     dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 

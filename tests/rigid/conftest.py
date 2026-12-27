@@ -1129,7 +1129,7 @@ def chains_on_ground():
 
 @pytest.fixture(scope="session")
 def longer_chains_on_ground():
-    # A chain of 903 dofs, whose joint-space products do not resolve the links in single precision
+    # A chain of 903 dofs, whose joint-space products do not resolve the links in fp32
     return _build_chains_on_ground("longer_chains_on_ground", n_ball_links=300)
 
 

@@ -2239,7 +2239,8 @@ def func_factor_hessian_tree(
 ):
     """Factor the Hessian of island i_island along its kinematic tree i_t (see tree_idx in constraint/data.py).
 
-    Each active row adds to the inertia of the link it acts on, or to the diagonal of its single dof, before the
+    This Hessian has the structure of the mass matrix, so the articulated-body algorithm (ABA) factors it as well. Each
+    active row adds to the inertia of the link it acts on, or to the diagonal of its single dof, before the
     elimination of the dofs. A middle-zone elliptic cone adds the rows of the Cholesky factor of its coupled block.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
@@ -2425,6 +2426,8 @@ def func_update_gradient_per_island(
 ):
     """Gradient M @ qacc - qf_smooth - J^T @ efc_force of island i_island, summed along its kinematic trees from the
     forces that its links leave unbalanced, on top of those of its joints."""
+    # A force summed over a whole subtree, or a motion over a whole chain, rounds off more than the light links at the
+    # end of a long chain resolve in fp32, so the products with M and J go through the motion and force of each link
     func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
