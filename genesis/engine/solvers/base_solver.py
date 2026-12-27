@@ -19,6 +19,7 @@ from genesis.engine.state_change import (
     ItemsMask,
     TrackableMixin,
     check_state_refreshes,
+    maybe_refresh,
     mutates,
     no_read_guard,
     untracked_launches,
@@ -53,6 +54,7 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_numpy,
     qd_to_torch,
+    read_indexed_tensor,
     sanitize_index,
 )
 
@@ -854,42 +856,23 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         """
         is_single = isinstance(data, (qd.Tensor, qd.Field, qd.Ndarray))
         fields = (data,) if is_single else tuple(data)
-        # Only the rollout needs a snapshot of the whole field when a getter selects a few environments
-        is_recording = self.is_recording
-        is_copy_deferred = copy and gs.use_zerocopy and not is_recording and (envs_idx is not None or idx is not None)
-        if is_recording:
-            copy = True
-        elif is_copy_deferred:
-            copy = None
-        tensors = [qd_to_torch(field, transpose=is_batched, copy=copy) for field in fields]
-        # The arrays are read whole, so the read guard of 'qd_to_torch' checks every environment of an array, while the
-        # environments read alone count.
-        if any([tensor is None for tensor in tensors]):
-            if not is_batched or envs_idx is None:
-                return None
-            for field, tensor in zip(fields, tensors):
-                if tensor is None and not self.changelog.is_fresh(field, envs_idx=envs_idx):
-                    return None
-            with no_read_guard():
-                tensors = [
-                    qd_to_torch(field, transpose=is_batched, copy=copy) if tensor is None else tensor
-                    for field, tensor in zip(fields, tensors)
-                ]
-        if is_recording:
+        indices = (envs_idx, idx) if is_batched else (idx,)
+        if is_single and not self.is_recording:
+            return qd_to_torch(data, *indices, transpose=is_batched, copy=copy)
+
+        # The rollout needs the whole arrays, and several arrays share one conversion of the indices, which may transfer
+        # them to the device or synchronize it. Only the environments read must be fresh.
+        row_mask = envs_idx if is_batched else None
+        if not all([maybe_refresh(field, row_mask, transpose=is_batched) for field in fields]):
+            return None
+        with no_read_guard():
+            tensors = [qd_to_torch(field, transpose=is_batched, copy=self.is_recording or copy) for field in fields]
+        if self.is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
         allow_fancy = copy is not False
-        if is_batched:
-            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, allow_fancy=allow_fancy, pair_rows=True)
-        else:
-            mask = indices_to_mask(idx, allow_fancy=allow_fancy)
-        tensors = [tensor[mask] for tensor in tensors]
-        if is_copy_deferred:
-            # Advanced indexing already copied the selection. Basic slicing still aliases the solver
-            if not any(isinstance(index, torch.Tensor) for index in mask):
-                tensors = [tensor.clone(memory_format=torch.contiguous_format) for tensor in tensors]
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
+        mask = indices_to_mask(*indices, boolean_mask=False, allow_fancy=allow_fancy, pair_rows=is_batched)
+        tensors = [read_indexed_tensor(tensor, mask) for tensor in tensors]
         return tensors[0] if is_single else tensors
 
     def _write_data(

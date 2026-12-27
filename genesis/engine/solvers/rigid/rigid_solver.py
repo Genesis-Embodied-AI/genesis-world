@@ -75,6 +75,7 @@ from genesis.utils.misc import (
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
+    read_indexed_tensor,
     sanitize_index,
     tensor_to_array,
 )
@@ -3063,11 +3064,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         has_frictionloss = frictionloss > gs.EPS
         dofs_row_offset = torch.cumsum(has_frictionloss, dim=-1) - 1
         dofs_row_idx = (n_rows_equality[:, None] + dofs_row_offset).clamp_(min=0)
-        qf_frictionloss = torch.gather(efc_force, 1, dofs_row_idx) * has_frictionloss
+        rows_env_idx = torch.arange(len(efc_force), device=gs.device)[:, None]
+        qf_frictionloss = read_indexed_tensor(efc_force, (rows_env_idx, dofs_row_idx)) * has_frictionloss
 
         actuator_force = qf_applied - armature * dofs_acc + qf_frictionloss + qf_passive
         if dofs_idx is not None:
-            actuator_force = actuator_force[indices_to_mask(None, dofs_idx)]
+            actuator_force = read_indexed_tensor(actuator_force, indices_to_mask(None, dofs_idx))
         return actuator_force[0] if self.n_envs == 0 else actuator_force
 
     def get_dofs_force(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):

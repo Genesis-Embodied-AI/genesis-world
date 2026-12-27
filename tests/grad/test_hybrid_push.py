@@ -212,8 +212,9 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
         )
         mpm_box.set_particles_vel(vels_repeated, particles_idx_local=particles_idx_local)
         # Each environment reads the particle of the last occurrence in its own row
-        particles_idx_last = torch.tensor(particles_idx_local, device=gs.device).expand(2, 2)[:, 1]
-        vel = mpm_box.get_particles_vel()[torch.arange(2, device=gs.device), particles_idx_last]
+        particles_idx_last = torch.tensor(particles_idx_local).expand(2, 2)[:, 1].tolist()
+        # Indexing with tensors has no deterministic backward on Metal
+        vel = torch.stack([envs_vel[i] for envs_vel, i in zip(mpm_box.get_particles_vel(), particles_idx_last)])
         assert_allclose(vel, vels_repeated[:, 1], tol=gs.EPS)
         (vels_grad,) = torch.autograd.grad(vel.sum(), vels_repeated)
         assert_allclose(vels_grad[:, 0], 0.0, tol=gs.EPS)

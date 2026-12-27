@@ -2132,7 +2132,9 @@ def func_midpoint_free_link(
     # candidate is evaluated once. An accepted one takes a Newton step, a rejected one halves the step.
     # The integration the backward pass reverses resumes from the velocity the solve converged to and takes one Newton
     # step on the residual shifted by the one stored there. The step is zero in value, and its derivative with respect
-    # to the data of the equation is the one the implicit function theorem gives at the solution.
+    # to the data of the equation is the one the implicit function theorem gives at the solution. The residual of the
+    # step being zero, the derivative of the inverse Jacobian drops out. The inverse is read back from the solve, as
+    # reversing its computation would only slow down the compilation.
     w_mid = w
     w_try = w
     r_conv = qd.Vector.zero(gs.qd_float, 3)
@@ -2169,15 +2171,25 @@ def func_midpoint_free_link(
                 r_norm_sq = r_try_norm_sq
                 threshold = tol * (tau_com_norm + half_dt_inv * momentum.norm())
                 is_converged = r_norm_sq <= threshold**2
-            if not is_converged:
-                # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
-                J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
-                if is_coupled:
-                    # d(a_origin)/dw = (M^-1 @ E - Id) @ da_rel/dw, da_rel/dw = -2/dt * skew(com) + d(w x (w x com))/dw
-                    d_a_rel_d_w = -half_dt_inv * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
-                    d_a_rel_d_w = d_a_rel_d_w - 2.0 * com.outer_product(w_mid)
-                    J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ d_a_rel_d_w)
-                delta = J.inverse() @ (-r)
+            # The backward pass needs the Jacobian at the solution, where the solve itself takes no step
+            has_newton_step = not is_converged
+            if qd.static(rigid_config.requires_grad):
+                has_newton_step = True
+            if has_newton_step:
+                if qd.static(is_backward):
+                    delta = dyn_state.links.midpoint_jac_inv[i_l, i_b] @ (-r)
+                else:
+                    # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
+                    J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
+                    if is_coupled:
+                        # d(a_origin)/dw = (M^-1 @ E - Id) @ da_rel/dw, with
+                        # da_rel/dw = -2/dt * skew(com) + d(w x (w x com))/dw
+                        d_a_rel_d_w = -half_dt_inv * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
+                        d_a_rel_d_w = d_a_rel_d_w - 2.0 * com.outer_product(w_mid)
+                        J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ d_a_rel_d_w)
+                    delta = J.inverse() @ (-r)
+                    if qd.static(rigid_config.requires_grad):
+                        dyn_state.links.midpoint_jac_inv[i_l, i_b] = J.inverse()
                 step = gs.qd_float(1.0)
                 n_newton_iters += 1
                 n_backtracks = 0
