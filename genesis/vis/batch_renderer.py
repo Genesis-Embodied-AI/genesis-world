@@ -6,7 +6,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.constants import IMAGE_TYPE
-from genesis.engine.light import Lights
+from genesis.engine.light import LightsData
 from genesis.engine.render_context import DynamicMesh
 from genesis.engine.state_change import StateChange, Tracker
 from genesis.options.vis import FisheyeLens
@@ -282,7 +282,7 @@ class BatchRenderer(BuildableMixin, RBC):
         self._visualizer = visualizer
         self._lights = gs.List()
         # The lights of the scene drawn as they stood at the build, None if the scene holds none that is drawn
-        self._scene_lights: Lights | None = None
+        self._scene_lights: LightsData | None = None
         self._lights_tracker: list[Tracker] = []
         self._is_lights_changed = False
         self._use_rasterizer = renderer_options.use_rasterizer

@@ -36,7 +36,7 @@ class LightAttachment:
     pos: np.ndarray
     """The position in the frame of the link, which a directional light leaves unused."""
     quat: np.ndarray
-    """The orientation in the frame of the link (see 'Lights.quat')."""
+    """The orientation in the frame of the link (see 'LightsData.quat')."""
 
 
 @dataclasses.dataclass
@@ -48,8 +48,8 @@ class LightDescription:
     """The link the light is attached to as the scene builds, None for a light standing in the world."""
 
 
-class Lights(NamedTuple):
-    """The lights of a scene, in every environment, which each renderer converts into what it draws.
+class LightsData(NamedTuple):
+    """The values of the lights of a scene, in every environment, which each renderer converts into what it draws.
 
     The tensors stay the same objects for the life of the scene, and their values change in place (see 'changelogs').
     They have one row without parallel environments.
@@ -84,7 +84,7 @@ class Lights(NamedTuple):
 
 
 class LightArray(BatchedMixin):
-    """The lights of a scene, which owns the data the renderers read (see 'Lights').
+    """The lights of a scene, which owns the data the renderers read (see 'LightsData').
 
     The setters, the attachments and the resets write the data at once. A light attached to a link follows it at the
     next read alone (see 'refresh'), so that a step that nothing renders costs nothing.
@@ -98,7 +98,7 @@ class LightArray(BatchedMixin):
         for light_options in options:
             self.add(LightDescription(light_options))
         # None until the lights build
-        self.data: Lights | None = None
+        self.data: LightsData | None = None
         # The link each light follows once the lights are built, None for a light standing in the world, and the pose of
         # the light in the frame of the link
         self.links: list[KinematicLink | None] = []
@@ -116,7 +116,7 @@ class LightArray(BatchedMixin):
         # None once an attachment changed, until the next refresh
         self._link_groups: list[tuple[SolverLinkGroup, Tracker, tuple[ChangeLog, ...]]] | None = None
         # The data as the scene was built, None until 'record_init'
-        self._init_data: Lights | None = None
+        self._init_data: LightsData | None = None
 
     def add(self, desc: LightDescription) -> "Light":
         light = Light(self, len(self.lights), desc)
@@ -135,7 +135,7 @@ class LightArray(BatchedMixin):
             torch.zeros((*shape, *value_shape), dtype=gs.tc_float, device=gs.device)
             for value_shape in ((3,), (), (3,), (4,))
         )
-        self.data = Lights(
+        self.data = LightsData(
             tuple(light.options for light in self.lights),
             tuple(light.options.emission for light in self.lights),
             color,

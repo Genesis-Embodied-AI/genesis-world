@@ -25,7 +25,7 @@ from genesis.engine.entities.base_entity import Entity, EntityDescription
 from genesis.engine.entities.particle_entity import ParticleEntity
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.engine.force_fields import ForceField
-from genesis.engine.light import Light, LightArray, LightDescription, Lights
+from genesis.engine.light import Light, LightArray, LightDescription, LightsData
 from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
@@ -2323,11 +2323,11 @@ class Scene(BuildableMixin, RBC):
         """
         return self._lights.lights
 
-    def get_lights(self) -> Lights:
+    def get_lights(self) -> LightsData:
         """Return the built lights of the scene, those attached to a link where the link places them now.
 
         A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
-        change logs of the record tell which lights changed, and in which environments (see 'Lights.changelogs').
+        change logs of the record tell which lights changed, and in which environments (see 'LightsData.changelogs').
         """
         if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")

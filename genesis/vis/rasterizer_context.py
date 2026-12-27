@@ -1168,7 +1168,7 @@ class RasterizerContext(BuildableMixin):
                 self.update_camera_frustum(camera)
 
     def add_lights(self, lights):
-        """Draw the lights of a record in the rendered environments, and follow their changes (see ``Lights``)."""
+        """Draw the lights of a record in the rendered environments, and follow their changes (see ``LightsData``)."""
         for options, changelog, values in zip(lights.options, lights.changelogs, self._get_lights_values(lights)):
             if isinstance(options, gs.lights.PositionedLight) and options.texture is not None:
                 gs.raise_exception(f"The rasterizer cannot draw the 'texture' of a light, got {options.texture!r}.")
