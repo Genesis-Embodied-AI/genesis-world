@@ -473,12 +473,12 @@ class Light(BuildableMixin, RBC):
             gs.raise_exception("A light is attached at the same pose in the frame of the link in every environment.")
         if self._is_built:
             self._array.set_link(self._idx, link, pos, quat)
+        elif self._idx < self._array.n_undescribed:
+            gs.raise_exception(
+                "A light of 'VisOptions.lights' cannot be attached before the scene builds. Add it with "
+                "'scene.add_light' instead."
+            )
         else:
-            if self._idx < self._array.n_undescribed:
-                gs.raise_exception(
-                    "A light of 'VisOptions.lights' cannot be attached before the scene builds. Add it with "
-                    "'scene.add_light' instead."
-                )
             self._desc.attachment = LightAttachment(LinkAnchor.from_target(link), pos, quat)
 
     def _check_detached(self) -> None:

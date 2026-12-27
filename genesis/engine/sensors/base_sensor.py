@@ -822,10 +822,10 @@ class SharedSensorContext(ABC):
 
 @dataclass
 class SensorAnchor(ABC):
-    """Describe what a sensor is attached to, so a scene recreated from its description can re-attach it.
+    """Describe what a sensor or a light is attached to, so a scene recreated from its description can re-attach it.
 
     Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
-    ``Scene._from_description`` resolves each anchor back to its runtime object via ``resolve``.
+    the scene resolves each anchor back to its runtime object via ``resolve``.
     """
 
     @abstractmethod

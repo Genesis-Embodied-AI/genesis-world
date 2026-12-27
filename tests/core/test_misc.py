@@ -289,12 +289,10 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
 
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
-    # The linkage gains a body, which renumbers its links.
+    # The linkage is edited without renaming a link, which identifies its named tip but not its unnamed links.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
-    post = ET.Element("body", pos="0 0.5 0")
-    ET.SubElement(post, "geom", type="box", size="0.05 0.05 0.05")
     mjcf = ET.parse(xml_path).getroot()
-    mjcf.find("worldbody").insert(0, post)
+    mjcf.find("worldbody/body/geom").set("size", "0.04 0.04 0.04")
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -329,9 +327,8 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         "parent_copy",
         "linkage",
     ]
-    # The lights of the removed parent_b and of the edited linkage stand where their options place them
-    assert not any(light.is_attached for light in scene.lights)
-    assert_allclose(scene.get_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.0, 0.0, 0.0), (0.0, 0.0, 0.2)), tol=tol)
+    # The lights of the removed parent_b and of the unnamed link stand where their options place them
+    assert_allclose(scene.get_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6), (0.0, 0.0, 0.2)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")

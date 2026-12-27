@@ -192,6 +192,11 @@ class InteractiveScene:
         the description resolved then, without reading its asset again, unless ``scene_kwargs`` is given. To edit an
         entity, pass a new spec (e.g. ``spec.model_copy(update={"morph": ...})``).
 
+        Every light returns to its color, dimmer, pose and attachment at the build. A light attached to a link is
+        detached, with a warning, if its entity is removed or if the names, the parents or the alignment of the links
+        of its entity change. If several links share the name of its link, any edit of the morph besides its pose and
+        scale detaches it too.
+
         Args:
             scene_kwargs: Keyword arguments forwarded to ``gs.Scene(...)`` (sim_options, viewer_options, etc.).
             entities_kwargs: Mapping from entity name to a kwargs dict forwarded to ``scene.add_entity``, either
@@ -367,17 +372,30 @@ class InteractiveScene:
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:
-                        # The anchor holds the index of the link, which an edit of the entity may give to another link
+                        # The anchor holds the index of the link, which an edit of the entity may give to another link.
+                        # A link whose name is unique is told apart by its name. For any other link, the morphs must be
+                        # the same up to their pose and scale, which give no link another index.
                         entity_name = attachment.anchor.entity_name
                         entity_desc, entity_desc_prev = entities_desc.get(entity_name), entities_desc_prev[entity_name]
-                        if not isinstance(entity_desc, KinematicEntityDescription) or (
-                            [(link.name, link.parent_idx) for link in entity_desc.links]
-                            != [(link.name, link.parent_idx) for link in entity_desc_prev.links]
-                        ):
+                        links, links_prev = (
+                            [(link.name, link.parent_idx, link.is_aligned) for link in desc.links]
+                            if isinstance(desc, KinematicEntityDescription)
+                            else None
+                            for desc in (entity_desc, entity_desc_prev)
+                        )
+                        is_same_link = links == links_prev
+                        links_name = [link.name for link in entity_desc_prev.links]
+                        if is_same_link and links_name.count(links_name[attachment.anchor.link_idx_local]) > 1:
+                            morphs, morphs_prev = (
+                                [morph.model_dump(exclude={"pos", "quat", "scale"}) for morph in desc.spec.morphs]
+                                for desc in (entity_desc, entity_desc_prev)
+                            )
+                            is_same_link = morphs == morphs_prev
+                        if not is_same_link:
                             gs.logger.warning(
                                 f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "
-                                f"detached, since the links of the entity '{entity_name}' changed or were removed. It "
-                                "now stands where its options place it in the world. Attach it again with "
+                                f"detached, since the edited entity '{entity_name}' may not have its link any more. "
+                                "It now stands where its options place it in the world. Attach it again with "
                                 "'link.attach_light'."
                             )
                             attachment = None

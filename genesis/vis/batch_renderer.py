@@ -285,7 +285,7 @@ class BatchRenderer(BuildableMixin, RBC):
         self._visualizer = visualizer
         self._lights = gs.List()
         # The lights of the scene drawn as they stood at the build, None if the scene holds none that is drawn
-        self._scene_lights: "Lights | None" = None
+        self._scene_lights: Lights | None = None
         self._lights_tracker: list[Tracker] = []
         self._is_lights_changed = False
         self._use_rasterizer = renderer_options.use_rasterizer
