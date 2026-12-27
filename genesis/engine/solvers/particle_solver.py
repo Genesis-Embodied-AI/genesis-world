@@ -162,13 +162,21 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_idx : None | int | array_like, shape (M,), optional
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
+        self._set_particles_pos(poss, particles_idx, envs_idx)
+        # Overwriting the positions of the particles clears the errors their former state flagged
+        self.clear_errno(envs_idx)
+
+    @mutates
+    def _set_particles_pos(self, poss, particles_idx=None, envs_idx=None) -> None:
+        """Set the position of some particles as 'set_particles_pos', keeping the errors flagged so far.
+
+        An emitter adds particles through it, which says nothing of the state of the others.
+        """
         poss, particles_idx, envs_idx = self._sanitize_io_variables(
             poss, particles_idx, self.n_particles, "particles_idx", envs_idx, (3,), batched_idx=True
         )
         kernel_set_particles_pos(particles_idx, envs_idx, poss, self._particles_pos, self._particles_vel)
         self._reset_particles(particles_idx, envs_idx, reset_deformation=True)
-        # Overwriting the positions of the particles clears the errors their former state flagged
-        self.clear_errno(envs_idx)
 
     def get_particles_pos(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the position of some particles, the same in every environment (see 'set_particles_pos')."""

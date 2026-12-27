@@ -563,9 +563,9 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     # Small emissions fill just over half of the emitter, then a source of twice the radius emits eight times as many
     # particles, more than the emitter has left.
     particle_size = emitter.entity.particle_size
-    while emitter.next_particle <= emitter.max_particles // 2:
+    while np.max(tensor_to_array(emitter.next_particle)) <= emitter.max_particles // 2:
         emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
-    n_emitted = emitter.next_particle
+    n_emitted = int(np.max(tensor_to_array(emitter.next_particle)))
     emitter.emit(droplet_shape="omni", droplet_size=20.0 * particle_size)
     # The particles are released by the next step alone
     assert not emitter.entity.get_particles_active().any()
@@ -595,9 +595,46 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     assert not emitter.entity.get_particles_active().any()
     for _ in range(2):
         emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
-        assert emitter.next_particle == 0
+        assert_equal(emitter.next_particle, 0)
+        scene.step()
     emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
-    assert emitter.next_particle > 0
+    scene.step()
+    n_droplet = emitter.entity.get_particles_active().sum(dim=-1)
+    assert (n_droplet > 0).all()
+    assert_equal(emitter.next_particle, n_droplet)
+
+    if n_envs > 1:
+        # The last environment restarts from an empty emitter, while the others keep their particles, their partial
+        # droplet and the emission waiting for a step
+        emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+        emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
+        n_omni = emitter.next_particle - n_droplet
+        scene.reset(envs_idx=n_envs - 1)
+        assert_equal(emitter.next_particle[:-1], (n_droplet + n_omni)[:-1])
+        assert_equal(emitter.next_particle[-1], 0)
+        n_active = []
+        for _ in range(3):
+            emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+            scene.step()
+            n_active.append(emitter.entity.get_particles_active().sum(dim=-1))
+        n_active_kept, n_active_reset = torch.stack(n_active).T
+        assert_equal(n_active_kept[0], n_droplet[0] + n_omni[0])
+        assert n_active_kept[1] > n_active_kept[0]
+        assert_equal(n_active_kept[2], n_active_kept[1])
+        assert_equal(n_active_reset[:2], 0)
+        assert n_active_reset[2] > 0
+        # The same droplet fills different particles in each environment
+        emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
+        scene.step()
+        assert_equal(emitter.entity.get_particles_active().sum(dim=-1), emitter.next_particle)
+
+    # Emitting particles must not hide the errors flagged by the others. The solver of PBD flags none.
+    if material_type is not gs.materials.PBD.Liquid:
+        box.set_particles_vel(float("nan"))
+        with pytest.raises(gs.GenesisException, match="(?i)nan|non-finite"):
+            for _ in range(3):
+                emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
+                scene.step()
 
 
 @pytest.mark.required("sparse")

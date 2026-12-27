@@ -1187,10 +1187,10 @@ class Scene(BuildableMixin, RBC):
     def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
             self._sim.reset(state, envs_idx)
-            self._restart()
+            self._restart(envs_idx)
 
-    def _restart(self, refresh_viewer=True):
-        """Restart what surrounds the state: the cache of the visualizer and the emitters.
+    def _restart(self, envs_idx: IndexType | None = None, refresh_viewer=True):
+        """Restart what surrounds the state: the cache of the visualizer, and the emitters in the given environments.
 
         'refresh_viewer' repaints the interactive viewer right away (see 'Visualizer.reset').
         """
@@ -1200,9 +1200,8 @@ class Scene(BuildableMixin, RBC):
             with torch.no_grad():
                 self._visualizer.reset(refresh_viewer)
 
-        # TODO: sets _next_particle = 0; not sure this is env isolation safe
         for emitter in self._emitters:
-            emitter.reset()
+            emitter.reset(envs_idx)
 
     @gs.assert_built
     def backward(self, loss: torch.Tensor, *args, **kwargs):
