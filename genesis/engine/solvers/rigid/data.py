@@ -186,6 +186,8 @@ LINK_BW_SLOTS = Size("link_bw_slots")
 
 # The arrays the midpoint integration of free links reads (see func_midpoint_free_link)
 MIDPOINT = "midpoint"
+# The array only its reverse reads
+MIDPOINT_BACKWARD = "midpoint_backward"
 
 
 class DofsInfo(Data, kind=DataKind.INFO, shape=(DOFS, ENVS)):
@@ -338,6 +340,8 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # or rotating acc_lin after integration uses the matching frame (see func_step_2).
     acc_quat: qd.Tensor = field((float, 4), opt_in=True, grad=True, labels=DYNAMICS)
     acc_cd_ang: qd.Tensor = field((float, 3), opt_in=True, grad=True, labels=DYNAMICS)
+    # Inverse Jacobian of the midpoint equation at the solution (see midpoint_ang)
+    midpoint_jac_inv: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=MIDPOINT_BACKWARD)
 
 
 class JointsInfo(Data, kind=DataKind.INFO, shape=(JOINTS, ENVS)):
@@ -773,6 +777,9 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
+                midpoint_backward=not (
+                    is_dynamic and solver._requires_grad and config.integrator != gs.integrator.Euler
+                ),
                 backward=not solver._requires_grad,
                 kinematics=max_entity_dofs == 0,
                 hibernation=not config.use_hibernation,

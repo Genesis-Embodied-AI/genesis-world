@@ -281,6 +281,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # Every link participates in the adjoint, including links at rest (see the use_hibernation option).
         self._use_hibernation = options.use_hibernation and not self._requires_grad
         self._is_mass_mat_reusable = False
+        # Static arguments of the integration, resolved once the kinematic trees are known (see 'func_integrate')
+        self._has_midpoint_link = False
+        self._has_offset_midpoint_link = False
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
 
@@ -1295,6 +1298,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 dofs_mass_block_start[i_d] = i_d
                 dofs_mass_block_end[i_d] = i_d + 1
 
+        # The free links the midpoint integration may take, which are whole kinematic trees (see
+        # func_is_midpoint_eligible), and those whose center of mass is not anchored to their joint origin for good
+        for link in self.links:
+            if (
+                link.parent_idx == -1
+                and any(joint.type == gs.JOINT_TYPE.FREE for joint in link.joints)
+                and dofs_mass_block_end[link.dof_start] <= link.dof_end
+            ):
+                self._has_midpoint_link = True
+                if dofs_mass_block_end[link.dof_start] != link.dof_start + 1:
+                    self._has_offset_midpoint_link = True
+
         # Earliest dof structurally coupled to each dof by the mass matrix in the active island ordering: leaves-to-root
         # (post-order) within each tree on the CPU skyline path (see dofs_postorder_idx in rigid/data.py), ascending
         # global order otherwise. Read by the skyline envelope and by per-island mass assembly.
@@ -1621,7 +1636,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_compute_smooth_qacc(self.dyn_state, self.rigid_info, self.rigid_config)
             else:
                 self._compute_constraint_force()
-            kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+            kernel_integrate(
+                self.dyn_state,
+                self.dyn_info,
+                self.rigid_info,
+                self.rigid_config,
+                self._has_midpoint_link,
+                self._has_offset_midpoint_link,
+                is_backward=False,
+            )
             kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
             kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
@@ -3699,7 +3722,15 @@ def func_step_2(
     # ends with, since the acceleration at the end of the step depends on forces and constraints not yet known. A
     # substep whose launches are recorded for its backward pass runs these steps as one launch each (see
     # 'RigidSolver.substep').
-    func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False)
+    func_integrate(
+        dyn_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        has_midpoint_link=True,
+        has_offset_midpoint_link=True,
+        is_backward=False,
+    )
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=False)
     func_copy_next_to_state(dyn_state, rigid_info, rigid_config, errno)
     func_clear_external_wrench(dyn_state, dyn_info, rigid_info, rigid_config)
