@@ -2319,15 +2319,16 @@ class Scene(BuildableMixin, RBC):
 
         Once the scene is built, they include the default light of a scene without any light of its own. A light of
         ``dimmer=0.0`` alone makes a scene without any. The values of the lights are read all at once with
-        ``scene.get_lights()``.
+        ``scene.read_lights()``.
         """
         return self._lights.lights
 
-    def get_lights(self) -> LightsData:
-        """Return the built lights of the scene, those attached to a link where the link places them now.
+    def read_lights(self) -> LightsData:
+        """Return the values of every light in every environment, a light attached to a link being where the link is now.
 
         A renderer calls it before each render, since the lights attached to a link take its latest pose then. The
         change logs of the record tell which lights changed, and in which environments (see 'LightsData.changelogs').
+        The tensors are those the scene updates in place, so clone the ones to keep and leave the writes to the setters.
         """
         if self._lights is None or self._lights.data is None:
             gs.raise_exception("The lights exist from the build of the scene until its destruction.")

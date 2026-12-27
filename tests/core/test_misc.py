@@ -252,11 +252,11 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         scene.step()
     assert any("2 light(s) changed" in record.getMessage() for record in caplog.records)
     assert_allclose(
-        scene.get_lights().pos[0, 1],
+        scene.read_lights().pos[0, 1],
         scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
         tol=tol,
     )
-    assert_allclose(scene.get_lights().pos[0, 2:], ((0.9, 4.0, 0.6), (0.6, 4.0, 0.7)), tol=tol)
+    assert_allclose(scene.read_lights().pos[0, 2:], ((0.9, 4.0, 0.6), (0.6, 4.0, 0.7)), tol=tol)
     rgb = scene.sensors[0].read().rgb
     assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
@@ -328,7 +328,7 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         "linkage",
     ]
     # The lights of the removed parent_b and of the unnamed link stand where their options place them
-    assert_allclose(scene.get_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6), (0.0, 0.0, 0.2)), tol=tol)
+    assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6), (0.0, 0.0, 0.2)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")

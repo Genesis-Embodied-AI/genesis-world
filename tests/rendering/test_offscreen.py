@@ -2669,11 +2669,11 @@ def test_light_attachment(show_viewer, tol):
     assert_allclose(bulb.get_pos(), ((-offset, 0.0, 0.1 + offset), (0.0, 1.0, 0.0)), tol=tol)
 
     # A step changes no light on a fixed link, which still follows the setters of the link
-    lights = scene.get_lights()
+    lights = scene.read_lights()
     beam_tracker = lights.changelogs[2].track(StateChange.VISUAL)
     beam_tracker.pull()
     scene.step()
-    scene.get_lights()
+    scene.read_lights()
     assert beam_tracker.pull() is None
     post.set_quat(TURN_LEFT)
     scene.step()

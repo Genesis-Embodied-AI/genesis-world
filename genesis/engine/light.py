@@ -73,7 +73,7 @@ class LightsData(NamedTuple):
     changelogs: tuple[ChangeLog, ...]
     """
     The changes of the values of each light, all of the category 'StateChange.VISUAL'. A renderer tracks the lights it
-    draws, and pulls each tracker after 'Scene.get_lights', which records the motion of the lights attached to a link.
+    draws, and pulls each tracker after 'Scene.read_lights', which records the motion of the lights attached to a link.
     """
     is_changed: torch.Tensor
     """

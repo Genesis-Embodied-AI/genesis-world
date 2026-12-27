@@ -388,13 +388,13 @@ def test_export_and_load(
     assert [entity.name for entity in restored.entities] == [entity.name for entity in scene.entities]
     assert [type(sensor) for sensor in restored.sensors] == [type(sensor) for sensor in scene.sensors]
     assert [light.is_attached for light in restored.lights] == [True, False]
-    restored_lights = restored.get_lights()
+    restored_lights = restored.read_lights()
     assert_equal(restored_lights.dimmer[:, 0], 0.25)
-    assert_equal(restored_lights.color, scene.get_lights().color)
+    assert_equal(restored_lights.color, scene.read_lights().color)
     assert_allclose(restored_lights.color[:, 0], gs.lights.Kelvin(2700.0).rgb, tol=tol)
     assert isinstance(restored_lights.options[1], gs.lights.AreaLight)
     assert isinstance(restored_lights.options[1].shape, gs.lights.Disc)
-    assert_equal(restored_lights.options[1].emission, scene.get_lights().options[1].emission)
+    assert_equal(restored_lights.options[1].emission, scene.read_lights().options[1].emission)
     assert_equal(restored_lights.quat[:, 0], light_quat)
     assert_equal(restored_lights.pos[:, 1], (0.5, 0.0, 1.0))
     assert_equal(restored_lights.quat[:, 1], (0.0, 1.0, 0.0, 0.0))
@@ -868,7 +868,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     landing_dofs_acc = scene.rigid_solver.get_dofs_acc()
     landing_links_pos, landing_links_quat = scene.rigid_solver.get_links_pos(), scene.rigid_solver.get_links_quat()
     landing_ghost_pos = ghost.get_links_pos()
-    landing_light_pos = scene.get_lights().pos.clone()
+    landing_light_pos = scene.read_lights().pos.clone()
     landing_contacts = box.get_contacts()
 
     twin_scene = pickle.loads(scene_bytes)
@@ -884,7 +884,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for _ in range(10):
         twin_scene.step()
     resumed_state = twin_scene.rigid_solver.get_state()
-    twin_lights = twin_scene.get_lights()
+    twin_lights = twin_scene.read_lights()
     assert_equal(twin_lights.dimmer, 0.25)
     assert_equal(twin_lights.pos, landing_light_pos)
     for name in ("rigid_info.qpos", "dyn_state.dofs.vel", "dyn_state.fixed_roots.pos", "dyn_state.fixed_roots.quat"):
@@ -920,7 +920,7 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     for name in ARRAYS_NAMES:
         assert_equal(resumed_state.arrays[name], landing_state.arrays[name])
     assert_equal(loaded_scene.entities[1].get_contacts()["force_a"], landing_contacts["force_a"])
-    loaded_lights = loaded_scene.get_lights()
+    loaded_lights = loaded_scene.read_lights()
     assert_equal(loaded_lights.dimmer, 0.25)
     assert_equal(loaded_lights.pos, landing_light_pos)
 

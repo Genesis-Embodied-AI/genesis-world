@@ -339,7 +339,7 @@ class BatchRenderer(BuildableMixin, RBC):
         if not self._lights and scene_br is not None and scene_br is not self and scene_br._lights:
             self._lights.extend(scene_br._lights)
         if scene.desc.lights or scene.options.vis.lights or not self._lights:
-            self._scene_lights = scene_lights = scene.get_lights()
+            self._scene_lights = scene_lights = scene.read_lights()
             self._lights_tracker = [changelog.track(StateChange.VISUAL) for changelog in scene_lights.changelogs]
             colors, dimmers, positions, quats = (
                 tensor_to_array(values[0])
