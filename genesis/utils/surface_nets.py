@@ -950,26 +950,32 @@ def _build_sparse_cell_neighbors(
     cell_start = np.empty(n_cells + 1, dtype=gs.np_int)
     cell_start[0] = 0
     np.cumsum(counts, out=cell_start[1:])
-    # The key of a cell ranks its coordinate among those present along each axis, which keeps it within 64 bits however
-    # far apart the particles are. The cells are sorted by coordinates, hence by key.
+    # A cell is found by its key among the sorted keys of all cells. A key packs the rank of the (x, y) column of the cell
+    # with the rank of its z coordinate, each below the number of cells, so that it fits in 64 bits however far apart the
+    # particles are. Packing the three coordinates at once would not.
     axes_coords = [np.unique(uniq[:, i]) for i in range(3)]
-    strides = (len(axes_coords[1]) * len(axes_coords[2]), len(axes_coords[2]), 1)
-    axes_rank = np.zeros((3, 3, n_cells), dtype=np.int64)
-    axes_is_present = np.zeros((3, 3, n_cells), dtype=np.bool_)
+    axes_rank = np.empty((3, 3, n_cells), dtype=np.int64)
+    axes_is_present = np.empty((3, 3, n_cells), dtype=np.bool_)
     for i in range(3):
         for i_offset, offset in enumerate((-1, 0, 1)):
             coords_nbr = uniq[:, i] + offset
             rank = np.minimum(np.searchsorted(axes_coords[i], coords_nbr), len(axes_coords[i]) - 1)
-            axes_rank[i, i_offset] = rank * strides[i]
+            axes_rank[i, i_offset] = rank
             axes_is_present[i, i_offset] = axes_coords[i][rank] == coords_nbr
-    keys = axes_rank[0, 1] + axes_rank[1, 1] + axes_rank[2, 1]
+    n_y, n_z = len(axes_coords[1]), len(axes_coords[2])
+    columns_key, columns_rank = np.unique(axes_rank[0, 1] * n_y + axes_rank[1, 1], return_inverse=True)
+    keys = columns_rank * n_z + axes_rank[2, 1]
     nbr_cells = np.full((n_cells, 27), -1, dtype=gs.np_int)
-    for i_nbr, (i_x, i_y, i_z) in enumerate(np.ndindex(3, 3, 3)):
-        keys_nbr = axes_rank[0, i_x] + axes_rank[1, i_y] + axes_rank[2, i_z]
-        cells_nbr = np.minimum(np.searchsorted(keys, keys_nbr), n_cells - 1)
-        is_present = axes_is_present[0, i_x] & axes_is_present[1, i_y] & axes_is_present[2, i_z]
-        is_present &= keys[cells_nbr] == keys_nbr
-        nbr_cells[is_present, i_nbr] = cells_nbr[is_present]
+    for i_column, (i_x, i_y) in enumerate(np.ndindex(3, 3)):
+        columns_key_nbr = axes_rank[0, i_x] * n_y + axes_rank[1, i_y]
+        columns_nbr = np.minimum(np.searchsorted(columns_key, columns_key_nbr), len(columns_key) - 1)
+        is_column_present = axes_is_present[0, i_x] & axes_is_present[1, i_y]
+        is_column_present &= columns_key[columns_nbr] == columns_key_nbr
+        for i_z in range(3):
+            keys_nbr = columns_nbr * n_z + axes_rank[2, i_z]
+            cells_nbr = np.minimum(np.searchsorted(keys, keys_nbr), n_cells - 1)
+            is_present = is_column_present & axes_is_present[2, i_z] & (keys[cells_nbr] == keys_nbr)
+            nbr_cells[is_present, 3 * i_column + i_z] = cells_nbr[is_present]
     return cell_id, order, cell_start, nbr_cells
 
 

@@ -688,12 +688,12 @@ class Viewer(pyglet.window.Window):
         if self._renderer is None:
             return
 
-        # Without a thread of its own, the window draws from the thread that changes the scene, which leaves syncing it to
-        # the frame that shows it (see 'Visualizer.build'). The first frames are drawn while the scene still builds.
-        if not self._run_in_thread and self._initialized_event.is_set():
-            self.gs_context.update()
-
         with self.render_lock:
+            # A setter may leave syncing the scene to the frame that shows it. The lock keeps a step from starting in
+            # another thread meanwhile (see 'Visualizer.finish_deferred_update').
+            if self.gs_context.is_update_deferred:
+                self.gs_context.update()
+
             # Make OpenGL context current
             self.switch_to()
 

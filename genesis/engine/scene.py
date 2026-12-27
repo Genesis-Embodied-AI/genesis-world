@@ -1281,6 +1281,7 @@ class Scene(BuildableMixin, RBC):
             # The recorders read the state for themselves, outside of the autograd graph of a differentiable rollout
             with step_timer.phase("recorders"), torch.no_grad():
                 self._recorder_manager.step(self._sim.cur_step_global)
+            self._visualizer.finish_deferred_update()
             self._sim.step()
 
         if update_visualizer:

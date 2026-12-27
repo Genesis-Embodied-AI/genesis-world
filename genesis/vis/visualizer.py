@@ -218,9 +218,11 @@ class Visualizer(BuildableMixin, RBC):
         # due, so that a loop of setters does not pay one repaint per call.
         def refresh_viewer(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
             if self._viewer is not None and self._viewer.update_on_setters:
-                # A viewer with a thread of its own draws the scene as last synced, so the last setter before an idle
-                # wait must sync it. Any other viewer syncs the scene as it draws a frame, so an earlier sync is wasted.
-                if self._viewer.run_in_thread:
+                # Syncing the scene can take longer than a step, so the thread drawing the window leaves it to the next
+                # frame, which other threads may not wait for (see 'finish_deferred_update')
+                if self._viewer.is_drawn_by_caller:
+                    self._context.is_update_deferred = True
+                else:
                     self._context.update()
                 self._viewer.update()
 
@@ -268,6 +270,17 @@ class Visualizer(BuildableMixin, RBC):
 
         # Make sure that the viewer is fully compiled and in a clean state
         self.reset()
+
+    def finish_deferred_update(self):
+        """Run the sync that a setter left to the next frame, unless the calling thread is the one drawing that frame.
+
+        A thread stepping the scene calls it before each step. The window would otherwise sync the scene as it draws,
+        in the middle of the step.
+        """
+        if self._viewer is not None and not self._viewer.is_drawn_by_caller:
+            with self.viewer_lock:
+                if self._context.is_update_deferred:
+                    self._context.update()
 
     def update_on_sim_step(self, advanced, auto=None):
         """Show a simulation step: refresh the viewer when due, run its per-step callbacks and pace the loop.
