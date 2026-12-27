@@ -201,10 +201,12 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         """Queue the droplets an emitter releases as the next step starts (see 'Emitter.emit')."""
         entity = self._emitters[emitter_idx].entity
 
-        if droplet_shape in ["circle", "sphere", "square", "omni"]:
-            assert isinstance(droplet_size, numbers.Real)
+        if droplet_shape in ("circle", "sphere", "square", "omni"):
+            if not isinstance(droplet_size, numbers.Real):
+                gs.raise_exception(f"The size of a {droplet_shape} droplet must be a number, got {droplet_size}.")
         elif droplet_shape == "rectangle":
-            assert isinstance(droplet_size, (tuple, list)) and len(droplet_size) == 2
+            if not isinstance(droplet_size, (tuple, list)) or len(droplet_size) != 2:
+                gs.raise_exception(f"The size of a rectangle droplet must be (width, height), got {droplet_size}.")
         else:
             gs.raise_exception(f"Unsupported nozzle shape: {droplet_shape}.")
 

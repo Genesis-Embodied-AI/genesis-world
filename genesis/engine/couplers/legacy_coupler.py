@@ -1334,6 +1334,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # preprocess for MPM CPIC
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
+            # The side of the rigid surfaces each particle lies on is found before 'MPMSolver.substep_pre_coupling'
+            self.mpm_solver.apply_emissions()
             kernel_mpm_surface_to_particle(
                 self.mpm_solver.mpm_state,
                 self.rigid_solver.dyn_state.geoms,

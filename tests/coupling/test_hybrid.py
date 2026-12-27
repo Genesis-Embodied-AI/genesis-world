@@ -578,7 +578,7 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     assert emitter.entity.get_particles_active()[..., :n_emitted].all()
     assert_allclose(box.get_particles_pos(), box_pos, atol=0.5 * particle_size)
 
-    for droplet_size in (0.0, float("nan"), float("inf")):
+    for droplet_size in (0.0, float("nan"), float("inf"), (0.1, 0.1)):
         with pytest.raises(gs.GenesisException):
             emitter.emit(droplet_shape="omni", droplet_size=droplet_size)
     for kwargs in (dict(speed=float("nan")), dict(speed=float("inf")), dict(droplet_length=float("nan"))):
