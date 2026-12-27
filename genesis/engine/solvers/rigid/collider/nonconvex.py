@@ -466,7 +466,19 @@ def _func_fw_triangle_vs_sdf(
         sd_v0=sd_v0,
         sd_v1=sd_v1,
         sd_v2=sd_v2,
+        is_refined=False,
+        normal=qd.Vector.zero(gs.qd_float, 3),
     )
+
+
+@qd.func
+def _func_load_triangle(i_f: int, phase: qd.template(), dyn_info: DynInfo, rigid_info: RigidInfo):
+    """Load a face of the source geometry in the local frame of the target geometry."""
+    fv = dyn_info.faces.verts_idx[i_f]
+    v0 = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[fv[0]], phase.trans_ab, phase.quat_ab)
+    v1 = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[fv[1]], phase.trans_ab, phase.quat_ab)
+    v2 = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[fv[2]], phase.trans_ab, phase.quat_ab)
+    return qd.Struct(v0=v0, v1=v1, v2=v2, normal=triangle_face_normal(v0, v1, v2, rigid_info.EPS[None]))
 
 
 @qd.func
@@ -483,7 +495,11 @@ def _func_eval_sub_candidate(
     meshes_trees: PackedInstances,
     rigid_config: qd.template(),
 ):
-    """Evaluate one triangle sub-candidate (Frank-Wolfe minimizer, vertex, or edge-trace corner)."""
+    """Evaluate one triangle sub-candidate (Frank-Wolfe minimizer, vertex, or edge-trace corner).
+
+    Returns the hit, then whether the witness penetrates and its refined normal. The edge traces of a triangle read both
+    for its Frank-Wolfe minimizer in 'fw.is_refined' and 'fw.normal', so this sub-candidate goes first.
+    """
     # Sub-candidate slot ranges: 0 is the Frank-Wolfe minimizer, 1..3 the triangle vertices, 4..9 edge-trace witnesses
     SUB_FW = qd.static(0)
     SUB_VERT_END = qd.static(3)
@@ -493,6 +509,9 @@ def _func_eval_sub_candidate(
     EDGE_DESCENT_COS = qd.static(0.15)
     EDGE_NORMAL_COS = qd.static(0.95)
     COPLANAR_SEAM_COS = qd.static(0.999)
+    # An edge leaving the target above 30 deg surfaces within twice the penetration of its start, which the vertices and
+    # the Frank-Wolfe minimizer already sample
+    EDGE_LEAVING_COS = qd.static(0.5)
     BACKFACE_COS_MAX = qd.static(0.5)
 
     EPS = rigid_info.EPS[None]
@@ -521,8 +540,6 @@ def _func_eval_sub_candidate(
     seed_nudge = 0.0
     s_start = 0.0
     pos_start = qd.Vector.zero(gs.qd_float, 3)
-    normal_fw = qd.Vector.zero(gs.qd_float, 3)
-    is_fw_ready = False
     is_seed_ok = False
     sd_seed = 0.0
     normal_seed = qd.Vector.zero(gs.qd_float, 3)
@@ -548,6 +565,7 @@ def _func_eval_sub_candidate(
             pos_probe = vert_b
     elif (
         phase.is_polyhedral_pair
+        and fw.is_refined
         and fw.sd < phase.accept_margin
         and (fw.sd_v0 >= 0.0 or fw.sd_v1 >= 0.0 or fw.sd_v2 >= 0.0)
     ):
@@ -564,7 +582,7 @@ def _func_eval_sub_candidate(
         if sd_b >= -phase.accept_margin:
             edge_vec = edge_b - edge_a
             edge_len = edge_vec.norm()
-            if edge_len > EPS:
+            if edge_len > EPS and edge_vec.dot(fw.normal) < EDGE_LEAVING_COS * edge_len:
                 is_edge_sub = True
                 is_active = True
                 edge_dir = edge_vec / edge_len
@@ -573,27 +591,24 @@ def _func_eval_sub_candidate(
                 s_start = 0.0 if sd_a < 0.0 else qd.math.clamp((fw.pos - edge_a).dot(edge_dir), 0.0, edge_len)
                 pos_start = edge_a + s_start * edge_dir
 
-    # Unified 10-step state machine keeping a single func_sdf_and_grad_local and a single _func_refine_near_surface
+    # Unified 9-step state machine keeping a single func_sdf_and_grad_local and a single _func_refine_near_surface
     # call site across FW, vertex, smooth-primitive projection, and edge-trace evaluations.
     sub_pos_b = fw.pos
     sub_sd = 0.0
     sub_normal_b = qd.Vector.zero(gs.qd_float, 3)
     is_valid = False
-    for i_step in range(10):
+    for i_step in range(9):
         is_eval_step = False
         s_try = 0.0
         if is_active:
             if not is_edge_sub:
                 is_eval_step = True
-            elif i_step == 0:
-                is_eval_step = True
-            elif is_fw_ready:
-                i_edge_step = i_step - 1
+            else:
                 is_need_sdf = True
-                if i_edge_step == 0:
+                if i_step == 0:
                     is_eval_step = True
                     pos_probe = edge_a + s_start * edge_dir
-                elif i_edge_step <= 2:
+                elif i_step <= 2:
                     if is_seed_ok and sd_seed >= 0.0:
                         proj_n = normal_seed.dot(edge_dir)
                         if qd.abs(proj_n) > EDGE_DESCENT_COS:
@@ -602,8 +617,8 @@ def _func_eval_sub_candidate(
                                 s_start = s_next
                                 is_eval_step = True
                                 pos_probe = edge_a + s_start * edge_dir
-                elif i_edge_step == 3:
-                    if is_seed_ok and sd_seed < 0.0 and normal_seed.dot(normal_fw) > EDGE_NORMAL_COS:
+                elif i_step == 3:
+                    if is_seed_ok and sd_seed < 0.0 and normal_seed.dot(fw.normal) > EDGE_NORMAL_COS:
                         pos_start = edge_a + s_start * edge_dir
                         s_max = edge_len - s_start
                         # Clip ray pos_start + s * edge_dir to j_gb's local AABB
@@ -674,18 +689,12 @@ def _func_eval_sub_candidate(
                         sub_normal_b = normal_p
                         is_valid = is_ok_p
                         is_active = False
-                elif i_step == 0:
-                    if is_ok_p and sd_p < 0.0:
-                        normal_fw = normal_p
-                        is_fw_ready = True
-                    else:
-                        is_active = False
-                elif i_step <= 3:
+                elif i_step <= 2:
                     is_seed_ok = is_ok_p
                     sd_seed = sd_p
                     normal_seed = normal_p
-                elif i_step == 4:
-                    if is_ok_p and sd_p < 0.0 and normal_p.dot(normal_fw) > EDGE_NORMAL_COS:
+                elif i_step == 3:
+                    if is_ok_p and sd_p < 0.0 and normal_p.dot(fw.normal) > EDGE_NORMAL_COS:
                         s_best = s_max
                         sd_best = sd_p
                         normal_best = normal_p
@@ -693,10 +702,10 @@ def _func_eval_sub_candidate(
                         s_lo = 0.0
                         s_hi = s_max
                         sd_hi = sd_p
-                        is_hi_boundary = not (is_ok_p and normal_p.dot(normal_fw) > EDGE_NORMAL_COS)
+                        is_hi_boundary = not (is_ok_p and normal_p.dot(fw.normal) > EDGE_NORMAL_COS)
                         is_bisecting = True
                 else:
-                    if is_ok_p and sd_p < 0.0 and normal_p.dot(normal_fw) > EDGE_NORMAL_COS:
+                    if is_ok_p and sd_p < 0.0 and normal_p.dot(fw.normal) > EDGE_NORMAL_COS:
                         s_lo = s_try
                         s_best = s_try
                         sd_best = sd_p
@@ -704,7 +713,7 @@ def _func_eval_sub_candidate(
                     else:
                         s_hi = s_try
                         sd_hi = sd_p
-                        is_hi_boundary = not (is_ok_p and normal_p.dot(normal_fw) > EDGE_NORMAL_COS)
+                        is_hi_boundary = not (is_ok_p and normal_p.dot(fw.normal) > EDGE_NORMAL_COS)
 
     if is_edge_sub and is_edge_hit and is_hi_boundary:
         sub_pos_b = pos_start + s_best * edge_dir
@@ -762,7 +771,7 @@ def _func_eval_sub_candidate(
         if not is_flat_seam_artifact:
             hit = _func_map_hit_to_cone(sub_pos_b, sub_sd, sub_normal_b, phase)
 
-    return hit
+    return hit, is_valid and sub_sd < 0.0, sub_normal_b
 
 
 @qd.func
@@ -2468,6 +2477,7 @@ def _func_refined_pair_loop(
     i_sb: int,
     tid: int,
     bvh: qd.template(),
+    sh_cands: qd.template(),
     sh_hits: qd.template(),
     slots: qd.template(),
     emit: qd.template(),
@@ -2493,7 +2503,8 @@ def _func_refined_pair_loop(
     N_SLOTS = qd.static(N_CONES * 4)
     INTERIOR_PEAK_RATIO = qd.static(0.5)
     DEEPEST_MATCH_RATIO = qd.static(0.99)
-    EPS = rigid_info.EPS[None]
+    # First edge trace among the sub-candidates of a triangle, see _func_eval_sub_candidate
+    SUB_EDGE_START = qd.static(4)
     i_split, i_b = i_sb // B, i_sb % B
     n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
     i_pair_start = i_split * n_pairs // n_splits if qd.static(is_coop) else i_split
@@ -2523,7 +2534,7 @@ def _func_refined_pair_loop(
                 _func_is_smooth_primitive(dyn_info.geoms.type[i_ga])
                 or _func_is_smooth_primitive(dyn_info.geoms.type[i_gb])
             )
-            n_subs = 10 if is_polyhedral_pair else 4
+            n_subs = 10 if is_polyhedral_pair else SUB_EDGE_START
 
             if qd.static(is_coop):
                 for i_chunk_ in range((N_SLOTS + BLOCK_DIM - 1) // BLOCK_DIM):
@@ -2668,24 +2679,11 @@ def _func_refined_pair_loop(
                                     sd_v0=gs.qd_float(1.0),
                                     sd_v1=gs.qd_float(1.0),
                                     sd_v2=gs.qd_float(1.0),
+                                    is_refined=False,
+                                    normal=qd.Vector.zero(gs.qd_float, 3),
                                 )
                                 if i_f >= 0:
-                                    fv = dyn_info.faces.verts_idx[i_f]
-                                    v0_b = gu.qd_transform_by_trans_quat(
-                                        dyn_info.verts.init_pos[fv[0]], phase.trans_ab, phase.quat_ab
-                                    )
-                                    v1_b = gu.qd_transform_by_trans_quat(
-                                        dyn_info.verts.init_pos[fv[1]], phase.trans_ab, phase.quat_ab
-                                    )
-                                    v2_b = gu.qd_transform_by_trans_quat(
-                                        dyn_info.verts.init_pos[fv[2]], phase.trans_ab, phase.quat_ab
-                                    )
-                                    tri = qd.Struct(
-                                        v0=v0_b,
-                                        v1=v1_b,
-                                        v2=v2_b,
-                                        normal=triangle_face_normal(v0_b, v1_b, v2_b, EPS),
-                                    )
+                                    tri = _func_load_triangle(i_f, phase, dyn_info, rigid_info)
                                     fw = _func_fw_triangle_vs_sdf(
                                         j_gb,
                                         seed_hint_b,
@@ -2698,59 +2696,97 @@ def _func_refined_pair_loop(
                                         is_curved_only=False,
                                     )
 
-                                # Compact per-sub-candidate hit queue deterministically in ascending lane order
-                                for i_sub in range(n_subs):
-                                    hit = qd.Struct(
-                                        i_cone=-1,
-                                        pen=gs.qd_float(0.0),
-                                        proj_u=gs.qd_float(0.0),
-                                        proj_v=gs.qd_float(0.0),
-                                        pos=qd.Vector.zero(gs.qd_float, 3),
-                                        normal=qd.Vector.zero(gs.qd_float, 3),
-                                    )
-                                    if fw.is_cand:
-                                        hit = _func_eval_sub_candidate(
-                                            i_sub,
-                                            i_f,
-                                            tri,
-                                            fw,
-                                            phase,
-                                            dyn_info,
-                                            rigid_info,
-                                            collider_info,
-                                            sdf_info,
-                                            meshes_trees,
-                                            rigid_config,
+                                # The candidate triangles of a wave are few and their sub-candidates slow, so the lanes
+                                # share the sub-candidates of all of them. The edge traces come after every other one,
+                                # whose Frank-Wolfe minimizers they read.
+                                cand_incl, n_cands = su.qd_block_scan(1 if fw.is_cand else 0)
+                                if fw.is_cand:
+                                    i_cand = cand_incl - 1
+                                    sh_cands.faces_idx[i_cand] = i_f
+                                    sh_cands.sd[i_cand] = fw.sd
+                                    sh_cands.sd_v0[i_cand] = fw.sd_v0
+                                    sh_cands.sd_v1[i_cand] = fw.sd_v1
+                                    sh_cands.sd_v2[i_cand] = fw.sd_v2
+                                    for j in qd.static(range(3)):
+                                        sh_cands.pos[i_cand, j] = fw.pos[j]
+                                        sh_cands.grad[i_cand, j] = fw.grad[j]
+                                qd.simt.block.sync()
+
+                                for i_stage in range(2 if is_polyhedral_pair else 1):
+                                    i_sub_start = 0 if i_stage == 0 else SUB_EDGE_START
+                                    n_tasks = n_cands * (SUB_EDGE_START if i_stage == 0 else n_subs - SUB_EDGE_START)
+                                    for i_chunk_ in range((n_tasks + BLOCK_DIM - 1) // BLOCK_DIM):
+                                        i_task = i_chunk_ * BLOCK_DIM + tid
+                                        hit = qd.Struct(
+                                            i_cone=-1,
+                                            pen=gs.qd_float(0.0),
+                                            proj_u=gs.qd_float(0.0),
+                                            proj_v=gs.qd_float(0.0),
+                                            pos=qd.Vector.zero(gs.qd_float, 3),
+                                            normal=qd.Vector.zero(gs.qd_float, 3),
                                         )
-                                    hit_incl, n_hits = su.qd_block_scan(1 if hit.i_cone >= 0 else 0)
-                                    if n_hits > 0:
-                                        if hit.i_cone >= 0:
-                                            i_hit = hit_incl - 1
-                                            sh_hits.cones_idx[i_hit] = hit.i_cone
-                                            sh_hits.pen[i_hit] = hit.pen
-                                            sh_hits.proj_u[i_hit] = hit.proj_u
-                                            sh_hits.proj_v[i_hit] = hit.proj_v
+                                        if i_task < n_tasks:
+                                            i_cand = i_task % n_cands
+                                            i_sub = i_sub_start + i_task // n_cands
+                                            i_f = sh_cands.faces_idx[i_cand]
+                                            tri = _func_load_triangle(i_f, phase, dyn_info, rigid_info)
+                                            fw.sd = sh_cands.sd[i_cand]
+                                            fw.sd_v0 = sh_cands.sd_v0[i_cand]
+                                            fw.sd_v1 = sh_cands.sd_v1[i_cand]
+                                            fw.sd_v2 = sh_cands.sd_v2[i_cand]
+                                            fw.is_refined = i_stage == 1 and sh_cands.is_refined[i_cand] != 0
                                             for j in qd.static(range(3)):
-                                                sh_hits.pos[i_hit, j] = hit.pos[j]
-                                                sh_hits.normal[i_hit, j] = hit.normal[j]
-                                        qd.simt.block.sync()
-                                        if tid == 0:
-                                            for i_hit in range(n_hits):
-                                                hit_q = qd.Struct(
-                                                    i_cone=sh_hits.cones_idx[i_hit],
-                                                    pen=sh_hits.pen[i_hit],
-                                                    proj_u=sh_hits.proj_u[i_hit],
-                                                    proj_v=sh_hits.proj_v[i_hit],
-                                                    pos=qd.Vector(
-                                                        [sh_hits.pos[i_hit, j] for j in qd.static(range(3))],
-                                                        dt=gs.qd_float,
-                                                    ),
-                                                    normal=qd.Vector(
-                                                        [sh_hits.normal[i_hit, j] for j in qd.static(range(3))],
-                                                        dt=gs.qd_float,
-                                                    ),
-                                                )
-                                                _func_accumulate_refined_slot(hit_q, pos_a, slots, is_polyhedral_pair)
+                                                fw.pos[j] = sh_cands.pos[i_cand, j]
+                                                fw.grad[j] = sh_cands.grad[i_cand, j]
+                                                fw.normal[j] = sh_cands.normal[i_cand, j]
+                                            hit, is_refined, normal = _func_eval_sub_candidate(
+                                                i_sub,
+                                                i_f,
+                                                tri,
+                                                fw,
+                                                phase,
+                                                dyn_info,
+                                                rigid_info,
+                                                collider_info,
+                                                sdf_info,
+                                                meshes_trees,
+                                                rigid_config,
+                                            )
+                                            if i_sub == 0:
+                                                sh_cands.is_refined[i_cand] = 1 if is_refined else 0
+                                                for j in qd.static(range(3)):
+                                                    sh_cands.normal[i_cand, j] = normal[j]
+                                        hit_incl, n_hits = su.qd_block_scan(1 if hit.i_cone >= 0 else 0)
+                                        if n_hits > 0:
+                                            if hit.i_cone >= 0:
+                                                i_hit = hit_incl - 1
+                                                sh_hits.cones_idx[i_hit] = hit.i_cone
+                                                sh_hits.pen[i_hit] = hit.pen
+                                                sh_hits.proj_u[i_hit] = hit.proj_u
+                                                sh_hits.proj_v[i_hit] = hit.proj_v
+                                                for j in qd.static(range(3)):
+                                                    sh_hits.pos[i_hit, j] = hit.pos[j]
+                                                    sh_hits.normal[i_hit, j] = hit.normal[j]
+                                            qd.simt.block.sync()
+                                            if tid == 0:
+                                                for i_hit in range(n_hits):
+                                                    hit_q = qd.Struct(
+                                                        i_cone=sh_hits.cones_idx[i_hit],
+                                                        pen=sh_hits.pen[i_hit],
+                                                        proj_u=sh_hits.proj_u[i_hit],
+                                                        proj_v=sh_hits.proj_v[i_hit],
+                                                        pos=qd.Vector(
+                                                            [sh_hits.pos[i_hit, j] for j in qd.static(range(3))],
+                                                            dt=gs.qd_float,
+                                                        ),
+                                                        normal=qd.Vector(
+                                                            [sh_hits.normal[i_hit, j] for j in qd.static(range(3))],
+                                                            dt=gs.qd_float,
+                                                        ),
+                                                    )
+                                                    _func_accumulate_refined_slot(
+                                                        hit_q, pos_a, slots, is_polyhedral_pair
+                                                    )
                                         qd.simt.block.sync()
                     else:
                         if i_tree >= 0:
@@ -2769,22 +2805,7 @@ def _func_refined_pair_loop(
                                         if i_left < 0:
                                             i_leaf = meshes_trees.tree.leaves_idx[0, i_node - leaf_offset]
                                             i_f = leaf_base + i_leaf
-                                            fv = dyn_info.faces.verts_idx[i_f]
-                                            v0_b = gu.qd_transform_by_trans_quat(
-                                                dyn_info.verts.init_pos[fv[0]], phase.trans_ab, phase.quat_ab
-                                            )
-                                            v1_b = gu.qd_transform_by_trans_quat(
-                                                dyn_info.verts.init_pos[fv[1]], phase.trans_ab, phase.quat_ab
-                                            )
-                                            v2_b = gu.qd_transform_by_trans_quat(
-                                                dyn_info.verts.init_pos[fv[2]], phase.trans_ab, phase.quat_ab
-                                            )
-                                            tri = qd.Struct(
-                                                v0=v0_b,
-                                                v1=v1_b,
-                                                v2=v2_b,
-                                                normal=triangle_face_normal(v0_b, v1_b, v2_b, EPS),
-                                            )
+                                            tri = _func_load_triangle(i_f, phase, dyn_info, rigid_info)
                                             fw = _func_fw_triangle_vs_sdf(
                                                 j_gb,
                                                 seed_hint_b,
@@ -2798,7 +2819,7 @@ def _func_refined_pair_loop(
                                             )
                                             if fw.is_cand:
                                                 for i_sub in range(n_subs):
-                                                    hit = _func_eval_sub_candidate(
+                                                    hit, is_refined, normal = _func_eval_sub_candidate(
                                                         i_sub,
                                                         i_f,
                                                         tri,
@@ -2811,6 +2832,9 @@ def _func_refined_pair_loop(
                                                         meshes_trees,
                                                         rigid_config,
                                                     )
+                                                    if i_sub == 0:
+                                                        fw.is_refined = is_refined
+                                                        fw.normal = normal
                                                     if hit.i_cone >= 0:
                                                         _func_accumulate_refined_slot(
                                                             hit, pos_a, slots, is_polyhedral_pair
@@ -2944,6 +2968,17 @@ def _func_narrowphase_nonconvex_refined(
                 n_stack=qd.simt.block.SharedArray((1,), gs.qd_int),
                 n_leaves=qd.simt.block.SharedArray((1,), gs.qd_int),
             )
+            sh_cands = qd.Struct(
+                faces_idx=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
+                sd=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
+                sd_v0=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
+                sd_v1=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
+                sd_v2=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
+                pos=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
+                grad=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
+                is_refined=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
+                normal=qd.simt.block.SharedArray((BLOCK_DIM, 3), gs.qd_float),
+            )
             sh_hits = qd.Struct(
                 cones_idx=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
                 pen=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float),
@@ -2967,6 +3002,7 @@ def _func_narrowphase_nonconvex_refined(
                     i_sb,
                     tid,
                     sh_bvh,
+                    sh_cands,
                     sh_hits,
                     sh_slots,
                     sh_emit,
@@ -2991,6 +3027,7 @@ def _func_narrowphase_nonconvex_refined(
         else:
             if is_active:
                 bvh = qd.Struct(stack=qd.Vector.zero(gs.qd_int, STACK_CAP))
+                sh_cands = None
                 sh_hits = None
                 slots = qd.Struct(
                     data=qd.Matrix.zero(gs.qd_float, N_SLOTS, CONTACT_SLOT.STRIDE),
@@ -3006,6 +3043,7 @@ def _func_narrowphase_nonconvex_refined(
                     i_sb,
                     tid,
                     bvh,
+                    sh_cands,
                     sh_hits,
                     slots,
                     emit,

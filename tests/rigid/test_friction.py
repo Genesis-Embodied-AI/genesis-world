@@ -121,9 +121,9 @@ def test_frictionloss_advanced(show_viewer, tol):
         (gs.cpu, "elliptic", 0.25, 2, gs.constraint_solver.Newton, 1.0, False),
         pytest.param(gs.cpu, "elliptic", 0.25, 3, gs.constraint_solver.CG, 1.0, False, marks=pytest.mark.required),
         # Three floating boxes: the longer friction chain that both mechanisms must hold. At 18 DOF the chain turns
-        # contact islands on and, past the 16 DOF cooperative threshold on GPU, engages the decomposed solver arm; the
-        # elliptic configurations without islands are covered by test_elliptic_cone_coulomb_isotropy. CG takes the
-        # lightly loaded configurations, and the mesh configurations at small scale cover scale and mesh contacts.
+        # contact islands on; the elliptic configurations without islands are covered by
+        # test_elliptic_cone_coulomb_isotropy. CG takes the lightly loaded configurations, and the mesh configurations
+        # at small scale cover scale and mesh contacts.
         pytest.param(gs.cpu, "elliptic", 2.0, 3, gs.constraint_solver.Newton, 1.0, False, marks=pytest.mark.required),
         (gs.cpu, "elliptic", 0.5, 3, gs.constraint_solver.Newton, 0.04, True),
         (gs.gpu, "elliptic", 2.0, 3, gs.constraint_solver.Newton, 1.0, False),
@@ -209,13 +209,12 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
     contacts_link_a = torch.arange(n_boxes, device=gs.device).repeat_interleave(4)
     scene.build()
 
-    # On GPU the cooperative decomposed arm engages from 16 DOFs (3 boxes) in performance mode, at any size otherwise.
+    # On GPU the cooperative decomposed arm engages from two boxes on, as long as the envs do not saturate the GPU.
     # prefer_decomposed_solver is pinned by the test infra (1 on GPU, 0 on CPU).
     rigid_solver = scene.rigid_solver
     if gs.backend != gs.cpu:
-        is_cooperative = gs.use_ndarray or 6 * n_boxes >= 16
-        assert rigid_solver.rigid_config.enable_cooperative_constraint_kernels == is_cooperative
-        assert rigid_solver.rigid_config.prefer_decomposed_solver == is_cooperative
+        assert rigid_solver.rigid_config.enable_cooperative_constraint_kernels
+        assert rigid_solver.rigid_config.prefer_decomposed_solver == 1
 
     # Force needed to hold the floating boxes static without slipping
     # Native floats: the equilibrium below solves for the rest penetrations with scipy, which needs its residual to

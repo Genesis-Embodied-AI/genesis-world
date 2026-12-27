@@ -387,7 +387,7 @@ def test_monolith_seed_oversaturated(show_viewer, monkeypatch):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    # Four spaced free boxes: 24 dofs (cooperative-eligible at n_dofs >= 16, but disabled here by the faked saturation)
+    # Four spaced free boxes: 24 dofs (cooperative-eligible, but disabled here by the faked saturation)
     # that fit the shared tile, four independent islands - the shared-fitting case where the in-kernel seed gates off.
     boxes = [
         scene.add_entity(
