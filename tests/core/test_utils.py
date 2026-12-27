@@ -671,11 +671,8 @@ def test_mesh_inertial_properties():
 
 @pytest.mark.required
 def test_convex_hull_nearly_coplanar():
-    def random_rotation():
-        rot, _ = np.linalg.qr(np.random.randn(3, 3))
-        return rot * np.linalg.det(rot)
-
-    # Shapes of known volume. The cube and the cylinder also have points inside of their flat faces and edges.
+    # Shapes of known volume. The cube and the cylinder also have points inside of their flat faces and edges, some of
+    # them twice.
     axis = np.linspace(-1.0, 1.0, 5)
     cube = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape((-1, 3))
     cube_corners = cube[np.all(np.abs(cube) == 1.0, axis=-1)]
@@ -689,22 +686,25 @@ def test_convex_hull_nearly_coplanar():
     # the tolerances on the distance of a point outside of a face and on the volume
     cases = []
     for shape, volume in ((cube, 8.0), (cylinder, 2.0 * rim_area)):
-        for _ in range(50):
+        shape = np.concatenate((shape, shape[::4]))
+        for R in gu.quat_to_R(gu.random_quaternion(50)):
             points = np.random.permutation(shape)
-            cases.append((points, points, volume, 1e-15, 5e-14))
+            cases.append((points, points, volume, 1e-15, 5e-15))
             # Rounded coordinates, as in a mesh file, which leave the flat faces slightly bumpy
+            points = np.random.permutation(shape @ R.T)
             for decimals in (12, 11, 10, 9, 8):
-                points = np.round(shape @ random_rotation().T, decimals)
-                cases.append((points, points, volume, 5e-10, 30.0 * 10.0**-decimals))
-            points = (shape @ random_rotation().T).astype(np.float32)
-            cases.append((points, points.astype(np.float64), volume, 5e-10, 3e-6))
+                rounded = np.round(points, decimals)
+                tol_dist = min(5.0 * 10.0**-decimals, 5e-10)
+                cases.append((rounded, rounded, volume, tol_dist, 2.0 * 10.0 ** (1 - decimals)))
+            rounded = points.astype(np.float32).astype(np.float64)
+            cases.append((rounded, rounded, volume, 5e-10, 2e-6))
     # Affine maps preserve convex hulls, so these are checked before the map, free of its rounding: other scales and
     # positions, a needle, and a lens whose rim is far from its other points but nearly in the plane of its faces
-    for _ in range(50):
+    for R in gu.quat_to_R(gu.random_quaternion(50)):
         for scale, offset in ((1e3, 0.0), (1e-3, 1.0)):
-            cases.append((scale * cube @ random_rotation().T + offset, cube, 8.0, 5e-10, 1e-9))
-        cases.append((cube_corners * (1.0, 1e-8, 1e-8) @ random_rotation().T, cube_corners, 8.0, 1e-15, 5e-14))
-        cases.append((lens * (1.0, 1.0, 1e-9) @ random_rotation().T, lens, 2.0 / 3.0 * rim_area, 1e-15, 5e-14))
+            cases.append((scale * cube @ R.T + offset, cube, 8.0, 1e-15, 5e-15))
+        cases.append((cube_corners * (1.0, 1e-8, 1e-8) @ R.T, cube_corners, 8.0, 1e-15, 5e-15))
+        cases.append((lens * (1.0, 1.0, 1e-9) @ R.T, lens, 2.0 / 3.0 * rim_area, 1e-15, 5e-15))
 
     for points, points_ref, volume, tol_dist, tol_volume in cases:
         faces = mu.get_convex_hull_faces(points)
@@ -714,7 +714,7 @@ def test_convex_hull_nearly_coplanar():
 
         # The faces are thick enough for their normal to be meaningful
         extent = np.abs(points - points.mean(axis=0)).max()
-        assert (mu.get_tris_height(points[faces].astype(np.float64)) > 0.9e-10 * extent).all()
+        assert (mu.get_tris_height(points[faces]) > 0.9e-10 * extent).all()
         # The distances are scaled by the area of the face, since dividing the rounding of the coordinates by the area
         # of a thin face would amplify it
         edges = points_ref[np.roll(faces, -1, axis=1)] - points_ref[faces]
@@ -722,7 +722,28 @@ def test_convex_hull_nearly_coplanar():
         dist_scaled = np.sum((points_ref[:, None] - points_ref[faces[:, 0]]) * normals, axis=-1)
         assert (dist_scaled < tol_dist * np.linalg.norm(normals, axis=-1) + 2e-15).all()
 
-    # A flat pyramid whose base corners are doubled just above the tolerance of the hull keeps one of each pair
+    # A mesh whose flat faces are bumpy, through the public API
+    for R in gu.quat_to_R(gu.random_quaternion(20)):
+        mesh = gs.Mesh.from_trimesh(trimesh.Trimesh(np.round(cylinder @ R.T, 9), process=False))
+        mesh.convexify()
+        assert mesh.trimesh.is_watertight
+        assert_allclose(mesh.volume, 2.0 * rim_area, atol=2e-8, rtol=0.0)
+
+    # Every point of a large cloud on a sphere is a vertex
+    points = np.random.randn(5000, 3)
+    points /= np.linalg.norm(points, axis=-1, keepdims=True)
+    faces = mu.get_convex_hull_faces(points)
+    assert trimesh.Trimesh(points, faces, process=False).is_watertight
+    assert_equal(np.unique(faces), np.arange(len(points)))
+
+    # Points bulging out of the faces of a tetrahedron by less than the tolerance of the hull are left out
+    corners = np.array(((1.0, 1.0, 1.0), (1.0, -1.0, -1.0), (-1.0, 1.0, -1.0), (-1.0, -1.0, 1.0)))
+    bulges = -(1.0 + 1e-10) / 3.0 * corners
+    for R in gu.quat_to_R(gu.random_quaternion(20)):
+        faces = mu.get_convex_hull_faces(np.concatenate((corners, bulges)) @ R.T)
+        assert_equal(np.unique(faces), np.arange(4))
+
+    # A flat pyramid whose base corners are doubled just above the tolerance of the hull keeps at least one of each pair
     for _ in range(100):
         offsets = np.random.randn(*rim.shape)
         offsets *= 1.2e-10 / np.linalg.norm(offsets, axis=-1, keepdims=True)
@@ -731,8 +752,8 @@ def test_convex_hull_nearly_coplanar():
 
     # Points spanning no volume, up to the rounding of their rotation
     for scale in ((1.0, 1.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 0.0)):
-        for _ in range(20):
-            assert len(mu.get_convex_hull_faces(cube * scale @ random_rotation().T)) == 0
+        for R in gu.quat_to_R(gu.random_quaternion(20)):
+            assert len(mu.get_convex_hull_faces(cube * scale @ R.T)) == 0
 
 
 @pytest.mark.required

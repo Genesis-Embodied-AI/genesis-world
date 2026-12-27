@@ -57,8 +57,8 @@ FUSE_CACHE_VERSION = 4
 # most an absolute width. Parts of one object meant to touch leave far narrower cracks, while its slots are far wider.
 FUSE_MAX_GAP_RTOL = 0.01
 FUSE_MAX_GAP_ATOL = 1e-3
-# Distance under which a point counts as lying on a convex hull, relative to the extent of the points. Far above the
-# rounding of double precision, and far below that of the single precision meshes are usually stored with.
+# Distance under which a point counts as lying on a convex hull, relative to the largest coordinate of the points about
+# their mean. Far above the rounding of double precision, and far below that of single precision.
 HULL_RTOL = 1e-10
 # Bumped when the wall-thickness estimate changes for a fixed mesh and parameters: forces a cache miss on stale entries.
 WTH_CACHE_VERSION = 3
@@ -407,7 +407,8 @@ def _get_farthest_face(
         return i_best, dist_best
 
     # The distance to the faces is judged rather than the distance to their planes, since a point beyond a sharp edge
-    # can be far from the hull while nearly in the plane of both faces of this edge
+    # can be far from the hull while nearly in the plane of both faces of this edge. '_point_triangle_dist2' of
+    # genesis/utils/watertighten.py cannot serve here, since it loses all precision on faces this thin.
     for i_f in faces_idx:
         if _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i_p) <= 0.0:
             continue
@@ -429,8 +430,8 @@ def _get_farthest_face(
 def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    A point within 'eps' of the hull may be left out of its vertices. Return no face if the points are coplanar within
-    'eps'. See '_get_plane_side' for the coordinates expected.
+    A point within 'eps' of the hull may be left out of its vertices. Return no face if the points are coplanar up to
+    about 'eps'. See '_get_plane_side' for the coordinates expected.
     """
     n_points = len(points)
     faces_empty = np.empty((0, 3), dtype=np.int64)
@@ -458,14 +459,14 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     if i_2 < 0:
         return faces_empty
     normal = np.cross(points[i_1] - points[i_0], points[i_2] - points[i_0])
-    i_3, side, side_max = -1, 0.0, eps * np.sqrt(normal @ normal)
+    i_3, side_max = -1, eps * np.sqrt(normal @ normal)
     for i in range(n_points):
-        side_i = _get_plane_side(points, i_0, i_1, i_2, i)
-        if abs(side_i) > side_max:
-            i_3, side, side_max = i, side_i, abs(side_i)
+        side = abs(_get_plane_side(points, i_0, i_1, i_2, i))
+        if side > side_max:
+            i_3, side_max = i, side
     if i_3 < 0:
         return faces_empty
-    if side > 0.0:
+    if _get_plane_side(points, i_0, i_1, i_2, i_3) > 0.0:
         i_1, i_2 = i_2, i_1
 
     # A hull of h vertices has 2h - 4 faces and a fan of new faces is at most as large, and the slots of the faces a fan
@@ -511,11 +512,9 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
     # unless its slot is still pending from a face it replaced.
     pending = np.empty(capacity, dtype=np.int64)
     faces_is_pending = faces_head >= 0
-    n_pending = 0
-    for i_f in range(4):
-        if faces_head[i_f] >= 0:
-            pending[n_pending] = i_f
-            n_pending += 1
+    pending_init = np.flatnonzero(faces_is_pending)
+    n_pending = len(pending_init)
+    pending[:n_pending] = pending_init
     faces_is_visible = np.zeros(capacity, dtype=np.bool_)
     stack = np.empty(capacity, dtype=np.int64)
     visible = np.empty(capacity, dtype=np.int64)
@@ -580,7 +579,7 @@ def _quickhull(points: np.ndarray, eps: float) -> np.ndarray:
             for l in range(3):
                 if faces_adjacent[j_f, l] >= 0 and faces[j_f, l] == b and faces[j_f, (l + 1) % 3] == a:
                     faces_adjacent[j_f, l] = i_f
-            assert new_by_start[a] < 0, "The horizon is not a single loop."
+            assert new_by_start[a] < 0, "Two edges of the horizon start at the same vertex."
             new_by_start[a] = i_f
         for i_h in range(n_horizon):
             i_f = new_faces[i_h]
@@ -657,8 +656,9 @@ def _convex_hull_2d(points: np.ndarray, order: np.ndarray, eps: float) -> np.nda
 def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     """Return the faces of the convex hull of points spanning a volume, wound outward, as indices into the points.
 
-    No face is thinner than 1e-10 times the extent of the points. To this end, points within a few times this distance
-    of the hull may be left out of its vertices. Return no face if the points are coplanar within this distance.
+    No face is thinner than 1e-10 times the largest coordinate of the points about their mean. To this end, points
+    outside of the hull by about this distance may be left out of its vertices. Return no face if the points are
+    coplanar up to about this distance.
     """
     # Double precision whatever the input, since the sign of '_get_plane_side' is exact only in it
     verts = np.asarray(verts, dtype=np.float64)
@@ -669,8 +669,8 @@ def get_convex_hull_faces(verts: np.ndarray) -> np.ndarray:
     # Rounded to multiples of 2^-50 (see '_get_plane_side')
     points = np.ascontiguousarray(np.round(verts_centered / scale * 2.0**50) / 2.0**50)
 
-    # A point in the middle of an edge up to rounding can end up as a vertex of a sliver, whose normal is meaningless.
-    # Such a vertex is redundant within the tolerance, so the hull is built again without it.
+    # The normal of a face thinner than the tolerance is unreliable. The vertex opposite to its longest edge is redundant
+    # within the tolerance, so the hull is built again without it.
     verts_idx = np.arange(len(points))
     while True:
         faces = verts_idx[_quickhull(points[verts_idx], eps=HULL_RTOL)]
