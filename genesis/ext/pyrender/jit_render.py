@@ -217,15 +217,11 @@ def bind_lighting(
     # holding a shadow slot alone (see 'Renderer.render'), so this binds every one of them.
     active_texture = 1
 
-    # The matrices are those of the lights holding a shadow slot alone, in the order of the lights
-    i_shadowed = -1
+    # The lights holding a shadow slot
     for i in range(len(lights_type)):
         light_type = lights_type[i]
-        shadow_slot = lights_shadow_slot[i]
-        if shadow_slot >= 0:
-            i_shadowed += 1
-        if shadow_slot >= 0 and flags & LIGHTS_SHADOW_FLAG[light_type]:
-            u = U_LIGHTS + (light_type * MAX_N_SHADOW_LIGHTS + shadow_slot) * N_LIGHT_FIELDS
+        if flags & LIGHTS_SHADOW_FLAG[light_type]:
+            u = U_LIGHTS + (light_type * MAX_N_SHADOW_LIGHTS + lights_shadow_slot[i]) * N_LIGHT_FIELDS
             tex_type = GL_TEXTURE_CUBE_MAP if light_type == LightType_POINT else GL_TEXTURE_2D
             gl.glActiveTexture(GL_TEXTURE0 + active_texture)
             gl.glBindTexture(tex_type, shadow_map[i])
@@ -234,7 +230,7 @@ def bind_lighting(
             gl.glBindTexture(tex_type, transmittance_map[i])
             gl.glUniform1i(uniforms_loc[u + U_LIGHT_TRANSMITTANCE_MAP], active_texture + 1)
             if light_type != LightType_POINT:
-                set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i_shadowed, 0], gl)
+                set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i, 0], gl)
             active_texture += 2
 
     # Every light, read from a buffer texture (see 'JITRenderer.set_light')
@@ -663,27 +659,26 @@ class JITRenderer:
             self._lights_envs_is_shadow_shared = [
                 (gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL) & isinstance(node.light, DirectionalLight)
                 for node, gap in zip(light_nodes, poses_gap)
+                if node in shadowed_nodes
             ]
             is_pose_shared = not any(gap.any() for gap in poses_gap)
             self._is_shadows_pose_shared = not any(
                 gap.any() for node, gap in zip(light_nodes, poses_gap) if node in shadowed_nodes
             )
 
-            # The slot of the shadow maps of each light in the array of its kind, -1 for none, and the number of slots
-            # of each kind. The arrays share the texture units of every driver with the material textures, so the lights
-            # of 'Scene.shadowed_light_nodes' alone hold a slot, and the others light the scene without shadows.
+            # The kind of each light casting shadows, the slot of its shadow maps in the array of its kind, and the
+            # number of slots of each kind. The arrays share the texture units of every driver with the material
+            # textures, so the lights of 'Scene.shadowed_light_nodes' alone hold a slot, and the others light the scene
+            # without shadows.
             self.shadowed_idx_by_node = {node: i for i, node in enumerate(shadowed_nodes)}
-            self.lights_type = np.array([node.light.light_type for node in light_nodes], np.int32)
-            self.lights_shadow_slot = np.full(n, -1, np.int32)
+            self.lights_type = np.array([node.light.light_type for node in shadowed_nodes], np.int32)
+            self.lights_shadow_slot = np.zeros(len(shadowed_nodes), np.int32)
             self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
             # The environments sharing the shadow map of each directional light with the first one, one bit per slot
             envs_shared_slots = np.zeros(n_envs, np.int32)
-            for i, node in enumerate(light_nodes):
-                if node not in self.shadowed_idx_by_node:
-                    continue
-                self.lights_shadow_slot[i] = self.n_shadow_slots[node.light.light_type]
-                self.n_shadow_slots[node.light.light_type] += 1
-                envs_is_shared = self._lights_envs_is_shadow_shared[i]
+            for i, (light_type, envs_is_shared) in enumerate(zip(self.lights_type, self._lights_envs_is_shadow_shared)):
+                self.lights_shadow_slot[i] = self.n_shadow_slots[light_type]
+                self.n_shadow_slots[light_type] += 1
                 envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
 
             # A header holding the number of lights, the first texel of the lattice of the environments, the first texel
@@ -691,8 +686,8 @@ class JITRenderer:
             # one set of poses stands for every environment. Then come the texels of each light, those of each
             # environment, the poses and the lattice (see 'envs_lattice_texels' for what it holds).
             # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the
-            # range (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area
-            # light, then the dimensions of that shape.
+            # range (0 for a light reaching every distance), then the shadow slot (-1 for none), the shape and the area
+            # of an area light, then the dimensions of that shape.
             # Per environment, one texel with its offset in the grid and the shadow maps it shares with the first one
             # (see 'envs_shared_slots'), then one texel per light with its radiance.
             # Two texels per light and set of poses: the position and the direction (-z axis of the light). Their fourth
@@ -725,7 +720,8 @@ class JITRenderer:
                 poses_texels[:, i, 0, :3] = light.poses[:n_poses, :3, 3]
                 poses_texels[:, i, 1, :3] = -light.poses[:n_poses, :3, 2]
                 poses_texels[:, i, :, 3] = light.poses[:n_poses, :2, 0]
-            lights_texels[:, 1, 0] = self.lights_shadow_slot
+                shadowed_idx = self.shadowed_idx_by_node.get(node)
+                lights_texels[i, 1, 0] = -1 if shadowed_idx is None else self.lights_shadow_slot[shadowed_idx]
             blocks = (header, lights_texels, envs_texels, poses_texels, self.envs_lattice_texels)
             self.lights_texels = np.concatenate([block.reshape((-1, 4)) for block in blocks])
             self._lights_texels_revision = scene.lights_revision
@@ -735,8 +731,8 @@ class JITRenderer:
         # shadows have the same poses, and in the grid
         n_shadow_envs = 1 if is_grid or self._is_shadows_pose_shared else n_envs
         self.lights_pos = np.zeros((n_shadow_envs, len(shadowed_nodes), 3), np.float32)
-        self.shadow_map = np.zeros(n, np.int32)
-        self.transmittance_map = np.zeros(n, np.int32)
+        self.shadow_map = np.zeros(len(shadowed_nodes), np.int32)
+        self.transmittance_map = np.zeros(len(shadowed_nodes), np.int32)
         # The view-projection matrix of the shadow camera of each light holding a shadow slot in each of these
         # environments, one per face of the cube map of a point light
         self.lights_matrix = np.zeros((n_shadow_envs, len(shadowed_nodes), 6, 4, 4), np.float32)
@@ -746,10 +742,8 @@ class JITRenderer:
         is_textures_ready = True
         # Whether every environment of the grid finds its shadows in the maps drawn for the first one
         is_shadow_shared = True
-        lights_idx_by_node = {node: i for i, node in enumerate(light_nodes)}
         scene_scale = scene.scale if scene.scale > 1e-6 else 1.0
-        for i_shadowed, node in enumerate(shadowed_nodes):
-            i = lights_idx_by_node[node]
+        for i, node in enumerate(shadowed_nodes):
             light = node.light
             if light.shadow_texture is not None:
                 if is_grid and n_envs > 1:
@@ -770,14 +764,14 @@ class JITRenderer:
                 camera = OrthographicCamera(xmag=radius, ymag=radius, znear=0.01 * scene_scale, zfar=10 * scene_scale)
             elif is_grid:
                 poses[:, :3, 3] += self.envs_offset[0]
-            self.lights_pos[:, i_shadowed] = poses[:, :3, 3]
+            self.lights_pos[:, i] = poses[:, :3, 3]
             if isinstance(light, PointLight):
                 # Each face of the cube map sees a right angle of the scene from the light
                 P = PerspectiveCamera(yfov=np.pi / 2, znear=0.1, zfar=25.0, aspect_ratio=1.0).get_projection_matrix()
                 faces_view = np.tile(np.eye(4), (n_shadow_envs, 6, 1, 1))
                 faces_view[..., :3, :3] = CUBE_MAP_FACES_ROT
-                faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, self.lights_pos[:, i_shadowed])
-                self.lights_matrix[:, i_shadowed] = P @ faces_view
+                faces_view[..., :3, 3] = -np.einsum("fij,ej->efi", CUBE_MAP_FACES_ROT, self.lights_pos[:, i])
+                self.lights_matrix[:, i] = P @ faces_view
                 continue
             if isinstance(light, SpotLight):
                 # The map sees the cone with a margin, which vanishes for a wide cone: the map of a view reaching half a
@@ -789,7 +783,7 @@ class JITRenderer:
                     zfar=10 * scene_scale,
                     aspect_ratio=1.0,
                 )
-            self.lights_matrix[:, i_shadowed, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
+            self.lights_matrix[:, i, 0] = camera.get_projection_matrix() @ gu.inv_T(poses)
 
         if not is_shadow_shared:
             warn_once(
