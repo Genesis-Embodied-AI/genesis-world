@@ -399,7 +399,7 @@ def point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndar
     ab_x, ab_y, ab_z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
     ac_x, ac_y, ac_z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
     normal_x, normal_y, normal_z = ab_y * ac_z - ab_z * ac_y, ab_z * ac_x - ab_x * ac_z, ab_x * ac_y - ab_y * ac_x
-    dist2_min = np.inf
+    dist2_min, offset_x, offset_y, offset_z = np.inf, 0.0, 0.0, 0.0
     is_above = True
     for start, end in ((a, b), (b, c), (c, a)):
         edge_x, edge_y, edge_z = end[0] - start[0], end[1] - start[1], end[2] - start[2]
@@ -413,10 +413,14 @@ def point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndar
         if edge_len2 > 0.0:
             t = min(max((x * edge_x + y * edge_y + z * edge_z) / edge_len2, 0.0), 1.0)
             x, y, z = x - t * edge_x, y - t * edge_y, z - t * edge_z
-        dist2_min = min(dist2_min, x**2 + y**2 + z**2)
+        dist2 = x**2 + y**2 + z**2
+        if dist2 < dist2_min:
+            dist2_min, offset_x, offset_y, offset_z = dist2, x, y, z
     normal_len2 = normal_x**2 + normal_y**2 + normal_z**2
     if is_above and normal_len2 > 0.0:
-        side = (p[0] - a[0]) * normal_x + (p[1] - a[1]) * normal_y + (p[2] - a[2]) * normal_z
+        # The distance to the plane is measured from the closest point of the edges rather than from a vertex, since the
+        # rounding error of the normal, large on a thin triangle, scales with the distance to the reference point.
+        side = offset_x * normal_x + offset_y * normal_y + offset_z * normal_z
         dist2_min = min(dist2_min, side**2 / normal_len2)
     return dist2_min
 
