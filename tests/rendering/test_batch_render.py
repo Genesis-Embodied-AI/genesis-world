@@ -25,7 +25,11 @@ def _batch_render_scene(
 
     # entities
     surface = (
-        gs.surfaces.Default(diffuse_texture=gs.textures.BatchTexture.from_images(image_folder="textures"))
+        gs.surfaces.Default(
+            diffuse_texture=gs.textures.BatchTexture.from_images(
+                image_paths=("textures/checker.png", "textures/indoor_bright.png"),
+            ),
+        )
         if use_batch_texture
         else None
     )
