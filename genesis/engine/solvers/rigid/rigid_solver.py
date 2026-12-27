@@ -777,16 +777,28 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # The tiled per-island seed (see enable_tiled_island_seed in rigid/data.py) replaces a per-env thread walking
         # O(n^3) dependent loads, slower than the whole Newton iteration above the core count. The cooperative solve
-        # kernels run one warp per env, which pays off once an env carries enough dofs to keep its lanes busy, and stops
-        # paying once the envs alone saturate the GPU. Both are dense-only. Outside performance mode the ndarray kernels
-        # serve every scene shape, so the static config drops the scene bounds whose generic value costs little.
+        # kernels run one warp per env, which stops paying once the envs alone saturate the GPU. Their lanes share the
+        # constraint rows as well as the dofs, so they pay off below 16 dofs too, as long as the scene can hold many
+        # rows: a single threaded or conforming contact of a non-convex geom takes over a hundred of them, while one
+        # moving body or a short mechanism (cart-pole, door, drone) of convex geoms, or spheres touching at one point
+        # each, leave the lanes idle. Both are dense-only.
+        # Outside performance mode the ndarray kernels serve every scene shape, so the static config drops the scene
+        # bounds whose generic value costs little.
         is_generic = gs.use_ndarray
+        is_undersaturated = is_generic or self.n_envs_ <= get_gpu_core_count()
+        point_types = (gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.ELLIPSOID)
+        has_many_rows = (
+            is_generic
+            or any(not geom.is_convex for geom in self.geoms)
+            or (self.n_dofs > 6 and sum(geom.type not in point_types for geom in self.geoms) > 2)
+        )
         enable_tiled_island_seed = (
-            gs.backend != gs.cpu and not sparse_solve and (self.n_dofs >= 16 or (is_generic and self.n_dofs > 0))
+            gs.backend != gs.cpu
+            and not sparse_solve
+            and self.n_dofs > 0
+            and (self.n_dofs >= 16 or (is_undersaturated and has_many_rows))
         )
-        enable_cooperative_constraint_kernels = enable_tiled_island_seed and (
-            is_generic or self.n_envs_ <= get_gpu_core_count()
-        )
+        enable_cooperative_constraint_kernels = enable_tiled_island_seed and is_undersaturated
         # The noslip sweep of an island is the last one-thread process of the cooperative regime, so its block-per-island
         # variant takes the same bound (see func_noslip in noslip.py).
         enable_cooperative_noslip = enable_cooperative_constraint_kernels and self._options.noslip_iterations > 0
@@ -1005,8 +1017,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # Pin the solve arm wherever the static scene description settles the winner. Genuinely scene- and
                 # backend-dependent cases fall through to the per-step autotuner.
                 if not enable_cooperative_constraint_kernels:
-                    # No cooperative layout (n_envs > 8192 already saturates the GPU, or n_dofs < 16): the decomposed
-                    # arm has nothing to exploit, so the scalar one-thread-per-env monolith is the clear winner.
+                    # The envs alone saturate the GPU or hold few rows, so the decomposed arm has no cooperative layout
+                    # to exploit and the scalar one-thread-per-env monolith is the clear winner.
                     rigid_config["prefer_decomposed_solver"] = 0
                 elif has_above_cap_newton:
                     # The monolith arm updates L on one lane per env (O(n^2) per flipped row), which stalls once an

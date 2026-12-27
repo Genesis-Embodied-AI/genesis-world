@@ -750,6 +750,9 @@ def test_edge_edge_contact(show_viewer):
     RIDGE_X = -1.5
     RIDGE_Z = 0.14
     BOX_HALF = 0.05
+    RAIL_Y = 1.0
+    BLADE_HEIGHT = 0.04
+    BLADE_HALF_ANGLE = math.radians(3.0)
     N_STEPS = 100
 
     # Pair 1: a watertight hollow square frame dropped onto a fixed H-shaped crossbar where every vertex of each body
@@ -778,6 +781,23 @@ def test_edge_edge_contact(show_viewer):
     notch = trimesh.creation.box(extents=(0.12, 0.30, 0.10)).apply_translation((0.0, 0.0, -0.11))
     ridge_mesh = trimesh.boolean.difference([barrel, notch])
     ridge_top_z = RIDGE_Z + float(ridge_mesh.vertices[:, 2].max())
+
+    # Pair 4: two thin blades resting along the flat tops of two rails, whose borders their edges cross because of their
+    # yaw. The faces of a blade are nearly parallel to the contact normal.
+    rails_mesh = trimesh.boolean.union(
+        [trimesh.creation.box(extents=(0.16, 0.20, 0.005)).apply_translation((0.0, 0.0, 0.0025))]
+        + [trimesh.creation.box(extents=(0.01, 0.20, 0.03)).apply_translation((x, 0.0, 0.015)) for x in (-0.045, 0.045)]
+    )
+    blade_half_width = BLADE_HEIGHT * math.tan(BLADE_HALF_ANGLE)
+    blade_profile = ((0.0, 0.0), (-blade_half_width, BLADE_HEIGHT), (blade_half_width, BLADE_HEIGHT))
+    blades_mesh = trimesh.boolean.union(
+        [trimesh.creation.box(extents=(0.12, 0.12, 0.021)).apply_translation((0.0, 0.0, BLADE_HEIGHT + 0.0095))]
+        + [
+            trimesh.convex.convex_hull([(x + dx, y, z) for y in (-0.06, 0.06) for dx, z in blade_profile])
+            for x in (-0.05, 0.05)
+        ]
+    )
+    rails_top_z = 0.03
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -844,7 +864,28 @@ def test_edge_edge_contact(show_viewer):
         ),
         visualize_contact=True,
     )
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(rails_mesh,),
+            pos=(0.0, RAIL_Y, 0.0),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    blades = scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(blades_mesh,),
+            pos=(0.0, RAIL_Y, rails_top_z + 0.002),
+            decimate=False,
+            convexify=False,
+        ),
+        visualize_contact=True,
+    )
     scene.build(n_envs=2)
+    blades_yaw = torch.tensor((0.09, 0.15), dtype=gs.tc_float, device=gs.device)
+    blades.set_pos(((-0.0019, RAIL_Y - 0.0013, rails_top_z + 0.002), (0.0008, RAIL_Y - 0.004, rails_top_z + 0.002)))
+    blades.set_quat(gu.xyz_to_quat(torch.stack((0.0 * blades_yaw, 0.0 * blades_yaw, blades_yaw), dim=-1)))
     frame.set_pos((0.0, 0.008, BAR_Z + 0.10), envs_idx=1)
     ridge_box.set_pos((RIDGE_X + 0.005, 0.0, ridge_top_z + BOX_HALF + 0.02), envs_idx=1)
     ridge_box.set_quat(gu.xyz_to_quat(torch.tensor((0.05, 0.0, 0.0), dtype=gs.tc_float)), envs_idx=1)
@@ -869,6 +910,11 @@ def test_edge_edge_contact(show_viewer):
     assert_allclose(ridge_box.get_AABB()[..., 0, 2], ridge_top_z, atol=2e-3)
     assert_allclose(gu.quat_to_xyz(ridge_box.get_quat()), 0.0, atol=1e-2)
     assert_allclose(ridge_box.get_dofs_velocity(), 0.0, atol=5e-5)
+
+    # Measured residuals across CPU/GPU: z <= 2.2e-4, rpy <= 1.1e-3, vel <= 3.8e-7.
+    assert_allclose(blades.get_AABB()[..., 0, 2], rails_top_z, atol=5e-4)
+    assert_allclose(gu.quat_to_xyz(blades.get_quat())[..., :2], 0.0, atol=5e-3)
+    assert_allclose(blades.get_dofs_velocity(), 0.0, atol=1e-6)
 
 
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])

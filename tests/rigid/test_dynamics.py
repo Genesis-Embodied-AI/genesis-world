@@ -1459,17 +1459,18 @@ def test_cholesky_tiling(monkeypatch, tol):
 @pytest.mark.use_deterministic_algorithms(False)
 @pytest.mark.parametrize("backend", [gs.gpu])
 @pytest.mark.parametrize(
-    "n_stack, n_grid, n_envs",
+    "n_stack, n_grid, is_gpu_saturated, n_envs",
     [
-        (3, 9, 2),
-        # In performance mode, two boxes carry too few dofs for the tiled factor seed, so both arms seed and factor the
-        # solve one env per thread
-        pytest.param(1, 0, 2, marks=pytest.mark.performance_mode(True)),
+        (3, 9, False, 2),
+        # In performance mode, two boxes carry too few dofs for the tiled factor seed once the envs saturate the GPU, so
+        # both arms seed and factor the solve one env per thread
+        pytest.param(1, 0, True, 2, marks=pytest.mark.performance_mode(True)),
+        pytest.param(1, 0, False, 2, marks=pytest.mark.performance_mode(True)),
         # Above island_tile_cap_last across multiple waves with heterogeneous island sizes and an interleaved below-cap env
-        (3, None, 5),
+        (3, None, False, 5),
     ],
 )
-def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer, tol):
+def test_solve_arm_equivalence(n_stack, n_grid, is_gpu_saturated, n_envs, monkeypatch, show_viewer, tol):
     SIZE = 0.1
     N_STEPS = 12
     is_above_cap = n_grid is None
@@ -1487,6 +1488,9 @@ def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer
         init_orig(self, *args, **kwargs)
 
     monkeypatch.setattr(RigidConfig, "__init__", init_open_choice)
+    if is_gpu_saturated:
+        # A small-scale stand-in for more envs than the GPU has cores
+        monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.get_gpu_core_count", lambda: 1)
     if is_above_cap:
         monkeypatch.setattr(constraint_solver, "_ABOVE_CAP_WAVE_MAX", 2)
 
@@ -1553,7 +1557,7 @@ def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer
     solver = scene.rigid_solver
     constraint_state = solver.constraint_solver.constraint_state
     dofs = solver.dyn_state.dofs
-    assert solver.rigid_config.enable_tiled_island_seed == (n_grid > 0)
+    assert solver.rigid_config.enable_tiled_island_seed == (not is_gpu_saturated)
     assert solver.rigid_config.enable_multiblock_island_factor == is_above_cap
 
     # Selecting by index into the candidates the dispatcher deems eligible replaces its whole decision, the timing it
