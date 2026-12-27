@@ -1169,8 +1169,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         state : SimState | None
             The state to reset the scene to. If None, the scene will be reset to its initial state.
-            A supplied state becomes the new initial state, including its warm starts and sensor readings. It holds
-            nothing about the lights, which return to their values at the build, those attached to a link following it.
+            A supplied state becomes the new initial state, including its warm starts and sensor readings.
+            The lights return to their values at the build in any case.
         envs_idx : None | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """

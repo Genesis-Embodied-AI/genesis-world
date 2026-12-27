@@ -638,9 +638,8 @@ class JITRenderer:
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
 
         Every rendered environment holds every light, with a radiance of its own (see 'Light.color'). The grid pass
-        shades each environment with its own lights, standing where that environment is drawn in the grid, and draws
-        the shadow maps from where the lights stand in the first environment (see 'lights' in mesh.frag). A pass of a
-        single environment draws them from where they stand in that environment.
+        shades each environment with its own lights, standing where that environment is drawn in the grid (see 'lights'
+        in mesh.frag).
         """
         scene = self._scene
         light_nodes = scene.light_nodes

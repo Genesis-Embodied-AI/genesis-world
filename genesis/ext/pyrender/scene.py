@@ -74,27 +74,20 @@ class Scene:
     def revision(self):
         """int : Counter of the changes to what the scene draws.
 
-        It advances with the nodes and the lights revisions, and when a GPU buffer update or new instance transforms are
-        queued. A consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow
-        maps) only once the scene moved past it, so the renderers sharing a scene do that work once per change.
+        It advances with the nodes revision, and when a GPU buffer update or new instance transforms are queued. A
+        consumer keeps the revision it last synced to and repeats its preparation (bounds, light setup, shadow maps)
+        only once the scene moved past it, so the renderers sharing a scene do that work once per change.
         """
         return self._revision
 
     @property
     def nodes_revision(self):
-        """int : Counter of the changes to the nodes of the scene.
-
-        It advances when a node is added or removed, lights included, and when a mesh is moved. The transforms of the
-        instances of a primitive and the values of the lights leave it alone (see 'revision' and 'lights_revision').
-        """
+        """int : Counter of the changes to the nodes of the scene, when a node is added, removed or moved."""
         return self._nodes_revision
 
     @property
     def lights_revision(self):
-        """int : Counter of the changes to the lights of the scene.
-
-        It advances when a light node is added or removed, and when a light changes (see 'bump_lights_revision').
-        """
+        """int : Counter of the changes to the lights of the scene, when a light node is changed."""
         return self._lights_revision
 
     @property
@@ -107,7 +100,7 @@ class Scene:
         self._revision += 1
 
     def bump_lights_revision(self):
-        """Advance the revision for a change of the color, the intensity or the poses of a light."""
+        """Advance the revision for a change made outside the scene API to a light."""
         self._revision += 1
         self._lights_revision += 1
 
@@ -289,7 +282,7 @@ class Scene:
         return pose
 
     def set_pose(self, node, pose):
-        """Set the pose of a node carrying no light relative to its parent.
+        """Set the pose of a node relative to its parent.
 
         Parameters
         ----------
