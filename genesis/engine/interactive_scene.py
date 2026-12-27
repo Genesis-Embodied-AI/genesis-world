@@ -194,11 +194,6 @@ class InteractiveScene:
         the description resolved then, without reading its asset again, unless ``scene_kwargs`` is given. To edit an
         entity, pass a new spec (e.g. ``spec.model_copy(update={"morph": ...})``).
 
-        Every light returns to its color, dimmer, pose and attachment at the build. A light attached to a link is
-        detached, with a warning, if its entity is removed or if the names, the parents or the alignment of the links
-        of its entity change. If several links share the name of its link, any edit of the morph besides its pose and
-        scale detaches it too.
-
         Args:
             scene_kwargs: Keyword arguments forwarded to ``gs.Scene(...)`` (sim_options, viewer_options, etc.).
             entities_kwargs: Mapping from entity name to a kwargs dict forwarded to ``scene.add_entity``, either

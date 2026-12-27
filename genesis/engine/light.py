@@ -13,13 +13,7 @@ from genesis.engine.attachment import LinkAnchor, SolverLinkGroup, group_links_b
 from genesis.engine.state_change import ChangeLog, StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
 from genesis.repr_base import RBC
-from genesis.utils.misc import (
-    BatchedMixin,
-    BuildableMixin,
-    assign_indexed_tensor,
-    broadcast_tensor,
-    tensor_to_array,
-)
+from genesis.utils.misc import BatchedMixin, BuildableMixin, assign_indexed_tensor, broadcast_tensor, tensor_to_array
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
