@@ -717,16 +717,18 @@ def test_set_sol_params(n_envs, batched, tol):
     "integrator, friction_cone, iterations",
     [
         # An inexact Hessian only slows the solver down, which a limit just above what it needs turns into an error
-        (gs.integrator.implicitfast, gs.friction_cone.pyramidal, 10),
+        (gs.integrator.implicitfast, gs.friction_cone.pyramidal, 7),
         # Rounding takes the elliptic cone past the default limit when every contact lands at once
-        (gs.integrator.Euler, gs.friction_cone.elliptic, 100),
+        (gs.integrator.Euler, gs.friction_cone.elliptic, 200),
     ],
 )
 def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, show_viewer):
     DT = 0.01
     G = 9.81
     LINK_LENGTH = 0.05
+    LINK_RADIUS = 0.005
     LINK_WEIGHT = 0.01 * G
+    PLATE_WEIGHT = 10.0 * LINK_WEIGHT
     LIMIT = 0.002
     SPEED = 0.5
     JOINT_SPEED = 0.1
@@ -757,17 +759,32 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
             file=xml_path,
         ),
     )
+    # A plate lying across two chains, whose contacts couple them
+    plate = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.3, 0.02),
+            pos=(0.125, 0.1, 2.0 * LINK_RADIUS + 0.01),
+        ),
+        material=gs.materials.Rigid(
+            rho=PLATE_WEIGHT / G / (0.2 * 0.3 * 0.02),
+        ),
+    )
     scene.build(n_envs=2)
 
-    # The last joint is pushed against its limit, and another one with half its dry friction
-    limited_dof, stuck_dof = (chains.get_joint(f"limited_joint_{i}").dofs_idx_local for i in (59, 30))
-    chains.control_dofs_force(0.01, limited_dof)
+    # The last joint is pushed against its limit, which holds the one opposite to it at the other limit, and another one
+    # with half its dry friction
+    limited_dof, opposite_dof, stuck_dof = (chains.get_joint(f"limited_joint_{i}").dofs_idx_local for i in (59, 45, 30))
+    chains.control_dofs_force(0.013, limited_dof)
     chains.control_dofs_force(0.0005, stuck_dof)
     for _ in range(60):
         scene.step()
 
-    # Every capsule rests on its two ends, the ground carrying the weight of each chain
-    assert_equal(chains.get_contacts()["valid_mask"].sum(dim=-1), 2 * (chains.n_links - 1))
+    # Every capsule rests on its two ends, the ground carrying the weight of each chain and of the plate it bears
+    n_contacts, n_plate_contacts = (
+        chains.get_contacts(with_entity=entity)["valid_mask"].sum(dim=-1) for entity in (None, plate)
+    )
+    assert_equal(n_contacts - n_plate_contacts, 2 * (chains.n_links - 1))
+    assert_allclose(plate.get_links_net_contact_force()[:, 0], (0.0, 0.0, PLATE_WEIGHT), atol=5e-4)
     links_force = chains.get_links_net_contact_force()
     links_vel = chains.get_links_vel()
     chains_links_idx, bases_dof_start = {}, []
@@ -780,13 +797,15 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
         if name != "limited":
             assert_allclose(links_vel[:, links_idx_local], 0.0, atol=5e-5)
     assert_allclose(chains.get_dofs_position(limited_dof), LIMIT, atol=1e-5)
+    assert_allclose(chains.get_dofs_position(opposite_dof), -LIMIT, atol=1e-5)
     assert_allclose(chains.get_dofs_position(stuck_dof), 0.0, atol=5e-6)
     ring_end = chains.get_link("ring_59")
     ring_end_offset = gu.transform_by_quat(ring_end.get_quat().new_tensor((LINK_LENGTH, 0.0, 0.0)), ring_end.get_quat())
     assert_allclose(ring_end.get_pos() + ring_end_offset, chains.get_link("ring_0").get_pos(), atol=1e-6)
 
-    # Every chain slides as a whole, the ground slowing its center of mass down at mu * g. The edges of the pyramidal
-    # cone lift a sliding contact, which then pushes harder than the weight.
+    # Rid of the plate, every chain slides as a whole, the ground slowing its center of mass down at mu * g. The edges
+    # of the pyramidal cone lift a sliding contact, which then pushes harder than the weight.
+    plate.set_pos((0.0, 0.0, 3.0))
     chains.set_dofs_velocity(SPEED, dofs_idx_local=bases_dof_start)
     for i in range(3):
         scene.step()

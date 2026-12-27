@@ -16,7 +16,6 @@ def kernel_solve_adjoint_u(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
-    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -61,16 +60,14 @@ def kernel_solve_adjoint_u(
         is_newton and rigid_config.enable_tiled_island_seed and not rigid_config.has_scalar_seed_factor
     )
     if qd.static(is_newton):
-        solver.func_group_rows_by_island(island_state, constraint_state, rigid_info, rigid_config)
+        solver.func_group_rows_by_island(island_state, constraint_state, rigid_config)
         if qd.static(is_tiled_newton):
             solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
             solver.func_island_tiled_factor_solve_all(
                 dyn_state.dofs.acc.grad,
                 constraint_state.bw_u,
-                dyn_state,
                 island_state,
                 constraint_state,
-                dyn_info,
                 rigid_info,
                 rigid_config,
                 skip_above_cap=False,
@@ -78,7 +75,7 @@ def kernel_solve_adjoint_u(
             )
         else:
             solver.func_hessian_and_cholesky_factor_direct(
-                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, compute_envelope=True
+                island_state, constraint_state, rigid_info, rigid_config, compute_envelope=True
             )
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))

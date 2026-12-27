@@ -852,6 +852,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
         chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
         enable_tree_factor = max_chain_dofs >= chain_dofs_min and not self._requires_grad
+        enable_tree_hessian = enable_tree_factor and self._options.constraint_solver == gs.constraint_solver.Newton
 
         rigid_config = dict(
             backend=gs.backend,
@@ -871,8 +872,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_joint_limit=self._enable_joint_limit,
             box_box_detection=self._box_box_detection,
             sparse_solve=sparse_solve,
-            enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse,
+            enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse and not enable_tree_hessian,
             enable_tree_factor=enable_tree_factor,
+            enable_tree_hessian=enable_tree_hessian,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
@@ -1001,8 +1003,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     and enable_cooperative_constraint_kernels
                     and self._options.constraint_solver == gs.constraint_solver.Newton
                 )
-                enable_multiblock_island_factor = has_above_cap_newton and (
-                    self.n_envs_ <= n_gpu_units or self.n_dofs > 4 * island_tile_cap_last
+                enable_multiblock_island_factor = (
+                    has_above_cap_newton
+                    and not enable_tree_hessian
+                    and (self.n_envs_ <= n_gpu_units or self.n_dofs > 4 * island_tile_cap_last)
                 )
                 rigid_config.update(
                     enable_tiled_cholesky_mass_matrix=enable_tiled_cholesky_mass_matrix,
@@ -1025,6 +1029,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self._options.constraint_solver == gs.constraint_solver.Newton
                     and self.n_dofs > 4 * island_tile_cap_last
                     and not enable_multiblock_island_factor
+                    and not enable_tree_hessian
                 ):
                     gs.logger.warning(
                         f"The scene holds {self.n_dofs} dofs. A contact island wider than {4 * island_tile_cap_last} "
@@ -1059,6 +1064,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         rigid_config["enable_jacobi_equilibration"] = (
             not self._enable_mujoco_compatibility
             and rigid_config["solver_type"] == gs.constraint_solver.Newton
+            and not enable_tree_hessian
             and self._jacobi_mass_spread_bound() > mass_spread_threshold
         )
         self.rigid_config = RigidConfig(**rigid_config)

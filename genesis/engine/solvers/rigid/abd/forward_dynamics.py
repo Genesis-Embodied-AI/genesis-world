@@ -216,6 +216,25 @@ def func_mass_mat_force(
 
 
 @qd.func
+def func_dof_diag(
+    i_d: int,
+    i_b: int,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    implicit_damping: qd.template(),
+) -> float:
+    """Return what one dof adds to its diagonal entry of the mass matrix: its armature, and its implicit damping term if
+    requested."""
+    I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+    diag = dyn_info.dofs.armature[I_d]
+    if qd.static(implicit_damping):
+        diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+    return diag
+
+
+@qd.func
 def func_mass_mat_add_diag(
     i_d: int,
     i_b: int,
@@ -769,10 +788,8 @@ def func_factor_mass_tree_aba(
             rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         for i_d_ in range(i_d_tree_end - i_d_tree_start):
             i_d = i_d_tree_end - i_d_ - 1
-            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-            diag = dyn_info.dofs.armature[I_d]
-            if qd.static(implicit_damping or is_damping_assembled):
-                diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+            is_damped = qd.static(implicit_damping or is_damping_assembled)
+            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=is_damped)
             func_eliminate_dof(i_d, i_b, diag, dyn_state, rigid_info)
             rigid_info.mass_mat_D_inv[i_d, i_b] = 1.0 / rigid_info.dofs_aba_pivot[i_d, i_b]
 
@@ -824,14 +841,16 @@ def func_solve_tree(
     dyn_state: DynState,
     rigid_info: RigidInfo,
     has_link_force: qd.template(),
-):
+) -> float:
     """Solve for the acceleration of the dofs of one kinematic tree under given forces, once its dofs are eliminated.
 
-    It solves for out under the forces rhs, which may be the same array (see func_eliminate_dof). has_link_force selects
-    whether the links push back with the forces that dofs_link_force holds, which the solve overwrites either way.
+    It solves for out under the forces rhs, which may be the same array (see func_eliminate_dof), and returns their dot
+    product. has_link_force selects whether the links push back with the forces that dofs_link_force holds, which the
+    solve overwrites either way.
     """
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
+    force_dot_acc = gs.qd_float(0.0)
     if qd.static(not has_link_force):
         for i_d in range(i_d_start, i_d_start + n_dofs):
             rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
@@ -840,8 +859,9 @@ def func_solve_tree(
         i_l = rigid_info.dofs_link_idx[i_d]
         dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         force = rigid_info.dofs_link_force[i_d, i_b]
-        x = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
-        x = x / rigid_info.dofs_aba_pivot[i_d, i_b]
+        joint_force = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
+        x = joint_force / rigid_info.dofs_aba_pivot[i_d, i_b]
+        force_dot_acc = force_dot_acc + joint_force * x
         out[i_d, i_b] = x
         i_d_parent = rigid_info.dofs_parent_idx[i_d]
         if i_d_parent >= 0:
@@ -870,6 +890,7 @@ def func_solve_tree(
         acc[0:3] = acc[0:3] + dof_vel * x
         acc[3:6] = acc[3:6] + dof_ang * x
         rigid_info.dofs_link_acc[i_d, i_b] = acc
+    return force_dot_acc
 
 
 @qd.func

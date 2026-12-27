@@ -1096,7 +1096,8 @@ def wide_tree():
 
 def _build_chains_on_ground(model_name, n_ball_links):
     """Generate an MJCF model of three chains lying on the ground: a long one of ball joints, one of hinges with limits
-    and dry friction, and one of hinges closed into a ring by a connect equality."""
+    and dry friction, two of which a joint equality makes opposite, and one of hinges closed into a ring by a connect
+    equality."""
     LENGTH = 0.05
     RADIUS = 0.005
     mjcf = ET.Element("mujoco", model=model_name)
@@ -1105,8 +1106,8 @@ def _build_chains_on_ground(model_name, n_ball_links):
     ET.SubElement(worldbody, "geom", type="plane", size="0 0 1")
     for name, n_links, pos_y, turn, joint_kwargs in (
         ("ball", n_ball_links, 0.0, 0.0, {"type": "ball"}),
-        ("limited", 60, 0.2, 0.0, {"type": "hinge", "axis": "0 0 1", "range": "-0.002 0.002", "frictionloss": "0.001"}),
-        ("ring", 60, 0.4, 2.0 * np.pi / 60, {"type": "hinge", "axis": "0 0 1"}),
+        ("limited", 60, -0.2, 0.0, {"type": "hinge", "axis": "0 0 1", "range": "-0.002 0.002", "frictionloss": "1e-3"}),
+        ("ring", 60, 0.2, 2.0 * np.pi / 60, {"type": "hinge", "axis": "0 0 1"}),
     ):
         body = worldbody
         for i in range(n_links):
@@ -1119,6 +1120,7 @@ def _build_chains_on_ground(model_name, n_ball_links):
             ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {LENGTH} 0 0", size=f"{RADIUS}", mass="0.01")
     equality = ET.SubElement(mjcf, "equality")
     ET.SubElement(equality, "connect", body1="ring_59", body2="ring_0", anchor=f"{LENGTH} 0 0")
+    ET.SubElement(equality, "joint", joint1="limited_joint_45", joint2="limited_joint_59", polycoef="0 -1 0 0 0")
     return mjcf
 
 

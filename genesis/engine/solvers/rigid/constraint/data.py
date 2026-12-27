@@ -29,6 +29,8 @@ JACOBIAN = "jacobian"
 # The arrays CPU threads and serialized execution read env by env, in the outermost loop of every constraint kernel
 SERIAL = "serial"
 NEWTON = "newton"
+# The assembled Hessian and its Cholesky factor, which the factorization along the kinematic trees goes without
+CHOLESKY = "cholesky"
 CONE_INCREMENTAL = "cone_incremental"
 SIGNORINI = "signorini"
 CONE_FREE_REUSE = "cone_free_reuse"
@@ -70,11 +72,7 @@ class IslandSolve(Data, kind=DataKind.SCRATCH):
     # Whether the island's Cholesky factor in nt_H carries a nonzero diagonal shift, so the next incremental iteration
     # rebuilds from the unshifted Hessian instead of downdating a shifted factor (solver.py) and the adjoint solve
     # refines out the shift (backward.py).
-    is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, NEWTON))
-    # The kinematic tree along which the Hessian of the island factors, where the island holds this tree alone and each
-    # of its rows acts on a single dof or on a single link (see rows_dof_idx in ConstraintState). It is -1 for any other
-    # island, whose Hessian is assembled and factored in nt_H.
-    tree_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
+    is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, CHOLESKY))
 
 
 class ConstraintState(Data, kind=DataKind.SCRATCH):
@@ -114,12 +112,16 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
         float, shape=(DOFS, ENVS), kind=DataKind.WARM_START, labels=COOPERATIVE, invalidated_by=(StateChange.GEOMETRY,)
     )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    # The gradient of the previous iterate of the CG solver and its product with M^-1. The conjugate gradient of the
+    # Newton direction (see func_solve_island_trees in solver.py) holds the same pair for its own iterates: the gradient
+    # of the quadratic model that the direction minimizes, and its product with the inverse of the preconditioner. Its
+    # search direction is in search, like that of the CG solver, and the product of the Jacobian with it in jv.
     cg_grad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_Mgrad_prev: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
     # of the per-island factor (see func_rank_k_update_per_island), one for the factor of a single-island scene. The
     # flat index keeps the rank and the layout of the other dof vectors.
-    nt_vec: qd.Tensor = field(float, shape=(DOFS * NT_VEC_SLOTS, ENVS), labels=(COOPERATIVE, NEWTON))
+    nt_vec: qd.Tensor = field(float, shape=(DOFS * NT_VEC_SLOTS, ENVS), labels=(COOPERATIVE, CHOLESKY))
     # Cholesky factor L of the Hessian H = L @ L.T, in its lower triangle. The strictly upper triangle is undefined,
     # except under enable_cone_free_hessian_reuse: the mirror of each used slot holds the Hessian without its cone
     # blocks (M + J^T D J of the active rows), kept across the Newton iterations of a step by signed flip scatters,
@@ -127,15 +129,15 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # cone blocks, skipping the full J^T D J assembly. It aliases the scratch of the register-tiled mass factor when
     # there is one (see the constraint solver).
     # TODO: Allocate the lower triangle alone.
-    nt_H: qd.Tensor = field(float, shape=(ENVS, DOFS, DOFS), labels=NEWTON)
+    nt_H: qd.Tensor = field(float, shape=(ENVS, DOFS, DOFS), labels=CHOLESKY)
     # Jacobi scale of each dof under enable_jacobi_equilibration, s_i = 1 / sqrt(diag(M + J^T D J)_i), 1 on an empty
     # diagonal, refreshed before every rebuild (see func_hessian_direct_per_island). The assembly writes H scaled, nt_H
     # holds the factor of S H S, the update vectors are scaled when built, and the batch solve scales grad and Mgrad, so
     # Mgrad = H^-1 grad exactly. The unit diagonal keeps the mixed units of the Hessian within float32 conditioning at
     # any geometry scale and makes the EPS pivot floor relative.
-    nt_jacobi: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, NEWTON))
+    nt_jacobi: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, CHOLESKY))
     # The rows whose active state changed, which the incremental Cholesky update iterates over
-    incr_changed_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NEWTON))
+    incr_changed_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, CHOLESKY))
     n_incr_changed: qd.Tensor = field(int, shape=(ENVS,))
     is_active: qd.Tensor = field(bool, shape=(ROWS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     was_active: qd.Tensor = field(bool, shape=(ROWS, ENVS), labels=(COOPERATIVE, NEWTON))
@@ -184,7 +186,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     noslip_islands_n_colors: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_blocks_n_colors: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
-    has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
+    has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=CHOLESKY)
     island: IslandSolve
     # Multi-block above-cap Cholesky graph cursor (see _kernel_solve_above_cap_graph in solver_breakdown.py): whether
     # another (wave, tile column) step remains (ndarray for graph.do_while), next unscanned worklist index, current
@@ -198,7 +200,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # The two links that each row acts on, under enable_tree_hessian: rows_dof_idx holds the last dof on the chain of
     # each of them, -1 for none, and rows_force the force of the row on it about the origin of the link of that dof,
     # linear part first. A row acting on dofs instead, a joint limit for instance, holds neither. The solve then goes
-    # through the forces and accelerations of the links instead of qfrc_constraint, Ma and mv, whatever the
-    # factorization of the Hessian (see dofs_link_acc in RigidInfo).
+    # through the forces and accelerations of the links instead of qfrc_constraint, Ma and mv (see dofs_link_acc in
+    # RigidInfo).
     rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
     rows_force: qd.Tensor = field((float, (2, 6)), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))

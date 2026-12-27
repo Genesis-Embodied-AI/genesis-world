@@ -140,6 +140,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     ls_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     ls_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
+    # The residual at which the conjugate gradient of a Newton direction stops, relative to the initial one in the norm
+    # of the preconditioner (see func_solve_island_trees in constraint/solver.py)
+    pcg_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     noslip_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     noslip_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     impratio: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
@@ -622,9 +625,12 @@ class RigidConfig(Config):
     prefer_decomposed_solver: int = -1
     # Whether the Hessian without its cone blocks persists in the mirror slots of nt_H (see nt_H in ConstraintState)
     enable_cone_free_hessian_reuse: bool = False
-    # Whether the mass matrix, and the Newton Hessian of every island its rows allow, factor along the kinematic trees
-    # (see dofs_aba_inertia_sqrt in RigidInfo and tree_idx in IslandSolve). See its resolution in the rigid solver.
+    # Whether the mass matrix and the Newton Hessian factor along the kinematic trees (see dofs_aba_inertia_sqrt in
+    # RigidInfo and func_solve_island_trees in constraint/solver.py). See its resolution in the rigid solver.
     enable_tree_factor: bool = False
+    # Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in RigidInfo),
+    # its Hessian factoring along the kinematic trees instead of being assembled. It requires enable_tree_factor.
+    enable_tree_hessian: bool = False
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.
     enable_torsional_friction: bool = False
@@ -718,13 +724,6 @@ class RigidConfig(Config):
         return self.enable_cooperative_constraint_kernels and self.is_mass_matrix_in_shared
 
     @property
-    def enable_tree_hessian(self) -> bool:
-        """Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in
-        RigidInfo), and the Hessian of an island holding a single tree factors along it (see tree_idx in IslandSolve).
-        """
-        return self.enable_tree_factor and self.solver_type == gs.constraint_solver.Newton
-
-    @property
     def has_per_env_solve_seed(self) -> bool:
         """Whether kernel_solve_init seeds the Newton factor, the gradient and the convergence test one env per thread.
 
@@ -791,6 +790,7 @@ class RigidData(Data):
                 tolerance=options.tolerance,
                 ls_iterations=options.ls_iterations,
                 ls_tolerance=options.ls_tolerance,
+                pcg_tolerance=1e-1,
                 noslip_iterations=options.noslip_iterations,
                 noslip_tolerance=options.noslip_tolerance,
                 impratio=options.impratio,

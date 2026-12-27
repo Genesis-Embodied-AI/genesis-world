@@ -1084,7 +1084,7 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
         assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
 
 
-@pytest.mark.slow  # ~250s
+@pytest.mark.slow  # ~80s
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["long_branched_chain", "wide_tree"])
 def test_mass_mat(xml_path, show_viewer, tol):

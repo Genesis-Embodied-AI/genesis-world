@@ -2,7 +2,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.data import IslandState, RigidInfo
+from genesis.engine.solvers.rigid.data import IslandState
 
 from .data import ConstraintState
 
@@ -40,17 +40,6 @@ def func_append_factor_worklist_per_island(
 
 
 @qd.func
-def func_is_tree_island(
-    i_island: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
-) -> bool:
-    """Whether the Hessian of one island factors along a kinematic tree (see tree_idx in constraint/data.py)."""
-    is_tree = False
-    if qd.static(rigid_config.enable_tree_hessian):
-        is_tree = constraint_state.island.tree_idx[i_island, i_b] >= 0
-    return is_tree
-
-
-@qd.func
 def func_row_island(i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState):
     """Return the island of a constraint row, -1 for a row whose support holds no dof.
 
@@ -66,12 +55,7 @@ def func_row_island(i_row: int, i_b: int, island_state: IslandState, constraint_
 
 @qd.func
 def func_group_rows_by_island_per_env(
-    i_b: int,
-    tid: int,
-    island_state: IslandState,
-    constraint_state: ConstraintState,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
+    i_b: int, tid: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Group the rows of one env by island with the lanes of its block, and start every island iterating.
 
@@ -156,11 +140,8 @@ def func_group_rows_by_island_per_env(
 
     # In a constrained environment every awake island needs a factor, even a free island whose forward solve
     # stops at the seed, since its adjoint still needs the mass block. Group them by size for the tiled factor.
-    # Hibernated islands, islands factored along their kinematic tree and environments without rows stay off the
-    # lists. In the latter the adjoint reuses the mass factor directly (see kernel_solve_adjoint_u). Finding the tree
-    # of an island reads its rows, which the lanes have to list first.
-    if qd.static(rigid_config.enable_tree_hessian and N_LANES > 1):
-        qd.simt.block.sync()
+    # Hibernated islands and environments without rows stay off the lists. In the latter the adjoint reuses the mass
+    # factor directly (see kernel_solve_adjoint_u). The factorization along the kinematic trees reads no list.
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
         if i_island < n_islands:
@@ -168,23 +149,14 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.use_hibernation):
                 is_awake = is_awake and island_state.is_hibernated[i_island, i_b] == 0
             constraint_state.island.is_improved[i_island, i_b] = is_awake
-            if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            if qd.static(
+                rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_tree_hessian
+            ):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
-            if qd.static(rigid_config.enable_tree_hessian):
-                # The island must hold a whole tree, and none of its rows may couple two links or several dofs
-                i_d = island_state.dofs_idx[island_state.dof_slices.start[i_island, i_b], i_b]
-                i_l = rigid_info.dofs_link_idx[i_d]
-                i_t = rigid_info.links_tree_idx[i_l]
-                if rigid_info.trees_n_dofs[i_t] != island_state.dof_slices.n_items[i_island, i_b]:
-                    i_t = -1
-                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-                for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
-                    i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
-                    links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
-                    n_links = qd.cast(links_dof_idx[0] >= 0, gs.qd_int) + qd.cast(links_dof_idx[1] >= 0, gs.qd_int)
-                    if n_links == 2 or (n_links == 0 and constraint_state.jac_n_dofs[i_row, i_b] > 1):
-                        i_t = -1
-                constraint_state.island.tree_idx[i_island, i_b] = i_t
-            if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
-                if is_awake and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+            if qd.static(
+                rigid_config.enable_tiled_island_seed
+                and not rigid_config.is_single_island
+                and not rigid_config.enable_tree_hessian
+            ):
+                if is_awake:
                     func_append_factor_worklist_per_island(i_b, i_island, island_state, constraint_state, rigid_config)
