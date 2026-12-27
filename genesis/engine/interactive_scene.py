@@ -4,10 +4,8 @@ from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
 import genesis as gs
-from genesis.engine.entities.rigid_entity.description import KinematicEntityDescription
+from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -365,47 +363,15 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
-                entities_desc = {entity.name: entity.desc for entity in scene.entities}
+                entities = {entity.name: entity for entity in scene.entities}
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:
-                        # The anchor holds the index of the link, which an edit of the entity may give to another link.
-                        # A link whose name is unique is told apart by its name. For any other link, the morphs must be
-                        # the same up to their pose and scale, which give no link another index.
-                        entity_name = attachment.anchor.entity_name
-                        entity_desc, entity_desc_prev = entities_desc.get(entity_name), entities_desc_prev[entity_name]
-                        links, links_prev = (
-                            [(link.name, link.parent_idx, link.is_aligned) for link in desc.links]
-                            if isinstance(desc, KinematicEntityDescription)
-                            else None
-                            for desc in (entity_desc, entity_desc_prev)
-                        )
-                        is_same_link = links == links_prev
-                        links_name = [link.name for link in entity_desc_prev.links]
-                        if is_same_link and links_name.count(links_name[attachment.anchor.link_idx_local]) > 1:
-                            exclude = {"pos", "quat", "euler", "scale"}
-                            is_same_link = len(entity_desc.spec.morphs) == len(entity_desc_prev.spec.morphs) and all(
-                                morph is morph_prev
-                                or (
-                                    type(morph) is type(morph_prev)
-                                    and all(
-                                        np.array_equal(v, v_prev)
-                                        if isinstance(v, np.ndarray) or isinstance(v_prev, np.ndarray)
-                                        else v == v_prev
-                                        for v, v_prev in zip(
-                                            morph.model_dump(exclude=exclude).values(),
-                                            morph_prev.model_dump(exclude=exclude).values(),
-                                        )
-                                    )
-                                )
-                                for morph, morph_prev in zip(entity_desc.spec.morphs, entity_desc_prev.spec.morphs)
-                            )
-                        if not is_same_link:
+                        anchor, entity = attachment.anchor, entities.get(attachment.anchor.entity_name)
+                        if not isinstance(entity, KinematicEntity) or anchor.link_idx_local >= entity.n_links:
                             gs.logger.warning(
-                                f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "
-                                f"detached, since the edited entity '{entity_name}' may not have its link any more. "
-                                "It now stands where its options place it in the world. Attach it again with "
-                                "'link.attach_light'."
+                                f"The light at index {len(scene.lights)} is detached, since the rebuilt scene does not "
+                                f"have its link in entity '{anchor.entity_name}'."
                             )
                             attachment = None
                     light = scene._lights.add(dataclasses.replace(light_desc, attachment=attachment))

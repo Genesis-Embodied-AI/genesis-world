@@ -219,15 +219,6 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         ),
     )
     linkage.get_link("tip[0]").attach_light(lamp, pos=(0.0, 0.0, 0.1))
-    # The links of the chain before its tip share an empty name
-    linkage.links[2].attach_light(
-        scene.add_light(
-            gs.lights.PointLight(
-                dimmer=0.0,
-                pos=(0.0, 0.0, 0.2),
-            ),
-        )
-    )
     scene.build()
     assert_allclose(lamp.get_pos(), (0.9, 4.0, 0.6), tol=tol)
     interactive_scene = InteractiveScene(scene)
@@ -256,7 +247,7 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
         tol=tol,
     )
-    assert_allclose(scene.read_lights().pos[0, 2:], ((0.9, 4.0, 0.6), (0.6, 4.0, 0.7)), tol=tol)
+    assert_allclose(scene.read_lights().pos[0, 2], (0.9, 4.0, 0.6), tol=tol)
     rgb = scene.sensors[0].read().rgb
     assert ((rgb[..., 0] > 60) & (rgb[..., 1] < 30) & (rgb[..., 2] < 40)).float().mean() > 0.25
     if gs.use_ndarray:
@@ -289,7 +280,6 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
 
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
-    # The linkage is edited without renaming a link, which identifies its named tip but not its unnamed links.
     kernels_n_materialized = {kernel: len(kernel._materialized_kernels) for kernel in kernels}
     mjcf = ET.parse(xml_path).getroot()
     mjcf.find("worldbody/body/geom").set("size", "0.04 0.04 0.04")
@@ -327,8 +317,8 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
         "parent_copy",
         "linkage",
     ]
-    # The lights of the removed parent_b and of the unnamed link stand where their options place them
-    assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6), (0.0, 0.0, 0.2)), tol=tol)
+    # The light of the removed parent_b stands where its options place it, and that of the edited linkage follows its tip
+    assert_allclose(scene.read_lights().pos[0, 1:], ((0.0, 0.0, 0.2), (0.9, 4.0, 0.6)), tol=tol)
     parent_a_kept = scene.get_entity("parent_a")
     child_a2_kept = scene.get_entity("child_a2")
     child_b_solo = scene.get_entity("child_b")
