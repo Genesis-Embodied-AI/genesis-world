@@ -253,10 +253,6 @@ class ColliderConfig(Config):
     has_nonconvex_nonterrain: bool
     # Whether the link-pair contact pruning pass is compiled in, see its resolution in collider.py
     has_prunable_contacts: bool
-    # Whether some pair of geoms can collide without a plane, and between two capsules. The reverse of the narrow phase
-    # leaves the detections of the missing pairs out, since compiling the reverse of a detection takes seconds.
-    has_non_plane_geom_pair: bool
-    has_capsule_geom_pair: bool
     # Contacts a convex pair, a terrain pair and a nonconvex (vertex-versus-SDF) pair hold at most
     max_contacts_per_convex_pair: int
     max_contacts_per_terrain_pair: int

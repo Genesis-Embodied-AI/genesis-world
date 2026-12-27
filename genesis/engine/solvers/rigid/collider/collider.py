@@ -361,13 +361,6 @@ class Collider:
             gs.use_ndarray or self._solver._options.contact_pruning_tolerance is not None
         )
 
-        # The scenes without gradient compile the same kernels whatever their pairs, since only the reverse reads these
-        has_non_plane_geom_pair, has_capsule_geom_pair = True, True
-        if self._solver._requires_grad:
-            pairs_type = self._geoms_type[self._valid_geom_pairs]
-            has_non_plane_geom_pair = bool((pairs_type != gs.GEOM_TYPE.PLANE).all(axis=1).any())
-            has_capsule_geom_pair = bool((pairs_type == gs.GEOM_TYPE.CAPSULE).all(axis=1).any())
-
         self._nonconvex_data = self._prepare_nonconvex_data() if has_nonconvex_nonterrain else None
 
         self.collider_config = ColliderConfig(
@@ -378,8 +371,6 @@ class Collider:
             has_convex_specialization=has_convex_specialization or gs.use_ndarray,
             has_nonconvex_nonterrain=has_nonconvex_nonterrain,
             has_prunable_contacts=has_prunable_contacts,
-            has_non_plane_geom_pair=has_non_plane_geom_pair,
-            has_capsule_geom_pair=has_capsule_geom_pair,
             max_contacts_per_convex_pair=max_contacts_per_convex_pair,
             max_contacts_per_terrain_pair=max_contacts_per_terrain_pair,
             max_contacts_per_nonconvex_pair=max_contacts_per_nonconvex_pair,

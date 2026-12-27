@@ -1995,7 +1995,6 @@ def func_midpoint_free_link(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    has_offset_midpoint_link: qd.template(),
     is_backward: qd.template(),
 ):
     """Integrate the velocities of a free link over one substep with the implicit midpoint rule, so that a
@@ -2089,9 +2088,7 @@ def func_midpoint_free_link(
     tau_origin = gu.qd_transform_by_quat(tau_local, inertial_quat_inv)
 
     # A center of mass at the joint origin decouples rotation from translation
-    is_aligned = True
-    if qd.static(has_offset_midpoint_link):
-        is_aligned = func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
+    is_aligned = func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
     force = qd.Vector.zero(gs.qd_float, 3)
     com = qd.Vector.zero(gs.qd_float, 3)
@@ -2251,7 +2248,6 @@ def func_midpoint_free_links(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    has_offset_midpoint_link: qd.template(),
     is_backward: qd.template(),
 ):
     """Run the midpoint integration of every awake free link eligible for it (see func_midpoint_free_link)."""
@@ -2265,16 +2261,7 @@ def func_midpoint_free_links(
         if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
             i_l = rigid_info.trees_root_idx[i_t]
             if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
-                func_midpoint_free_link(
-                    i_l,
-                    i_b,
-                    dyn_state,
-                    dyn_info,
-                    rigid_info,
-                    rigid_config,
-                    has_offset_midpoint_link,
-                    is_backward,
-                )
+                func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
 @qd.func
@@ -2283,8 +2270,6 @@ def func_integrate(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    has_midpoint_link: qd.template(),
-    has_offset_midpoint_link: qd.template(),
     is_backward: qd.template(),
 ):
     """Integrate the velocities and positions of the awake degrees of freedom over one substep, from dofs.acc.
@@ -2293,10 +2278,6 @@ def func_integrate(
     qpos_next (see func_copy_next_to_state). It is the last pass of the substep reading the mass matrix of the sleeping
     trees, so it marks it updated (see is_hibernated_mass_mat_updated in rigid/data.py). `is_backward` selects the
     variant of the midpoint integration that autodiff reverses (see func_midpoint_free_link).
-
-    `has_midpoint_link` states whether the scene may hold a free link eligible for the midpoint integration, and
-    `has_offset_midpoint_link` whether the center of mass of such a link may sit off its joint origin. True is valid for
-    any scene. False leaves the matching code out, whose reverse dominates the compile time of this pass.
     """
     if qd.static(rigid_config.integrator != gs.integrator.approximate_implicitfast):
         func_implicit_damping(dyn_state, rigid_info, rigid_config)
@@ -2308,8 +2289,8 @@ def func_integrate(
     # Standalone free links advance with the implicit midpoint rule under the velocity-implicit integrators. It gives
     # their acceleration, from which the velocity advances as for any other DOF, while their position advances with the
     # midpoint velocity.
-    if qd.static(rigid_config.integrator != gs.integrator.Euler and has_midpoint_link):
-        func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, has_offset_midpoint_link, is_backward)
+    if qd.static(rigid_config.integrator != gs.integrator.Euler):
+        func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.vel_next))):
@@ -2342,12 +2323,11 @@ def func_integrate(
             # center of mass sits at its joint origin (see func_midpoint_free_link)
             is_midpoint_ang = False
             is_midpoint_vel = False
-            if qd.static(rigid_config.integrator != gs.integrator.Euler and has_midpoint_link):
+            if qd.static(rigid_config.integrator != gs.integrator.Euler):
                 if joint_type == gs.JOINT_TYPE.FREE:
                     if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                         is_midpoint_ang = True
-                        if qd.static(has_offset_midpoint_link):
-                            is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
+                        is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
             if joint_type == gs.JOINT_TYPE.FREE:
                 pos = qd.Vector(
@@ -2470,20 +2450,10 @@ def kernel_integrate(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    has_midpoint_link: qd.template(),
-    has_offset_midpoint_link: qd.template(),
     is_backward: qd.template(),
 ):
     """Run the integration of a substep on its own (see func_integrate)."""
-    func_integrate(
-        dyn_state,
-        dyn_info,
-        rigid_info,
-        rigid_config,
-        has_midpoint_link,
-        has_offset_midpoint_link,
-        is_backward,
-    )
+    func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
 @reversed_with(is_backward=True)

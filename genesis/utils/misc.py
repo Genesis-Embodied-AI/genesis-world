@@ -817,7 +817,7 @@ def has_display() -> bool:
         return False
 
 
-def sanitize_index_sequence(index: list | tuple | np.ndarray) -> list | tuple | np.ndarray:
+def _sanitize_index_sequence(index: list | tuple | np.ndarray) -> list | tuple | np.ndarray:
     """Give boolean sequences a mask dtype and copy reversed numpy views, which Torch cannot wrap."""
     if isinstance(index, np.ndarray):
         if index.ndim and min(index.strides) < 0:
@@ -898,7 +898,7 @@ def indices_to_mask(
                     if keepdim and not is_bool and arg.ndim == 0:
                         arg = arg[None]
             elif isinstance(arg, (list, tuple, np.ndarray)):
-                arg = sanitize_index_sequence(arg)
+                arg = _sanitize_index_sequence(arg)
                 if isinstance(arg, np.ndarray):
                     is_bool = arg.dtype == np.bool_
                     if is_bool and not boolean_mask:
@@ -997,24 +997,39 @@ def _maybe_transpose[T: (torch.Tensor, np.ndarray)](
     return array.movedim(axis, 0) if isinstance(array, torch.Tensor) else np.moveaxis(array, axis, 0)
 
 
-def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
-    if row_mask is None and col_mask is None:
-        return out
-    allow_fancy = copy is not False
-    if len(value.shape) < 2:
-        if row_mask is not None and col_mask is not None:
-            gs.raise_exception("Cannot specify both row and column masks for tensor with 1D batch.")
-        mask = indices_to_mask(
-            row_mask if col_mask is None else col_mask,
-            to_torch=to_torch,
-            keepdim=keepdim,
-            allow_fancy=allow_fancy,
-        )
-    else:
-        mask = indices_to_mask(
-            row_mask, col_mask, to_torch=to_torch, keepdim=keepdim, boolean_mask=False, allow_fancy=allow_fancy
-        )
-    return out[mask]
+def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch, is_owned):
+    mask = ()
+    if row_mask is not None or col_mask is not None:
+        allow_fancy = copy is not False
+        if len(value.shape) < 2:
+            if row_mask is not None and col_mask is not None:
+                gs.raise_exception("Cannot specify both row and column masks for tensor with 1D batch.")
+            mask = indices_to_mask(
+                row_mask if col_mask is None else col_mask,
+                to_torch=to_torch,
+                keepdim=keepdim,
+                allow_fancy=allow_fancy,
+            )
+        else:
+            mask = indices_to_mask(
+                row_mask,
+                col_mask,
+                keepdim=keepdim,
+                to_torch=to_torch,
+                boolean_mask=False,
+                allow_fancy=allow_fancy,
+                pair_rows=True,
+            )
+        out = out[mask]
+    if copy and not is_owned:
+        # Advanced indexing already copied the entries, in an arbitrary memory order. A kernel requires the copy to be
+        # contiguous, which cloning a transposed view does not ensure by default.
+        is_copied = not all([isinstance(index, (int, slice)) for index in mask])
+        if to_torch:
+            out = out.contiguous() if is_copied else out.clone(memory_format=torch.contiguous_format)
+        else:
+            out = np.ascontiguousarray(out) if is_copied else out.copy()
+    return out
 
 
 def _qd_bind_torch_view(
@@ -1070,7 +1085,8 @@ def qd_to_torch(
     Args:
         value (qd.Field | qd.Ndarray): Field or Ndarray to be converted.
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
-        col_mask (optional): Columns to extract from batch dimension after transpose if requested.
+        col_mask (optional): Columns to extract from batch dimension after transpose if requested. An index of two
+        dimensions selects one row of entries per row read (see 'pair_rows' in 'indices_to_mask').
         keepdim (bool): Whether to keep all dimensions even if masks are integers.
         transpose (bool): Whether to move the environment dimension to the front.
         copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
@@ -1082,7 +1098,8 @@ def qd_to_torch(
         return None
     # FIXME: Ideally one should detect if slicing would require a copy to avoid enforcing copy here.
     tensor = _qd_bind_torch_view(value, transpose=transpose, required=copy is False)
-    if tensor is None:
+    is_owned = tensor is None
+    if is_owned:
         if isinstance(value, qd.Tensor):
             value = value._impl
         # Transpose before slicing so advanced indexing writes a row-major result. A clone gives the autograd
@@ -1093,13 +1110,11 @@ def qd_to_torch(
         # FIXME: DLPack may return old values on Apple Metal if sync is not systematically called manually
         if gs.backend == gs.metal:
             qd.sync()
-        if copy:
-            # A copy of a transposed view is laid out contiguously, which a kernel taking it requires
-            tensor = tensor.clone(memory_format=torch.contiguous_format)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
 
-    return _apply_masks(tensor, value, row_mask, col_mask, keepdim, copy, to_torch=True)
+    out = _apply_masks(tensor, value, row_mask, col_mask, keepdim, copy, to_torch=True, is_owned=is_owned)
+    if copy and not is_owned and gs.backend == gs.metal:
+        torch.mps.synchronize()
+    return out
 
 
 def qd_to_numpy(
@@ -1116,7 +1131,8 @@ def qd_to_numpy(
     Args:
         value (qd.Field | qd.Ndarray): Field or Ndarray to be converted.
         row_mask (optional): Rows to extract from batch dimension after transpose if requested.
-        col_mask (optional): Columns to extract from batch dimension after transpose if requested.
+        col_mask (optional): Columns to extract from batch dimension after transpose if requested. An index of two
+        dimensions selects one row of entries per row read (see 'pair_rows' in 'indices_to_mask').
         keepdim (bool, optional): Whether to keep all dimensions even if masks are integers.
         transpose (bool, optional): Whether to move the environment dimension to the front.
         copy (bool, optional): Whether to enforce returning a copy no matter what. None to avoid copy if possible
@@ -1153,9 +1169,7 @@ def qd_to_numpy(
         array = _maybe_transpose(value.to_numpy(), value, transpose)
     else:
         array = views.env_first if transpose else views.native
-        if copy:
-            array = array.copy()
-    return _apply_masks(array, value, row_mask, col_mask, keepdim, copy, to_torch=False)
+    return _apply_masks(array, value, row_mask, col_mask, keepdim, copy, to_torch=False, is_owned=views is None)
 
 
 def qd_destroy_data(value: qd.Tensor | qd.Field | qd.Ndarray) -> None:
@@ -1520,7 +1534,7 @@ def sanitize_index(
         is_bool_mask = index.dtype == torch.bool
         is_negative_wrap_required = not is_bool_mask
     elif isinstance(index, (list, tuple, np.ndarray)):
-        index = sanitize_index_sequence(index)
+        index = _sanitize_index_sequence(index)
         is_bool_mask = isinstance(index, np.ndarray) and index.dtype == np.bool_
         is_negative_wrap_required = not is_bool_mask
     else:
@@ -1594,7 +1608,7 @@ def get_last_occurrence(index: torch.Tensor, axis_size: int | None = None) -> to
     return order.gather(-1, ends - 1)
 
 
-def select_entries(tensor: torch.Tensor, mask: tuple[slice | int | torch.Tensor, ...]) -> torch.Tensor:
+def read_indexed_tensor(tensor: torch.Tensor, mask: tuple[slice | int | torch.Tensor, ...]) -> torch.Tensor:
     """
     Read the entries of a tensor that a mask selects, as `tensor[mask]`, with a gradient torch computes reproducibly.
 
@@ -1663,7 +1677,7 @@ def drop_repeated_index(
         return index, tensors
     positions = positions.to(device=index.device)
     mask = (*(slice(None),) * axis, positions)
-    tensors_kept = tuple([None if tensor is None else select_entries(tensor, mask) for tensor in tensors])
+    tensors_kept = tuple([None if tensor is None else read_indexed_tensor(tensor, mask) for tensor in tensors])
     return index.index_select(-1, positions), tensors_kept
 
 
@@ -1742,7 +1756,7 @@ def broadcast_tensor(
     return tensor_
 
 
-def get_indexed_shape(tensor_shape, indices):
+def _get_indexed_shape(tensor_shape, indices):
     """Compute the resulting shape after advanced indexing without performing the operation."""
     ndim = len(tensor_shape)
 
@@ -1949,7 +1963,7 @@ def assign_indexed_tensor(
     if repeatable_axes:
         advanced_axes = [axis for axis, index in enumerate(indices) if not isinstance(index, slice)]
         if not is_value_scalar:
-            value = broadcast_tensor(value, tensor.dtype, get_indexed_shape(tensor.shape, indices), dim_names)
+            value = broadcast_tensor(value, tensor.dtype, _get_indexed_shape(tensor.shape, indices), dim_names)
         is_advanced_axes_contiguous = advanced_axes == list(range(advanced_axes[0], advanced_axes[-1] + 1))
         block_start = advanced_axes[0] if is_advanced_axes_contiguous else 0
         block_ndim = max([indices[axis].ndim for axis in repeatable_axes])
@@ -1984,5 +1998,5 @@ def assign_indexed_tensor(
         tensor[indices] = value
     except (TypeError, RuntimeError):
         # Try extended broadcasting as a fallback to avoid slowing down the hot path
-        indexed_shape = get_indexed_shape(tensor.shape, indices) if indices else tensor.shape
+        indexed_shape = _get_indexed_shape(tensor.shape, indices) if indices else tensor.shape
         tensor[indices] = broadcast_tensor(value, tensor.dtype, indexed_shape, dim_names)
