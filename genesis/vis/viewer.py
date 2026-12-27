@@ -527,6 +527,11 @@ class Viewer(BuildableMixin, RBC):
             self._step_pacer = Rate(value / self.scene.sim.dt)
 
     @property
+    def run_in_thread(self) -> bool:
+        """Whether the window is drawn from a thread of its own rather than from the thread that steps the scene."""
+        return self._pyrender_viewer.run_in_thread
+
+    @property
     def update_on_setters(self) -> bool:
         """Whether the viewer shows the changes of a setter right away (see ``ViewerOptions.update_on_setters``)."""
         return self._update_on_setters

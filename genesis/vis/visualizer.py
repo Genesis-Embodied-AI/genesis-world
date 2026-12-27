@@ -218,7 +218,10 @@ class Visualizer(BuildableMixin, RBC):
         # due, so that a loop of setters does not pay one repaint per call.
         def refresh_viewer(changes: frozenset[StateChange], **indices: IndexType | None) -> None:
             if self._viewer is not None and self._viewer.update_on_setters:
-                self._context.update()
+                # A viewer with a thread of its own draws the scene as last synced, so the last setter before an idle
+                # wait must sync it. Any other viewer syncs the scene as it draws a frame, so an earlier sync is wasted.
+                if self._viewer.run_in_thread:
+                    self._context.update()
                 self._viewer.update()
 
         # A change of appearance is no change of a solver, so it makes the renderers stale as it happens. The context of
