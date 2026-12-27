@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 class Anchor(ABC):
     """Describe what a sensor or a light is attached to, so a scene recreated from its description can re-attach it.
 
-    Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
-    the scene resolves each anchor back to its runtime object via ``resolve``.
+    Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point).
+    The scene resolves each anchor back to its runtime object via ``resolve``.
     """
 
     @abstractmethod
@@ -67,7 +67,7 @@ class SolverLinkGroup(NamedTuple):
     solver: "KinematicSolver"
     links_idx: torch.Tensor
     """The index of the link of each item among those of the solver."""
-    cols: torch.Tensor
+    items_idx: torch.Tensor
     """The index of each item among all of them."""
 
     def get_links_pose(self, envs_idx: "IndexType | None" = None) -> tuple[torch.Tensor, torch.Tensor]:
@@ -88,15 +88,15 @@ def group_links_by_solver(links: Sequence["KinematicLink | None"]) -> list[Solve
     links : Sequence[KinematicLink | None]
         The link of each item, None for an item attached to no link, which no group holds.
     """
-    solvers_cols = defaultdict(list)
+    solvers_items = defaultdict(list)
     for i, link in enumerate(links):
         if link is not None:
-            solvers_cols[link.entity.solver].append(i)
+            solvers_items[link.entity.solver].append(i)
     return [
         SolverLinkGroup(
             solver,
-            links_idx=torch.tensor([links[i].idx for i in cols], dtype=gs.tc_int, device=gs.device),
-            cols=torch.tensor(cols, dtype=gs.tc_int, device=gs.device),
+            links_idx=torch.tensor([links[i].idx for i in items_idx], dtype=gs.tc_int, device=gs.device),
+            items_idx=torch.tensor(items_idx, dtype=gs.tc_int, device=gs.device),
         )
-        for solver, cols in solvers_cols.items()
+        for solver, items_idx in solvers_items.items()
     ]

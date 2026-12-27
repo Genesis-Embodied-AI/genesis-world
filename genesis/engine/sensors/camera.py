@@ -270,7 +270,7 @@ class CameraSensorArray(KinematicSensorArrayMixin, SensorArray[OptionsT, CameraR
         links_quat = torch.zeros((n_envs_sel, self.n_sensors, 4), dtype=gs.tc_float, device=gs.device)
         links_quat[..., 0] = 1.0
         for group in self.solver_groups:
-            links_pos[:, group.cols], links_quat[:, group.cols] = group.get_links_pose(envs_idx)
+            links_pos[:, group.items_idx], links_quat[:, group.items_idx] = group.get_links_pose(envs_idx)
 
         world_pos = transform_by_trans_quat(
             offset_pos[:, sensor_sel], links_pos[:, sensor_sel], links_quat[:, sensor_sel]

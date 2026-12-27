@@ -514,11 +514,14 @@ def test_export_and_load(
 
     # A reset of every environment shows the authored appearance again, which a file then carries in full
     scene.reset()
+    assert_equal(light.get_dimmer(), 0.25)
     caplog.clear()
     with caplog.at_level("WARNING"):
         scene.export(tmp_path / f"reset{SCENE_FORMAT}")
     left_out = " ".join(record.getMessage() for record in caplog.records)
-    assert "visual vertices" not in left_out and "dynamic textures" not in left_out
+    assert (
+        "visual vertices" not in left_out and "dynamic textures" not in left_out and "light(s) changed" not in left_out
+    )
 
     # Particle, finite element and hybrid entities need substeps far below the time step of the rigid scene, so they
     # stand in a scene of their own

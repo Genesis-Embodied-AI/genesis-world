@@ -4,6 +4,8 @@ from collections.abc import Iterable
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 import genesis as gs
 from genesis.engine.entities.rigid_entity.description import KinematicEntityDescription
 from genesis.options.entities import get_entity_spec
@@ -248,7 +250,7 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
-        n_lights_changed = int(scene.get_lights().is_changed.any(dim=0).sum())
+        n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
         if n_lights_changed > 0:
             gs.logger.warning(
                 f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they "
@@ -386,11 +388,23 @@ class InteractiveScene:
                         is_same_link = links == links_prev
                         links_name = [link.name for link in entity_desc_prev.links]
                         if is_same_link and links_name.count(links_name[attachment.anchor.link_idx_local]) > 1:
-                            morphs, morphs_prev = (
-                                [morph.model_dump(exclude={"pos", "quat", "scale"}) for morph in desc.spec.morphs]
-                                for desc in (entity_desc, entity_desc_prev)
+                            exclude = {"pos", "quat", "euler", "scale"}
+                            is_same_link = len(entity_desc.spec.morphs) == len(entity_desc_prev.spec.morphs) and all(
+                                morph is morph_prev
+                                or (
+                                    type(morph) is type(morph_prev)
+                                    and all(
+                                        np.array_equal(v, v_prev)
+                                        if isinstance(v, np.ndarray) or isinstance(v_prev, np.ndarray)
+                                        else v == v_prev
+                                        for v, v_prev in zip(
+                                            morph.model_dump(exclude=exclude).values(),
+                                            morph_prev.model_dump(exclude=exclude).values(),
+                                        )
+                                    )
+                                )
+                                for morph, morph_prev in zip(entity_desc.spec.morphs, entity_desc_prev.spec.morphs)
                             )
-                            is_same_link = morphs == morphs_prev
                         if not is_same_link:
                             gs.logger.warning(
                                 f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "

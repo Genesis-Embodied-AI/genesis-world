@@ -2394,14 +2394,14 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("split_envs", [True, False])
-def test_light_per_env(split_envs, renderer, show_viewer):
+def test_light_per_env(split_envs, renderer, show_viewer, tol):
     N_ENVS = 4
     RES = 64
     CAM_HEIGHT = 4.0
     CAM_XY = 0.0 if split_envs else 0.6
     # Turns by 45 degrees around y
-    TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, 45.0, 0.0)), degrees=True)
-    TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -45.0, 0.0)), degrees=True)
+    TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, np.pi / 4, 0.0)))
+    TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -np.pi / 4, 0.0)))
 
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
@@ -2426,7 +2426,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.1),
         ),
@@ -2496,7 +2496,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     scene.build(n_envs=N_ENVS, env_spacing=(1.2, 1.2))
     rgb_init = cam.render()[0]
 
-    sun.set_color((1.0, 0.0, 0.0), envs_idx=1)
+    sun.set_color(torch.tensor((1.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device), envs_idx=1)
     sun.set_dimmer(0.0, envs_idx=[2, 3])
     sun_opposite.set_dimmer(1.0, envs_idx=slice(-1, None))
     # The spot light aims at the box from the right in environments 0 and 1, and from the left in the others. The lamp
@@ -2507,6 +2507,11 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     spot.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
     tube.set_quat([TURN_RIGHT, TURN_RIGHT, TURN_LEFT, TURN_LEFT])
     glow.set_dimmer(1.0, envs_idx=[False, False, True, False])
+    assert_allclose(sun.get_color(), ((1.0, 1.0, 1.0), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0), (1.0, 1.0, 1.0)), tol=tol)
+    assert_allclose(sun.get_color(envs_idx=1), ((1.0, 0.0, 0.0),), tol=tol)
+    assert_equal(sun.get_dimmer(envs_idx=[0, 2]), (1.0, 0.0))
+    assert_allclose(lamp.get_pos(envs_idx=slice(0, 2)), ((0.6, 0.0, 0.6), (0.4, 0.0, 0.8)), tol=tol)
+    assert_allclose(spot.get_quat(envs_idx=0), (TURN_RIGHT,), tol=tol)
     rgb = cam.render()[0]
     images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
     envs_offset = np.zeros((N_ENVS, 3)) if split_envs else scene.envs_offset - scene.envs_offset[0]
@@ -2540,6 +2545,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     for light in (sun_opposite, glow):
         light.set_dimmer(0.0)
     sun.set_dir((-1.0, 0.0, -1.0), envs_idx=1)
+    assert_allclose(sun.get_dir(envs_idx=1), ((-np.sqrt(0.5), 0.0, -np.sqrt(0.5)),), tol=tol)
     rgb = cam.render()[0]
     images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
     for i_b in (0, 2, 3):
@@ -2599,8 +2605,8 @@ def test_light_per_env(split_envs, renderer, show_viewer):
 
 @pytest.mark.required
 def test_light_attachment(show_viewer, tol):
-    TURN_RIGHT = (np.cos(np.pi / 8), 0.0, np.sin(np.pi / 8), 0.0)
-    TURN_LEFT = (np.cos(np.pi / 8), 0.0, -np.sin(np.pi / 8), 0.0)
+    TURN_RIGHT = gu.xyz_to_quat(np.array((0.0, np.pi / 4, 0.0)))
+    TURN_LEFT = gu.xyz_to_quat(np.array((0.0, -np.pi / 4, 0.0)))
 
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
@@ -2610,14 +2616,14 @@ def test_light_attachment(show_viewer, tol):
         show_viewer=show_viewer,
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             pos=(0.0, 0.0, 0.1),
             size=(0.2, 0.2, 0.2),
         ),
     )
     # A fixed link whose own frame is turned with respect to the pose of its entity
     post = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             pos=(1.0, 0.0, 0.1),
             offset_quat=TURN_RIGHT,
             fixed=True,

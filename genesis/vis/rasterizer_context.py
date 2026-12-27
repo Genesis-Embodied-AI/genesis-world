@@ -306,6 +306,9 @@ class RasterizerContext(BuildableMixin):
     def destroy(self):
         self._is_built = False
         self._trackers.clear()
+        self._lights_node.clear()
+        self._lights_tracker.clear()
+        self._get_lights = None
         for shape in tuple(self._shapes_nodes):
             self._remove_shape_nodes(shape)
         for node in self.frustum_nodes.values():
@@ -1182,7 +1185,9 @@ class RasterizerContext(BuildableMixin):
                 light = pyrender.AreaLight(*values, shape_type, dimensions, options.shape.area, options.range)
             light.enable_shadows = options.enable_shadows
             self._lights_node.append(self.add_node(light))
-            self._lights_tracker.append(changelog.track(StateChange.VISUAL))
+            tracker = changelog.track(StateChange.VISUAL)
+            tracker.pull()
+            self._lights_tracker.append(tracker)
 
     def _get_lights_values(self, lights):
         """Return the color, the intensity and the pose of each light in the rendered environments."""

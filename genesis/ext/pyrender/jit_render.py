@@ -653,18 +653,16 @@ class JITRenderer:
         # of each environment, and the grid pass adds the offset of the environment of each instance in the shader, so
         # that grid passes and environment passes share them.
         if self._lights_texels_revision != scene.lights_revision:
-            poses_gap = [np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes]
+            poses_gap = {node: np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes}
             # The map of a directional light spans the bounds of the whole grid, so that it depends on the direction
             # alone. That of a positioned light spans the surroundings of the light in one environment.
             self._lights_envs_is_shadow_shared = [
-                (gap[:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL) & isinstance(node.light, DirectionalLight)
-                for node, gap in zip(light_nodes, poses_gap)
-                if node in shadowed_nodes
+                (poses_gap[node][:, :3, 2].max(axis=-1) <= SHARED_DIRECTION_TOL)
+                & isinstance(node.light, DirectionalLight)
+                for node in shadowed_nodes
             ]
-            is_pose_shared = not any(gap.any() for gap in poses_gap)
-            self._is_shadows_pose_shared = not any(
-                gap.any() for node, gap in zip(light_nodes, poses_gap) if node in shadowed_nodes
-            )
+            is_pose_shared = not any(gap.any() for gap in poses_gap.values())
+            self._is_shadows_pose_shared = not any(poses_gap[node].any() for node in shadowed_nodes)
 
             # The kind of each light casting shadows, the slot of its shadow maps in the array of its kind, and the
             # number of slots of each kind. The arrays share the texture units of every driver with the material
