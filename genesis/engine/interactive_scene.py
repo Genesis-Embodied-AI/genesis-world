@@ -242,7 +242,7 @@ class InteractiveScene:
         ]
 
         lights_desc = scene.desc.lights
-        n_lights_changed = int(scene._lights.data.is_changed.any(dim=0).sum())
+        n_lights_changed = int(scene.get_lights().is_changed.any(dim=0).sum())
         if n_lights_changed > 0:
             gs.logger.warning(
                 f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they were "
@@ -254,6 +254,14 @@ class InteractiveScene:
         }
         # The scene options take part in resolving a description, so new ones leave none of the previous ones valid
         entities_desc_prev = {entity.name: entity.desc for entity in scene.entities}
+        # The entities built again from the very same morphs, whose links keep their indices
+        entities_with_same_links = {
+            name
+            for name, spec in entities_spec.items()
+            if name in entities_desc_prev
+            and len(spec.morphs) == len(entities_desc_prev[name].spec.morphs)
+            and all(morph is prev for morph, prev in zip(spec.morphs, entities_desc_prev[name].spec.morphs))
+        }
         # The fields compared by identity, and the name, which the entity records into its spec. The other fields
         # compare with what was given explicitly, since a patch field given as None differs from unset.
         objects_fields = {"morph", "material", "surface", "name"}
@@ -266,8 +274,7 @@ class InteractiveScene:
                     continue
                 spec_prev = entities_desc_prev[name].spec
                 is_unchanged_spec = spec is spec_prev or (
-                    len(spec.morphs) == len(spec_prev.morphs)
-                    and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
+                    name in entities_with_same_links
                     and spec.material is spec_prev.material
                     and spec.surface is spec_prev.surface
                     and spec.model_dump(exclude=objects_fields, exclude_unset=True)
@@ -366,7 +373,9 @@ class InteractiveScene:
                     attachment = light_desc.attachment
                     if attachment is not None:
                         try:
-                            attachment.resolve(scene)
+                            entity_name = attachment.resolve(scene).entity.name
+                            if attachment.is_by_index and entity_name not in entities_with_same_links:
+                                gs.raise_exception("Other links share the name of the link, and its entity was edited.")
                         except gs.GenesisException as e:
                             gs.logger.warning(
                                 f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "

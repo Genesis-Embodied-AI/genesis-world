@@ -40,8 +40,8 @@ class LightAttachment:
     """The position in the frame of the link, which a directional light leaves unused."""
     quat: np.ndarray
     """The orientation in the frame of the link (see 'Lights.quat')."""
-    links_name: tuple[str, ...] | None = None
-    """The names of the links of the entity where 'link' selects by index, None where it selects by name."""
+    is_by_index: bool = False
+    """Whether 'link' selects by index among the links of the entity, which an edit of the entity may renumber."""
 
     def resolve(self, scene: "Scene") -> "KinematicLink":
         """Return the link of a scene that this description selects."""
@@ -49,9 +49,6 @@ class LightAttachment:
             links = self.link.resolve()
         if len(links) != 1:
             gs.raise_exception(f"Expected one link to attach the light to, but {len(links)} match its selector.")
-        # The index may stand for another link once the links of the entity changed
-        if self.links_name is not None and tuple(link.name for link in links[0].entity.links) != self.links_name:
-            gs.raise_exception("The links of the entity changed, and the light was attached to one of a shared name.")
         return links[0]
 
 
@@ -74,7 +71,10 @@ class Lights(NamedTuple):
     options: tuple[LightOptions, ...]
     """The options of each light, in the order the scene declares them."""
     emission: tuple[float, ...]
-    """The intensity of each light as the scene builds, before the dimmer scales it (see 'LightOptions.emission')."""
+    """
+    The intensity of each light, before the dimmer scales it (see 'LightOptions.emission'). It is fixed as the scene
+    builds, so an edit of 'options' made later leaves it alone.
+    """
     color: torch.Tensor
     """The color of each light in each environment, in linear RGB."""
     dimmer: torch.Tensor
@@ -93,8 +93,9 @@ class Lights(NamedTuple):
     """
     is_changed: torch.Tensor
     """
-    Whether each light differs from the build in each environment, because it was given a value or another link. A reset
-    of the environment clears it, unless the light is still on another link. The motion of a link leaves it alone.
+    Whether each light was given a value, attached or detached since the build in each environment. A reset of the
+    environment clears it, except where the reset cannot restore the link: for a light attached since the build, or
+    attached at the build and detached since. The motion of a link leaves it alone.
     """
 
 
@@ -121,9 +122,9 @@ class LightArray(BatchedMixin):
         self._offsets_quat: torch.Tensor | None = None
         # Whether each light has a position, which a directional one lacks
         self._is_positioned: torch.Tensor | None = None
-        # The lights changed in some environment since the last reset of the whole scene. A reset skips the others.
+        # The lights that may differ from the build in some environment. A reset skips the others.
         self._lights_written: set[int] = set()
-        # The lights attached or detached since the scene was built, which a reset leaves as they are
+        # The lights attached or detached since the scene was built, whose link a reset leaves as it is
         self._lights_relinked: set[int] = set()
         # The solvers of the scene, whose links the lights may follow
         self.solvers = solvers
@@ -189,7 +190,8 @@ class LightArray(BatchedMixin):
         if isinstance(envs_idx, (list, tuple, range, np.ndarray)) or (
             isinstance(envs_idx, torch.Tensor) and envs_idx.device.type == "cpu"
         ):
-            indices = tensor_to_array(torch.as_tensor(sanitize_index_sequence(envs_idx), device="cpu"))
+            indices = envs_idx if isinstance(envs_idx, torch.Tensor) else sanitize_index_sequence(envs_idx)
+            indices = tensor_to_array(torch.as_tensor(indices, device="cpu"))
             if indices.size == 0 or indices.dtype == np.bool_:
                 return
             if not np.issubdtype(indices.dtype, np.integer):
@@ -206,7 +208,6 @@ class LightArray(BatchedMixin):
             dimmer=self.data.dimmer.clone(),
             pos=self.data.pos.clone(),
             quat=self.data.quat.clone(),
-            is_changed=self.data.is_changed.clone(),
         )
 
     def set_color(self, color: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
@@ -310,14 +311,13 @@ class LightArray(BatchedMixin):
             (data.dimmer, init_data.dimmer, lights_idx),
             (data.pos, init_data.pos, detached_lights_idx),
             (data.quat, init_data.quat, detached_lights_idx),
-            (data.is_changed, init_data.is_changed, restored_lights_idx),
         ):
             tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
+        data.is_changed[envs_idx[:, None], restored_lights_idx] = False
         for i in written_idx:
             data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_idx)
         if is_full:
             self._lights_written.difference_update(restored_idx)
-        self._invalidate()
 
 
 class Light(BuildableMixin, RBC):
@@ -334,7 +334,7 @@ class Light(BuildableMixin, RBC):
         # A copy, so that the options may serve another light once edited. Constructing it resolves the edits they went
         # through since their own construction, such as an intensity given without its unit.
         options = type(desc.options)(**dict(desc.options.model_copy(deep=True)))
-        _check_radiance(options.emission, np.array(options.dimmer))
+        _check_radiance(options.emission, np.array(options.dimmer, dtype=gs.np_float))
         self._desc = LightDescription(options, desc.attachment)
 
     @property
@@ -344,7 +344,7 @@ class Light(BuildableMixin, RBC):
 
     @property
     def options(self) -> LightOptions:
-        """The options the light is declared with, which a built light no longer reads."""
+        """The options the light is declared with. Edit them before the scene builds, and call the setters afterward."""
         return self._desc.options
 
     @property
@@ -492,13 +492,13 @@ class Light(BuildableMixin, RBC):
                 )
             # Select the link by name rather than by index where its entity gives the name to no other link, since the
             # name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
-            links_name = tuple(other.name for other in link.entity.links)
-            if links_name.count(link.name) == 1:
-                selector, links_name = gs.indices.Link.named(glob.escape(link.name)), None
-            else:
+            is_by_index = [other.name for other in link.entity.links].count(link.name) > 1
+            if is_by_index:
                 selector = gs.indices.Link.at(link.idx_local)
+            else:
+                selector = gs.indices.Link.named(glob.escape(link.name))
             selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
-            self._desc.attachment = LightAttachment(selector, pos, quat, links_name)
+            self._desc.attachment = LightAttachment(selector, pos, quat, is_by_index)
 
     def _check_detached(self) -> None:
         if self.is_attached:
@@ -624,8 +624,7 @@ def _sanitize_vectors(values: "FArrayType", size: int, name: str, *, is_directio
     values = np.array(tensor_to_array(values, dtype=gs.np_float))
     if values.ndim not in (1, 2) or values.shape[-1] != size or not (np.abs(values) <= FLOAT32_MAX).all():
         gs.raise_exception(
-            f"'{name}' must have shape ({size},) or (len(envs_idx), {size}). Each number must be finite in single "
-            f"precision. Got {values.tolist()}."
+            f"'{name}' takes vectors of {size} numbers, each finite in single precision. Got {values.tolist()}."
         )
     if is_direction:
         values_max = np.abs(values).max(axis=-1, keepdims=True)

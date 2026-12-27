@@ -2318,10 +2318,9 @@ class Scene(BuildableMixin, RBC):
     def lights(self) -> list[Light]:
         """All the lights in the scene.
 
-        They include those of ``VisOptions.lights`` and, once the scene is built, the default light of a scene without
-        any light of its own. ``VisOptions(lights=[])`` asks for a scene without the default light. The lights that
-        ``scene.add_light`` adds for the BatchRenderer alone, given their ``pos`` and ``dir``, are left out. The values
-        of the lights are read all at once with ``scene.get_lights()``.
+        Once the scene is built, they include the default light of a scene without any light of its own. A light of
+        ``dimmer=0.0`` alone makes a scene without any. The values of the lights are read all at once with
+        ``scene.get_lights()``.
         """
         return self._lights.lights
 

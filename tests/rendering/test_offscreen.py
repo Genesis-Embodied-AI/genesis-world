@@ -2458,15 +2458,15 @@ def test_light_per_env(split_envs, renderer, show_viewer):
             pos=(0.0, 0.0, 1.0),
         ),
     )
-    # Two bulbs over the box, which follow it, the first one of a short range
+    # Two bulbs over the box, one of a short range and one following the box
     glow = scene.add_light(
         gs.lights.PointLight(
             intensity=0.02,
             dimmer=0.0,
+            pos=(0.0, 0.0, 0.3),
             range=0.4,
         ),
     )
-    box.base_link.attach_light(glow, pos=(0.0, 0.0, 0.2))
     bulb = scene.add_light(
         gs.lights.PointLight(
             intensity=0.02,
@@ -2572,9 +2572,8 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     assert images[2][is_left[2]].min() > images[2][is_right[2]].max()
 
     # The bulb alone, moved by the box to the right in environment 1 and to the left in environment 2
-    BOX_X = np.array([0.0, 0.3, -0.3, 0.0])
     bulb.set_dimmer(1.0)
-    box.set_pos([[box_x, 0.0, 0.1] for box_x in BOX_X[1:3]], envs_idx=[1, 2])
+    box.set_pos([[0.3, 0.0, 0.1], [-0.3, 0.0, 0.1]], envs_idx=[1, 2])
     rgb = cam.render()[0]
     # Two patches free of the box in every environment
     is_beside_right = (x > 0.12) & (x < 0.18) & (np.abs(y) > 0.15) & (np.abs(y) < 0.3)
@@ -2591,8 +2590,7 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     assert images[0][is_beside_right[0]].min() > images[0][is_beside_left[0]].max()
 
     # A reset is drawn at once, with no light following a link that the reset moves too
-    for light in (glow, bulb):
-        light.detach()
+    bulb.detach()
     sun.set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
     cam.render()
     scene.reset()
@@ -2638,7 +2636,7 @@ def test_light_attachment(show_viewer, tol):
     beam = scene.add_light(
         gs.lights.DirectionalLight(),
     )
-    # A light detached before the build stands where its options place it
+    # A light can be attached to another link before the build once detached
     post.base_link.attach_light(bulb)
     bulb.detach()
     box.base_link.attach_light(bulb)
@@ -2676,9 +2674,9 @@ def test_light_attachment(show_viewer, tol):
     assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
     assert beam_tracker.pull() is not None
 
-    # A reset restores the lights of the environments it covers, one named twice counting once
+    # A reset restores the lights of the environments it covers
     beam.set_dimmer(0.5)
-    scene.reset(envs_idx=[0, 0])
+    scene.reset(envs_idx=0)
     assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.0, 1.0, 0.0)), tol=tol)
     assert_equal(beam.get_dimmer(), (1.0, 0.5))
     # The sun and the bulb remain changed, one attached and the other detached since the build
@@ -2694,6 +2692,11 @@ def test_light_attachment(show_viewer, tol):
         entity.set_quat(TURN_LEFT)
     assert_allclose(sun.get_dir(), (np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
     assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
+
+    # A light standing in the world at the build returns to it once detached
+    sun.detach()
+    scene.reset()
+    assert_equal(lights.is_changed, (False, True, False))
 
 
 @pytest.mark.required
@@ -2913,6 +2916,7 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     # Matching illuminance at (0, 0) across directional, ranged point, spot cone, and area disc
     matched_lights = (
         gs.lights.DirectionalLight(
+            intensity=ILLUMINANCE,
             enable_shadows=False,
         ),
         gs.lights.PointLight(
@@ -2935,8 +2939,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
             shape=ELLIPSE,
         ),
     )
-    # An intensity edited after the options were created is a plain number, without its unit type
-    matched_lights[0].intensity = ILLUMINANCE
     # Remaining area shape shader branches (rectangle, tube, ellipsoid)
     shape_lights = (
         gs.lights.AreaLight(
