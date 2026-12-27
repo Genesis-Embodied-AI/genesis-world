@@ -245,8 +245,8 @@ class InteractiveScene:
         n_lights_changed = int(scene.get_lights().is_changed.any(dim=0).sum())
         if n_lights_changed > 0:
             gs.logger.warning(
-                f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they were "
-                "at the build."
+                f"{n_lights_changed} light(s) changed since the scene was built. The rebuild restores them as they "
+                "were at the build."
             )
         entities_spec = {
             name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
