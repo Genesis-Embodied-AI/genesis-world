@@ -14,7 +14,7 @@ import typing_extensions
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.attachment import SensorAnchor, group_links_by_solver
+from genesis.engine.attachment import Anchor, group_links_by_solver
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
@@ -823,12 +823,12 @@ class SharedSensorContext(ABC):
 class SensorDescription:
     """Describe one sensor as it was added to a scene: its options and what it is attached to.
 
-    ``anchor`` is None for a static sensor, or a ``SensorAnchor`` describing the entity, link, or other scene target
+    ``anchor`` is None for a static sensor, or an ``Anchor`` describing the entity, link, or other scene target
     the sensor is attached to.
     """
 
     options: SensorOptions
-    anchor: SensorAnchor | None = None
+    anchor: Anchor | None = None
 
 
 OptionsT = TypeVar("OptionsT", bound="SensorOptions")
@@ -903,7 +903,7 @@ class Sensor(BuildableMixin, RBC, Generic[OptionsT, ArrayT]):
         self._idx_local: int = self._array.n_sensors
         self._desc: SensorDescription = SensorDescription(
             options=self._options,
-            anchor=SensorAnchor.from_target(anchor),
+            anchor=Anchor.from_target(anchor),
         )
 
     @property

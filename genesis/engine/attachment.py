@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class SensorAnchor(ABC):
+class Anchor(ABC):
     """Describe what a sensor or a light is attached to, so a scene recreated from its description can re-attach it.
 
     Subclass this to describe a new attachment target (such as a joint, a deformable vertex, or a surface point);
@@ -31,8 +31,8 @@ class SensorAnchor(ABC):
         """Return the runtime anchor object in ``scene`` that this description names."""
 
     @staticmethod
-    def from_target(anchor: "Entity | KinematicLink | None") -> "SensorAnchor | None":
-        """Build the serializable ``SensorAnchor`` for a runtime anchor target."""
+    def from_target(anchor: "Entity | KinematicLink | None") -> "Anchor | None":
+        """Build the serializable ``Anchor`` for a runtime anchor target."""
         if anchor is None:
             return None
         if isinstance(anchor, Entity):
@@ -41,7 +41,7 @@ class SensorAnchor(ABC):
 
 
 @dataclass
-class EntityAnchor(SensorAnchor):
+class EntityAnchor(Anchor):
     """Attach a sensor to an entity as a whole, identified by its scene name."""
 
     entity_name: str
@@ -51,7 +51,7 @@ class EntityAnchor(SensorAnchor):
 
 
 @dataclass
-class LinkAnchor(SensorAnchor):
+class LinkAnchor(Anchor):
     """Attach a sensor or a light to one link of a kinematic entity, identified by entity name and local link index."""
 
     entity_name: str
