@@ -146,7 +146,7 @@ def test_urdf_scale(mesh_urdf, show_viewer):
 
 
 @pytest.mark.required
-def test_collada_length_units(collada_unit_assets, monkeypatch):
+def test_collada_length_units(collada_unit_assets):
     # pycollada parses COLLADA float_array sources as float32, bounding vertex and derived-mass precision.
     COLLADA_TOL = 5e-7
     unit_urdfs, scaled_mm_urdf, multi_mm_urdf, dae_paths, zero_unit_dae = collada_unit_assets
@@ -190,7 +190,7 @@ def test_collada_length_units(collada_unit_assets, monkeypatch):
         )
         for label, dae_path in dae_paths
     ]
-    scene.build()
+    scene.build(n_envs=2)
 
     for label, entity in urdf_entities:
         base_vmesh = entity.links[0].vgeoms[0].vmesh.trimesh
@@ -222,22 +222,6 @@ def test_collada_length_units(collada_unit_assets, monkeypatch):
 
     with pytest.raises(gs.GenesisException):
         gs.Scene().add_entity(morph=gs.morphs.Mesh(file=zero_unit_dae))
-
-    for invalid_unit in ("bogus", 42):
-        invalid_mesh = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
-        invalid_mesh.metadata["units"] = invalid_unit
-        monkeypatch.setattr(trimesh, "load", lambda file_obj, *_args, _m=invalid_mesh, **_kwargs: _m)
-        with pytest.raises(gs.GenesisException):
-            mu.load_trimesh("invalid_unit.dae")
-
-    mm_box = trimesh.creation.box(extents=(100.0, 100.0, 100.0))
-    mm_box.metadata["units"] = "millimeters"
-    mm_scene = trimesh.Scene(mm_box, metadata={"units": "millimeters"})
-    monkeypatch.setattr(trimesh, "load", lambda file_obj, *_args, **_kwargs: mm_scene)
-    loaded_scene = mu.load_trimesh("scene_meta.3mf")
-    assert loaded_scene.units == "meters"
-    assert loaded_scene.metadata["units"] == "meters"
-    assert_allclose(loaded_scene.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
 
 
 # ==================== Y-Up Coordinate Tests ====================

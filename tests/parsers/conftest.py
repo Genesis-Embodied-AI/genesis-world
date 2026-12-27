@@ -798,6 +798,8 @@ def collada_unit_assets(asset_tmp_path):
         ("meter", 0.05, "meter", 1.0, False),
         ("millimeter", 50.0, "millimeter", 0.001, False),
         ("inch", 0.05 / 0.0254, "inch", 0.0254, False),
+        ("custom_meter", 0.05, "model_unit", 1.0, False),
+        ("mismatched_label", 5.0, "millimeter", 0.01, False),
         ("default", 0.05, None, None, False),
         ("multi_mm", 50.0, "millimeter", 0.001, True),
         ("zero", 0.05, "zero", 0.0, False),
@@ -864,7 +866,7 @@ def collada_unit_assets(asset_tmp_path):
         ET.ElementTree(root).write(file_path, encoding="utf-8", xml_declaration=True)
         dae_by_label[label] = str(file_path)
 
-    unit_labels = ("meter", "millimeter", "inch", "default")
+    unit_labels = ("meter", "millimeter", "inch", "custom_meter", "mismatched_label", "default")
     urdf_specs = (
         *((label, dae_by_label[label], None, True, False) for label in unit_labels),
         ("scaled_mm", dae_by_label["millimeter"], "2 3 4", False, True),
