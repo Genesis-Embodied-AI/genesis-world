@@ -1,0 +1,19 @@
+tests/core/test_utils.py
+  s_23ced90819a1d1::t_30c988da26cd34 738
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4b6a9d1061e791706f2f25c8f2144159ed1448fc",
+  "prompts": {},
+  "sessions": {
+    "s_23ced90819a1d1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77ca73b0-d802-439e-b8c9-60731f18f3d8",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
