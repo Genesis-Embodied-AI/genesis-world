@@ -2961,11 +2961,11 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
             outer_angle=89.0,
         ),
         gs.lights.AreaLight(
-            intensity=20.0,
+            intensity=320.0,
             pos=SHADOW_POS,
             quat=SHADOW_QUAT,
             shape=gs.lights.Disc(
-                radii=0.2,
+                radii=0.05,
             ),
         ),
         gs.lights.PointLight(
