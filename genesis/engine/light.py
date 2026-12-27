@@ -178,9 +178,13 @@ class LightArray(BatchedMixin):
         self._set_field(dimmer, self.data.dimmer, light_idx, envs_idx)
 
     def set_pos(self, pos: torch.Tensor, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        if self.links[light_idx] is not None:
+            gs.raise_exception("The pose of a light attached to a link follows the link. Call 'light.detach()' first.")
         self._set_field(pos, self.data.pos, light_idx, envs_idx)
 
     def set_quat(self, quat: torch.Tensor, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
+        if self.links[light_idx] is not None:
+            gs.raise_exception("The pose of a light attached to a link follows the link. Call 'light.detach()' first.")
         self._set_field(quat, self.data.quat, light_idx, envs_idx)
 
     def _set_field(
@@ -376,7 +380,6 @@ class Light(BuildableMixin, RBC):
         """
         if isinstance(self.options, DirectionalLight):
             gs.raise_exception("A directional light has no position. Orient it with 'set_dir'.")
-        self._check_detached()
         pos = _sanitize_vectors(pos, 3, "pos")
         self._array.set_pos(pos, self._idx, envs_idx)
 
@@ -395,7 +398,6 @@ class Light(BuildableMixin, RBC):
         envs_idx : None | int | array_like, optional
             The environments to set it in (see 'set_color'). Defaults to None.
         """
-        self._check_detached()
         quat = _sanitize_vectors(quat, 4, "quat", is_direction=True)
         self._array.set_quat(quat, self._idx, envs_idx)
 
@@ -415,7 +417,6 @@ class Light(BuildableMixin, RBC):
         """
         if not isinstance(self.options, DirectionalLight):
             gs.raise_exception("'set_dir' orients a directional light alone. Use 'set_quat'.")
-        self._check_detached()
         dir = _sanitize_vectors(dir, 3, "dir", is_direction=True)
         self._array.set_quat(gu.R_to_quat(gu.z_up_to_R(-dir)), self._idx, envs_idx)
 
@@ -457,10 +458,6 @@ class Light(BuildableMixin, RBC):
             pos_arr = np.array(tensor_to_array(pos, dtype=gs.np_float))
             quat_arr = np.array(tensor_to_array(quat, dtype=gs.np_float))
             self._desc.attachment = LightAttachment(LinkAnchor.from_target(link), pos_arr, quat_arr)
-
-    def _check_detached(self) -> None:
-        if self.is_attached:
-            gs.raise_exception("The pose of a light attached to a link follows the link. Call 'light.detach()' first.")
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- getters -------------------------------------
