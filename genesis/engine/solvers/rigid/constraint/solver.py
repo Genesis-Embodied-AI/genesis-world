@@ -2247,12 +2247,12 @@ def func_factor_hessian_tree(
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
     for i_d in range(i_d_start, i_d_start + n_dofs):
-        rigid_info.dofs_articulated_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+        rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
         diag = dyn_info.dofs.armature[I_d]
         if qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast):
             diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
-        rigid_info.dofs_articulated_pivot[i_d, i_b] = diag
+        rigid_info.dofs_aba_pivot[i_d, i_b] = diag
 
     nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
     ncone = nef + constraint_state.n_rows_cone[i_b]
@@ -2270,8 +2270,8 @@ def func_factor_hessian_tree(
         if i_d < 0:
             if n_rows_added == 1 and constraint_state.jac_n_dofs[i_row, i_b] == 1:
                 i_d = constraint_state.jac_dofs_idx[i_row, 0, i_b]
-                rigid_info.dofs_articulated_pivot[i_d, i_b] = (
-                    rigid_info.dofs_articulated_pivot[i_d, i_b] + efc_D * constraint_state.jac[i_row, i_d, i_b] ** 2
+                rigid_info.dofs_aba_pivot[i_d, i_b] = (
+                    rigid_info.dofs_aba_pivot[i_d, i_b] + efc_D * constraint_state.jac[i_row, i_d, i_b] ** 2
                 )
         else:
             # A row outside of the middle zone adds itself alone, as a block of one row
@@ -2285,7 +2285,7 @@ def func_factor_hessian_tree(
                         n_rows_added = CONE_DIM
                         cone_L = _func_cone_block_chol(cone.jaref, zone, N, T, cone, rigid_config, rigid_info.EPS[None])
             if n_rows_added > 0:
-                tri_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
+                tri_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
                 for j_row_ in range(n_rows_added):
                     force = qd.Vector.zero(gs.qd_float, 6)
                     for i in qd.static(range(CONE_DIM)):
@@ -2296,11 +2296,11 @@ def func_factor_hessian_tree(
                                     row_force = constraint_state.rows_force[i_row + j, i_b][i_side, k]
                                     force[k] = force[k] + cone_L_ij * row_force
                     tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, force)
-                rigid_info.dofs_articulated_sqrt[i_d, i_b] = tri_sqrt
+                rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = tri_sqrt
 
     for i_d_ in range(n_dofs):
         i_d = i_d_start + n_dofs - 1 - i_d_
-        func_eliminate_dof(i_d, i_b, rigid_info.dofs_articulated_pivot[i_d, i_b], dyn_state, rigid_info)
+        func_eliminate_dof(i_d, i_b, rigid_info.dofs_aba_pivot[i_d, i_b], dyn_state, rigid_info)
 
 
 @qd.func

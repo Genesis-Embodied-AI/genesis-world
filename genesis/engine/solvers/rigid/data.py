@@ -51,7 +51,7 @@ SPARSE_SOLVE = "sparse_solve"
 BACKWARD = "backward"
 # The arrays hibernation alone reads, such as the links of the islands and their sleeping flags
 HIBERNATION = "hibernation"
-# The arrays of the factorizations along the kinematic trees (see dofs_articulated_sqrt)
+# The arrays of the factorizations along the kinematic trees (see dofs_aba_inertia_sqrt)
 TREE_FACTOR = "tree_factor"
 
 
@@ -163,12 +163,12 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # The upper triangular factor of the articulated-body inertia of each dof: the inertia that its whole subtree
     # opposes to a motion of its link while the dofs further down move freely. The mass matrix and the Hessian are
     # factored one after the other, through this same scratch.
-    dofs_articulated_sqrt: qd.Tensor = field(
+    dofs_aba_inertia_sqrt: qd.Tensor = field(
         (float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR
     )
     # The articulated-body inertia along the motion of each dof, plus its own diagonal terms: the armature, the implicit
     # damping and, for the Hessian, the rows acting on this dof alone
-    dofs_articulated_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_aba_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The acceleration of the links that each dof stands for, computed from the root down, and the force that they
     # apply, summed from the leaves up (see func_update_gradient_per_island in constraint/solver.py)
     dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
@@ -624,7 +624,7 @@ class RigidConfig(Config):
     # Whether the Hessian without its cone blocks persists in the mirror slots of nt_H (see nt_H in ConstraintState)
     enable_cone_free_hessian_reuse: bool = False
     # Whether the mass matrix, and the Newton Hessian of every island its rows allow, factor along the kinematic trees
-    # (see dofs_articulated_sqrt in RigidInfo and tree_idx in IslandSolve). See its resolution in the rigid solver.
+    # (see dofs_aba_inertia_sqrt in RigidInfo and tree_idx in IslandSolve). See its resolution in the rigid solver.
     enable_tree_factor: bool = False
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.

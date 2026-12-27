@@ -841,7 +841,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
-        # The factorization along the kinematic trees (see func_factor_mass_tree_articulated in abd/forward_dynamics.py)
+        # The factorization along the kinematic trees (see func_factor_mass_tree_aba in abd/forward_dynamics.py)
         # takes one thread per tree, while the lanes of a block share the dense one on GPU. The bound is the chain
         # length from which it is faster over a motion that includes impacts, higher on GPU with the pyramidal cone,
         # which converges in fewer iterations. The backward pass reverses the dense factorization alone.

@@ -588,30 +588,30 @@ def func_dof_motion(i_d: int, i_b: int, dyn_state: DynState, rigid_info: RigidIn
 def func_eliminate_dof(i_d: int, i_b: int, diag: float, dyn_state: DynState, rigid_info: RigidInfo):
     """Eliminate one dof of a kinematic tree, whose children are already, as the articulated-body algorithm (ABA) does.
 
-    Its articulated-body inertia R^T R (see dofs_articulated_sqrt in rigid/data.py) adds R^T R - force force^T / pivot
+    Its articulated-body inertia R^T R (see dofs_aba_inertia_sqrt in rigid/data.py) adds R^T R - force force^T / pivot
     to that of its parent, force being the force R^T R s of its motion s, and pivot the inertia s^T R^T R s + diag.
     """
     i_l = rigid_info.dofs_link_idx[i_d]
     dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
-    art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
-    momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
+    aba_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+    momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
     pivot = momentum.norm_sqr() + diag
     i_d_parent = rigid_info.dofs_parent_idx[i_d]
     if i_d_parent >= 0:
-        force = art_sqrt.transpose() @ momentum
+        force = aba_sqrt.transpose() @ momentum
         # The inertia left at the root of a long chain is too small for fp32 to resolve as a difference of inertias. The
         # rows of the factor are reflected instead (Householder), then appended to those of the parent by rotations.
-        art_sqrt = art_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
+        aba_sqrt = aba_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
         i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
         if i_l_parent != i_l:
             offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
-            art_sqrt[:, 3:6] = art_sqrt[:, 3:6] - art_sqrt[:, 0:3] @ gu.qd_vec_to_skew(offset)
-            parent_sqrt = rigid_info.dofs_articulated_sqrt[i_d_parent, i_b]
+            aba_sqrt[:, 3:6] = aba_sqrt[:, 3:6] - aba_sqrt[:, 0:3] @ gu.qd_vec_to_skew(offset)
+            parent_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d_parent, i_b]
             for i in range(6):
-                parent_sqrt = gu.qd_append_row_to_triangular(parent_sqrt, art_sqrt[i, :])
-            art_sqrt = parent_sqrt
-        rigid_info.dofs_articulated_sqrt[i_d_parent, i_b] = art_sqrt
-    rigid_info.dofs_articulated_pivot[i_d, i_b] = pivot
+                parent_sqrt = gu.qd_append_row_to_triangular(parent_sqrt, aba_sqrt[i, :])
+            aba_sqrt = parent_sqrt
+        rigid_info.dofs_aba_inertia_sqrt[i_d_parent, i_b] = aba_sqrt
+    rigid_info.dofs_aba_pivot[i_d, i_b] = pivot
 
 
 @qd.func
@@ -682,7 +682,7 @@ def func_is_tree_factored(
 
 
 @qd.func
-def func_factor_mass_tree_articulated(
+def func_factor_mass_tree_aba(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
@@ -694,15 +694,15 @@ def func_factor_mass_tree_articulated(
 ):
     """Eliminate the dofs of one kinematic tree of the mass matrix, on a single thread.
 
-    With the rows of func_factor_mass_row_articulated, it gives the factor func_factor_mass_tree does, in O(n_dofs *
+    With the rows of func_factor_mass_row_aba, it gives the factor func_factor_mass_tree does, in O(n_dofs *
     depth) instead of O(n_dofs * depth^2), from the inertia of the links instead of the assembled matrix (see
-    dofs_articulated_sqrt in rigid/data.py). is_damping_assembled tells whether that matrix holds the implicit damping.
+    dofs_aba_inertia_sqrt in rigid/data.py). is_damping_assembled tells whether that matrix holds the implicit damping.
     """
     if func_is_tree_factored(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping):
         i_d_tree_start = rigid_info.trees_dof_start[i_t]
         i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
         for i_d in range(i_d_tree_start, i_d_tree_end):
-            rigid_info.dofs_articulated_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+            rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         for i_d_ in range(i_d_tree_end - i_d_tree_start):
             i_d = i_d_tree_end - i_d_ - 1
             I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
@@ -710,11 +710,11 @@ def func_factor_mass_tree_articulated(
             if qd.static(implicit_damping or is_damping_assembled):
                 diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
             func_eliminate_dof(i_d, i_b, diag, dyn_state, rigid_info)
-            rigid_info.mass_mat_D_inv[i_d, i_b] = 1.0 / rigid_info.dofs_articulated_pivot[i_d, i_b]
+            rigid_info.mass_mat_D_inv[i_d, i_b] = 1.0 / rigid_info.dofs_aba_pivot[i_d, i_b]
 
 
 @qd.func
-def func_factor_mass_row_articulated(
+def func_factor_mass_row_aba(
     i_d: int,
     i_b: int,
     dyn_state: DynState,
@@ -736,9 +736,9 @@ def func_factor_mass_row_articulated(
         # The motions of the dofs are all known about the center of mass of the root, where one force serves the chain
         offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
         dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
-        art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
-        momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
-        force = art_sqrt.transpose() @ momentum * rigid_info.mass_mat_D_inv[i_d, i_b]
+        aba_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+        momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
+        force = aba_sqrt.transpose() @ momentum * rigid_info.mass_mat_D_inv[i_d, i_b]
         force_vel = force[0:3]
         force_ang = force[3:6] + offset.cross(force_vel)
         j_d = rigid_info.dofs_parent_idx[i_d]
@@ -778,13 +778,13 @@ def func_solve_tree(
         dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
         force = rigid_info.dofs_link_force[i_d, i_b]
         x = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
-        x = x / rigid_info.dofs_articulated_pivot[i_d, i_b]
+        x = x / rigid_info.dofs_aba_pivot[i_d, i_b]
         out[i_d, i_b] = x
         i_d_parent = rigid_info.dofs_parent_idx[i_d]
         if i_d_parent >= 0:
-            art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
-            momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
-            force = force + art_sqrt.transpose() @ momentum * x
+            aba_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+            momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
+            force = force + aba_sqrt.transpose() @ momentum * x
             i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
             offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
             force[3:6] = force[3:6] + offset.cross(force[0:3])
@@ -799,10 +799,10 @@ def func_solve_tree(
             offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
             acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
             acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
-        art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
-        momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
-        force = art_sqrt.transpose() @ momentum
-        x = out[i_d, i_b] - force.dot(acc) / rigid_info.dofs_articulated_pivot[i_d, i_b]
+        aba_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+        momentum = aba_sqrt[:, 0:3] @ dof_vel + aba_sqrt[:, 3:6] @ dof_ang
+        force = aba_sqrt.transpose() @ momentum
+        x = out[i_d, i_b] - force.dot(acc) / rigid_info.dofs_aba_pivot[i_d, i_b]
         out[i_d, i_b] = x
         acc[0:3] = acc[0:3] + dof_vel * x
         acc[3:6] = acc[3:6] + dof_ang * x
@@ -1312,7 +1312,7 @@ def func_factor_mass(
     if qd.static(rigid_config.enable_tree_factor):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_tree_articulated(
+            func_factor_mass_tree_aba(
                 i_t,
                 i_b,
                 dyn_state,
@@ -1324,7 +1324,7 @@ def func_factor_mass(
             )
         qd.loop_config(name="factor_mass_rows", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_d, i_b in qd.ndrange(rigid_info.mass_mat.shape[0], B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_row_articulated(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
+            func_factor_mass_row_aba(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     elif qd.static(rigid_config.enable_register_tiled_mass):
         # Register-streaming tiled per-tree factor for the >shared-cap path (same primitive as the constraint Hessian).
         # Implies enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared; see func_factor_mass_tiled.
@@ -1383,7 +1383,7 @@ def func_factor_mass_masked(
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b_ in qd.ndrange(n_trees, envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))):
             i_b = envs_idx[i_b_]
-            func_factor_mass_tree_articulated(
+            func_factor_mass_tree_aba(
                 i_t,
                 i_b,
                 dyn_state,
@@ -1398,7 +1398,7 @@ def func_factor_mass_masked(
             rigid_info.mass_mat.shape[0], envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))
         ):
             i_b = envs_idx[i_b_]
-            func_factor_mass_row_articulated(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
+            func_factor_mass_row_aba(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     elif qd.static(rigid_config.enable_register_tiled_mass):
         func_factor_mass_tiled_masked(
             envs_idx,
