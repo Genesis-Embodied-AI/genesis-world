@@ -1594,6 +1594,36 @@ def get_last_occurrence(index: torch.Tensor, axis_size: int | None = None) -> to
     return order.gather(-1, ends - 1)
 
 
+def select_entries(tensor: torch.Tensor, mask: tuple[slice | int | torch.Tensor, ...]) -> torch.Tensor:
+    """
+    Read the entries of a tensor that a mask selects, as `tensor[mask]`, with a gradient torch computes reproducibly.
+
+    Parameters
+    ----------
+    tensor : torch.Tensor
+        The tensor to read.
+    mask : tuple[slice | int | torch.Tensor, ...]
+        The index of each leading axis (see 'indices_to_mask').
+
+    Returns
+    -------
+    torch.Tensor
+        The selected entries. A view of `tensor` if the mask holds no tensor, a copy otherwise.
+    """
+    # The gradient of an entry sums those of its occurrences in the mask. Torch has no deterministic implementation of
+    # this sum on Metal, whether the entries are read by indexing, 'index_select' or 'gather', and its backward raises
+    # when asked for one. The entries are then selected on the host, where the sum is deterministic.
+    if (
+        tensor.device.type == "mps"
+        and tensor.requires_grad
+        and torch.are_deterministic_algorithms_enabled()
+        and any(isinstance(index, torch.Tensor) for index in mask)
+    ):
+        mask = tuple([index.cpu() if isinstance(index, torch.Tensor) else index for index in mask])
+        return tensor.cpu()[mask].to(tensor.device)
+    return tensor[mask]
+
+
 def drop_repeated_index(
     index_input: Any, index: torch.Tensor, tensors: Sequence[torch.Tensor | None], axis: int, max_size: int
 ) -> tuple[torch.Tensor, tuple[torch.Tensor | None, ...]]:
@@ -1632,7 +1662,8 @@ def drop_repeated_index(
     if len(positions) == len(is_last):
         return index, tensors
     positions = positions.to(device=index.device)
-    tensors_kept = tuple([None if tensor is None else tensor.index_select(axis, positions) for tensor in tensors])
+    mask = (*(slice(None),) * axis, positions)
+    tensors_kept = tuple([None if tensor is None else select_entries(tensor, mask) for tensor in tensors])
     return index.index_select(-1, positions), tensors_kept
 
 

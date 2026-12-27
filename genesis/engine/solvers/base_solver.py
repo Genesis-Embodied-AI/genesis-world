@@ -54,6 +54,7 @@ from genesis.utils.misc import (
     qd_to_numpy,
     qd_to_torch,
     sanitize_index,
+    select_entries,
 )
 
 
@@ -883,7 +884,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             mask = indices_to_mask(envs_idx, idx, boolean_mask=False, allow_fancy=allow_fancy, pair_rows=True)
         else:
             mask = indices_to_mask(idx, allow_fancy=allow_fancy)
-        tensors = [tensor[mask] for tensor in tensors]
+        tensors = [select_entries(tensor, mask) for tensor in tensors]
         if is_copy_deferred:
             # Advanced indexing already copied the selection. Basic slicing still aliases the solver
             if not any(isinstance(index, torch.Tensor) for index in mask):
