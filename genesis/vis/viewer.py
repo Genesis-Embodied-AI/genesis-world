@@ -71,10 +71,8 @@ class Viewer(BuildableMixin, RBC):
         self._follow_fix_orientation = None
         self._follow_lookat = None
 
-        # Wall-clock time of the last on-screen redraw, used to cap single-thread redraws at refresh_rate (the
-        # background-thread viewer paces its own redraws). Real-time pacing waits until the scene is built so the
-        # physics dt is known.
-        self._last_refresh_time = None
+        # Wall-clock time from which the next on-screen redraw is due (see 'update')
+        self._next_refresh_time = 0.0
         self._step_pacer = None
 
     @gs.assert_unbuilt
@@ -228,10 +226,8 @@ class Viewer(BuildableMixin, RBC):
         # Sync the drawn scene with the simulation at most refresh_rate times per second, independently of how often
         # the simulation steps: a redraw is the only consumer of the sync, and stepping runs far more often than the
         # screen repaints. A camera rendering in between syncs the scene itself.
-        now = time.perf_counter()
-        is_refresh_due = self._last_refresh_time is None or now - self._last_refresh_time >= 1.0 / self._refresh_rate
-        if force or is_refresh_due:
-            self._last_refresh_time = now
+        time_start = time.perf_counter()
+        if force or time_start >= self._next_refresh_time:
             with self.lock:
                 # The context syncs the scene once a step or a setter made it stale (see 'RasterizerContext.update')
                 self.context.update()
@@ -243,6 +239,11 @@ class Viewer(BuildableMixin, RBC):
 
                 if auto_refresh and not self._pyrender_viewer.run_in_thread:
                     self._pyrender_viewer.refresh()
+
+            # A redraw slower than the refresh period leaves the simulation as much time as it took. The next one would
+            # otherwise be due as soon as it ends, and every setter and step would wait for a redraw of its own.
+            time_end = time.perf_counter()
+            self._next_refresh_time = max(time_start + 1.0 / self._refresh_rate, 2.0 * time_end - time_start)
 
     def update_on_sim_step(self, advanced):
         """Run the per-step callbacks of the viewer, then pace the stepping loop.
@@ -272,11 +273,9 @@ class Viewer(BuildableMixin, RBC):
         """
         time_end = time.perf_counter() + duration
         if not self._pyrender_viewer.run_in_thread:
-            time_refresh = self._last_refresh_time + 1.0 / self._refresh_rate
-            while time_refresh < time_end:
-                time.sleep(max(time_refresh - time.perf_counter(), 0.0))
+            while self._next_refresh_time < time_end:
+                time.sleep(max(self._next_refresh_time - time.perf_counter(), 0.0))
                 self.update()
-                time_refresh = self._last_refresh_time + 1.0 / self._refresh_rate
         time.sleep(max(time_end - time.perf_counter(), 0.0))
 
     def close_offscreen(self, render_target):
