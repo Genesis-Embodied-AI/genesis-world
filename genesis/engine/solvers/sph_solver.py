@@ -612,9 +612,9 @@ class SPHSolver(ParticleSolver):
     # ------------------------------------------------------------------------------------
 
     def substep_pre_coupling(self):
+        super().substep_pre_coupling()
         # With coupled boundaries the coupler already advanced the liquid when it computed the reaction
         if self.is_active and not self.sph_config.has_boundary:
-            self.apply_emissions()
             kernel_reorder_particles(self.sph_state)
             n_workers = self.sph_state.wall_grad.shape[1]
             for i_b_start in range(0, self.n_envs_, n_workers):

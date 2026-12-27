@@ -419,9 +419,9 @@ class PBDSolver(ParticleSolver):
     # ------------------------------------------------------------------------------------
 
     def substep_pre_coupling(self):
+        super().substep_pre_coupling()
         if not self.is_active:
             return
-        self.apply_emissions()
         kernel_apply_external_force(self._sim_state, self.pbd_state, self.pbd_info, self._force_fields)
 
         # The constraints of the topology need no spatial hashing
