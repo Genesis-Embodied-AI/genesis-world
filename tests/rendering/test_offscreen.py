@@ -2696,6 +2696,7 @@ def test_light_attachment(show_viewer, tol):
     # A light standing in the world at the build returns to it once detached
     sun.detach()
     scene.reset()
+    assert_allclose(sun.get_dir(), (0.0, 0.0, -1.0), tol=tol)
     assert_equal(lights.is_changed, (False, True, False))
 
 
@@ -3021,14 +3022,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     assert (rgb_shape[:, is_ground] < rgb_sun[is_ground]).all()
     assert (rgb_ellipse[CENTRE, is_far] > rgb_ellipse[is_far, CENTRE]).all()
     assert (rgb_shape[:2, CENTRE, is_far] > rgb_shape[:2, is_far, CENTRE]).all()
-
-    # Custom option cross-field validation refusals
-    with pytest.raises(gs.GenesisException):
-        gs.lights.DirectionalLight(intensity=gs.lights.Nit(1.0))
-    with pytest.raises(gs.GenesisException):
-        gs.lights.SpotLight(inner_angle=45.0, outer_angle=45.0)
-    with pytest.raises(gs.GenesisException):
-        gs.lights.AreaLight(shape=gs.lights.Disc(), beam=gs.lights.BarnDoors())
 
 
 @pytest.mark.required

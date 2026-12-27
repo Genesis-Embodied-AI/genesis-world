@@ -368,12 +368,19 @@ class InteractiveScene:
                         try:
                             entity = attachment.resolve(scene).entity
                             if attachment.is_by_index:
-                                # An index stands for the same link if the morphs differ by their pose and scale alone
-                                morphs_fields, morphs_fields_prev = (
-                                    [morph.model_dump(exclude={"pos", "quat", "scale"}) for morph in desc.spec.morphs]
+                                # An index stands for the same link if the entity changed by its pose and scale alone.
+                                # The links are compared too, since a morph naming a file ignores an edit of the file.
+                                structure, structure_prev = (
+                                    (
+                                        [
+                                            morph.model_dump(exclude={"pos", "quat", "scale"})
+                                            for morph in desc.spec.morphs
+                                        ],
+                                        [(link.name, link.parent_idx) for link in desc.links],
+                                    )
                                     for desc in (entity.desc, entities_desc_prev[entity.name])
                                 )
-                                if morphs_fields != morphs_fields_prev:
+                                if structure != structure_prev:
                                     gs.raise_exception("Its entity was edited, and other links share its name.")
                         except gs.GenesisException as e:
                             gs.logger.warning(
