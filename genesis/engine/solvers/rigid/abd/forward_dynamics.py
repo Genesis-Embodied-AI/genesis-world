@@ -96,11 +96,11 @@ def func_forward_dynamics(
     # The fused solve needs the forces, and the force passes never read the factor, so it runs after them. It runs in
     # the factor pass, which every assembly but NONE computes (see get_mass_mat_assembly).
     if qd.static(not rigid_config.enable_fused_smooth_acc_solve and assembly != MASS_MAT_ASSEMBLY.NONE):
-        func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
+        func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
     func_bias_force(dyn_state, dyn_info, rigid_config)
     if qd.static(rigid_config.enable_fused_smooth_acc_solve):
-        func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
-    func_compute_qacc(dyn_state, rigid_info, rigid_config)
+        func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+    func_compute_qacc(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -402,7 +402,7 @@ def func_compute_mass_matrix_and_link_force(
         ):
             is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
             if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
-                func_update_tree_inertia(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+                func_update_tree_inertia(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
 
     # The level sweep syncs the lanes of a block, which autodiff cannot reverse, so its reverse goes through the walk of
     # one thread per root (see kernel_forward_dynamics_without_qacc)
@@ -492,7 +492,7 @@ def func_compute_mass_matrix_masked(
             i_b = envs_idx[i_b_]
             is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
             if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
-                func_update_tree_inertia(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+                func_update_tree_inertia(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
 
     qd.loop_config(name="crb", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_r, i_b_ in qd.ndrange(
@@ -558,96 +558,74 @@ def func_has_implicit_damping_tree(i_t: int, i_b: int, dyn_state: DynState, rigi
 
 
 @qd.func
-def func_append_row(tri_sqrt: qd.types.matrix(6, 6), row: qd.types.vector(6)):
-    """Return the upper triangular factor of tri_sqrt^T tri_sqrt + row row^T, by Givens rotations."""
-    for i in qd.static(range(6)):
-        norm = qd.sqrt(tri_sqrt[i, i] ** 2 + row[i] ** 2)
-        if norm > 0.0:
-            cos, sin = tri_sqrt[i, i] / norm, row[i] / norm
-            for j in qd.static(range(i, 6)):
-                entry = tri_sqrt[i, j]
-                tri_sqrt[i, j] = cos * entry + sin * row[j]
-                row[j] = cos * row[j] - sin * entry
-    return tri_sqrt
+def func_link_last_dof(i_l: int, i_b: int, dyn_info: DynInfo, rigid_config: qd.template()) -> int:
+    """Return the last dof on the chain of one link, that of the nearest link holding one (itself included), -1 if the
+    link is static."""
+    i_d = -1
+    j_l = i_l
+    for _ in range(i_l + 1):
+        J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+        if dyn_info.links.dof_end[J_l] > dyn_info.links.dof_start[J_l]:
+            i_d = dyn_info.links.dof_end[J_l] - 1
+            break
+        j_l = dyn_info.links.parent_idx[J_l]
+        if j_l < 0:
+            break
+    return i_d
 
 
 @qd.func
-def func_force_to_parent(force: qd.types.vector(6), offset: qd.types.vector(3)):
-    """Return a force about the origin of a link, linear part first, about the origin of the parent link at -offset."""
-    moment = offset.cross(force[0:3])
-    force[3:6] = force[3:6] + moment
-    return force
+def func_dof_motion(i_d: int, i_b: int, dyn_state: DynState, rigid_info: RigidInfo):
+    """Return the angular and linear velocity that a unit velocity of one dof gives its link, about the origin of the
+    link."""
+    i_l = rigid_info.dofs_link_idx[i_d]
+    dof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
+    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+    return dof_ang, dyn_state.dofs.cdof_vel[i_d, i_b] + dof_ang.cross(offset)
 
 
 @qd.func
-def func_eliminate_dof(i_d: int, i_b: int, diag: float, rigid_info: RigidInfo):
+def func_eliminate_dof(i_d: int, i_b: int, diag: float, dyn_state: DynState, rigid_info: RigidInfo):
     """Eliminate one dof of a kinematic tree, whose children are already (see dofs_articulated_sqrt in rigid/data.py).
 
     Its articulated inertia R^T R leaves its parent R^T R - force force^T / pivot, force being the force R^T R s of its
     motion s, and pivot the inertia it moves plus diag.
     """
-    motion = rigid_info.dofs_motion[i_d, i_b]
+    i_l = rigid_info.dofs_link_idx[i_d]
+    dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
     art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
-    momentum = art_sqrt @ motion
-    force = art_sqrt.transpose() @ momentum
+    momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
     pivot = momentum.norm_sqr() + diag
     i_d_parent = rigid_info.dofs_parent_idx[i_d]
     if i_d_parent >= 0:
+        force = art_sqrt.transpose() @ momentum
         art_sqrt = art_sqrt - momentum.outer_product(force) / (pivot + qd.sqrt(pivot * diag))
-        i_l, i_l_parent = rigid_info.dofs_link_idx[i_d], rigid_info.dofs_link_idx[i_d_parent]
+        i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
         if i_l_parent != i_l:
-            offset = rigid_info.dofs_parent_offset[i_d, i_b]
+            offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+            art_sqrt[:, 3:6] = art_sqrt[:, 3:6] - art_sqrt[:, 0:3] @ gu.qd_vec_to_skew(offset)
             parent_sqrt = rigid_info.dofs_articulated_sqrt[i_d_parent, i_b]
             for i in range(6):
-                row = qd.Vector([art_sqrt[i, j] for j in range(6)])
-                parent_sqrt = func_append_row(parent_sqrt, func_force_to_parent(row, offset))
+                parent_sqrt = gu.qd_append_row_to_triangular(parent_sqrt, art_sqrt[i, :])
             art_sqrt = parent_sqrt
         rigid_info.dofs_articulated_sqrt[i_d_parent, i_b] = art_sqrt
-    rigid_info.dofs_articulated_force[i_d, i_b] = force
     rigid_info.dofs_articulated_pivot[i_d, i_b] = pivot
 
 
 @qd.func
 def func_update_tree_inertia(
-    i_t: int,
-    i_b: int,
-    dyn_state: DynState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-    has_implicit_damping: qd.template(),
+    i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Compute what the factorizations along kinematic tree i_t read of its configuration (see dofs_motion in
-    rigid/data.py), the implicit damping of the assembled mass matrix included where has_implicit_damping holds."""
+    """Compute the inertia of the links of kinematic tree i_t (see dofs_inertia_sqrt in rigid/data.py)."""
     i_d_start = rigid_info.trees_dof_start[i_t]
     for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        i_l = rigid_info.dofs_link_idx[i_d]
-        link_pos = dyn_state.links.pos[i_l, i_b]
-        motion = qd.Vector.zero(gs.qd_float, 6)
-        motion[3:6] = dyn_state.dofs.cdof_ang[i_d, i_b]
-        motion[0:3] = dyn_state.dofs.cdof_vel[i_d, i_b] + dyn_state.dofs.cdof_ang[i_d, i_b].cross(
-            link_pos - dyn_state.links.root_COM[i_l, i_b]
-        )
-        offset = qd.Vector.zero(gs.qd_float, 3)
-        i_d_parent = rigid_info.dofs_parent_idx[i_d]
-        if i_d_parent >= 0:
-            i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
-            offset = link_pos - dyn_state.links.pos[i_l_parent, i_b]
-        diag = dyn_info.dofs.armature[I_d]
-        if qd.static(has_implicit_damping):
-            diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
-        rigid_info.dofs_motion[i_d, i_b] = motion
-        rigid_info.dofs_parent_offset[i_d, i_b] = offset
-        rigid_info.dofs_mass_diag[i_d, i_b] = diag
         rigid_info.dofs_inertia_sqrt[i_d, i_b] = qd.Matrix.zero(gs.qd_float, 6, 6)
-        rigid_info.dofs_bias_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
 
     i_l_root = rigid_info.trees_root_idx[i_t]
     for i_l in range(i_l_root, rigid_info.trees_link_end[i_t]):
         if rigid_info.links_tree_idx[i_l] == i_t:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            i_d = rigid_info.links_last_dof_idx[i_l]
+            i_d = func_link_last_dof(i_l, i_b, dyn_info, rigid_config)
             i_l_dof = rigid_info.dofs_link_idx[i_d]
             quat = dyn_state.links.quat[i_l, i_b]
             offset = (
@@ -674,24 +652,16 @@ def func_update_tree_inertia(
                         tri_sqrt[3 + i, 3 + i] = qd.sqrt(qd.max(entry, 0.0))
                     elif tri_sqrt[3 + i, 3 + i] > 0.0:
                         tri_sqrt[3 + i, 3 + j] = entry / tri_sqrt[3 + i, 3 + i]
-            force_ang, force_lin = func_link_force(i_l, i_b, dyn_state)
-            force_ang = force_ang - (dyn_state.links.pos[i_l_dof, i_b] - dyn_state.links.root_COM[i_l, i_b]).cross(
-                force_lin
-            )
-            bias_force = rigid_info.dofs_bias_force[i_d, i_b]
-            bias_force[0:3] = bias_force[0:3] + force_lin
-            bias_force[3:6] = bias_force[3:6] + force_ang
-            rigid_info.dofs_bias_force[i_d, i_b] = bias_force
             # The link holding the dof comes before those fixed to it
             if i_l_dof != i_l:
+                dof_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
                 for i in range(6):
-                    row = qd.Vector([rigid_info.dofs_inertia_sqrt[i_d, i_b][i, j] for j in range(6)])
-                    tri_sqrt = func_append_row(tri_sqrt, row)
+                    tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, dof_sqrt[i, :])
             rigid_info.dofs_inertia_sqrt[i_d, i_b] = tri_sqrt
 
 
 @qd.func
-def func_factor_mass_tree_articulated(
+def func_is_tree_factored(
     i_t: int,
     i_b: int,
     dyn_state: DynState,
@@ -699,136 +669,159 @@ def func_factor_mass_tree_articulated(
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
 ):
-    """Eliminate the dofs of one kinematic tree of the mass matrix, on a single thread.
-
-    With the rows of func_factor_mass_row_articulated, it gives the factor func_factor_mass_tree does, in O(n_dofs *
-    depth) instead of O(n_dofs * depth^2), from the inertia of the links instead of the assembled matrix (see
-    dofs_articulated_sqrt in rigid/data.py).
-    """
+    """Whether a pass over the mass matrix factors kinematic tree i_t, the one adding the implicit damping taking the
+    trees that carry some alone."""
     is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
     is_factored = func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config)
     if qd.static(implicit_damping):
         if is_factored:
             is_factored = func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info)
-    rigid_info.trees_is_factored[i_t, i_b] = is_factored
-    if is_factored:
+    return is_factored
+
+
+@qd.func
+def func_factor_mass_tree_articulated(
+    i_t: int,
+    i_b: int,
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    implicit_damping: qd.template(),
+    is_damping_assembled: qd.template(),
+):
+    """Eliminate the dofs of one kinematic tree of the mass matrix, on a single thread.
+
+    With the rows of func_factor_mass_row_articulated, it gives the factor func_factor_mass_tree does, in O(n_dofs *
+    depth) instead of O(n_dofs * depth^2), from the inertia of the links instead of the assembled matrix (see
+    dofs_articulated_sqrt in rigid/data.py). is_damping_assembled tells whether that matrix holds the implicit damping.
+    """
+    if func_is_tree_factored(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping):
         i_d_tree_start = rigid_info.trees_dof_start[i_t]
         i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
         for i_d in range(i_d_tree_start, i_d_tree_end):
             rigid_info.dofs_articulated_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
         for i_d_ in range(i_d_tree_end - i_d_tree_start):
             i_d = i_d_tree_end - i_d_ - 1
-            diag = rigid_info.dofs_mass_diag[i_d, i_b]
-            if qd.static(implicit_damping):
+            I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+            diag = dyn_info.dofs.armature[I_d]
+            if qd.static(implicit_damping or is_damping_assembled):
                 diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
-            func_eliminate_dof(i_d, i_b, diag, rigid_info)
+            func_eliminate_dof(i_d, i_b, diag, dyn_state, rigid_info)
             rigid_info.mass_mat_D_inv[i_d, i_b] = 1.0 / rigid_info.dofs_articulated_pivot[i_d, i_b]
 
 
 @qd.func
-def func_factor_mass_row_articulated(i_d: int, i_b: int, rigid_info: RigidInfo):
+def func_factor_mass_row_articulated(
+    i_d: int,
+    i_b: int,
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    implicit_damping: qd.template(),
+):
     """Write the row of one dof in the factor of the mass matrix, from the elimination of its kinematic tree."""
     i_l = rigid_info.dofs_link_idx[i_d]
     i_t = rigid_info.links_tree_idx[i_l]
-    if i_t >= 0 and rigid_info.trees_is_factored[i_t, i_b]:
-        for j_d in range(rigid_info.dofs_mass_block_start[i_d], i_d):
+    is_factored = False
+    if i_t >= 0:
+        is_factored = func_is_tree_factored(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
+    if is_factored:
+        i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
+        for j_d in range(i_d_block_start, i_d):
             rigid_info.mass_mat_L[i_d, j_d, i_b] = 0.0
         rigid_info.mass_mat_L[i_d, i_d, i_b] = 1.0
-        force = rigid_info.dofs_articulated_force[i_d, i_b] * rigid_info.mass_mat_D_inv[i_d, i_b]
-        j_d = i_d
+        # The motions of the dofs are all known about the center of mass of the root, where one force serves the chain
+        offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+        art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
+        momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
+        force = art_sqrt.transpose() @ momentum * rigid_info.mass_mat_D_inv[i_d, i_b]
+        force_vel = force[0:3]
+        force_ang = force[3:6] + offset.cross(force_vel)
+        j_d = rigid_info.dofs_parent_idx[i_d]
         for _ in range(i_d):
-            force = func_force_to_parent(force, rigid_info.dofs_parent_offset[j_d, i_b])
-            j_d = rigid_info.dofs_mass_parent_idx[j_d]
-            if j_d < 0:
+            if j_d < i_d_block_start:
                 break
-            rigid_info.mass_mat_L[i_d, j_d, i_b] = force.dot(rigid_info.dofs_motion[j_d, i_b])
+            cdof_ang = dyn_state.dofs.cdof_ang[j_d, i_b]
+            cdof_vel = dyn_state.dofs.cdof_vel[j_d, i_b]
+            rigid_info.mass_mat_L[i_d, j_d, i_b] = cdof_ang.dot(force_ang) + cdof_vel.dot(force_vel)
+            j_d = rigid_info.dofs_parent_idx[j_d]
 
 
 @qd.func
-def func_solve_tree(i_t: int, i_b: int, rhs: qd.Tensor, out: qd.Tensor, rigid_info: RigidInfo):
-    """Solve for the acceleration out of the dofs of kinematic tree i_t under the forces rhs, from the elimination of
-    its dofs (see func_eliminate_dof). Both may be the same array."""
-    i_d_start = rigid_info.trees_dof_start[i_t]
-    n_dofs = rigid_info.trees_n_dofs[i_t]
-    for i_d in range(i_d_start, i_d_start + n_dofs):
-        rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
-    for i_d_ in range(n_dofs):
-        i_d = i_d_start + n_dofs - 1 - i_d_
-        force = rigid_info.dofs_link_force[i_d, i_b]
-        x = (rhs[i_d, i_b] - rigid_info.dofs_motion[i_d, i_b].dot(force)) / rigid_info.dofs_articulated_pivot[i_d, i_b]
-        out[i_d, i_b] = x
-        i_d_parent = rigid_info.dofs_parent_idx[i_d]
-        if i_d_parent >= 0:
-            force = force + rigid_info.dofs_articulated_force[i_d, i_b] * x
-            force = func_force_to_parent(force, rigid_info.dofs_parent_offset[i_d, i_b])
-            rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
-    for i_d in range(i_d_start, i_d_start + n_dofs):
-        acc = func_acc_from_parent(i_d, i_b, rigid_info)
-        x = (
-            out[i_d, i_b]
-            - rigid_info.dofs_articulated_force[i_d, i_b].dot(acc) / rigid_info.dofs_articulated_pivot[i_d, i_b]
-        )
-        out[i_d, i_b] = x
-        rigid_info.dofs_link_acc[i_d, i_b] = acc + rigid_info.dofs_motion[i_d, i_b] * x
-
-
-@qd.func
-def func_acc_from_parent(i_d: int, i_b: int, rigid_info: RigidInfo):
-    """Return the acceleration the parent of one dof gives its link, linear part first, about the origin of the link."""
-    acc = qd.Vector.zero(gs.qd_float, 6)
-    i_d_parent = rigid_info.dofs_parent_idx[i_d]
-    if i_d_parent >= 0:
-        acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
-        lin_acc = acc[3:6].cross(rigid_info.dofs_parent_offset[i_d, i_b])
-        acc[0:3] = acc[0:3] + lin_acc
-    return acc
-
-
-@qd.func
-def func_update_tree_acc(i_t: int, i_b: int, x: qd.Tensor, rigid_info: RigidInfo):
-    """Compute the acceleration of the links of kinematic tree i_t from the acceleration x of its dofs, from its root
-    down (see dofs_link_acc in rigid/data.py)."""
-    i_d_start = rigid_info.trees_dof_start[i_t]
-    for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-        acc = func_acc_from_parent(i_d, i_b, rigid_info)
-        rigid_info.dofs_link_acc[i_d, i_b] = acc + rigid_info.dofs_motion[i_d, i_b] * x[i_d, i_b]
-
-
-@qd.func
-def func_init_tree_residual(
-    i_t: int, i_b: int, x: qd.Tensor, out: qd.Tensor, dyn_state: DynState, rigid_info: RigidInfo
+def func_solve_tree(
+    i_t: int,
+    i_b: int,
+    rhs: qd.Tensor,
+    out: qd.Tensor,
+    dyn_state: DynState,
+    rigid_info: RigidInfo,
+    has_link_force: qd.template(),
 ):
-    """Compute what the acceleration x of kinematic tree i_t leaves of its smooth dynamics, M @ x - qf_smooth, split
-    into the forces of its links and those of its joints, which out holds.
+    """Solve for the acceleration out of the dofs of kinematic tree i_t under the forces rhs, from the elimination of
+    its dofs (see func_eliminate_dof). Both may be the same array.
 
-    func_fold_tree_force adds up both, once the constraints have taken their share.
+    has_link_force selects whether the links push back with the forces that dofs_link_force holds, which the solve
+    overwrites either way.
     """
-    func_update_tree_acc(i_t, i_b, x, rigid_info)
     i_d_start = rigid_info.trees_dof_start[i_t]
-    for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
-        tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
-        force = tri_sqrt.transpose() @ (tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b])
-        rigid_info.dofs_link_force[i_d, i_b] = force + rigid_info.dofs_bias_force[i_d, i_b]
-        out[i_d, i_b] = (
-            rigid_info.dofs_mass_diag[i_d, i_b] * x[i_d, i_b]
-            - dyn_state.dofs.qf_passive[i_d, i_b]
-            - dyn_state.dofs.qf_applied[i_d, i_b]
-        )
+    n_dofs = rigid_info.trees_n_dofs[i_t]
+    if qd.static(not has_link_force):
+        for i_d in range(i_d_start, i_d_start + n_dofs):
+            rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+    for i_d_ in range(n_dofs):
+        i_d = i_d_start + n_dofs - 1 - i_d_
+        i_l = rigid_info.dofs_link_idx[i_d]
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+        force = rigid_info.dofs_link_force[i_d, i_b]
+        x = rhs[i_d, i_b] - dof_vel.dot(force[0:3]) - dof_ang.dot(force[3:6])
+        x = x / rigid_info.dofs_articulated_pivot[i_d, i_b]
+        out[i_d, i_b] = x
+        i_d_parent = rigid_info.dofs_parent_idx[i_d]
+        if i_d_parent >= 0:
+            art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
+            momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
+            force = force + art_sqrt.transpose() @ momentum * x
+            i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
+            offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+            force[3:6] = force[3:6] + offset.cross(force[0:3])
+            rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
+    for i_d in range(i_d_start, i_d_start + n_dofs):
+        i_l = rigid_info.dofs_link_idx[i_d]
+        dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+        acc = qd.Vector.zero(gs.qd_float, 6)
+        i_d_parent = rigid_info.dofs_parent_idx[i_d]
+        if i_d_parent >= 0:
+            i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
+            offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+            acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
+            acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
+        art_sqrt = rigid_info.dofs_articulated_sqrt[i_d, i_b]
+        momentum = art_sqrt[:, 0:3] @ dof_vel + art_sqrt[:, 3:6] @ dof_ang
+        force = art_sqrt.transpose() @ momentum
+        x = out[i_d, i_b] - force.dot(acc) / rigid_info.dofs_articulated_pivot[i_d, i_b]
+        out[i_d, i_b] = x
+        acc[0:3] = acc[0:3] + dof_vel * x
+        acc[3:6] = acc[3:6] + dof_ang * x
+        rigid_info.dofs_link_acc[i_d, i_b] = acc
 
 
 @qd.func
-def func_fold_tree_force(i_t: int, i_b: int, out: qd.Tensor, rigid_info: RigidInfo):
-    """Add to out the force that the links of kinematic tree i_t apply on each of its dofs, from its leaves up."""
-    i_d_start = rigid_info.trees_dof_start[i_t]
-    n_dofs = rigid_info.trees_n_dofs[i_t]
-    for i_d_ in range(n_dofs):
-        i_d = i_d_start + n_dofs - 1 - i_d_
-        force = rigid_info.dofs_link_force[i_d, i_b]
-        out[i_d, i_b] = out[i_d, i_b] + rigid_info.dofs_motion[i_d, i_b].dot(force)
-        i_d_parent = rigid_info.dofs_parent_idx[i_d]
-        if i_d_parent >= 0:
-            force = func_force_to_parent(force, rigid_info.dofs_parent_offset[i_d, i_b])
-            rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
+def func_add_tree_bias_force(
+    i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Add the force that the links of kinematic tree i_t take at zero joint acceleration to dofs_link_force."""
+    for i_l in range(rigid_info.trees_root_idx[i_t], rigid_info.trees_link_end[i_t]):
+        if rigid_info.links_tree_idx[i_l] == i_t:
+            i_d = func_link_last_dof(i_l, i_b, dyn_info, rigid_config)
+            i_l_dof = rigid_info.dofs_link_idx[i_d]
+            offset = dyn_state.links.pos[i_l_dof, i_b] - dyn_state.links.root_COM[i_l, i_b]
+            force_ang, force_vel = func_link_force(i_l, i_b, dyn_state)
+            force = rigid_info.dofs_link_force[i_d, i_b]
+            force[0:3] = force[0:3] + force_vel
+            force[3:6] = force[3:6] + force_ang - offset.cross(force_vel)
+            rigid_info.dofs_link_force[i_d, i_b] = force
 
 
 @qd.func
@@ -1124,12 +1117,7 @@ def func_factor_mass_tree(
 ):
     """Factor the mass blocks of one kinematic tree on a single thread."""
     # Under implicit damping only the trees carrying a damping term take a new factor, the others keep the smooth one
-    is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
-    is_factored = func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config)
-    if qd.static(implicit_damping):
-        if is_factored:
-            is_factored = func_has_implicit_damping_tree(i_t, i_b, dyn_state, rigid_info)
-    if is_factored:
+    if func_is_tree_factored(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping):
         # The blocks partition the dof range of the tree (see dofs_mass_block_start in rigid/data.py), iterated flat
         # with per-DOF block bounds: elimination never leaves a block, so one descending scan over the independent
         # blocks stays exact.
@@ -1304,7 +1292,11 @@ def func_factor_mass_tree_shared(
 
 @qd.func
 def func_factor_mass(
-    dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template(), implicit_damping: qd.template()
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    implicit_damping: qd.template(),
 ):
     """Factor the mass matrix of every environment.
 
@@ -1318,10 +1310,19 @@ def func_factor_mass(
     if qd.static(rigid_config.enable_tree_factor):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_tree_articulated(i_t, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
+            func_factor_mass_tree_articulated(
+                i_t,
+                i_b,
+                dyn_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                implicit_damping,
+                is_damping_assembled=qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast),
+            )
         qd.loop_config(name="factor_mass_rows", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_d, i_b in qd.ndrange(rigid_info.mass_mat.shape[0], B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
-            func_factor_mass_row_articulated(i_d, i_b, rigid_info)
+            func_factor_mass_row_articulated(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     elif qd.static(rigid_config.enable_register_tiled_mass):
         # Register-streaming tiled per-tree factor for the >shared-cap path (same primitive as the constraint Hessian).
         # Implies enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared; see func_factor_mass_tiled.
@@ -1368,6 +1369,7 @@ def func_factor_mass(
 def func_factor_mass_masked(
     envs_idx: qd.Tensor,
     dyn_state: DynState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
@@ -1378,14 +1380,23 @@ def func_factor_mass_masked(
     if qd.static(rigid_config.enable_tree_factor):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b_ in qd.ndrange(n_trees, envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))):
+            i_b = envs_idx[i_b_]
             func_factor_mass_tree_articulated(
-                i_t, envs_idx[i_b_], dyn_state, rigid_info, rigid_config, implicit_damping
+                i_t,
+                i_b,
+                dyn_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                implicit_damping,
+                is_damping_assembled=False,
             )
         qd.loop_config(name="factor_mass_rows", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_d, i_b_ in qd.ndrange(
             rigid_info.mass_mat.shape[0], envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))
         ):
-            func_factor_mass_row_articulated(i_d, envs_idx[i_b_], rigid_info)
+            i_b = envs_idx[i_b_]
+            func_factor_mass_row_articulated(i_d, i_b, dyn_state, rigid_info, rigid_config, implicit_damping)
     elif qd.static(rigid_config.enable_register_tiled_mass):
         func_factor_mass_tiled_masked(
             envs_idx,
@@ -1442,8 +1453,8 @@ def func_solve_mass_block(
     range is what lets several chains share one pair of buffers: writing a row outside it would race with the chain
     that owns it.
     """
-    # The LDL^T factor couples a dof with the chain of its mass parents alone (see dofs_mass_parent_idx in
-    # rigid/data.py), which is shorter than its block, so each substitution walks that chain, the backward one
+    # The LDL^T factor couples a dof with the ancestors that its mass block holds alone (see dofs_parent_idx in
+    # rigid/data.py), a chain which is shorter than its block, so each substitution walks that chain, the backward one
     # scattering each final value to the ancestors of its dof, which the range holds since it starts on a mass block.
     # This func is never auto-reversed: the backward pass seeds mass_mat.grad directly via the implicit function theorem
     # (see kernel_manual_compute_qacc_bw in manual_bw.py).
@@ -1455,10 +1466,11 @@ def func_solve_mass_block(
     for i_d_ in range(n_dofs):
         i_d = i_d_end - i_d_ - 1
         x_i = x[i_d, i_b]
+        i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
         j_d = i_d
         for _ in range(n_dofs - 1):
-            j_d = rigid_info.dofs_mass_parent_idx[j_d]
-            if j_d < 0:
+            j_d = rigid_info.dofs_parent_idx[j_d]
+            if j_d < i_d_block_start:
                 break
             x[j_d, i_b] = x[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
@@ -1469,10 +1481,11 @@ def func_solve_mass_block(
     # Step 3: Solve x st. L @ x = z
     for i_d in range(i_d_start, i_d_end):
         x_i = x[i_d, i_b]
+        i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
         j_d = i_d
         for _ in range(n_dofs - 1):
-            j_d = rigid_info.dofs_mass_parent_idx[j_d]
-            if j_d < 0:
+            j_d = rigid_info.dofs_parent_idx[j_d]
+            if j_d < i_d_block_start:
                 break
             x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * x[j_d, i_b]
         x[i_d, i_b] = x_i
@@ -1533,7 +1546,7 @@ def func_enter_neutral_configuration(
     func_compute_mass_matrix_masked(
         envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False, is_backward=False
     )
-    func_factor_mass_masked(envs_idx, dyn_state, rigid_info, rigid_config, implicit_damping=False)
+    func_factor_mass_masked(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
 
 
 @qd.func
@@ -1632,18 +1645,18 @@ def func_init_link_invweight(
             i_d_start = rigid_info.dofs_mass_block_start[i_d_min]
             i_d_end = rigid_info.dofs_mass_block_end[i_d_max]
 
-    for i in qd.static(range(2)):
+    for i in range(2):
         if force_update or dyn_info.links.invweight[I_l][i] < EPS:
             offset = dyn_state.links.inertial_pos[i_l, i_b]
             invweight_sum = 0.0
-            for j in qd.static(range(3)):
+            for j in range(3):
                 for i_d in range(i_d_start, i_d_end):
                     jac_row[i_d, i_b] = 0.0
                 j_l = i_l
                 while j_l != -1:
                     J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
                     for i_d in range(dyn_info.links.dof_start[J_l], dyn_info.links.dof_end[J_l]):
-                        if qd.static(i == 0):
+                        if i == 0:
                             cdof_lin = dyn_state.dofs.cdof_vel[i_d, i_b] + dyn_state.dofs.cdof_ang[i_d, i_b].cross(
                                 offset
                             )
@@ -1653,7 +1666,7 @@ def func_init_link_invweight(
                     j_l = dyn_info.links.parent_idx[J_l]
                 if qd.static(rigid_config.enable_tree_factor):
                     if i_t >= 0:
-                        func_solve_tree(i_t, i_b, jac_row, solve_out, rigid_info)
+                        func_solve_tree(i_t, i_b, jac_row, solve_out, dyn_state, rigid_info, has_link_force=False)
                 else:
                     func_solve_mass_block(i_b, i_d_start, i_d_end, jac_row, solve_out, rigid_info, rigid_config)
                 for i_d in range(i_d_start, i_d_end):
@@ -1671,6 +1684,7 @@ def func_init_dofs_invweight(
     i_b: int,
     jac_row: qd.Tensor,
     solve_out: qd.Tensor,
+    dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -1724,7 +1738,7 @@ def func_init_dofs_invweight(
                             jac_row[j_d, i_b] = 0.0
                         jac_row[i_d, i_b] = 1.0
                         if qd.static(rigid_config.enable_tree_factor):
-                            func_solve_tree(i_t, i_b, jac_row, solve_out, rigid_info)
+                            func_solve_tree(i_t, i_b, jac_row, solve_out, dyn_state, rigid_info, has_link_force=False)
                         else:
                             func_solve_mass_block(i_b, i_d_start, i_d_end, jac_row, solve_out, rigid_info, rigid_config)
                         invweight_sum = invweight_sum + solve_out[i_d, i_b]
@@ -1797,7 +1811,15 @@ def func_refresh_links_invweight_and_meaninertia(
                         )
                     if is_dofs_pending:
                         func_init_dofs_invweight(
-                            i_l, i_b, jac_row, solve_out, dyn_info, rigid_info, rigid_config, force_update=True
+                            i_l,
+                            i_b,
+                            jac_row,
+                            solve_out,
+                            dyn_state,
+                            dyn_info,
+                            rigid_info,
+                            rigid_config,
+                            force_update=True,
                         )
 
     func_init_meaninertia(envs_idx, rigid_info, rigid_config)
@@ -1840,10 +1862,14 @@ def kernel_update_mass_mat(
 
 @qd.kernel(fastcache=True)
 def kernel_factor_mass_mat(
-    envs_idx: qd.types.ndarray(), dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()
+    envs_idx: qd.types.ndarray(),
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Factor the mass matrix of some environments, of every kinematic tree (see kernel_update_mass_mat)."""
-    func_factor_mass_masked(envs_idx, dyn_state, rigid_info, rigid_config, implicit_damping=False)
+    func_factor_mass_masked(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
 
 
 @qd.kernel(fastcache=True)
@@ -1909,6 +1935,7 @@ def kernel_refresh_invweight_and_meaninertia(
                     i_b,
                     constraint_state.grad,
                     constraint_state.Mgrad,
+                    dyn_state,
                     dyn_info,
                     rigid_info,
                     rigid_config,
@@ -2231,16 +2258,14 @@ def func_bias_force(dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.tem
 
 
 @qd.func
-def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def func_compute_qacc(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
     # The smooth acceleration, one block of the mass matrix at a time over every environment (see
     # func_solve_mass_per_env for what a block is), the blocks of the sleeping dofs left as they are. The fused mass
     # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py). It reads the smooth force
     # from qf_smooth, as the constraint solve does, so that the backward pass reverses both through one array.
     if qd.static(rigid_config.enable_tree_factor):
         # The smooth force of a dof sums forces over its whole subtree, whose rounding error dwarfs the inertia of a
-        # link in single precision. The residual of the acceleration, summed from forces that nearly balance on every
-        # link, corrects it.
-        N_SOLVES = qd.static(2)
+        # link in single precision, so the bias forces enter the solve through the links they act on
         qd.loop_config(name="solve_smooth_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_t, i_b in qd.ndrange(
             rigid_info.trees_root_idx.shape[0],
@@ -2249,21 +2274,21 @@ def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: 
         ):
             if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
                 i_d_start = rigid_info.trees_dof_start[i_t]
-                i_d_end = i_d_start + rigid_info.trees_n_dofs[i_t]
-                for i_d in range(i_d_start, i_d_end):
-                    dyn_state.dofs.acc_smooth[i_d, i_b] = 0.0
-                for _ in range(N_SOLVES):
-                    func_init_tree_residual(
-                        i_t, i_b, dyn_state.dofs.acc_smooth, dyn_state.dofs.qf_smooth_residual, dyn_state, rigid_info
+                for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
+                    rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+                    dyn_state.dofs.acc_smooth[i_d, i_b] = (
+                        dyn_state.dofs.qf_passive[i_d, i_b] + dyn_state.dofs.qf_applied[i_d, i_b]
                     )
-                    func_fold_tree_force(i_t, i_b, dyn_state.dofs.qf_smooth_residual, rigid_info)
-                    func_solve_tree(
-                        i_t, i_b, dyn_state.dofs.qf_smooth_residual, dyn_state.dofs.qf_smooth_residual, rigid_info
-                    )
-                    for i_d in range(i_d_start, i_d_end):
-                        dyn_state.dofs.acc_smooth[i_d, i_b] = (
-                            dyn_state.dofs.acc_smooth[i_d, i_b] - dyn_state.dofs.qf_smooth_residual[i_d, i_b]
-                        )
+                func_add_tree_bias_force(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+                func_solve_tree(
+                    i_t,
+                    i_b,
+                    dyn_state.dofs.acc_smooth,
+                    dyn_state.dofs.acc_smooth,
+                    dyn_state,
+                    rigid_info,
+                    has_link_force=True,
+                )
     elif qd.static(not rigid_config.enable_fused_smooth_acc_solve):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc_smooth.shape, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
@@ -2646,7 +2671,7 @@ def func_integrate(
     variant of the midpoint integration that autodiff reverses (see func_midpoint_free_link).
     """
     if qd.static(rigid_config.integrator != gs.integrator.approximate_implicitfast):
-        func_implicit_damping(dyn_state, rigid_info, rigid_config)
+        func_implicit_damping(dyn_state, dyn_info, rigid_info, rigid_config)
 
     if qd.static(rigid_config.use_hibernation):
         for i_b in range(rigid_info.is_hibernated_mass_mat_updated.shape[0]):
@@ -2798,15 +2823,17 @@ def func_count_settled_step(
 
 @register_custom_backward(kernel_manual_compute_qacc_bw)
 @qd.kernel(fastcache=True)
-def kernel_compute_smooth_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def kernel_compute_smooth_qacc(
+    dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
     """
     Factor the mass matrix and solve the smooth acceleration.
 
     A differentiable scene launches this part of the forward dynamics on its own, to reverse it together with the
     constraint solve (see kernel_forward_dynamics_without_qacc).
     """
-    func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=False)
-    func_compute_qacc(dyn_state, rigid_info, rigid_config)
+    func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=False)
+    func_compute_qacc(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
 @reversed_with(is_backward=True)
@@ -2850,7 +2877,7 @@ def kernel_forward_dynamics_without_qacc(
 
 
 @qd.func
-def func_implicit_damping(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
     """Make the damping of the integration implicit, from the acceleration the constraint solver left in dofs.acc.
 
     The damped acceleration solves (M + hD) a' = M a, applied as the correction a' = a - (M + hD)^-1 (hD a) on the
@@ -2860,7 +2887,7 @@ def func_implicit_damping(dyn_state: DynState, rigid_info: RigidInfo, rigid_conf
     """
     B = rigid_info.mass_mat.shape[2]
 
-    func_factor_mass(dyn_state, rigid_info, rigid_config, implicit_damping=True)
+    func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=True)
 
     # The correction moves the damped DOFs alone, and a constraint solve short of its fixed point integrates as the
     # bounded step it took. Re-solving from the force balance integrates its residual as M^-1 r, a spurious impulse on
@@ -2888,7 +2915,13 @@ def func_implicit_damping(dyn_state: DynState, rigid_info: RigidInfo, rigid_conf
             # mass_mat_L alone, the Hessian having taken over the scratch of the trees
             if qd.static(rigid_config.enable_tree_factor and not rigid_config.enable_mujoco_compatibility):
                 func_solve_tree(
-                    i_t, i_b, dyn_state.dofs.qf_damping_implicit, dyn_state.dofs.qacc_damping_implicit, rigid_info
+                    i_t,
+                    i_b,
+                    dyn_state.dofs.qf_damping_implicit,
+                    dyn_state.dofs.qacc_damping_implicit,
+                    dyn_state,
+                    rigid_info,
+                    has_link_force=False,
                 )
             else:
                 # One solve per mass block of the tree (see func_solve_mass_per_env), in a form autodiff accepts

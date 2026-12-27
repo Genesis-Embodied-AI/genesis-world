@@ -40,26 +40,6 @@ def func_append_factor_worklist_per_island(
 
 
 @qd.func
-def func_find_island_tree(
-    i_b: int, i_island: int, island_state: IslandState, constraint_state: ConstraintState, rigid_info: RigidInfo
-) -> int:
-    """Return the kinematic tree along which the Hessian of island i_island factors, -1 for none (see tree_idx in
-    constraint/data.py)."""
-    i_d = island_state.dofs_idx[island_state.dof_slices.start[i_island, i_b], i_b]
-    i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d]]
-    if rigid_info.trees_n_dofs[i_t] != island_state.dof_slices.n_items[i_island, i_b]:
-        i_t = -1
-    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-    for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
-        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
-        links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
-        n_links = qd.cast(links_dof_idx[0] >= 0, gs.qd_int) + qd.cast(links_dof_idx[1] >= 0, gs.qd_int)
-        if n_links == 2 or (n_links == 0 and constraint_state.jac_n_dofs[i_row, i_b] > 1):
-            i_t = -1
-    return i_t
-
-
-@qd.func
 def func_is_tree_island(
     i_island: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ) -> bool:
@@ -191,7 +171,18 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
             if qd.static(rigid_config.enable_tree_hessian):
-                i_t = func_find_island_tree(i_b, i_island, island_state, constraint_state, rigid_info)
+                # The island must hold a whole tree, and none of its rows may couple two links or several dofs
+                i_d = island_state.dofs_idx[island_state.dof_slices.start[i_island, i_b], i_b]
+                i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d]]
+                if rigid_info.trees_n_dofs[i_t] != island_state.dof_slices.n_items[i_island, i_b]:
+                    i_t = -1
+                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+                for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
+                    i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                    links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+                    n_links = qd.cast(links_dof_idx[0] >= 0, gs.qd_int) + qd.cast(links_dof_idx[1] >= 0, gs.qd_int)
+                    if n_links == 2 or (n_links == 0 and constraint_state.jac_n_dofs[i_row, i_b] > 1):
+                        i_t = -1
                 constraint_state.island.tree_idx[i_island, i_b] = i_t
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
                 if is_awake and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):

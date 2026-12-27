@@ -126,12 +126,10 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # [trees_dof_start[i_t], trees_dof_start[i_t] + trees_n_dofs[i_t]). Eliminating leaves before their ancestors keeps
     # inter-branch mass and constraint fill-in out of the CPU skyline factor (see func_build_islands_per_env).
     dofs_postorder_idx: qd.Tensor = field(int, shape=(DOFS,), labels=SPARSE_SOLVE)
-    # The last dof on the chain of each link, that of the nearest link holding one (itself included), -1 if static
-    links_last_dof_idx: qd.Tensor = field(int, shape=(LINKS,), labels=DYNAMICS)
-    # Parent of each dof, -1 for none: the previous dof of its link, else the last dof on the chain of the parent link.
-    # The mass parent is the same dof where it lies in the mass block of the dof, -1 otherwise.
+    # Parent of each dof, -1 for none: the previous dof of its link, else the last dof on the chain of the parent link
+    # (see func_link_last_dof in forward_dynamics.py). It comes before the mass block of the dof where the mass matrix
+    # does not couple both.
     dofs_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
-    dofs_mass_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     # Mask of the (dof, dof) pairs the mass matrix couples: a dof with its ancestors along the kinematic chain and the
     # dofs of its own link, within its mass block.
     mass_parent_mask: qd.Tensor = field(float, shape=(DOFS, DOFS), labels=DYNAMICS)
@@ -163,29 +161,24 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # inertia left at the root of a long chain, which the entries of the assembled matrix no longer hold. The factor of
     # the mass matrix and that of the Hessian are computed one after the other, through the same scratch.
     # A motion holds the linear velocity of the origin of the link of its dof, then the angular one, and a force or a
-    # row the matching linear and angular parts. The arrays below stand from the smooth factor of the mass matrix to the
-    # constraint solve of the substep: the motion of each dof, the offset of its link from that of its parent, the
-    # triangular matrix of the links whose chain it ends, and the armature and implicit damping of the mass matrix.
-    dofs_motion: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    dofs_parent_offset: qd.Tensor = field((float, 3), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # row the matching linear and angular parts. The linear part comes first in every array below, the mass of a link
+    # then giving the first three rows of its triangular matrix outright. Each dof stands for the links whose chain it
+    # ends, and dofs_inertia_sqrt is the triangular matrix of their inertia, from the assembly of the mass matrix to the
+    # constraint solve. The motion of a dof and the bias force of a link are computed from the poses and velocities of
+    # the links where they are read (see func_dof_motion and func_add_tree_bias_force in forward_dynamics.py).
     dofs_inertia_sqrt: qd.Tensor = field((float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    dofs_mass_diag: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     dofs_articulated_sqrt: qd.Tensor = field(
         (float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR
     )
-    # The force and the pivot of each dof, which its elimination leaves (see func_eliminate_dof)
-    dofs_articulated_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The inertia that each dof moves once its children are eliminated, its own diagonal terms included: the armature,
+    # the implicit damping and, for the Hessian, the rows acting on this dof alone
     dofs_articulated_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     # The products with the mass matrix and the constraint Jacobian go through the links too: a force summed over a
     # whole subtree, or a motion over a whole chain, rounds off more than the light links at the end of a long chain
-    # resolve in single precision. Each dof stands for the links whose chain it ends: their acceleration, computed from
-    # the root down, and the force they apply, summed from the leaves up, both about the origin of the link of the dof.
-    # The bias force is the one they take at zero joint acceleration.
+    # resolve in single precision. The acceleration of the links that each dof stands for is computed from the root
+    # down, and the force they apply is summed from the leaves up, both about the origin of the link of the dof.
     dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
     dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    dofs_bias_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
-    # Whether the last pass over the mass matrix factored each tree
-    trees_is_factored: qd.Tensor = field(bool, shape=(TREES, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 # The counts of the largest entity of the solver, each taken over every entity
@@ -280,8 +273,6 @@ class DofsState(Data, kind=DataKind.DERIVED, shape=(DOFS, ENVS)):
     # The damping coefficient of each dof the integration makes implicit: the joint damping, plus the velocity gain of
     # its drive as far as its force range lets it act (see func_apply_drive in forward_dynamics.py)
     damping_implicit: qd.Tensor = field(float, kind=DataKind.SCRATCH, grad=True, labels=DYNAMICS)
-    # The force that the smooth acceleration leaves unbalanced, then the correction it takes (see func_compute_qacc)
-    qf_smooth_residual: qd.Tensor = field(float, kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, ENVS)):

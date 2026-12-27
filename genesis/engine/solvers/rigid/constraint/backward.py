@@ -16,6 +16,7 @@ def kernel_solve_adjoint_u(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -68,8 +69,10 @@ def kernel_solve_adjoint_u(
             solver.func_island_tiled_factor_solve_all(
                 dyn_state.dofs.acc.grad,
                 constraint_state.bw_u,
+                dyn_state,
                 island_state,
                 constraint_state,
+                dyn_info,
                 rigid_info,
                 rigid_config,
                 skip_above_cap=False,
@@ -77,7 +80,7 @@ def kernel_solve_adjoint_u(
             )
         else:
             solver.func_hessian_and_cholesky_factor_direct(
-                island_state, constraint_state, rigid_info, rigid_config, compute_envelope=True
+                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, compute_envelope=True
             )
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
@@ -127,7 +130,6 @@ def kernel_solve_adjoint_u(
                             constraint_state.bw_p,
                             island_state,
                             constraint_state,
-                            rigid_info,
                             rigid_config,
                         )
                     for i_d in range(n_dofs):

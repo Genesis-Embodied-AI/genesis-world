@@ -79,6 +79,27 @@ def qd_vec_to_skew(vec):
 
 
 @qd.func
+def qd_append_row_to_triangular(tri, row):
+    """
+    Update an upper triangular factor R of a symmetric matrix R^T R by the outer product of a row with itself.
+
+    The factor returned, of R^T R + row^T row, comes from Givens rotations of the rows of both, which subtract nothing
+    from the diagonal and hold for a singular R.
+    """
+    DIM = qd.static(tri.n)
+    tri_new, rest = tri, row
+    for i in qd.static(range(DIM)):
+        norm = qd.sqrt(tri_new[i, i] ** 2 + rest[i] ** 2)
+        if norm > 0.0:
+            cos, sin = tri_new[i, i] / norm, rest[i] / norm
+            for j in qd.static(range(i, DIM)):
+                entry = tri_new[i, j]
+                tri_new[i, j] = cos * entry + sin * rest[j]
+                rest[j] = cos * rest[j] - sin * entry
+    return tri_new
+
+
+@qd.func
 def qd_transform_by_quat_fast(v, quat):
     """
     Rotate a vector by a quaternion that is already normalized.

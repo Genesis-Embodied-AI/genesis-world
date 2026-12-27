@@ -18,7 +18,7 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor
     i_d_start = rigid_info.dofs_mass_block_start[i_d_member]
     i_d_end = rigid_info.dofs_mass_block_end[i_d_member]
 
-    # Each substitution walks the chain of mass parents of a dof (see func_solve_mass_block in forward_dynamics.py)
+    # Each substitution walks the ancestors of a dof in its block (see func_solve_mass_block in forward_dynamics.py)
     n_dofs_block = i_d_end - i_d_start
     # Step 1: Solve w s.t. L^T @ w = y (backward substitution)
     for i_d_ in range(n_dofs_block):
@@ -26,8 +26,8 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor
         x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
-            j_d = rigid_info.dofs_mass_parent_idx[j_d]
-            if j_d < 0:
+            j_d = rigid_info.dofs_parent_idx[j_d]
+            if j_d < i_d_start:
                 break
             vec[j_d, i_slot] = vec[j_d, i_slot] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
@@ -40,8 +40,8 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor
         x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
-            j_d = rigid_info.dofs_mass_parent_idx[j_d]
-            if j_d < 0:
+            j_d = rigid_info.dofs_parent_idx[j_d]
+            if j_d < i_d_start:
                 break
             x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, i_slot]
         vec[i_d, i_slot] = x_i
