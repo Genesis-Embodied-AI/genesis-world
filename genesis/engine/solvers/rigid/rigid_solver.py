@@ -644,6 +644,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
+            links_is_fixed = torch.tensor([link.is_fixed for link in self.links], dtype=torch.bool, device=gs.device)
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
                 qs_link_idx = np.repeat(joints_link_idx, [joint.n_qs for joint in self.joints])
@@ -701,6 +702,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 track_item_indices=True,
             )
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
+
+            def get_moved_links(state_version: int) -> torch.Tensor:
+                """Return whether each link may have moved since the state had the given version."""
+                # A link counts as moving in the substep it falls asleep, since under MuJoCo compatibility this substep
+                # still brings its pose to the configuration the previous one integrated.
+                is_moved = qd_to_torch(solver.dyn_state.links.is_hibernated, transpose=True) == 0
+                is_moved |= qd_to_torch(solver.island_state.links_sleep_version, transpose=True) >= state_version
+                is_moved &= ~links_is_fixed
+                return is_moved
+
+            self.changelog.register_moved_items(get_moved_links)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
         self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
         self._dynamic_constraints_tracker.pull()
@@ -1703,7 +1715,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_config,
                     constraint_solver._n_iterations,
                 )
+            # A constant without hibernation, since a kernel relaunches faster with the arguments of its last launch
+            state_version = self.changelog.state_version if self._use_hibernation else 0
             kernel_substep_post(
+                state_version,
                 self.dyn_state,
                 self.island_state,
                 collider.collider_state,
@@ -3785,6 +3800,7 @@ def kernel_substep_inequality(
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_post(
+    state_version: int,
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
@@ -3812,7 +3828,7 @@ def kernel_substep_post(
             for i_b in range(island_state.n_islands.shape[0]):
                 for i_island in range(island_state.n_islands[i_b]):
                     func_hibernate_island_if_settled(
-                        i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
+                        i_island, i_b, state_version, dyn_state, island_state, dyn_info, rigid_info, rigid_config
                     )
     func_step_2(dyn_state, dyn_info, rigid_info, rigid_config, errno)
 

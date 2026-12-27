@@ -1452,7 +1452,12 @@ class RenderContext:
         return self._shapes_record[shape].record.scoped_context.changelog.track(*changes)
 
     def _refresh(
-        self, envs_idx: torch.Tensor, records: "list[_ScopedRecord]", is_markers: bool, view: str = NORMAL
+        self,
+        envs_idx: torch.Tensor,
+        records: "list[_ScopedRecord]",
+        is_markers: bool,
+        view: str = NORMAL,
+        skip_unmoved: bool = False,
     ) -> None:
         # A scoped context refreshes when stale since its latest refresh, or last refreshed for other environments than
         # all of them or those read. A read of the shapes of a representation not read since the latest refresh asks
@@ -1499,15 +1504,16 @@ class RenderContext:
             else:
                 # The shapes changed if a change one of them states occurred since their latest refresh, keyed by the
                 # record apart from the markers, if a control made them stale, or if other environments are read.
-                is_current = (
-                    not record.is_shapes_stale
-                    and record.shapes_envs_key in (None, envs_key)
-                    and not any(
-                        trackable not in record.shapes_trackers
-                        or record.shapes_trackers[trackable].is_modified(*changes)
-                        for trackable, changes in record.shapes_invalidated_by.items()
-                    )
-                )
+                is_current = not record.is_shapes_stale and record.shapes_envs_key in (None, envs_key)
+                for trackable, changes in record.shapes_invalidated_by.items():
+                    if not is_current:
+                        break
+                    tracker = record.shapes_trackers.get(trackable)
+                    is_current = tracker is not None and not tracker.is_modified(*changes)
+                    # A step moving no item, every link being asleep, leaves the shapes placed by the geometry current
+                    if skip_unmoved and not is_current and tracker is not None and changes == (StateChange.GEOMETRY,):
+                        moved_items_mask = tracker.get_moved_items()
+                        is_current = moved_items_mask is not None and not moved_items_mask[envs_idx].any()
                 if is_current and record.views_n_shapes_refreshes.get(view) == record.n_shapes_refreshes:
                     continue
                 # The trackers are pulled as the refresh starts, so that a change the refresh records itself counts for
@@ -1657,7 +1663,10 @@ class RenderContext:
         records = [
             record for record in self._records if scoped_contexts is None or record.scoped_context in scoped_contexts
         ]
-        self._refresh(envs_idx, records, is_markers=False, view=view)
+        # The renderers read every scoped context and copy the shapes to the host, so finding out first whether anything
+        # moved spares them the copy. A ray caster reads the shapes of given scoped contexts on the device, where waiting
+        # for the answer would cost more than fitting its trees again.
+        self._refresh(envs_idx, records, is_markers=False, view=view, skip_unmoved=scoped_contexts is None)
         shapes: list[Shape] = []
         for record in records:
             for shape in record.views_shapes[view]:

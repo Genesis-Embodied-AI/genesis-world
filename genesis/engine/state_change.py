@@ -207,6 +207,8 @@ class Tracker:
         # the tracker last pulled them (see '_Counters'), before any clock value for a tracker never pulled.
         self._seen_clock = -1
         self._seen_n_masks = (0,) * len(self._items)
+        # The version of the state at the last pull (see 'ChangeLog.state_version')
+        self._seen_state_version = 0
 
     def is_modified(self, *changes: StateChange) -> bool:
         """Whether the trackable changed since the tracker was last pulled, read on the host.
@@ -249,7 +251,7 @@ class Tracker:
                 is_all = True
             elif not is_all:
                 masks += counters.masks[seen_n_masks - counters.n_dropped :]
-        self._seen_clock = log._clock
+        self._seen_clock, self._seen_state_version = log._clock, log.state_version
         self._seen_n_masks = tuple(
             [log_counters[change].n_dropped + len(log_counters[change].masks) for change, _ in self._items]
         )
@@ -257,6 +259,18 @@ class Tracker:
             return None
         state_changes = frozenset(_STATE_CHANGES[change] for change in changes if change < _N_CHANGES)
         return ChangeRecord(state_changes, log.n_envs, None if is_all else masks, log._true)
+
+    def get_moved_items(self) -> torch.Tensor | None:
+        """Return whether the steps taken since the tracker was last pulled may have moved each item, on the device.
+
+        The mask is of torch booleans, by environment then item, the links for the rigid solver. It is None where every
+        item may have moved: the trackable never leaves items at rest, the tracker was never pulled, or a write from
+        outside a step, such as a setter or a restore, changed the geometry since. The tracker is left as it is.
+        """
+        log, seen_clock = self._log, self._seen_clock
+        if log._get_moved_items is None or seen_clock < 0 or log._versions[StateChange.GEOMETRY] > seen_clock:
+            return None
+        return log._get_moved_items(self._seen_state_version)
 
 
 class TrackedCache:
@@ -744,6 +758,7 @@ class ChangeLog:
         self._source_writes: dict[tuple[int, ...], list[tuple[int, IndexType | None]]] = {}
         self._n_recorded_launches = 0
         self._true = torch.ones((), dtype=torch.bool, device=gs.device)
+        self._get_moved_items: Callable[[int], torch.Tensor] | None = None
         # Keep masks only for entries that a consumer follows.
         self._counters: list[_Counters | None] = [None] * _N_CHANGES
         self._masks_version = 0
@@ -950,6 +965,22 @@ class ChangeLog:
                 self._entries_meta[entry].commit_production = production
         _LAUNCH_TRACKER.clear()
         self._set_readers()
+
+    def register_moved_items(self, get_moved_items: Callable[[int], torch.Tensor]) -> None:
+        """Let the trackers tell the items the steps left at rest (see 'Tracker.get_moved_items').
+
+        Parameters
+        ----------
+        get_moved_items : Callable[[int], torch.Tensor]
+            Returns the mask of the items, by environment then item, that the simulation may have moved since the state
+            had the given 'state_version'.
+        """
+        self._get_moved_items = get_moved_items
+
+    @property
+    def state_version(self) -> int:
+        """The version of the state, which every substep and every restore increases and which never goes back."""
+        return self._n_commits
 
     def mark_stale(self, *items: StateChange | Any) -> None:
         """Request a refresh in every environment before the next launch accesses the selected arrays.

@@ -592,6 +592,9 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     inertia: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE)
     # A contact between two trees lists each of them among the neighbors of the other (see rcm_trees_neighbor_end)
     rcm_neighbor_trees_idx: qd.Tensor = field(int, shape=(CONTACTS * 2, ENVS), labels=RCM)
+    # The version of the state (see 'ChangeLog.state_version') in which each link last fell asleep. A checkpoint leaves it
+    # out, since the version never goes back and a restore counts as a move of every link.
+    links_sleep_version: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.SCRATCH, labels=HIBERNATION)
 
 
 class RigidConfig(Config):

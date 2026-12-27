@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.engine.solvers.rigid.rigid_solver as rigid_solver
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import RigidConfig
-from genesis.engine.state_change import no_read_guard
+from genesis.engine.state_change import StateChange, no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -1285,3 +1285,92 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
             break
     assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, boxes_idx).all()
     assert_equal(solver.island_state.n_islands, 2)
+
+
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_hibernation_moved_links_tracking(show_viewer, n_envs):
+    BOX_SIZE = 0.1
+    CAMERA_HEIGHT = 1.0
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            use_hibernation=True,
+        ),
+        vis_options=gs.options.VisOptions(
+            split_envs=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.5, -3.0, 2.0),
+            camera_lookat=(0.5, 0.0, 0.3),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.5 * BOX_SIZE),
+        )
+    )
+    box_far = scene.add_entity(
+        gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(1.0, 0.0, 0.5 * BOX_SIZE),
+        )
+    )
+    block = scene.add_entity(
+        gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(-1.0, 0.0, 0.5 * BOX_SIZE),
+            fixed=True,
+        )
+    )
+    camera = scene.add_camera(
+        res=(9, 9),
+        pos=(0.0, 0.0, CAMERA_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=2,
+    )
+    scene.build(n_envs=n_envs)
+
+    def get_depth():
+        _, depth, _, _ = camera.render(rgb=False, depth=True)
+        return depth.reshape((max(n_envs, 1), 9, 9))
+
+    solver = scene.rigid_solver
+    tracker = solver.changelog.track(StateChange.GEOMETRY)
+    assert tracker.get_moved_items() is None
+    tracker.pull()
+
+    # The links that slept through every step since the last pull are the only ones left out besides the fixed ones
+    scene.step()
+    links_is_movable = [link.idx in (box.base_link.idx, box_far.base_link.idx) for link in solver.links]
+    assert_equal(tracker.get_moved_items(), [links_is_movable] * max(n_envs, 1))
+    for _ in range(40):
+        scene.step()
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, (box.base_link.idx, box_far.base_link.idx)).all()
+    assert tracker.get_moved_items()[:, box.base_link.idx].all()
+    tracker.pull()
+    for _ in range(2):
+        scene.step()
+    assert not tracker.get_moved_items().any()
+    assert_allclose(get_depth(), CAMERA_HEIGHT - BOX_SIZE, tol=2e-3)
+
+    # A link that woke and fell asleep again since the last pull moved, in its environment alone
+    box.set_dofs_velocity(1.5, dofs_idx_local=0, envs_idx=-1 if n_envs > 0 else None)
+    for _ in range(60):
+        scene.step()
+    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, box.base_link.idx).all()
+    links_is_moved = tracker.get_moved_items()
+    assert links_is_moved[-1, box.base_link.idx]
+    assert_equal(links_is_moved.sum(), 1)
+    depth = get_depth()
+    assert_allclose(depth[:-1], CAMERA_HEIGHT - BOX_SIZE, tol=2e-3)
+    assert_allclose(depth[-1], CAMERA_HEIGHT, tol=2e-3)
+
+    # A setter moves links the steps leave at rest
+    block.set_pos([0.0, 0.0, 1.5 * BOX_SIZE])
+    scene.step()
+    assert tracker.get_moved_items() is None
+    assert_allclose(get_depth(), CAMERA_HEIGHT - 2.0 * BOX_SIZE, tol=2e-3)
