@@ -8,6 +8,7 @@ from genesis.utils.data import eoa
 
 from . import linesearch, solver
 from .data import ConstraintState
+from .island import func_is_tree_island
 
 # Shared-memory reduction block size for the _jv path.
 _JV_BLOCK = 32
@@ -235,7 +236,7 @@ def _func_islands_linesearch_and_apply(
             n_iters_left[()] = 0
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
+                linesearch.func_mv_jv_coop_per_env(i_b, tid, island_state, constraint_state, rigid_info, rigid_config)
                 is_moved = linesearch.func_search_single_island_per_env(
                     i_b,
                     tid,
@@ -366,6 +367,7 @@ def _func_above_cap_select_next_wave(
             i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, island_state, constraint_state, rigid_config)
             if (
                 n_dofs > LAST_CAP
+                and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                 and constraint_state.n_rows[i_b] > 0
                 and constraint_state.is_improved[i_b]
                 and constraint_state.island.is_improved[i_island, i_b]
@@ -655,6 +657,7 @@ def _func_above_cap_trsv(
                         constraint_state.Mgrad,
                         island_state,
                         constraint_state,
+                        rigid_info,
                         rigid_config,
                     )
                     constraint_state.island.is_factor_shifted[i_island, i_b] = False
@@ -808,9 +811,12 @@ def _func_solve_iter_pre(
     if qd.static(not rigid_config.enable_cooperative_constraint_kernels):
         _func_update_constraint_forces(island_state, constraint_state, rigid_config)
     # The tiled Newton factor below reads the gradient alone, so the thread of a dof forms it with its force
-    _func_update_qfrc_constraint_per_dof(
-        dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
-    )
+    if qd.static(not rigid_config.enable_tree_hessian):
+        _func_update_qfrc_constraint_per_dof(
+            dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
+        )
+    elif qd.static(is_tiled_newton):
+        solver.func_update_gradient_no_solve(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
     if qd.static(is_tiled_newton):
         # Every island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
         # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,

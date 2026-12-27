@@ -51,6 +51,8 @@ SPARSE_SOLVE = "sparse_solve"
 BACKWARD = "backward"
 # The arrays hibernation alone reads, such as the links of the islands and their sleeping flags
 HIBERNATION = "hibernation"
+# The arrays of the factorizations along the kinematic trees (see dofs_articulated_sqrt)
+TREE_FACTOR = "tree_factor"
 
 
 class RigidInfo(Data, kind=DataKind.CONSTANT):
@@ -94,7 +96,7 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     trees_n_dofs: qd.Tensor = field(int, shape=(TREES,))
     links_tree_idx: qd.Tensor = field(int, shape=(LINKS,))
     # The link holding each dof and each configuration entry, that of its joint
-    dofs_link_idx: qd.Tensor = field(int, shape=(DOFS,), labels=HIBERNATION)
+    dofs_link_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     qs_link_idx: qd.Tensor = field(int, shape=(QS,), labels=HIBERNATION)
     # The links of every tree level by level, for the level sweep (see func_sweep_links_by_level). The levels of tree
     # i_t start at entry trees_level_start[i_t] and number trees_n_levels[i_t], and the level of entry i_l_ ends before
@@ -124,8 +126,11 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # [trees_dof_start[i_t], trees_dof_start[i_t] + trees_n_dofs[i_t]). Eliminating leaves before their ancestors keeps
     # inter-branch mass and constraint fill-in out of the CPU skyline factor (see func_build_islands_per_env).
     dofs_postorder_idx: qd.Tensor = field(int, shape=(DOFS,), labels=SPARSE_SOLVE)
-    # Mass parent of each dof within its mass block, -1 for none: the previous dof of its link, else the last dof of
-    # its nearest ancestor link holding one.
+    # The last dof on the chain of each link, that of the nearest link holding one (itself included), -1 if static
+    links_last_dof_idx: qd.Tensor = field(int, shape=(LINKS,), labels=DYNAMICS)
+    # Parent of each dof, -1 for none: the previous dof of its link, else the last dof on the chain of the parent link.
+    # The mass parent is the same dof where it lies in the mass block of the dof, -1 otherwise.
+    dofs_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     dofs_mass_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     # Mask of the (dof, dof) pairs the mass matrix couples: a dof with its ancestors along the kinematic chain and the
     # dofs of its own link, within its mass block.
@@ -149,6 +154,38 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # run before it left it. The substep then assembles and factors them too, and its integration sets it back (see
     # func_integrate). It describes the mass matrix, which is scratch, so a checkpoint holds neither.
     is_hibernated_mass_mat_updated: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.SCRATCH, labels=DYNAMICS)
+    # Factorization along the kinematic trees (see enable_tree_factor). The mass matrix, like the Hessian of an island
+    # holding one tree, is a nonnegative diagonal plus the sum of a . a^T over 6D rows a acting on the motion of links.
+    # Eliminating the dofs of a tree from its leaves up to its root, the subtree of dof d, which moves with the dofs of
+    # its chain alone, has the articulated inertia R_d^T R_d, R_d being a 6x6 triangular matrix (dofs_articulated_sqrt).
+    # A row is appended to R_d by Givens rotations, and the elimination of a dof is a Householder reflection of its rows
+    # (see func_eliminate_dof), so no large inertia is ever subtracted from another: single precision resolves the
+    # inertia left at the root of a long chain, which the entries of the assembled matrix no longer hold. The factor of
+    # the mass matrix and that of the Hessian are computed one after the other, through the same scratch.
+    # A motion holds the linear velocity of the origin of the link of its dof, then the angular one, and a force or a
+    # row the matching linear and angular parts. The arrays below stand from the smooth factor of the mass matrix to the
+    # constraint solve of the substep: the motion of each dof, the offset of its link from that of its parent, the
+    # triangular matrix of the links whose chain it ends, and the armature and implicit damping of the mass matrix.
+    dofs_motion: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_parent_offset: qd.Tensor = field((float, 3), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_inertia_sqrt: qd.Tensor = field((float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_mass_diag: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_articulated_sqrt: qd.Tensor = field(
+        (float, (6, 6)), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR
+    )
+    # The force and the pivot of each dof, which its elimination leaves (see func_eliminate_dof)
+    dofs_articulated_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_articulated_pivot: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # The products with the mass matrix and the constraint Jacobian go through the links too: a force summed over a
+    # whole subtree, or a motion over a whole chain, rounds off more than the light links at the end of a long chain
+    # resolve in single precision. Each dof stands for the links whose chain it ends: their acceleration, computed from
+    # the root down, and the force they apply, summed from the leaves up, both about the origin of the link of the dof.
+    # The bias force is the one they take at zero joint acceleration.
+    dofs_link_acc: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_link_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    dofs_bias_force: qd.Tensor = field((float, 6), shape=(DOFS, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
+    # Whether the last pass over the mass matrix factored each tree
+    trees_is_factored: qd.Tensor = field(bool, shape=(TREES, ENVS), kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 # The counts of the largest entity of the solver, each taken over every entity
@@ -243,6 +280,8 @@ class DofsState(Data, kind=DataKind.DERIVED, shape=(DOFS, ENVS)):
     # The damping coefficient of each dof the integration makes implicit: the joint damping, plus the velocity gain of
     # its drive as far as its force range lets it act (see func_apply_drive in forward_dynamics.py)
     damping_implicit: qd.Tensor = field(float, kind=DataKind.SCRATCH, grad=True, labels=DYNAMICS)
+    # The force that the smooth acceleration leaves unbalanced, then the correction it takes (see func_compute_qacc)
+    qf_smooth_residual: qd.Tensor = field(float, kind=DataKind.SCRATCH, labels=TREE_FACTOR)
 
 
 class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, ENVS)):
@@ -599,6 +638,9 @@ class RigidConfig(Config):
     prefer_decomposed_solver: int = -1
     # Whether the Hessian without its cone blocks persists in the mirror slots of nt_H (see nt_H in ConstraintState)
     enable_cone_free_hessian_reuse: bool = False
+    # Whether the mass matrix, and the Newton Hessian of every island its rows allow, factor along the kinematic trees
+    # (see dofs_articulated_sqrt in RigidInfo and tree_idx in IslandSolve). See its resolution in the rigid solver.
+    enable_tree_factor: bool = False
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.
     enable_torsional_friction: bool = False
@@ -683,6 +725,13 @@ class RigidConfig(Config):
         of the coupled elliptic-cone update (see func_cone_rank_update_per_island).
         """
         return max(8, 2 * self.rows_per_contact)
+
+    @property
+    def enable_tree_hessian(self) -> bool:
+        """Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in
+        RigidInfo), and the Hessian of an island holding a single tree factors along it (see tree_idx in IslandSolve).
+        """
+        return self.enable_tree_factor and self.solver_type == gs.constraint_solver.Newton
 
     @property
     def has_per_env_solve_seed(self) -> bool:
@@ -775,6 +824,7 @@ class RigidData(Data):
                 dynamics=kinematic_only,
                 level_sweep=not (is_dynamic and config.enable_level_sweep),
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
+                tree_factor=not (is_dynamic and config.enable_tree_factor),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
                 midpoint_backward=not (

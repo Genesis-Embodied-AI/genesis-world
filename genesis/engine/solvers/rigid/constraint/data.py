@@ -3,7 +3,7 @@
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.solvers.rigid.data import BACKWARD, CONTACTS, COOPERATIVE, DOFS, TREES, IslandSlices
+from genesis.engine.solvers.rigid.data import BACKWARD, CONTACTS, COOPERATIVE, DOFS, TREE_FACTOR, TREES, IslandSlices
 from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
 
@@ -71,6 +71,10 @@ class IslandSolve(Data, kind=DataKind.SCRATCH):
     # rebuilds from the unshifted Hessian instead of downdating a shifted factor (solver.py) and the adjoint solve
     # refines out the shift (backward.py).
     is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, NEWTON))
+    # The kinematic tree along which the Hessian of the island factors, where the island holds this tree alone and each
+    # of its rows acts on a single dof or on a single link (see rows_dof_idx in ConstraintState). It is -1 for any other
+    # island, whose Hessian is assembled and factored in nt_H.
+    tree_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
 
 
 class ConstraintState(Data, kind=DataKind.SCRATCH):
@@ -191,3 +195,10 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     above_cap_wave_n_islands: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_wave_n_blocks: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_wave_work_idx: qd.Tensor = field(qd.i32, shape=(ABOVE_CAP_WAVE,), labels=MULTIBLOCK_ABOVE_CAP)
+    # The two links that each row acts on, under enable_tree_hessian: rows_dof_idx holds the last dof on the chain of
+    # each of them, -1 for none, and rows_force the force of the row on it about the origin of the link of that dof,
+    # linear part first. A row acting on dofs instead, a joint limit for instance, holds neither. The solve then goes
+    # through the forces and accelerations of the links instead of qfrc_constraint, Ma and mv, whatever the
+    # factorization of the Hessian (see dofs_link_acc in RigidInfo).
+    rows_dof_idx: qd.Tensor = field((int, 2), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
+    rows_force: qd.Tensor = field((float, (2, 6)), shape=(ROWS, ENVS), labels=(COOPERATIVE, TREE_FACTOR))

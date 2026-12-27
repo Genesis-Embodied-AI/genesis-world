@@ -643,8 +643,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
-                dofs_link_idx = np.repeat(joints_link_idx, [joint.n_dofs for joint in self.joints])
-                self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
                 qs_link_idx = np.repeat(joints_link_idx, [joint.n_qs for joint in self.joints])
                 self.rigid_info.qs_link_idx.from_numpy(qs_link_idx)
 
@@ -843,6 +841,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
+        # The factorizations along the kinematic trees (see dofs_articulated_sqrt in rigid/data.py) take one thread per
+        # tree and env through O(n_dofs * depth) operations. The dense ones take O(n_dofs * depth^2), which the lanes of
+        # a block share on GPU. The bounds are the chain lengths from which the dense ones take longer over a motion
+        # that includes impacts, where their rounding in single precision stalls the solver and every env waits for the
+        # slowest one. The pyramidal cone converges in fewer iterations, so the lanes keep them ahead for longer. The
+        # backward pass reverses the solution for the assembled matrices, so a differentiable scene keeps the dense
+        # factorizations.
+        max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
+        is_elliptic = self._options.friction_cone == gs.friction_cone.elliptic
+        enable_tree_factor = max_chain_dofs >= (30 if gs.backend == gs.cpu or is_elliptic else 60)
+        enable_tree_factor &= not self._requires_grad
+
         rigid_config = dict(
             backend=gs.backend,
             para_level=self.sim.para_level,
@@ -862,6 +872,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             box_box_detection=self._box_box_detection,
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse,
+            enable_tree_factor=enable_tree_factor,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
@@ -966,13 +977,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # block in registers via the same primitive as the Hessian, faster than and numerically matching the
                 # cooperative LDL^T. Reuses cholesky_tile_size (always 32 here).
                 enable_register_tiled_mass = (
-                    enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared and not self._requires_grad
+                    enable_tiled_cholesky_mass_matrix
+                    and not is_mass_matrix_in_shared
+                    and not self._requires_grad
+                    and not enable_tree_factor
                 )
 
                 # The shared-memory mass factor solves the smooth acceleration while it still holds the factor. A
                 # differentiable scene keeps the separate solve, which kernel_manual_compute_qacc_bw reverses.
                 enable_fused_smooth_acc_solve = (
-                    enable_tiled_cholesky_mass_matrix and is_mass_matrix_in_shared and not self._requires_grad
+                    enable_tiled_cholesky_mass_matrix
+                    and is_mass_matrix_in_shared
+                    and not self._requires_grad
+                    and not enable_tree_factor
                 )
 
                 n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
@@ -1349,19 +1366,21 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.rigid_info.dofs_mass_block_start.from_numpy(dofs_mass_block_start)
         self.rigid_info.dofs_mass_block_end.from_numpy(dofs_mass_block_end)
 
-        dofs_mass_parent_idx = np.full(self.n_dofs_, -1, dtype=gs.np_int)
+        # A link comes after its parent
+        dofs_link_idx = np.zeros(self.n_dofs_, dtype=gs.np_int)
+        links_last_dof_idx = np.full(self.n_links_, -1, dtype=gs.np_int)
+        dofs_parent_idx = np.arange(-1, self.n_dofs_ - 1, dtype=gs.np_int)
         for link in self.links:
-            for i_d in range(link.dof_start, link.dof_end):
-                j_d = i_d - 1
-                if i_d == link.dof_start:
-                    j_d = -1
-                    j_l = link.parent_idx
-                    while j_l != -1 and self.links[j_l].n_dofs == 0:
-                        j_l = self.links[j_l].parent_idx
-                    if j_l != -1:
-                        j_d = self.links[j_l].dof_end - 1
-                if j_d >= dofs_mass_block_start[i_d]:
-                    dofs_mass_parent_idx[i_d] = j_d
+            i_d_parent = links_last_dof_idx[link.parent_idx] if link.parent_idx != -1 else -1
+            links_last_dof_idx[link.idx] = i_d_parent
+            if link.n_dofs > 0:
+                dofs_link_idx[link.dof_start : link.dof_end] = link.idx
+                dofs_parent_idx[link.dof_start] = i_d_parent
+                links_last_dof_idx[link.idx] = link.dof_end - 1
+        self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
+        self.rigid_info.links_last_dof_idx.from_numpy(links_last_dof_idx)
+        self.rigid_info.dofs_parent_idx.from_numpy(dofs_parent_idx)
+        dofs_mass_parent_idx = np.where(dofs_parent_idx >= dofs_mass_block_start, dofs_parent_idx, -1)
         self.rigid_info.dofs_mass_parent_idx.from_numpy(dofs_mass_parent_idx)
 
     def _dispatch_heterogeneous_vgeoms(self):
