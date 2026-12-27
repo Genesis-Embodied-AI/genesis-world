@@ -995,8 +995,6 @@ class Scene(BuildableMixin, RBC):
         emitter : genesis.Emitter
             The created emitter object.
         """
-        from genesis.engine.entities import Emitter
-
         if self.requires_grad:
             gs.raise_exception("Emitter is not supported in differentiable mode.")
 
@@ -1021,7 +1019,7 @@ class Scene(BuildableMixin, RBC):
 
         morph = gs.morphs.Nowhere(n_particles=max_particles)
         entity = self.add_entity(spec=emitter_spec.model_copy(update={"morph": morph}))
-        emitter = Emitter(entity, max_particles)
+        emitter = entity.solver.add_emitter(entity, max_particles)
         self._emitters.append(emitter)
         return emitter
 
@@ -1190,7 +1188,7 @@ class Scene(BuildableMixin, RBC):
             self._restart()
 
     def _restart(self, refresh_viewer=True):
-        """Restart what surrounds the state: the cache of the visualizer and the emitters.
+        """Restart what surrounds the state: the cache of the visualizer.
 
         'refresh_viewer' repaints the interactive viewer right away (see 'Visualizer.reset').
         """
@@ -1199,10 +1197,6 @@ class Scene(BuildableMixin, RBC):
         if self._visualizer.is_built:
             with torch.no_grad():
                 self._visualizer.reset(refresh_viewer)
-
-        # TODO: sets _next_particle = 0; not sure this is env isolation safe
-        for emitter in self._emitters:
-            emitter.reset()
 
     @gs.assert_built
     def backward(self, loss: torch.Tensor, *args, **kwargs):

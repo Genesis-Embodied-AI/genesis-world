@@ -1210,6 +1210,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def preprocess(self) -> None:
         if self.sph_solver.sph_config.has_boundary:
+            # The substep of the liquid starts here instead of in 'SPHSolver.substep_pre_coupling'
+            self.sph_solver.apply_emissions()
             if self.legacy_coupler_config.has_fixed_rigid_sph:
                 kernel_select_sph_fixed_geoms(
                     self.rigid_solver.dyn_state.geoms,
@@ -1332,6 +1334,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
         # preprocess for MPM CPIC
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
+            # The side of the rigid surfaces each particle lies on is found before 'MPMSolver.substep_pre_coupling'
+            self.mpm_solver.apply_emissions()
             kernel_mpm_surface_to_particle(
                 self.mpm_solver.mpm_state,
                 self.rigid_solver.dyn_state.geoms,

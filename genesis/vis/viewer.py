@@ -270,6 +270,10 @@ class Viewer(BuildableMixin, RBC):
         refresh rate, which repaints it and handles the user input. A window with a thread of its own is serviced by
         that thread, and the caller just sleeps.
         """
+        # Without any time to wait, a refresh would repaint what the caller just drew if drawing it took longer than a
+        # refresh period
+        if duration <= 0.0:
+            return
         time_end = time.perf_counter() + duration
         if not self._pyrender_viewer.run_in_thread:
             time_refresh = self._last_refresh_time + 1.0 / self._refresh_rate
