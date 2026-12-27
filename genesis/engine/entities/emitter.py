@@ -136,8 +136,8 @@ class Emitter(BuildableMixin, RBC):
         Raises
         ------
         Exception
-            If the shape is unsupported, the size, length or speed is invalid, or the emission would place particles outside the
-            simulation boundary.
+            If the shape is unsupported, the size, length or speed is invalid, or the emission would place particles
+            outside the simulation boundary.
         """
         assert self._entity is not None
 
