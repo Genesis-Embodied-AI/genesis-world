@@ -670,6 +670,21 @@ def test_mesh_inertial_properties():
 
 
 @pytest.mark.required
+def test_point_thin_triangle_distance():
+    N_SAMPLES = 200
+
+    for height in (1.0, 1e-3, 1e-6, 1e-8, 1e-10):
+        for R in gu.quat_to_R(gu.random_quaternion(N_SAMPLES)):
+            a, b, c = np.array([[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0], [np.random.uniform(-0.4, 0.4), height, 0.0]]) @ R.T
+            weights = np.random.dirichlet(np.ones(3))
+            dist = np.random.uniform(0.0, 2.0) * height
+            # The closest point is in the interior of the triangle for the first point, and on its long edge for the second
+            for closest, direction in ((weights @ (a, b, c), R[:, 2]), (0.3 * a + 0.7 * b, -R[:, 1])):
+                dist2 = mu.point_triangle_dist2(closest + dist * direction, a, b, c)
+                assert_allclose(np.sqrt(dist2), dist, atol=2e-8, rtol=0.0)
+
+
+@pytest.mark.required
 def test_convex_hull_nearly_coplanar():
     # Shapes of known volume. The cube and the cylinder also have points inside of their flat faces and edges, some of
     # them twice.

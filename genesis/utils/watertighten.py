@@ -11,7 +11,13 @@ import numba as nb
 
 import genesis as gs
 from genesis.utils import contour
-from genesis.utils.mesh import get_faces_crossing, get_faces_inner, get_shell_volumes, get_wall_thickness
+from genesis.utils.mesh import (
+    get_faces_crossing,
+    get_faces_inner,
+    get_shell_volumes,
+    get_wall_thickness,
+    point_triangle_dist2,
+)
 from genesis.utils.misc import unique_rows
 
 
@@ -613,56 +619,10 @@ MAX_COLLAPSE_REF_FACES = 4096
 
 
 @nb.jit(nopython=True, cache=True)
-def _point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
-    """Squared distance between a point and a triangle (closest point by Voronoi region of the triangle)."""
-    ab, ac, ap = b - a, c - a, p - a
-    d1, d2 = ab @ ap, ac @ ap
-    if d1 <= 0.0 and d2 <= 0.0:
-        return ap @ ap
-    bp = p - b
-    d3, d4 = ab @ bp, ac @ bp
-    if d3 >= 0.0 and d4 <= d3:
-        return bp @ bp
-    vc = d1 * d4 - d3 * d2
-    if vc <= 0.0 and d1 >= 0.0 and d3 <= 0.0 and d1 > d3:
-        q = a + (d1 / (d1 - d3)) * ab
-        return (p - q) @ (p - q)
-    cp = p - c
-    d5, d6 = ab @ cp, ac @ cp
-    if d6 >= 0.0 and d5 <= d6:
-        return cp @ cp
-    vb = d5 * d2 - d1 * d6
-    if vb <= 0.0 and d2 >= 0.0 and d6 <= 0.0 and d2 > d6:
-        q = a + (d2 / (d2 - d6)) * ac
-        return (p - q) @ (p - q)
-    va = d3 * d6 - d5 * d4
-    d43 = d4 - d3
-    d56 = d5 - d6
-    if va <= 0.0 and d43 >= 0.0 and d56 >= 0.0 and d43 + d56 > 0.0:
-        q = b + (d43 / (d43 + d56)) * (c - b)
-        return (p - q) @ (p - q)
-    area_sum = va + vb + vc
-    if area_sum <= 0.0:
-        # Degenerate collinear triangle where rounding bypassed the edge checks: closest point lies on the edges.
-        dist2_min = min(ap @ ap, min(bp @ bp, cp @ cp))
-        for e0, e1 in ((a, b), (b, c), (c, a)):
-            edge = e1 - e0
-            edge_len2 = edge @ edge
-            if edge_len2 > 0.0:
-                t = min(max(((p - e0) @ edge) / edge_len2, 0.0), 1.0)
-                q = e0 + t * edge
-                dist2_min = min(dist2_min, (p - q) @ (p - q))
-        return dist2_min
-    denom = 1.0 / area_sum
-    q = a + ab * (vb * denom) + ac * (vc * denom)
-    return (p - q) @ (p - q)
-
-
-@nb.jit(nopython=True, cache=True)
 def _min_dist2_to_tris(p: np.ndarray, tris: np.ndarray, n_tris: int) -> float:
     dist2_min = np.inf
     for i_t in range(n_tris):
-        dist2_min = min(dist2_min, _point_triangle_dist2(p, tris[i_t, 0], tris[i_t, 1], tris[i_t, 2]))
+        dist2_min = min(dist2_min, point_triangle_dist2(p, tris[i_t, 0], tris[i_t, 1], tris[i_t, 2]))
     return dist2_min
 
 

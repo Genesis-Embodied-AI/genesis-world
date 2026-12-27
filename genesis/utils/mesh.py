@@ -391,6 +391,37 @@ def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: in
 
 
 @nb.jit(nopython=True, cache=True)
+def point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+    """Return the squared distance between a point and a triangle, which may be degenerate."""
+    # The distance to every edge is evaluated, rather than selecting the closest feature from barycentric coordinates.
+    # These coordinates are lost to rounding on a thin triangle, which may then select a feature far from the point.
+    # Vectors are spelled out by component, since small arrays are allocated on the heap.
+    ab_x, ab_y, ab_z = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    ac_x, ac_y, ac_z = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+    normal_x, normal_y, normal_z = ab_y * ac_z - ab_z * ac_y, ab_z * ac_x - ab_x * ac_z, ab_x * ac_y - ab_y * ac_x
+    dist2_min = np.inf
+    is_above = True
+    for start, end in ((a, b), (b, c), (c, a)):
+        edge_x, edge_y, edge_z = end[0] - start[0], end[1] - start[1], end[2] - start[2]
+        x, y, z = p[0] - start[0], p[1] - start[1], p[2] - start[2]
+        is_above &= (
+            (edge_y * z - edge_z * y) * normal_x
+            + (edge_z * x - edge_x * z) * normal_y
+            + (edge_x * y - edge_y * x) * normal_z
+        ) >= 0.0
+        edge_len2 = edge_x**2 + edge_y**2 + edge_z**2
+        if edge_len2 > 0.0:
+            t = min(max((x * edge_x + y * edge_y + z * edge_z) / edge_len2, 0.0), 1.0)
+            x, y, z = x - t * edge_x, y - t * edge_y, z - t * edge_z
+        dist2_min = min(dist2_min, x**2 + y**2 + z**2)
+    normal_len2 = normal_x**2 + normal_y**2 + normal_z**2
+    if is_above and normal_len2 > 0.0:
+        side = (p[0] - a[0]) * normal_x + (p[1] - a[1]) * normal_y + (p[2] - a[2]) * normal_z
+        dist2_min = min(dist2_min, side**2 / normal_len2)
+    return dist2_min
+
+
+@nb.jit(nopython=True, cache=True)
 def _get_farthest_face(
     points: np.ndarray, faces: np.ndarray, faces_area2: np.ndarray, faces_idx: np.ndarray, i_p: int, eps: float
 ) -> tuple[int, float]:
@@ -407,21 +438,12 @@ def _get_farthest_face(
         return i_best, dist_best
 
     # The distance to the faces is judged rather than the distance to their planes, since a point beyond a sharp edge
-    # can be far from the hull while nearly in the plane of both faces of this edge. '_point_triangle_dist2' of
-    # genesis/utils/watertighten.py cannot serve here, since it loses all precision on faces this thin.
+    # can be far from the hull while nearly in the plane of both faces of this edge.
     for i_f in faces_idx:
-        if _get_plane_side(points, faces[i_f, 0], faces[i_f, 1], faces[i_f, 2], i_p) <= 0.0:
+        i_v0, i_v1, i_v2 = faces[i_f, 0], faces[i_f, 1], faces[i_f, 2]
+        if _get_plane_side(points, i_v0, i_v1, i_v2, i_p) <= 0.0:
             continue
-        normal = np.cross(points[faces[i_f, 1]] - points[faces[i_f, 0]], points[faces[i_f, 2]] - points[faces[i_f, 0]])
-        is_above = True
-        for k in range(3):
-            start = points[faces[i_f, k]]
-            edge, rel = points[faces[i_f, (k + 1) % 3]] - start, points[i_p] - start
-            is_above &= np.cross(edge, rel) @ normal >= 0.0
-            offset = rel - min(max((rel @ edge) / (edge @ edge), 0.0), 1.0) * edge
-            if offset @ offset <= eps**2:
-                return -1, 0.0
-        if is_above:
+        if point_triangle_dist2(points[i_p], points[i_v0], points[i_v1], points[i_v2]) <= eps**2:
             return -1, 0.0
     return i_best, dist_best
 
