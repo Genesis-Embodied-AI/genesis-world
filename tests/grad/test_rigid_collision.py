@@ -466,31 +466,15 @@ def test_contact_detection_jacobian():
         ),
     )
     scene.build()
-    collider = scene.rigid_solver.collider
+    solver = scene.rigid_solver
+    collider = solver.collider
 
     box1.set_quat(R_to_quat(gs.euler_to_R([np.deg2rad(3.0), np.deg2rad(3.0), np.deg2rad(3.0)])))
-    entities = (
-        box0,
-        box1,
-        sphere0,
-        sphere1,
-        box2,
-        sphere2,
-        capsule0,
-        sphere3,
-        capsule1,
-        capsule2,
-        capsule3,
-        capsule4,
-        plane,
-        capsule5,
-        box3,
-        capsule7,
-        capsule6,
-        sphere4,
-    )
-    entities_init_pos = [entity.get_pos().clone() for entity in entities]
-    entities_init_quat = [entity.get_quat().clone() for entity in entities]
+    # Every entity is one link holding one geom, so the links and the geoms share their indices. The poses of all links
+    # are set at once, since setting them entity by entity would dominate the cost of the finite differences.
+    links_idx = slice(None)
+    links_init_pos = solver.get_links_pos()
+    links_init_quat = solver.get_links_quat()
 
     collider.detection()
     contacts = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
@@ -531,11 +515,10 @@ def test_contact_detection_jacobian():
             dL = (rand_dx * x_grad).sum()
             losses = []
             for sign in (1, -1):
-                for i_e, entity in enumerate(entities):
-                    offset = sign * rand_dx[entity.geoms[0].idx, 0] * fd_eps
-                    entity.set_pos(entities_init_pos[i_e] + offset if x_type == "pos" else entities_init_pos[i_e])
-                    entity.set_quat(entities_init_quat[i_e] + offset if x_type == "quat" else entities_init_quat[i_e])
-                scene.rigid_solver.detect_collision()
+                offset = sign * rand_dx[:, 0] * fd_eps
+                solver.set_base_links_pos(links_init_pos + offset if x_type == "pos" else links_init_pos, links_idx)
+                solver.set_base_links_quat(links_init_quat + offset if x_type == "quat" else links_init_quat, links_idx)
+                solver.detect_collision()
                 c = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
                 losses.append(
                     0.5 * c["position"].square().sum() + (c["normal"] * c["position"]).sum()
@@ -553,10 +536,9 @@ def test_contact_detection_jacobian():
         (False, 1e-5, 1e-5, 5e-9, 5e-10),
         (True, 1e-5, 5e-7, 5e-10, 5e-7),
     ):
-        for entity, init_pos, init_quat in zip(entities, entities_init_pos, entities_init_quat):
-            entity.set_pos(init_pos)
-            entity.set_quat(init_quat)
-        scene.rigid_solver.detect_collision()
+        solver.set_base_links_pos(links_init_pos, links_idx)
+        solver.set_base_links_quat(links_init_quat, links_idx)
+        solver.detect_collision()
         contacts = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
         normal = contacts["normal"].requires_grad_()
         position = contacts["position"].requires_grad_()
@@ -570,16 +552,16 @@ def test_contact_detection_jacobian():
             loss, (normal, position, penetration), materialize_grads=True
         )
 
-        qd_zero_grad((scene.rigid_solver.dyn_state.geoms.pos, scene.rigid_solver.dyn_state.geoms.quat))
+        qd_zero_grad((solver.dyn_state.geoms.pos, solver.dyn_state.geoms.quat))
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
         collider.backward(position_grad, normal_grad, penetration_grad)
-        geoms_pos_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)
-        geoms_quat_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat.grad)
+        geoms_pos_grad = qd_to_torch(solver.dyn_state.geoms.pos.grad)
+        geoms_quat_grad = qd_to_torch(solver.dyn_state.geoms.quat.grad)
         # Setting a quaternion normalizes it, so that the finite differences only see the gradient along the unit
         # sphere. The capsule detections rotate with a formula that assumes a unit quaternion, whose gradient has a
         # radial part.
-        geoms_quat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat)
+        geoms_quat = qd_to_torch(solver.dyn_state.geoms.quat)
         geoms_quat_grad = geoms_quat_grad - (geoms_quat_grad * geoms_quat).sum(dim=-1, keepdim=True) * geoms_quat
 
         assert_allclose(directional_error(geoms_pos_grad, "pos", is_position_loss, pos_fd_eps), 0.0, atol=pos_atol)
@@ -587,13 +569,12 @@ def test_contact_detection_jacobian():
 
     # Coincident sphere centers and coincident parallel capsule segments: the forward falls back to an arbitrary
     # contact direction, and the backward must stay finite without dividing by zero distance.
-    for entity, init_pos, init_quat in zip(entities, entities_init_pos, entities_init_quat):
-        entity.set_pos(init_pos)
-        entity.set_quat(init_quat)
+    solver.set_base_links_pos(links_init_pos, links_idx)
+    solver.set_base_links_quat(links_init_quat, links_idx)
     sphere1.set_pos(sphere0.get_pos())
     capsule4.set_pos(capsule3.get_pos())
     capsule4.set_quat(capsule3.get_quat())
-    scene.rigid_solver.detect_collision()
+    solver.detect_collision()
     contacts = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
     assert torch.isfinite(contacts["normal"]).all()
     assert torch.isfinite(contacts["position"]).all()
@@ -603,7 +584,7 @@ def test_contact_detection_jacobian():
     loss = ((normal * position).sum(dim=-1) * penetration).sum()
     normal_grad, position_grad, penetration_grad = torch.autograd.grad(loss, (normal, position, penetration))
     collider.backward(position_grad, normal_grad, penetration_grad)
-    assert torch.isfinite(qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)).all()
+    assert torch.isfinite(qd_to_torch(solver.dyn_state.geoms.pos.grad)).all()
 
 
 @pytest.mark.required

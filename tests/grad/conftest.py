@@ -69,23 +69,37 @@ def step_overwrites(backend, monkeypatch):
     replayed_refreshes = None
     refreshes_repeated = set()
 
+    # The arrays a launch uses in its struct arguments, per compiled kernel and struct arguments. The structs are kept
+    # along with them, since a later one may take the identity of a struct released before.
+    structs_arrays_used: dict[tuple, tuple[list, list]] = {}
+
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
-        used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+        structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
+        launch_key = (key, *(id(struct) for struct in structs))
+        if launch_key not in structs_arrays_used:
+            used_argument_paths = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            arrays = []
+            stack = [
+                ((arg_meta.name,), arg)
+                for arg_meta, arg in zip(kernel.arg_metas, args)
+                if dataclasses.is_dataclass(arg)
+            ]
+            while stack:
+                path, struct = stack.pop()
+                for field in dataclasses.fields(struct):
+                    value = getattr(struct, field.name)
+                    if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
+                        array_path = (*path, field.name)
+                        if used_argument_paths is None or array_path in used_argument_paths:
+                            arrays.append((array_path, value))
+                    elif dataclasses.is_dataclass(value):
+                        stack.append(((*path, field.name), value))
+            structs_arrays_used[launch_key] = (structs, arrays)
+        _, arrays = structs_arrays_used[launch_key]
+        yield from arrays
         for arg_meta, arg in zip(kernel.arg_metas, args):
-            if dataclasses.is_dataclass(arg):
-                stack = [((arg_meta.name,), arg)]
-                while stack:
-                    path, struct = stack.pop()
-                    for field in dataclasses.fields(struct):
-                        value = getattr(struct, field.name)
-                        if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
-                            array_path = (*path, field.name)
-                            if used_argument_paths is None or array_path in used_argument_paths:
-                                yield array_path, value
-                        elif dataclasses.is_dataclass(value):
-                            stack.append(((*path, field.name), value))
-            elif isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
+            if isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
                 yield (arg_meta.name,), arg
 
     def close_entry(recorder):

@@ -1569,6 +1569,10 @@ def func_recompute_perturbed_contact(
         depth = normal_0.dot(witness_b - contact_pos_0) + 0.5 * penetration_0
         contact_pos = witness_b - 0.5 * depth * normal_0
         has_depth_estimate = True
+    elif qd.static(not allow_mpr and not allow_gjk):
+        # An analytic detection leaves no support points. Their use below is pruned rather than skipped at runtime, since
+        # it would dominate the compile time of the reverse of kernel_narrowphase_diff_convex_vs_convex.
+        pass
     elif not has_no_portal:
         # Support points of the detection: the Minkowski portal refinement (MPR) portal (indices 0-2), or the face of
         # the expanding polytope algorithm (EPA) of Gilbert-Johnson-Keerthi (GJK) nearest to the origin. The analytic
@@ -4518,7 +4522,7 @@ def kernel_narrowphase_diff_convex_vs_convex(
                                 gjk_info,
                                 rigid_config,
                                 geom_pair_scale,
-                                allow_mpr=True,
+                                allow_mpr=False,
                                 allow_gjk=False,
                                 is_gjk_used=False,
                                 is_gjk_used_0=False,
