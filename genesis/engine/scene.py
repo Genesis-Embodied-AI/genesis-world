@@ -1176,7 +1176,8 @@ class Scene(BuildableMixin, RBC):
         """
         if state is not None and not isinstance(state, SimState):
             gs.raise_exception("`state` must be a SimState object.")
-        self._sim._check_envs_idx(envs_idx)
+        # The lights check the range of the indices, before anything is reset
+        self._lights._check_envs_idx(envs_idx)
         gs.logger.debug(f"Resetting Scene ~~~<{self._uid}>~~~.")
         # The recorders finish the run first: a reset of the whole scene records the state it leaves behind, and a file
         # rotated on reset ends with it.
@@ -1948,11 +1949,13 @@ class Scene(BuildableMixin, RBC):
                     for kind, count in sorted(kinds.items())
                 )
                 report(f"A scene holding {listing} {ending}")
-        if self._lights.lights_written:
-            gs.logger.warning(
-                f"{len(self._lights.lights_written)} light(s) changed since the scene was built. The file holds them "
-                "as they were at the build."
-            )
+        if self._lights.data is not None:
+            n_lights_changed = int(self._lights.data.is_changed.any(dim=0).sum())
+            if n_lights_changed > 0:
+                gs.logger.warning(
+                    f"{n_lights_changed} light(s) changed since the scene was built. The file holds them as they were "
+                    "at the build."
+                )
 
     def export(self, path: str | os.PathLike) -> None:
         """Write a portable copy of this scene to a file that anyone can open.
@@ -2316,7 +2319,9 @@ class Scene(BuildableMixin, RBC):
         """All the lights in the scene.
 
         They include those of ``VisOptions.lights`` and, once the scene is built, the default light of a scene without
-        any light of its own. The values they hold are read all at once with ``scene.get_lights()``.
+        any light of its own. ``VisOptions(lights=[])`` asks for a scene without the default light. The lights that
+        ``scene.add_light`` adds for the BatchRenderer alone, given their ``pos`` and ``dir``, are left out. The values
+        of the lights are read all at once with ``scene.get_lights()``.
         """
         return self._lights.lights
 

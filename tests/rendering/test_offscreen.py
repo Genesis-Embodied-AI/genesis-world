@@ -2583,11 +2583,19 @@ def test_light_per_env(split_envs, renderer, show_viewer):
     assert images[1][is_beside_right[1]].min() > images[1][is_beside_left[1]].max()
     assert images[2][is_beside_left[2]].min() > images[2][is_beside_right[2]].max()
 
-    # A reset restores the lights of the environments it covers
+    # A new attachment is drawn at once, here to the right of the box in environment 0
+    bulb.detach()
+    box.base_link.attach_light(bulb, pos=(0.3, 0.0, 0.2))
+    rgb = cam.render()[0]
+    images = rgb if split_envs else np.broadcast_to(rgb, (N_ENVS, *rgb.shape))
+    assert images[0][is_beside_right[0]].min() > images[0][is_beside_left[0]].max()
+
+    # A reset is drawn at once, with no light following a link that the reset moves too
+    for light in (glow, bulb):
+        light.detach()
     sun.set_color(gs.lights.Kelvin(2700.0), envs_idx=1)
-    scene.reset(envs_idx=[0, 1])
-    assert (cam.render()[0] != rgb_init).any()
-    scene.reset(envs_idx=[2, 3])
+    cam.render()
+    scene.reset()
     assert_equal(cam.render()[0], rgb_init)
 
 
@@ -2640,9 +2648,11 @@ def test_light_attachment(show_viewer, tol):
     assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
     assert_allclose(beam.get_dir(), (-np.sqrt(0.5), 0.0, -np.sqrt(0.5)), tol=tol)
 
+    box.set_pos((0.3, 0.0, 0.1), envs_idx=1)
+    assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.3, 0.0, 0.3)), tol=tol)
+
     # A light attached after the build takes its given pose in the frame of the link
     box.base_link.attach_light(sun, quat=(1.0, 0.0, 0.0, 0.0))
-    box.set_pos((0.3, 0.0, 0.1), envs_idx=1)
     box.set_quat(TURN_LEFT)
 
     # A light detached right after its link moved stands where the link left it, and takes a position again
@@ -2655,7 +2665,8 @@ def test_light_attachment(show_viewer, tol):
     assert_allclose(bulb.get_pos(), ((-offset, 0.0, 0.1 + offset), (0.0, 1.0, 0.0)), tol=tol)
 
     # A step changes no light on a fixed link, which still follows the setters of the link
-    beam_tracker = scene.get_lights().changelogs[2].track(StateChange.VISUAL)
+    lights = scene.get_lights()
+    beam_tracker = lights.changelogs[2].track(StateChange.VISUAL)
     beam_tracker.pull()
     scene.step()
     scene.get_lights()
@@ -2663,14 +2674,18 @@ def test_light_attachment(show_viewer, tol):
     post.set_quat(TURN_LEFT)
     scene.step()
     assert_allclose(beam.get_dir(), (0.0, 0.0, -1.0), tol=tol)
+    assert beam_tracker.pull() is not None
 
     # A reset restores the lights of the environments it covers, one named twice counting once
     beam.set_dimmer(0.5)
     scene.reset(envs_idx=[0, 0])
     assert_allclose(bulb.get_pos(), ((0.0, 0.0, 0.3), (0.0, 1.0, 0.0)), tol=tol)
     assert_equal(beam.get_dimmer(), (1.0, 0.5))
+    # The sun and the bulb remain changed, one attached and the other detached since the build
+    assert_equal(lights.is_changed, ((True, True, False), (True, True, True)))
     scene.reset()
     assert_equal(beam.get_dimmer(), 1.0)
+    assert_equal(lights.is_changed, (True, True, False))
     assert_allclose(bulb.get_pos(), (0.0, 0.0, 0.3), tol=tol)
     assert_allclose(bulb.get_quat(), TURN_RIGHT, tol=tol)
 

@@ -73,6 +73,8 @@ class Lights(NamedTuple):
 
     options: tuple[LightOptions, ...]
     """The options of each light, in the order the scene declares them."""
+    emission: tuple[float, ...]
+    """The intensity of each light as the scene builds, before the dimmer scales it (see 'LightOptions.emission')."""
     color: torch.Tensor
     """The color of each light in each environment, in linear RGB."""
     dimmer: torch.Tensor
@@ -88,6 +90,11 @@ class Lights(NamedTuple):
     """
     The changes of the values of each light, all of the category 'StateChange.VISUAL'. A renderer tracks the lights it
     draws, and pulls each tracker after 'Scene.get_lights', which records the motion of the lights attached to a link.
+    """
+    is_changed: torch.Tensor
+    """
+    Whether each light differs from the build in each environment, because it was given a value or another link. A reset
+    of the environment clears it, unless the light is still on another link. The motion of a link leaves it alone.
     """
 
 
@@ -114,10 +121,9 @@ class LightArray(BatchedMixin):
         self._offsets_quat: torch.Tensor | None = None
         # Whether each light has a position, which a directional one lacks
         self._is_positioned: torch.Tensor | None = None
-        # The lights given values or a link since the scene was built, until a reset of the whole scene restores them. A
-        # file leaves these changes out. Always changed in place, since 'BatchRenderer' keeps the set to refuse them.
-        self.lights_written: set[int] = set()
-        # The lights attached or detached since the scene was built, which a reset leaves on their current link
+        # The lights changed in some environment since the last reset of the whole scene. A reset skips the others.
+        self._lights_written: set[int] = set()
+        # The lights attached or detached since the scene was built, which a reset leaves as they are
         self._lights_relinked: set[int] = set()
         # The solvers of the scene, whose links the lights may follow
         self.solvers = solvers
@@ -146,11 +152,13 @@ class LightArray(BatchedMixin):
         )
         self.data = Lights(
             tuple(light.options for light in self.lights),
+            tuple(light.options.emission for light in self.lights),
             color,
             dimmer,
             pos,
             quat,
             tuple(ChangeLog(self.n_envs_) for _ in self.lights),
+            torch.zeros(shape, dtype=torch.bool, device=gs.device),
         )
         self.links = list(links)
         self._offsets_pos = torch.zeros((len(self.lights), 3), dtype=gs.tc_float, device=gs.device)
@@ -176,11 +184,18 @@ class LightArray(BatchedMixin):
 
     def _check_envs_idx(self, envs_idx: "IndexType | None") -> None:
         super()._check_envs_idx(envs_idx)
-        # 'sanitize_index' leaves the range to its caller.
-        # A tensor stays unchecked, since reading it may synchronize the device.
-        if isinstance(envs_idx, (list, tuple, range, np.ndarray)):
-            indices = torch.as_tensor(sanitize_index_sequence(envs_idx), device="cpu")
-            if indices.dtype != torch.bool and ((indices < -self.n_envs) | (indices >= self.n_envs)).any():
+        # 'sanitize_index' leaves the type and the range of the indices to its caller.
+        # A tensor on the GPU stays unchecked, since reading it would synchronize the device.
+        if isinstance(envs_idx, (list, tuple, range, np.ndarray)) or (
+            isinstance(envs_idx, torch.Tensor) and envs_idx.device.type == "cpu"
+        ):
+            indices = tensor_to_array(torch.as_tensor(sanitize_index_sequence(envs_idx), device="cpu"))
+            if indices.size == 0 or indices.dtype == np.bool_:
+                return
+            if not np.issubdtype(indices.dtype, np.integer):
+                gs.raise_exception(f"Expecting integer indices for 'envs_idx', got {envs_idx}.")
+            # Compared as Python integers, since an unsigned type cannot represent the negative bound
+            if int(indices.min()) < -self.n_envs or int(indices.max()) >= self.n_envs:
                 gs.raise_exception(f"'envs_idx' out of range: {envs_idx} for {self.n_envs} environments.")
 
     def record_init(self) -> None:
@@ -191,6 +206,7 @@ class LightArray(BatchedMixin):
             dimmer=self.data.dimmer.clone(),
             pos=self.data.pos.clone(),
             quat=self.data.quat.clone(),
+            is_changed=self.data.is_changed.clone(),
         )
 
     def set_color(self, color: np.ndarray, light_idx: int, envs_idx: "IndexType | None" = None) -> None:
@@ -208,11 +224,12 @@ class LightArray(BatchedMixin):
     def _set_field(self, value: np.ndarray, target: torch.Tensor, light_idx: int, envs_idx: "IndexType | None") -> None:
         envs_idx = self.sanitize_envs_idx(envs_idx)
         value = broadcast_tensor(value, gs.tc_float, (len(envs_idx), *target.shape[2:]), ("envs_idx",))
-        # A light counts as written only once a value changes, since 'BatchRenderer' refuses to draw it from then on
+        # An empty selection writes nothing, so it does not mark the light as changed
         if len(envs_idx) == 0:
             return
         assign_indexed_tensor(target, (envs_idx, light_idx), value)
-        self.lights_written.add(light_idx)
+        self.data.is_changed[envs_idx, light_idx] = True
+        self._lights_written.add(light_idx)
         self.data.changelogs[light_idx].add(StateChange.VISUAL, envs_idx=envs_idx)
         self._invalidate()
 
@@ -229,7 +246,8 @@ class LightArray(BatchedMixin):
         self.links[light_idx] = link
         self._link_groups = None
         self._lights_relinked.add(light_idx)
-        self.lights_written.add(light_idx)
+        self.data.is_changed[:, light_idx] = True
+        self._lights_written.add(light_idx)
         if link is not None:
             self._offsets_pos[light_idx] = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
             self._offsets_quat[light_idx] = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
@@ -269,34 +287,36 @@ class LightArray(BatchedMixin):
     def reset(self, envs_idx: "IndexType | None") -> None:
         """Restore the values some environments had as the scene was built.
 
-        A light attached to a link keeps following it.
+        A light attached to a link keeps following it, and a detached one stays detached.
         """
-        if self._init_data is None or not self.lights_written:
+        if self._init_data is None or not self._lights_written:
             return
         is_full = envs_idx is None
         envs_idx = self.sanitize_envs_idx(envs_idx)
         data, init_data = self.data, self._init_data
-        written_idx = sorted(self.lights_written)
+        written_idx = sorted(self._lights_written)
         detached_idx = [i for i in written_idx if self.links[i] is None]
-        lights_idx, detached_lights_idx = (
-            torch.tensor(idx, dtype=gs.tc_int, device=gs.device) for idx in (written_idx, detached_idx)
+        # The lights standing on their own as they did at the build, or following the same link ever since
+        restored_idx = [
+            i
+            for i in written_idx
+            if i not in self._lights_relinked or (self.links[i] is None and self.lights[i].desc.attachment is None)
+        ]
+        lights_idx, detached_lights_idx, restored_lights_idx = (
+            torch.tensor(idx, dtype=gs.tc_int, device=gs.device) for idx in (written_idx, detached_idx, restored_idx)
         )
         for tensor, init_tensor, idx in (
             (data.color, init_data.color, lights_idx),
             (data.dimmer, init_data.dimmer, lights_idx),
             (data.pos, init_data.pos, detached_lights_idx),
             (data.quat, init_data.quat, detached_lights_idx),
+            (data.is_changed, init_data.is_changed, restored_lights_idx),
         ):
             tensor[envs_idx[:, None], idx] = init_tensor[envs_idx[:, None], idx]
         for i in written_idx:
             data.changelogs[i].add(StateChange.VISUAL, envs_idx=envs_idx)
-        # A reset of the whole scene leaves the lights as the scene was built, but for those on another link
         if is_full:
-            self.lights_written.intersection_update(
-                i
-                for i in self._lights_relinked
-                if self.links[i] is not None or self.lights[i].desc.attachment is not None
-            )
+            self._lights_written.difference_update(restored_idx)
         self._invalidate()
 
 
@@ -304,7 +324,8 @@ class Light(BuildableMixin, RBC):
     """A light of the scene, in every environment, with a color, a dimmer and a pose per environment.
 
     Its options give these values as the scene builds, and its setters change them from then on. A reset of the scene
-    restores those of the build, except for the pose of a light attached to a link, which keeps following the link.
+    restores those of the build, except for the pose of a light attached to a link, which keeps following the link. It
+    neither attaches nor detaches a light, so a light detached since the build returns to its pose of the build.
     """
 
     def __init__(self, array: LightArray, idx: int, desc: LightDescription) -> None:
@@ -323,7 +344,7 @@ class Light(BuildableMixin, RBC):
 
     @property
     def options(self) -> LightOptions:
-        """The options the light is declared with."""
+        """The options the light is declared with, which a built light no longer reads."""
         return self._desc.options
 
     @property
@@ -374,7 +395,7 @@ class Light(BuildableMixin, RBC):
             gs.raise_exception(
                 f"The dimmer of a light must be nonnegative and finite in single precision, got {dimmer.tolist()}."
             )
-        _check_radiance(self.options.emission, dimmer)
+        _check_radiance(self._array.data.emission[self._idx], dimmer)
         self._array.set_dimmer(dimmer, self._idx, envs_idx)
 
     @gs.assert_built
@@ -603,7 +624,8 @@ def _sanitize_vectors(values: "FArrayType", size: int, name: str, *, is_directio
     values = np.array(tensor_to_array(values, dtype=gs.np_float))
     if values.ndim not in (1, 2) or values.shape[-1] != size or not (np.abs(values) <= FLOAT32_MAX).all():
         gs.raise_exception(
-            f"'{name}' must hold {size} numbers, each finite in single precision, got {values.tolist()}."
+            f"'{name}' must have shape ({size},) or (len(envs_idx), {size}). Each number must be finite in single "
+            f"precision. Got {values.tolist()}."
         )
     if is_direction:
         values_max = np.abs(values).max(axis=-1, keepdims=True)

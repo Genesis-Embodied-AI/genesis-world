@@ -1193,8 +1193,8 @@ class RasterizerContext(BuildableMixin):
         quat = tensor_to_array(lights.quat[self._rendered_envs_t])
         poses = gu.trans_quat_to_T(pos, quat).astype(np.float32)
         lights_values = []
-        for i, options in enumerate(lights.options):
-            radiance = (options.emission * dimmer[:, i]).astype(np.float32)
+        for i, emission in enumerate(lights.emission):
+            radiance = (emission * dimmer[:, i]).astype(np.float32)
             lights_values.append((color[:, i], radiance, poses[:, i]))
         return lights_values
 

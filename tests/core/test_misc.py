@@ -121,7 +121,7 @@ def test_rebuild_cache_persistence():
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["chain_with_tip"])
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
+def test_interactive_scene_rebuild(xml_path, show_viewer, tol, caplog):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -248,7 +248,9 @@ def test_interactive_scene_rebuild(xml_path, show_viewer, tol):
             ),
         ],
     )
-    scene.step()
+    with caplog.at_level("WARNING"):
+        scene.step()
+    assert any("2 light(s) changed" in record.getMessage() for record in caplog.records)
     assert_allclose(
         scene.get_lights().pos[0, 1],
         scene.get_entity("parent_b").get_pos() + torch.tensor((0.0, 0.0, 0.2), dtype=gs.tc_float, device=gs.device),
