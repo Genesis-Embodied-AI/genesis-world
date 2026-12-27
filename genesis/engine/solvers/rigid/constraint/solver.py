@@ -856,12 +856,11 @@ def _func_write_row_links_force(
             constraint_state.rows_dof_idx[i_row, i_b][i_side] = i_d
             if i_d >= 0:
                 point = point1 if i_side == 0 else point2
-                arm = point - dyn_state.links.pos[rigid_info.dofs_link_idx[i_d], i_b]
-                moment = arm.cross(lin_dir) + ang_dir
+                i_l_dof = rigid_info.dofs_link_idx[i_d]
+                arm = point - dyn_state.links.pos[i_l_dof, i_b]
                 sign = 1.0 - 2.0 * i_side
-                for i in qd.static(range(3)):
-                    constraint_state.rows_force[i_row, i_b][i_side, i] = sign * lin_dir[i]
-                    constraint_state.rows_force[i_row, i_b][i_side, 3 + i] = sign * moment[i]
+                constraint_state.rows_force[i_row, i_b][i_side, 0:3] = sign * lin_dir
+                constraint_state.rows_force[i_row, i_b][i_side, 3:6] = sign * (arm.cross(lin_dir) + ang_dir)
 
 
 @qd.func
@@ -2237,7 +2236,7 @@ def func_factor_hessian_tree(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Factor the Hessian of island i_island along its kinematic tree i_t (see tree_idx in constraint/data.py).
+    """Factor the Hessian of one island along its kinematic tree (see tree_idx in constraint/data.py).
 
     This Hessian has the structure of the mass matrix, so the articulated-body algorithm (ABA) factors it as well. Each
     active row adds to the inertia of the link it acts on, or to the diagonal of its single dof, before the
@@ -2292,9 +2291,7 @@ def func_factor_hessian_tree(
                         for j in qd.static(range(i, CONE_DIM)):
                             if i == j_row_ and j < n_rows_added:
                                 cone_L_ij = cone_L[qd.static(_tri_idx(i, j, CONE_DIM))]
-                                for k in qd.static(range(6)):
-                                    row_force = constraint_state.rows_force[i_row + j, i_b][i_side, k]
-                                    force[k] = force[k] + cone_L_ij * row_force
+                                force = force + cone_L_ij * constraint_state.rows_force[i_row + j, i_b][i_side, :]
                     tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, force)
                 rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = tri_sqrt
 
@@ -2313,10 +2310,10 @@ def func_row_dot(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ) -> float:
-    """Return offset + J @ x for one row.
+    """Return the product of one row of the constraint Jacobian with a vector over the dofs, plus an offset.
 
-    A row acting on links reads the acceleration that x gives them (see rows_dof_idx in constraint/data.py), which
-    func_update_island_acc computes first. Any other row sums over its support.
+    A row acting on links reads the acceleration that this vector gives them (see rows_dof_idx in constraint/data.py),
+    which func_update_island_acc computes first. Any other row sums over its support.
     """
     value = offset
     has_link = False
@@ -2325,9 +2322,8 @@ def func_row_dot(
             i_d = constraint_state.rows_dof_idx[i_row, i_b][i_side]
             if i_d >= 0:
                 has_link = True
-                for i in qd.static(range(6)):
-                    row_force = constraint_state.rows_force[i_row, i_b][i_side, i]
-                    value = value + row_force * rigid_info.dofs_link_acc[i_d, i_b][i]
+                row_force = constraint_state.rows_force[i_row, i_b][i_side, :]
+                value = value + row_force.dot(rigid_info.dofs_link_acc[i_d, i_b])
     if not has_link:
         for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
             i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -2339,8 +2335,10 @@ def func_row_dot(
 def func_add_island_rows_force(
     i_island: int, i_b: int, scale: float, out: qd.Tensor, constraint_state: ConstraintState, rigid_info: RigidInfo
 ):
-    """Add the constraint forces of island i_island times scale to the force of the links its rows act on, and to the
-    dofs in out for the rows acting on none (see rows_dof_idx in constraint/data.py)."""
+    """Add the scaled constraint forces of one island to the links that its rows act on.
+
+    A row acting on no link adds to the dofs in out instead (see rows_dof_idx in constraint/data.py).
+    """
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
     for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
         i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
@@ -2350,11 +2348,8 @@ def func_add_island_rows_force(
             i_d = constraint_state.rows_dof_idx[i_row, i_b][i_side]
             if i_d >= 0:
                 has_link = True
-                for i in qd.static(range(6)):
-                    row_force = constraint_state.rows_force[i_row, i_b][i_side, i]
-                    rigid_info.dofs_link_force[i_d, i_b][i] = (
-                        rigid_info.dofs_link_force[i_d, i_b][i] + row_force * efc_force
-                    )
+                row_force = constraint_state.rows_force[i_row, i_b][i_side, :]
+                rigid_info.dofs_link_force[i_d, i_b] = rigid_info.dofs_link_force[i_d, i_b] + efc_force * row_force
         if not has_link:
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -2365,12 +2360,15 @@ def func_add_island_rows_force(
 def func_update_island_acc(
     i_island: int, i_b: int, x: qd.Tensor, dyn_state: DynState, island_state: IslandState, rigid_info: RigidInfo
 ):
-    """Compute the acceleration of the links of island i_island from the acceleration x of its dofs, from the root of
-    each of its kinematic trees down (see dofs_link_acc in rigid/data.py)."""
+    """Compute the acceleration of the links of one island from that of its dofs, from the roots of its trees down.
+
+    See dofs_link_acc in rigid/data.py.
+    """
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
         i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d_tree]]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
         if rigid_info.trees_dof_start[i_t] == i_d_tree:
             for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
                 i_l = rigid_info.dofs_link_idx[i_d]
@@ -2391,12 +2389,15 @@ def func_update_island_acc(
 def func_fold_island_force(
     i_island: int, i_b: int, out: qd.Tensor, dyn_state: DynState, island_state: IslandState, rigid_info: RigidInfo
 ):
-    """Add to out the force that the links of island i_island apply on each of its dofs, from the leaves of each of its
-    kinematic trees up (see dofs_link_force in rigid/data.py)."""
+    """Add the force that the links of one island apply on each of its dofs, from the leaves of its trees up.
+
+    See dofs_link_force in rigid/data.py.
+    """
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
         i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d_tree]]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
         if rigid_info.trees_dof_start[i_t] == i_d_tree:
             n_dofs_tree = rigid_info.trees_n_dofs[i_t]
             for j_d_ in range(n_dofs_tree):
@@ -2424,15 +2425,18 @@ def func_update_gradient_per_island(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Gradient M @ qacc - qf_smooth - J^T @ efc_force of island i_island, summed along its kinematic trees from the
-    forces that its links leave unbalanced, on top of those of its joints."""
+    """Compute the gradient M @ qacc - qf_smooth - J^T @ efc_force of one island along its kinematic trees.
+
+    It sums the forces that the links leave unbalanced on top of those of the joints.
+    """
     # A force summed over a whole subtree, or a motion over a whole chain, rounds off more than the light links at the
     # end of a long chain resolve in fp32, so the products with M and J go through the motion and force of each link
     func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
         i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
-        i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d_tree]]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
         if rigid_info.trees_dof_start[i_t] == i_d_tree:
             for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
                 tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]

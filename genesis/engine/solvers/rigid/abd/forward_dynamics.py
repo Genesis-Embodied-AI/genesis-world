@@ -559,8 +559,10 @@ def func_has_implicit_damping_tree(i_t: int, i_b: int, dyn_state: DynState, rigi
 
 @qd.func
 def func_link_last_dof(i_l: int, i_b: int, dyn_info: DynInfo, rigid_config: qd.template()) -> int:
-    """Return the last dof on the chain of one link, that of the nearest link holding one (itself included), -1 if the
-    link is static."""
+    """Return the last dof on the chain of one link, -1 if the link is static.
+
+    It belongs to the nearest link holding a dof, the link itself included.
+    """
     i_d = -1
     j_l = i_l
     for _ in range(i_l + 1):
@@ -618,7 +620,7 @@ def func_eliminate_dof(i_d: int, i_b: int, diag: float, dyn_state: DynState, rig
 def func_update_tree_inertia(
     i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Compute the inertia of the links of kinematic tree i_t (see dofs_inertia_sqrt in rigid/data.py)."""
+    """Compute the inertia of the links of one kinematic tree (see dofs_inertia_sqrt in rigid/data.py)."""
     i_d_start = rigid_info.trees_dof_start[i_t]
     for i_d in range(i_d_start, i_d_start + rigid_info.trees_n_dofs[i_t]):
         rigid_info.dofs_inertia_sqrt[i_d, i_b] = qd.Matrix.zero(gs.qd_float, 6, 6)
@@ -641,7 +643,8 @@ def func_update_tree_inertia(
             inertia = rot @ dyn_info.links.inertial_i[I_l] @ rot.transpose()
             mass_sqrt = qd.sqrt(dyn_info.links.inertial_mass[I_l])
             # The rows of the link: its mass moving at the velocity of its center of mass, then the Cholesky factor of
-            # its rotational inertia, which may be singular
+            # its rotational inertia. The inertia is checked at parsing and may be singular, so a negative pivot is the
+            # rounding of a zero one, at the level at which the rotation rounds the inertia itself.
             tri_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
             tri_sqrt[0:3, 0:3] = mass_sqrt * qd.Matrix.identity(gs.qd_float, 3)
             tri_sqrt[0:3, 3:6] = -mass_sqrt * gu.qd_vec_to_skew(offset)
@@ -671,8 +674,10 @@ def func_is_tree_factored(
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
 ):
-    """Whether a pass over the mass matrix factors kinematic tree i_t, the one adding the implicit damping taking the
-    trees that carry some alone."""
+    """Whether a pass over the mass matrix factors one kinematic tree.
+
+    The pass adding the implicit damping takes the trees that carry some alone.
+    """
     is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
     is_factored = func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config)
     if qd.static(implicit_damping):
@@ -761,11 +766,10 @@ def func_solve_tree(
     rigid_info: RigidInfo,
     has_link_force: qd.template(),
 ):
-    """Solve for the acceleration out of the dofs of kinematic tree i_t under the forces rhs, from the elimination of
-    its dofs (see func_eliminate_dof). Both may be the same array.
+    """Solve for the acceleration of the dofs of one kinematic tree under given forces, once its dofs are eliminated.
 
-    has_link_force selects whether the links push back with the forces that dofs_link_force holds, which the solve
-    overwrites either way.
+    It solves for out under the forces rhs, which may be the same array (see func_eliminate_dof). has_link_force selects
+    whether the links push back with the forces that dofs_link_force holds, which the solve overwrites either way.
     """
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
@@ -813,7 +817,7 @@ def func_solve_tree(
 def func_add_tree_bias_force(
     i_t: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Add the force that the links of kinematic tree i_t take at zero joint acceleration to dofs_link_force."""
+    """Add the force that the links of one kinematic tree take at zero joint acceleration to dofs_link_force."""
     for i_l in range(rigid_info.trees_root_idx[i_t], rigid_info.trees_link_end[i_t]):
         if rigid_info.links_tree_idx[i_l] == i_t:
             i_d = func_link_last_dof(i_l, i_b, dyn_info, rigid_config)

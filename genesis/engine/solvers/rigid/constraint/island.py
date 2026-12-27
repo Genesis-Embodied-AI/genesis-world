@@ -43,7 +43,7 @@ def func_append_factor_worklist_per_island(
 def func_is_tree_island(
     i_island: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ) -> bool:
-    """Whether the Hessian of island i_island factors along a kinematic tree (see tree_idx in constraint/data.py)."""
+    """Whether the Hessian of one island factors along a kinematic tree (see tree_idx in constraint/data.py)."""
     is_tree = False
     if qd.static(rigid_config.enable_tree_hessian):
         is_tree = constraint_state.island.tree_idx[i_island, i_b] >= 0
@@ -173,7 +173,8 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.enable_tree_hessian):
                 # The island must hold a whole tree, and none of its rows may couple two links or several dofs
                 i_d = island_state.dofs_idx[island_state.dof_slices.start[i_island, i_b], i_b]
-                i_t = rigid_info.links_tree_idx[rigid_info.dofs_link_idx[i_d]]
+                i_l = rigid_info.dofs_link_idx[i_d]
+                i_t = rigid_info.links_tree_idx[i_l]
                 if rigid_info.trees_n_dofs[i_t] != island_state.dof_slices.n_items[i_island, i_b]:
                     i_t = -1
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
