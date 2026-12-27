@@ -1176,8 +1176,7 @@ class Scene(BuildableMixin, RBC):
         """
         if state is not None and not isinstance(state, SimState):
             gs.raise_exception("`state` must be a SimState object.")
-        # The lights check the range of the indices, before anything is reset
-        self._lights._check_envs_idx(envs_idx)
+        self._sim._check_envs_idx(envs_idx)
         gs.logger.debug(f"Resetting Scene ~~~<{self._uid}>~~~.")
         # The recorders finish the run first: a reset of the whole scene records the state it leaves behind, and a file
         # rotated on reset ends with it.
