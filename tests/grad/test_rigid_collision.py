@@ -31,107 +31,105 @@ from ..utils.assertions import assert_allclose, assert_equal
 # multi-contact, and iterative GJK/EPA vs fixed witness differentiation are non-smooth under per-entry FD.
 @pytest.mark.no_adjoint_check("kernel_detection")
 def test_contact_per_step_force_grad(shape, precision, show_viewer):
-    def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
-        scene = gs.Scene(
-            sim_options=gs.options.SimOptions(
-                substeps=2,
-                requires_grad=requires_grad,
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            substeps=2,
+            requires_grad=True,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            # A softer constraint keeps the box pressed into the ground box at a depth its rocking cannot undo
+            constraint_timeconst=0.02,
+            # A non-neutral impratio makes the regularized cone coefficient observable to finite differences
+            impratio=2.0,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.2, -1.2, 0.8),
+            camera_lookat=(0.0, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    # Every entity starts at rest on a support of top z = 0: box / sphere half extent 0.2, upright capsule radius
+    # 0.1 + half length 0.2 = 0.3, lying capsule radius 0.1. The box on the ground box is tilted and pressed into it:
+    # resting flat, its contact between parallel faces would have no defined position, and the slightest rocking
+    # would change the contact set.
+    if shape == "ground_box":
+        # A box and a sphere on a ground box, and beside it two capsules each lying on a fixed capsule along it,
+        # which multi-contact touches at both ends. The fixed capsules point opposite ways.
+        ground = scene.add_entity(
+            gs.morphs.Box(
+                size=(2.0, 2.0, 0.2),
+                pos=(0.0, 0.0, -0.1),
+                fixed=True,
             ),
-            rigid_options=gs.options.RigidOptions(
-                # A softer constraint keeps the box pressed into the ground box at a depth its rocking cannot undo
-                constraint_timeconst=0.02,
-                # A non-neutral impratio makes the regularized cone coefficient observable to finite differences
-                impratio=2.0,
-            ),
-            vis_options=gs.options.VisOptions(
-                debug=True,
-            ),
-            viewer_options=gs.options.ViewerOptions(
-                camera_pos=(1.2, -1.2, 0.8),
-                camera_lookat=(0.0, 0.0, 0.2),
-            ),
-            show_viewer=show_viewer,
         )
-        # Every entity starts at rest on a support of top z = 0: box / sphere half extent 0.2, upright capsule radius
-        # 0.1 + half length 0.2 = 0.3, lying capsule radius 0.1. The box on the ground box is tilted and pressed into it:
-        # resting flat, its contact between parallel faces would have no defined position, and the slightest rocking
-        # would change the contact set.
-        if shape == "ground_box":
-            # A box and a sphere on a ground box, and beside it two capsules each lying on a fixed capsule along it,
-            # which multi-contact touches at both ends. The fixed capsules point opposite ways.
-            ground = scene.add_entity(
-                gs.morphs.Box(
-                    size=(2.0, 2.0, 0.2),
-                    pos=(0.0, 0.0, -0.1),
+        for y, pitch in ((0.0, 90.0), (0.5, -90.0)):
+            scene.add_entity(
+                gs.morphs.Capsule(
+                    pos=(1.5, y, -0.1),
+                    euler=(0.0, pitch, 0.0),
+                    height=0.4,
+                    radius=0.1,
                     fixed=True,
                 ),
             )
-            for y, pitch in ((0.0, 90.0), (0.5, -90.0)):
+        entities = (
+            scene.add_entity(
+                gs.morphs.Box(
+                    size=(0.4, 0.4, 0.4),
+                    pos=(-0.5, 0.0, 0.198),
+                    euler=(1.0, 1.0, 0.0),
+                ),
+            ),
+            scene.add_entity(
+                gs.morphs.Sphere(
+                    radius=0.2,
+                    pos=(0.6, 0.0, 0.2),
+                ),
+            ),
+            *(
                 scene.add_entity(
                     gs.morphs.Capsule(
-                        pos=(1.5, y, -0.1),
-                        euler=(0.0, pitch, 0.0),
+                        pos=(1.5, y, 0.1),
+                        euler=(0.0, 90.0, 0.0),
                         height=0.4,
                         radius=0.1,
-                        fixed=True,
                     ),
                 )
-            entities = (
-                scene.add_entity(
+                for y in (0.0, 0.5)
+            ),
+        )
+    else:
+        ground = scene.add_entity(gs.morphs.Plane())
+        match shape:
+            case "box":
+                entity = scene.add_entity(
                     gs.morphs.Box(
                         size=(0.4, 0.4, 0.4),
-                        pos=(-0.5, 0.0, 0.198),
-                        euler=(1.0, 1.0, 0.0),
+                        pos=(0.0, 0.0, 0.2),
                     ),
-                ),
-                scene.add_entity(
+                )
+            case "sphere":
+                entity = scene.add_entity(
                     gs.morphs.Sphere(
                         radius=0.2,
-                        pos=(0.6, 0.0, 0.2),
+                        pos=(0.0, 0.0, 0.2),
                     ),
-                ),
-                *(
-                    scene.add_entity(
-                        gs.morphs.Capsule(
-                            pos=(1.5, y, 0.1),
-                            euler=(0.0, 90.0, 0.0),
-                            height=0.4,
-                            radius=0.1,
-                        ),
-                    )
-                    for y in (0.0, 0.5)
-                ),
-            )
-        else:
-            ground = scene.add_entity(gs.morphs.Plane())
-            match shape:
-                case "box":
-                    entity = scene.add_entity(
-                        gs.morphs.Box(
-                            size=(0.4, 0.4, 0.4),
-                            pos=(0.0, 0.0, 0.2),
-                        ),
-                    )
-                case "sphere":
-                    entity = scene.add_entity(
-                        gs.morphs.Sphere(
-                            radius=0.2,
-                            pos=(0.0, 0.0, 0.2),
-                        ),
-                    )
-                case "capsule":
-                    entity = scene.add_entity(
-                        gs.morphs.Capsule(
-                            pos=(0.0, 0.0, 0.3),
-                            height=0.4,
-                            radius=0.1,
-                        ),
-                    )
-                case _:
-                    raise ValueError(shape)
-            entities = (entity,)
-        scene.build(n_envs=0)
-        return scene, entities, ground
+                )
+            case "capsule":
+                entity = scene.add_entity(
+                    gs.morphs.Capsule(
+                        pos=(0.0, 0.0, 0.3),
+                        height=0.4,
+                        radius=0.1,
+                    ),
+                )
+            case _:
+                raise ValueError(shape)
+        entities = (entity,)
+    scene.build(n_envs=0)
 
     def _n_contacts(entities):
         # The entities never touch each other, so that each contact involves a single one of them. Each entity stays in
@@ -145,7 +143,7 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
             n_contacts += len(contacts["geom_a"])
         return n_contacts
 
-    def _losses(scene, entities):
+    def _losses():
         # Each entity measures its position from the vertical axis it starts on, which gives every loss term the
         # magnitude of a single entity at the origin, whose finite differences resolve its small gradient in fp32
         return [
@@ -166,7 +164,7 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     base_force = np.array([0.5, 0.0, -8.0, 0.0, 0.0, 0.0])
 
     @torch.no_grad()
-    def settle(scene, entities):
+    def settle():
         # Settling under the same base force as the grad window keeps the contact manifold in its loaded
         # configuration throughout, so the in-window contact-count guards hold.
         for _ in range(n_settle):
@@ -175,31 +173,30 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
             scene.step()
             _n_contacts(entities)
 
-    scene_ana, entities_ana, ground_ana = _build_contact_scene(shape, requires_grad=True, show_viewer=show_viewer)
-    init_force = np.broadcast_to(base_force, (n_steps, len(entities_ana), 6)).copy()
-    scene_ana.reset()
-    settle(scene_ana, entities_ana)
+    init_force = np.broadcast_to(base_force, (n_steps, len(entities), 6)).copy()
+    scene.reset()
+    settle()
     # Each entity comes to rest vertically on its support, which a contact dropped for a single substep would set
     # bouncing again
-    for entity in entities_ana:
+    for entity in entities:
         assert_allclose(entity.get_dofs_velocity()[2], 0.0, atol=5e-4)
-    nc = _n_contacts(entities_ana)
+    nc = _n_contacts(entities)
     if shape == "ground_box":
-        for entity in entities_ana[2:]:
+        for entity in entities[2:]:
             n_contacts_capsule = _n_contacts((entity,))
             assert n_contacts_capsule > 1, "setup error: multi-contact found no perturbed contact between the capsules"
     # The fixed ground box is set back at its height through a tensor tracking gradients, which reaches the contact
     # through the poses of its fixed geoms
     ground_pos = torch.tensor((0.0, 0.0, -0.1), dtype=gs.tc_float, device=gs.device, requires_grad=True)
     if shape == "ground_box":
-        ground_ana.set_pos(ground_pos, relative=False)
+        ground.set_pos(ground_pos, relative=False)
     forces = torch.tensor(init_force, dtype=gs.tc_float, device=gs.device, requires_grad=True)
     for t in range(n_steps):
-        for i_e, entity in enumerate(entities_ana):
+        for i_e, entity in enumerate(entities):
             entity.control_dofs_force(forces[t, i_e])
-        scene_ana.step()
-        assert _n_contacts(entities_ana) == nc, "contact set changed during grad window - FD invalid"
-    scene_ana.backward(sum(_losses(scene_ana, entities_ana)))
+        scene.step()
+        assert _n_contacts(entities) == nc, "contact set changed during grad window - FD invalid"
+    scene.backward(sum(_losses()))
     ana = forces.grad
     # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules
     # respond to their forces alike. In fp32, their gradients differ by the rounding of the backward pass, which scales
@@ -208,29 +205,26 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
         grad_scale = tensor_to_array(ana[:, 2:].abs().max())
         assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 1e-4 * grad_scale)
 
-    # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
-    # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would
-    # measure that forward gap instead of the gradient.
-    scene_fd, entities_fd, ground_fd = _build_contact_scene(shape, requires_grad=True)
-
-    # The finite differences need no autograd graph of the rollout, so it is left unrecorded
+    # The FD reference runs on the same scene: differentiable scenes route contacts through diff_gjk, whose contact set
+    # and forces differ slightly from the production narrowphase, so a production-mode reference would measure that
+    # forward gap instead of the gradient. It needs no autograd graph of the rollout, so it is left unrecorded.
     @torch.no_grad()
     def loss_at(perturbed, ground_height=-0.1):
-        scene_fd.reset()
-        settle(scene_fd, entities_fd)
+        scene.reset()
+        settle()
         if shape == "ground_box":
-            ground_fd.set_pos((0.0, 0.0, ground_height), relative=False)
+            ground.set_pos((0.0, 0.0, ground_height), relative=False)
         for t in range(n_steps):
-            for i_e, entity in enumerate(entities_fd):
+            for i_e, entity in enumerate(entities):
                 entity.control_dofs_force(perturbed[t, i_e])
-            scene_fd.step()
-            assert _n_contacts(entities_fd) == nc, "contact set changed under FD perturbation"
-        return np.array([float(loss.detach()) for loss in _losses(scene_fd, entities_fd)])
+            scene.step()
+            assert _n_contacts(entities) == nc, "contact set changed under FD perturbation"
+        return np.array([float(loss.detach()) for loss in _losses()])
 
     # Both the normal (z) and a tangential (x) force component: the tangential adjoint flows through the friction
     # rows and their contact-frame chains, which the normal component alone leaves untested.
     # The second capsule lying on a fixed capsule is checked against the first one above
-    n_entities_fd = len(entities_fd) - 1 if shape == "ground_box" else len(entities_fd)
+    n_entities_fd = len(entities) - 1 if shape == "ground_box" else len(entities)
     for t in range(n_steps):
         for i_e in range(n_entities_fd):
             for i_d in (2, 0):
