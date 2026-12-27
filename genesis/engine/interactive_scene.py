@@ -5,6 +5,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
+from genesis.engine.entities.rigid_entity.description import KinematicEntityDescription
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
 from genesis.utils.misc import with_lock
@@ -362,30 +363,20 @@ class InteractiveScene:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
+                entities_desc = {entity.name: entity.desc for entity in scene.entities}
                 for light_desc in lights_desc:
                     attachment = light_desc.attachment
                     if attachment is not None:
-                        try:
-                            entity = attachment.resolve(scene).entity
-                            if attachment.is_by_index:
-                                # An index stands for the same link if the entity changed by its pose and scale alone.
-                                # The links are compared too, since a morph naming a file ignores an edit of the file.
-                                structure, structure_prev = (
-                                    (
-                                        [
-                                            morph.model_dump(exclude={"pos", "quat", "scale"})
-                                            for morph in desc.spec.morphs
-                                        ],
-                                        [(link.name, link.parent_idx) for link in desc.links],
-                                    )
-                                    for desc in (entity.desc, entities_desc_prev[entity.name])
-                                )
-                                if structure != structure_prev:
-                                    gs.raise_exception("Its entity was edited, and other links share its name.")
-                        except gs.GenesisException as e:
+                        # The anchor holds the index of the link, which an edit of the entity may give to another link
+                        entity_name = attachment.anchor.entity_name
+                        entity_desc, entity_desc_prev = entities_desc.get(entity_name), entities_desc_prev[entity_name]
+                        if not isinstance(entity_desc, KinematicEntityDescription) or (
+                            [(link.name, link.parent_idx) for link in entity_desc.links]
+                            != [(link.name, link.parent_idx) for link in entity_desc_prev.links]
+                        ):
                             gs.logger.warning(
                                 f"The '{type(light_desc.options).__name__}' at index {len(scene.lights)} is "
-                                f"detached from its link, which the edited scene does not identify: {e} It "
+                                f"detached, since the links of the entity '{entity_name}' changed or were removed. It "
                                 "now stands where its options place it in the world. Attach it again with "
                                 "'link.attach_light'."
                             )

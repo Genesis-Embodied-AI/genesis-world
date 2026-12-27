@@ -854,7 +854,7 @@ class EntityAnchor(SensorAnchor):
 
 @dataclass
 class LinkAnchor(SensorAnchor):
-    """Attach a sensor to one link of a kinematic entity, identified by entity name and local link index."""
+    """Attach a sensor or a light to one link of a kinematic entity, identified by entity name and local link index."""
 
     entity_name: str
     link_idx_local: int

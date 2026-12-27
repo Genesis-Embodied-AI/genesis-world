@@ -1,7 +1,6 @@
 """The lights of the scene, their handles and the data the renderers read (see ``scene.add_light``)."""
 
 import dataclasses
-import glob
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -10,6 +9,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.sensors.base_sensor import LinkAnchor
 from genesis.engine.solvers.kinematic_solver import SolverLinkGroup, group_links_by_solver
 from genesis.engine.state_change import ChangeLog, StateChange, Tracker
 from genesis.options.lights import FLOAT32_MAX, DirectionalLight, Kelvin, LightOptions
@@ -25,7 +25,6 @@ from genesis.utils.misc import (
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
-    from genesis.engine.scene import Scene
     from genesis.engine.solvers.base_solver import Solver
     from genesis.typing import FArrayType, IndexType
 
@@ -34,22 +33,12 @@ if TYPE_CHECKING:
 class LightAttachment:
     """Describe the link a light is attached to, and the pose of the light in the frame of the link."""
 
-    link: "gs.indices.Link"
-    """The selector of the link among those of the scene."""
+    anchor: LinkAnchor
+    """The link, which 'LinkAnchor.resolve' looks up in the scene."""
     pos: np.ndarray
     """The position in the frame of the link, which a directional light leaves unused."""
     quat: np.ndarray
     """The orientation in the frame of the link (see 'Lights.quat')."""
-    is_by_index: bool = False
-    """Whether 'link' selects by index among the links of the entity, which an edit of the entity may renumber."""
-
-    def resolve(self, scene: "Scene") -> "KinematicLink":
-        """Return the link of a scene that this description selects."""
-        with gs.indices.scope(scene):
-            links = self.link.resolve()
-        if len(links) != 1:
-            gs.raise_exception(f"Expected one link to attach the light to, but {len(links)} match its selector.")
-        return links[0]
 
 
 @dataclasses.dataclass
@@ -490,15 +479,7 @@ class Light(BuildableMixin, RBC):
                     "A light of 'VisOptions.lights' cannot be attached before the scene builds. Add it with "
                     "'scene.add_light' instead."
                 )
-            # Select the link by name rather than by index where its entity gives the name to no other link, since the
-            # name outlives an edit of the entity that renumbers its links (see 'InteractiveScene.rebuild')
-            is_by_index = [other.name for other in link.entity.links].count(link.name) > 1
-            if is_by_index:
-                selector = gs.indices.Link.at(link.idx_local)
-            else:
-                selector = gs.indices.Link.named(glob.escape(link.name))
-            selector = gs.indices.Entity.named(glob.escape(link.entity.name)).select(selector)
-            self._desc.attachment = LightAttachment(selector, pos, quat, is_by_index)
+            self._desc.attachment = LightAttachment(LinkAnchor.from_target(link), pos, quat)
 
     def _check_detached(self) -> None:
         if self.is_attached:
