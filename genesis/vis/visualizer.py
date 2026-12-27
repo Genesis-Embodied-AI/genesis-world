@@ -277,10 +277,12 @@ class Visualizer(BuildableMixin, RBC):
         A thread stepping the scene calls it before each step. The window would otherwise sync the scene as it draws,
         in the middle of the step.
         """
-        if self._viewer is not None and not self._viewer.is_drawn_by_caller:
-            with self.viewer_lock:
-                if self._context.is_update_deferred:
-                    self._context.update()
+        # No sync is ever left to a window drawn from a thread of its own, whose lock would make every step wait for it
+        if self._viewer is None or self._viewer.run_in_thread or self._viewer.is_drawn_by_caller:
+            return
+        with self.viewer_lock:
+            if self._context.is_update_deferred:
+                self._context.update()
 
     def update_on_sim_step(self, advanced, auto=None):
         """Show a simulation step: refresh the viewer when due, run its per-step callbacks and pace the loop.

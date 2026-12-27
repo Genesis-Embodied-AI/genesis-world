@@ -527,6 +527,11 @@ class Viewer(BuildableMixin, RBC):
             self._step_pacer = Rate(value / self.scene.sim.dt)
 
     @property
+    def run_in_thread(self) -> bool:
+        """Whether the window is drawn from a thread of its own (see ``ViewerOptions.run_in_thread``)."""
+        return self._run_in_thread
+
+    @property
     def is_drawn_by_caller(self) -> bool:
         """Whether the calling thread is the one that draws the window."""
         return not self._run_in_thread and threading.current_thread() is threading.main_thread()
