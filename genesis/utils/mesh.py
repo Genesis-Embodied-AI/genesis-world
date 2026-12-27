@@ -385,14 +385,31 @@ def _get_plane_side(points: np.ndarray, i_v1: int, i_v2: int, i_v3: int, i_p: in
                     terms[n_terms] = term
                     n_terms += 1
     for i in range(n_terms - 1, -1, -1):
-        if terms[i] != 0.0:
+        if abs(terms[i]) > 0.0:
             return terms[i]
     return 0.0
 
 
 @nb.jit(nopython=True, cache=True)
 def point_triangle_dist2(p: np.ndarray, a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
-    """Return the squared distance between a point and a triangle, which may be degenerate."""
+    """Return the squared distance between a point and a triangle, which may be degenerate.
+
+    Parameters
+    ----------
+    p : np.ndarray
+        Position of the point.
+    a : np.ndarray
+        Position of the first vertex of the triangle.
+    b : np.ndarray
+        Position of the second vertex of the triangle.
+    c : np.ndarray
+        Position of the third vertex of the triangle.
+
+    Returns
+    -------
+    dist2 : float
+        Squared distance from the point to the closest point of the triangle.
+    """
     # The distance to every edge is evaluated, rather than selecting the closest feature from barycentric coordinates.
     # These coordinates are lost to rounding on a thin triangle, which may then select a feature far from the point.
     # Vectors are spelled out by component, since small arrays are allocated on the heap.
