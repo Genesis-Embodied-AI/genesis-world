@@ -90,7 +90,8 @@ def qd_append_row_to_triangular(tri, row):
     tri_new, rest = tri, row
     for i in qd.static(range(DIM)):
         norm = qd.sqrt(tri_new[i, i] ** 2 + rest[i] ** 2)
-        if norm > 0.0:
+        # A NaN norm takes the branch, so that it spreads to the factor
+        if not norm <= 0.0:
             cos, sin = tri_new[i, i] / norm, rest[i] / norm
             for j in qd.static(range(i, DIM)):
                 entry = tri_new[i, j]
