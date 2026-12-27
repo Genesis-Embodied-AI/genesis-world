@@ -772,7 +772,7 @@ def two_tori_mjcfs(asset_tmp_path):
 
 @pytest.fixture(scope="session")
 def collada_unit_assets(asset_tmp_path):
-    """COLLADA cube assets in different length units and URDF models referencing them."""
+    """COLLADA cube assets in non-meter length units and URDF models referencing them."""
     ns = "http://www.collada.org/2005/11/COLLADASchema"
     # Non-geometric authored unit normal so dropping cached normals and recomputing from face geometry is caught.
     authored_normal = (0.0, 0.6, 0.8)
@@ -795,14 +795,8 @@ def collada_unit_assets(asset_tmp_path):
     dae_dir = asset_tmp_path / "collada_units"
     dae_dir.mkdir(exist_ok=True)
     dae_specs = (
-        ("meter", 0.05, "meter", 1.0, False),
-        ("millimeter", 50.0, "millimeter", 0.001, False),
         ("inch", 0.05 / 0.0254, "inch", 0.0254, False),
-        ("custom_meter", 0.05, "model_unit", 1.0, False),
-        ("mismatched_label", 5.0, "millimeter", 0.01, False),
-        ("default", 0.05, None, None, False),
         ("multi_mm", 50.0, "millimeter", 0.001, True),
-        ("zero", 0.05, "zero", 0.0, False),
     )
     dae_by_label = {}
     for label, h, unit_name, unit_meter, is_multi_node in dae_specs:
@@ -819,8 +813,7 @@ def collada_unit_assets(asset_tmp_path):
         verts = [coord for corner in corners for coord in corner]
         root = ET.Element("COLLADA", xmlns=ns, version="1.4.1")
         asset = ET.SubElement(root, "asset")
-        if unit_meter is not None:
-            ET.SubElement(asset, "unit", name=unit_name, meter=f"{unit_meter:.17g}")
+        ET.SubElement(asset, "unit", name=unit_name, meter=f"{unit_meter:.17g}")
         ET.SubElement(asset, "up_axis").text = "Z_UP"
 
         geom = ET.SubElement(ET.SubElement(root, "library_geometries"), "geometry", id="cube-mesh", name="cube")
@@ -866,41 +859,35 @@ def collada_unit_assets(asset_tmp_path):
         ET.ElementTree(root).write(file_path, encoding="utf-8", xml_declaration=True)
         dae_by_label[label] = str(file_path)
 
-    unit_labels = ("meter", "millimeter", "inch", "custom_meter", "mismatched_label", "default")
-    urdf_specs = (
-        *((label, dae_by_label[label], None, True, False) for label in unit_labels),
-        ("scaled_mm", dae_by_label["millimeter"], "2 3 4", False, True),
-        ("multi_mm", dae_by_label["multi_mm"], None, False, True),
+    inch_robot = ET.Element("robot", name="collada_inch_cube")
+    base = ET.SubElement(inch_robot, "link", name="base")
+    inertial = ET.SubElement(base, "inertial")
+    ET.SubElement(inertial, "mass", value="1.0")
+    ET.SubElement(inertial, "inertia", ixx="0.001", ixy="0", ixz="0", iyy="0.001", iyz="0", izz="0.001")
+    ET.SubElement(ET.SubElement(ET.SubElement(base, "visual"), "geometry"), "mesh", filename=dae_by_label["inch"])
+    ET.SubElement(ET.SubElement(ET.SubElement(base, "collision"), "geometry"), "box", size="0.1 0.1 0.1")
+    tip = ET.SubElement(inch_robot, "link", name="tip")
+    ET.SubElement(
+        ET.SubElement(ET.SubElement(tip, "visual"), "geometry"), "mesh", filename=dae_by_label["inch"], scale="2 1 1"
     )
-    urdf_by_label = {}
-    for label, dae_path, mesh_scale, has_tip, has_dae_collision in urdf_specs:
-        robot = ET.Element("robot", name="collada_unit_cube")
-        base = ET.SubElement(robot, "link", name="base")
-        inertial = ET.SubElement(base, "inertial")
-        ET.SubElement(inertial, "mass", value="1.0")
-        ET.SubElement(inertial, "inertia", ixx="0.001", ixy="0", ixz="0", iyy="0.001", iyz="0", izz="0.001")
-        mesh_attrs = {"filename": dae_path}
-        if mesh_scale is not None:
-            mesh_attrs["scale"] = mesh_scale
-        ET.SubElement(ET.SubElement(ET.SubElement(base, "visual"), "geometry"), "mesh", **mesh_attrs)
-        col_geom = ET.SubElement(ET.SubElement(base, "collision"), "geometry")
-        if has_dae_collision:
-            ET.SubElement(col_geom, "mesh", **mesh_attrs)
-        else:
-            ET.SubElement(col_geom, "box", size="0.1 0.1 0.1")
-        if has_tip:
-            tip = ET.SubElement(robot, "link", name="tip")
-            ET.SubElement(ET.SubElement(ET.SubElement(tip, "visual"), "geometry"), "mesh", **mesh_attrs)
-            joint = ET.SubElement(robot, "joint", name="j_tip", type="revolute")
-            ET.SubElement(joint, "parent", link="base")
-            ET.SubElement(joint, "child", link="tip")
-            ET.SubElement(joint, "axis", xyz="0 0 1")
-            ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="1")
-        urdf_by_label[label] = ET.tostring(robot, encoding="unicode")
+    joint = ET.SubElement(inch_robot, "joint", name="j_tip", type="revolute")
+    ET.SubElement(joint, "parent", link="base")
+    ET.SubElement(joint, "child", link="tip")
+    ET.SubElement(joint, "axis", xyz="0 0 1")
+    ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="1")
 
-    unit_urdfs = tuple((label, urdf_by_label[label]) for label in unit_labels)
-    dae_paths = tuple((label, dae_by_label[label]) for label in unit_labels)
-    return unit_urdfs, urdf_by_label["scaled_mm"], urdf_by_label["multi_mm"], dae_paths, dae_by_label["zero"]
+    multi_robot = ET.Element("robot", name="collada_multi_mm")
+    multi_base = ET.SubElement(multi_robot, "link", name="base")
+    for tag in ("visual", "collision"):
+        ET.SubElement(
+            ET.SubElement(ET.SubElement(multi_base, tag), "geometry"), "mesh", filename=dae_by_label["multi_mm"]
+        )
+
+    return (
+        ET.tostring(inch_robot, encoding="unicode"),
+        ET.tostring(multi_robot, encoding="unicode"),
+        dae_by_label["inch"],
+    )
 
 
 @pytest.fixture

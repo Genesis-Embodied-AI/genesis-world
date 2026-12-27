@@ -1317,35 +1317,25 @@ def load_trimesh(*args, skip_materials_on_failure=False, **kwargs):
         loaded = trimesh.load(*load_args.args, **load_args.kwargs)
 
     if isinstance(loaded, trimesh.parent.Geometry) and loaded.units is not None and loaded.units != "meters":
-        try:
-            unit_scale = trimesh.units.unit_conversion(loaded.units, "meters")
-        except (AttributeError, TypeError, ValueError) as e:
-            gs.raise_exception_from(f"Invalid mesh length unit '{loaded.units}' in '{file_obj}'.", e)
+        unit_scale = trimesh.units.unit_conversion(loaded.units, "meters")
         if not (unit_scale > 0.0 and math.isfinite(unit_scale)):
             gs.raise_exception(f"Invalid mesh length unit '{loaded.units}' in '{file_obj}'.")
-        has_unit_scale = not math.isclose(unit_scale, 1.0, rel_tol=1e-9, abs_tol=0.0)
-        if isinstance(loaded, trimesh.Scene):
-            # Converting units through trimesh copies the geometries without their cached vertex normals and flattens
-            # the scene graph.
-            seen_ids = set()
-            for geom in loaded.geometry.values():
-                if id(geom) not in seen_ids:
-                    seen_ids.add(id(geom))
-                    if has_unit_scale:
-                        geom.apply_scale(unit_scale)
-                    geom.units = "meters"
-            if "units" in loaded.metadata:
-                loaded.metadata["units"] = "meters"
-            if has_unit_scale:
+        if not math.isclose(unit_scale, 1.0, rel_tol=1e-9, abs_tol=0.0):
+            if isinstance(loaded, trimesh.Scene):
+                # Scene.convert_units() copies geometries without include_cache=True (dropping cached vertex normals)
+                # and flattens the scene graph, while Scene.apply_scale() leaves scene.geometry unscaled.
+                for geom in {id(geom): geom for geom in loaded.geometry.values()}.values():
+                    geom.apply_scale(unit_scale)
                 for (parent, child), data in list(loaded.graph.transforms.edge_data.items()):
                     if "matrix" in data:
                         matrix = data["matrix"].copy()
                         matrix[:3, 3] *= unit_scale
                         loaded.graph.update(frame_from=parent, frame_to=child, **{**data, "matrix": matrix})
-        else:
-            if has_unit_scale:
+            else:
                 loaded.apply_scale(unit_scale)
-            loaded.units = "meters"
+        loaded.units = "meters"
+        if "units" in loaded.metadata:
+            loaded.metadata["units"] = "meters"
 
     return loaded
 

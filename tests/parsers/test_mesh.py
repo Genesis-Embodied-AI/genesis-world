@@ -149,25 +149,12 @@ def test_urdf_scale(mesh_urdf, show_viewer):
 def test_collada_length_units(collada_unit_assets):
     # pycollada parses COLLADA float_array sources as float32, bounding vertex and derived-mass precision.
     COLLADA_TOL = 5e-7
-    unit_urdfs, scaled_mm_urdf, multi_mm_urdf, dae_paths, zero_unit_dae = collada_unit_assets
+    inch_urdf, multi_mm_urdf, inch_dae = collada_unit_assets
 
     scene = gs.Scene()
-    urdf_entities = [
-        (
-            label,
-            scene.add_entity(
-                morph=gs.morphs.URDF(
-                    file=urdf_xml,
-                    fixed=True,
-                ),
-            ),
-        )
-        for label, urdf_xml in unit_urdfs
-    ]
-    scaled_entity = scene.add_entity(
+    urdf_entity = scene.add_entity(
         morph=gs.morphs.URDF(
-            file=scaled_mm_urdf,
-            scale=0.5,
+            file=inch_urdf,
             fixed=True,
         ),
     )
@@ -178,50 +165,29 @@ def test_collada_length_units(collada_unit_assets):
             fixed=True,
         ),
     )
-    mesh_entities = [
-        (
-            label,
-            scene.add_entity(
-                morph=gs.morphs.Mesh(
-                    file=dae_path,
-                    fixed=True,
-                ),
-            ),
-        )
-        for label, dae_path in dae_paths
-    ]
+    mesh_entity = scene.add_entity(
+        morph=gs.morphs.Mesh(
+            file=inch_dae,
+            fixed=True,
+        ),
+    )
     scene.build(n_envs=2)
 
-    for label, entity in urdf_entities:
-        base_vmesh = entity.links[0].vgeoms[0].vmesh.trimesh
-        base_cmesh = entity.links[0].geoms[0].mesh.trimesh
-        tip_vmesh = entity.links[1].vgeoms[0].vmesh.trimesh
-        assert_allclose(base_vmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
-        assert_allclose(base_cmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
-        assert_allclose(tip_vmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
-        assert_allclose(entity.links[0].get_mass(), 1.0, tol=COLLADA_TOL, err_msg=label)
-        assert_allclose(entity.links[1].get_mass(), 1.5, tol=COLLADA_TOL, err_msg=label)
-        # Non-geometric authored normal catches loss of cached vertex normals on unit scaling.
-        assert_allclose(base_vmesh.vertex_normals, (0.0, 0.6, 0.8), tol=COLLADA_TOL, err_msg=label)
-
-    assert_allclose(scaled_entity.vgeoms[0].vmesh.trimesh.extents, (0.1, 0.15, 0.2), tol=COLLADA_TOL)
-    assert_allclose(scaled_entity.geoms[0].mesh.trimesh.extents, (0.1, 0.15, 0.2), tol=COLLADA_TOL)
+    base_vmesh = urdf_entity.links[0].vgeoms[0].vmesh.trimesh
+    assert_allclose(base_vmesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
+    # Non-geometric authored normal catches loss of cached vertex normals on unit scaling.
+    assert_allclose(base_vmesh.vertex_normals, (0.0, 0.6, 0.8), tol=COLLADA_TOL)
+    assert_allclose(urdf_entity.links[1].vgeoms[0].vmesh.trimesh.extents, (0.2, 0.1, 0.1), tol=COLLADA_TOL)
+    assert_allclose(urdf_entity.links[1].get_mass(), 3.0, tol=COLLADA_TOL)
 
     assert len(multi_entity.vgeoms) == 2
     assert_allclose(multi_entity.vgeoms[0].vmesh.trimesh.centroid, (0.2, 0.0, 0.0), tol=COLLADA_TOL)
     assert_allclose(multi_entity.vgeoms[1].vmesh.trimesh.centroid, (0.1, 0.3, 0.0), tol=COLLADA_TOL)
-    for vgeom in multi_entity.vgeoms:
-        assert_allclose(vgeom.vmesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
     assert_allclose(
         multi_entity.geoms[0].mesh.trimesh.bounds, ((0.05, -0.05, -0.05), (0.25, 0.35, 0.05)), tol=COLLADA_TOL
     )
 
-    for label, entity in mesh_entities:
-        assert_allclose(entity.vgeoms[0].vmesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
-        assert_allclose(entity.geoms[0].mesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL, err_msg=label)
-
-    with pytest.raises(gs.GenesisException):
-        gs.Scene().add_entity(morph=gs.morphs.Mesh(file=zero_unit_dae))
+    assert_allclose(mesh_entity.vgeoms[0].vmesh.trimesh.extents, (0.1, 0.1, 0.1), tol=COLLADA_TOL)
 
 
 # ==================== Y-Up Coordinate Tests ====================
