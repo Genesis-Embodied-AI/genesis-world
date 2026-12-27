@@ -19,7 +19,7 @@ def main():
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=1e-2 if args.solver == "sph" else 4e-3,
+            dt=5e-3 if args.solver == "sph" else 4e-3,
             substeps=1 if args.solver == "sph" else 10,
         ),
         mpm_options=gs.options.MPMOptions(
