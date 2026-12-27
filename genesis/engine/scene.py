@@ -995,8 +995,6 @@ class Scene(BuildableMixin, RBC):
         emitter : genesis.Emitter
             The created emitter object.
         """
-        from genesis.engine.entities import Emitter
-
         if self.requires_grad:
             gs.raise_exception("Emitter is not supported in differentiable mode.")
 
@@ -1021,7 +1019,7 @@ class Scene(BuildableMixin, RBC):
 
         morph = gs.morphs.Nowhere(n_particles=max_particles)
         entity = self.add_entity(spec=emitter_spec.model_copy(update={"morph": morph}))
-        emitter = Emitter(entity, max_particles)
+        emitter = entity.solver.add_emitter(entity, max_particles)
         self._emitters.append(emitter)
         return emitter
 
@@ -1187,10 +1185,10 @@ class Scene(BuildableMixin, RBC):
     def _reset(self, state: SimState, *, envs_idx: IndexType | None = None) -> None:
         with torch.no_grad():
             self._sim.reset(state, envs_idx)
-            self._restart(envs_idx)
+            self._restart()
 
-    def _restart(self, envs_idx: IndexType | None = None, refresh_viewer=True):
-        """Restart what surrounds the state: the cache of the visualizer, and the emitters in the given environments.
+    def _restart(self, refresh_viewer=True):
+        """Restart what surrounds the state: the cache of the visualizer.
 
         'refresh_viewer' repaints the interactive viewer right away (see 'Visualizer.reset').
         """
@@ -1199,9 +1197,6 @@ class Scene(BuildableMixin, RBC):
         if self._visualizer.is_built:
             with torch.no_grad():
                 self._visualizer.reset(refresh_viewer)
-
-        for emitter in self._emitters:
-            emitter.reset(envs_idx)
 
     @gs.assert_built
     def backward(self, loss: torch.Tensor, *args, **kwargs):
@@ -1275,8 +1270,6 @@ class Scene(BuildableMixin, RBC):
         if advance:
             if not self._sim.is_forward_ready:
                 gs.raise_exception("Forward simulation not allowed after backward pass. Please reset scene state.")
-            for emitter in self._emitters:
-                emitter._release_particles()
             # The recorders read the state a step starts from, with the inputs the step consumes: 'Simulator.step'
             # zeroes the applied forces at its end. The pre-step callbacks ran, so their inputs are read as well.
             # The recorders read the state for themselves, outside of the autograd graph of a differentiable rollout

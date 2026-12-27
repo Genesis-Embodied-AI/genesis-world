@@ -543,6 +543,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
     # ------------------------------------------------------------------------------------
 
     def substep_pre_coupling(self) -> None:
+        self.apply_emissions()
         if self._requires_grad:
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
             kernel_reset_grid(self.mpm_state)

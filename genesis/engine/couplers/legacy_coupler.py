@@ -1210,6 +1210,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def preprocess(self) -> None:
         if self.sph_solver.sph_config.has_boundary:
+            # The substep of the liquid starts here instead of in 'SPHSolver.substep_pre_coupling'
+            self.sph_solver.apply_emissions()
             if self.legacy_coupler_config.has_fixed_rigid_sph:
                 kernel_select_sph_fixed_geoms(
                     self.rigid_solver.dyn_state.geoms,

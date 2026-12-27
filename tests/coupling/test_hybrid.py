@@ -567,9 +567,13 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
         emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
     n_emitted = int(np.max(tensor_to_array(emitter.next_particle)))
     emitter.emit(droplet_shape="omni", droplet_size=20.0 * particle_size)
-    # The particles are released by the next step alone
+    # The particles are released by the next step alone, which a paused scene does not take
+    is_paused = True
+    scene.register_pre_step_callback(lambda: is_paused)
+    scene.step()
     assert not emitter.entity.get_particles_active().any()
     box_pos = box.get_particles_pos()
+    is_paused = False
     scene.step()
     assert emitter.entity.get_particles_active()[..., :n_emitted].all()
     assert_allclose(box.get_particles_pos(), box_pos, atol=0.5 * particle_size)
