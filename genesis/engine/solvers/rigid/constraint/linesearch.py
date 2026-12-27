@@ -164,6 +164,11 @@ def func_row_pt0_terms(
         kink0 = kinks_alpha[0]
     if qd.static(rigid_config.enable_signorini_contact):
         terms.linear_abs = qd.abs(terms.linear)
+        if qd.static(rigid_config.enable_tree_hessian):
+            # The slope of a row is a difference that vanishes here, whose rounding scales with the slope at the start
+            for i in qd.static(range(rigid_config.rows_per_contact if row_kind == 3 else 1)):
+                jv_force = constraint_state.jv[i_row + i, i_b] * constraint_state.efc_force[i_row + i, i_b]
+                terms.linear_abs = terms.linear_abs + qd.abs(jv_force)
     return terms, kink0
 
 
@@ -343,19 +348,24 @@ def func_dof_pt0_terms(
     derivative along the direction (see func_ls_state_init).
     """
     p = constraint_state.search[i_d, i_b]
-    p_Ma = p * constraint_state.Ma[i_d, i_b]
-    p_qf_smooth = p * dyn_state.dofs.qf_smooth[i_d, i_b]
+    linear = gs.qd_float(0.0)
+    quad = gs.qd_float(0.0)
     linear_abs = gs.qd_float(0.0)
-    if qd.static(rigid_config.enable_signorini_contact):
-        linear_abs = qd.abs(p_Ma) + qd.abs(p_qf_smooth)
-    linear = p_Ma - p_qf_smooth
-    quad = 0.5 * p * constraint_state.mv[i_d, i_b]
     if qd.static(rigid_config.enable_tree_hessian):
         # The gradient holds the slope of the rows too, which leave theirs out (see func_row_alpha_terms), and the
         # energy is the one of the links whose chain the dof ends
         link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
         linear = p * constraint_state.grad[i_d, i_b]
         quad = 0.5 * (link_momentum.norm_sqr() + rigid_info.dofs_mass_diag[i_d, i_b] * p**2)
+        if qd.static(rigid_config.enable_signorini_contact):
+            linear_abs = qd.abs(linear)
+    else:
+        p_Ma = p * constraint_state.Ma[i_d, i_b]
+        p_qf_smooth = p * dyn_state.dofs.qf_smooth[i_d, i_b]
+        linear = p_Ma - p_qf_smooth
+        quad = 0.5 * p * constraint_state.mv[i_d, i_b]
+        if qd.static(rigid_config.enable_signorini_contact):
+            linear_abs = qd.abs(p_Ma) + qd.abs(p_qf_smooth)
     return qd.Struct(
         search_sq=p**2,
         grad_sq=constraint_state.grad[i_d, i_b] ** 2,
@@ -961,9 +971,10 @@ def func_search_single_island_per_env(
                 constraint_state.qacc[i_d, i_b] = (
                     constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * ls.alpha_accepted
                 )
-                constraint_state.Ma[i_d, i_b] = (
-                    constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * ls.alpha_accepted
-                )
+                if qd.static(not rigid_config.enable_tree_hessian):
+                    constraint_state.Ma[i_d, i_b] = (
+                        constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * ls.alpha_accepted
+                    )
                 if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
                     constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
                     constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
@@ -1143,9 +1154,10 @@ def func_linesearch_islands_serial_per_env(
                         constraint_state.qacc[i_d, i_b] = (
                             constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * ls.alpha_accepted
                         )
-                        constraint_state.Ma[i_d, i_b] = (
-                            constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * ls.alpha_accepted
-                        )
+                        if qd.static(not rigid_config.enable_tree_hessian):
+                            constraint_state.Ma[i_d, i_b] = (
+                                constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * ls.alpha_accepted
+                            )
                         if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
                             constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
                             constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
@@ -1238,13 +1250,14 @@ def func_mv_jv_coop_per_env(
     n_dofs = constraint_state.search.shape[0]
     n_rows = constraint_state.n_rows[i_b]
     if qd.static(rigid_config.enable_tree_hessian):
-        i_island = tid
-        while i_island < island_state.n_islands[i_b]:
-            if constraint_state.island.is_improved[i_island, i_b]:
-                constraint_solver.func_update_island_acc(
-                    i_island, i_b, constraint_state.search, island_state, rigid_info
-                )
-            i_island = i_island + BLOCK_DIM
+        n_islands = island_state.n_islands[i_b]
+        for i_chunk_ in range((n_islands + BLOCK_DIM - 1) // BLOCK_DIM):
+            i_island = i_chunk_ * BLOCK_DIM + tid
+            if i_island < n_islands:
+                if constraint_state.island.is_improved[i_island, i_b]:
+                    constraint_solver.func_update_island_acc(
+                        i_island, i_b, constraint_state.search, island_state, rigid_info
+                    )
         qd.simt.block.sync()
     else:
         i_d = tid
@@ -1594,7 +1607,10 @@ def func_linesearch_islands_coop_per_env(
                 constraint_state.qacc[i_d, i_b] = (
                     constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * alpha
                 )
-                constraint_state.Ma[i_d, i_b] = constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * alpha
+                if qd.static(not rigid_config.enable_tree_hessian):
+                    constraint_state.Ma[i_d, i_b] = (
+                        constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * alpha
+                    )
                 if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
                     constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
                     constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
