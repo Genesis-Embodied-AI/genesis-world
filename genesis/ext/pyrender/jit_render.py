@@ -656,8 +656,7 @@ class JITRenderer:
         # setup following the bounds of the scene at every step uploads nothing. They hold the positions in the frame
         # of each environment, and the grid pass adds the offset of the environment of each instance in the shader, so
         # that grid passes and environment passes share them.
-        is_texels_stale = self._lights_texels_revision != scene.lights_revision
-        if is_texels_stale:
+        if self._lights_texels_revision != scene.lights_revision:
             poses_gap = [np.abs(node.light.poses - node.light.poses[0]) for node in light_nodes]
             # The map of a directional light spans the bounds of the whole grid, so that it depends on the direction
             # alone. That of a positioned light spans the surroundings of the light in one environment.
@@ -669,6 +668,68 @@ class JITRenderer:
             self._is_shadows_pose_shared = not any(
                 gap.any() for node, gap in zip(light_nodes, poses_gap) if node in shadowed_nodes
             )
+
+            # The slot of the shadow maps of each light in the array of its kind, -1 for none, and the number of slots
+            # of each kind. The arrays share the texture units of every driver with the material textures, so the lights
+            # of 'Scene.shadowed_light_nodes' alone hold a slot, and the others light the scene without shadows.
+            self.shadowed_idx_by_node = {node: i for i, node in enumerate(shadowed_nodes)}
+            self.lights_type = np.array([node.light.light_type for node in light_nodes], np.int32)
+            self.lights_shadow_slot = np.full(n, -1, np.int32)
+            self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
+            # The environments sharing the shadow map of each directional light with the first one, one bit per slot
+            envs_shared_slots = np.zeros(n_envs, np.int32)
+            for i, node in enumerate(light_nodes):
+                if node not in self.shadowed_idx_by_node:
+                    continue
+                self.lights_shadow_slot[i] = self.n_shadow_slots[node.light.light_type]
+                self.n_shadow_slots[node.light.light_type] += 1
+                envs_is_shared = self._lights_envs_is_shadow_shared[i]
+                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
+
+            # A header holding the number of lights, the first texel of the lattice of the environments, the first texel
+            # of the poses and the number of texels from the poses of an environment to those of the next one, 0 where
+            # one set of poses stands for every environment. Then come the texels of each light, those of each
+            # environment, the poses and the lattice (see 'envs_lattice_texels' for what it holds).
+            # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the
+            # range (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area
+            # light, then the dimensions of that shape.
+            # Per environment, one texel with its offset in the grid and the shadow maps it shares with the first one
+            # (see 'envs_shared_slots'), then one texel per light with its radiance.
+            # Two texels per light and set of poses: the position and the direction (-z axis of the light). Their fourth
+            # components and that of the radiance hold the x axis of the light.
+            n_poses = 1 if is_pose_shared else n_envs
+            poses_start = 1 + 3 * n + n_envs * (1 + n)
+            lattice_start = poses_start + 2 * n * n_poses
+            header = np.array(((n, lattice_start, poses_start, 2 * n if n_poses > 1 else 0),), np.float32)
+            lights_texels = np.zeros((n, 3, 4), np.float32)
+            envs_texels = np.zeros((n_envs, 1 + n, 4), np.float32)
+            poses_texels = np.zeros((n_poses, n, 2, 4), np.float32)
+            envs_texels[:, 0, :3] = self.envs_offset
+            envs_texels[:, 0, 3] = envs_shared_slots
+            for i, node in enumerate(light_nodes):
+                light = node.light
+                lights_texels[i, 0, 0] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
+                if not isinstance(light, DirectionalLight) and light.range is not None:
+                    lights_texels[i, 0, 3] = light.range
+                if isinstance(light, SpotLight):
+                    # The falloff is linear in the cosine of the angle to the axis. The bounds hold 2 * (1 - cos), the
+                    # squared distance between two unit vectors at that angle, since the cosines of the angles of a
+                    # narrow cone round to the same value.
+                    lights_texels[i, 0, 1] = 4.0 * np.sin(0.5 * light.inner_cone_angle) ** 2
+                    lights_texels[i, 0, 2] = 4.0 * np.sin(0.5 * light.outer_cone_angle) ** 2
+                if isinstance(light, AreaLight):
+                    lights_texels[i, 1, 1:3] = light.shape, light.area
+                    lights_texels[i, 2, :3] = light.dimensions
+                envs_texels[:, 1 + i, :3] = light.intensity[:, None] * light.color
+                envs_texels[:, 1 + i, 3] = light.poses[:, 2, 0]
+                poses_texels[:, i, 0, :3] = light.poses[:n_poses, :3, 3]
+                poses_texels[:, i, 1, :3] = -light.poses[:n_poses, :3, 2]
+                poses_texels[:, i, :, 3] = light.poses[:n_poses, :2, 0]
+            lights_texels[:, 1, 0] = self.lights_shadow_slot
+            blocks = (header, lights_texels, envs_texels, poses_texels, self.envs_lattice_texels)
+            self.lights_texels = np.concatenate([block.reshape((-1, 4)) for block in blocks])
+            self._lights_texels_revision = scene.lights_revision
+            self._is_lights_uploaded = False
 
         # The environments whose shadow cameras differ, the first one standing for all of them where the lights casting
         # shadows have the same poses, and in the grid
@@ -682,35 +743,17 @@ class JITRenderer:
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
-        # The slot of the shadow maps of each light in the array of its kind, -1 for none, and the number of slots of
-        # each kind. The arrays share the texture units of every driver with the material textures, so the lights of
-        # 'Scene.shadowed_light_nodes' alone hold a slot, and the others light the scene without shadows.
-        self.shadowed_idx_by_node = {node: i for i, node in enumerate(shadowed_nodes)}
-        self.lights_type = np.array([node.light.light_type for node in light_nodes], np.int32)
-        self.lights_shadow_slot = np.full(n, -1, np.int32)
-        self.n_shadow_slots = np.zeros(len(LIGHTS_SHADOW_FLAG), np.int32)
-
         is_textures_ready = True
         # Whether every environment of the grid finds its shadows in the maps drawn for the first one
         is_shadow_shared = True
-        # The environments that share the shadow map of each directional light with the first one, as one bit per slot
-        envs_shared_slots = np.zeros(n_envs, np.int32)
+        lights_idx_by_node = {node: i for i, node in enumerate(light_nodes)}
         scene_scale = scene.scale if scene.scale > 1e-6 else 1.0
-        for i, node in enumerate(light_nodes):
-            i_shadowed = self.shadowed_idx_by_node.get(node)
-            if i_shadowed is None:
-                continue
+        for i_shadowed, node in enumerate(shadowed_nodes):
+            i = lights_idx_by_node[node]
             light = node.light
-            self.lights_shadow_slot[i] = self.n_shadow_slots[light.light_type]
-            self.n_shadow_slots[light.light_type] += 1
-
-            envs_is_shared = self._lights_envs_is_shadow_shared[i]
-            if is_texels_stale:
-                envs_shared_slots |= envs_is_shared.astype(np.int32) << self.lights_shadow_slot[i]
-
             if light.shadow_texture is not None:
                 if is_grid and n_envs > 1:
-                    is_shadow_shared &= envs_is_shared.all()
+                    is_shadow_shared &= self._lights_envs_is_shadow_shared[i].all()
                 if light.shadow_texture._in_context() and light.transmittance_texture._in_context():
                     self.shadow_map[i] = light.shadow_texture._texid
                     self.transmittance_map[i] = light.transmittance_texture._texid
@@ -751,55 +794,9 @@ class JITRenderer:
         if not is_shadow_shared:
             warn_once(
                 self,
-                "Some environments drawn side by side miss the shadows of some lights. A camera of a scene with "
-                "'VisOptions(split_envs=True)' draws them all.",
+                "Some environments drawn side by side may miss the shadows of some lights. A camera of a scene with "
+                "'VisOptions(split_envs=True)' draws the shadows of each environment.",
             )
-
-        # A header holding the number of lights, the first texel of the lattice of the environments, the first texel of
-        # the poses and the number of texels from the poses of an environment to those of the next one, 0 where one set
-        # of poses stands for every environment. Then come the texels of each light, those of each environment, the
-        # poses and the lattice (see 'envs_lattice_texels' for what it holds).
-        # Three texels per light: the kind, the inner and the outer bound of the falloff of a spot light and the range
-        # (0 for a light reaching every distance), then the shadow slot, the shape and the area of an area light, then
-        # the dimensions of that shape.
-        # Per environment, one texel with its offset in the grid and the shadow maps it shares with the first one (see
-        # 'envs_shared_slots'), then one texel per light with its radiance.
-        # Two texels per light and set of poses: the position and the direction (-z axis of the light). Their fourth
-        # components and that of the radiance hold the x axis of the light.
-        if is_texels_stale:
-            n_poses = 1 if is_pose_shared else n_envs
-            poses_start = 1 + 3 * n + n_envs * (1 + n)
-            lattice_start = poses_start + 2 * n * n_poses
-            header = np.array(((n, lattice_start, poses_start, 2 * n if n_poses > 1 else 0),), np.float32)
-            lights_texels = np.zeros((n, 3, 4), np.float32)
-            envs_texels = np.zeros((n_envs, 1 + n, 4), np.float32)
-            poses_texels = np.zeros((n_poses, n, 2, 4), np.float32)
-            envs_texels[:, 0, :3] = self.envs_offset
-            envs_texels[:, 0, 3] = envs_shared_slots
-            for i, node in enumerate(light_nodes):
-                light = node.light
-                lights_texels[i, 0, 0] = LIGHT_KIND_AREA if isinstance(light, AreaLight) else light.light_type
-                if not isinstance(light, DirectionalLight) and light.range is not None:
-                    lights_texels[i, 0, 3] = light.range
-                if isinstance(light, SpotLight):
-                    # The falloff is linear in the cosine of the angle to the axis. The bounds hold 2 * (1 - cos), the
-                    # squared distance between two unit vectors at that angle, since the cosines of the angles of a
-                    # narrow cone round to the same value.
-                    lights_texels[i, 0, 1] = 4.0 * np.sin(0.5 * light.inner_cone_angle) ** 2
-                    lights_texels[i, 0, 2] = 4.0 * np.sin(0.5 * light.outer_cone_angle) ** 2
-                if isinstance(light, AreaLight):
-                    lights_texels[i, 1, 1:3] = light.shape, light.area
-                    lights_texels[i, 2, :3] = light.dimensions
-                envs_texels[:, 1 + i, :3] = light.intensity[:, None] * light.color
-                envs_texels[:, 1 + i, 3] = light.poses[:, 2, 0]
-                poses_texels[:, i, 0, :3] = light.poses[:n_poses, :3, 3]
-                poses_texels[:, i, 1, :3] = -light.poses[:n_poses, :3, 2]
-                poses_texels[:, i, :, 3] = light.poses[:n_poses, :2, 0]
-            lights_texels[:, 1, 0] = self.lights_shadow_slot
-            blocks = (header, lights_texels, envs_texels, poses_texels, self.envs_lattice_texels)
-            self.lights_texels = np.concatenate([block.reshape((-1, 4)) for block in blocks])
-            self._lights_texels_revision = scene.lights_revision
-            self._is_lights_uploaded = False
 
         return is_textures_ready
 
