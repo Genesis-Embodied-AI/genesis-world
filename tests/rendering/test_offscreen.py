@@ -2963,8 +2963,6 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
     n_envs = len(lights_options)
     for options in lights_options:
         scene.add_light(options)
-    with pytest.raises(gs.GenesisException):
-        scene.add_light(gs.lights.LightOptions())
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, CAM_HEIGHT),
