@@ -19,7 +19,7 @@ def main():
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=1e-2 if args.solver == "sph" else 4e-3,
+            dt=5e-3 if args.solver == "sph" else 4e-3,
             substeps=1 if args.solver == "sph" else 10,
         ),
         mpm_options=gs.options.MPMOptions(
@@ -72,7 +72,7 @@ def main():
     )
     scene.build(n_envs=0)
 
-    horizon = 500 if "PYTEST_VERSION" not in os.environ else 5
+    horizon = 1000 if "PYTEST_VERSION" not in os.environ else 5
     for i in range(horizon):
         emitter.emit(
             pos=np.array([0.5, 1.0, 3.5]),
