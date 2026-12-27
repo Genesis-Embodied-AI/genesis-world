@@ -1,0 +1,22 @@
+genesis/engine/interactive_scene.py
+  s_144bd290bfc74a::t_8f0bfee9d7894f 8
+  s_144bd290bfc74a::t_e1e203b755a6a6 366,370-371,373-374
+tests/core/test_misc.py
+  s_144bd290bfc74a::t_e1e203b755a6a6 250,320-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c8a741f5ca847db11c5d9b14564f0ce746d04796",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
