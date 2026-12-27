@@ -626,6 +626,9 @@ class RigidConfig(Config):
     # Whether the mass matrix, and the Newton Hessian of every island its rows allow, factor along the kinematic trees
     # (see dofs_aba_inertia_sqrt in RigidInfo and tree_idx in IslandSolve). See its resolution in the rigid solver.
     enable_tree_factor: bool = False
+    # Whether the scene holds any standalone 6-DOF free link eligible for midpoint integration (see
+    # func_is_midpoint_eligible in abd/forward_dynamics.py)
+    has_midpoint_free_links: bool = False
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.
     enable_torsional_friction: bool = False

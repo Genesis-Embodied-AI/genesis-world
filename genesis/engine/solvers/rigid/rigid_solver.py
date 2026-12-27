@@ -848,6 +848,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         max_chain_dofs = int(links_chain_n_dofs.max(initial=0))
         chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
         enable_tree_factor = max_chain_dofs >= chain_dofs_min and not self._requires_grad
+        has_midpoint_free_links = self._integrator != gs.integrator.Euler and any(
+            link.n_dofs == 6
+            and self._links_parent_idx[i_l] == -1
+            and len(link.joints) > 0
+            and link.joints[0].type == gs.JOINT_TYPE.FREE
+            and self._links_tree_root_idx[i_l] >= 0
+            and trees_n_dofs[self._links_tree_root_idx[i_l]] == 6
+            and (not self._enable_mujoco_compatibility or int(np.sum(self._links_root_idx == i_l)) == 1)
+            for i_l, link in enumerate(self.links)
+        )
 
         rigid_config = dict(
             backend=gs.backend,
@@ -869,6 +879,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse,
             enable_tree_factor=enable_tree_factor,
+            has_midpoint_free_links=has_midpoint_free_links,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),

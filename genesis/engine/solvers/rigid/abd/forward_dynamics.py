@@ -21,7 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidInfo
-from genesis.grad.bridge import register_custom_backward, reversed_with
+from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -31,7 +31,12 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
-from .manual_bw import kernel_manual_compute_qacc_bw
+from .manual_bw import (
+    kernel_manual_compute_qacc_bw,
+    kernel_manual_forward_dynamics_without_qacc_bw,
+    kernel_manual_integrate_bw,
+    kernel_manual_update_acc_bw,
+)
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
@@ -103,6 +108,7 @@ def func_forward_dynamics(
     func_compute_qacc(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
+@register_custom_backward(kernel_manual_update_acc_bw)
 @qd.kernel(fastcache=True)
 def kernel_update_acc(
     dyn_state: DynState,
@@ -2850,7 +2856,35 @@ def kernel_compute_smooth_qacc(
     func_compute_qacc(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
-@reversed_with(is_backward=True)
+@qd.kernel(fastcache=True)
+def kernel_midpoint_free_links_bw(
+    dyn_state: DynState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Midpoint free-link acceleration step reversed via autodiff when the scene holds standalone free links."""
+    func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
+
+
+def reverse_integrate(dyn_state, dyn_info, rigid_info, rigid_config):
+    """Reverse kernel_integrate without atomics for approximate_implicitfast, delegating implicit damping if active."""
+    if rigid_config.integrator != gs.integrator.approximate_implicitfast:
+        kernel_integrate.grad(dyn_state, dyn_info, rigid_info, rigid_config, True)
+        return
+    kernel_manual_integrate_bw(
+        dyn_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        func_is_midpoint_eligible,
+        func_is_midpoint_aligned,
+    )
+    if rigid_config.has_midpoint_free_links:
+        kernel_midpoint_free_links_bw.grad(dyn_state, dyn_info, rigid_info, rigid_config)
+
+
+@register_custom_backward(reverse_integrate)
 @qd.kernel(fastcache=True)
 def kernel_integrate(
     dyn_state: DynState,
@@ -2863,7 +2897,7 @@ def kernel_integrate(
     func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
-@reversed_with(is_backward=True)
+@register_custom_backward(kernel_manual_forward_dynamics_without_qacc_bw)
 @qd.kernel(fastcache=True)
 def kernel_forward_dynamics_without_qacc(
     dyn_state: DynState,
@@ -2878,8 +2912,8 @@ def kernel_forward_dynamics_without_qacc(
 
     A differentiable scene launches the factor and the smooth acceleration apart (see kernel_compute_smooth_qacc), since
     the backward pass seeds mass_mat.grad directly via the implicit function theorem (see kernel_manual_compute_qacc_bw
-    in manual_bw.py), skipping the LDL^T factor chain. Quadrants autodiff reverses the mass matrix computed here back
-    to the poses of the links.
+    in manual_bw.py), skipping the LDL^T factor chain. kernel_manual_forward_dynamics_without_qacc_bw reverses the
+    dynamics stages computed here without atomics.
     """
     func_torque_and_passive_force(dyn_state, island_state, dyn_info, rigid_info, rigid_config, is_backward)
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=False, is_backward=is_backward)
