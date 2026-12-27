@@ -16,9 +16,9 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.entities.base_entity import Entity
 from genesis.engine.entities.rigid_entity import KinematicEntity, RigidEntity
-from genesis.engine.entities.rigid_entity.rigid_link import group_links_by_solver
 from genesis.engine.render_context import RenderContext, ScopedRenderContext, Shape
 from genesis.engine.solvers.base_solver import CheckpointMixin
+from genesis.engine.solvers.kinematic_solver import group_links_by_solver
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import ChangeLog, StateChange, TrackableMixin
 from genesis.options.sensors import SensorOptions

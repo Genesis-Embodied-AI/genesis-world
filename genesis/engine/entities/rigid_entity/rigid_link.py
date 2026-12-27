@@ -1,6 +1,4 @@
-from collections import defaultdict
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -17,54 +15,12 @@ from .rigid_geom import RigidGeom, RigidVisGeom
 if TYPE_CHECKING:
     from genesis.engine.light import Light
     from genesis.engine.sensors.base_sensor import Sensor
-    from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.solvers.rigid import RigidSolver
     from genesis.options.sensors.options import SensorOptions
-    from genesis.typing import FArrayType, IndexType
+    from genesis.typing import FArrayType
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
-
-
-class SolverLinkGroup(NamedTuple):
-    """The links of one solver that some items are attached to, such as sensors or lights."""
-
-    solver: "KinematicSolver"
-    links_idx: torch.Tensor
-    """The index of the link of each item among those of the solver."""
-    cols: torch.Tensor
-    """The index of each item among all of them."""
-
-    def get_links_pose(self, envs_idx: "IndexType | None" = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return the world position and orientation of the link of each item, one row per environment.
-
-        They have one row without parallel environments, and may be views of the state of the solver.
-        """
-        pos = self.solver.get_links_pos(self.links_idx, envs_idx, relative=False, copy=None)
-        quat = self.solver.get_links_quat(self.links_idx, envs_idx, relative=False, copy=None)
-        return (pos[None], quat[None]) if self.solver.n_envs == 0 else (pos, quat)
-
-
-def group_links_by_solver(links: "Sequence[KinematicLink | None]") -> list[SolverLinkGroup]:
-    """Group items by the solver of the link they are attached to, whose poses are then read at once.
-
-    Parameters
-    ----------
-    links : Sequence[KinematicLink | None]
-        The link of each item, None for an item attached to no link, which no group holds.
-    """
-    solvers_cols = defaultdict(list)
-    for i, link in enumerate(links):
-        if link is not None:
-            solvers_cols[link.entity.solver].append(i)
-    return [
-        SolverLinkGroup(
-            solver,
-            links_idx=torch.tensor([links[i].idx for i in cols], dtype=gs.tc_int, device=gs.device),
-            cols=torch.tensor(cols, dtype=gs.tc_int, device=gs.device),
-        )
-        for solver, cols in solvers_cols.items()
-    ]
 
 
 class KinematicLink(BuildableMixin, RBC):
