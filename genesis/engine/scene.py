@@ -1277,7 +1277,7 @@ class Scene(BuildableMixin, RBC):
             if not self._sim.is_forward_ready:
                 gs.raise_exception("Forward simulation not allowed after backward pass. Please reset scene state.")
             for emitter in self._emitters:
-                emitter.release_particles()
+                emitter._release_particles()
             # The recorders read the state a step starts from, with the inputs the step consumes: 'Simulator.step'
             # zeroes the applied forces at its end. The pre-step callbacks ran, so their inputs are read as well.
             # The recorders read the state for themselves, outside of the autograd graph of a differentiable rollout

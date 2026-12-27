@@ -212,7 +212,7 @@ class Emitter(BuildableMixin, RBC):
 
         gs.logger.debug(f"Emitting {n_particles} particles. Next particle index: {self._next_particle}.")
 
-    def release_particles(self) -> None:
+    def _release_particles(self) -> None:
         """Release the particles emitted since the last step, which the scene calls as a step starts."""
         if not self._pending_emissions:
             return
