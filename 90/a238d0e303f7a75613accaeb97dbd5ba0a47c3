@@ -1,0 +1,14 @@
+tests/snapshots.lock
+  h_6855cd90ab4e09 40-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "90a238d0e303f7a75613accaeb97dbd5ba0a47c3",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
