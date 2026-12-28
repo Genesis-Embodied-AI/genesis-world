@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import math
 from typing import TYPE_CHECKING
 
@@ -50,6 +50,7 @@ from genesis.engine.solvers.sph_solver import (
     func_segment_volume,
     kernel_copy_from_reordered,
 )
+from genesis.engine.states.solvers import SystemCheckpoint
 from genesis.grad.bridge import reversed_with
 from genesis.options.solvers import LegacyCouplerOptions
 from genesis.repr_base import RBC
@@ -87,6 +88,7 @@ from genesis.utils.misc import (
     get_gpu_core_count,
     qd_from_torch,
     qd_to_numpy,
+    qd_to_torch,
     tensor_to_array,
 )
 from genesis.utils.raycast_qd import (
@@ -292,8 +294,8 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
     `pbd_particles_attach_link_idx`, -1 for none. A critically damped spring of stiffness
     `mpm_particles_attach_stiffness` pulls an MPM particle toward the point `mpm_particles_attach_local_pos` of the link
     `mpm_particles_attach_link_idx`, -1 for none, which takes the reaction of the pull when
-    `mpm_particles_is_two_way_attached` holds, and `n_mpm_particles_attached` counts the attached MPM particles of each
-    environment. The attachments are state since the coupler has no changelog to record the changes of its info.
+    `mpm_particles_is_two_way_attached` holds. The attachments are state since the coupler has no changelog to record
+    the changes of its info.
     """
 
     # The error flags of each env, which no kernel of the coupler raises (see 'ErrnoMixin.register_errors')
@@ -304,7 +306,6 @@ class LegacyCouplerState(Data, kind=DataKind.STATE):
     mpm_particles_attach_local_pos: qd.Tensor = field((float, 3), shape=(MPM_PARTICLES, ENVS), labels=RIGID_MPM_ATTACH)
     mpm_particles_attach_stiffness: qd.Tensor = field(float, shape=(MPM_PARTICLES, ENVS), labels=RIGID_MPM_ATTACH)
     mpm_particles_is_two_way_attached: qd.Tensor = field(bool, shape=(MPM_PARTICLES, ENVS), labels=RIGID_MPM_ATTACH)
-    n_mpm_particles_attached: qd.Tensor = field(int, shape=(ENVS,), labels=RIGID_MPM_ATTACH)
 
 
 class LegacyCouplerInfo(Data, kind=DataKind.CONSTANT):
@@ -446,6 +447,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         self.legacy_coupler_config: LegacyCouplerConfig | None = None
         self.sph_boundaries: SPHBoundaries | None = None
         self._has_world_grid = False
+        # Whether an MPM particle was ever attached to a rigid link, which gates the launch of the springs
+        self._was_mpm_attached = False
 
         # The MPM and PBD particles and the FEM vertices collide with the rigid geoms through their SDF
         opt_in(SDFInfo, cond=lambda: any([self.rigid_couplings[i] for i in (0, 2, 3)]))
@@ -609,21 +612,18 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if self.legacy_coupler_config.has_rigid_mpm and self.mpm_solver.enable_CPIC:
             kernel_reset_mpm_rigid_normal(self.sim.sanitize_envs_idx(None), self.mpm_solver.mpm_state)
 
-        # FIXME: SIM-767 - These springs carry over the attachment of the removed hybrid entity.
-        # Their reaction on the links is explicit, so a skin much heavier than its links can diverge.
+        # FIXME: SIM-767 - The reaction of the springs on the links is explicit, so a skin much heavier than its links
+        # can diverge.
+
         # Attach the particles of the MPM entities to their rigid links, the same way in every environment.
         rigid_entities = {entity.name: entity for entity in self.rigid_solver.entities}
         for entity in self.mpm_solver.entities:
             desc = entity.desc
             if desc.attached_particles_idx.size == 0:
                 continue
-            links_name = np.stack((desc.attached_entities_name, desc.attached_links_name), axis=-1)
-            links_name_unique, particles_link = np.unique(links_name, axis=0, return_inverse=True)
-            links_idx = np.array(
-                [rigid_entities[name].get_link(link_name).idx for name, link_name in links_name_unique]
-            )
+            links_start = np.array([rigid_entities[name].link_start for name in desc.attached_entities_name])
             particles_link_idx = np.full((1, entity.n_particles), -1, dtype=gs.np_int)
-            particles_link_idx[0, desc.attached_particles_idx] = links_idx[particles_link]
+            particles_link_idx[0, desc.attached_particles_idx] = links_start + desc.attached_links_idx_local
             particles_stiffness = np.zeros((1, entity.n_particles), dtype=gs.np_float)
             particles_stiffness[0, desc.attached_particles_idx] = desc.attached_stiffness
             self.attach_mpm_particles_to_link(
@@ -636,6 +636,21 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def destroy(self) -> None:
         self._is_built = False
+
+    def load_checkpoint(
+        self,
+        checkpoint: SystemCheckpoint,
+        *,
+        boundary_only: bool = False,
+        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        # A record made after some particle was attached brings its springs back (see '_was_mpm_attached'). A boundary
+        # record is made by this build, which attached them itself.
+        if not boundary_only and not self._was_mpm_attached and self.has_rigid_mpm_attachment:
+            particles_link_idx = qd_to_torch(self.legacy_coupler_state.mpm_particles_attach_link_idx, transpose=True)
+            self._was_mpm_attached = bool((particles_link_idx >= 0).any())
+        return items
 
     def _build_sph_boundaries(
         self,
@@ -1279,6 +1294,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         stiffness = particles_stiffness.expand(particles_link_idx.shape)[is_attached_mask]
         if not ((stiffness > 0.0) & stiffness.isfinite()).all():
             gs.raise_exception("The stiffness of the springs must be positive and finite.")
+        self._was_mpm_attached = True
         kernel_attach_mpm_to_rigid_link(
             particles_start,
             particles_link_idx,
@@ -1291,7 +1307,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def detach_mpm_particles(self, particles_mask: torch.Tensor, *, particles_start: int) -> None:
         """Detach some MPM particles from the rigid links they are attached to (see 'attach_mpm_particles_to_link')."""
-        if self.has_rigid_mpm_attachment:
+        if self._was_mpm_attached:
             kernel_detach_mpm_from_rigid_link(particles_start, particles_mask, self.legacy_coupler_state)
 
     # ------------------------------------------------------------------------------------
@@ -1497,7 +1513,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
 
     def postprocess(self) -> None:
         # MPM <-> Rigid, through the springs of the particles attached to links, once the solvers stepped
-        if self.has_rigid_mpm_attachment:
+        if self._was_mpm_attached:
             kernel_apply_mpm_link_attachment_reactions(
                 self.mpm_solver.mpm_state,
                 self.rigid_solver.dyn_state.links,
@@ -2092,7 +2108,7 @@ def kernel_attach_mpm_to_rigid_link(
     """Attach MPM particles to rigid links, each pulled toward where it is now, in the frame of its link."""
     for i_p_, i_b in qd.ndrange(
         particles_link_idx.shape[1],
-        legacy_coupler_state.n_mpm_particles_attached.shape[0],
+        legacy_coupler_state.mpm_particles_attach_link_idx.shape[1],
         axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx)),
     ):
         # A single row of an array applies to every environment
@@ -2100,8 +2116,6 @@ def kernel_attach_mpm_to_rigid_link(
         stiffness = particles_stiffness[qd.min(i_b, particles_stiffness.shape[0] - 1), i_p_]
         if i_l >= 0:
             i_p = i_p_ + particles_start
-            if legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] < 0:
-                qd.atomic_add(legacy_coupler_state.n_mpm_particles_attached[i_b], 1)
             legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] = i_l
             legacy_coupler_state.mpm_particles_attach_local_pos[i_p, i_b] = qd_inv_transform_by_trans_quat(
                 mpm_state.particles.pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
@@ -2121,9 +2135,8 @@ def kernel_detach_mpm_from_rigid_link(
         axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx)),
     ):
         i_p = i_p_ + particles_start
-        if particles_mask[i_b, i_p_] and legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] >= 0:
+        if particles_mask[i_b, i_p_]:
             legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b] = -1
-            qd.atomic_add(legacy_coupler_state.n_mpm_particles_attached[i_b], -1)
 
 
 @qd.func
@@ -2181,31 +2194,28 @@ def kernel_apply_mpm_link_attachment_reactions(
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):
-        # The threads of an environment holding no attached particle exit on its count, so that a scene attaching none
-        # reads no attachment of its particles
-        if legacy_coupler_state.n_mpm_particles_attached[i_b] > 0:
-            # A particle that its entity holds inactive in the environment weighs on no link, and an environment whose
-            # MPM state is flagged stays as it was (see kernel_copy_next_to_state)
-            i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
-            if (
-                i_l >= 0
-                and legacy_coupler_state.mpm_particles_is_two_way_attached[i_p, i_b]
-                and mpm_state.particles.is_active[i_p, i_b]
-                and errno[i_b] == 0
-            ):
-                dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
-                    i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
-                )
-                # The spring pulls the link at the point the particle is attached to
-                func_add_external_wrench(
-                    i_l,
-                    i_b,
-                    target_pos,
-                    force=-mass_real * dvel / mpm_info.substep_dt[None],
-                    torque=qd.Vector.zero(gs.qd_float, 3),
-                    links_state=links_state,
-                    is_exact=mpm_config.is_deterministic and not is_backward,
-                )
+        # A particle that its entity holds inactive in the environment weighs on no link, and an environment whose
+        # MPM state is flagged stays as it was (see kernel_copy_next_to_state)
+        i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
+        if (
+            i_l >= 0
+            and legacy_coupler_state.mpm_particles_is_two_way_attached[i_p, i_b]
+            and mpm_state.particles.is_active[i_p, i_b]
+            and errno[i_b] == 0
+        ):
+            dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
+                i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
+            )
+            # The spring pulls the link at the point the particle is attached to
+            func_add_external_wrench(
+                i_l,
+                i_b,
+                target_pos,
+                force=-mass_real * dvel / mpm_info.substep_dt[None],
+                torque=qd.Vector.zero(gs.qd_float, 3),
+                links_state=links_state,
+                is_exact=mpm_config.is_deterministic and not is_backward,
+            )
 
 
 @qd.kernel(fastcache=True)
@@ -2220,16 +2230,14 @@ def kernel_apply_mpm_link_attachments(
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(legacy_coupler_state.mpm_particles_attach_link_idx))
     ):
-        # See 'kernel_apply_mpm_link_attachment_reactions'
-        if legacy_coupler_state.n_mpm_particles_attached[i_b] > 0:
-            # A particle that its entity holds inactive in the environment stays as it was, as it does in the MPM solver
-            i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
-            if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
-                dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
-                    i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
-                )
-                # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
-                qd.atomic_add(mpm_state.particles.vel[i_p, i_b], dvel)
+        # A particle that its entity holds inactive in the environment stays as it was, as it does in the MPM solver
+        i_l = legacy_coupler_state.mpm_particles_attach_link_idx[i_p, i_b]
+        if i_l >= 0 and mpm_state.particles.is_active[i_p, i_b] and errno[i_b] == 0:
+            dvel, mass_real, target_pos = func_mpm_link_attachment_dvel(
+                i_p, i_b, i_l, mpm_state, links_state, legacy_coupler_state, mpm_info
+            )
+            # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
+            qd.atomic_add(mpm_state.particles.vel[i_p, i_b], dvel)
 
 
 @qd.kernel(fastcache=True)

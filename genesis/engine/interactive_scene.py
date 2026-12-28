@@ -5,6 +5,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 import genesis as gs
+from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.entities.rigid_entity import KinematicEntity
 from genesis.options.entities import get_entity_spec
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release, is_owned_cache_release_enabled
@@ -342,6 +343,12 @@ class InteractiveScene:
                     elif desc is not None:
                         scene.sim.add_entity(desc=desc)
                     else:
+                        desc_prev = entities_desc_prev.get(name)
+                        if isinstance(desc_prev, MPMEntityDescription) and desc_prev.coupled_entities:
+                            gs.logger.warning(
+                                f"The particles of entity '{name}' are detached from their rigid links, since the "
+                                "rebuilt scene samples them again. Attach them with 'MPMEntity.attach' before building."
+                            )
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
                 entities = {entity.name: entity for entity in scene.entities}
                 for light_desc in lights_desc:

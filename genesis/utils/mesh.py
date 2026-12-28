@@ -251,6 +251,28 @@ def get_faces_inner(
     return faces_is_inner
 
 
+def compute_signed_distance(points: np.ndarray, verts: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """Return the distance of points to the surface of a mesh, negative inside the volume it encloses.
+
+    A mesh that is not watertight has no definite inside, and a point near one of its open sheets counts as outside.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        The points, one per row.
+    verts : np.ndarray
+        The vertices of the mesh, one per row.
+    faces : np.ndarray
+        The vertex indices of each triangle of the mesh, one triangle per row.
+    """
+    signed_dist, _, closest, _ = igl.signed_distance(
+        points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+    )
+    # The fast winding number is continuous and scales the magnitude of the signed distance, so only its sign is used
+    dist = np.linalg.norm(points - closest, axis=1)
+    return np.where(signed_dist < 0.0, -dist, dist)
+
+
 @nb.jit(nopython=True, cache=True)
 def _get_tris_pairs_intersect(tris: np.ndarray, pairs: np.ndarray) -> np.ndarray:
     pairs_is_intersecting = np.zeros(len(pairs), dtype=np.bool_)

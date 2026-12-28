@@ -598,7 +598,11 @@ def test_export_and_load(
         morph=link_shell(arm_links, thickness=0.05),
         material=gs.materials.MPM.Elastic(),
     )
-    arm_skin.attach(arm, parent_links_name=("arm1", "arm2"))
+    arm_skin.attach(
+        arm,
+        parent_links_name=("arm1", "arm2"),
+        stiffness=np.linspace(1e2, 3e2, arm_skin.n_particles),
+    )
     deformable_path = tmp_path / f"deformable{SCENE_FORMAT}"
     deformable_scene.export(deformable_path)
     restored_deformable = gs.Scene.load(deformable_path)

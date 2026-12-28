@@ -679,7 +679,7 @@ class FEM(Spec["FEMEntity"]):
         return VertexSelection(self, (selector,))
 
 
-# The hybrid entity is removed, and its spec raises the migration error of its material
+# Raises the migration error of the hybrid material
 Hybrid = materials.Hybrid
 
 

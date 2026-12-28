@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 import torch
@@ -196,62 +198,20 @@ def test_particle_constraints(show_viewer, tol):
     assert_allclose(mpm_follower.get_particles_vel()[..., 2], -GRAVITY * N_STEPS * scene.dt, tol=tol)
 
 
-@pytest.mark.required
-def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
-    YIELD_STRESS = 1e4
-    RHO = 1000.0
-    LENGTH = 0.6
-    STRAIN_RATE = 5.0
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=1e-3,
-            substeps=10,
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        mpm_options=gs.options.MPMOptions(
-            lower_bound=(-0.45, -0.15, -0.15),
-            upper_bound=(0.45, 0.15, 0.15),
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.0, -1.0, 0.4),
-            camera_lookat=(0.0, 0.0, 0.0),
-        ),
-        show_viewer=show_viewer,
-    )
-    bar = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(LENGTH, 0.06, 0.06),
-        ),
-        material=gs.materials.MPM.ElastoPlastic(
-            rho=RHO,
-            sampler="regular",
-            von_mises_yield_stress=YIELD_STRESS,
-        ),
-    )
-    scene.build(n_envs=2)
-
-    # Stretch the bar along its axis at constant volume in the first environment, and compress it in the second
-    particles_pos = bar.get_particles_pos()
-    strain_rates = STRAIN_RATE * torch.tensor(((1.0, -0.5, -0.5), (-1.0, 0.5, 0.5)), device=gs.device)
-    bar.set_particles_vel(strain_rates[:, None] * particles_pos)
-    half_mask = particles_pos[0, :, 0] > 0.0
-
-    # The middle section yields once the elastic strain is spent, from which point it pulls on each half with the yield
-    # stress. The window starts there and spans over two periods of the vibration of the section across the axis.
-    for _ in range(3):
-        scene.step()
-    vel_start = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
-    for _ in range(10):
-        scene.step()
-    vel_end = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
-    stress = RHO * (LENGTH / 2) * (vel_start - vel_end) / (10 * scene.dt)
-    # The section thins as the bar stretches and thickens as it shortens, by the axial strain of a few percent
-    assert_allclose(stress, (YIELD_STRESS, -YIELD_STRESS), rtol=0.05)
+@pytest.fixture(scope="session")
+def unnamed_links_slider():
+    mjcf = ET.Element("mujoco", model="unnamed_links_slider")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    base = ET.SubElement(worldbody, "body")
+    ET.SubElement(base, "geom", type="box", size="0.025 0.025 0.025")
+    slider = ET.SubElement(base, "body", pos="0.2 0.0 0.0")
+    ET.SubElement(slider, "joint", type="slide", axis="0 1 0")
+    ET.SubElement(slider, "geom", type="box", size="0.025 0.025 0.025")
+    return ET.tostring(mjcf, encoding="unicode")
 
 
 @pytest.mark.required
-def test_link_attachment(show_viewer):
+def test_link_attachment(unnamed_links_slider, show_viewer):
     THICKNESS = 0.05
     GRAVITY = 9.81
     SPINNER_BLOCK_VEL = 0.5
@@ -305,8 +265,8 @@ def test_link_attachment(show_viewer):
     with pytest.raises(gs.GenesisException, match="non-empty"):
         link_shell([], thickness=THICKNESS)
     # A thin shell spans too many nodes, the thinnest one more than a 64-bit integer counts
-    for thickness in (1e-3, 1e-9):
-        with pytest.raises(gs.GenesisException, match="too large"):
+    for thickness in (1e-4, 1e-9):
+        with pytest.raises(gs.GenesisException, match="too thin"):
             link_shell(arm_links, thickness=thickness)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
@@ -347,6 +307,35 @@ def test_link_attachment(show_viewer):
         )
         block.attach(late_box, stiffness=stiffness)
         blocks.append(block)
+    # The springs of one side of this block are softer, each stiffness going with the particle selected at its rank
+    tilted_block = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.85, 0.4, 0.6),
+            size=(0.04, 0.04, 0.04),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    tilted_soft_mask = tilted_block.init_particles[:, 0] < 0.85
+    tilted_block.attach(
+        late_box,
+        particles_idx_local=tuple(range(tilted_block.n_particles))[::-1],
+        stiffness=np.where(tilted_soft_mask, *blocks_stiffness)[::-1],
+    )
+    # Both links of the slider have the same name, and the block is nearer to the second one
+    slider = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=unnamed_links_slider,
+            pos=(0.15, 0.6, 0.6),
+        ),
+    )
+    slider_block = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.35, 0.6, 0.645),
+            size=(0.03, 0.03, 0.03),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    slider_block.attach(slider)
     spinner = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.6, 0.8, 0.7),
@@ -367,6 +356,10 @@ def test_link_attachment(show_viewer):
     for stiffness in (0.0, float("inf")):
         with pytest.raises(gs.GenesisException, match="positive and finite"):
             skin.attach(robot, stiffness=stiffness)
+    with pytest.raises(gs.GenesisException, match="one stiffness per selected particle"):
+        skin.attach(robot, particles_idx_local=(0, 1, 2), stiffness=(1e2, 1e2))
+    with pytest.raises(gs.GenesisException, match="is empty"):
+        skin.attach(robot, particles_idx_local=())
     links_name = [link.name for link in arm_links]
     # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
     with pytest.raises(gs.GenesisException, match="no collision geom"):
@@ -379,6 +372,8 @@ def test_link_attachment(show_viewer):
     block_mask = np.array([[False], [True], [False]]).repeat(blocks[0].n_particles, axis=1)
     blocks[0].set_particle_constraints(block_mask, late_box.links[0].idx, stiffness=blocks_stiffness[1])
     spinner_block.set_velocity((SPINNER_BLOCK_VEL, 0.0, 0.0))
+    slider.set_dofs_velocity(0.3)
+    slider_block.set_velocity((0.0, 0.3, 0.0))
     # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
     # inactive skin neither weighs on the links nor moves
     cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
@@ -418,6 +413,17 @@ def test_link_attachment(show_viewer):
         spinner_momentum_x + spinner_block_momentum_x, SPINNER_BLOCK_VEL * spinner_block.get_mass(), atol=1e-7
     )
 
+    # The block follows the link it is nearest to, whose name is that of the fixed one
+    slider_disp = slider.get_qpos()[:, 0]
+    assert (slider_disp > 0.02).all()
+    slider_block_pos = tensor_to_array(slider_block.get_particles_pos())
+    slider_block_disp = (slider_block_pos - slider_block.init_particles)[..., 1].mean(axis=-1)
+    assert_allclose(slider_block_disp, slider_disp, atol=2e-3)
+
+    tilted_block_sag = tilted_block.init_particles[:, 2] - tensor_to_array(tilted_block.get_particles_pos())[..., 2]
+    tilted_soft_sag = tilted_block_sag[:, tilted_soft_mask].mean(axis=-1)
+    assert (tilted_soft_sag > 1.2 * tilted_block_sag[:, ~tilted_soft_mask].mean(axis=-1)).all()
+
     # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
     # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)
     substep_dt = scene.sim.substep_dt
@@ -439,6 +445,60 @@ def test_link_attachment(show_viewer):
             link_particles_pos = particles_pos[i_b, particles_link == i_l]
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
             assert_allclose(particles_dist, links_dist[i_l, particles_link == i_l], atol=1e-2)
+
+
+@pytest.mark.required
+def test_elasto_plastic_uniaxial_yield_stress(show_viewer):
+    YIELD_STRESS = 1e4
+    RHO = 1000.0
+    LENGTH = 0.6
+    STRAIN_RATE = 5.0
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-3,
+            substeps=10,
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.45, -0.15, -0.15),
+            upper_bound=(0.45, 0.15, 0.15),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.0, 0.4),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    bar = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(LENGTH, 0.06, 0.06),
+        ),
+        material=gs.materials.MPM.ElastoPlastic(
+            rho=RHO,
+            sampler="regular",
+            von_mises_yield_stress=YIELD_STRESS,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Stretch the bar along its axis at constant volume in the first environment, and compress it in the second
+    particles_pos = bar.get_particles_pos()
+    strain_rates = STRAIN_RATE * torch.tensor(((1.0, -0.5, -0.5), (-1.0, 0.5, 0.5)), device=gs.device)
+    bar.set_particles_vel(strain_rates[:, None] * particles_pos)
+    half_mask = particles_pos[0, :, 0] > 0.0
+
+    # The middle section yields once the elastic strain is spent, from which point it pulls on each half with the yield
+    # stress. The window starts there and spans over two periods of the vibration of the section across the axis.
+    for _ in range(3):
+        scene.step()
+    vel_start = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
+    for _ in range(10):
+        scene.step()
+    vel_end = bar.get_particles_vel()[:, half_mask, 0].mean(dim=-1)
+    stress = RHO * (LENGTH / 2) * (vel_start - vel_end) / (10 * scene.dt)
+    # The section thins as the bar stretches and thickens as it shortens, by the axial strain of a few percent
+    assert_allclose(stress, (YIELD_STRESS, -YIELD_STRESS), rtol=0.05)
 
 
 @pytest.mark.required

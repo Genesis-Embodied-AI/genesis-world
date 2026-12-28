@@ -328,7 +328,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Differentiable simulation ('requires_grad=True') is not supported by {unsupported_names}."
                 )
 
-
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
         # by identity in case an array is bound into multiple structs (see 'destroy').
         self._grad_buffers = GradBuffers(

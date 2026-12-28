@@ -1,18 +1,17 @@
 """Functions building morphs procedurally, around the entities of a scene."""
 
 import itertools
-import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-import igl
 import trimesh
 from skimage.measure import marching_cubes
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 
 if TYPE_CHECKING:
@@ -68,8 +67,8 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     entities. Add the entity of the particles after the rigid entities, and attach each particle to the link nearest to
     it with ``MPMEntity.attach``.
 
-    The cost grows with the volume of the box spanning each geom over the cube of 'thickness'. Nearby geoms whose boxes
-    together span too many grid nodes for the thickness are refused: thicken the shell, or simplify the collision geoms.
+    The time and the memory grow with the volume of the boxes spanning the geoms over the cube of 'thickness'. A shell
+    too thin for the size of the links is refused, with the smallest thickness accepted.
 
     Parameters
     ----------
@@ -93,11 +92,11 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     # The shell is the level set of the distance to the geoms offset by the thickness, cut a node off the geoms. Each
     # vertex of the inner surface lies on an edge of the grid ending at a node farther than a node from the geoms, so it
     # stays outside them, the distance changing by no more than the length of the edge. The grid resolves the thickness
-    # with three nodes and extends two nodes past the surface. The geoms whose padded boxes overlap form a cluster, which gets a grid of its
-    # own: a node of one cluster lies farther than the padding from the geoms of every other cluster, so the shells of
-    # two clusters are disjoint, and the space between clusters costs no node. Within a cluster, the distance is
-    # computed on the nodes near each geom alone, since the others lie farther than the padding from that geom.
-    N_NODES_MAX = 1 << 22
+    # with three nodes and extends two nodes past the surface. The geoms whose padded boxes overlap form a cluster,
+    # which gets a grid of its own: a node of one cluster lies farther than the padding from the geoms of every other
+    # cluster, so the shells of two clusters are disjoint, and the space between clusters costs no node. Within a
+    # cluster, the distance is computed on the nodes near each geom alone, the others lying farther than the padding.
+    N_NODES_MAX = 1 << 25
     spacing = thickness / 3.0
     padding = thickness + 2.0 * spacing
     clusters = [
@@ -114,17 +113,19 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
                 is_merged = True
                 break
 
+    # The count is a floating-point number, which a box spanning many nodes along each axis cannot overflow
+    n_nodes = sum(((upper - lower) / spacing + 1.0).prod() for lower, upper, _ in clusters)
+    if n_nodes > N_NODES_MAX:
+        gs.raise_exception(
+            f"A shell of thickness {thickness} m is too thin for the size of the links. Pass a thickness of at least "
+            f"{1.1 * thickness * (n_nodes / N_NODES_MAX) ** (1.0 / 3.0):.2g} m, or wrap fewer links at once."
+        )
+
     meshes = []
     for lower, upper, cluster_geoms_mesh in clusters:
         n_nodes_axis = np.floor((upper - lower) / spacing).astype(np.int64) + 1
         # The grid is centered on the box, so that geoms symmetric about its center get a symmetric shell
         lower = 0.5 * (lower + upper - spacing * (n_nodes_axis - 1))
-        # The count is a Python integer, which a box spanning many nodes along each axis cannot overflow
-        if math.prod(n_nodes_axis.tolist()) > N_NODES_MAX:
-            gs.raise_exception(
-                f"Nearby geoms of the links span a box too large to wrap in a shell of thickness {thickness} m. "
-                "Thicken the shell, or simplify the collision geoms."
-            )
         nodes_dist = np.full(n_nodes_axis, padding)
         for verts, faces in cluster_geoms_mesh:
             nodes_start = np.floor((verts.min(axis=0) - padding - lower) / spacing).astype(np.int64).clip(0)
@@ -133,9 +134,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
             nodes_idx = np.stack(np.meshgrid(*map(np.arange, nodes_start, nodes_end), indexing="ij"), axis=-1)
             region = tuple(map(slice, nodes_start, nodes_end))
             nodes_pos = (lower + spacing * nodes_idx).reshape((-1, 3))
-            geom_dist, *_ = igl.signed_distance(
-                nodes_pos, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
-            )
+            geom_dist = mu.compute_signed_distance(nodes_pos, verts, faces)
             nodes_dist[region] = np.minimum(nodes_dist[region], geom_dist.reshape(nodes_idx.shape[:-1]))
         nodes_level = np.maximum(nodes_dist - thickness, spacing - nodes_dist)
         verts, faces, *_ = marching_cubes(nodes_level, level=0.0, spacing=(spacing,) * 3)

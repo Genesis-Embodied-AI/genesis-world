@@ -696,10 +696,13 @@ Please decrease the simulation timestep or adjust the material parameters."""
         Attach some particles to a rigid link with critically damped springs.
 
         Each particle is pulled toward the position it holds now, expressed in the frame of the link, by a spring of
-        stiffness k and damping 2 sqrt(k m) for a particle of mass m. The spring is integrated implicitly, which keeps it
-        stable whatever its stiffness, so that a particle hanging from a fixed link rests g (m + dt c + dt^2 k) / k below
-        its target, dt being the substep and c the damping. The link takes no reaction of the springs. The scene must use the legacy coupler, which holds the
-        springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
+        stiffness k and damping 2 sqrt(k m) for a particle of mass m. The spring is integrated implicitly, which keeps
+        it stable whatever its stiffness, so that a particle hanging from a fixed link rests g (m + dt c + dt^2 k) / k
+        below its target, dt being the substep and c the damping.
+
+        The link takes no reaction of these springs, which replace those that 'MPMEntity.attach' set on the same
+        particles, reaction included. Resetting the scene restores the attachments it was built with. The scene must use
+        the legacy coupler, which holds the springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
         ----------
