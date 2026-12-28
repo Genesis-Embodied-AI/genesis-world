@@ -977,6 +977,30 @@ class KinematicEntityDescription(EntityDescription):
                 # Note that Mujoco URDF parser completely ignores equality constraints.
                 l_infos_mj, links_j_infos_mj, links_g_infos_mj, _ = mju.parse_xml(morph_, self.surface)
 
+                # Sibling order can differ between parsers. Match the URDF visuals to MuJoCo's link order
+                # before replacing any legacy data, so a mismatch still leaves a complete fallback.
+                visuals_by_name = {
+                    link["name"]: [g for g in geoms if not (g["contype"] or g["conaffinity"])]
+                    for link, geoms in zip(l_infos, links_g_infos, strict=True)
+                }
+                assert len(visuals_by_name) == len(l_infos)
+                assert len(l_infos_mj) == len(links_j_infos_mj) == len(links_g_infos_mj)
+                if len(l_infos_mj) == len(l_infos) + 1:
+                    # MuJoCo can prepend an empty world body.
+                    assert (
+                        l_infos_mj[0]["name"] == "world" and not links_g_infos_mj[0] and "world" not in visuals_by_name
+                    )
+                    visuals_by_name["world"] = []
+                merged_geoms = []
+                for link, geoms in zip(l_infos_mj, links_g_infos_mj, strict=True):
+                    link_geoms = visuals_by_name.pop(link["name"], None)
+                    if link_geoms is None:
+                        raise ValueError(f"Unknown or repeated MuJoCo link '{link['name']}'.")
+                    link_geoms.extend(g for g in geoms if g["contype"] or g["conaffinity"])
+                    merged_geoms.append(link_geoms)
+                if visuals_by_name:
+                    raise ValueError(f"Missing MuJoCo links: {list(visuals_by_name)}.")
+
                 # Unset link inertial properties that are actually undefined to force recomputation by genesis
                 if not resolution.is_mujoco_compatible:
                     for l_info_gs in l_infos:
@@ -987,7 +1011,6 @@ class KinematicEntityDescription(EntityDescription):
                                         l_info_mj[key] = None
                                         is_inertia_invalid = True
                                 break
-                l_infos = l_infos_mj
 
                 # Mujoco does not parse actuator properties or URDF joint velocity limits
                 for j_info_gs in chain.from_iterable(links_j_infos):
@@ -1003,30 +1026,7 @@ class KinematicEntityDescription(EntityDescription):
                                 if name in j_info_gs:
                                     j_info_mj[name] = j_info_gs[name]
                             break
-                links_j_infos = links_j_infos_mj
-
-                # Take into account 'world' body if it was added automatically for our legacy URDF parser
-                if len(links_g_infos_mj) == len(links_g_infos) + 1:
-                    assert not links_g_infos_mj[0]
-                    links_g_infos.insert(0, [])
-                assert len(links_g_infos_mj) == len(links_g_infos)
-
-                # Update collision geometries, ignoring fake" visual geometries returned by Mujoco, (which is using
-                # collision as visual to avoid loading mesh files), and keeping the true visual geometries provided
-                # by our custom legacy URDF parser.
-                # Note that the Kinematic tree ordering is stable between Mujoco and Genesis (Hopefully!).
-                for link_g_infos, link_g_infos_mj in zip(links_g_infos, links_g_infos_mj):
-                    # Remove collision geometries from our legacy URDF parser
-                    for i_g, g_info in tuple(enumerate(link_g_infos))[::-1]:
-                        is_col = g_info["contype"] or g_info["conaffinity"]
-                        if is_col:
-                            del link_g_infos[i_g]
-
-                    # Add visual geometries from Mujoco's unified MJCF+URDF parser
-                    for g_info in link_g_infos_mj:
-                        is_col = g_info["contype"] or g_info["conaffinity"]
-                        if is_col:
-                            link_g_infos.append(g_info)
+                l_infos, links_j_infos, links_g_infos = l_infos_mj, links_j_infos_mj, merged_geoms
             except (ValueError, AssertionError) as e:
                 gs.logger.warning(
                     "Falling back to legacy URDF parser. Default values of physics properties may be off:\n"

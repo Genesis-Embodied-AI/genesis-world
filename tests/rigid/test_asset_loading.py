@@ -19,14 +19,34 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["depth_first_tree_mjcf", "depth_first_tree_urdf"])
-def test_depth_first_link_ordering(xml_path, model_name, show_viewer):
+def test_depth_first_link_ordering(xml_path, model_name, show_viewer, tol):
     # Links must be parsed depth-first so every subtree - hence every free body's DOFs - occupies a contiguous index
     # range. The per-tree mass-matrix factorization relies on this so a multi-body file costs the same as the
     # equivalent separate entities.
-    scene = gs.Scene(show_viewer=show_viewer)
-    morph = gs.morphs.MJCF(file=xml_path) if model_name.endswith("mjcf") else gs.morphs.URDF(file=xml_path, fixed=True)
-    entity = scene.add_entity(morph)
+    scene = gs.Scene(
+        show_viewer=show_viewer,
+    )
+    if model_name.endswith("mjcf"):
+        morph = gs.morphs.MJCF(
+            file=xml_path,
+        )
+    else:
+        morph = gs.morphs.URDF(
+            file=xml_path,
+            fixed=True,
+            merge_fixed_links=False,
+        )
+    entity = scene.add_entity(
+        morph,
+    )
     scene.build(n_envs=0)
+
+    if model_name.endswith("urdf"):
+        # A misplaced visual would give the empty socket a mass inferred from the tool's volume.
+        tool = entity.get_link("tool")
+        assert_equal((len(tool.vgeoms), len(tool.geoms)), (1, 1))
+        assert_allclose(entity.get_link("socket").get_mass(), 0.0, tol=tol)
+        assert_allclose(entity.get_mass(), 4.0, tol=tol)
 
     parents = [link.parent_idx for link in entity.links]
     n_links = len(parents)

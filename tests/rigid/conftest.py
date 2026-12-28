@@ -1263,7 +1263,7 @@ def depth_first_tree_mjcf():
 
 @pytest.fixture(scope="session")
 def depth_first_tree_urdf():
-    # Same shape as depth_first_tree_mjcf but single-rooted (URDF): base -> {A, B}, A -> A1.
+    # The A1 wrist carries a tool through an empty socket and a separate camera frame.
     robot = ET.Element("robot", name="depth_first_tree")
     for name in ("base", "A", "A1", "B"):
         link = ET.SubElement(robot, "link", name=name)
@@ -1272,6 +1272,9 @@ def depth_first_tree_urdf():
         ET.SubElement(inertial, "inertia", ixx="0.01", iyy="0.01", izz="0.01", ixy="0", ixz="0", iyz="0")
         collision = ET.SubElement(link, "collision")
         ET.SubElement(ET.SubElement(collision, "geometry"), "box", size="0.1 0.1 0.1")
+    ET.SubElement(robot, "link", name="socket")
+    _add_sphere_link(robot, "tool", "0 0 0", mass=1.0, inertia=(0.01, 0, 0, 0.01, 0, 0.01))
+    ET.SubElement(robot, "link", name="camera")
     for joint_name, parent, child in (("j_A", "base", "A"), ("j_A1", "A", "A1"), ("j_B", "base", "B")):
         joint = ET.SubElement(robot, "joint", name=joint_name, type="revolute")
         ET.SubElement(joint, "parent", link=parent)
@@ -1279,6 +1282,12 @@ def depth_first_tree_urdf():
         ET.SubElement(joint, "origin", xyz="0 0 0.2")
         ET.SubElement(joint, "axis", xyz="0 0 1")
         ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="10")
+    # Declare the camera joint first, although the socket link appears first.
+    for parent, child, xyz in (("A1", "camera", "0 0 0"), ("A1", "socket", "0.2 0 0"), ("socket", "tool", "0 0 0")):
+        joint = ET.SubElement(robot, "joint", name=f"j_{child}", type="fixed")
+        ET.SubElement(joint, "parent", link=parent)
+        ET.SubElement(joint, "child", link=child)
+        ET.SubElement(joint, "origin", xyz=xyz)
     return robot
 
 
