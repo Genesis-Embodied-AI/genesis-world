@@ -505,7 +505,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     f"{type(self).__name__}'s option 'max_contacts'."
                 ),
                 RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR: lambda: (
-                    "Collision between a non-convex geom and a terrain is not supported. Set 'convexify=True' or "
+                    "Contacts of a terrain or a non-convex geom are not supported yet when 'requires_grad' is True. Set "
+                    "'convexify=True' on a mesh, or 'collision=False' where its contacts do not matter."
+                    if self._requires_grad
+                    else "Collision between a non-convex geom and a terrain is not supported. Set 'convexify=True' or "
                     "filter this pair out via 'contype'/'conaffinity'."
                 ),
                 RIGID_ERROR_CODE.INVALID_CONTACT_NAN: lambda: (

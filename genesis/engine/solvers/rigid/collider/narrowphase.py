@@ -1444,6 +1444,10 @@ def func_contact_mpr_terrain(
                 i_c_start = func_reserve_contacts(
                     i_b, n_raw_contacts, collider_state, collider_info, use_atomic=True, errno=errno
                 )
+                # The backward pass recomputes each contact from the witness points its detection saves, which this one
+                # does not
+                if qd.static(rigid_config.requires_grad):
+                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR
             if qd.static(block_dim > 1):
                 i_c_start = su.qd_block_shuffle(i_c_start, 0)
         for i_chunk_ in range(raw_contacts.n):
