@@ -329,8 +329,8 @@ def func_dof_pt0_terms(
         # energy is the one of the links whose chain the dof ends
         link_momentum = rigid_info.dofs_inertia_sqrt[i_d, i_b] @ rigid_info.dofs_link_acc[i_d, i_b]
         linear = p * constraint_state.grad[i_d, i_b]
-        implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
-        diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+        has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+        diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
         quad = 0.5 * (link_momentum.norm_sqr() + diag * p**2)
         if qd.static(rigid_config.enable_signorini_contact):
             linear_abs = qd.abs(linear)

@@ -85,7 +85,7 @@ def func_append_factor_worklist_per_island(
 def func_is_coupled_row(
     i_row: int, i_b: int, links_dof_idx: qd.types.vector(2, dtype=qd.i32), constraint_state: ConstraintState
 ) -> bool:
-    """A tree factor can absorb a row acting on one moving link or on at most one individual dof."""
+    """Whether a constraint row couples two moving links or several dofs, which no tree factor holds."""
     is_coupled = links_dof_idx[0] >= 0 and links_dof_idx[1] >= 0
     if links_dof_idx[0] < 0 and links_dof_idx[1] < 0:
         is_coupled = constraint_state.jac_n_dofs[i_row, i_b] > 1
@@ -97,11 +97,11 @@ def func_is_tree_island(
     i_island: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ) -> bool:
     """Whether the island solves each Newton system along its kinematic trees."""
-    use_tree = False
+    is_tree = False
     if qd.static(rigid_config.enable_tree_hessian):
         if i_island >= 0:
-            use_tree = constraint_state.island.use_tree[i_island, i_b]
-    return use_tree
+            is_tree = constraint_state.island.is_tree[i_island, i_b]
+    return is_tree
 
 
 @qd.func
@@ -226,7 +226,7 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.enable_tree_hessian):
                 # The active set changes within the step, so any row that can couple the trees or two links of a tree
                 # calls for the dense factor, in an island small enough (see coupled_dense_dofs_max in RigidConfig).
-                use_tree = True
+                is_tree = True
                 n_dofs = island_state.dof_slices.n_items[i_island, i_b]
                 if is_awake and n_dofs <= rigid_info.coupled_dense_dofs_max[None]:
                     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
@@ -234,9 +234,9 @@ def func_group_rows_by_island_per_env(
                         i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
                         links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
                         if func_is_coupled_row(i_row, i_b, links_dof_idx, constraint_state):
-                            use_tree = False
+                            is_tree = False
                             break
-                constraint_state.island.use_tree[i_island, i_b] = use_tree
+                constraint_state.island.is_tree[i_island, i_b] = is_tree
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
                 if is_awake and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
                     func_append_factor_worklist_per_island(i_b, i_island, island_state, constraint_state, rigid_config)

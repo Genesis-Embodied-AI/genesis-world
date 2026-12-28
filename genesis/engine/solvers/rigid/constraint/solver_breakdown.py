@@ -8,7 +8,7 @@ from genesis.utils.data import eoa
 
 from . import linesearch, solver
 from .data import ConstraintState
-from .island import func_read_factor_worklist, island_tile_caps
+from .island import func_is_tree_island, func_read_factor_worklist, island_tile_caps
 
 # Shared-memory reduction block size for the _jv path.
 _JV_BLOCK = 32
@@ -441,7 +441,7 @@ def _func_above_cap_select_next_wave(
             i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, island_state, constraint_state, rigid_config)
             if (
                 n_dofs > LAST_CAP
-                and not solver.func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+                and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                 and constraint_state.n_rows[i_b] > 0
                 and constraint_state.is_improved[i_b]
                 and constraint_state.island.is_improved[i_island, i_b]

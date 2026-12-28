@@ -191,10 +191,12 @@ class ConstraintSolver:
         )
         # Every island contains at least one whole tree. If even the smallest exceeds the dense cutoff, keep
         # only the ranks of the dense arrays so the same kernels compile for every scene size.
-        tree_only = config.enable_tree_hessian and solver._min_tree_dofs > config.coupled_dense_dofs_max
-        if tree_only or not config.enable_jacobi_equilibration:
+        is_tree_only = config.enable_tree_hessian and solver._min_tree_dofs > config.coupled_dense_dofs_max
+        if is_tree_only or not config.enable_jacobi_equilibration:
             sizes[ConstraintState.nt_jacobi] = dict(dofs=0, envs=0)
-        if tree_only:
+        if is_tree_only:
+            sizes[ConstraintState.island.factor_worklist_env_idx] = dict(trees=0, envs=0)
+            sizes[ConstraintState.island.factor_worklist_island_idx] = dict(trees=0, envs=0)
             sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
             sizes[ConstraintState.nt_vec] = dict(dofs=0, nt_vec_slots=0, envs=0)
             sizes[ConstraintState.incr_changed_idx] = dict(rows=0, envs=0)
@@ -2264,7 +2266,7 @@ def func_solve_island_trees(
     """
     # The largest block of coupled rows, a pyramid having none
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
-    implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+    has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
@@ -2277,12 +2279,13 @@ def func_solve_island_trees(
         out[i_d, i_b] = 0.0
         constraint_state.cg_grad_prev[i_d, i_b] = rhs[i_d, i_b]
         rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
-        diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+        diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
         rigid_info.dofs_aba_pivot[i_d, i_b] = diag
 
     # Each active row adds to the inertia of each of the links it acts on, as if the other one stood still, or to the
     # diagonal of each of its dofs. A middle-zone elliptic cone adds the rows of the Cholesky factor of its block.
     is_coupled = False
+    has_dof_row = False
     for i_row_ in range(n_rows):
         i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
         efc_D = constraint_state.efc_D[i_row, i_b]
@@ -2319,6 +2322,7 @@ def func_solve_island_trees(
                             tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, force)
                         rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = tri_sqrt
             else:
+                has_dof_row = True
                 n_dofs_row = constraint_state.jac_n_dofs[i_row, i_b]
                 for i_d_ in range(n_dofs_row):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -2387,7 +2391,7 @@ def func_solve_island_trees(
             tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
             link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
             rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
-            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
             p_dot_Hp = p_dot_Hp + link_momentum.norm_sqr() + diag * constraint_state.search[i_d, i_b] ** 2
         for i_row_ in range(n_rows):
             i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
@@ -2436,19 +2440,20 @@ def func_solve_island_trees(
             i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             step = alpha * constraint_state.search[i_d, i_b]
             out[i_d, i_b] = out[i_d, i_b] + step
-            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+            diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
             constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.cg_grad_prev[i_d, i_b] - diag * step
             rigid_info.dofs_link_force[i_d, i_b] = -alpha * rigid_info.dofs_link_force[i_d, i_b]
-        for i_row_ in range(n_rows):
-            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
-            links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
-            if constraint_state.is_active[i_row, i_b] and links_dof_idx[0] < 0 and links_dof_idx[1] < 0:
-                efc_force = alpha * constraint_state.efc_D[i_row, i_b] * constraint_state.jv[i_row, i_b]
-                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                    constraint_state.cg_grad_prev[i_d, i_b] = (
-                        constraint_state.cg_grad_prev[i_d, i_b] - constraint_state.jac[i_row, i_d, i_b] * efc_force
-                    )
+        if has_dof_row:
+            for i_row_ in range(n_rows):
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+                links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+                if constraint_state.is_active[i_row, i_b] and links_dof_idx[0] < 0 and links_dof_idx[1] < 0:
+                    efc_force = alpha * constraint_state.efc_D[i_row, i_b] * constraint_state.jv[i_row, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        constraint_state.cg_grad_prev[i_d, i_b] = (
+                            constraint_state.cg_grad_prev[i_d, i_b] - constraint_state.jac[i_row, i_d, i_b] * efc_force
+                        )
         func_fold_island_force(i_island, i_b, constraint_state.cg_grad_prev, dyn_state, island_state, rigid_info)
 
 
@@ -2468,7 +2473,7 @@ def func_solve_islands_trees(
     qd.loop_config(name="solve_islands_trees")
     for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
         if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
-            if constraint_state.island.is_improved[i_island, i_b] and constraint_state.island.use_tree[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b] and constraint_state.island.is_tree[i_island, i_b]:
                 func_solve_island_trees(
                     i_island,
                     i_b,
@@ -2615,7 +2620,7 @@ def func_update_gradient_per_island(
     # A force summed over a whole subtree, or a motion over a whole chain, rounds off more than the light links at the
     # end of a long chain resolve in fp32, so the products with M and J go through the motion and force of each link
     func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
-    implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+    has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
     i_d_start = island_state.dof_slices.start[i_island, i_b]
     for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
         i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
@@ -2626,7 +2631,7 @@ def func_update_gradient_per_island(
                 tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
                 link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
                 rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
-                diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
+                diag = func_dof_diag(i_d, i_b, dyn_state, dyn_info, rigid_info, rigid_config, has_implicit_damping)
                 constraint_state.grad[i_d, i_b] = (
                     diag * constraint_state.qacc[i_d, i_b]
                     - dyn_state.dofs.qf_passive[i_d, i_b]

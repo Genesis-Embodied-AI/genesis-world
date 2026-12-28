@@ -1125,13 +1125,9 @@ def _build_chains_on_ground(model_name, n_ball_links):
 
 
 @pytest.fixture(scope="session")
-def shorter_chains_on_ground():
-    # With the plate the scene exceeds both fp64 GPU cutoffs, while the chain with a joint equality fits either.
-    return _build_chains_on_ground("shorter_chains_on_ground", n_ball_links=35)
-
-
-@pytest.fixture(scope="session")
 def chains_on_ground():
+    # The two chains that the plate couples exceed the bound under which an island uses the dense factor, whatever the
+    # precision and the cone, while the chain with a joint equality fits it (see coupled_dense_dofs_max)
     return _build_chains_on_ground("chains_on_ground", n_ball_links=100)
 
 

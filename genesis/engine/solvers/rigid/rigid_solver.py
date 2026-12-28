@@ -854,6 +854,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         chain_dofs_min = 30 if gs.backend == gs.cpu or self._options.friction_cone == gs.friction_cone.elliptic else 60
         enable_tree_factor = max_chain_dofs >= chain_dofs_min and not self._requires_grad
         enable_tree_hessian = enable_tree_factor and self._options.constraint_solver == gs.constraint_solver.Newton
+        # The dense factor pays for itself on short coupled chains on GPU alone, where the lanes of a block share it while
+        # a tree takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the elliptic cone.
+        coupled_dense_dofs_max = 0
+        if enable_tree_hessian and gs.backend != gs.cpu:
+            if self._options.friction_cone == gs.friction_cone.elliptic:
+                coupled_dense_dofs_max = 0 if gs.qd_float == qd.f32 else 160
+            else:
+                coupled_dense_dofs_max = 96 if gs.qd_float == qd.f32 else 240
+        # An island holds at most every dof of the scene
+        dense_island_dofs_max = min(self.n_dofs, coupled_dense_dofs_max) if enable_tree_hessian else self.n_dofs
 
         rigid_config = dict(
             backend=gs.backend,
@@ -875,7 +885,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             sparse_solve=sparse_solve,
             enable_cone_free_hessian_reuse=enable_cone_free_hessian_reuse and not enable_tree_hessian,
             enable_tree_factor=enable_tree_factor,
-            enable_tree_hessian=enable_tree_hessian,
+            coupled_dense_dofs_max=coupled_dense_dofs_max,
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
@@ -948,20 +958,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 )
 
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
-                # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the dof count, or the
-                # largest one where the dofs exceed it. An island holds at least one tree, so a class below the
+                # island_tile_cap_first in rigid/data.py): the last cap is the shared tile of the largest island that
+                # uses the dense factor, or the largest one where its dofs exceed it. An island holds at least one tree, so a class below the
                 # smallest tree never holds an island: the first cap starts at that tree.
                 island_tile_cap_last = min(
-                    (size for size in shared_tile_sizes if size >= self.n_dofs), default=shared_tile_sizes[-1]
+                    (size for size in shared_tile_sizes if size >= dense_island_dofs_max), default=shared_tile_sizes[-1]
                 )
                 island_tile_cap_first = cholesky_tile_size
                 while island_tile_cap_first < min(self._min_tree_dofs, island_tile_cap_last):
                     island_tile_cap_first *= 2
                 island_tile_cap_first = min(island_tile_cap_first, island_tile_cap_last)
-                # An island holds at most every dof of the scene, so the first doubling that reaches the dof count is
-                # the last class holding islands: a larger cap would launch an empty class every iteration.
+                # The first doubling that reaches the largest dense island is the last class holding islands: a larger
+                # cap would launch an empty class every iteration.
                 island_tile_cap_doubling = island_tile_cap_first
-                while island_tile_cap_doubling < min(self.n_dofs, island_tile_cap_last):
+                while island_tile_cap_doubling < min(dense_island_dofs_max, island_tile_cap_last):
                     island_tile_cap_doubling *= 2
                 island_tile_cap_last = min(island_tile_cap_last, island_tile_cap_doubling)
 
@@ -999,12 +1009,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # GPU or total dofs exceed 4x the tile cap (where zero-tile skipping and coalesced TRSV beat the dense
                 # single-warp path).
                 has_above_cap_newton = (
-                    self.n_dofs > island_tile_cap_last
+                    dense_island_dofs_max > island_tile_cap_last
                     and enable_cooperative_constraint_kernels
                     and self._options.constraint_solver == gs.constraint_solver.Newton
                 )
                 enable_multiblock_island_factor = has_above_cap_newton and (
-                    self.n_envs_ <= n_gpu_units or self.n_dofs > 4 * island_tile_cap_last
+                    self.n_envs_ <= n_gpu_units or dense_island_dofs_max > 4 * island_tile_cap_last
                 )
                 rigid_config.update(
                     enable_tiled_cholesky_mass_matrix=enable_tiled_cholesky_mass_matrix,
@@ -1015,9 +1025,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     max_dofs_per_block=max_dofs_per_block,
                     island_tile_cap_first=island_tile_cap_first,
                     island_tile_cap_last=island_tile_cap_last,
-                    # An island holds at most every dof of the scene, so below this bound the factor paths above the
-                    # last cap (see func_factor_solve_above_cap_per_island) are dead code and stay uncompiled.
-                    has_island_above_tile_cap=self.n_dofs > island_tile_cap_last,
+                    # No dense island exceeds this bound, below which the factor paths above the last cap (see
+                    # func_factor_solve_above_cap_per_island) are dead code and stay uncompiled.
+                    has_island_above_tile_cap=dense_island_dofs_max > island_tile_cap_last,
                     enable_multiblock_island_factor=enable_multiblock_island_factor,
                 )
 
@@ -1025,9 +1035,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # last cap for the Newton solver, at a cost growing with the cube of its dof count.
                 if (
                     self._options.constraint_solver == gs.constraint_solver.Newton
-                    and self.n_dofs > 4 * island_tile_cap_last
+                    and dense_island_dofs_max > 4 * island_tile_cap_last
                     and not enable_multiblock_island_factor
-                    and not enable_tree_hessian
                 ):
                     gs.logger.warning(
                         f"The scene holds {self.n_dofs} dofs. A contact island wider than {4 * island_tile_cap_last} "
@@ -1041,9 +1050,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     # The envs alone saturate the GPU or hold few rows, so the decomposed arm has no cooperative layout
                     # to exploit and the scalar one-thread-per-env monolith is the clear winner.
                     rigid_config["prefer_decomposed_solver"] = 0
-                elif has_above_cap_newton:
+                elif has_above_cap_newton or enable_tree_hessian:
                     # The monolith arm updates L on one lane per env (O(n^2) per flipped row), which stalls once an
                     # island exceeds the tile cap and can get locked in during free-fall warmup before contacts appear.
+                    # It also solves the tree islands of an env in turn, where the decomposed arm takes one thread each.
                     rigid_config["prefer_decomposed_solver"] = 1
 
                 # The autotuner picks between two numerically distinct arms by timing them as the simulation runs, so
@@ -1064,7 +1074,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             not self._enable_mujoco_compatibility
             and rigid_config["solver_type"] == gs.constraint_solver.Newton
             and (
-                gs.qd_float == qd.f32
+                gs.qd_float == qd.f32 and coupled_dense_dofs_max > 0
                 if enable_tree_hessian
                 else self._jacobi_mass_spread_bound() > mass_spread_threshold
             )

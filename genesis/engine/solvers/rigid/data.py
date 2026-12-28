@@ -629,9 +629,8 @@ class RigidConfig(Config):
     enable_cone_free_hessian_reuse: bool = False
     # Whether the mass matrix factors along the kinematic trees (see dofs_aba_inertia_sqrt in RigidInfo)
     enable_tree_factor: bool = False
-    # Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in RigidInfo),
-    # each island choosing its factor at the start of the step (see use_tree in IslandSolve)
-    enable_tree_hessian: bool = False
+    # Largest dof count of an island whose coupled trees use the dense factor under enable_tree_hessian, 0 if none does
+    coupled_dense_dofs_max: int = 0
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.
     enable_torsional_friction: bool = False
@@ -725,17 +724,11 @@ class RigidConfig(Config):
         return self.enable_cooperative_constraint_kernels and self.is_mass_matrix_in_shared
 
     @property
-    def coupled_dense_dofs_max(self) -> int:
-        """Largest dof count of an island whose coupled trees use the dense factor under enable_tree_hessian.
-
-        The dense factor pays for itself on short chains on GPU alone, where the lanes of a block share it while a tree
-        takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the elliptic cone.
+    def enable_tree_hessian(self) -> bool:
+        """Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in
+        RigidInfo), each island choosing its factor at the start of the step (see is_tree in IslandSolve).
         """
-        if self.backend == gs.cpu:
-            return 0
-        if gs.qd_float == qd.f32:
-            return 0 if self.enable_elliptic_friction else 96
-        return 160 if self.enable_elliptic_friction else 240
+        return self.enable_tree_factor and self.solver_type == gs.constraint_solver.Newton
 
     @property
     def has_per_env_solve_seed(self) -> bool:

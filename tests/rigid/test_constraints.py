@@ -708,7 +708,7 @@ def test_set_sol_params(n_envs, batched, tol):
 @pytest.mark.parametrize(
     "backend, precision, model_name",
     [
-        (gs.gpu, "64", "shorter_chains_on_ground"),
+        (gs.gpu, "64", "chains_on_ground"),
         (gs.cpu, "32", "longer_chains_on_ground"),
         (gs.cpu, "64", "longer_chains_on_ground"),
         (gs.gpu, "32", "chains_on_ground"),
@@ -784,6 +784,7 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
     n_contacts, n_plate_contacts = (
         chains.get_contacts(with_entity=entity)["valid_mask"].sum(dim=-1) for entity in (None, plate)
     )
+    assert (n_plate_contacts > 0).all()
     assert_equal(n_contacts - n_plate_contacts, 2 * (chains.n_links - 1))
     assert_allclose(plate.get_links_net_contact_force()[:, 0], (0.0, 0.0, PLATE_WEIGHT), atol=5e-4)
     links_force = chains.get_links_net_contact_force()

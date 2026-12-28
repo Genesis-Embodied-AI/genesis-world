@@ -72,7 +72,7 @@ class IslandSolve(Data, kind=DataKind.SCRATCH):
     # refines out the shift (backward.py).
     is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, NEWTON))
     # The island uses the tree solve for the whole step. A dense factor persists across changes of the active set.
-    use_tree: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
+    is_tree: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, TREE_FACTOR))
 
 
 class ConstraintState(Data, kind=DataKind.SCRATCH):

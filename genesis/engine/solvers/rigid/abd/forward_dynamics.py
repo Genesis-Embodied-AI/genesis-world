@@ -844,9 +844,10 @@ def func_solve_tree(
 ) -> float:
     """Solve for the acceleration of the dofs of one kinematic tree under given forces, once its dofs are eliminated.
 
-    It solves for out under the forces rhs, which may be the same array (see func_eliminate_dof), and returns their dot
-    product. has_link_force selects whether the links push back with the forces that dofs_link_force holds, which the
-    solve overwrites either way.
+    It solves for out under the forces rhs, which may be the same array (see func_eliminate_dof). has_link_force selects
+    whether the links push back with the forces that dofs_link_force holds, which the solve overwrites either way.
+
+    Returns the dot product of out with the net force of the dofs, that is rhs less what the links push back with.
     """
     i_d_start = rigid_info.trees_dof_start[i_t]
     n_dofs = rigid_info.trees_n_dofs[i_t]
