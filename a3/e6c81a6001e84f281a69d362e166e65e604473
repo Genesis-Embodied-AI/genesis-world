@@ -46,6 +46,7 @@ genesis/engine/sensors/raycaster.py
   s_293b84d6e7b681::t_bbee6da8dc8bbb 25
   s_293b84d6e7b681::t_cd28e7068df6fe 4,11,20-21,26-27,29-31,47,312-337,441,446,450,551-552
   s_548da6a48b83dd::t_5db1214d660548 60,62,73-81,83,103,118,121,126,280-282,291-292,308-311,367-370,372-373,384-385,390,393,398,419,423,537-539,548-549
+  s_4b12fa100f1679::t_333db5f2521f29 371,374
 genesis/engine/sensors/tactile_shared.py
   s_293b84d6e7b681::t_132a1c1770cd4d 362,365
   s_293b84d6e7b681::t_8f97da9deeb920 347-348
@@ -77,6 +78,14 @@ genesis/__init__.py
         "tool": "claude",
         "id": "3451c832-52c3-47a4-b39b-b2e070bbb6d2",
         "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "unknown"
       },
       "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
     },
