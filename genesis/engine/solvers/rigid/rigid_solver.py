@@ -1734,14 +1734,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._errno,
             )
 
-        # A substep writes no state once every link sleeps, until a write outside the substeps or a coupling force wakes
-        # one. Checking it waits for the device, so the number of substeps since the last write doubles from one check
-        # to the next. This leaves a scene that keeps moving with next to no check. A second check confirms the first at
-        # the next substep, which can still wake a link that its actuator pushes, or bring the pose of a link to the
-        # last integrated configuration under MuJoCo compatibility.
+        # Once every link sleeps, the substeps write nothing until something wakes a link
         is_state_written = self._n_rest_checks_passed < 2
         if self._use_hibernation and not is_coupled and is_state_written:
-            n_substeps = self._n_substeps_since_write = self._n_substeps_since_write + 1
+            self._n_substeps_since_write += 1
+            n_substeps = self._n_substeps_since_write
+            # Reading the device is slow, so check only when the number of substeps reaches a power of two.
+            # If every link sleeps, check again after the next substep, which may still wake or move one.
             is_check_due = n_substeps > self.rigid_config.hibernation_min_steps and n_substeps.bit_count() == 1
             if is_check_due or self._n_rest_checks_passed == 1:
                 has_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None).any()
