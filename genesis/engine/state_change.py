@@ -970,8 +970,7 @@ class ChangeLog:
         Parameters
         ----------
         get_moved_items : Callable[[int], torch.Tensor]
-            Returns the mask of the items, by environment then item, that the simulation may have moved since the
-            given 'clock'.
+            Returns the mask, by environment then item, of the items that may have moved since the given 'clock'.
         """
         self._get_moved_items = get_moved_items
 
