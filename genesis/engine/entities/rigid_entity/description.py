@@ -994,12 +994,10 @@ class KinematicEntityDescription(EntityDescription):
                 merged_geoms = []
                 for link, geoms in zip(l_infos_mj, links_g_infos_mj, strict=True):
                     link_geoms = visuals_by_name.pop(link["name"], None)
-                    if link_geoms is None:
-                        raise ValueError(f"Unknown or repeated MuJoCo link '{link['name']}'.")
+                    assert link_geoms is not None
                     link_geoms.extend(g for g in geoms if g["contype"] or g["conaffinity"])
                     merged_geoms.append(link_geoms)
-                if visuals_by_name:
-                    raise ValueError(f"Missing MuJoCo links: {list(visuals_by_name)}.")
+                assert not visuals_by_name
 
                 # Unset link inertial properties that are actually undefined to force recomputation by genesis
                 if not resolution.is_mujoco_compatible:
