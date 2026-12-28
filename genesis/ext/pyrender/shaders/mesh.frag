@@ -563,8 +563,7 @@ float transparent_share(samplerCube transmittance_map, vec4 plane, vec3 ray, vec
 // a share r of the way from the center of the light to the fragment hides the point s of the light when the maps hold
 // that object along the ray light_to_frag + q * s, where q = (1 - r) / r is the scale at which it sees the light. The
 // first points look for the objects around the fragment to find their mean scale, and the others spread over the light
-// at that scale. The opaque objects and the transparent ones have a scale each, as a pane and the objects behind it
-// stand far apart.
+// at that scale. The opaque objects and the transparent ones have a scale each, since they may stand far apart.
 vec3 area_visibility(
     samplerCube shadow_map,
     samplerCube transmittance_map,

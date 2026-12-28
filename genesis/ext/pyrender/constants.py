@@ -34,8 +34,7 @@ SPOT_SINGLE_MAP_MAX_ANGLE = 60.0
 texels grows without bound as its cone opens to half a turn. At this angle it is as large as the maps of a wider cone
 together, which take one draw each."""
 N_SPOT_WIDE_MAPS = 3
-"""The number of shadow maps covering a wider cone, side by side in one texture. The geometry of the maps fixes it (see
-'SPOT_WIDE_EDGES' in jit_render.py)."""
+"""The number of shadow maps covering a wider cone, side by side in one texture (see 'SPOT_WIDE_EDGES')."""
 SHADOW_NEAR = 0.001
 """The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
 fragments write their own depth (see mesh_depth.frag)."""

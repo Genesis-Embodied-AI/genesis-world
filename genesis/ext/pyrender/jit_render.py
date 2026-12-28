@@ -411,8 +411,7 @@ class JITRenderer:
         # in every environment reads to find the environment of each fragment (see 'lights' in mesh.frag): the first
         # cell and the inverse of the spacing, the number of cells along each axis and that of environments, then the
         # row of each cell, -1 for a cell holding no rendered environment. Environments standing at the same place share
-        # a cell, which holds the first of them. The rows are written in reverse order, since the last value written to
-        # a cell stays.
+        # a cell, which holds the first of them: the rows are written in reverse order.
         spacing = np.array(env_spacing, dtype=np.float32)
         inv_spacing = np.divide(1.0, spacing, out=np.zeros(2, np.float32), where=np.abs(spacing) > gs.EPS)
         envs_cell = np.rint((self.envs_offset[:, :2] - self.envs_offset[0, :2]) * inv_spacing).astype(np.int32)
@@ -778,13 +777,10 @@ class JITRenderer:
         self.lights_n_tiles = self._lights_grid_n_tiles if is_grid else np.ones(len(shadowed_nodes), np.int32)
         self.shadow_map = np.zeros(len(shadowed_nodes), np.int32)
         self.transmittance_map = np.zeros(len(shadowed_nodes), np.int32)
-        # The place that the shadow map of each directional light looks at, in the frame of each environment for a map
-        # split into tiles
+        # The center of the shadow map of each directional light, in the frame of each environment for a tiled map
         self.lights_center = np.zeros((len(shadowed_nodes), 3), np.float32)
-        # The transform from the frame of each light holding a shadow slot to the clip space of its shadow maps, one per
-        # face of the cube map of a point light and one per map of a spot light, zero for the maps that it lacks. The
-        # frame of a directional light stands at its center above, and that of a point light keeps the axes of the
-        # environment.
+        # The transforms from the frame of each light to the clip space of its shadow maps, zero for the maps it lacks.
+        # The frame of a directional light stands at its center above, and that of a point light keeps the world axes.
         self.lights_matrix = np.zeros((len(shadowed_nodes), 6, 4, 4), np.float32)
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)

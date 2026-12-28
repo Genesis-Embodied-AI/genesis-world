@@ -87,8 +87,7 @@ class Light(ABC):
 
 def _make_transmittance_texture(map_size, n_maps):
     # The tint of the light varies slowly across a transparent surface, which a coarser map holds. Beyond the map, its
-    # white border lets the light through untinted. Its alpha holds the depth of the nearest transparent surface (see
-    # mesh_depth.frag).
+    # white border lets the light through untinted. Its alpha holds the depth of the nearest transparent surface.
     return Texture(
         width=n_maps * map_size,
         height=map_size,

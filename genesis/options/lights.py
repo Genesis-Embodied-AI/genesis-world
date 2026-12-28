@@ -174,10 +174,9 @@ class DirectionalLight(LightOptions):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows. For each rendered environment, a light casting shadows costs one more render
-        of the scene, three for a spot light whose 'outer_angle' exceeds 60 degrees, or six for a point or an area
-        light, and as many of its transparent surfaces. The rasterizer draws the shadows of the first 4 such lights.
-        Defaults to True.
+        Whether the light casts shadows. For each rendered environment, they cost one more render of the scene, three
+        for a spot light whose 'outer_angle' exceeds 60 degrees, or six for a point or an area light, and as many of
+        its transparent surfaces. The rasterizer draws the shadows of the first 4 such lights. Defaults to True.
     """
 
     default_unit: ClassVar[type[_LightUnit]] = Lux
