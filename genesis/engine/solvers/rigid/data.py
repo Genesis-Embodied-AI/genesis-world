@@ -712,6 +712,13 @@ class RigidConfig(Config):
         return max(8, 2 * self.rows_per_contact)
 
     @property
+    def enable_shared_mass_assembly(self) -> bool:
+        """Whether the cooperative assembly of the mass matrix computes its blocks in shared memory, along with the
+        forces and the diagonal terms the other assemblies take from passes of their own.
+        """
+        return self.enable_cooperative_constraint_kernels and self.is_mass_matrix_in_shared
+
+    @property
     def enable_tree_hessian(self) -> bool:
         """Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in
         RigidInfo), and the Hessian of an island holding a single tree factors along it (see tree_idx in IslandSolve).
