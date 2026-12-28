@@ -1,0 +1,23 @@
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_2c23854b53b906::t_65f3928c06ae10 2593
+genesis/engine/solvers/rigid/abd/forward_dynamics.py
+  s_2c23854b53b906::t_af37af80275702 2262-2266
+genesis/utils/mjcf.py
+  s_2c23854b53b906::t_1b2ecf1faae0b6 650
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a159cbdf8347c6190f575adda98c80193f659965",
+  "prompts": {},
+  "sessions": {
+    "s_2c23854b53b906": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e9f2f852-a4e0-430c-8a1e-47b8a8c98cf7",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
