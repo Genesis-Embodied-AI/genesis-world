@@ -16,6 +16,7 @@ from genesis.typing import (
     ValidFloat,
     Vec3FType,
 )
+from genesis.utils.warnings import warn_once
 
 from ..surfaces import Surface
 from ..vis import FisheyeLens
@@ -134,14 +135,6 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         camera sees. Default is 0.05.
     focus_dist : float
         Focus distance in meters for thinlens camera. Default is 3.0.
-    env_surface : gs.surfaces.Surface | None
-        Environment surface for skybox. Default is None.
-    env_radius : float
-        Environment sphere radius. Default is 15.0.
-    env_pos : tuple[float, float, float]
-        Environment sphere position. Default is (0, 0, 0).
-    env_quat : tuple[float, float, float, float]
-        Environment sphere quaternion (w, x, y, z). Default is (1, 0, 0, 0).
     """
 
     model: Literal["pinhole", "thinlens"] = "pinhole"
@@ -150,15 +143,22 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
     aperture: PositiveFloat = 2.8
     focal_len: PositiveFloat = 0.05
     focus_dist: PositiveFloat = 3.0
-    env_surface: Surface | None = None
-    env_radius: PositiveFloat = 15.0
-    env_pos: Vec3FType = (0.0, 0.0, 0.0)
-    env_quat: UnitVec4FType = (1.0, 0.0, 0.0, 0.0)
+
+    # Deprecated (see 'gs.renderers.RayTracer', whose environment every camera of the scene shares)
+    env_surface: Surface | None = Field(default=None, exclude=True, repr=False)
+    env_radius: PositiveFloat = Field(default=15.0, exclude=True, repr=False)
+    env_pos: Vec3FType = Field(default=(0.0, 0.0, 0.0), exclude=True, repr=False)
+    env_quat: UnitVec4FType = Field(default=(1.0, 0.0, 0.0, 0.0), exclude=True, repr=False)
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
-        if self.env_surface is not None:
-            self.env_surface.update_texture()
+        for name in ("env_surface", "env_radius", "env_pos", "env_quat"):
+            if name in self.model_fields_set:
+                msg = (
+                    f"'{name}' is deprecated and has no effect on a camera sensor. Set it on the renderer of the scene "
+                    f"with 'gs.renderers.RayTracer({name}=...)' instead."
+                )
+                warn_once(type(self), msg)
 
 
 class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"]):

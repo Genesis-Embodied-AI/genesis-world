@@ -64,7 +64,7 @@ from genesis.options.lights import DEFAULT_LIGHT, LightOptions
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
-from genesis.options.sensors import KinematicSensorOptionsMixin, RaytracerCameraOptions
+from genesis.options.sensors import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -1925,11 +1925,6 @@ class Scene(BuildableMixin, RBC):
         ]
         if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
             surfaces.append(self.options.renderer.env_surface)
-        surfaces += [
-            sensor.options.env_surface
-            for sensor in self.sensors
-            if isinstance(sensor.options, RaytracerCameraOptions) and sensor.options.env_surface is not None
-        ]
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
         # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a
         # scene was authored from.

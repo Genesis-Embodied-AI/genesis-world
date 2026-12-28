@@ -612,12 +612,6 @@ def test_raytracer(n_envs, png_snapshot, tol):
     camera_1 = scene.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
-            env_surface=gs.surfaces.Emission(
-                emissive_texture=gs.textures.ColorTexture(
-                    color=(0.2, 0.3, 0.5),
-                ),
-            ),
-            env_radius=20.0,
         )
     )
     camera_2 = sphere.add_sensor(
