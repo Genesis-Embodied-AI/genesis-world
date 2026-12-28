@@ -2,12 +2,13 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.abd.misc import func_linear_to_lower_tri, func_list_item
+from genesis.engine.solvers.rigid.abd.misc import func_linear_to_lower_tri, func_list_item, func_list_range_start
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from . import linesearch, solver
 from .data import ConstraintState
+from .island import func_read_factor_worklist, island_tile_caps
 
 # Shared-memory reduction block size for the _jv path.
 _JV_BLOCK = 32
@@ -81,7 +82,7 @@ def _func_update_constraint_forces(
 ):
     """Compute active flags and efc_force, parallelized over (row, env).
 
-    The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_per_env.
+    The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_coop.
     """
     max_rows = constraint_state.is_active.shape[0]
     B = constraint_state.grad.shape[1]
@@ -102,79 +103,97 @@ def _func_update_constraint_forces(
 
 
 @qd.func
-def _func_update_constraint_forces_per_env(
-    i_b: int, tid: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+def _func_update_constraint_forces_coop(
+    i_b: int,
+    tid: int,
+    i_row_start: int,
+    n_rows: int,
+    i_row_range_start: int,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_config: qd.template(),
 ):
-    """Compute the active flags and efc_force of the rows of one env that moved, by the lanes of its warp.
+    """Compute the active flags and efc_force of the rows of one env or one island that moved, by the lanes of its warp.
 
-    The lanes stride over the rows of the env, which fills a small share of the row capacity. They wait for the step
-    applied to every row first, and under the elliptic cone the previous active flags are all captured before any is
-    recomputed, see _func_update_constraint_forces.
+    The lanes stride over a slice of the row list (see func_list_item). They wait for the step applied to every row
+    first, and under the elliptic cone the previous active flags are all captured before any is recomputed, see
+    _func_update_constraint_forces.
     """
     BLOCK_DIM = qd.static(32)
-    n_rows = constraint_state.n_rows[i_b]
     su.qd_warp_sync(rigid_config.backend)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
         for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
-            i_row = i_chunk_ * BLOCK_DIM + tid
-            if i_row < n_rows:
+            i_row_ = i_chunk_ * BLOCK_DIM + tid
+            if i_row_ < n_rows:
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
         su.qd_warp_sync(rigid_config.backend)
     for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
-        i_row = i_chunk_ * BLOCK_DIM + tid
-        if i_row < n_rows:
+        i_row_ = i_chunk_ * BLOCK_DIM + tid
+        if i_row_ < n_rows:
+            i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
             _func_update_moving_constraint_forces_per_row(i_row, i_b, island_state, constraint_state, rigid_config)
 
 
 @qd.func
 def _func_update_qfrc_constraint_per_dof(
+    i_d: int,
+    i_island: int,
+    i_b: int,
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    rigid_config: qd.template(),
+    update_gradient: qd.template(),
+):
+    """Compute qfrc_constraint = J^T @ efc_force of one dof, and under update_gradient its gradient from it.
+
+    A dof only couples to rows of its own island, so the sum runs over those (rows_idx) rather than every row of the
+    env. The row order is fixed within a step, so the sum stays deterministic.
+    """
+    # The one island of a single-island scene holds every row of the env in order, read by index
+    i_row_start = 0
+    n_rows = constraint_state.n_rows[i_b]
+    if qd.static(not rigid_config.is_single_island):
+        i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+        n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    qfrc = gs.qd_float(0.0)
+    for i_row_ in range(n_rows):
+        i_row = i_row_start + i_row_
+        if qd.static(not rigid_config.is_single_island):
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+        qfrc = qfrc + constraint_state.jac[i_row, i_d, i_b] * constraint_state.efc_force[i_row, i_b]
+    constraint_state.qfrc_constraint[i_d, i_b] = qfrc
+    if qd.static(update_gradient):
+        constraint_state.grad[i_d, i_b] = constraint_state.Ma[i_d, i_b] - dyn_state.dofs.qf_smooth[i_d, i_b] - qfrc
+
+
+@qd.func
+def _func_update_qfrc_constraint(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
     update_gradient: qd.template(),
 ):
-    """Compute qfrc_constraint = J^T @ efc_force with one thread per (dof, env).
+    """Compute the constraint force of every dof that moved with one thread per (dof, env).
 
-    Under update_gradient the thread also forms the gradient of its dof from it, see func_update_gradient_no_solve.
-
-    A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so the sum runs over
-    that island's rows (rows_idx) rather than all n_rows - identical result, but O(nnz) instead of O(n_dofs * n_rows).
-    The per-step row order is fixed, so the sum stays deterministic.
-
-    Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so adjacent lanes vary i_d: the
-    qfrc_constraint write coalesces under the flipped DOF-vec layout.
+    See _func_update_qfrc_constraint_per_dof. A dof of an island standing still keeps its value, see
+    func_update_constraint_per_env. Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so
+    adjacent lanes vary i_d: the qfrc_constraint write coalesces under the flipped DOF-vec layout.
     """
-    n_dofs = constraint_state.qfrc_constraint.shape[0]
-
     qd.loop_config(name="update_constraint_qfrc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(
         *constraint_state.qfrc_constraint.shape,
         axes=qd.static((1, 0) if rigid_config.enable_cooperative_constraint_kernels else None),
     ):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-            # A dof of an island standing still keeps its value, see func_update_constraint_per_env. A single-island
-            # scene sums the env's rows by index, its one island holding every row in order.
-            is_island_moving = True
-            i_row_start = 0
-            n_rows = constraint_state.n_rows[i_b]
+            i_island = 0
             if qd.static(not rigid_config.is_single_island):
                 i_island = island_state.dofs_island_idx[i_d, i_b]
-                is_island_moving = qd.cast(constraint_state.island.is_improved[i_island, i_b], qd.u1)
-                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-                n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
-            if is_island_moving:
-                qfrc = gs.qd_float(0.0)
-                for i_row_ in range(n_rows):
-                    i_row = i_row_start + i_row_
-                    if qd.static(not rigid_config.is_single_island):
-                        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
-                    qfrc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.efc_force[i_row, i_b]
-                constraint_state.qfrc_constraint[i_d, i_b] = qfrc
-                if qd.static(update_gradient):
-                    constraint_state.grad[i_d, i_b] = (
-                        constraint_state.Ma[i_d, i_b] - dyn_state.dofs.qf_smooth[i_d, i_b] - qfrc
-                    )
+            if constraint_state.island.is_improved[i_island, i_b]:
+                _func_update_qfrc_constraint_per_dof(
+                    i_d, i_island, i_b, dyn_state, constraint_state, rigid_config, update_gradient
+                )
 
 
 @qd.func
@@ -218,11 +237,11 @@ def _func_islands_linesearch_and_apply(
     warp (see linesearch.py).
 
     A single-island scene runs the search of its one island by the lanes with the state in registers
-    (func_search_single_island_per_env). Without the cooperative kernels (a GPU where they are disabled, the arm pinned
+    (func_search_island). Without the cooperative kernels (a GPU where they are disabled, the arm pinned
     regardless) lane 0 runs the serial sweeps.
 
     Under the cooperative kernels the lanes of an env that moved then update the active flag and the force of its rows
-    (_func_update_constraint_forces_per_env), while its rows are still in cache.
+    (_func_update_constraint_forces_coop), while its rows are still in cache.
 
     The first lane opens the iteration of the graph loop: it counts the iteration and ends the loop, which the search
     direction of any env that iterates on resumes (see _func_islands_update_search_direction).
@@ -239,15 +258,35 @@ def _func_islands_linesearch_and_apply(
         i_b = i_env_block * N_WARPS + tid // N_LANES
         i_lane = tid % N_LANES
         if i_b == 0 and i_lane == 0:
-            constraint_state.n_solver_iters[()] = constraint_state.n_solver_iters[()] + 1
-            constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
+            # The blocks of the dense islands may have counted further (see _func_solve_dense_island)
+            n_iters_left_next = n_iters_left[()] - 1
+            n_iters = rigid_info.iterations[None] - n_iters_left_next
+            constraint_state.n_solver_iters[()] = qd.max(constraint_state.n_solver_iters[()], n_iters)
+            constraint_state.n_iters_left_next[()] = n_iters_left_next
             n_iters_left[()] = 0
-        if i_b < B and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+        is_iterating = False
+        if i_b < B:
+            is_iterating = constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]
+        if qd.static(rigid_config.enable_cooperative_constraint_kernels):
+            if is_iterating:
+                # The islands of the env may all have converged in their blocks since its last line search
+                n_islands = island_state.n_islands[i_b]
+                has_moving_island = False
+                for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
+                    i_island = i_chunk_ * N_LANES + i_lane
+                    if i_island < n_islands:
+                        if constraint_state.island.is_improved[i_island, i_b]:
+                            has_moving_island = True
+                is_iterating = su.qd_block_any(has_moving_island)
+                if not is_iterating and i_lane == 0:
+                    constraint_state.is_improved[i_b] = False
+        if is_iterating:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                linesearch.func_mv_jv_coop_per_env(
-                    i_b, i_lane, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                linesearch.func_mv_jv_coop(
+                    i_b, i_lane, 0, 1, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                 )
-                is_moved = linesearch.func_search_single_island_per_env(
+                is_moved = linesearch.func_search_island(
+                    0,
                     i_b,
                     i_lane,
                     N_LANES,
@@ -262,7 +301,16 @@ def _func_islands_linesearch_and_apply(
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, i_lane, island_state, constraint_state, rigid_config)
+                    _func_update_constraint_forces_coop(
+                        i_b,
+                        i_lane,
+                        0,
+                        constraint_state.n_rows[i_b],
+                        0,
+                        island_state,
+                        constraint_state,
+                        rigid_config,
+                    )
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
                     i_b, i_lane, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
@@ -270,7 +318,16 @@ def _func_islands_linesearch_and_apply(
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, i_lane, island_state, constraint_state, rigid_config)
+                    _func_update_constraint_forces_coop(
+                        i_b,
+                        i_lane,
+                        0,
+                        constraint_state.n_rows[i_b],
+                        0,
+                        island_state,
+                        constraint_state,
+                        rigid_config,
+                    )
             else:
                 if i_lane == 0:
                     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
@@ -303,15 +360,15 @@ def _func_islands_update_search_direction(
         i_lane = tid % N_LANES
         if i_b < B and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                is_improved = linesearch.func_exit_single_island_per_env(
+                is_improved = linesearch.func_exit_island(
+                    0,
                     i_b,
                     i_lane,
-                    N_LANES,
                     island_state,
                     constraint_state,
                     rigid_info,
                     rigid_config,
-                    is_coop=True,
+                    n_lanes=N_LANES,
                     certify=False,
                 )
                 if i_lane == 0:
@@ -810,6 +867,370 @@ def _func_above_cap_advance(
 
 
 @qd.func
+def _func_factor_dense_island(
+    i_island: int,
+    i_b: int,
+    tid: int,
+    diag_shift: float,
+    sh_L: qd.template(),
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    tile_size: qd.template(),
+    max_dofs: qd.template(),
+) -> bool:
+    """Factor the Hessian of one island and solve its Newton direction, by the lanes of its block.
+
+    See func_factor_solve_tiled_per_island for diag_shift and the return value. The lanes enter and leave in sync.
+    """
+    TILE_DIM = qd.static(tile_size)
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
+    solver.func_stage_hessian_per_island(
+        i_b,
+        i_island,
+        tid,
+        sh_L,
+        island_state,
+        constraint_state,
+        rigid_config,
+        qd.simt.Tile32x32 if qd.static(TILE_DIM == 32) else qd.simt.Tile16x16,
+        TILE_DIM,
+        max_dofs,
+    )
+    # The shared tile alone takes the coupled blocks of the cones, which change with every step
+    if qd.static(rigid_config.enable_elliptic_friction):
+        nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+        i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+        for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+            i_row_cone = i_row - nef
+            if 0 <= i_row_cone and i_row_cone < constraint_state.n_rows_cone[i_b] and i_row_cone % CONE_DIM == 0:
+                solver.func_add_cone_hessian_block_coop_per_cone(
+                    i_row,
+                    i_b,
+                    tid,
+                    island_state,
+                    constraint_state,
+                    rigid_config,
+                    block_dim=TILE_DIM,
+                    is_removal=False,
+                    scale_by_jacobi=rigid_config.enable_jacobi_equilibration,
+                    sh_H=sh_L,
+                    max_dofs=max_dofs,
+                )
+                qd.simt.block.sync()
+    is_factored = solver.func_factor_solve_tiled_per_island(
+        i_b,
+        i_island,
+        tid,
+        diag_shift,
+        sh_L,
+        constraint_state.grad,
+        constraint_state.Mgrad,
+        island_state,
+        constraint_state,
+        rigid_info,
+        rigid_config,
+        qd.simt.Tile32x32 if qd.static(TILE_DIM == 32) else qd.simt.Tile16x16,
+        TILE_DIM,
+        max_dofs,
+        write_L=False,
+    )
+    qd.simt.block.sync()
+    return is_factored
+
+
+@qd.func
+def _func_solve_dense_island(
+    i_island: int,
+    i_b: int,
+    tid: int,
+    n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
+    sh_L: qd.template(),
+    sh_hess: qd.template(),
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    max_dofs: qd.template(),
+    row_tile: qd.template(),
+    is_shared: bool,
+):
+    """Run the Newton iterations of one island until it converges, by the lanes of its block.
+
+    An island whose factor broke down in the current iteration (see _func_factor_dense_islands) finishes this iteration
+    first, with a shifted factor, and stops there under is_shared, the loop of the graph running the next one. An island
+    cut by the iteration limit stands still like a converged one.
+    """
+    BLOCK_DIM = qd.static(32)
+    # See func_next_cholesky_shift
+    MAX_SHIFTS = qd.static(11)
+    EPS = rigid_info.EPS[None]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    i_d_range_start = island_state.dof_range_start[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_start + n_rows, i_b)
+    n_left = constraint_state.n_iters_left_next[()]
+    is_factored = not constraint_state.island.is_factor_shifted[i_island, i_b]
+    qd.simt.block.sync()
+    is_iterating = True
+    while is_iterating:
+        if is_factored:
+            n_left = n_left - 1
+            linesearch.func_mv_jv_coop(
+                i_b, tid, i_island, 1, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+            )
+            is_iterating = linesearch.func_search_island(
+                i_island,
+                i_b,
+                tid,
+                BLOCK_DIM,
+                dyn_state,
+                island_state,
+                constraint_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                is_coop=True,
+            )
+            if is_iterating:
+                _func_update_constraint_forces_coop(
+                    i_b, tid, i_row_start, n_rows, i_row_range_start, island_state, constraint_state, rigid_config
+                )
+                qd.simt.block.sync()
+                if qd.static(rigid_config.enable_tree_hessian):
+                    if tid == 0:
+                        solver.func_update_gradient_per_island(
+                            i_island, i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                        )
+                else:
+                    for i_chunk_ in range((n_dofs + BLOCK_DIM - 1) // BLOCK_DIM):
+                        i_d_ = i_chunk_ * BLOCK_DIM + tid
+                        if i_d_ < n_dofs:
+                            i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
+                            _func_update_qfrc_constraint_per_dof(
+                                i_d, i_island, i_b, dyn_state, constraint_state, rigid_config, update_gradient=True
+                            )
+                qd.simt.block.sync()
+                solver.func_hessian_patch_block_per_island(
+                    i_b, i_island, tid, sh_hess, island_state, constraint_state, rigid_config, BLOCK_DIM, row_tile
+                )
+                qd.simt.block.sync()
+        if is_iterating:
+            diag_shift = gs.qd_float(0.0)
+            i_shift = 0
+            if not is_factored:
+                diag_shift = solver.func_next_cholesky_shift(diag_shift, n_dofs, EPS)
+                i_shift = 1
+            is_factored = False
+            while not is_factored and i_shift <= MAX_SHIFTS:
+                is_factored = _func_factor_dense_island(
+                    i_island,
+                    i_b,
+                    tid,
+                    diag_shift,
+                    sh_L,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    BLOCK_DIM,
+                    max_dofs,
+                )
+                diag_shift = solver.func_next_cholesky_shift(diag_shift, n_dofs, EPS)
+                i_shift = i_shift + 1
+            is_iterating = is_factored
+            if is_factored:
+                is_iterating = linesearch.func_exit_island(
+                    i_island,
+                    i_b,
+                    tid,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    n_lanes=BLOCK_DIM,
+                    certify=False,
+                )
+            qd.simt.block.sync()
+            if is_shared and is_iterating:
+                is_iterating = False
+                if tid == 0:
+                    n_iters_left[()] = n_left
+            elif not is_iterating or n_left == 0:
+                is_iterating = False
+                if tid == 0:
+                    constraint_state.island.is_improved[i_island, i_b] = False
+    if tid == 0:
+        qd.atomic_max(constraint_state.n_solver_iters[()], rigid_info.iterations[None] - n_left)
+
+
+@qd.func
+def _func_patch_dense_islands(
+    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+):
+    """Patch the Hessian of every dense island with its rows whose active state flipped, one block each."""
+    LAST_CAP = qd.static(rigid_config.island_tile_cap_last)
+    # A patch has too little work per lane to pay for a wide block, and narrow ones let more islands run at once
+    BLOCK_DIM = qd.static(64)
+    ROW_TILE = qd.static(32)
+    n_slots = (
+        constraint_state.nt_H
+        if qd.static(rigid_config.is_single_island)
+        else constraint_state.island.factor_worklist_env_idx
+    ).shape[0]
+    qd.loop_config(name="patch_dense_islands", block_dim=BLOCK_DIM)
+    for i_slot, tid in qd.ndrange(n_slots, BLOCK_DIM):
+        sh_hess = qd.Struct(
+            jac=qd.simt.block.SharedArray((ROW_TILE, LAST_CAP), gs.qd_float),
+            rows_idx=qd.simt.block.SharedArray((ROW_TILE,), gs.qd_int),
+            weights=qd.simt.block.SharedArray((ROW_TILE,), gs.qd_float),
+            scan=qd.simt.block.SharedArray((BLOCK_DIM // 32,), gs.qd_int),
+        )
+        i_b, i_island, is_iterating = func_read_factor_worklist(
+            i_slot, island_state, constraint_state, rigid_config, is_above_cap=False
+        )
+        if is_iterating:
+            solver.func_hessian_patch_block_per_island(
+                i_b, i_island, tid, sh_hess, island_state, constraint_state, rigid_config, BLOCK_DIM, ROW_TILE
+            )
+
+
+@qd.func
+def _func_factor_dense_islands(
+    n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_shared_iters: qd.template(),
+):
+    """Factor every dense island, solve its Newton direction and test its convergence, one launch per size class.
+
+    An island whose factor breaks down goes on to its block with is_factor_shifted set, see _func_solve_dense_island.
+    """
+    TILE_CAPS = qd.static(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
+    N_CLASSES = qd.static(1 if rigid_config.is_single_island else len(TILE_CAPS))
+    for i_class in qd.static(range(N_CLASSES)):
+        MAX_DOFS = qd.static(TILE_CAPS[i_class - N_CLASSES])
+        TILE_DIM = qd.static(solver.cholesky_tile_size_for(MAX_DOFS))
+        max_islands_per_class = (
+            constraint_state.nt_H
+            if qd.static(rigid_config.is_single_island)
+            else constraint_state.island.factor_worklist_env_idx
+        ).shape[0] // N_CLASSES
+        qd.loop_config(name="factor_dense_islands", block_dim=TILE_DIM)
+        for i_work_, tid in qd.ndrange(max_islands_per_class, TILE_DIM):
+            sh_L = qd.simt.block.SharedArray(
+                qd.static(solver.cholesky_packed_tile_shape(MAX_DOFS, TILE_DIM)), gs.qd_float
+            )
+            i_slot = i_class * max_islands_per_class + i_work_
+            i_b, i_island, is_iterating = func_read_factor_worklist(
+                i_slot, island_state, constraint_state, rigid_config, is_above_cap=False
+            )
+            if is_iterating:
+                if _func_factor_dense_island(
+                    i_island,
+                    i_b,
+                    tid,
+                    0.0,
+                    sh_L,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    TILE_DIM,
+                    MAX_DOFS,
+                ):
+                    if linesearch.func_exit_island(
+                        i_island,
+                        i_b,
+                        tid,
+                        island_state,
+                        constraint_state,
+                        rigid_info,
+                        rigid_config,
+                        n_lanes=TILE_DIM,
+                        certify=False,
+                    ):
+                        n_left = constraint_state.n_iters_left_next[()]
+                        qd.simt.block.sync()
+                        if tid == 0:
+                            if n_left == 0:
+                                constraint_state.island.is_improved[i_island, i_b] = False
+                            elif rigid_info.iterations[None] - n_left < n_shared_iters:
+                                n_iters_left[()] = n_left
+
+
+@qd.func
+def _func_solve_dense_islands(
+    n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    n_shared_iters: qd.template(),
+):
+    """Run the rest of the Newton iterations of every dense island within the last tile cap, one block each.
+
+    The first n_shared_iters iterations run in launches of a few steps each over every island instead. These hold less
+    memory per island, so more islands run at once, and only the islands whose factor broke down take a block. Few
+    islands iterate past them. An island leaves its block once it converges, so its cost follows its own size and
+    iteration count instead of those of the slowest island of the batch.
+    """
+    MAX_DOFS = qd.static(rigid_config.island_tile_cap_last)
+    BLOCK_DIM = qd.static(32)
+    # The rows staged at once share the memory of a block with the factor, which nearly fills it on some GPUs
+    ROW_TILE = qd.static(8)
+    n_slots = (
+        constraint_state.nt_H
+        if qd.static(rigid_config.is_single_island)
+        else constraint_state.island.factor_worklist_env_idx
+    ).shape[0]
+    # One launch takes every size class, since a body this large would be compiled again for each other launch
+    qd.loop_config(name="solve_dense_islands", block_dim=BLOCK_DIM)
+    for i_slot, tid in qd.ndrange(n_slots, BLOCK_DIM):
+        sh_L = qd.simt.block.SharedArray(qd.static(solver.cholesky_packed_tile_shape(MAX_DOFS, 32)), gs.qd_float)
+        sh_hess = qd.Struct(
+            jac=qd.simt.block.SharedArray((ROW_TILE, MAX_DOFS), gs.qd_float),
+            rows_idx=qd.simt.block.SharedArray((ROW_TILE,), gs.qd_int),
+            weights=qd.simt.block.SharedArray((ROW_TILE,), gs.qd_float),
+            scan=qd.simt.block.SharedArray((1,), gs.qd_int),
+        )
+        i_b, i_island, is_iterating = func_read_factor_worklist(
+            i_slot, island_state, constraint_state, rigid_config, is_above_cap=False
+        )
+        is_shared = rigid_info.iterations[None] - constraint_state.n_iters_left_next[()] < n_shared_iters
+        if is_iterating and is_shared:
+            is_iterating = qd.cast(constraint_state.island.is_factor_shifted[i_island, i_b], qd.u1)
+        if is_iterating:
+            _func_solve_dense_island(
+                i_island,
+                i_b,
+                tid,
+                n_iters_left,
+                sh_L,
+                sh_hess,
+                dyn_state,
+                island_state,
+                constraint_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                MAX_DOFS,
+                ROW_TILE,
+                is_shared,
+            )
+
+
+@qd.func
 def _func_solve_iter_pre(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
@@ -819,7 +1240,6 @@ def _func_solve_iter_pre(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
-    skip_above_cap: qd.template(),
 ):
     # Every island's line search in lockstep, the step applied and the CG gradients saved per island
     _func_islands_linesearch_and_apply(
@@ -829,32 +1249,20 @@ def _func_solve_iter_pre(
         _func_update_constraint_forces(island_state, constraint_state, rigid_config)
     # The tiled Newton factor below reads the gradient alone, so the thread of a dof forms it with its force
     if qd.static(not rigid_config.enable_tree_hessian):
-        _func_update_qfrc_constraint_per_dof(
+        _func_update_qfrc_constraint(
             dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
         )
     elif qd.static(is_tiled_newton):
         solver.func_update_gradient_no_solve(
             dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
         )
-    if qd.static(is_tiled_newton):
-        if qd.static(rigid_config.enable_tree_hessian):
-            solver.func_solve_islands_trees(
-                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
-            )
-        # Each dense island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
-        # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,
-        # the coupled elliptic-cone block bracketed around the factor (see func_wrap_cone_hessian).
-        solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config, patch=True)
-        solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
-        solver.func_island_tiled_factor_solve_all(
-            constraint_state.grad,
-            constraint_state.Mgrad,
-            island_state,
-            constraint_state,
-            rigid_info,
-            rigid_config,
-            skip_above_cap,
-            write_L=False,
+    if qd.static(is_tiled_newton and rigid_config.enable_tree_hessian):
+        solver.func_solve_islands_trees(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    if qd.static(is_tiled_newton and rigid_config.has_island_above_tile_cap):
+        # The factor of an island above the last cap consumes its block, cones included
+        solver.func_island_hessian_assemble_above_cap(island_state, constraint_state, rigid_info, rigid_config)
+        solver.func_wrap_cone_hessian(
+            island_state, constraint_state, rigid_config, is_removal=False, above_cap_only=True, is_enabled=True
         )
 
 
@@ -869,11 +1277,32 @@ def _func_solve_iter_post(
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
 ):
+    # Most islands iterate at first and few past that, see _func_solve_dense_islands
+    N_SHARED_ITERS = qd.static(2)
     if qd.static(is_tiled_newton):
-        solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=True)
+        if qd.static(
+            not (rigid_config.enable_tree_hessian and rigid_config.coupled_dense_dofs_max == 0)
+            and not (rigid_config.is_single_island and rigid_config.has_island_above_tile_cap)
+        ):
+            _func_patch_dense_islands(island_state, constraint_state, rigid_config)
+            _func_factor_dense_islands(
+                n_iters_left, island_state, constraint_state, rigid_info, rigid_config, N_SHARED_ITERS
+            )
+            _func_solve_dense_islands(
+                n_iters_left,
+                dyn_state,
+                island_state,
+                constraint_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+                N_SHARED_ITERS,
+            )
     else:
         _func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
-    _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)
+    # The dense islands test their convergence in their block, and testing it again leaves them unchanged
+    if qd.static(not is_tiled_newton or rigid_config.enable_tree_hessian or rigid_config.has_island_above_tile_cap):
+        _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.kernel(graph=True, fastcache=True)
@@ -929,7 +1358,6 @@ def _kernel_solve_above_cap_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=True,
-            skip_above_cap=True,
         )
         _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
         while qd.graph.do_while(above_cap_step_left):
@@ -976,8 +1404,20 @@ def _kernel_solve_graph(
             rigid_info,
             rigid_config,
             is_tiled_newton=is_tiled_newton,
-            skip_above_cap=False,
         )
+        if qd.static(is_tiled_newton and rigid_config.has_island_above_tile_cap):
+            solver.func_factor_solve_above_cap_all(
+                constraint_state.grad, constraint_state.Mgrad, island_state, constraint_state, rigid_info, rigid_config
+            )
+            solver.func_factor_solve_retry_all(
+                constraint_state.grad,
+                constraint_state.Mgrad,
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                write_L=False,
+            )
         _func_solve_iter_post(
             n_iters_left,
             dyn_state,

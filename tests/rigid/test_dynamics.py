@@ -1656,12 +1656,9 @@ def test_solve_arm_equivalence(n_stack, n_grid, is_gpu_saturated, n_envs, monkey
         contact_envs = slice(1, None) if is_single_robot else slice(None)
         assert (np.abs(reference[:, contact_envs] - warmstarts[0][:, contact_envs]).max(axis=0) > tol).all()
         # The two implementations spread every reduction, factor and solve differently, so their accelerations land
-        # within rounding of each other and never on the same value: a gap of exactly zero means one of them ran twice.
-        # Without the tiled factor seed, both seed the solve one env per thread and share the line search and the
-        # factor, so they can land on the same value at a step, never at every step.
+        # within rounding of each other. They may share enough of the first iterations to agree bit for bit at a step
+        # converging early, never at every step: a gap of zero throughout means that one of them ran twice.
         accelerations_gap[i_step] = np.abs(compared.astype(np.float64) - reference.astype(np.float64)).max()
-        if solver.rigid_config.enable_tiled_island_seed:
-            assert accelerations_gap[i_step] > 0.0
         assert_allclose(compared, reference, tol=tol, err_msg=f"step {i_step}")
     assert accelerations_gap.max() > 0.0
 
