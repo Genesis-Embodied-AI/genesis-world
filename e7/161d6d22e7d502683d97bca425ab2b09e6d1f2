@@ -1,0 +1,27 @@
+genesis/engine/materials/MPM/base.py
+  s_4b12fa100f1679::t_b772e2d5c26c54 60
+genesis/engine/materials/MPM/elasto_plastic.py
+  s_4b12fa100f1679::t_dd482d9c90cecf 33-34,56
+genesis/engine/materials/MPM/sand.py
+  s_4b12fa100f1679::t_24e2866f17fa0c 35-36,79-85,89,91-92
+genesis/engine/solvers/mpm_solver.py
+  s_4b12fa100f1679::t_cdc62564b78953 24,419-421,450-452,455,460,465,468-478,480-481,887-888,911,915,930,977,1057
+tests/particles/test_mpm.py
+  s_4b12fa100f1679::t_785c3dec96f6e7 182-185,191,195-196,199-200,207-210,212,216,220,222,226,229-230,232,240,242-251,254,264,276,285,295,307-308,310,316,319-322,324,326-335,337-342,344-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e7161d6d22e7d502683d97bca425ab2b09e6d1f2",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
