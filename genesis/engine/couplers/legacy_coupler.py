@@ -109,7 +109,6 @@ from genesis.utils.simt import (
     qd_block_sum,
     qd_segmented_sum,
     qd_slot_neighbors,
-    requires_deterministic_accumulation,
 )
 
 if TYPE_CHECKING:
