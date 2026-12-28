@@ -1204,6 +1204,60 @@ def general_actuator():
 
 
 @pytest.fixture(scope="session")
+def geared_actuator():
+    """Generate an MJCF model exercising actuator gear and gain transmission on forcerange and ctrlrange."""
+    mjcf = ET.Element("mujoco", model="geared_actuator")
+    ET.SubElement(mjcf, "compiler", autolimits="true")
+    ET.SubElement(mjcf, "option", timestep="0.01", gravity="0 0 0")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    actuator = ET.SubElement(mjcf, "actuator")
+
+    cases = (
+        ("motor_sym", "motor", {"gear": "50", "forcerange": "-2 2"}),
+        ("motor_asym", "motor", {"gear": "50", "forcerange": "-2 3"}),
+        ("neg_gear", "motor", {"gear": "-50", "forcerange": "-2 3"}),
+        ("general_gain", "general", {"gainprm": "40", "ctrlrange": "-1 0.5"}),
+        ("frc_tighter", "general", {"gear": "10", "gainprm": "5", "ctrlrange": "-4 6", "forcerange": "-10 20"}),
+        ("ctrl_tighter", "general", {"gear": "10", "gainprm": "5", "ctrlrange": "-1 2", "forcerange": "-100 100"}),
+        ("neg_gain", "general", {"gear": "2", "gainprm": "-40", "ctrlrange": "-1 0.5"}),
+        ("neg_both", "general", {"gear": "-2", "gainprm": "-40", "ctrlrange": "-1 0.5", "forcerange": "-30 15"}),
+        ("disjoint_neg", "motor", {"gear": "-5", "ctrlrange": "-1 1", "forcerange": "6 8"}),
+        (
+            "forcelim_off",
+            "motor",
+            {
+                "gear": "50",
+                "forcelimited": "false",
+                "forcerange": "-0.5 0.5",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+            },
+        ),
+        ("position", "position", {"gear": "10", "kp": "100", "kv": "2", "forcerange": "-2 3", "ctrlrange": "-1 1"}),
+        ("velocity", "velocity", {"gear": "-5", "kv": "10", "forcerange": "-2 3", "ctrlrange": "-1 1"}),
+        (
+            "affine",
+            "general",
+            {
+                "gear": "4",
+                "gainprm": "20 0 0",
+                "biastype": "affine",
+                "biasprm": "0.5 -10 -1",
+                "forcerange": "-3 5",
+                "ctrlrange": "-1 1",
+            },
+        ),
+        ("damper", "damper", {"gear": "5", "kv": "10", "ctrlrange": "0 2", "forcerange": "-3 3"}),
+    )
+    for i, (name, tag, attrs) in enumerate(cases):
+        body = ET.SubElement(worldbody, "body", name=f"link_{name}", pos=f"{i} 0 0")
+        ET.SubElement(body, "joint", name=f"hinge_{name}", type="hinge", axis="0 0 1")
+        ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.1", mass="1")
+        ET.SubElement(actuator, tag, name=f"act_{name}", joint=f"hinge_{name}", **attrs)
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def compound_joint():
     mjcf = ET.Element("mujoco", model="compound_joint")
     ET.SubElement(mjcf, "compiler", angle="radian")

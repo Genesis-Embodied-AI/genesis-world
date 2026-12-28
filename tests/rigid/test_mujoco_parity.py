@@ -394,7 +394,7 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     init_paired_simulators(gs_sim, mj_sim, qpos=[0.2, 0.1, 0.0], qvel=[0.1, -0.1, 0.0])
 
     # Every actuator saturates: the PD one (kp(100) * 0.3 rad = 30 N.m) at 20 N.m, the general one (6 N.m) at 3 N.m, and
-    # the motor (gear(5) * ctrl(1) = 5 N.m raised to its 6 N.m force floor) past its 4 N.m joint bound.
+    # the motor (ctrl(1) raised to its 6 N.m force floor, 30 N.m through gear(5)) past its 4 N.m joint bound.
     mj_sim.data.ctrl[:] = [0.5, 0.3, 1.0]
     entity.control_dofs_position([0.5, 0.3, 0.0])
     entity.control_dofs_force(5.0, dofs_idx_local=[2])
@@ -428,6 +428,88 @@ def test_general_actuator(gs_sim, mj_sim, tol):
     b0, b1, _ = entity.get_dofs_act_bias()
     assert_allclose(b0[1], 0.0, tol=1e-6)
     assert_allclose(b1[1], -50.0, tol=1e-6)
+
+
+@pytest.mark.required
+@pytest.mark.enable_collision(False)
+@pytest.mark.disable_constraint(True)
+@pytest.mark.parametrize("model_name", ["geared_actuator"])
+@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.CG])
+@pytest.mark.parametrize("gs_integrator", [gs.integrator.Euler])
+def test_geared_actuator_force_range(gs_sim, mj_sim, tol):
+    (entity,) = gs_sim.entities
+    mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONSTRAINT
+
+    EXPECTED_LOWER = [
+        -100.0,
+        -100.0,
+        -150.0,
+        -40.0,
+        -100.0,
+        -50.0,
+        -40.0,
+        -30.0,
+        -30.0,
+        -50.0,
+        -20.0,
+        -15.0,
+        -12.0,
+        -15.0,
+    ]
+    EXPECTED_UPPER = [100.0, 150.0, 100.0, 20.0, 200.0, 100.0, 80.0, 40.0, -30.0, 50.0, 30.0, 10.0, 20.0, 15.0]
+    DAMPER_IDX = 13
+    BIASED_IDXS = [10, 11, 12]
+
+    # Measure MuJoCo's saturated joint torques in both directions at rest (and unit velocity for the damper)
+    mujoco.mj_resetData(mj_sim.model, mj_sim.data)
+    mj_sim.data.ctrl[:] = 1e6
+    mj_sim.data.qvel[DAMPER_IDX] = 1.0
+    mujoco.mj_forward(mj_sim.model, mj_sim.data)
+    qfrc_a = mj_sim.data.qfrc_actuator.copy()
+
+    mujoco.mj_resetData(mj_sim.model, mj_sim.data)
+    mj_sim.data.ctrl[:] = -1e6
+    mj_sim.data.ctrl[DAMPER_IDX] = 2.0
+    mj_sim.data.qvel[DAMPER_IDX] = -1.0
+    mujoco.mj_forward(mj_sim.model, mj_sim.data)
+    qfrc_b = mj_sim.data.qfrc_actuator.copy()
+
+    mj_lower = np.minimum(qfrc_a, qfrc_b)
+    mj_upper = np.maximum(qfrc_a, qfrc_b)
+    assert_allclose(mj_lower, EXPECTED_LOWER, tol=tol)
+    assert_allclose(mj_upper, EXPECTED_UPPER, tol=tol)
+
+    lower, upper = entity.get_dofs_force_range()
+    assert_allclose(lower, mj_lower, tol=tol)
+    assert_allclose(upper, mj_upper, tol=tol)
+
+    # Saturate force control in both directions and verify applied joint torques match MuJoCo
+    entity.control_dofs_force(-1e6)
+    gs_sim.scene.step()
+    assert_allclose(entity.get_dofs_control_force(), mj_lower, tol=tol)
+
+    entity.control_dofs_force(1e6)
+    gs_sim.scene.step()
+    assert_allclose(entity.get_dofs_control_force(), mj_upper, tol=tol)
+
+    # Verify biased actuators track linear targets below saturation and clamp at geared forcerange above saturation
+    for pos_ctrl, vel_ctrl, affine_ctrl in ((0.01, 0.1, 0.2), (0.5, -0.5, -0.5), (-0.5, 0.5, 0.5)):
+        gs_sim.scene.reset()
+        entity.control_dofs_position(pos_ctrl, dofs_idx_local=[BIASED_IDXS[0]])
+        entity.control_dofs_velocity(vel_ctrl, dofs_idx_local=[BIASED_IDXS[1]])
+        entity.control_dofs_position(affine_ctrl, dofs_idx_local=[BIASED_IDXS[2]])
+        gs_sim.scene.step()
+
+        mujoco.mj_resetData(mj_sim.model, mj_sim.data)
+        mj_sim.data.ctrl[BIASED_IDXS[0]] = pos_ctrl
+        mj_sim.data.ctrl[BIASED_IDXS[1]] = vel_ctrl
+        mj_sim.data.ctrl[BIASED_IDXS[2]] = affine_ctrl
+        mujoco.mj_forward(mj_sim.model, mj_sim.data)
+        assert_allclose(
+            entity.get_dofs_control_force(dofs_idx_local=BIASED_IDXS),
+            mj_sim.data.qfrc_actuator[BIASED_IDXS],
+            tol=tol,
+        )
 
 
 @pytest.mark.required

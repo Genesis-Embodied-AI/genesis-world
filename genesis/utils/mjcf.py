@@ -431,8 +431,9 @@ def parse_link(mj, i_l, scale):
         j_info["dofs_act_bias"] = np.zeros((n_dofs, 3), dtype=gs.np_float)
 
         # Every bound the file states on the actuator force of the joint applies, one after the other in the order
-        # MuJoCo clamps: a motor's control range through its gear, the actuator's own force range, and the joint-level
-        # 'actuatorfrcrange' clamping whatever drives the joint. They are collected here and composed below.
+        # MuJoCo clamps: a direct actuator's control range through its gain and gear, the actuator's own force range
+        # through its gear, and the joint-level 'actuatorfrcrange' clamping whatever drives the joint. They are
+        # collected here and composed below.
         force_ranges = []
         i_a = -1
         try:
@@ -466,25 +467,22 @@ def parse_link(mj, i_l, scale):
                 gs.logger.warning("(MJCF) Actuator transmission gear is only supported of 1DoF joints")
 
             gear = mj.actuator_gear[i_a, 0]
-
-            if biastype == mujoco.mjtBias.mjBIAS_NONE:
-                # Direct-drive (motor): force = gainprm[0] * ctrl
-                # FORCE mode handles this directly; store gainprm for model consistency.
-                j_info["dofs_act_gain"] = np.full(
-                    (n_dofs,), float(gear * mj.actuator_gainprm[i_a, 0] * scale**3), dtype=gs.np_float
-                )
-            else:
+            gain = mj.actuator_gainprm[i_a, 0]
+            j_info["dofs_act_gain"] = np.full((n_dofs,), float(gear * gain * scale**3), dtype=gs.np_float)
+            if biastype != mujoco.mjtBias.mjBIAS_NONE:
                 # General actuator: force = gainprm[0] * ctrl + biasprm[0] + biasprm[1] * pos + biasprm[2] * vel
-                gainprm = mj.actuator_gainprm[i_a]
                 biasprm = mj.actuator_biasprm[i_a]
-                j_info["dofs_act_gain"] = np.full((n_dofs,), float(gear * gainprm[0] * scale**3), dtype=gs.np_float)
                 j_info["dofs_act_bias"] = np.tile(gear * biasprm[:3] * scale**3, (n_dofs, 1)).astype(gs.np_float)
 
-            if mj.actuator_ctrllimited[i_a] and biastype == mujoco.mjtBias.mjBIAS_NONE:
-                # A negative gear swaps the bounds.
-                force_ranges.append(np.sort(gear * mj.actuator_ctrlrange[i_a]))
+            # A negative gear or gain swaps the bounds
+            if (
+                mj.actuator_ctrllimited[i_a]
+                and gaintype == mujoco.mjtGain.mjGAIN_FIXED
+                and biastype == mujoco.mjtBias.mjBIAS_NONE
+            ):
+                force_ranges.append(np.sort(gear * gain * mj.actuator_ctrlrange[i_a]))
             if mj.actuator_forcelimited[i_a]:
-                force_ranges.append(mj.actuator_forcerange[i_a])
+                force_ranges.append(np.sort(gear * mj.actuator_forcerange[i_a]))
         elif gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):
             gs.logger.debug(f"(MJCF) No actuator found for joint `{j_info['name']}`")
 
