@@ -1248,6 +1248,76 @@ def geared_actuator():
             },
         ),
         ("damper", "damper", {"gear": "5", "kv": "10", "ctrlrange": "0 2", "forcerange": "-3 3"}),
+        (
+            "int_actlim",
+            "general",
+            {
+                "dyntype": "integrator",
+                "gainprm": "10",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+                "actlimited": "true",
+                "actrange": "-5 5",
+            },
+        ),
+        (
+            "int_act_frc",
+            "general",
+            {
+                "gear": "2",
+                "dyntype": "integrator",
+                "gainprm": "10",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+                "actlimited": "true",
+                "actrange": "-5 5",
+                "forcerange": "-20 30",
+            },
+        ),
+        (
+            "int_unlim_frc",
+            "general",
+            {
+                "gear": "2",
+                "dyntype": "integrator",
+                "gainprm": "10",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+                "forcerange": "-20 30",
+            },
+        ),
+        (
+            "fltex_actlim",
+            "general",
+            {
+                "gear": "2",
+                "dyntype": "filterexact",
+                "dynprm": "0.05",
+                "gainprm": "10",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+                "actlimited": "true",
+                "actrange": "-0.3 0.4",
+            },
+        ),
+        (
+            "int_neg_gear",
+            "general",
+            {
+                "gear": "-3",
+                "dyntype": "integrator",
+                "gainprm": "10",
+                "ctrllimited": "true",
+                "ctrlrange": "-1 1",
+                "actlimited": "true",
+                "actrange": "-2 4",
+            },
+        ),
+        (
+            "int_unlim",
+            "general",
+            {"dyntype": "integrator", "gainprm": "10", "ctrllimited": "true", "ctrlrange": "-1 1"},
+        ),
     )
     for i, (name, tag, attrs) in enumerate(cases):
         body = ET.SubElement(worldbody, "body", name=f"link_{name}", pos=f"{i} 0 0")

@@ -431,9 +431,9 @@ def parse_link(mj, i_l, scale):
         j_info["dofs_act_bias"] = np.zeros((n_dofs, 3), dtype=gs.np_float)
 
         # Every bound the file states on the actuator force of the joint applies, one after the other in the order
-        # MuJoCo clamps: a direct actuator's control range through its gain and gear, the actuator's own force range
-        # through its gear, and the joint-level 'actuatorfrcrange' clamping whatever drives the joint. They are
-        # collected here and composed below.
+        # MuJoCo clamps: a direct actuator's control range (or activation range when stateful) through its gain and
+        # gear, the actuator's own force range through its gear, and the joint-level 'actuatorfrcrange' clamping
+        # whatever drives the joint. They are collected here and composed below.
         force_ranges = []
         i_a = -1
         try:
@@ -455,7 +455,8 @@ def parse_link(mj, i_l, scale):
             gs.logger.warning(f"(MJCF) Failed to parse actuator for joint `{j_info['name']}`.")
 
         if i_a >= 0:
-            if mj.actuator_dyntype[i_a] != mujoco.mjtDyn.mjDYN_NONE:
+            dyntype = mujoco.mjtDyn(mj.actuator_dyntype[i_a])
+            if dyntype != mujoco.mjtDyn.mjDYN_NONE:
                 gs.logger.warning("(MJCF) Actuator internal dynamics not supported")
             gaintype = mujoco.mjtGain(mj.actuator_gaintype[i_a])
             if gaintype != mujoco.mjtGain.mjGAIN_FIXED:
@@ -475,12 +476,11 @@ def parse_link(mj, i_l, scale):
                 j_info["dofs_act_bias"] = np.tile(gear * biasprm[:3] * scale**3, (n_dofs, 1)).astype(gs.np_float)
 
             # A negative gear or gain swaps the bounds
-            if (
-                mj.actuator_ctrllimited[i_a]
-                and gaintype == mujoco.mjtGain.mjGAIN_FIXED
-                and biastype == mujoco.mjtBias.mjBIAS_NONE
-            ):
-                force_ranges.append(np.sort(gear * gain * mj.actuator_ctrlrange[i_a]))
+            if gaintype == mujoco.mjtGain.mjGAIN_FIXED and biastype == mujoco.mjtBias.mjBIAS_NONE:
+                if dyntype == mujoco.mjtDyn.mjDYN_NONE and mj.actuator_ctrllimited[i_a]:
+                    force_ranges.append(np.sort(gear * gain * mj.actuator_ctrlrange[i_a]))
+                elif dyntype != mujoco.mjtDyn.mjDYN_NONE and mj.actuator_actlimited[i_a]:
+                    force_ranges.append(np.sort(gear * gain * mj.actuator_actrange[i_a]))
             if mj.actuator_forcelimited[i_a]:
                 force_ranges.append(np.sort(gear * mj.actuator_forcerange[i_a]))
         elif gs_type not in (gs.JOINT_TYPE.FIXED, gs.JOINT_TYPE.FREE):

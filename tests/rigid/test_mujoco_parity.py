@@ -455,15 +455,50 @@ def test_geared_actuator_force_range(gs_sim, mj_sim, tol):
         -15.0,
         -12.0,
         -15.0,
+        -50.0,
+        -40.0,
+        -40.0,
+        -6.0,
+        -120.0,
+        -np.inf,
     ]
-    EXPECTED_UPPER = [100.0, 150.0, 100.0, 20.0, 200.0, 100.0, 80.0, 40.0, -30.0, 50.0, 30.0, 10.0, 20.0, 15.0]
+    EXPECTED_UPPER = [
+        100.0,
+        150.0,
+        100.0,
+        20.0,
+        200.0,
+        100.0,
+        80.0,
+        40.0,
+        -30.0,
+        50.0,
+        30.0,
+        10.0,
+        20.0,
+        15.0,
+        50.0,
+        60.0,
+        60.0,
+        8.0,
+        60.0,
+        np.inf,
+    ]
     DAMPER_IDX = 13
     BIASED_IDXS = [10, 11, 12]
+    N_BOUNDED = 19
+    UNBOUNDED_IDX = 19
 
     # Measure MuJoCo's saturated joint torques in both directions at rest (and unit velocity for the damper)
     mujoco.mj_resetData(mj_sim.model, mj_sim.data)
     mj_sim.data.ctrl[:] = 1e6
     mj_sim.data.qvel[DAMPER_IDX] = 1.0
+    for i_a in range(mj_sim.model.nu):
+        act_adr = mj_sim.model.actuator_actadr[i_a]
+        if act_adr >= 0:
+            mj_sim.data.act[act_adr] = (
+                mj_sim.model.actuator_actrange[i_a, 1] if mj_sim.model.actuator_actlimited[i_a] else 1e6
+            )
     mujoco.mj_forward(mj_sim.model, mj_sim.data)
     qfrc_a = mj_sim.data.qfrc_actuator.copy()
 
@@ -471,26 +506,38 @@ def test_geared_actuator_force_range(gs_sim, mj_sim, tol):
     mj_sim.data.ctrl[:] = -1e6
     mj_sim.data.ctrl[DAMPER_IDX] = 2.0
     mj_sim.data.qvel[DAMPER_IDX] = -1.0
+    for i_a in range(mj_sim.model.nu):
+        act_adr = mj_sim.model.actuator_actadr[i_a]
+        if act_adr >= 0:
+            mj_sim.data.act[act_adr] = (
+                mj_sim.model.actuator_actrange[i_a, 0] if mj_sim.model.actuator_actlimited[i_a] else -1e6
+            )
     mujoco.mj_forward(mj_sim.model, mj_sim.data)
     qfrc_b = mj_sim.data.qfrc_actuator.copy()
 
     mj_lower = np.minimum(qfrc_a, qfrc_b)
     mj_upper = np.maximum(qfrc_a, qfrc_b)
-    assert_allclose(mj_lower, EXPECTED_LOWER, tol=tol)
-    assert_allclose(mj_upper, EXPECTED_UPPER, tol=tol)
+    assert_allclose(mj_lower[:N_BOUNDED], EXPECTED_LOWER[:N_BOUNDED], tol=tol)
+    assert_allclose(mj_upper[:N_BOUNDED], EXPECTED_UPPER[:N_BOUNDED], tol=tol)
 
     lower, upper = entity.get_dofs_force_range()
-    assert_allclose(lower, mj_lower, tol=tol)
-    assert_allclose(upper, mj_upper, tol=tol)
+    assert_allclose(lower[:N_BOUNDED], mj_lower[:N_BOUNDED], tol=tol)
+    assert_allclose(upper[:N_BOUNDED], mj_upper[:N_BOUNDED], tol=tol)
+    assert_equal(lower[UNBOUNDED_IDX], -np.inf)
+    assert_equal(upper[UNBOUNDED_IDX], np.inf)
 
     # Saturate force control in both directions and verify applied joint torques match MuJoCo
     entity.control_dofs_force(-1e6)
     gs_sim.scene.step()
-    assert_allclose(entity.get_dofs_control_force(), mj_lower, tol=tol)
+    ctrl_force_lo = entity.get_dofs_control_force()
+    assert_allclose(ctrl_force_lo[:N_BOUNDED], mj_lower[:N_BOUNDED], tol=tol)
+    assert_allclose(ctrl_force_lo[UNBOUNDED_IDX], -1e6, tol=tol)
 
     entity.control_dofs_force(1e6)
     gs_sim.scene.step()
-    assert_allclose(entity.get_dofs_control_force(), mj_upper, tol=tol)
+    ctrl_force_hi = entity.get_dofs_control_force()
+    assert_allclose(ctrl_force_hi[:N_BOUNDED], mj_upper[:N_BOUNDED], tol=tol)
+    assert_allclose(ctrl_force_hi[UNBOUNDED_IDX], 1e6, tol=tol)
 
     # Verify biased actuators track linear targets below saturation and clamp at geared forcerange above saturation
     for pos_ctrl, vel_ctrl, affine_ctrl in ((0.01, 0.1, 0.2), (0.5, -0.5, -0.5), (-0.5, 0.5, 0.5)):
