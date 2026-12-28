@@ -689,9 +689,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     @gs.assert_built
     @mutates
-    def set_particle_constraints(
-        self, particles_mask, link_idx: int, stiffness: float, *, particles_start: int = 0
-    ) -> None:
+    def set_particle_constraints(self, particles_mask, link_idx: int, stiffness, *, particles_start: int = 0) -> None:
         """
         Attach some particles to a rigid link with critically damped springs.
 
@@ -710,8 +708,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
             Boolean mask over consecutive particles of the solver, selecting those to attach.
         link_idx : int
             Global index of the rigid link.
-        stiffness : float
-            Stiffness (N/m) of the spring of each particle.
+        stiffness : float | array_like, shape ([n_envs,] n_particles)
+            Stiffness (N/m) of the spring of each particle of the mask, one value for all of them or one per particle.
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
@@ -722,7 +720,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start, dtype=torch.bool)
         particles_link_idx = torch.full(particles_mask.shape, -1, dtype=gs.tc_int, device=gs.device)
         particles_link_idx[particles_mask] = link_idx
-        particles_stiffness = torch.full((1, particles_mask.shape[1]), stiffness, dtype=gs.tc_float, device=gs.device)
+        particles_stiffness = broadcast_tensor(
+            stiffness, gs.tc_float, particles_mask.shape, ("envs_idx", "particles_idx")
+        ).contiguous()
         self._sim.coupler.attach_mpm_particles_to_link(
             particles_link_idx, particles_stiffness, particles_start=particles_start, is_two_way=False
         )

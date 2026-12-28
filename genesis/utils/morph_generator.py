@@ -68,7 +68,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     it with ``MPMEntity.attach``.
 
     The time and the memory grow with the volume of the boxes spanning the geoms over the cube of 'thickness'. A shell
-    too thin for the size of the links is refused, with the smallest thickness accepted.
+    too thin for the size of the links is refused, with a thickness that is accepted.
 
     Parameters
     ----------

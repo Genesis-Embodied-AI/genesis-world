@@ -371,6 +371,11 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     # The springs of the first block take the stiffness of the second one in the second environment alone
     block_mask = np.array([[False], [True], [False]]).repeat(blocks[0].n_particles, axis=1)
     blocks[0].set_particle_constraints(block_mask, late_box.links[0].idx, stiffness=blocks_stiffness[1])
+    # The springs of the two sides of the tilted block swap their stiffnesses in the last environment alone
+    tilted_mask = np.array([[False], [False], [True]]).repeat(tilted_block.n_particles, axis=1)
+    tilted_block.set_particle_constraints(
+        tilted_mask, late_box.links[0].idx, stiffness=np.where(tilted_soft_mask, *blocks_stiffness[::-1])
+    )
     spinner_block.set_velocity((SPINNER_BLOCK_VEL, 0.0, 0.0))
     slider.set_dofs_velocity(0.3)
     slider_block.set_velocity((0.0, 0.3, 0.0))
@@ -422,7 +427,9 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
 
     tilted_block_sag = tilted_block.init_particles[:, 2] - tensor_to_array(tilted_block.get_particles_pos())[..., 2]
     tilted_soft_sag = tilted_block_sag[:, tilted_soft_mask].mean(axis=-1)
-    assert (tilted_soft_sag > 1.2 * tilted_block_sag[:, ~tilted_soft_mask].mean(axis=-1)).all()
+    tilted_stiff_sag = tilted_block_sag[:, ~tilted_soft_mask].mean(axis=-1)
+    assert (tilted_soft_sag[:2] > 1.2 * tilted_stiff_sag[:2]).all()
+    assert tilted_stiff_sag[2] > 1.2 * tilted_soft_sag[2]
 
     # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
     # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)

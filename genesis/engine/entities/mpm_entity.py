@@ -164,8 +164,9 @@ class MPMEntity(ParticleEntity):
         particles_stiffness[:] = stiffness
         if not ((particles_stiffness > 0.0) & np.isfinite(particles_stiffness)).all():
             gs.raise_exception(f"The stiffness of the springs must be positive and finite, got {stiffness}.")
-        particles_idx, selection_idx = np.unique(particles_idx, return_index=True)
-        particles_stiffness = particles_stiffness[selection_idx]
+        # The last stiffness given to a repeated particle applies, as the later of two calls does
+        particles_idx, selection_idx = np.unique(particles_idx[::-1], return_index=True)
+        particles_stiffness = particles_stiffness[::-1][selection_idx]
 
         # Each particle goes to the link of the nearest collision geom, at the neutral configuration
         particles_pos = self._particles[particles_idx]
@@ -364,8 +365,8 @@ class MPMEntity(ParticleEntity):
             Boolean mask indicating which particles to constrain.
         link_idx : int
             Global index of the rigid link to attach particles to.
-        stiffness : float
-            Spring stiffness for the constraint.
+        stiffness : float | array_like, shape ([n_envs,] n_particles)
+            Stiffness (N/m) of the springs, one value for all of them or one per particle of the entity.
         """
         particles_mask = broadcast_tensor(
             particles_mask, torch.bool, (self._solver.n_envs_, self._n_particles), ("envs_idx", "particles_idx")
