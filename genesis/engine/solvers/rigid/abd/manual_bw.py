@@ -796,9 +796,6 @@ def kernel_manual_forward_dynamics_without_qacc_bw(
                 dyn_state.links.crb_pos.grad[i_l, i_b] = (
                     dyn_state.links.crb_pos.grad[i_l, i_b] + dyn_state.links.crb_pos.grad[i_pl, i_b]
                 )
-                dyn_state.links.crb_quat.grad[i_l, i_b] = (
-                    dyn_state.links.crb_quat.grad[i_l, i_b] + dyn_state.links.crb_quat.grad[i_pl, i_b]
-                )
                 dyn_state.links.cfrc_vel.grad[i_l, i_b] = (
                     dyn_state.links.cfrc_vel.grad[i_l, i_b] + dyn_state.links.cfrc_vel.grad[i_pl, i_b]
                 )
@@ -811,11 +808,9 @@ def kernel_manual_forward_dynamics_without_qacc_bw(
     for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
         cinr_inertial_grad = dyn_state.links.crb_inertial.grad[i_l, i_b]
         cinr_pos_grad = dyn_state.links.crb_pos.grad[i_l, i_b]
-        cinr_quat_grad = dyn_state.links.crb_quat.grad[i_l, i_b]
         cinr_mass_grad = dyn_state.links.crb_mass.grad[i_l, i_b]
         dyn_state.links.crb_inertial.grad[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
         dyn_state.links.crb_pos.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        dyn_state.links.crb_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
         dyn_state.links.crb_mass.grad[i_l, i_b] = 0.0
 
         cfrc_vel_grad = dyn_state.links.cfrc_vel.grad[i_l, i_b]
@@ -857,7 +852,6 @@ def kernel_manual_forward_dynamics_without_qacc_bw(
         dyn_state.links.cinr_pos.grad[i_l, i_b] = (
             dyn_state.links.cinr_pos.grad[i_l, i_b] + cinr_pos_grad + pos_grad1 + pos_grad2
         )
-        dyn_state.links.cinr_quat.grad[i_l, i_b] = dyn_state.links.cinr_quat.grad[i_l, i_b] + cinr_quat_grad
         dyn_state.links.cinr_mass.grad[i_l, i_b] = (
             dyn_state.links.cinr_mass.grad[i_l, i_b] + cinr_mass_grad + mass_grad1 + mass_grad2
         )
