@@ -577,7 +577,7 @@ def grad_free_with_hinge_ball_slide():
         arm = ET.SubElement(chassis, "body", name=name, pos=pos)
         ET.SubElement(arm, "joint", **joint_kwargs)
         ET.SubElement(arm, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
-        ET.SubElement(arm, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
+        ET.SubElement(arm, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02")
     return ET.tostring(mjcf, encoding="unicode")
 
 

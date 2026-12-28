@@ -2973,7 +2973,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return selected.clone() if copy and not any(isinstance(entry, torch.Tensor) for entry in mask) else selected
 
     def get_links_acc_ang(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = qd_to_torch(self.dyn_state.links.cacc_ang, envs_idx, links_idx, transpose=True, copy=copy)
+        tensor = self._read_data(self.dyn_state.links.cacc_ang, envs_idx, links_idx, copy=copy)
         return tensor if tensor is None or self.n_envs > 0 else tensor[0]
 
     def get_links_root_COM(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
@@ -2984,7 +2984,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         freely, the COM is that of the floating tree. For a tree attached to the world, it is the point the solver
         expresses the motion of the tree about, with no physical meaning of its own.
         """
-        tensor = qd_to_torch(self.dyn_state.links.root_COM, envs_idx, links_idx, transpose=True, copy=copy)
+        tensor = self._read_data(self.dyn_state.links.root_COM, envs_idx, links_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_links_COM(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
@@ -3024,9 +3024,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_geoms_pos(self, geoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        pos = qd_to_torch(self.dyn_state.geoms.pos, envs_idx, geoms_idx, transpose=True, copy=copy)
+        pos = self._read_data(self.dyn_state.geoms.pos, envs_idx, geoms_idx, copy=copy)
         if relative and self._geoms_offset_pos is not None:
-            quat = qd_to_torch(self.dyn_state.geoms.quat, envs_idx, geoms_idx, transpose=True)
+            quat = self._read_data(self.dyn_state.geoms.quat, envs_idx, geoms_idx)
             offset_pos = self._geoms_offset_pos if geoms_idx is None else self._geoms_offset_pos[geoms_idx]
             offset_quat = self._geoms_offset_quat if geoms_idx is None else self._geoms_offset_quat[geoms_idx]
             authored_pos = pos - _offset_world_shift(offset_pos, offset_quat, quat)
@@ -3034,7 +3034,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return pos[0] if self.n_envs == 0 else pos
 
     def get_geoms_quat(self, geoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        quat = qd_to_torch(self.dyn_state.geoms.quat, envs_idx, geoms_idx, transpose=True, copy=copy)
+        quat = self._read_data(self.dyn_state.geoms.quat, envs_idx, geoms_idx, copy=copy)
         if relative and self._geoms_offset_quat is not None:
             offset_quat = self._geoms_offset_quat if geoms_idx is None else self._geoms_offset_quat[geoms_idx]
             authored_quat = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
@@ -3250,17 +3250,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         # Spatial velocity and inertia are both referenced to the tree COM, so the quadratic form expands as
         # 0.5 * m * |v|^2 + v . (w x (m * c)) + 0.5 * w . (I * w), with `cinr_pos` holding the first moment m * c.
-        cd_ang = qd_to_torch(self.dyn_state.links.cd_ang, envs_idx, links_idx, transpose=True)
-        cd_vel = qd_to_torch(self.dyn_state.links.cd_vel, envs_idx, links_idx, transpose=True)
-        cinr_inertial = qd_to_torch(self.dyn_state.links.cinr_inertial, envs_idx, links_idx, transpose=True)
-        cinr_pos = qd_to_torch(self.dyn_state.links.cinr_pos, envs_idx, links_idx, transpose=True)
-        cinr_mass = qd_to_torch(self.dyn_state.links.cinr_mass, envs_idx, links_idx, transpose=True)
+        cd_ang = self._read_data(self.dyn_state.links.cd_ang, envs_idx, links_idx)
+        cd_vel = self._read_data(self.dyn_state.links.cd_vel, envs_idx, links_idx)
+        cinr_inertial = self._read_data(self.dyn_state.links.cinr_inertial, envs_idx, links_idx)
+        cinr_pos = self._read_data(self.dyn_state.links.cinr_pos, envs_idx, links_idx)
+        cinr_mass = self._read_data(self.dyn_state.links.cinr_mass, envs_idx, links_idx)
         translational_term = cinr_mass * torch.sum(cd_vel**2, dim=-1)
         coupling_term = torch.sum(cd_vel * torch.cross(cd_ang, cinr_pos, dim=-1), dim=-1)
         rotational_term = torch.sum(cd_ang * torch.matmul(cinr_inertial, cd_ang.unsqueeze(-1)).squeeze(-1), dim=-1)
         kinetic_energy = torch.sum(0.5 * (translational_term + rotational_term) + coupling_term, dim=-1)
 
-        dofs_vel = qd_to_torch(self.dyn_state.dofs.vel, envs_idx, dofs_idx, transpose=True)
+        dofs_vel = self._read_data(self.dyn_state.dofs.vel, envs_idx, dofs_idx)
         armature = self.get_dofs_armature(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
         kinetic_energy += 0.5 * torch.sum(armature * dofs_vel**2, dim=-1)
 
@@ -3313,7 +3313,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # orientation relative to its neutral one (see func_torque_and_passive_force). The orientation is recovered
         # from those angles rather than read from 'qpos', so that every term describes the state the other derived
         # quantities describe, which precedes the integration of the last step under MuJoCo compatibility.
-        dofs_deflection = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, transpose=True, copy=True)
+        dofs_deflection = self._read_data(self.dyn_state.dofs.pos, envs_idx, None, copy=True)
         # A free joint has no spring, whatever the stiffness of its dofs
         free_dofs_idx = [i_d for joint in self.joints if joint.type == gs.JOINT_TYPE.FREE for i_d in joint.dofs_idx]
         dofs_deflection[..., free_dofs_idx] = 0.0
