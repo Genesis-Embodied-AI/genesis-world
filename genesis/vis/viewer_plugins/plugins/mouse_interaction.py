@@ -15,7 +15,7 @@ from ..raycast import RaycasterViewerPlugin
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer.scene import Node
 
 
 # kg - lightest link a drag stays numerically stable on

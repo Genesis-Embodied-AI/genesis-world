@@ -15,7 +15,7 @@ from genesis.utils.geom import pixels_ray_cosine
 from genesis.utils.misc import BuildableMixin, tensor_to_array
 
 from .camera import Camera
-from .rasterizer_context import SEGMENTATION_LEVELS, SegmentationColorMap
+from .rasterizer.context import SEGMENTATION_LEVELS, SegmentationColorMap
 
 # Optional imports for platform-specific functionality
 try:

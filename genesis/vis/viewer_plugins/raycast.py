@@ -5,7 +5,6 @@ import numpy as np
 import torch
 
 import genesis as gs
-from genesis.ext.pyrender.camera import OrthographicCamera
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, with_lock
 from genesis.utils.raycast import Ray, RayHit
 from genesis.utils.raycast_qd import (
@@ -15,12 +14,13 @@ from genesis.utils.raycast_qd import (
     get_raycast_targets,
     kernel_cast_ray,
 )
+from genesis.vis.rasterizer.camera import OrthographicCamera
 
 from .base import ViewerPlugin
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer.scene import Node
 
 
 class Raycaster:

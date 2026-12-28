@@ -2,8 +2,8 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
-    from genesis.ext.pyrender.viewer import Viewer
+    from genesis.vis.rasterizer.scene import Node
+    from genesis.vis.rasterizer.viewer import Viewer
 
 
 EVENT_HANDLE_STATE = Literal[True] | None
@@ -21,7 +21,7 @@ class ViewerPlugin:
         self.scene: "Scene | None" = None
 
     def build(self, viewer: "Viewer", camera: "Node", scene: "Scene"):
-        """Build and initialize the plugin with pyrender viewer context."""
+        """Build and initialize the plugin with the viewer context."""
 
         self.viewer = viewer
         self.camera = camera

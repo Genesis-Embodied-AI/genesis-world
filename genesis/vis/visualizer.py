@@ -46,7 +46,7 @@ class Visualizer(BuildableMixin, RBC):
 
         # Rasterizer context is shared by viewer and rasterizer
         try:
-            from .rasterizer_context import RasterizerContext
+            from .rasterizer import RasterizerContext
             from .viewer import Viewer
 
         except Exception as e:
@@ -330,8 +330,8 @@ class Visualizer(BuildableMixin, RBC):
         if self._batch_renderer is not None or self._raytracer is not None:
             return False
         if self._viewer is not None:
-            assert self._viewer._pyrender_viewer is not None
-            return self._viewer._pyrender_viewer.is_software
+            assert self._viewer._window is not None
+            return self._viewer._window.is_software
         assert self._rasterizer is not None and self._rasterizer._renderer is not None
         return self._rasterizer._renderer.is_software
 

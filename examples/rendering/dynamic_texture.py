@@ -29,7 +29,7 @@ from genesis.vis.viewer_plugins import EVENT_HANDLE_STATE, EVENT_HANDLED, Raycas
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidVisGeom
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer.scene import Node
 
 TEXTURE_RESOLUTION = (256, 256)
 

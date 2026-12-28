@@ -32,16 +32,16 @@ dependencies = [
     "av",
     # Compresses the frames of trajectory files, fast enough for the writer thread to keep pace with stepping
     "zstandard",
-    # Used by `pyrender` to manage onscreen graphical windows
+    # Used by the rasterizer to manage onscreen graphical windows
     # * 2.1.8 breaks headless windowing, which is used in unit tests of the interactive viewer.
     # * 2.0.15 <= 2.1.8 breaks old-style option overwrite for string literal.
     # * 2.1.10 changes default DPI scaling behavior.
     "pyglet>=1.5,!=2.1.8",
-    # Used by `pyrender` to load fonts
+    # Used by the rasterizer to load fonts
     "freetype-py",
-    # Used by `pyrender` to write low-level OpenGL rendering pipeline
+    # Used by the rasterizer to write low-level OpenGL rendering pipeline
     "PyOpenGL>=3.1.4",
-    # Use by `pyrender` to compile low-level OpenGL rendering pipeline
+    # Used by the rasterizer to compile low-level OpenGL rendering pipeline
     "numba",
     # Use by `Mesh.remesh`, which is involve in `PBDTetEntity.sample`
     "pymeshlab",
@@ -141,9 +141,8 @@ include = ["genesis", "genesis.*"]
 [tool.setuptools.package-data]
 genesis = [
     "assets/*",
-    "ext/pyrender/LICENSE",
-    "ext/pyrender/fonts/*",
-    "ext/pyrender/shaders/*",
+    "vis/rasterizer/fonts/*",
+    "vis/rasterizer/shaders/*",
 ]
 
 [tool.ruff]

@@ -223,7 +223,7 @@ class InteractiveScene:
         scene = self._scene
         cam_pose = None
         plugins_to_reattach: list = []
-        pyrender_window = None
+        viewer_window = None
 
         if scene.viewer is not None:
             viewer = scene.viewer
@@ -233,7 +233,7 @@ class InteractiveScene:
             # Skip default plugins; the rebuilt viewer recreates them based on its ViewerOptions.
             plugins_to_reattach = [p for p in viewer.plugins if not isinstance(p, DefaultControlsPlugin)]
             # Preserve the live window/GL context so the rebuild does not close and reopen it.
-            pyrender_window = viewer._pyrender_viewer
+            viewer_window = viewer._window
 
         is_debug = scene.sim.render_context.debug
         is_link_frames_shown = scene.visualizer.link_frames
@@ -335,10 +335,10 @@ class InteractiveScene:
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
         # blocks on_draw so it never draws the scene while it is being torn down, rebuilt and re-pointed. No-op when
         # there is no window (headless) or the viewer runs on the main thread.
-        with pyrender_window.render_lock if pyrender_window is not None else contextlib.nullcontext():
-            if pyrender_window is not None:
+        with viewer_window.render_lock if viewer_window is not None else contextlib.nullcontext():
+            if viewer_window is not None:
                 # Detach so scene.destroy() does not close the preserved window.
-                scene.viewer._pyrender_viewer = None
+                scene.viewer._window = None
             # The data cached for the destroyed scene is kept until the rebuilt one owns what it uses again
             was_owned_cache_release_enabled = is_owned_cache_release_enabled()
             disable_owned_cache_release()
@@ -379,8 +379,8 @@ class InteractiveScene:
                 for sensor_opts in self._sensors_kwargs:
                     scene.add_sensor(sensor_opts)
                 # Hand the preserved window to the new viewer so build() reuses it instead of opening a new one.
-                if pyrender_window is not None and scene.viewer is not None:
-                    scene.viewer._pyrender_viewer = pyrender_window
+                if viewer_window is not None and scene.viewer is not None:
+                    scene.viewer._window = viewer_window
                 scene.build(**self._build_kwargs)
                 scene.sim.render_context.set_debug(is_debug)
                 scene.visualizer.set_link_frames(is_link_frames_shown)
