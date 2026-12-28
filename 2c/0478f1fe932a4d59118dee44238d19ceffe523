@@ -1,0 +1,19 @@
+tests/rigid/test_collision.py
+  s_23ced90819a1d1::t_6ab807e7427f43 2135-2136,2138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2c0478f1fe932a4d59118dee44238d19ceffe523",
+  "prompts": {},
+  "sessions": {
+    "s_23ced90819a1d1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "77ca73b0-d802-439e-b8c9-60731f18f3d8",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

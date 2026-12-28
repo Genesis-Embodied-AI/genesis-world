@@ -1,0 +1,43 @@
+genesis/vis/rasterizer_context.py
+  s_3bcc784db186a4::t_3a884f8087bdeb 29,1085
+genesis/ext/pyrender/__init__.py
+  s_3bcc784db186a4::t_3a884f8087bdeb 9
+genesis/ext/pyrender/shaders/mesh_depth.frag
+  s_3bcc784db186a4::t_fb0a6a05e5dad5 83-85,88,101-102
+  s_3bcc784db186a4::t_f6fd54931a32a2 3,5-6,103
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_f3e39bfffb274e 276,280,285,287,293-328,474-475,564
+  s_3bcc784db186a4::t_0c9d375a20e73c 14-23
+  s_3bcc784db186a4::t_e218535a735ad1 6,24,91,596-601
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_3a884f8087bdeb 30,33-39,44-45,258
+  s_3bcc784db186a4::t_c5ff5d3833f22a 31-32
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_f3e39bfffb274e 636
+  s_3bcc784db186a4::t_8d346ba1584583 97,109,610-613,622-623,633-635,857-858,903
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_3a884f8087bdeb 33,742,753,772-773,784,787,801
+  s_3bcc784db186a4::t_f3e39bfffb274e 144
+  s_3bcc784db186a4::t_14715bfb9ae94a 24,27,51-68,254-256,690,743,749-751,755,1815,1828-1829,1836-1837,1851
+genesis/ext/pyrender/light.py
+  s_3bcc784db186a4::t_3a884f8087bdeb 45-46,88,90-91,93-94,96,126,181
+  s_3bcc784db186a4::t_68bae7e60870cc 5,10,14,194,197,199,204-205
+genesis/options/lights.py
+  s_3bcc784db186a4::t_23c76c5a0aa29b 171-172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "65b5939145dcd87ec2e6e8415cdc884f1f0a4e61",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

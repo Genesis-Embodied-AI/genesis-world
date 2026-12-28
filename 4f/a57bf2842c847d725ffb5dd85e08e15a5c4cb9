@@ -1,0 +1,30 @@
+tests/rigid/test_serialization.py
+  s_144bd290bfc74a::t_8bd9dfe9dbedf0 18
+  s_144bd290bfc74a::t_dc33ea31d5ba30 20
+genesis/engine/light.py
+  s_144bd290bfc74a::t_dc33ea31d5ba30 12
+genesis/vis/batch_renderer.py
+  s_144bd290bfc74a::t_8bd9dfe9dbedf0 9
+genesis/engine/sensors/base_sensor.py
+  s_144bd290bfc74a::t_dc33ea31d5ba30 17
+genesis/engine/attachment.py
+  s_144bd290bfc74a::t_dc33ea31d5ba30 1-102
+genesis/engine/solvers/kinematic_solver.py
+  s_144bd290bfc74a::t_dc33ea31d5ba30 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "4fa57bf2842c847d725ffb5dd85e08e15a5c4cb9",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

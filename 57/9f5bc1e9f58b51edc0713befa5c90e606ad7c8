@@ -1,0 +1,21 @@
+genesis/utils/mesh.py
+  s_1b1e4ff109e2dc::t_35026f5aaaeea3 60,350-351,353,364,396-400,405-423,431-432,509-510,512,530,582,605-606,659-660,672-674,676-685,691
+tests/core/test_utils.py
+  s_1b1e4ff109e2dc::t_8070d1e457091c 707-719,721-728,731-732,734-735,737-739,742-744,746,748,752-759,761-782
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "579f5bc1e9f58b51edc0713befa5c90e606ad7c8",
+  "prompts": {},
+  "sessions": {
+    "s_1b1e4ff109e2dc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e62e868f-8230-4497-8643-4098c4d23bbb",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

@@ -1,0 +1,48 @@
+genesis/engine/render_context.py
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 1763-1764
+  s_3bcc784db186a4::t_2e0f9d2b50237f 893,895,1773-1774,1785-1788
+genesis/ext/pyrender/scene.py
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 78-80,292
+tests/rigid/test_serialization.py
+  s_3bcc784db186a4::t_54fb10c2b185e5 99-101,329,345
+genesis/vis/rasterizer_context.py
+  s_3bcc784db186a4::t_b663f2982a2e2d 1072-1073
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_b663f2982a2e2d 127,672-675,683-690,692,728,730,740-742,753
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 13
+genesis/engine/light.py
+  s_3bcc784db186a4::t_2e0f9d2b50237f 4,12,17-23,27-28,41-44,62-65,84-94,97-98,108,112-113,116-117,119-121,123-124,134-139,146-148,153-159,161-164,166-168,170-172,175,191,194-195,197-207,219-226,228-229,231-238,244-245,252-281,283-284,287-289,293-294,298,300-310,340,358-364,423,430-431,452-453,462,464-465,469-471,475,482,484,495,506-515,522-531,538-543,545-547,557,561-569,577-586,594-595,600,605-606,608-614,620-622,624
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 16,32-39,46-47,173-174,193,490-491
+  s_3bcc784db186a4::t_b663f2982a2e2d 169,176-177,290-292,347-351
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 648-654
+  s_3bcc784db186a4::t_b663f2982a2e2d 1117
+  s_3bcc784db186a4::t_2e0f9d2b50237f 283,647,1118-1122,1189,1903-1904,2016-2017
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_b663f2982a2e2d 85-88,405-408,421-424
+genesis/engine/sensors/camera.py
+  s_3bcc784db186a4::t_2e0f9d2b50237f 664-666
+genesis/engine/interactive_scene.py
+  s_3bcc784db186a4::t_b663f2982a2e2d 8-9,247-250,365-376,378-379,381-384
+genesis/options/vis.py
+  s_3bcc784db186a4::t_2e0f9d2b50237f 316-317
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_6dd18ef1b6e69f 2507,2568-2578,2580-2582,2589-2590,2598-2606,2608,2611,2613-2614,2616-2621,2632-2634,2637,2640,2651-2667,2671,2676-2678,2680-2681,2692-2701,2703,2706,2709-2716,2718
+  s_3bcc784db186a4::t_589723640e61d0 2579,2615,2628
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dbc13de0edd9ac93ef30ef995a34a55622c60469",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

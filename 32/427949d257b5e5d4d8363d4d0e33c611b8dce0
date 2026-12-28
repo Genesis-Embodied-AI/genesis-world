@@ -1,0 +1,21 @@
+AGENTS.md
+  s_e98b9e99afec9d::t_8da0c5a06a233e 160
+CODING_GUIDELINES.md
+  s_e98b9e99afec9d::t_c775bd4a71dd63 255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "32427949d257b5e5d4d8363d4d0e33c611b8dce0",
+  "prompts": {},
+  "sessions": {
+    "s_e98b9e99afec9d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd0069af-5cfa-4a32-b3b4-77f3692f0e25",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

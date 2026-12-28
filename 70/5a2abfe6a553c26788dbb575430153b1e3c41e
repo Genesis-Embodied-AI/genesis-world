@@ -1,0 +1,48 @@
+genesis/engine/scene.py
+  s_144bd290bfc74a::t_382f4c90c471f9 654-655,1176-1177,2332
+genesis/engine/sensors/camera.py
+  s_144bd290bfc74a::t_382f4c90c471f9 273
+genesis/ext/pyrender/jit_render.py
+  s_144bd290bfc74a::t_622c72201b93de 220-221,225-226,237,651,676,679-681,688,699-702,728,734-735,747,1831-1832,1847-1848
+  s_144bd290bfc74a::t_382f4c90c471f9 668,670,752-753,768
+genesis/ext/pyrender/scene.py
+  s_144bd290bfc74a::t_382f4c90c471f9 291
+tests/core/test_misc.py
+  s_144bd290bfc74a::t_622c72201b93de 330-332
+tests/rendering/test_offscreen.py
+  s_144bd290bfc74a::t_0b5bfe02d5306b 2680,2683,2685
+  s_144bd290bfc74a::t_622c72201b93de 2460,2492,2600-2655,2657,2659,2661-2671,2674-2675,2677,2679,2681-2682,2684,2686-2687,2930
+tests/sensors/test_camera.py
+  s_144bd290bfc74a::t_65282d6835676a 440,496-502
+  s_144bd290bfc74a::t_2c9701a744ea05 503
+genesis/engine/light.py
+  s_144bd290bfc74a::t_382f4c90c471f9 131-132,140,191-194,266,276,278-279,283,286,292-293,302,319-320,378,398-401,406,425,446,467-468,492-494,510,633,635-644
+  s_144bd290bfc74a::t_622c72201b93de 60-61,69-71,501-503,507
+genesis/vis/batch_renderer.py
+  s_144bd290bfc74a::t_622c72201b93de 466-467
+genesis/engine/interactive_scene.py
+  s_144bd290bfc74a::t_382f4c90c471f9 245-249
+genesis/engine/sensors/raycaster.py
+  s_144bd290bfc74a::t_382f4c90c471f9 315
+examples/rendering/attached_lights.py
+  s_144bd290bfc74a::t_382f4c90c471f9 125
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_144bd290bfc74a::t_382f4c90c471f9 23,38-45
+  s_144bd290bfc74a::t_7f7f527fbed83e 46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "705a2abfe6a553c26788dbb575430153b1e3c41e",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

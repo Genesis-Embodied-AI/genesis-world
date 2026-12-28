@@ -1,0 +1,50 @@
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_16b2411f541952 2733-2734,2767-2769,2771-2774,2777-2789,2791-2792,2794,2816-2817,2819
+  s_3bcc784db186a4::t_97288bce166d0d 2441,2624,2638,2655
+  s_3bcc784db186a4::t_f609043a818322 2766,2770,2810-2811,2818,2820
+  s_3bcc784db186a4::t_1deed8ffd97907 2790
+genesis/options/vis.py
+  s_3bcc784db186a4::t_1deed8ffd97907 315-316
+  s_3bcc784db186a4::t_875fd52584ffd6 317-319
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_da35d9e55b8713 151,183-184
+genesis/ext/pyrender/shaders/mesh_depth.vert
+  s_3bcc784db186a4::t_5ff9da8bf1f3ab 8-9,11-15,28-39,41,52,54-90
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_8fc9e096cc11dc 1648
+  s_3bcc784db186a4::t_6fcb9bfc6c27f8 1217,1479-1480,1495-1497,1517-1518,1533-1535,1545-1547,1561-1564,1628-1647,1863-1867,1878-1880,1894-1896,1906-1908
+  s_3bcc784db186a4::t_4fa603a4bf5cc9 55-56
+  s_3bcc784db186a4::t_da35d9e55b8713 144,149-150,179-180,191,226,236,260-261,447,453-454,533-551,686-688,704-714,717-723,752-763,766-770,773,779-780,784,808,1157,1314,1801-1802
+  s_3bcc784db186a4::t_875fd52584ffd6 701-703,775-777
+genesis/engine/scene.py
+  s_3bcc784db186a4::t_1deed8ffd97907 650-652
+genesis/ext/pyrender/shaders/point_shadow.geom
+  s_3bcc784db186a4::t_f609043a818322 58-61
+  s_3bcc784db186a4::t_5ff9da8bf1f3ab 16-19,23-24,26-29,52-56
+  s_3bcc784db186a4::t_bd20db280a5cb4 30-41,43,57
+genesis/ext/pyrender/shaders/mesh.frag
+  s_3bcc784db186a4::t_875fd52584ffd6 99-104,283-284,357,404-405
+  s_3bcc784db186a4::t_5ff9da8bf1f3ab 11-12,107,268-270,275-276,282,285-287,289-304,306,344-345,351-352,355-356,358-360,362-363,373,375-376,383,386,388,392-395,406-408,417,420-423,433-435,437,442-449,559,563,570,575-580,582-585,596,618,670,675-677,689-690,698-699,704-706
+  s_3bcc784db186a4::t_4fa603a4bf5cc9 418-419
+  s_3bcc784db186a4::t_dcf4a18597d9c0 97-98
+genesis/ext/pyrender/renderer.py
+  s_3bcc784db186a4::t_da35d9e55b8713 814,817-818
+genesis/ext/pyrender/numba_gl_wrapper.py
+  s_3bcc784db186a4::t_da35d9e55b8713 74
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "77b4fd7a496aba13cb5491004db5c78c13274957",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

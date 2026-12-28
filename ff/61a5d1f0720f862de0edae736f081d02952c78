@@ -1,0 +1,32 @@
+genesis/engine/scene.py
+  s_144bd290bfc74a::t_a1c4b3089f9890 1115
+tests/core/test_misc.py
+  s_144bd290bfc74a::t_9c67f1d7e428cd 332-334
+genesis/engine/sensors/base_sensor.py
+  s_144bd290bfc74a::t_a1c4b3089f9890 857
+genesis/engine/interactive_scene.py
+  s_144bd290bfc74a::t_a1c4b3089f9890 370
+  s_144bd290bfc74a::t_0437fd21dc1432 366,371,379
+  s_144bd290bfc74a::t_a9a14b80737c9f 8
+  s_144bd290bfc74a::t_54d6970b08191a 372-376
+genesis/engine/light.py
+  s_144bd290bfc74a::t_a1c4b3089f9890 12,36-37,482
+genesis/vis/batch_renderer.py
+  s_144bd290bfc74a::t_9c67f1d7e428cd 2,20-22,288
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ff61a5d1f0720f862de0edae736f081d02952c78",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

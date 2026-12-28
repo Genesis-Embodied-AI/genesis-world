@@ -1,0 +1,27 @@
+tests/rendering/test_offscreen.py
+  s_3bcc784db186a4::t_9a6e9ad05c7e63 2915-2921
+genesis/ext/pyrender/light.py
+  s_3bcc784db186a4::t_90c0d5de15951d 197-200,202-203
+genesis/ext/pyrender/jit_render.py
+  s_3bcc784db186a4::t_5efd01c6dee10b 52-54
+  s_3bcc784db186a4::t_39551cc07cd5c8 739-741
+  s_3bcc784db186a4::t_90c0d5de15951d 51,55,742-750
+genesis/ext/pyrender/constants.py
+  s_3bcc784db186a4::t_304facfea35c43 30-31,33-35,38
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8aa8efd6b6d689bb50375cabb6c2249eef0da575",
+  "prompts": {},
+  "sessions": {
+    "s_3bcc784db186a4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "831b8b14-b41c-45f7-9ab3-c35d1e7ce18e",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

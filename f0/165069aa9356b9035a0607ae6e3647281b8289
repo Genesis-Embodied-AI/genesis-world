@@ -1,0 +1,43 @@
+genesis/ext/pyrender/renderer.py
+  s_144bd290bfc74a::t_9920324ad8da6e 67,605-607,609,612,617,627,629
+  s_144bd290bfc74a::t_bb52f45ef37c2a 820,851,853,855-857
+tests/rendering/test_offscreen.py
+  s_144bd290bfc74a::t_745eab3c372daf 3124
+  s_144bd290bfc74a::t_6ce0966d97da56 3133-3134,3143-3145
+  s_144bd290bfc74a::t_a50dc257b4e205 2908,2912,3153-3154,3164,3193,3195-3217,3226-3227,3229,3234,3237-3242
+  s_144bd290bfc74a::t_b47ec14b9d9e89 3087-3098,3104,3112-3117,3120,3126-3127,3132,3137-3139,3141-3142,3146
+  s_144bd290bfc74a::t_7f16792f6c89a7 3151-3152
+genesis/ext/pyrender/jit_render.py
+  s_144bd290bfc74a::t_8f931f8a7276a2 698
+  s_144bd290bfc74a::t_a33fd901be1026 1068,1661,1663
+genesis/ext/pyrender/shaders/mesh_depth.vert
+  s_144bd290bfc74a::t_bb52f45ef37c2a 54
+genesis/ext/pyrender/shaders/mesh.frag
+  s_144bd290bfc74a::t_9920324ad8da6e 397-399,406,414,417-419,429,436-438
+  s_144bd290bfc74a::t_3514d0cc88c6d9 489-490,530,540-542,544,547,580-582,588-592,599-602,605-608,610-611,614,616-620,624-635,639,644
+  s_144bd290bfc74a::t_064d59dd0d63a6 604
+  s_144bd290bfc74a::t_6ce0966d97da56 401-405,407,448-450,459-460,464-470,473-478,482-483,485
+  s_144bd290bfc74a::t_8dba2f40957205 638
+  s_144bd290bfc74a::t_8f931f8a7276a2 345-346,351,430-431,528-529,550-555
+  s_144bd290bfc74a::t_55c37b9d1b44ae 327,341,344,347-350,352-353,357-358,376,382,384,408-413,415-416,432-435,439-443,479-481,484,486-488,548-549,558-559,562-567,603,640-643,646-651,861-862
+genesis/ext/pyrender/shaders/mesh_depth.frag
+  s_144bd290bfc74a::t_9920324ad8da6e 4-6,90
+tests/snapshots.lock
+  s_144bd290bfc74a::t_7bf70b8004f42a 40-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f0165069aa9356b9035a0607ae6e3647281b8289",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

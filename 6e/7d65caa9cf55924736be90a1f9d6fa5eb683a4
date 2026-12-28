@@ -1,0 +1,42 @@
+genesis/engine/sensors/base_sensor.py
+  s_4b12fa100f1679::t_cfc7753b31c039 294,1989,2099-2100
+genesis/engine/sensors/probe.py
+  s_4b12fa100f1679::t_ebf12238edcdeb 387
+tests/sensors/test_camera.py
+  s_4b12fa100f1679::t_428df9a29f97d2 481-493,514-515
+  s_4b12fa100f1679::t_cfc7753b31c039 99,105,187
+genesis/engine/sensors/camera.py
+  s_4b12fa100f1679::t_cfc7753b31c039 124-130
+tests/sensors/test_raycaster.py
+  s_4b12fa100f1679::t_cfc7753b31c039 310-339,1027,1033
+genesis/engine/scene.py
+  s_4b12fa100f1679::t_cfc7753b31c039 759-760
+genesis/options/sensors/tactile.py
+  s_4b12fa100f1679::t_3a020f944580bf 446-448,524
+  s_4b12fa100f1679::t_0812583ac38a1a 586
+  s_4b12fa100f1679::t_ee8072e4b4ae11 525-528,581-585,587
+  s_4b12fa100f1679::t_cfc7753b31c039 180-182,216-217
+genesis/options/sensors/camera.py
+  s_4b12fa100f1679::t_3a020f944580bf 172-173,178
+tests/sensors/test_api.py
+  s_4b12fa100f1679::t_cfc7753b31c039 758-761,784-785,812-818
+  s_4b12fa100f1679::t_ee8072e4b4ae11 819-822
+examples/sensors/tactile_sandbox.py
+  s_4b12fa100f1679::t_ee8072e4b4ae11 56-58,65-67
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6e7d65caa9cf55924736be90a1f9d6fa5eb683a4",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

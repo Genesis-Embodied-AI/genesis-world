@@ -1,0 +1,56 @@
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_171be664603271::t_c5daaf83e87268 30-32
+examples/rigid/terrain_height_field.py
+  s_171be664603271::t_7a1dbdcd724f01 33-34,38-40,45-49
+genesis/engine/solvers/rigid/collider/collider.py
+  s_171be664603271::t_7a1dbdcd724f01 446
+  s_171be664603271::t_c5daaf83e87268 472
+genesis/utils/terrain.py
+  s_171be664603271::t_f9711fc7c639af 103,108,114,117-118,130,135,154,196,204,252,291,332,341,368
+  s_171be664603271::t_c55c57e59347a8 436-437
+  s_171be664603271::t_7a1dbdcd724f01 232
+examples/rigid/terrain_subterrain.py
+  s_171be664603271::t_7a1dbdcd724f01 34,36-41,54-56
+genesis/options/terrain.py
+  s_171be664603271::t_7a1dbdcd724f01 152,228
+  s_171be664603271::t_5809fff8b63828 134,296
+tests/rigid/test_serialization.py
+  s_171be664603271::t_c5daaf83e87268 467
+genesis/engine/entities/rigid_entity/description.py
+  s_171be664603271::t_1381e02834f769 2083-2084
+  s_171be664603271::t_c5daaf83e87268 2082,2088,2091,2093
+genesis/options/morphs.py
+  s_171be664603271::t_f6578e18cb1ecd 1480,1493,1527,1530-1531,1604-1605
+genesis/engine/solvers/rigid/collider/data.py
+  s_171be664603271::t_c5daaf83e87268 480
+tests/rigid/test_terrain.py
+  s_171be664603271::t_59ab88152fca23 158,317
+examples/rigid/terrain_from_mesh.py
+  s_171be664603271::t_7a1dbdcd724f01 40-42
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_cc6327894a525b::t_b6abea45eb07a6 46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "fc78615ae5aa70ea44d711c13cd1a1424c62d119",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_cc6327894a525b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0186bbe9-00e7-4d33-99cd-a14cc77007a5",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}

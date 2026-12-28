@@ -1,0 +1,30 @@
+genesis/vis/batch_renderer.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 333-334,349,351-352,354-357
+genesis/engine/light.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 59,100-103,105-106,135,302-303,312-313,336,353,355,368,371-372,374,392,394,411,413,436-437,461-464
+  s_144bd290bfc74a::t_8ba803d6aecfe6 465,596
+tests/rendering/test_offscreen.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 2513-2525,2739,2970-2971,2982-2983
+genesis/engine/scene.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 284,646-648,653
+tests/rigid/test_serialization.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 83-85,107-110,112,115-116,391,393,398-399
+tests/core/test_misc.py
+  s_144bd290bfc74a::t_019bea2b4f5ba4 135,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e98e56f0c6d12f7b882feac93f353bb241aa0a09",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
