@@ -805,7 +805,7 @@ class Renderer:
 
         return program
 
-    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots):
+    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots, has_transparent_caster):
         vertex_shader = None
         fragment_shader = None
         geometry_shader = None
@@ -902,6 +902,9 @@ class Renderer:
             defines["POINT_LIGHT_SHADOWS"] = 1
             if n_shadow_slots[LIGHT_KIND_AREA] > 0:
                 defines["AREA_LIGHT_SHADOWS"] = 1
+                # The transmittance maps are blank otherwise, and an area light reads them many times per pixel
+                if has_transparent_caster:
+                    defines["HAS_TRANSPARENT_CASTER"] = 1
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),

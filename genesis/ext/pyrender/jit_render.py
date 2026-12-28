@@ -1062,10 +1062,11 @@ class JITRenderer:
             self.n_indices[is_culled] = n_indices_culled
 
     def load_programs(self, renderer, flags, program_flags):
-        """Return the programs of a pass, resolved once per set of flags and per size of the arrays of shadow maps."""
+        """Return the programs of a pass, resolved once per set of flags and per set of shadows to draw."""
         # The arrays of shadow maps that a program declares follow the shadow slots of the lights (see 'set_light')
         n_shadow_slots = tuple(self.n_shadow_slots.tolist())
-        programs_key = (flags, program_flags, n_shadow_slots)
+        has_transparent_caster = bool(self.is_transparent.any())
+        programs_key = (flags, program_flags, n_shadow_slots, has_transparent_caster)
         if programs_key not in self.programs:
             program_ids = np.zeros_like(self.vao_id)
             uniforms_loc = np.zeros((len(self.vao_id), len(UNIFORMS_NAME)), np.int32)
@@ -1078,7 +1079,9 @@ class JITRenderer:
                 # A single floor mirrors the scene, the one the reflection is set up for (see 'reflection_mat')
                 if not self.is_reflective_floor[i]:
                     prim_flags &= ~RenderFlags.REFLECTIVE_FLOOR
-                program = renderer._get_primitive_program(primitive, prim_flags, program_flags, n_shadow_slots)
+                program = renderer._get_primitive_program(
+                    primitive, prim_flags, program_flags, n_shadow_slots, has_transparent_caster
+                )
                 program_ids[i] = program._program_id
                 uniforms_loc[i] = program.uniforms_loc
             self.programs[programs_key] = PassPrograms(program_ids, uniforms_loc)

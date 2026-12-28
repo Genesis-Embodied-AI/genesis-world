@@ -516,12 +516,15 @@ vec2 occluder_shares(
     if (encoded_depth(plane.w * max(dot(plane.xyz, center_ray), 0.0)) > depth) {
         shares.x = min(depth / (1.0 - depth) / dist, 1.0);
     }
+    transmitted = vec3(1.0);
+#ifdef HAS_TRANSPARENT_CASTER
     texel_ray(ray, tile, float(textureSize(transmittance_map, 0).x), center_ray, coords);
     vec4 transmittance = texture(transmittance_map, coords);
     if (-TRANSMITTANCE_BIAS * plane.w * max(dot(plane.xyz, center_ray), 0.0) > transmittance.a) {
         shares.y = min(-1.0 / (transmittance.a * dist), 1.0);
     }
     transmitted = transmittance.rgb;
+#endif
     return shares;
 }
 
