@@ -266,7 +266,7 @@ class Tracker:
         outside a step, such as a setter or a restore, changed the geometry since. The tracker is left as it is.
         """
         log, seen_clock = self._log, self._seen_clock
-        if log._get_moved_items is None or seen_clock < 0 or log._versions[StateChange.GEOMETRY] > seen_clock:
+        if log._get_moved_items is None or log._versions[StateChange.GEOMETRY] > seen_clock:
             return None
         return log._get_moved_items(seen_clock)
 

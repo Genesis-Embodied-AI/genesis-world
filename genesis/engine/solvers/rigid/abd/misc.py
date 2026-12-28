@@ -294,7 +294,6 @@ def func_hibernate_link(
 def func_hibernate_island_if_settled(
     i_island: int,
     i_b: int,
-    clock: int,
     dyn_state: DynState,
     island_state: IslandState,
     dyn_info: DynInfo,
@@ -326,7 +325,7 @@ def func_hibernate_island_if_settled(
                 i_l = island_state.links_idx[i_l_start + i_l_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
                 island_state.hibernated_next_link_idx[i_l_prev, i_b] = i_l
-                island_state.links_sleep_clock[i_l, i_b] = clock
+                island_state.links_sleep_clock[i_l, i_b] = island_state.clock[None]
                 i_l_prev = i_l
             # The island lists its trees in ascending order of their first dof, and an entity holds a range of dofs, so
             # the links of an entity come one after the other: its flag is derived once, at the first of them

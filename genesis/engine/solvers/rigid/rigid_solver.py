@@ -644,7 +644,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
             links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
-            links_is_fixed = torch.tensor([link.is_fixed for link in self.links], dtype=torch.bool, device=gs.device)
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
                 qs_link_idx = np.repeat(joints_link_idx, [joint.n_qs for joint in self.joints])
@@ -704,12 +703,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
 
             def get_moved_links(clock: int) -> torch.Tensor:
-                """Return whether each link may have moved since the given clock."""
+                """Return whether the substeps run since the given clock may have moved each link."""
                 # A link counts as moving in the substep it falls asleep, since under MuJoCo compatibility this substep
                 # still brings its pose to the configuration the previous one integrated.
                 is_moved = qd_to_torch(solver.dyn_state.links.is_hibernated, transpose=True) == 0
                 is_moved |= qd_to_torch(solver.island_state.links_sleep_clock, transpose=True) >= clock
-                is_moved &= ~links_is_fixed
+                is_moved &= qd_to_torch(solver.dyn_info.links.is_fixed, transpose=True) == 0
                 return is_moved
 
             self.changelog.register_moved_items(get_moved_links)
@@ -1715,10 +1714,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_config,
                     constraint_solver._n_iterations,
                 )
-            # A constant without hibernation, since a kernel relaunches faster with the arguments of its last launch
-            clock = self.changelog.clock if self._use_hibernation else 0
+            if self._use_hibernation:
+                # Written ahead rather than passed to the kernel below, since a kernel taking many arguments relaunches
+                # faster with those of its last launch
+                kernel_set_clock(self.changelog.clock, self.island_state.clock)
             kernel_substep_post(
-                clock,
                 self.dyn_state,
                 self.island_state,
                 collider.collider_state,
@@ -3798,9 +3798,14 @@ def kernel_substep_inequality(
     func_add_inequality_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
+@qd.kernel(fastcache=True)
+def kernel_set_clock(clock: int, island_clock: qd.Tensor):
+    for _ in range(1):
+        island_clock[None] = clock
+
+
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_post(
-    clock: int,
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
@@ -3828,7 +3833,7 @@ def kernel_substep_post(
             for i_b in range(island_state.n_islands.shape[0]):
                 for i_island in range(island_state.n_islands[i_b]):
                     func_hibernate_island_if_settled(
-                        i_island, i_b, clock, dyn_state, island_state, dyn_info, rigid_info, rigid_config
+                        i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
                     )
     func_step_2(dyn_state, dyn_info, rigid_info, rigid_config, errno)
 
