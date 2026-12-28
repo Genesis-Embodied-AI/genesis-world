@@ -1,0 +1,23 @@
+tests/rigid/test_islands.py
+  s_144bd290bfc74a::t_e04ef72f9e9027 1342-1348
+genesis/engine/solvers/rigid/rigid_solver.py
+  s_144bd290bfc74a::t_4bc5f7d559b17a 1742-1746
+  s_144bd290bfc74a::t_afafa2e55b9c46 350,352,710,1740-1741,1750-1751,2730,2753,2774,2797
+  s_144bd290bfc74a::t_7b865297164dc5 709
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ee9f190b55fe66589b87ff2b97a6d9e2783630dc",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
