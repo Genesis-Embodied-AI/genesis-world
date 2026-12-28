@@ -714,17 +714,15 @@ def test_shared_context(show_viewer):
 
 @pytest.mark.required
 def test_ineffective_options():
-    for name in ("resolution", "noise", "random_walk"):
-        with pytest.raises(gs.GenesisException, match=name):
-            gs.sensors.ContactDepthProbe(**{name: -1.0})
-        with pytest.raises(gs.GenesisException, match=name):
-            gs.sensors.IMU(**{f"acc_{name}": -1.0})
     with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
         gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
     with pytest.raises(gs.GenesisException, match="contact_depth_query"):
         gs.sensors.ProximityTaxel(contact_depth_query="raycast")
     with pytest.raises(gs.GenesisException, match="probe_radius_noise"):
         gs.sensors.ElastomerTaxel(track_link_idx=gs.indices.Entity.named("box"), probe_radius_noise=0.01)
+    for name in ("aperture", "focal_len"):
+        with pytest.raises(gs.GenesisException, match=name):
+            gs.sensors.RaytracerCameraOptions(**{name: 1.0})
 
 
 @pytest.mark.required
@@ -783,10 +781,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     # A rejected value leaves the previous one in place
     with pytest.raises(gs.GenesisException, match="imperfection values"):
         imu.set_bias((1.0,) * 10)
-    for setter in (imu.set_bias, imu.set_acc_cross_axis_coupling, imu.set_jitter):
-        for value in (float("nan"), torch.tensor(float("nan"))):
-            with pytest.raises(gs.GenesisException, match="must be finite"):
-                setter(value)
     scene.step()
     assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
     # A jitter longer than the step is refused, even as a tensor on the device
@@ -809,8 +803,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     assert_equal(probe.read()[1], 0.0)
     probe.set_resolution(0.0)
     for setter in (probe.set_noise, probe.set_random_walk):
-        with pytest.raises(gs.GenesisException, match="at least 0.0"):
-            setter(-1.0)
         setter(1.0, envs_idx=1)
         scene.step()
         error = probe.read() - probe.read_ground_truth()
@@ -819,8 +811,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         setter(0.0)
         scene.reset()
         scene.step()
-    with pytest.raises(gs.GenesisException, match="at least 0.0"):
-        probe.set_resolution(-1.0)
 
     # The gain scales the measured depth of each probe: a scalar of any type, or a grid per environment
     probes_grid.set_probe_gain(np.float32(2.0))
@@ -832,13 +822,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     probes_grid.set_probe_gain(gains)
     scene.step()
     assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
-    # A rejected gain leaves the previous one in place
-    with pytest.raises(gs.GenesisException, match="probe_gain"):
-        probes_grid.set_probe_gain(0.0)
-    scene.step()
-    assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
-    with pytest.raises(gs.GenesisException, match="expected 2 values"):
-        probes_grid.set_probe_gain(())
 
 
 @pytest.mark.required

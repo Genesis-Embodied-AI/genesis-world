@@ -706,7 +706,7 @@ def test_raytracer_thin_lens(show_viewer):
         intensity=1.0,
     )
     sensors = []
-    for model, focal_len in (("pinhole", 0.05), ("thinlens", 0.05), ("thinlens", 0.3)):
+    for model, aperture, focal_len in (("pinhole", None, None), ("thinlens", 2.0, 0.05), ("thinlens", 2.0, 0.3)):
         sensor = scene.add_sensor(
             gs.sensors.RaytracerCameraOptions(
                 res=(320, 240),
@@ -716,7 +716,7 @@ def test_raytracer_thin_lens(show_viewer):
                 model=model,
                 spp=64,
                 denoise=False,
-                aperture=2.0,
+                aperture=aperture,
                 focal_len=focal_len,
                 focus_dist=np.linalg.norm(np.subtract(CAMERA_LOOKAT, CAMERA_POS)),
             )

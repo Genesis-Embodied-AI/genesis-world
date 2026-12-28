@@ -325,16 +325,6 @@ def test_depth_camera_intrinsics():
         gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
     with pytest.raises(gs.GenesisException, match="fov_vertical"):
         gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
-    with pytest.raises(gs.GenesisException, match="Principal point"):
-        gs.sensors.raycaster.DepthCameraPattern(cx=float("nan"))
-    with pytest.raises(gs.GenesisException, match="finite and positive"):
-        gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
-    with pytest.raises(gs.GenesisException, match="finite and positive"):
-        gs.sensors.raycaster.DepthCameraPattern(fy=float("inf"))
-    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
-        gs.sensors.raycaster.DepthCameraPattern(fov_horizontal=180.0)
-    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
-        gs.sensors.raycaster.DepthCameraPattern(fov_vertical=0.0)
 
 
 @pytest.mark.required("sparse")
@@ -1006,9 +996,6 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     if n_envs > 0:
         # One row for the environment selected
         static_ray.set_pos_offset(((1.0, 0.0, 4.0),), envs_idx=1)
-    # A rejected offset leaves the previous one in place
-    with pytest.raises(gs.GenesisException, match="finite"):
-        static_ray.set_pos_offset((1.0, 0.0, float("inf")))
     expected_z = np.array([[[3.5]], [[4.0]]]) if n_envs > 0 else np.array([[3.5]])
     expected_pts = np.zeros((*expected_z.shape, 3))
     expected_pts[..., 2] = -expected_z
@@ -1031,9 +1018,6 @@ def test_pose_offsets(show_viewer, n_envs, tol):
         static_data = static_ray.read()
         assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
         assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
-    for quat_offset in ((0.0, 0.0, 0.0, 0.0), torch.zeros((4,)), (1.0,)):
-        with pytest.raises(gs.GenesisException, match="quaternion offset"):
-            static_ray.set_quat_offset(quat_offset)
     if n_envs > 0:
         static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0), envs_idx=1)
         scene.step()

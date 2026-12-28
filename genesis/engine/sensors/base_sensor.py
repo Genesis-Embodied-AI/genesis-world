@@ -285,8 +285,8 @@ def sanitize_sensor_value(
     """
     Return a value given to a setter in a form ready to be written, once checked to be finite and within its bound.
 
-    A Python scalar is returned as it is and a sequence as a new array. A tensor is returned as it is too, unchecked if it is
-    not in host memory, since reading it back would wait on its device.
+    A Python scalar is returned as it is and a sequence as a new array. A tensor is returned as it is too, unchecked if
+    it is not in host memory, since reading it back would wait on its device.
     """
     if isinstance(value, torch.Tensor):
         if value.device.type != "cpu":
@@ -2554,18 +2554,70 @@ class SimpleSensor(Sensor[OptionsT, ArrayT]):
 
     @gs.assert_built
     def set_resolution(self, resolution: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the step to which the readings of the sensor are rounded.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        resolution : array-like
+            The steps, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_resolution(resolution, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_bias(self, bias: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the constant offset added to the readings of the sensor.
+
+        A non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        bias : array-like
+            The offsets: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_bias(bias, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_random_walk(self, random_walk: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the standard deviation of the random walk, which accumulates as a drift of the readings of the sensor.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        random_walk : array-like
+            The standard deviations, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_random_walk(random_walk, self._idx_local, envs_idx)
 
     @gs.assert_built
     def set_noise(self, noise: LaxFArrayType, envs_idx: IndexType | None = None) -> None:
+        """
+        Set the standard deviation of the white noise added to the readings of the sensor.
+
+        A negative or non-finite value raises, unless given as a tensor outside of the CPU, which is not checked.
+
+        Parameters
+        ----------
+        noise : array-like
+            The standard deviations, 0 for none: a scalar for every element of the reading, or one value per element,
+            shared by the selected environments or one set per environment.
+        envs_idx : array-like | None
+            The environments to set. Defaults to None, for all of them.
+        """
         self._array.set_noise(noise, self._idx_local, envs_idx)
 
     @gs.assert_built

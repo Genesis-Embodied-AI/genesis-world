@@ -137,11 +137,11 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
         Whether to apply denoising. Default is False.
     aperture : float
         The f-number of the lens of a thin-lens camera: its focal length over the diameter of its opening. A smaller
-        f-number widens the opening and blurs more what lies away from the focus distance. Default is 2.8.
+        f-number widens the opening and blurs more what lies away from the focus distance. Defaults to None, for 2.8.
     focal_len : float
         The focal length of the lens of a thin-lens camera in meters. At the same f-number, a longer focal length
         widens the opening and blurs more what lies away from the focus distance, while `fov` alone sets what the
-        camera sees. Default is 0.05.
+        camera sees. Defaults to None, for 0.05.
     focus_dist : float
         Focus distance in meters for thinlens camera. Default is 3.0.
     """
@@ -149,8 +149,8 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
     model: Literal["pinhole", "thinlens"] = "pinhole"
     spp: PositiveInt = 256
     denoise: StrictBool = False
-    aperture: PositiveFloat = 2.8
-    focal_len: PositiveFloat = 0.05
+    aperture: PositiveFloat | None = None
+    focal_len: PositiveFloat | None = None
     focus_dist: PositiveFloat = 3.0
 
     # Deprecated (see 'gs.renderers.RayTracer', whose environment every camera of the scene shares)
@@ -161,6 +161,13 @@ class RaytracerCameraOptions(BaseCameraOptions["RaytracerCameraSensor"]):
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
+        if self.model == "thinlens":
+            if self.aperture is None:
+                self.aperture = 2.8
+            if self.focal_len is None:
+                self.focal_len = 0.05
+        elif self.aperture is not None or self.focal_len is not None:
+            gs.raise_exception("aperture and focal_len apply to the thinlens camera model alone.")
         for name in ("env_surface", "env_radius", "env_pos", "env_quat"):
             if name in self.model_fields_set:
                 msg = (
