@@ -34,7 +34,7 @@ from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_
 
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
-from .island import func_group_rows_by_island_per_env, island_tile_caps
+from .island import func_group_rows_by_island_per_env, func_is_coupled_row, func_is_tree_island, island_tile_caps
 
 
 def cholesky_tile_size_for(n_dofs):
@@ -171,20 +171,39 @@ class ConstraintSolver:
         if config.enable_multiblock_island_factor:
             n_above_cap_per_env = 1 if config.is_single_island else solver.n_dofs // (config.island_tile_cap_last + 1)
             above_cap_wave = min(solver.n_envs_ * n_above_cap_per_env, _ABOVE_CAP_WAVE_MAX)
+        sizes = dict(
+            envs=solver.n_envs_,
+            dofs=solver.n_dofs_,
+            trees=solver.n_trees_,
+            rows=self.max_constraint_rows_,
+            contacts=rigid_solver._options.max_contacts,
+            rows_per_contact=rows_per_contact,
+            nt_vec_slots=nt_vec_n_slots,
+            jac_dofs=min(solver.n_dofs_, max(2, 2 * solver._links_chain_n_dofs.max(initial=0))),
+            noslip_lanes=32 if config.enable_cooperative_noslip else 1,
+            tile_classes=n_tile_classes,
+            above_cap_wave=above_cap_wave,
+        )
+        if config.enable_tree_hessian:
+            # The dense solve pays for itself on short coupled chains. Its slowest steps dominate a batch sooner
+            # in fp32, especially with the elliptic cone. Bound its quadratic storage by the whole scene since
+            # nt_H uses global dof indices. Keep the tensor ranks for the same kernels at every scene size.
+            if gs.qd_float == qd.f64:
+                dense_dofs_max = 160 if config.enable_elliptic_friction else 240
+            elif config.enable_elliptic_friction:
+                dense_dofs_max = 0
+            else:
+                dense_dofs_max = 160 if solver.n_envs_ == 1 else 96
+            if solver.n_dofs > dense_dofs_max or not config.enable_jacobi_equilibration:
+                sizes[ConstraintState.nt_jacobi] = dict(dofs=0, envs=0)
+            if solver.n_dofs > dense_dofs_max:
+                sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
+                sizes[ConstraintState.nt_vec] = dict(dofs=0, nt_vec_slots=0, envs=0)
+                sizes[ConstraintState.incr_changed_idx] = dict(rows=0, envs=0)
+                sizes[ConstraintState.island.factor_worklist_env_idx] = dict(trees=0, envs=0)
+                sizes[ConstraintState.island.factor_worklist_island_idx] = dict(trees=0, envs=0)
         self.constraint_state = ConstraintState(
-            sizes=dict(
-                envs=solver.n_envs_,
-                dofs=solver.n_dofs_,
-                trees=solver.n_trees_,
-                rows=self.max_constraint_rows_,
-                contacts=rigid_solver._options.max_contacts,
-                rows_per_contact=rows_per_contact,
-                nt_vec_slots=nt_vec_n_slots,
-                jac_dofs=min(solver.n_dofs_, max(2, 2 * solver._links_chain_n_dofs.max(initial=0))),
-                noslip_lanes=32 if config.enable_cooperative_noslip else 1,
-                tile_classes=n_tile_classes,
-                above_cap_wave=above_cap_wave,
-            ),
+            sizes=sizes,
             env_first={
                 "cooperative": config.enable_constraint_env_first,
                 "jacobian": config.enable_cooperative_constraint_kernels or is_env_by_env,
@@ -195,15 +214,12 @@ class ConstraintSolver:
             layout={ConstraintState.noslip_MinvJT: (1, 0) if config.enable_constraint_env_first else None},
             unused=dict(
                 newton=config.solver_type != gs.constraint_solver.Newton,
-                cholesky=config.solver_type != gs.constraint_solver.Newton or config.enable_tree_hessian,
                 cone_incremental=not (config.enable_elliptic_friction and config.backend == gs.cpu),
                 signorini=not config.enable_signorini_contact,
                 cone_free_reuse=not config.enable_cone_free_hessian_reuse,
                 noslip=solver._options.noslip_iterations == 0,
                 noslip_cooperative=not config.enable_cooperative_noslip,
-                tiled_island_seed=not (
-                    config.enable_tiled_island_seed and not config.is_single_island and not config.enable_tree_hessian
-                ),
+                tiled_island_seed=not (config.enable_tiled_island_seed and not config.is_single_island),
                 multiblock_above_cap=not config.enable_multiblock_island_factor,
                 tree_factor=not config.enable_tree_hessian,
                 backward=not solver._requires_grad,
@@ -2289,9 +2305,9 @@ def func_solve_island_trees(
                     cone_L = _func_cone_block_chol(cone.jaref, zone, N, T, cone, rigid_config, rigid_info.EPS[None])
         if n_rows_added > 0:
             links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+            if func_is_coupled_row(i_row, i_b, links_dof_idx, constraint_state):
+                is_coupled = True
             if links_dof_idx[0] >= 0 or links_dof_idx[1] >= 0:
-                if links_dof_idx[0] >= 0 and links_dof_idx[1] >= 0:
-                    is_coupled = True
                 for i_side in range(2):
                     i_d = links_dof_idx[i_side]
                     if i_d >= 0:
@@ -2308,8 +2324,6 @@ def func_solve_island_trees(
                         rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = tri_sqrt
             else:
                 n_dofs_row = constraint_state.jac_n_dofs[i_row, i_b]
-                if n_dofs_row > 1:
-                    is_coupled = True
                 for i_d_ in range(n_dofs_row):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                     rigid_info.dofs_aba_pivot[i_d, i_b] = (
@@ -2451,14 +2465,14 @@ def func_solve_islands_trees(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Compute the Newton direction of every island still iterating, one thread per island.
+    """Compute the Newton direction along the trees of each island assigned to the tree solve.
 
     See func_solve_island_trees.
     """
     qd.loop_config(name="solve_islands_trees")
     for i_island, i_b in qd.ndrange(*constraint_state.island.is_improved.shape):
         if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
-            if constraint_state.island.is_improved[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b] and constraint_state.island.use_tree[i_island, i_b]:
                 func_solve_island_trees(
                     i_island,
                     i_b,
@@ -2657,7 +2671,8 @@ def func_add_cone_hessian_block_per_env(
             for i in qd.static(range(CONE_DIM)):
                 constraint_state.cone_Jaref_prev[i_cone * CONE_DIM + i, i_b] = cone.jaref[i]
         zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
-        if zone == 2:
+        i_island = constraint_state.island.rows_island_idx[i_row_start, i_b]
+        if zone == 2 and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
             _rows_force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
             n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
             for i_d1_ in range(n_dofs_row):
@@ -2714,7 +2729,8 @@ def func_add_cone_hessian_block_coop_per_env(
         i_row_start = nef + i_cone * CONE_DIM
         cone = _func_cone_head_load(i_row_start, i_b, constraint_state, rigid_config)
         zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
-        if zone == 2:
+        i_island = constraint_state.island.rows_island_idx[i_row_start, i_b]
+        if zone == 2 and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
             _rows_force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
             n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
             n_pairs = n_dofs_row**2
@@ -2755,7 +2771,7 @@ def func_wrap_cone_hessian(
     removed so the next patch lands on a cone-free Hessian.
     """
     if qd.static(rigid_config.enable_elliptic_friction):
-        B = constraint_state.jac.shape[2]
+        B = constraint_state.nt_H.shape[0]
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
             # The cones of an env by the lanes of its block, see func_add_cone_hessian_block_coop_per_env.
             BLOCK_DIM = qd.static(32)
@@ -3723,7 +3739,7 @@ def func_island_hessian_assemble_all(
     # tensor is picked at compile time, a kernel-scope variable assigned twice costing a serial launch.
     if qd.static(not (rigid_config.is_single_island and rigid_config.has_island_above_tile_cap)):
         n_slots = (
-            constraint_state.n_rows
+            constraint_state.nt_H
             if qd.static(rigid_config.is_single_island)
             else constraint_state.island.factor_worklist_env_idx
         ).shape[0]
@@ -3753,9 +3769,9 @@ def func_island_hessian_assemble_all(
             if is_listed:
                 if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                     if constraint_state.island.is_improved[i_island, i_b]:
-                        is_within_cap = True
+                        is_within_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                         if qd.static(rigid_config.has_island_above_tile_cap):
-                            is_within_cap = island_state.dof_slices.n_items[i_island, i_b] <= LAST_CAP
+                            is_within_cap = is_within_cap and island_state.dof_slices.n_items[i_island, i_b] <= LAST_CAP
                         if is_within_cap:
                             if qd.static(patch):
                                 func_hessian_patch_block_per_island(
@@ -3787,7 +3803,7 @@ def func_island_hessian_assemble_all(
     # one row i_d of nt_H and walks its island's active rows in ascending order: coalesced jac reads, zero atomics, and
     # deterministic accumulation independent of GPU thread scheduling.
     if qd.static(rigid_config.has_island_above_tile_cap):
-        B = constraint_state.n_rows.shape[0]
+        B = constraint_state.nt_H.shape[0]
         n_dofs_total = constraint_state.nt_H.shape[1]
 
         qd.loop_config(name="island_hessian_above_cap_assemble")
@@ -3810,7 +3826,8 @@ def func_island_hessian_assemble_all(
                     n_dofs_island = n_dofs_total
                     if qd.static(not rigid_config.is_single_island):
                         n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
-                    if n_dofs_island > LAST_CAP:
+                    is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+                    if n_dofs_island > LAST_CAP and not is_tree:
                         i_d_slot = i_d
                         i_d_start = 0
                         i_d_range_start = 0
@@ -3867,7 +3884,8 @@ def func_island_hessian_assemble_all(
                         n_dofs_island = n_dofs_total
                         if qd.static(not rigid_config.is_single_island):
                             n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
-                        if n_dofs_island > LAST_CAP:
+                        is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+                        if n_dofs_island > LAST_CAP and not is_tree:
                             scale_i = constraint_state.nt_jacobi[i_d, i_b]
                             i_d_slot = i_d
                             i_d_start = 0
@@ -3920,7 +3938,7 @@ def func_island_tiled_factor_solve_all(
     # class over its work-list region.
     # The tensor is picked at compile time and the list size read by the lanes, see func_island_hessian_assemble_all
     max_islands_per_class = (
-        constraint_state.n_rows
+        constraint_state.nt_H
         if qd.static(rigid_config.is_single_island)
         else constraint_state.island.factor_worklist_env_idx
     ).shape[0] // qd.static(1 if rigid_config.is_single_island else N_CLASSES)
@@ -3948,13 +3966,15 @@ def func_island_tiled_factor_solve_all(
                         # An island converged in the iterations keeps its factor and solve; a hibernated one is off the
                         # lists (see func_append_factor_worklist_per_island in constraint/island.py)
                         if constraint_state.island.is_improved[i_island, i_b]:
-                            is_within_cap = True
+                            is_within_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                             if qd.static(
                                 i_class == N_CLASSES - 1
                                 and rigid_config.has_island_above_tile_cap
                                 and not rigid_config.is_single_island
                             ):
-                                is_within_cap = island_state.dof_slices.n_items[i_island, i_b] <= MAX_DOFS
+                                is_within_cap = (
+                                    is_within_cap and island_state.dof_slices.n_items[i_island, i_b] <= MAX_DOFS
+                                )
                             if is_within_cap:
                                 func_assemble_factor_solve_tiled_per_island(
                                     i_b,
@@ -3992,9 +4012,9 @@ def func_island_tiled_factor_solve_all(
                     i_island = constraint_state.island.factor_worklist_island_idx[i_work]
                 if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                     if constraint_state.island.is_improved[i_island, i_b]:
-                        is_above_cap = True
+                        is_above_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                         if qd.static(not rigid_config.is_single_island):
-                            is_above_cap = island_state.dof_slices.n_items[i_island, i_b] > LAST_CAP
+                            is_above_cap = is_above_cap and island_state.dof_slices.n_items[i_island, i_b] > LAST_CAP
                         if is_above_cap:
                             func_factor_solve_above_cap_per_island(
                                 i_b,
@@ -4012,7 +4032,7 @@ def func_island_tiled_factor_solve_all(
 
     # Cold fallback for islands whose unshifted tiled Cholesky hit pivot breakdown. Keeping the shifted retry in its
     # own launch isolates its register footprint from the hot tiled Cholesky kernels above.
-    B = constraint_state.n_rows.shape[0]
+    B = constraint_state.nt_H.shape[0]
     qd.loop_config(name="island_tiled_factor_solve_retry")
     for i_b in range(B):
         if constraint_state.has_indefinite_island[None] != 0:
@@ -4180,7 +4200,9 @@ def func_hessian_and_cholesky_factor_direct_per_env(
     # structural skyline envelope first (callers do this once per step, then leave it False). An island standing
     # still (asleep, or converged in the iterations) keeps its factor.
     for i_island in range(island_state.n_islands[i_b]):
-        if constraint_state.island.is_improved[i_island, i_b]:
+        if constraint_state.island.is_improved[i_island, i_b] and not func_is_tree_island(
+            i_island, i_b, constraint_state, rigid_config
+        ):
             if qd.static(compute_envelope):
                 func_compute_envelope_per_island(
                     i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
@@ -4203,7 +4225,7 @@ def func_hessian_and_cholesky_factor_direct(
     compute_envelope computes each island's structural skyline envelope before factoring; it is structural, so callers
     set it once per step (kernel_solve_init) and leave it False for the per-iteration re-factorizations.
     """
-    B = constraint_state.jac.shape[2]
+    B = constraint_state.nt_H.shape[0]
 
     # The block-diagonal Hessian factors per island; spread the islands across the (env, island) grid so they run
     # concurrently rather than serially within each env. max_islands bounds the per-env island count (at most one
@@ -4216,7 +4238,9 @@ def func_hessian_and_cholesky_factor_direct(
     )
     for i_b, i_island in qd.ndrange(B, max_islands):
         if i_island < island_state.n_islands[i_b]:
-            if constraint_state.island.is_improved[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b] and not func_is_tree_island(
+                i_island, i_b, constraint_state, rigid_config
+            ):
                 if qd.static(compute_envelope):
                     func_compute_envelope_per_island(
                         i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
@@ -4845,7 +4869,9 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
         # the prior factor carried a diagonal shift, however many islands the env holds. An island standing still keeps
         # its factor (see is_improved in IslandSolve).
         for i_island in range(island_state.n_islands[i_b]):
-            if constraint_state.island.is_improved[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b] and not func_is_tree_island(
+                i_island, i_b, constraint_state, rigid_config
+            ):
                 is_island_degenerated = constraint_state.island.is_factor_shifted[i_island, i_b] != 0
                 if not is_island_degenerated:
                     is_island_degenerated = func_factor_incremental_per_island(
@@ -5914,8 +5940,7 @@ def func_update_gradient_per_env(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Gradient of every island of one env that still iterates and its Newton direction Mgrad through the island's
-    factor, computed here where it goes along the kinematic trees.
+    """Compute the gradient and Newton direction of each island still iterating in one environment.
 
     The dofs are walked through the island list by offset where it holds consecutive indices, and over the env's plain
     range in a scene holding one island per env (see is_single_island).
@@ -5949,7 +5974,17 @@ def func_update_gradient_per_env(
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
         for i_island in range(island_state.n_islands[i_b]):
             if constraint_state.island.is_improved[i_island, i_b]:
-                if qd.static(rigid_config.enable_tree_hessian):
+                if not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+                    func_cholesky_solve_per_island(
+                        i_b,
+                        i_island,
+                        constraint_state.grad,
+                        constraint_state.Mgrad,
+                        island_state,
+                        constraint_state,
+                        rigid_config,
+                    )
+                elif qd.static(rigid_config.enable_tree_hessian):
                     func_solve_island_trees(
                         i_island,
                         i_b,
@@ -5960,16 +5995,6 @@ def func_update_gradient_per_env(
                         constraint_state,
                         dyn_info,
                         rigid_info,
-                        rigid_config,
-                    )
-                else:
-                    func_cholesky_solve_per_island(
-                        i_b,
-                        i_island,
-                        constraint_state.grad,
-                        constraint_state.Mgrad,
-                        island_state,
-                        constraint_state,
                         rigid_config,
                     )
 
@@ -6125,11 +6150,7 @@ def func_group_rows_by_island(
     island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     B = constraint_state.n_rows.shape[0]
-    if qd.static(
-        rigid_config.enable_tiled_island_seed
-        and not rigid_config.is_single_island
-        and not rigid_config.enable_tree_hessian
-    ):
+    if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
         # The per-env appends in func_group_rows_by_island_per_env count from zero
         N_CLASSES = qd.static(
             len(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
@@ -6252,31 +6273,27 @@ def func_solve_init_pre(
         # consuming it, so the graph starts from the assembled Hessian and maintains it from its first iteration on
         # (see _kernel_solve_graph), the coupled elliptic-cone block bracketed around the factor as the graph does. The
         # monolith keeps the cone in the L it persists, so the removal runs for the graph's seed alone.
-        if qd.static(not rigid_config.enable_tree_hessian):
-            func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
-            func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
+        func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
+        func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
         if qd.static(not rigid_config.has_scalar_seed_factor):
             func_update_gradient_no_solve(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
             if qd.static(rigid_config.enable_tree_hessian):
                 func_solve_islands_trees(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
-            else:
-                func_island_tiled_factor_solve_all(
-                    constraint_state.grad,
-                    constraint_state.Mgrad,
-                    island_state,
-                    constraint_state,
-                    rigid_info,
-                    rigid_config,
-                    skip_above_cap,
-                    write_L,
-                )
+            func_island_tiled_factor_solve_all(
+                constraint_state.grad,
+                constraint_state.Mgrad,
+                island_state,
+                constraint_state,
+                rigid_info,
+                rigid_config,
+                skip_above_cap,
+                write_L,
+            )
     else:
         # Where the solve is seeded one env per thread (see has_per_env_solve_seed in rigid/data.py), the factor, the
         # gradient and the convergence certificate are left to the per-env seed at the end of this kernel.
         if qd.static(
-            rigid_config.solver_type == gs.constraint_solver.Newton
-            and not rigid_config.has_per_env_solve_seed
-            and not rigid_config.enable_tree_hessian
+            rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.has_per_env_solve_seed
         ):
             # Seed the initial Hessian factor. The decomposed graph is linesearch-first, so its first linesearch
             # consumes the search direction computed here (this kernel is its "iteration 0"; the graph then computes
@@ -6307,7 +6324,6 @@ def func_solve_init_post(
         rigid_config.solver_type == gs.constraint_solver.Newton
         and rigid_config.enable_tiled_island_seed
         and not rigid_config.has_scalar_seed_factor
-        and not rigid_config.enable_tree_hessian
     ):
         func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=not write_L)
 
@@ -6429,7 +6445,7 @@ def func_solve_iter_per_env(
     if constraint_state.is_improved[i_b]:
         func_update_constraint_per_env(i_b, island_state, constraint_state, rigid_config, skip_settled_islands=True)
 
-        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_tree_hessian):
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
             # Within a step jac, M and efc_D are fixed, so H = M + J.T diag(D active) J depends only on the active mask.
             # The linesearch only moves qacc. kernel_solve_init already seeded the factor (nt_H holds L for the
             # seed's active set, and update_constraint above set was_active to it), so every iteration maintains it
@@ -6444,14 +6460,20 @@ def func_solve_iter_per_env(
                 )
             elif qd.static(rigid_config.sparse_solve):
                 for i_island in range(island_state.n_islands[i_b]):
-                    if constraint_state.island.is_improved[i_island, i_b]:
+                    if constraint_state.island.is_improved[i_island, i_b] and not func_is_tree_island(
+                        i_island, i_b, constraint_state, rigid_config
+                    ):
                         func_factor_incremental_or_direct_per_island(
                             i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
                         )
             else:
-                func_hessian_and_cholesky_factor_incremental_per_env(
-                    i_b, island_state, constraint_state, rigid_info, rigid_config
-                )
+                is_tree = False
+                if qd.static(rigid_config.is_single_island):
+                    is_tree = func_is_tree_island(0, i_b, constraint_state, rigid_config)
+                if not is_tree:
+                    func_hessian_and_cholesky_factor_incremental_per_env(
+                        i_b, island_state, constraint_state, rigid_info, rigid_config
+                    )
 
         func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
@@ -6479,11 +6501,12 @@ def func_solve_seed_per_env(
     """
     n_dofs = constraint_state.qacc.shape[0]
 
-    if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.enable_tree_hessian):
-        func_hessian_and_cholesky_factor_direct_per_island(
-            i_b, 0, island_state, constraint_state, rigid_info, rigid_config, is_hessian_assembled=True
-        )
-    elif qd.static(not rigid_config.enable_tree_hessian):
+    if qd.static(rigid_config.enable_tiled_island_seed):
+        if not func_is_tree_island(0, i_b, constraint_state, rigid_config):
+            func_hessian_and_cholesky_factor_direct_per_island(
+                i_b, 0, island_state, constraint_state, rigid_info, rigid_config, is_hessian_assembled=True
+            )
+    else:
         func_hessian_and_cholesky_factor_direct_per_env(
             i_b, island_state, constraint_state, rigid_info, rigid_config, compute_envelope=True
         )

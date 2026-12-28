@@ -1003,10 +1003,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     and enable_cooperative_constraint_kernels
                     and self._options.constraint_solver == gs.constraint_solver.Newton
                 )
-                enable_multiblock_island_factor = (
-                    has_above_cap_newton
-                    and not enable_tree_hessian
-                    and (self.n_envs_ <= n_gpu_units or self.n_dofs > 4 * island_tile_cap_last)
+                enable_multiblock_island_factor = has_above_cap_newton and (
+                    self.n_envs_ <= n_gpu_units or self.n_dofs > 4 * island_tile_cap_last
                 )
                 rigid_config.update(
                     enable_tiled_cholesky_mass_matrix=enable_tiled_cholesky_mass_matrix,
@@ -1059,13 +1057,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # update and solve of every arm rides the scaled coordinates; the reference behaviour keeps the raw factor.
         # Enabled when the model's mass-diagonal spread bound (_jacobi_mass_spread_bound) exceeds what the working
         # precision's Cholesky factor conditions accurately; the double-precision threshold carries the mantissa
-        # headroom over single, past any scene built from physical units.
+        # headroom over single, past any scene built from physical units. In a tree solve, equilibrate every fp32
+        # dense fallback so the choice of factor at runtime needs no model-dependent specialization.
         mass_spread_threshold = 1e4 if gs.qd_float == qd.f32 else 5e12
         rigid_config["enable_jacobi_equilibration"] = (
             not self._enable_mujoco_compatibility
             and rigid_config["solver_type"] == gs.constraint_solver.Newton
-            and not enable_tree_hessian
-            and self._jacobi_mass_spread_bound() > mass_spread_threshold
+            and (
+                gs.qd_float == qd.f32
+                if enable_tree_hessian
+                else self._jacobi_mass_spread_bound() > mass_spread_threshold
+            )
         )
         self.rigid_config = RigidConfig(**rigid_config)
         # Whether a fresh mass matrix spares a substep its assembly, which the substep then asks for (see

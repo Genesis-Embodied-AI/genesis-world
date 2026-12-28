@@ -195,7 +195,7 @@ def _func_update_gradient(
     qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(B):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-            if qd.static(rigid_config.has_per_env_solve_seed and not rigid_config.enable_tree_hessian):
+            if qd.static(rigid_config.has_per_env_solve_seed):
                 solver.func_hessian_and_cholesky_factor_direct_per_env(
                     i_b, island_state, constraint_state, rigid_info, rigid_config
                 )
@@ -384,6 +384,7 @@ def _func_above_cap_select_next_wave(
             i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, island_state, constraint_state, rigid_config)
             if (
                 n_dofs > LAST_CAP
+                and not solver.func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                 and constraint_state.n_rows[i_b] > 0
                 and constraint_state.is_improved[i_b]
                 and constraint_state.island.is_improved[i_island, i_b]
@@ -835,10 +836,12 @@ def _func_solve_iter_pre(
         solver.func_update_gradient_no_solve(
             dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
         )
-    if qd.static(is_tiled_newton and rigid_config.enable_tree_hessian):
-        solver.func_solve_islands_trees(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
-    elif qd.static(is_tiled_newton):
-        # Every island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
+    if qd.static(is_tiled_newton):
+        if qd.static(rigid_config.enable_tree_hessian):
+            solver.func_solve_islands_trees(
+                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+            )
+        # Each dense island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
         # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,
         # the coupled elliptic-cone block bracketed around the factor (see func_wrap_cone_hessian).
         solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config, patch=True)
@@ -867,8 +870,7 @@ def _func_solve_iter_post(
     is_tiled_newton: qd.template(),
 ):
     if qd.static(is_tiled_newton):
-        if qd.static(not rigid_config.enable_tree_hessian):
-            solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=True)
+        solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=True)
     else:
         _func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
     _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)
@@ -1005,7 +1007,10 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
     single island spanning every dof, except where the solve is seeded one env per thread (see has_per_env_solve_seed
     in rigid/data.py): the seed and every factor then run one env per thread.
     """
-    if rigid_config.enable_multiblock_island_factor:
+    if (
+        rigid_config.enable_multiblock_island_factor
+        and constraint_state.nt_H.shape[1] > rigid_config.island_tile_cap_last
+    ):
         _kernel_solve_init_above_cap_graph(
             constraint_state.above_cap_step_left,
             dyn_state,

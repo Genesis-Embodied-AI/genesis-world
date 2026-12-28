@@ -625,11 +625,10 @@ class RigidConfig(Config):
     prefer_decomposed_solver: int = -1
     # Whether the Hessian without its cone blocks persists in the mirror slots of nt_H (see nt_H in ConstraintState)
     enable_cone_free_hessian_reuse: bool = False
-    # Whether the mass matrix and the Newton Hessian factor along the kinematic trees (see dofs_aba_inertia_sqrt in
-    # RigidInfo and func_solve_island_trees in constraint/solver.py). See its resolution in the rigid solver.
+    # Whether the mass matrix factors along the kinematic trees (see dofs_aba_inertia_sqrt in RigidInfo)
     enable_tree_factor: bool = False
     # Whether the Newton solve goes through the forces and accelerations of the links (see dofs_link_acc in RigidInfo),
-    # its Hessian factoring along the kinematic trees instead of being assembled. It requires enable_tree_factor.
+    # each island choosing its factor at the start of the step (see use_tree in IslandSolve)
     enable_tree_hessian: bool = False
     # Whether contacts carry torsional friction rows resisting relative spin about the contact normal: one extra
     # opposing pyramid pair per contact with the pyramidal cone, one extra cone row with the elliptic cone.
