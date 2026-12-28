@@ -143,6 +143,8 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     # The residual at which the conjugate gradient of a Newton direction stops, relative to the initial one in the norm
     # of the preconditioner (see func_solve_island_trees in constraint/solver.py)
     pcg_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
+    # See coupled_dense_dofs_max in RigidConfig
+    coupled_dense_dofs_max: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     noslip_iterations: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     noslip_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     impratio: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
@@ -723,6 +725,19 @@ class RigidConfig(Config):
         return self.enable_cooperative_constraint_kernels and self.is_mass_matrix_in_shared
 
     @property
+    def coupled_dense_dofs_max(self) -> int:
+        """Largest dof count of an island whose coupled trees use the dense factor under enable_tree_hessian.
+
+        The dense factor pays for itself on short chains on GPU alone, where the lanes of a block share it while a tree
+        takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the elliptic cone.
+        """
+        if self.backend == gs.cpu:
+            return 0
+        if gs.qd_float == qd.f32:
+            return 0 if self.enable_elliptic_friction else 96
+        return 160 if self.enable_elliptic_friction else 240
+
+    @property
     def has_per_env_solve_seed(self) -> bool:
         """Whether kernel_solve_init seeds the Newton factor, the gradient and the convergence test one env per thread.
 
@@ -790,6 +805,7 @@ class RigidData(Data):
                 ls_iterations=options.ls_iterations,
                 ls_tolerance=options.ls_tolerance,
                 pcg_tolerance=1e-1,
+                coupled_dense_dofs_max=config.coupled_dense_dofs_max,
                 noslip_iterations=options.noslip_iterations,
                 noslip_tolerance=options.noslip_tolerance,
                 impratio=options.impratio,

@@ -184,25 +184,12 @@ class ConstraintSolver:
             tile_classes=n_tile_classes,
             above_cap_wave=above_cap_wave,
         )
-        if config.enable_tree_hessian:
-            # The dense solve pays for itself on short coupled chains on GPU alone, where the lanes of a block share it
-            # while a tree takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the
-            # elliptic cone. Bound its quadratic storage by the whole scene since nt_H uses global dof indices. Keep
-            # the tensor ranks for the same kernels at every scene size.
-            if config.backend == gs.cpu or (gs.qd_float == qd.f32 and config.enable_elliptic_friction):
-                dense_dofs_max = 0
-            elif gs.qd_float == qd.f64:
-                dense_dofs_max = 160 if config.enable_elliptic_friction else 240
-            else:
-                dense_dofs_max = 160 if solver.n_envs_ == 1 else 96
-            if solver.n_dofs > dense_dofs_max or not config.enable_jacobi_equilibration:
-                sizes[ConstraintState.nt_jacobi] = dict(dofs=0, envs=0)
-            if solver.n_dofs > dense_dofs_max:
-                sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
-                sizes[ConstraintState.nt_vec] = dict(dofs=0, nt_vec_slots=0, envs=0)
-                sizes[ConstraintState.incr_changed_idx] = dict(rows=0, envs=0)
-                sizes[ConstraintState.island.factor_worklist_env_idx] = dict(trees=0, envs=0)
-                sizes[ConstraintState.island.factor_worklist_island_idx] = dict(trees=0, envs=0)
+        # The kernels compile the dense factor even where no island uses it, which leaves its arrays without content
+        if config.enable_tree_hessian and config.coupled_dense_dofs_max == 0:
+            sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
+            sizes[ConstraintState.nt_jacobi] = dict(dofs=0, envs=0)
+            sizes[ConstraintState.nt_vec] = dict(dofs=0, nt_vec_slots=0, envs=0)
+            sizes[ConstraintState.incr_changed_idx] = dict(rows=0, envs=0)
         self.constraint_state = ConstraintState(
             sizes=sizes,
             env_first={
@@ -6148,7 +6135,7 @@ def func_initialize_Ma(Ma: qd.Tensor, qacc: qd.Tensor, rigid_info: RigidInfo, ri
 
 @qd.func
 def func_group_rows_by_island(
-    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    island_state: IslandState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     B = constraint_state.n_rows.shape[0]
     if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
@@ -6174,7 +6161,7 @@ def func_group_rows_by_island(
     for i_b, tid in qd.ndrange(B, N_LANES):
         if tid == 0:
             constraint_state.is_improved[i_b] = constraint_state.n_rows[i_b] > 0
-        func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_config)
+        func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -6202,7 +6189,7 @@ def func_solve_init_pre(
         ):
             constraint_state.cone_latch[i_cone, i_b] = -1.0
 
-    func_group_rows_by_island(island_state, constraint_state, rigid_config)
+    func_group_rows_by_island(island_state, constraint_state, rigid_info, rigid_config)
 
     if qd.static(rigid_config.enable_mujoco_compatibility):
         func_compute_initial_cost(

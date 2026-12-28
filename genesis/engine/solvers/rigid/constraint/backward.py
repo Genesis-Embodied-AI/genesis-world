@@ -60,7 +60,7 @@ def kernel_solve_adjoint_u(
         is_newton and rigid_config.enable_tiled_island_seed and not rigid_config.has_scalar_seed_factor
     )
     if qd.static(is_newton):
-        solver.func_group_rows_by_island(island_state, constraint_state, rigid_config)
+        solver.func_group_rows_by_island(island_state, constraint_state, rigid_info, rigid_config)
         if qd.static(is_tiled_newton):
             solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
             solver.func_island_tiled_factor_solve_all(

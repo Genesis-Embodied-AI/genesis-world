@@ -2,7 +2,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.data import IslandState
+from genesis.engine.solvers.rigid.data import IslandState, RigidInfo
 
 from .data import ConstraintState
 
@@ -78,7 +78,12 @@ def func_row_island(i_row: int, i_b: int, island_state: IslandState, constraint_
 
 @qd.func
 def func_group_rows_by_island_per_env(
-    i_b: int, tid: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_b: int,
+    tid: int,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Group the rows of one env by island with the lanes of its block, and start every island iterating.
 
@@ -177,10 +182,11 @@ def func_group_rows_by_island_per_env(
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
             if qd.static(rigid_config.enable_tree_hessian):
-                # The active set changes within the step. Any row that can couple the trees or two links of a tree
-                # calls for the dense factor where the scene fits it (see nt_H in the constraint solver).
+                # The active set changes within the step, so any row that can couple the trees or two links of a tree
+                # calls for the dense factor, in an island small enough (see coupled_dense_dofs_max in RigidConfig).
                 use_tree = True
-                if is_awake and constraint_state.nt_H.shape[1] == constraint_state.grad.shape[0]:
+                n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+                if is_awake and n_dofs <= rigid_info.coupled_dense_dofs_max[None]:
                     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
                     for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
                         i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
