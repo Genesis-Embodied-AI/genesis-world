@@ -5,6 +5,9 @@ set -ex
 curl -LsSf https://astral.sh/uv/install.sh | sh
 uv --version
 
+# The temporary cache of uv and the virtual env are on distinct filesystems, which rules out hard links.
+export UV_LINK_MODE=copy
+
 uv venv --python '3.12' --clear /venv
 source /venv/bin/activate
 # Note: the version of cuda must tightly align with what is being installed
