@@ -12,7 +12,7 @@ import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 import genesis.utils.simt as su
 from genesis.engine.bvh import PackedInstances, func_aabb_intersects_aabb
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, GeomsInfo, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, GeomsInfo, RigidInfo
 from genesis.utils.raycast_qd import (
     TRI_REGION,
     closest_point_on_triangle,
@@ -1187,6 +1187,10 @@ def _func_emit_slot_contacts(
             n_added = emit.meta[0]
             i_c_start = emit.meta[1]
             if n_added > 0:
+                # The contacts have no backward pass, see func_contact_mpr_terrain
+                if qd.static(rigid_config.requires_grad):
+                    if tid == 0:
+                        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR
                 max_raw_contacts = collider_info.max_raw_contacts[None]
                 for i_chunk_ in range((n_added + BLOCK_DIM - 1) // BLOCK_DIM):
                     i_added_ = i_chunk_ * BLOCK_DIM + tid
