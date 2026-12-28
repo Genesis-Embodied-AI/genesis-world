@@ -1,0 +1,25 @@
+genesis/engine/entities/mpm_entity.py
+  s_4b12fa100f1679::t_b3003a56f03a7c 167-169,368-369
+genesis/engine/solvers/mpm_solver.py
+  s_4b12fa100f1679::t_3f88581a4f2560 692,711-712,723-725
+genesis/utils/morph_generator.py
+  s_4b12fa100f1679::t_32aba9877e1c9c 71
+tests/particles/test_mpm.py
+  s_4b12fa100f1679::t_596a8a190a263e 374-378,430-432
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e065f5d517b23bb59e14a99e88994ad3b2242ff6",
+  "prompts": {},
+  "sessions": {
+    "s_4b12fa100f1679": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d311a5c9-4244-4a1e-8149-df3349f0efe2",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
