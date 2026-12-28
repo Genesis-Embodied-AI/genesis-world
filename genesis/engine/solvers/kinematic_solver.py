@@ -1006,11 +1006,11 @@ class KinematicSolver(Solver):
         return quat[0] if self.n_envs == 0 else quat
 
     def get_joints_anchor_pos(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        xanchor = qd_to_torch(self.dyn_state.joints.xanchor, envs_idx, joints_idx, transpose=True, copy=copy)
+        xanchor = self._read_data(self.dyn_state.joints.xanchor, envs_idx, joints_idx, copy=copy)
         return xanchor[0] if self.n_envs == 0 else xanchor
 
     def get_joints_anchor_axis(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        xaxis = qd_to_torch(self.dyn_state.joints.xaxis, envs_idx, joints_idx, transpose=True, copy=copy)
+        xaxis = self._read_data(self.dyn_state.joints.xaxis, envs_idx, joints_idx, copy=copy)
         return xaxis[0] if self.n_envs == 0 else xaxis
 
     def get_vgeoms_pos(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
