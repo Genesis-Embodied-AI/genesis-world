@@ -1,6 +1,8 @@
 import os
+import threading
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,9 @@ from .misc import redirect_libc_stderr, unique_rows
 
 
 MIN_TIMECONST = np.finfo(np.double).eps
+
+# Stack of the thread loading a model in MuJoCo, in bytes
+MUJOCO_STACK_SIZE = 64 * 1024**2
 
 
 def get_model_name(file_path):
@@ -204,7 +209,15 @@ def build_model(
         with open(os.devnull, "w") as stderr, redirect_libc_stderr(stderr):
             # Parse updated URDF file as a string
             data = ET.tostring(root, encoding="utf8")
-            mj = mujoco.MjModel.from_xml_string(data)
+
+            # MuJoCo recurses once per level of nested bodies, which overflows the default stack of the main thread on
+            # Windows and kills the process. A thread of its own gets a stack holding the deepest XML MuJoCo accepts.
+            default_stack_size = threading.stack_size(MUJOCO_STACK_SIZE)
+            try:
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    mj = executor.submit(mujoco.MjModel.from_xml_string, data).result()
+            finally:
+                threading.stack_size(default_stack_size)
 
             # Special treatment for URDF
             if is_urdf_file:
