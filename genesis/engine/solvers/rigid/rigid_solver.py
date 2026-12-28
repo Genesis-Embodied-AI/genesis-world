@@ -347,6 +347,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._planner: Planner | None = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
+        # Whether every link sleeps in every environment, as last known on the host (see 'substep')
+        self._is_at_rest = False
+        self._rest_tracker = None
+        self._n_awake_dofs_host = None
+        self._n_awake_dofs_event = None
+        self._n_substeps_since_write = 0
+        self._awake_check_substep = 0
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
@@ -701,18 +708,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 track_item_indices=True,
             )
             self.changelog.register_refresh(wake_up_entities, tracker=tracker)
-
-            def get_moved_links(clock: int) -> torch.Tensor:
-                """Return whether the substeps run since the given clock may have moved each link."""
-                # A link counts as moving in the substep it falls asleep, since under MuJoCo compatibility this substep
-                # still brings its pose to the configuration the previous one integrated.
-                is_moved = qd_to_torch(solver.dyn_state.links.is_hibernated, transpose=True) == 0
-                is_moved |= qd_to_torch(solver.island_state.links_sleep_clock, transpose=True) >= clock
-                is_moved &= qd_to_torch(solver.dyn_info.links.is_fixed, transpose=True) == 0
-                return is_moved
-
-            self.changelog.register_moved_items(get_moved_links)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
+            # Whatever may wake a link from outside a substep
+            self._rest_tracker = Tracker(
+                self.changelog,
+                StateChange.GEOMETRY,
+                StateChange.DYNAMICS,
+                StateChange.INPUT,
+                StateChange.MODEL,
+                self.dyn_state.links.is_hibernated,
+                follow_commits=False,
+            )
+            is_cuda = gs.device.type == "cuda"
+            self._n_awake_dofs_host = torch.zeros((2, self.n_envs_), dtype=gs.tc_int, pin_memory=is_cuda)
+            self._n_awake_dofs_event = torch.cuda.Event() if is_cuda else None
         self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
         self._dynamic_constraints_tracker.pull()
 
@@ -1638,7 +1647,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
         # its own bodies.
         is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
-        if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
+        is_coupled = len(self.sim.active_solvers) > 1 or is_ipc_coupled
+        if self._use_hibernation and is_coupled:
             kernel_wake_up_coupled_links(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
@@ -1714,10 +1724,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_config,
                     constraint_solver._n_iterations,
                 )
-            if self._use_hibernation:
-                # Written ahead rather than passed to the kernel below, since a kernel taking many arguments relaunches
-                # faster with those of its last launch
-                kernel_set_clock(self.changelog.clock, self.island_state.clock)
             kernel_substep_post(
                 self.dyn_state,
                 self.island_state,
@@ -1730,7 +1736,35 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 is_noslip,
                 self._errno,
             )
-        self.changelog.commit()
+
+        # Nothing moves once every link sleeps, until a write from outside a substep or a coupling force wakes one. The
+        # count of awake dofs is copied to the host without waiting for the device on CUDA, since a wait costs more than
+        # the updates that the consumers of the geometry are spared. The number of substeps since the last write doubles
+        # from one check to the next, which leaves a scene that keeps moving with next to no check.
+        is_geometry_modified = True
+        if self._rest_tracker is not None and not is_coupled:
+            if self._rest_tracker.is_modified():
+                self._rest_tracker.pull()
+                self._is_at_rest = False
+                self._n_substeps_since_write = 0
+                self._awake_check_substep = self.rigid_config.hibernation_min_steps
+            is_geometry_modified = not self._is_at_rest
+            if not self._is_at_rest:
+                # The links are at rest once they sleep at the end of two substeps in a row. After a single one, the
+                # next substep can still wake a link that its actuator pushes, which then stays awake for several ones,
+                # or bring the pose of a link to the last integrated configuration under MuJoCo compatibility.
+                i_copy = self._n_substeps_since_write - self._awake_check_substep
+                if 0 <= i_copy < 2:
+                    n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None)
+                    is_async = self._n_awake_dofs_event is not None
+                    self._n_awake_dofs_host[i_copy].copy_(n_awake_dofs, non_blocking=is_async)
+                    if is_async:
+                        self._n_awake_dofs_event.record()
+                elif i_copy >= 2 and (self._n_awake_dofs_event is None or self._n_awake_dofs_event.query()):
+                    self._is_at_rest = not self._n_awake_dofs_host.any()
+                    self._awake_check_substep = 2 * self._n_substeps_since_write
+                self._n_substeps_since_write += 1
+        self.changelog.commit(is_geometry_modified)
 
     def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
         # The wrenches the other solvers summed exactly over this substep join the external wrench of the links
@@ -3796,12 +3830,6 @@ def kernel_substep_inequality(
     """Build the islands of a substep, then assemble its inequality constraints, captured as one graph."""
     func_build_islands(dyn_state, island_state, collider_state, dyn_info, rigid_info, rigid_config)
     func_add_inequality_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_clock(clock: int, island_clock: qd.Tensor):
-    for _ in range(1):
-        island_clock[None] = clock
 
 
 @qd.kernel(graph=True, fastcache=True)

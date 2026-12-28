@@ -1499,21 +1499,15 @@ class RenderContext:
             else:
                 # The shapes changed if a change one of them states occurred since their latest refresh, keyed by the
                 # record apart from the markers, if a control made them stale, or if other environments are read.
-                is_current = not record.is_shapes_stale and record.shapes_envs_key in (None, envs_key)
-                for trackable, changes in record.shapes_invalidated_by.items():
-                    if not is_current:
-                        break
-                    tracker = record.shapes_trackers.get(trackable)
-                    if tracker is None:
-                        is_current = False
-                    elif tracker.is_modified(*changes):
-                        # A step moving no item, every link being asleep, leaves the shapes placed by the geometry
-                        # current. The environments checked are all those the shapes are current in rather than those
-                        # read, since pulling the trackers below drops the moves of the others.
-                        moved_items_mask = tracker.get_moved_items() if changes == (StateChange.GEOMETRY,) else None
-                        if moved_items_mask is not None and record.shapes_envs_key is not None:
-                            moved_items_mask = moved_items_mask[envs_idx]
-                        is_current = moved_items_mask is not None and not moved_items_mask.any()
+                is_current = (
+                    not record.is_shapes_stale
+                    and record.shapes_envs_key in (None, envs_key)
+                    and not any(
+                        trackable not in record.shapes_trackers
+                        or record.shapes_trackers[trackable].is_modified(*changes)
+                        for trackable, changes in record.shapes_invalidated_by.items()
+                    )
+                )
                 if is_current and record.views_n_shapes_refreshes.get(view) == record.n_shapes_refreshes:
                     continue
                 # The trackers are pulled as the refresh starts, so that a change the refresh records itself counts for

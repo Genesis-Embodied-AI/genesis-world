@@ -1287,16 +1287,13 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
     assert_equal(solver.island_state.n_islands, 2)
 
 
-def test_hibernation_moved_links_tracking(show_viewer):
+def test_hibernation_geometry_change_tracking(show_viewer):
     BOX_SIZE = 0.1
     CAMERA_HEIGHT = 1.0
 
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             use_hibernation=True,
-        ),
-        vis_options=gs.options.VisOptions(
-            rendered_envs_idx=[0],
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.5, -3.0, 2.0),
@@ -1307,75 +1304,43 @@ def test_hibernation_moved_links_tracking(show_viewer):
     scene.add_entity(gs.morphs.Plane())
     box = scene.add_entity(
         gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.5 * BOX_SIZE),
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
         )
     )
     block = scene.add_entity(
         gs.morphs.Box(
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(-1.0, 0.0, 0.5 * BOX_SIZE),
             fixed=True,
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
         )
     )
-    camera, camera_debug = (
-        scene.add_camera(
-            res=(9, 9),
-            pos=(0.0, 0.0, CAMERA_HEIGHT),
-            lookat=(0.0, 0.0, 0.0),
-            up=(0.0, 1.0, 0.0),
-            fov=2,
-            debug=debug,
-        )
-        for debug in (False, True)
+    camera = scene.add_camera(
+        res=(9, 9),
+        pos=(0.0, 0.0, CAMERA_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=2,
     )
     scene.build(n_envs=2)
-
     solver = scene.rigid_solver
-    box_link_idx = box.base_link.idx
-    links_is_box = [link.idx == box_link_idx for link in solver.links]
     tracker = solver.changelog.track(StateChange.GEOMETRY)
-    assert tracker.get_moved_items() is None
-    tracker.pull()
 
-    scene.step()
-    assert_equal(tracker.get_moved_items(), [links_is_box] * 2)
-    for _ in range(29):
-        scene.step()
-    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, box_link_idx).all()
-    tracker.pull()
-
-    # Nothing drawn is refreshed while every link sleeps
-    camera.render()
-    shape, *_ = solver.render_context.get_shapes()
-    refreshes_tracker = scene.sim.render_context.track(shape, StateChange.GEOMETRY)
-    refreshes_tracker.pull()
-    scene.step()
-    assert not tracker.get_moved_items().any()
-    camera.render()
-    assert not refreshes_tracker.is_modified()
-
-    # A link counts as moved up to the step it falls asleep in, in its environment alone. A first image of another view
-    # drawing the other environment meanwhile leaves its moves to the next read.
-    box.set_dofs_velocity(1.5, dofs_idx_local=0, envs_idx=1)
-    step_tracker = solver.changelog.track(StateChange.GEOMETRY)
-    for i in range(50):
-        step_tracker.pull()
-        links_is_awake = qd_to_numpy(solver.dyn_state.links.is_hibernated, transpose=True) == 0
-        scene.step()
-        assert_equal(step_tracker.get_moved_items(), links_is_awake & links_is_box)
-        if i == 1:
-            camera_debug.render()
-        if i in (0, 1):
+    # A single awake environment counts as a change of the geometry, and the drawn poses never lag behind
+    for vel in (0.0, 0.5):
+        box.set_dofs_velocity(vel, dofs_idx_local=0, envs_idx=1)
+        for _ in range(70):
+            tracker.pull()
+            links_is_awake = qd_to_numpy(solver.dyn_state.links.is_hibernated, box.base_link.idx) == 0
+            scene.step()
+            assert tracker.is_modified() or not links_is_awake.any()
+            camera.render()
             assert_equal(box.vgeoms[0].get_pos(), box.get_pos())
-    assert qd_to_numpy(solver.dyn_state.links.is_hibernated, box_link_idx).all()
-    links_is_moved = tracker.get_moved_items()
-    assert links_is_moved[1, box_link_idx]
-    assert_equal(links_is_moved.sum(), 1)
+        assert not tracker.is_modified()
 
-    # A setter moves links the steps leave at rest
+    # A setter moves links that the steps leave at rest
     block.set_pos([0.0, 0.0, 1.5 * BOX_SIZE])
     scene.step()
-    assert tracker.get_moved_items() is None
+    assert tracker.is_modified()
     _, depth, _, _ = camera.render(rgb=False, depth=True)
     assert_allclose(depth, CAMERA_HEIGHT - 2.0 * BOX_SIZE, atol=5e-6)

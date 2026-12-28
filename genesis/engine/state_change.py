@@ -219,11 +219,10 @@ class Tracker:
         log, seen_clock = self._log, self._seen_clock
         if log._clock == seen_clock:
             return False
-        has_commit_since = log._commit_clock > seen_clock
         versions = log._versions
         for change, is_committed in self._items:
             if (not changes or change in changes) and (
-                versions[change] > seen_clock or (is_committed and has_commit_since)
+                versions[change] > seen_clock or (is_committed and log._commit_versions[change] > seen_clock)
             ):
                 return True
         return False
@@ -233,13 +232,12 @@ class Tracker:
         log, seen_clock = self._log, self._seen_clock
         if log._clock == seen_clock:
             return None
-        has_commit_since = log._commit_clock > seen_clock
         versions, log_counters = log._versions, log._counters
         changes: list[int] = []
         # Whether the changes reached every environment and item, and the masks they reached otherwise
         is_all, masks = False, []
         for (change, is_committed), seen_n_masks in zip(self._items, self._seen_n_masks):
-            is_change_all = is_committed and has_commit_since
+            is_change_all = is_committed and log._commit_versions[change] > seen_clock
             if not is_change_all and versions[change] <= seen_clock:
                 continue
             changes.append(change)
@@ -257,18 +255,6 @@ class Tracker:
             return None
         state_changes = frozenset(_STATE_CHANGES[change] for change in changes if change < _N_CHANGES)
         return ChangeRecord(state_changes, log.n_envs, None if is_all else masks, log._true)
-
-    def get_moved_items(self) -> torch.Tensor | None:
-        """Return whether the steps taken since the tracker was last pulled may have moved each item, on the device.
-
-        The mask is of torch booleans, by environment then item, the links for the rigid solver. It is None where every
-        item may have moved: the trackable never leaves items at rest, the tracker was never pulled, or a write from
-        outside a step, such as a setter or a restore, changed the geometry since. The tracker is left as it is.
-        """
-        log, seen_clock = self._log, self._seen_clock
-        if log._get_moved_items is None or log._versions[StateChange.GEOMETRY] > seen_clock:
-            return None
-        return log._get_moved_items(seen_clock)
 
 
 class TrackedCache:
@@ -750,13 +736,14 @@ class ChangeLog:
         self._versions = [0] * _N_CHANGES
         self._clock = 0
         self._commit_clock = 0
+        # The clock of the latest commit reported as a change of each category
+        self._commit_versions = [0] * _N_CHANGES
         self._n_commits = 0
         # For a derived array only writes to its own sources count. A full write replaces earlier masks of
         # the same sources. A commit supersedes them all.
         self._source_writes: dict[tuple[int, ...], list[tuple[int, IndexType | None]]] = {}
         self._n_recorded_launches = 0
         self._true = torch.ones((), dtype=torch.bool, device=gs.device)
-        self._get_moved_items: Callable[[int], torch.Tensor] | None = None
         # Keep masks only for entries that a consumer follows.
         self._counters: list[_Counters | None] = [None] * _N_CHANGES
         self._masks_version = 0
@@ -963,21 +950,6 @@ class ChangeLog:
                 self._entries_meta[entry].commit_production = production
         _LAUNCH_TRACKER.clear()
         self._set_readers()
-
-    def register_moved_items(self, get_moved_items: Callable[[int], torch.Tensor]) -> None:
-        """Let the trackers tell the items the steps left at rest (see 'Tracker.get_moved_items').
-
-        Parameters
-        ----------
-        get_moved_items : Callable[[int], torch.Tensor]
-            Returns the mask, by environment then item, of the items that may have moved since the given 'clock'.
-        """
-        self._get_moved_items = get_moved_items
-
-    @property
-    def clock(self) -> int:
-        """The count of the changes recorded so far, which every substep increases and which never goes back."""
-        return self._clock
 
     def mark_stale(self, *items: StateChange | Any) -> None:
         """Request a refresh in every environment before the next launch accesses the selected arrays.
@@ -1465,11 +1437,17 @@ class ChangeLog:
         clock, versions = self._commit_mark.clock, self._versions
         return any([versions[change] > clock for change in changes or _MODIFIED_CHANGES])
 
-    def commit(self) -> None:
+    def commit(self, is_geometry_modified: bool = True) -> None:
         """Record that every array of the state was written and every derived one computed, in every environment.
 
         The derived arrays are fresh from then on, until an array they are computed from is written. The trackers of
         the geometry and of the dynamics report the commit as a change of every environment.
+
+        Parameters
+        ----------
+        is_geometry_modified : bool, optional
+            Whether the geometry may differ from that of the previous commit. The trackers of the geometry leave the
+            commit out otherwise. Defaults to True.
         """
         # One clock stands for all committed writes. No source or derived array needs to be visited at a substep.
         clock = self._clock
@@ -1477,6 +1455,9 @@ class ChangeLog:
         self._n_commits += 1
         self._source_writes.clear()
         self._commit_clock = self._clock
+        self._commit_versions[StateChange.DYNAMICS] = self._clock
+        if is_geometry_modified:
+            self._commit_versions[StateChange.GEOMETRY] = self._clock
         # A commit preserves the result of the last invalidation pass (see 'refresh_states').
         if self._invalidations_applied_at == clock:
             self._invalidations_applied_at = self._clock
