@@ -21,6 +21,7 @@ from .constants import (
     LIGHT_KIND_AREA,
     LightType,
     MAX_N_SHADOW_LIGHTS,
+    MIN_SHADOW_EXTENT,
     N_SPOT_WIDE_MAPS,
     ProgramFlags,
     RenderFlags,
@@ -47,6 +48,11 @@ _CUBE_MAP_FACES_UP = np.array([[0, -1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1], [0
 CUBE_MAP_FACES_ROT = np.stack(
     (np.cross(_CUBE_MAP_FACES_UP, -_CUBE_MAP_FACES_DIR), _CUBE_MAP_FACES_UP, -_CUBE_MAP_FACES_DIR), axis=1
 )
+
+# The projection of a shadow map that sees a right angle of the scene, then that of each face of a cube map, which takes
+# the frame of the map to the clip space of the face
+SHADOW_PROJECTION = PerspectiveCamera(yfov=np.pi / 2, znear=SHADOW_NEAR, aspect_ratio=1.0).get_projection_matrix()
+CUBE_MAP_FACES_PROJECTION = SHADOW_PROJECTION @ gu.R_to_T(CUBE_MAP_FACES_ROT)
 
 # The directions, in the frame of a spot light, that the maps covering a wide cone look along: the three edges of a cube
 # that meet at the corner on the light, the diagonal of the cube being the axis of the cone. In the frame of these
@@ -246,9 +252,8 @@ def bind_lighting(
             gl.glActiveTexture(GL_TEXTURE0 + active_texture + 1)
             gl.glBindTexture(tex_type, transmittance_map[i])
             gl.glUniform1i(uniforms_loc[u + U_LIGHT_TRANSMITTANCE_MAP], active_texture + 1)
-            if light_type != LightType_POINT:
-                n_matrices = N_SPOT_WIDE_MAPS if light_type == LightType_SPOT else 1
-                set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i, :n_matrices], gl)
+            n_matrices = N_SPOT_WIDE_MAPS if light_type == LightType_SPOT else 1
+            set_uniform_matrix_4fv(uniforms_loc[u + U_LIGHT_LIGHT_MATRIX], light_matrix[i, :n_matrices], gl)
             if light_type == LightType_DIRECTIONAL:
                 set_uniform_3fv(uniforms_loc[u + U_LIGHT_SHADOW_CENTER], lights_center[i], gl)
             active_texture += 2
@@ -366,6 +371,60 @@ def is_outside_view(corners, view_proj):
                 n_below[a] += clip[a] < -clip[3]
         is_outside[i] = (n_above == 8).any() or (n_below == 8).any()
     return is_outside
+
+
+@nb.jit(nopython=True, cache=True)
+def fit_views(points, z_near):
+    """Aim a camera standing at the origin at each set of points.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        The points of each set, by set then point.
+    z_near : float
+        The distance from the camera, along the axis that it looks along, that every point has to exceed.
+
+    Returns
+    -------
+    rots : np.ndarray
+        The rotation of each camera, which looks along its -z axis at the center of the points.
+    extents : np.ndarray
+        The tangent of the half-angle that each camera spans to see its points, infinite where one of them stands
+        beside or behind the camera.
+    """
+    rots = np.empty((len(points), 3, 3))
+    extents = np.full(len(points), np.inf)
+    coords = np.empty(3)
+    for i in range(len(points)):
+        rots[i] = np.eye(3)
+        z = np.zeros(3)
+        for j in range(points.shape[1]):
+            for a in range(3):
+                z[a] -= points[i, j, a] / points.shape[1]
+        dist = np.sqrt(np.sum(z**2))
+        if dist <= z_near:
+            continue
+        z /= dist
+        # The other axes start from that of the frame which stands the furthest from z
+        i_side = np.argmin(np.abs(z))
+        x = -z[i_side] * z
+        x[i_side] += 1.0
+        x /= np.sqrt(np.sum(x**2))
+        rots[i, :, 0] = x
+        rots[i, :, 1] = np.cross(z, x)
+        rots[i, :, 2] = z
+        extent = 0.0
+        for j in range(points.shape[1]):
+            for a in range(3):
+                coords[a] = 0.0
+                for b in range(3):
+                    coords[a] += rots[i, b, a] * points[i, j, b]
+            if coords[2] > -z_near:
+                extent = np.inf
+                break
+            extent = max(extent, abs(coords[0] / coords[2]), abs(coords[1] / coords[2]))
+        extents[i] = extent
+    return rots, extents
 
 
 @nb.extending.intrinsic
@@ -781,7 +840,10 @@ class JITRenderer:
         self.lights_center = np.zeros((len(shadowed_nodes), 3), np.float32)
         # The transforms from the frame of each light to the clip space of its shadow maps, zero for the maps it lacks.
         # The frame of a directional light stands at its center above, and that of a point light keeps the world axes.
-        self.lights_matrix = np.zeros((len(shadowed_nodes), 6, 4, 4), np.float32)
+        # The first transform of a point light stretches its frame, and those of the six faces take it to clip space.
+        # Each environment drawn alone has transforms of its own, while the grid pass has a single set of them.
+        n_views = 1 if is_grid else n_envs
+        self.lights_matrix = np.zeros((n_views, len(shadowed_nodes), 7, 4, 4), np.float32)
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
 
@@ -795,42 +857,74 @@ class JITRenderer:
                 else:
                     is_textures_ready = False
 
+            is_shared = is_grid and self.lights_n_tiles[i] == 1
+            bounds = self.scene_bounds[is_shared]
+            if bounds is None:
+                bounds = scene.bounds
             if isinstance(light, DirectionalLight):
                 # The shadow camera of a directional light looks at the scene from outside its bounds. Its map spans the
                 # bounding sphere of the scene, whose radius is half the diagonal. Every shadow lies inside it, since a
                 # shadow falls where the light meets a caster first, and every caster lies inside the sphere. A tile
                 # spans the bounds of the environments in their own frame.
-                bounds = self.scene_bounds[is_grid and self.lights_n_tiles[i] == 1]
-                if bounds is None:
-                    bounds = scene.bounds
                 scale = np.linalg.norm(bounds[1] - bounds[0])
                 if scale < 1e-6:
                     scale = 1.0
                 self.lights_center[i] = bounds.mean(axis=0)
                 camera = OrthographicCamera(xmag=0.5 * scale, ymag=0.5 * scale, znear=0.01 * scale, zfar=10 * scale)
-                self.lights_matrix[i, 0] = camera.get_projection_matrix() @ gu.trans_to_T(np.array((0.0, 0.0, -scale)))
-            elif isinstance(light, PointLight):
-                # Each face of the cube map sees a right angle of the scene from the light
-                P = PerspectiveCamera(yfov=np.pi / 2, znear=SHADOW_NEAR, aspect_ratio=1.0).get_projection_matrix()
-                self.lights_matrix[i] = P @ gu.R_to_T(CUBE_MAP_FACES_ROT)
-            elif light.n_shadow_maps > 1:
+                P = camera.get_projection_matrix()
+                self.lights_matrix[:, i, 0] = P @ gu.trans_to_T(np.array((0.0, 0.0, -scale)))
+                continue
+
+            # The rotation of the camera that looks at the bounds of the scene from the light, and the tangent of the
+            # half-angle that it sees, infinite for a light standing among the objects. Every shadow falls within this
+            # angle, since it lies behind its caster. The tiles of a map share the camera, which sees the bounds from
+            # the pose of the light in each environment.
+            positions = light.poses[:1, :3, 3] + self.envs_offset[0] if is_shared else light.poses[:, :3, 3]
+            corners = bounds[CORNER_INDICES // 3, CORNER_INDICES % 3] - positions[:, np.newaxis]
+            if isinstance(light, SpotLight):
+                # The environments sharing a map in the grid agree on its axes (see 'lights_texels')
+                corners = corners @ light.poses[: 1 if self._lights_grid_n_tiles[i] == 1 else None, :3, :3]
+            views_rot, views_extent = fit_views(corners.reshape((n_views, -1, 3)), SHADOW_NEAR)
+            # The margin holds the filters
+            views_extent = np.maximum(1.01 * views_extent, MIN_SHADOW_EXTENT)
+
+            if isinstance(light, PointLight):
+                # Around a light that sees all the objects within an angle narrower than that of a face, the scene is
+                # stretched until they fill the face looking at them. The other faces still see everything else.
+                is_fitted = views_extent < 1.0
+                self.lights_matrix[:, i, 0] = np.eye(4)
+                self.lights_matrix[is_fitted, i, 0, :3, :3] = views_rot[is_fitted].swapaxes(1, 2)
+                self.lights_matrix[is_fitted, i, 0, :2] /= views_extent[is_fitted, np.newaxis, np.newaxis]
+                self.lights_matrix[:, i, 1:] = CUBE_MAP_FACES_PROJECTION
+                continue
+
+            if light.n_shadow_maps == 1:
+                # The map sees the cone with a margin for the filters
+                cone_extent = 1.01 * np.tan(light.outer_cone_angle)
+            else:
                 # Each map spans the ratios of 'SPOT_WIDE_EDGES' that the cone reaches, with a margin for the filters.
                 # The lowest one, r, is on the edge of the cone where the other ratio is 1, so that the cosine of the
                 # angle of the cone is (2 + r) / sqrt(3 * (2 + r^2)).
                 k = 3.0 * np.cos(light.outer_cone_angle) ** 2
                 ratio_min = 2.0 * (k - 2.0) / (2.0 + np.sqrt(k * (6.0 - 2.0 * k)))
-                ratio_mid, ratio_half = 0.5 * (1.0 + ratio_min), 0.5 * 1.01 * (1.0 - ratio_min)
+                ratio_mid, cone_extent = 0.5 * (1.0 + ratio_min), 0.5 * 1.01 * (1.0 - ratio_min)
+            # A single map looking at the objects replaces those covering the cone where its texels are finer
+            is_fitted = views_extent < cone_extent
+            if is_fitted.any():
+                self.lights_matrix[is_fitted, i, 0] = SHADOW_PROJECTION @ gu.R_to_T(views_rot[is_fitted].swapaxes(1, 2))
+                self.lights_matrix[is_fitted, i, 0, :2] /= views_extent[is_fitted, np.newaxis, np.newaxis]
+            if is_fitted.all():
+                continue
+            if light.n_shadow_maps == 1:
+                self.lights_matrix[~is_fitted, i, 0] = SHADOW_PROJECTION
+                self.lights_matrix[~is_fitted, i, 0, :2] /= cone_extent
+            else:
                 matrices = np.zeros((N_SPOT_WIDE_MAPS, 4, 4))
-                matrices[:, 0, :3] = (np.roll(SPOT_WIDE_EDGES, -1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / ratio_half
-                matrices[:, 1, :3] = (np.roll(SPOT_WIDE_EDGES, 1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / ratio_half
+                matrices[:, 0, :3] = (np.roll(SPOT_WIDE_EDGES, -1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / cone_extent
+                matrices[:, 1, :3] = (np.roll(SPOT_WIDE_EDGES, 1, axis=0) - ratio_mid * SPOT_WIDE_EDGES) / cone_extent
                 matrices[:, 2:, :3] = SPOT_WIDE_EDGES[:, None]
                 matrices[:, 2, 3] = -2.0 * SHADOW_NEAR
-                self.lights_matrix[i, : light.n_shadow_maps] = matrices
-            else:
-                # The map sees the cone with a margin for the filters
-                yfov = 2.0 * np.arctan(1.01 * np.tan(light.outer_cone_angle))
-                camera = PerspectiveCamera(yfov=yfov, znear=SHADOW_NEAR, aspect_ratio=1.0)
-                self.lights_matrix[i, 0] = camera.get_projection_matrix()
+                self.lights_matrix[~is_fitted, i, :N_SPOT_WIDE_MAPS] = matrices
 
         return is_textures_ready
 
@@ -1838,7 +1932,7 @@ class JITRenderer:
                 self.shadow_map,
                 self.transmittance_map,
                 self.lights_center,
-                self.lights_matrix,
+                self.lights_matrix[max(env_idx, 0)],
                 self.lights_shadow_slot,
                 self.lights_tex,
                 self.ambient_light,
@@ -1898,14 +1992,30 @@ class JITRenderer:
         self.gen_func_ptr()
         size = (light.transmittance_texture if is_transmittance else light.shadow_texture).height
         # A single draw covers the six faces of the cube map of a point light (see point_shadow.geom)
-        n_matrices = 6 if is_point else 1
+        n_matrices = 7 if is_point else 1
+        is_grid = not is_env_pass(flags)
         # The planes that cut the primitives at the edges of the tile of their environment (see mesh_depth.vert)
         is_tiled = self.lights_n_tiles[i_shadowed] > 1
         if is_tiled:
             for i in range(4):
                 GL.glEnable(GL.GL_CLIP_DISTANCE0 + i)
-        with self._culled(env_idx):
-            for i_map in range(light.n_shadow_maps):
+        # The transform from the scene to the frame of a spot light, whose maps each see a part of the objects. The
+        # tiles of a map see them from several poses.
+        view = None
+        if light.light_type == LightType.SPOT and not is_tiled:
+            is_pose_shared = self._lights_grid_n_tiles[i_shadowed] == 1
+            pose = light.poses[0 if is_pose_shared else max(env_idx, 0)].copy()
+            pose[:3, 3] = light.poses[max(env_idx, 0), :3, 3]
+            if is_grid:
+                pose[:3, 3] += self.envs_offset[0]
+            view = gu.inv_T(pose)
+        for i_map in range(light.n_shadow_maps):
+            matrices = self.lights_matrix[max(env_idx, 0), i_shadowed, i_map : i_map + n_matrices]
+            # A single map may stand for all of them (see 'set_light')
+            if not matrices.any():
+                continue
+            view_proj = matrices[0] @ view if view is not None else None
+            with self._culled(env_idx, view_proj, is_grid):
                 GL.glViewport(i_map * size, 0, size, size)
                 self._shadow_mapping_pass(
                     self.vao_id,
@@ -1916,7 +2026,7 @@ class JITRenderer:
                     self.n_indices,
                     self.lights_idx[i_shadowed],
                     self.lights_center[i_shadowed],
-                    self.lights_matrix[i_shadowed, i_map : i_map + n_matrices],
+                    matrices,
                     is_transmittance,
                     self.is_marker,
                     self.is_transparent,
@@ -1926,7 +2036,7 @@ class JITRenderer:
                     self.inst_attr_start,
                     self.inst_tint_buffer_id,
                     self.env_active,
-                    0.0 if is_env_pass(flags) else 1.0,
+                    1.0 if is_grid else 0.0,
                     self.is_env_instanced,
                     self.instances_buffer if self.instances_buffer is not None else 0,
                     self.env_offset_buffer if self.env_offset_buffer is not None else 0,

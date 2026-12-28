@@ -38,6 +38,9 @@ N_SPOT_WIDE_MAPS = 3
 SHADOW_NEAR = 0.001
 """The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
 fragments write their own depth (see mesh_depth.frag)."""
+MIN_SHADOW_EXTENT = 1e-4
+"""The tangent of the smallest half-angle that the shadow map of a positioned light spans. The positions of the objects,
+in single precision, resolve no finer texels."""
 TRANSMITTANCE_TEX_SZ = 1024
 """The width and height of the map of the light that transparent surfaces let through, for a directional light or a spot
 light with a single map, in texels."""

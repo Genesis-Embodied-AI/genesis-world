@@ -3140,9 +3140,12 @@ def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
     scene.build(n_envs=n_envs, env_spacing=(1.8, 1.8), n_envs_per_row=2)
     for light in scene.lights:
         light.set_dimmer([float(env_light is light) for env_light in envs_light])
-    # Many meters away, and low on the other side
-    bulb.set_pos((-15.0, 0.0, 17.0), envs_idx=4)
-    bulb.set_dimmer(1e4, envs_idx=4)
+    # The bulb and the wide spot light far away, each giving half of the light, and the panel low on the other side.
+    # Environments side by side share the texels of the maps, which hold no shadow from as far.
+    scale = 10.0 if split_envs else 1.0
+    for light, dimmer in ((bulb, 5e3), (wide_spot, 2.5e2)):
+        light.set_pos((-15.0 * scale, 0.0, 17.0 * scale), envs_idx=4)
+        light.set_dimmer(dimmer * scale**2, envs_idx=4)
     panel.set_pos((0.6, 0.3, 0.5), envs_idx=5)
 
     rgb = cam.render()[0]

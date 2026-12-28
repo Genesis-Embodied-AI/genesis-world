@@ -31,6 +31,8 @@ struct CubeShadow {
     // The share of each color of the light that transparent surfaces let through, and the encoded distance of the
     // nearest one (see mesh_depth.frag)
     samplerCube transmittance_map;
+    // From the frame of the environment, centered on the light, to that of the maps (see 'set_light' in jit_render.py)
+    mat4 light_matrix;
 };
 
 struct Material {
@@ -440,9 +442,14 @@ float cube_face(vec3 ray, out vec3 axis, out vec3 u, out vec3 w, out vec2 uv)
 }
 
 // The share of a point light that reaches the fragment, read from the face of its cube maps that sees the fragment. The
-// faces look along the axes of the environment, in which the fragment and the plane are given.
+// fragment and the plane are given in the frame of the maps, and the width of a face as a share of the distance.
 vec3 point_visibility(
-    samplerCube shadow_map, samplerCube transmittance_map, vec4 plane, vec3 light_to_frag, vec3 tile
+    samplerCube shadow_map,
+    samplerCube transmittance_map,
+    vec4 plane,
+    vec3 light_to_frag,
+    vec3 tile,
+    float face_width
 )
 {
     vec3 axis, u, w;
@@ -464,7 +471,7 @@ vec3 point_visibility(
             vec2 texel = clamp(texel_start + vec2(x, y), bounds.xy, bounds.zw);
             vec2 offset = (texel - texel_coords) / tile_size;
             float inv_dist = 1.0 / dist + max(dot(gradient, offset), 0.0);
-            float depth = encoded_depth(plane.w * corner_bias(offset, 2.0) * inv_dist);
+            float depth = encoded_depth(plane.w * corner_bias(offset, face_width) * inv_dist);
             vec2 face_coords = (texel + 0.5) / size * 2.0 - 1.0;
             vec3 ray = axis + face_coords.x * u + face_coords.y * w;
             shadow += depth < texture(shadow_map, ray).r ? weights_x[x] * weights_y[y] : 0.0;
@@ -482,7 +489,7 @@ vec3 point_visibility(
             vec2 texel = clamp(floor(texel_coords) + vec2(x, y), bounds.xy, bounds.zw);
             vec2 offset = (texel - texel_coords) / tile_size;
             float inv_dist = 1.0 / dist + max(dot(gradient, offset), 0.0);
-            float depth = -TRANSMITTANCE_BIAS * plane.w * corner_bias(offset, 2.0) * inv_dist;
+            float depth = -TRANSMITTANCE_BIAS * plane.w * corner_bias(offset, face_width) * inv_dist;
             vec2 face_coords = (texel + 0.5) / size * 2.0 - 1.0;
             vec4 transmittance = texture(transmittance_map, axis + face_coords.x * u + face_coords.y * w);
             float weight = abs(1.0 - float(x) - fraction.x) * abs(1.0 - float(y) - fraction.y);
@@ -564,13 +571,17 @@ float transparent_share(samplerCube transmittance_map, vec4 plane, vec3 ray, vec
 // that object along the ray light_to_frag + q * s, where q = (1 - r) / r is the scale at which it sees the light. The
 // first points look for the objects around the fragment to find their mean scale, and the others spread over the light
 // at that scale. The opaque objects and the transparent ones have a scale each, since they may stand far apart.
+// The rays and the plane are given in the frame of the maps, where 'light_rot' takes the points of the light. 'dir' is
+// the ray to the fragment in the frame of the light.
 vec3 area_visibility(
     samplerCube shadow_map,
     samplerCube transmittance_map,
     vec4 plane,
     vec3 light_to_frag,
     vec3 tile,
+    float face_width,
     mat3 light_rot,
+    vec3 dir,
     int shape,
     vec3 dims
 )
@@ -578,8 +589,7 @@ vec3 area_visibility(
     plane.xyz /= dot(plane.xyz, light_to_frag);
     // The width of a texel, which the filter spreads its rays over, as a share of the distance to the light
     float texel_width = 2.0 * tile.z / float(textureSize(shadow_map, 0).x);
-    plane.w *= corner_bias(vec2(texel_width), 1.0);
-    vec3 dir = transpose(light_rot) * light_to_frag;
+    plane.w *= corner_bias(vec2(texel_width), 0.5 * face_width);
     // Each pixel shifts the points, since a pattern that all of them share would show as bands. The steps between the
     // points are those of low-discrepancy sequences, built on the powers of the inverse of a generalized golden ratio.
     float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -884,16 +894,25 @@ void main()
 #ifdef POINT_LIGHT_SHADOWS
         for (int s = 0; s < MAX_POINT_LIGHTS; s++) {
             if (shadow_kind == 1 && s == shadow_slot) {
-                vec4 plane = shadow_plane(n, triangle_normal, frag_position - position);
+                vec3 light_to_frag = frag_position - position;
+                vec4 plane = shadow_plane(n, triangle_normal, light_to_frag);
+                mat3 to_maps = mat3(point_lights[s].light_matrix);
+                plane.xyz *= inverse(to_maps);
+                vec3 map_to_frag = to_maps * light_to_frag;
+                // The face looking at the objects alone spans the narrow angle that they cover, which is stretched
+                vec3 axes = abs(map_to_frag);
+                float face_width = 2.0 * (axes.z >= max(axes.x, axes.y) ? 1.0 / length(transpose(to_maps)[0]) : 1.0);
 #ifdef AREA_LIGHT_SHADOWS
                 if (kind == 3) {
                     res *= area_visibility(
                         point_lights[s].shadow_map,
                         point_lights[s].transmittance_map,
                         plane,
-                        frag_position - position,
+                        map_to_frag,
                         tile,
-                        light_rot,
+                        face_width,
+                        to_maps * light_rot,
+                        transpose(light_rot) * light_to_frag,
                         int(slot_shape_area_tiles.y + 0.5),
                         texelFetch(lights, texel + 2).xyz
                     );
@@ -904,8 +923,9 @@ void main()
                         point_lights[s].shadow_map,
                         point_lights[s].transmittance_map,
                         plane,
-                        frag_position - position,
-                        tile
+                        map_to_frag,
+                        tile,
+                        face_width
                     );
                 }
             }
