@@ -713,6 +713,21 @@ def test_shared_context(show_viewer):
 
 
 @pytest.mark.required
+def test_ineffective_options():
+    for name in ("resolution", "noise", "random_walk"):
+        with pytest.raises(gs.GenesisException, match=name):
+            gs.sensors.ContactDepthProbe(**{name: -1.0})
+        with pytest.raises(gs.GenesisException, match=name):
+            gs.sensors.IMU(**{f"acc_{name}": -1.0})
+    with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
+        gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
+    with pytest.raises(gs.GenesisException, match="contact_depth_query"):
+        gs.sensors.ProximityTaxel(contact_depth_query="raycast")
+    with pytest.raises(gs.GenesisException, match="probe_radius_noise"):
+        gs.sensors.ElastomerTaxel(track_link_idx=gs.indices.Entity.named("box"), probe_radius_noise=0.01)
+
+
+@pytest.mark.required
 def test_imperfection_setter_input_forms(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
@@ -806,11 +821,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         scene.step()
     with pytest.raises(gs.GenesisException, match="at least 0.0"):
         probe.set_resolution(-1.0)
-    for name in ("resolution", "noise", "random_walk"):
-        with pytest.raises(gs.GenesisException, match=name):
-            gs.sensors.ContactDepthProbe(**{name: -1.0})
-        with pytest.raises(gs.GenesisException, match=name):
-            gs.sensors.IMU(**{f"acc_{name}": -1.0})
 
     # The gain scales the measured depth of each probe: a scalar of any type, or a grid per environment
     probes_grid.set_probe_gain(np.float32(2.0))
@@ -827,12 +837,6 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         probes_grid.set_probe_gain(0.0)
     scene.step()
     assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
-    with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
-        gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
-    with pytest.raises(gs.GenesisException, match="contact_depth_query"):
-        gs.sensors.ProximityTaxel(contact_depth_query="raycast")
-    with pytest.raises(gs.GenesisException, match="probe_radius_noise"):
-        gs.sensors.ElastomerTaxel(track_link_idx=gs.indices.Entity.named("box"), probe_radius_noise=0.01)
     with pytest.raises(gs.GenesisException, match="expected 2 values"):
         probes_grid.set_probe_gain(())
 

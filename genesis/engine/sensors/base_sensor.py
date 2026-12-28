@@ -1,6 +1,6 @@
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -293,7 +293,8 @@ def sanitize_sensor_value(
             return value
         value_np = tensor_to_array(value, dtype=gs.np_float)
     else:
-        value_np = np.array(data_to_array(value), dtype=gs.np_float)
+        # A list, since 'data_to_array' rebuilds a sequence from a generator and turns a named tuple into a dict
+        value_np = np.array(data_to_array([*value] if isinstance(value, Sequence) else value), dtype=gs.np_float)
         if not isinstance(value, NumericType):
             value = value_np
     if not np.isfinite(value_np).all():
@@ -1957,6 +1958,10 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         """Write a sanitized value into selected items of a per-environment table and record a model change."""
         self._check_envs_idx(envs_idx)
         target_idx = (slice(None) if sensors_idx is None else sensors_idx) if col_idx is None else col_idx
+        # Torch lets a tensor carry a leading axis of size 1 for the environment that an integer selects, while
+        # 'broadcast_tensor' refuses an array with more axes than the selection
+        if isinstance(value, np.ndarray):
+            value = torch.as_tensor(value, dtype=gs.tc_float, device=gs.device)
         if isinstance(target, torch.Tensor):
             self._write_torch_field(value, target, target_idx, envs_idx)
         else:

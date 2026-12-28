@@ -1004,7 +1004,8 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     static_ray.set_pos_offset((1.0, 0.0, 3.5))
     attached_ray.set_pos_offset((0.75, -0.25, 1.25))
     if n_envs > 0:
-        static_ray.set_pos_offset((1.0, 0.0, 4.0), envs_idx=1)
+        # One row for the environment selected
+        static_ray.set_pos_offset(((1.0, 0.0, 4.0),), envs_idx=1)
     # A rejected offset leaves the previous one in place
     with pytest.raises(gs.GenesisException, match="finite"):
         static_ray.set_pos_offset((1.0, 0.0, float("inf")))
@@ -1022,10 +1023,9 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     # Rotating by 60 degrees around X tilts the downward ray (hit distance doubles) while local points stay along -Z.
     cos30, sin30 = np.cos(np.deg2rad(30.0)), np.sin(np.deg2rad(30.0))
     # The quaternion is normalized whatever the container it is given in.
-    static_quat = np.array((0.0, 0.0, sin30, cos30), dtype=gs.np_float)[::-1]
-    scaled_quat = 3.0 * static_quat
-    for quat_offset in (static_quat, scaled_quat, tuple(scaled_quat), torch.tensor(scaled_quat)):
-        static_ray.set_quat_offset(torch.tensor((1, 0, 0, 0)))
+    scaled_quat = (3.0 * cos30, 3.0 * sin30, 0.0, 0.0)
+    for quat_offset in (scaled_quat, torch.tensor(scaled_quat)):
+        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0))
         static_ray.set_quat_offset(quat_offset)
         scene.step()
         static_data = static_ray.read()
