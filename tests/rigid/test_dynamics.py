@@ -1469,11 +1469,14 @@ def test_cholesky_tiling(monkeypatch, tol):
         pytest.param(1, 0, False, 2, marks=pytest.mark.performance_mode(True)),
         # Above island_tile_cap_last across multiple waves with heterogeneous island sizes and an interleaved below-cap env
         (3, None, False, 5),
+        # Single-island articulated robot with odd n_envs and one non-contacting env, exercising multi-warp blocks
+        pytest.param(0, 0, False, 3, marks=pytest.mark.performance_mode(True)),
     ],
 )
 def test_solve_arm_equivalence(n_stack, n_grid, is_gpu_saturated, n_envs, monkeypatch, show_viewer, tol):
     SIZE = 0.1
     N_STEPS = 12
+    is_single_robot = n_stack == 0 and n_grid == 0
     is_above_cap = n_grid is None
     if is_above_cap:
         tile_cap = get_gpu_shared_tile_sizes(8)[-1]
@@ -1516,50 +1519,68 @@ def test_solve_arm_equivalence(n_stack, n_grid, is_gpu_saturated, n_envs, monkey
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    # Islands of one body, a stack and a grid at once, each sunk a ten-thousandth of its height so contact has depth
-    positions = [(0.0, 0.0, (1 - 1e-4) * SIZE / 2)]
-    positions += [(10 * SIZE, 0.0, (1 - 1e-4) * SIZE * (0.5 + i)) for i in range(n_stack)]
-    if is_above_cap:
-        grid_cols = math.ceil(math.sqrt(n_grid))
-        positions += [
-            (
-                20 * SIZE + (1 - 1e-4) * SIZE * (i % grid_cols),
-                (1 - 1e-4) * SIZE * (i // grid_cols),
-                (1 - 1e-4) * SIZE / 2,
-            )
-            for i in range(n_grid)
-        ]
-    else:
-        positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
-    boxes = [
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(SIZE, SIZE, SIZE),
-                pos=pos,
+    if is_single_robot:
+        robot = scene.add_entity(
+            gs.morphs.URDF(
+                file="urdf/go2/urdf/go2.urdf",
             ),
         )
-        for pos in positions
-    ]
-    scene.build(n_envs=n_envs, env_spacing=(6.0, 6.0))
-    if is_above_cap:
-        # Envs 0 & 3 keep the full n_grid island (n_blocks_small + 1 tile blocks). Envs 1 & 4 pull out the trailing
-        # boxes to leave n_pile_small (n_blocks_small tile blocks), putting heterogeneous island sizes in the same wave.
-        # Env 2 spaces all grid boxes apart (0 above-cap islands, skipped between waves 1 and 2).
-        grid_boxes = boxes[1 + n_stack :]
-        for i_box, box in enumerate(grid_boxes):
-            box_pos = (
-                20 * SIZE + 2.5 * SIZE * (i_box % grid_cols),
-                2.5 * SIZE * (i_box // grid_cols),
-                (1 - 1e-4) * SIZE / 2,
+        scene.build(n_envs=n_envs, env_spacing=(6.0, 6.0))
+        # Center all joints inside their limits (go2's qpos0 violates knee limits), rest envs 1..2 gently in contact,
+        # and lift env 0 out of contact so warp 0 skips while warp 1 runs in block 0, and warp 1 is idle in block 1.
+        lower, upper = robot.get_dofs_limit()
+        joint_dofs = slice(6, robot.n_dofs)
+        robot.set_dofs_position(0.5 * (lower[joint_dofs] + upper[joint_dofs]), dofs_idx_local=range(6, robot.n_dofs))
+        pos = robot.get_pos()
+        pos[1:, 2] -= robot.get_AABB()[1:, 0, 2] + 5e-3
+        pos[0, 2] = 1.0
+        robot.set_pos(pos)
+    else:
+        # Islands of one body, a stack and a grid at once, each sunk a ten-thousandth of its height so contact has depth
+        positions = [(0.0, 0.0, (1 - 1e-4) * SIZE / 2)]
+        positions += [(10 * SIZE, 0.0, (1 - 1e-4) * SIZE * (0.5 + i)) for i in range(n_stack)]
+        if is_above_cap:
+            grid_cols = math.ceil(math.sqrt(n_grid))
+            positions += [
+                (
+                    20 * SIZE + (1 - 1e-4) * SIZE * (i % grid_cols),
+                    (1 - 1e-4) * SIZE * (i // grid_cols),
+                    (1 - 1e-4) * SIZE / 2,
+                )
+                for i in range(n_grid)
+            ]
+        else:
+            positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
+        boxes = [
+            scene.add_entity(
+                gs.morphs.Box(
+                    size=(SIZE, SIZE, SIZE),
+                    pos=pos,
+                ),
             )
-            box.set_pos(box_pos, envs_idx=2)
-        for i_moved, box in enumerate(grid_boxes[n_pile_small:]):
-            box.set_pos((35 * SIZE + 2.5 * SIZE * i_moved, 0.0, (1 - 1e-4) * SIZE / 2), envs_idx=[1, 4])
+            for pos in positions
+        ]
+        scene.build(n_envs=n_envs, env_spacing=(6.0, 6.0))
+        if is_above_cap:
+            # Envs 0 & 3 keep the full n_grid island (n_blocks_small + 1 tile blocks). Envs 1 & 4 pull out the trailing
+            # boxes to leave n_pile_small (n_blocks_small tile blocks), putting heterogeneous island sizes in the same wave.
+            # Env 2 spaces all grid boxes apart (0 above-cap islands, skipped between waves 1 and 2).
+            grid_boxes = boxes[1 + n_stack :]
+            for i_box, box in enumerate(grid_boxes):
+                box_pos = (
+                    20 * SIZE + 2.5 * SIZE * (i_box % grid_cols),
+                    2.5 * SIZE * (i_box // grid_cols),
+                    (1 - 1e-4) * SIZE / 2,
+                )
+                box.set_pos(box_pos, envs_idx=2)
+            for i_moved, box in enumerate(grid_boxes[n_pile_small:]):
+                box.set_pos((35 * SIZE + 2.5 * SIZE * i_moved, 0.0, (1 - 1e-4) * SIZE / 2), envs_idx=[1, 4])
     solver = scene.rigid_solver
     constraint_state = solver.constraint_solver.constraint_state
     dofs = solver.dyn_state.dofs
     assert solver.rigid_config.enable_tiled_island_seed == (not is_gpu_saturated)
     assert solver.rigid_config.enable_multiblock_island_factor == is_above_cap
+    assert solver.rigid_config.is_single_island == is_single_robot
 
     # Selecting by index into the candidates the dispatcher deems eligible replaces its whole decision, the timing it
     # would do and any QD_PERFDISPATCH_FORCE in the environment alike, and demanding more than one candidate means a
@@ -1609,20 +1630,31 @@ def test_solve_arm_equivalence(n_stack, n_grid, is_gpu_saturated, n_envs, monkey
 
     monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_compared)
 
-    # Every box is pushed and twisted by a new random wrench each step, a fraction of what tips or slides it, so that no
-    # solve starts from a warm start that already resolves it: resting boxes would leave both implementations returning
-    # that common warm start untouched.
-    dofs_force_scale = np.tile((1.0, 1.0, 1.0, 0.02, 0.02, 0.02), len(positions))
+    # Every body is pushed and twisted by a new random wrench each step, a fraction of what tips or slides it, so that
+    # no solve starts from a warm start that already resolves it: resting bodies would leave both implementations
+    # returning that common warm start untouched.
+    if is_single_robot:
+        dofs_force_scale = np.concatenate(((80.0, 80.0, 20.0, 5.0, 5.0, 5.0), np.full(solver.n_dofs - 6, 3.0)))
+    else:
+        dofs_force_scale = np.tile((1.0, 1.0, 1.0, 0.02, 0.02, 0.02), len(positions))
     accelerations_gap = np.empty(N_STEPS)
     for i_step in range(N_STEPS):
-        solver.control_dofs_force(np.random.uniform(-1.0, 1.0, size=(n_envs, solver.n_dofs)) * dofs_force_scale)
+        forces = np.random.uniform(-1.0, 1.0, size=(n_envs, solver.n_dofs)) * dofs_force_scale
+        if is_single_robot:
+            forces[0] = 0.0
+        solver.control_dofs_force(forces)
         scene.step()
         assert not solver.get_error_envs_mask().any()
         # Neither implementation may be compared on a solve that had nothing to resolve
-        assert (qd_to_numpy(constraint_state.n_rows) >= 16 * len(positions)).all()
+        n_rows = qd_to_numpy(constraint_state.n_rows)
+        if is_single_robot:
+            assert n_rows[0] == 0 and (n_rows[1:] > 0).all()
+        else:
+            assert (n_rows >= 16 * len(positions)).all()
 
         compared, reference = accelerations
-        assert not np.allclose(reference, *warmstarts, rtol=0.0, atol=tol)
+        contact_envs = slice(1, None) if is_single_robot else slice(None)
+        assert (np.abs(reference[:, contact_envs] - warmstarts[0][:, contact_envs]).max(axis=0) > tol).all()
         # The two implementations spread every reduction, factor and solve differently, so their accelerations land
         # within rounding of each other and never on the same value: a gap of exactly zero means one of them ran twice.
         # Without the tiled factor seed, both seed the solve one env per thread and share the line search and the

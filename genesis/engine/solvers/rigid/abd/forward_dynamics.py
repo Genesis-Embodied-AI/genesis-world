@@ -248,25 +248,27 @@ def func_mass_mat_add_diag(
 def func_mass_mat_assemble_block_shared(
     tid: int,
     i_d_start: int,
-    n_dofs_block: int,
     i_b: int,
-    sh_mass_mat,
+    n_dofs_block: int,
+    sh_mass_mat: qd.template(),
     dyn_state: DynState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     implicit_damping: qd.template(),
-    BLOCK_DIM: qd.template(),
+    stage_mass_mat: qd.template(),
+    block_dim: qd.template(),
 ):
-    """Assemble one mass block from the composite inertias, in global memory and in the shared tile sh_mass_mat.
+    """Assemble one mass block from the composite inertias in global memory, and optionally in a shared tile.
 
     Every cell of the lower triangle is computed once through the compressed pair index, written to both
-    [i_d, j_d, i_b] and [j_d, i_d, i_b], and staged in sh_mass_mat. The diagonal takes the armature, and the implicit
-    damping term if requested (see func_mass_mat_add_diag). The spatial vectors are staged in shared memory first: they
-    are laid out env-innermost in global memory, so every lane would read its own memory sector, once per pair the
-    vector enters.
+    [i_d, j_d, i_b] and [j_d, i_d, i_b], and staged in sh_mass_mat under stage_mass_mat. The diagonal takes the
+    armature, and the implicit damping term if requested (see func_mass_mat_add_diag). The spatial vectors are staged in
+    shared memory first: they are laid out env-innermost in global memory, so every lane would read its own memory
+    sector, once per pair the vector enters.
     """
     MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
+    BLOCK_DIM = qd.static(block_dim)
     sh_f_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
     sh_f_vel = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
     sh_cdof_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
@@ -319,7 +321,8 @@ def func_mass_mat_assemble_block_shared(
                 rigid_info.mass_mat[i_d, j_d, i_b] = M_ij
                 if i_d_ != j_d_:
                     rigid_info.mass_mat[j_d, i_d, i_b] = M_ij
-            sh_mass_mat[i_flat] = M_ij
+            if qd.static(stage_mass_mat):
+                sh_mass_mat[i_flat] = M_ij
     qd.simt.block.sync()
 
 
@@ -349,22 +352,19 @@ def func_mass_mat_assemble_tree_cooperative(
         if rigid_info.dofs_mass_block_start[i_d_start] == i_d_start:
             n_dofs_block = rigid_info.dofs_mass_block_end[i_d_start] - i_d_start
             if qd.static(rigid_config.is_mass_matrix_in_shared):
-                MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
-                sh_mass_mat = qd.simt.block.SharedArray(
-                    (MAX_DOFS_PER_BLOCK * (MAX_DOFS_PER_BLOCK + 1) // 2,), gs.qd_float
-                )
                 func_mass_mat_assemble_block_shared(
                     tid,
                     i_d_start,
-                    n_dofs_block,
                     i_b,
-                    sh_mass_mat,
-                    dyn_state,
-                    dyn_info,
-                    rigid_info,
-                    rigid_config,
-                    implicit_damping,
-                    BLOCK_DIM,
+                    n_dofs_block,
+                    sh_mass_mat=None,
+                    dyn_state=dyn_state,
+                    dyn_info=dyn_info,
+                    rigid_info=rigid_info,
+                    rigid_config=rigid_config,
+                    implicit_damping=implicit_damping,
+                    stage_mass_mat=False,
+                    block_dim=BLOCK_DIM,
                 )
             else:
                 n_lower_tri = n_dofs_block * (n_dofs_block + 1) // 2
@@ -1223,24 +1223,26 @@ def func_factor_mass_tree(
 def func_factor_mass_block_shared(
     tid: int,
     i_d_start: int,
-    n_dofs_block: int,
     i_b: int,
-    sh_mass_mat,
+    n_dofs_block: int,
+    sh_mass_mat: qd.template(),
     dyn_state: DynState,
     rigid_info: RigidInfo,
-    is_awake: bool,
     solve_acc: qd.template(),
-    MAX_DOFS_PER_BLOCK: qd.template(),
-    BLOCK_DIM: qd.template(),
+    max_dofs_per_block: qd.template(),
+    block_dim: qd.template(),
+    is_awake: bool,
 ):
-    """Factor one mass block staged in the shared tile sh_mass_mat, one thread's share of it.
+    """Factor one mass block staged in a shared tile, one thread's share of it.
 
     solve_acc also solves the smooth acceleration of the block from its forces, against the factor still in shared
     memory, unless the tree sleeps.
     """
+    MAX_DOFS_PER_BLOCK = qd.static(max_dofs_per_block)
+    BLOCK_DIM = qd.static(block_dim)
     sh_parent = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK,), gs.qd_int)
-    sh_chain = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK + 1,), gs.qd_int)
-    sh_acc = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK,), gs.qd_float)
+    sh_chain = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK,), gs.qd_int)
+    sh_acc = qd.simt.block.SharedArray(qd.static((MAX_DOFS_PER_BLOCK,) if solve_acc else (1,)), gs.qd_float)
 
     # A sleeping tree factored along keeps the acceleration it was put to sleep with (see func_compute_qacc).
     is_acc_solved = False
@@ -1360,8 +1362,7 @@ def func_factor_mass_tree_shared(
         i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
         for i_d_start in range(i_d_tree_start, i_d_tree_end):
             if rigid_info.dofs_mass_block_start[i_d_start] == i_d_start:
-                i_d_end = rigid_info.dofs_mass_block_end[i_d_start]
-                n_dofs_block = i_d_end - i_d_start
+                n_dofs_block = rigid_info.dofs_mass_block_end[i_d_start] - i_d_start
                 n_lower_tri = n_dofs_block * (n_dofs_block + 1) // 2
 
                 for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
@@ -1386,15 +1387,15 @@ def func_factor_mass_tree_shared(
                 func_factor_mass_block_shared(
                     tid,
                     i_d_start,
-                    n_dofs_block,
                     i_b,
+                    n_dofs_block,
                     sh_mass_mat,
                     dyn_state,
                     rigid_info,
-                    is_awake,
                     solve_acc,
                     MAX_DOFS_PER_BLOCK,
                     BLOCK_DIM,
+                    is_awake,
                 )
 
 
@@ -1425,28 +1426,29 @@ def func_assemble_factor_mass_tree_shared(
                 func_mass_mat_assemble_block_shared(
                     tid,
                     i_d_start,
-                    n_dofs_block,
                     i_b,
+                    n_dofs_block,
                     sh_mass_mat,
                     dyn_state,
                     dyn_info,
                     rigid_info,
                     rigid_config,
                     implicit_damping=qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast),
-                    BLOCK_DIM=BLOCK_DIM,
+                    stage_mass_mat=True,
+                    block_dim=BLOCK_DIM,
                 )
                 func_factor_mass_block_shared(
                     tid,
                     i_d_start,
-                    n_dofs_block,
                     i_b,
+                    n_dofs_block,
                     sh_mass_mat,
                     dyn_state,
                     rigid_info,
-                    is_awake,
                     solve_acc=True,
-                    MAX_DOFS_PER_BLOCK=MAX_DOFS_PER_BLOCK,
-                    BLOCK_DIM=BLOCK_DIM,
+                    max_dofs_per_block=MAX_DOFS_PER_BLOCK,
+                    block_dim=BLOCK_DIM,
+                    is_awake=is_awake,
                 )
 
 
@@ -3002,7 +3004,9 @@ def kernel_compute_smooth_qacc(
     A differentiable scene launches this part of the forward dynamics on its own, to reverse it together with the
     constraint solve (see kernel_forward_dynamics_without_qacc).
     """
-    func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, MASS_MAT_ASSEMBLY.FACTOR, implicit_damping=False)
+    func_factor_mass(
+        dyn_state, dyn_info, rigid_info, rigid_config, assembly=MASS_MAT_ASSEMBLY.FACTOR, implicit_damping=False
+    )
     func_compute_qacc(dyn_state, dyn_info, rigid_info, rigid_config)
 
 

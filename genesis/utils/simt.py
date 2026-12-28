@@ -119,20 +119,22 @@ def qd_block_any(predicate, log2_size: qd.template() = 5):
 
 
 @qd.func
-def qd_warp_sync():
+def qd_warp_sync(backend: qd.template()):
     """Synchronize the lanes of a warp, each lane then reading what the others wrote before, in global memory included.
 
     Every lane of the warp must call it.
     """
     # The sync of a subgroup orders the memory accesses on CUDA alone. Elsewhere it takes a fence on both sides, the
     # first for the writes that precede it and the second for the reads that follow.
-    qd.simt.subgroup.mem_fence()
+    if qd.static(backend != gs.cuda):
+        qd.simt.subgroup.mem_fence()
     qd.simt.subgroup.sync()
-    qd.simt.subgroup.mem_fence()
+    if qd.static(backend != gs.cuda):
+        qd.simt.subgroup.mem_fence()
 
 
 @qd.func
-def qd_warps_sync(n_warps: int):
+def qd_warps_sync(n_warps: int, backend: qd.template()):
     """Synchronize the warps running one job of a thread block, with a barrier of the whole block if there are several.
 
     A job running on a single warp syncs that warp alone, so that the warps of a block may each run a job of their own,
@@ -142,7 +144,7 @@ def qd_warps_sync(n_warps: int):
     if n_warps > 1:
         qd.simt.block.sync()
     else:
-        qd.simt.subgroup.sync()
+        qd_warp_sync(backend)
 
 
 @qd.func
@@ -172,7 +174,7 @@ def qd_tile_cholesky(A: qd.template(), n_cols: int, eps: float, tile_dim: qd.tem
                     dot_0 = dot_0 + L_kj * A.r[j]
                 else:
                     dot_1 = dot_1 + L_kj * A.r[j]
-            if tid > k:
+            if tid > k and tid < n_cols:
                 L_ik = (A.r[k] - (dot_0 + dot_1)) / L_kk
                 A.r[k] = L_ik
                 norm_sq = norm_sq + L_ik**2

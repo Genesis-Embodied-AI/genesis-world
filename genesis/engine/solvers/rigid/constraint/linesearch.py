@@ -1252,7 +1252,7 @@ def func_mv_jv_coop_per_env(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Form mv = M @ search over the dofs and jv = J @ search over the rows of one env, by the lanes of its block.
+    """Form mv = M @ search over the dofs and jv = J @ search over the rows of one env, by the lanes of its warp.
 
     Under enable_tree_hessian the lanes update the acceleration of the links instead of mv, one island each.
     """
@@ -1268,7 +1268,7 @@ def func_mv_jv_coop_per_env(
                     constraint_solver.func_update_island_acc(
                         i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
                     )
-        su.qd_warp_sync()
+        su.qd_warp_sync(rigid_config.backend)
     else:
         i_d = tid
         while i_d < n_dofs:
@@ -1283,7 +1283,7 @@ def func_mv_jv_coop_per_env(
             i_row, i_b, 0.0, constraint_state.search, constraint_state, rigid_info, rigid_config
         )
         i_row = i_row + BLOCK_DIM
-    su.qd_warp_sync()
+    su.qd_warp_sync(rigid_config.backend)
 
 
 @qd.func
