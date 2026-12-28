@@ -9,7 +9,15 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.abd.forward_dynamics import func_solve_mass_per_env, func_vel_at_point
+from genesis.engine.solvers.rigid.abd.forward_dynamics import (
+    func_add_tree_bias_force,
+    func_dof_motion,
+    func_eliminate_dof,
+    func_link_last_dof,
+    func_solve_mass_per_env,
+    func_solve_tree,
+    func_vel_at_point,
+)
 from genesis.engine.solvers.rigid.abd.misc import (
     func_linear_to_lower_tri,
     func_list_item,
@@ -25,7 +33,7 @@ from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_
 
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
-from .island import func_group_rows_by_island_per_env, island_tile_caps
+from .island import func_group_rows_by_island_per_env, func_is_tree_island, island_tile_caps
 
 
 def cholesky_tile_size_for(n_dofs):
@@ -51,8 +59,8 @@ def cholesky_packed_tile_shape(max_dofs):
 
 
 @qd.func
-def _func_clear_jac_row(i_row: int, i_b: int, constraint_state: ConstraintState):
-    """Zero one row of the constraint Jacobian.
+def _func_clear_jac_row(i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
+    """Zero one row of the constraint Jacobian, and clear the links it acts on (see rows_dof_idx in constraint/data.py).
 
     Only the dofs of the support last recorded for row i_row are cleared, the row being zero elsewhere: every writer of
     a row records its support, and a cleared env records empty supports over zero rows (see
@@ -61,6 +69,8 @@ def _func_clear_jac_row(i_row: int, i_b: int, constraint_state: ConstraintState)
     for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
         constraint_state.jac[i_row, i_d, i_b] = gs.qd_float(0.0)
+    if qd.static(rigid_config.enable_tree_hessian):
+        constraint_state.rows_dof_idx[i_row, i_b] = qd.Vector([-1, -1])
 
 
 @qd.func
@@ -191,6 +201,7 @@ class ConstraintSolver:
                 noslip_cooperative=not config.enable_cooperative_noslip,
                 tiled_island_seed=not (config.enable_tiled_island_seed and not config.is_single_island),
                 multiblock_above_cap=not config.enable_multiblock_island_factor,
+                tree_factor=not config.enable_tree_hessian,
                 backward=not solver._requires_grad,
             ),
             requires_grad=solver._requires_grad,
@@ -485,6 +496,7 @@ class ConstraintSolver:
             self._solver.dyn_state,
             self._island_state,
             self.constraint_state,
+            self._solver.dyn_info,
             self._solver.rigid_info,
             self._solver.rigid_config,
         )
@@ -818,6 +830,40 @@ def _func_write_contact_row_params(
 
 
 @qd.func
+def _func_write_row_links_force(
+    i_row: int,
+    i_l1: int,
+    i_l2: int,
+    i_b: int,
+    point1: qd.types.vector(3),
+    point2: qd.types.vector(3),
+    lin_dir: qd.types.vector(3),
+    ang_dir: qd.types.vector(3),
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Write the force of one row on the two links it acts on (see rows_dof_idx in constraint/data.py).
+
+    The row measures the motion of link1 relative to link2 (the world if -1), as func_add_relative_motion_rows does.
+    """
+    for i_side in range(2):
+        i_l = i_l1 if i_side == 0 else i_l2
+        if i_l >= 0:
+            i_d = func_link_last_dof(i_l, i_b, dyn_info, rigid_config)
+            constraint_state.rows_dof_idx[i_row, i_b][i_side] = i_d
+            if i_d >= 0:
+                point = point1 if i_side == 0 else point2
+                i_l_dof = rigid_info.dofs_link_idx[i_d]
+                arm = point - dyn_state.links.pos[i_l_dof, i_b]
+                sign = 1.0 - 2.0 * i_side
+                constraint_state.rows_force[i_row, i_b][i_side, 0:3] = sign * lin_dir
+                constraint_state.rows_force[i_row, i_b][i_side, 3:6] = sign * (arm.cross(lin_dir) + ang_dir)
+
+
+@qd.func
 def _func_add_contact_row(
     i_b: int,
     i_c_: int,
@@ -865,7 +911,23 @@ def _func_add_contact_row(
 
     ROWS_PER_CONTACT = qd.static(rigid_config.rows_per_contact)
     i_row = nef + i_c_ * ROWS_PER_CONTACT + i_row_
-    _func_clear_jac_row(i_row, i_b, constraint_state)
+    _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
+    if qd.static(rigid_config.enable_tree_hessian):
+        _func_write_row_links_force(
+            i_row,
+            i_lb,
+            i_la,
+            i_b,
+            contact.pos,
+            contact.pos,
+            lin_dir,
+            ang_dir,
+            dyn_state,
+            constraint_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
+        )
 
     n_dofs_row = 0
     jac_qvel = gs.qd_float(0.0)
@@ -1004,7 +1066,24 @@ def _func_add_contact_constraints_per_contact(
             i_row_start = nef + i_c_ * ROWS_PER_CONTACT
             for i_row_ in range(ROWS_PER_CONTACT):
                 i_row = i_row_start + i_row_
-                _func_clear_jac_row(i_row, i_b, constraint_state)
+                _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
+                if qd.static(rigid_config.enable_tree_hessian):
+                    lin_dir, ang_dir = _func_contact_row_direction(i_row_, d1, d2, contact, rigid_config)
+                    _func_write_row_links_force(
+                        i_row,
+                        i_lb,
+                        i_la,
+                        i_b,
+                        contact.pos,
+                        contact.pos,
+                        lin_dir,
+                        ang_dir,
+                        dyn_state,
+                        constraint_state,
+                        dyn_info,
+                        rigid_info,
+                        rigid_config,
+                    )
             # The rows of a contact share the point whose velocity each dof moves, so both kinematic chains are walked
             # once: every dof's contribution to the point velocity is projected on each row's direction in turn, and
             # the support built on the head row is copied to the others.
@@ -1300,6 +1379,7 @@ def func_add_link_equality(
         dyn_state,
         constraint_state,
         dyn_info,
+        rigid_info,
         rigid_config,
     )
 
@@ -1393,7 +1473,7 @@ def func_add_joint_equality(
     i_row = qd.atomic_add(constraint_state.n_rows[i_b], 1)
     qd.atomic_add(constraint_state.n_rows_equality[i_b], 1)
 
-    _func_clear_jac_row(i_row, i_b, constraint_state)
+    _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
 
     pos1_delta = rigid_info.qpos[i_q1, i_b] - rigid_info.qpos0[i_q1, i_b]
     eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
@@ -1562,7 +1642,7 @@ def _func_add_joint_limit_row(
     constraint_state.aref[i_row, i_b] = aref
     constraint_state.efc_D[i_row, i_b] = 1 / diag
 
-    _func_clear_jac_row(i_row, i_b, constraint_state)
+    _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
     constraint_state.jac[i_row, i_d, i_b] = jac
 
     constraint_state.jac_n_dofs[i_row, i_b] = 1
@@ -1613,6 +1693,7 @@ def func_add_relative_motion_rows(
     dyn_state: DynState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
     """Write the Jacobian of consecutive constraint rows measuring the motion of a link relative to another.
@@ -1623,7 +1704,24 @@ def func_add_relative_motion_rows(
     row, and all the rows record the support of the walk. Returns the rate of each row.
     """
     for i_row_ in range(n_rows):
-        _func_clear_jac_row(i_row_start + i_row_, i_b, constraint_state)
+        _func_clear_jac_row(i_row_start + i_row_, i_b, constraint_state, rigid_config)
+    if qd.static(rigid_config.enable_tree_hessian):
+        for i_row_ in range(n_rows):
+            _func_write_row_links_force(
+                i_row_start + i_row_,
+                i_l1,
+                i_l2,
+                i_b,
+                point1,
+                point2,
+                lin_dirs[i_row_, :],
+                ang_dirs[i_row_, :],
+                dyn_state,
+                constraint_state,
+                dyn_info,
+                rigid_info,
+                rigid_config,
+            )
 
     I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
     I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
@@ -1784,6 +1882,7 @@ def func_add_dynamic_constraint_rows_per_env(
                         dyn_state,
                         constraint_state,
                         dyn_info,
+                        rigid_info,
                         rigid_config,
                     )
 
@@ -1934,7 +2033,7 @@ def func_add_frictionloss_constraints(
                         constraint_state.aref[i_row, i_b] = aref
                         constraint_state.efc_D[i_row, i_b] = 1.0 / diag
                         constraint_state.efc_frictionloss[i_row, i_b] = dyn_info.dofs.frictionloss[I_d]
-                        _func_clear_jac_row(i_row, i_b, constraint_state)
+                        _func_clear_jac_row(i_row, i_b, constraint_state, rigid_config)
                         constraint_state.jac[i_row, i_d, i_b] = jac
 
                         constraint_state.jac_dofs_idx[i_row, 0, i_b] = i_d
@@ -2127,6 +2226,237 @@ def func_compute_envelope_per_island(
 
 
 @qd.func
+def func_factor_hessian_tree(
+    i_t: int,
+    i_b: int,
+    i_island: int,
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Factor the Hessian of one island along its kinematic tree (see tree_idx in constraint/data.py).
+
+    This Hessian has the structure of the mass matrix, so the articulated-body algorithm (ABA) factors it as well. Each
+    active row adds to the inertia of the link it acts on, or to the diagonal of its single dof, before the
+    elimination of the dofs. A middle-zone elliptic cone adds the rows of the Cholesky factor of its coupled block.
+    """
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
+    i_d_start = rigid_info.trees_dof_start[i_t]
+    n_dofs = rigid_info.trees_n_dofs[i_t]
+    for i_d in range(i_d_start, i_d_start + n_dofs):
+        rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+        diag = dyn_info.dofs.armature[I_d]
+        if qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast):
+            diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+        rigid_info.dofs_aba_pivot[i_d, i_b] = diag
+
+    nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef + constraint_state.n_rows_cone[i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
+        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+        is_cone_row = i_row >= nef and i_row < ncone
+        efc_D = constraint_state.efc_D[i_row, i_b]
+        n_rows_added = 0
+        if constraint_state.is_active[i_row, i_b]:
+            n_rows_added = 1
+        links_dof_idx = constraint_state.rows_dof_idx[i_row, i_b]
+        i_side = 0 if links_dof_idx[0] >= 0 else 1
+        i_d = links_dof_idx[i_side]
+        if i_d < 0:
+            if n_rows_added == 1 and constraint_state.jac_n_dofs[i_row, i_b] == 1:
+                i_d = constraint_state.jac_dofs_idx[i_row, 0, i_b]
+                rigid_info.dofs_aba_pivot[i_d, i_b] = (
+                    rigid_info.dofs_aba_pivot[i_d, i_b] + efc_D * constraint_state.jac[i_row, i_d, i_b] ** 2
+                )
+        else:
+            # A row outside of the middle zone adds itself alone, as a block of one row
+            cone_L = qd.Vector.zero(gs.qd_float, CONE_DIM * (CONE_DIM + 1) // 2)
+            cone_L[0] = qd.sqrt(efc_D)
+            if qd.static(rigid_config.enable_elliptic_friction):
+                if is_cone_row and (i_row - nef) % CONE_DIM == 0:
+                    cone = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
+                    zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
+                    if zone == 2:
+                        n_rows_added = CONE_DIM
+                        cone_L = _func_cone_block_chol(cone.jaref, zone, N, T, cone, rigid_config, rigid_info.EPS[None])
+            if n_rows_added > 0:
+                tri_sqrt = rigid_info.dofs_aba_inertia_sqrt[i_d, i_b]
+                for j_row_ in range(n_rows_added):
+                    force = qd.Vector.zero(gs.qd_float, 6)
+                    for i in qd.static(range(CONE_DIM)):
+                        for j in qd.static(range(i, CONE_DIM)):
+                            if i == j_row_ and j < n_rows_added:
+                                cone_L_ij = cone_L[qd.static(_tri_idx(i, j, CONE_DIM))]
+                                force = force + cone_L_ij * constraint_state.rows_force[i_row + j, i_b][i_side, :]
+                    tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, force)
+                rigid_info.dofs_aba_inertia_sqrt[i_d, i_b] = tri_sqrt
+
+    for i_d_ in range(n_dofs):
+        i_d = i_d_start + n_dofs - 1 - i_d_
+        func_eliminate_dof(i_d, i_b, rigid_info.dofs_aba_pivot[i_d, i_b], dyn_state, rigid_info)
+
+
+@qd.func
+def func_row_dot(
+    i_row: int,
+    i_b: int,
+    offset: float,
+    x: qd.Tensor,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+) -> float:
+    """Return the product of one row of the constraint Jacobian with a vector over the dofs, plus an offset.
+
+    A row acting on links reads the acceleration that this vector gives them (see rows_dof_idx in constraint/data.py),
+    which func_update_island_acc computes first. Any other row sums over its support.
+    """
+    value = offset
+    has_link = False
+    if qd.static(rigid_config.enable_tree_hessian):
+        for i_side in range(2):
+            i_d = constraint_state.rows_dof_idx[i_row, i_b][i_side]
+            if i_d >= 0:
+                has_link = True
+                row_force = constraint_state.rows_force[i_row, i_b][i_side, :]
+                value = value + row_force.dot(rigid_info.dofs_link_acc[i_d, i_b])
+    if not has_link:
+        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+            value = value + constraint_state.jac[i_row, i_d, i_b] * x[i_d, i_b]
+    return value
+
+
+@qd.func
+def func_add_island_rows_force(
+    i_island: int, i_b: int, scale: float, out: qd.Tensor, constraint_state: ConstraintState, rigid_info: RigidInfo
+):
+    """Add the scaled constraint forces of one island to the links that its rows act on.
+
+    A row acting on no link adds to the dofs in out instead (see rows_dof_idx in constraint/data.py).
+    """
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    for i_row_ in range(constraint_state.island.row_slices.n_items[i_island, i_b]):
+        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
+        efc_force = scale * constraint_state.efc_force[i_row, i_b]
+        has_link = False
+        for i_side in range(2):
+            i_d = constraint_state.rows_dof_idx[i_row, i_b][i_side]
+            if i_d >= 0:
+                has_link = True
+                row_force = constraint_state.rows_force[i_row, i_b][i_side, :]
+                rigid_info.dofs_link_force[i_d, i_b] = rigid_info.dofs_link_force[i_d, i_b] + efc_force * row_force
+        if not has_link:
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                out[i_d, i_b] = out[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * efc_force
+
+
+@qd.func
+def func_update_island_acc(
+    i_island: int, i_b: int, x: qd.Tensor, dyn_state: DynState, island_state: IslandState, rigid_info: RigidInfo
+):
+    """Compute the acceleration of the links of one island from that of its dofs, from the roots of its trees down.
+
+    See dofs_link_acc in rigid/data.py.
+    """
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
+        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
+        if rigid_info.trees_dof_start[i_t] == i_d_tree:
+            for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
+                i_l = rigid_info.dofs_link_idx[i_d]
+                dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+                acc = qd.Vector.zero(gs.qd_float, 6)
+                i_d_parent = rigid_info.dofs_parent_idx[i_d]
+                if i_d_parent >= 0:
+                    i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
+                    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+                    acc = rigid_info.dofs_link_acc[i_d_parent, i_b]
+                    acc[0:3] = acc[0:3] + acc[3:6].cross(offset)
+                acc[0:3] = acc[0:3] + dof_vel * x[i_d, i_b]
+                acc[3:6] = acc[3:6] + dof_ang * x[i_d, i_b]
+                rigid_info.dofs_link_acc[i_d, i_b] = acc
+
+
+@qd.func
+def func_fold_island_force(
+    i_island: int, i_b: int, out: qd.Tensor, dyn_state: DynState, island_state: IslandState, rigid_info: RigidInfo
+):
+    """Add the force that the links of one island apply on each of its dofs, from the leaves of its trees up.
+
+    See dofs_link_force in rigid/data.py.
+    """
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
+        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
+        if rigid_info.trees_dof_start[i_t] == i_d_tree:
+            n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+            for j_d_ in range(n_dofs_tree):
+                i_d = i_d_tree + n_dofs_tree - 1 - j_d_
+                i_l = rigid_info.dofs_link_idx[i_d]
+                dof_ang, dof_vel = func_dof_motion(i_d, i_b, dyn_state, rigid_info)
+                force = rigid_info.dofs_link_force[i_d, i_b]
+                out[i_d, i_b] = out[i_d, i_b] + dof_vel.dot(force[0:3]) + dof_ang.dot(force[3:6])
+                i_d_parent = rigid_info.dofs_parent_idx[i_d]
+                if i_d_parent >= 0:
+                    i_l_parent = rigid_info.dofs_link_idx[i_d_parent]
+                    offset = dyn_state.links.pos[i_l, i_b] - dyn_state.links.pos[i_l_parent, i_b]
+                    force[3:6] = force[3:6] + offset.cross(force[0:3])
+                    rigid_info.dofs_link_force[i_d_parent, i_b] = rigid_info.dofs_link_force[i_d_parent, i_b] + force
+
+
+@qd.func
+def func_update_gradient_per_island(
+    i_island: int,
+    i_b: int,
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Compute the gradient M @ qacc - qf_smooth - J^T @ efc_force of one island along its kinematic trees.
+
+    It sums the forces that the links leave unbalanced on top of those of the joints.
+    """
+    # A force summed over a whole subtree, or a motion over a whole chain, rounds off more than the light links at the
+    # end of a long chain resolve in fp32, so the products with M and J go through the motion and force of each link
+    func_update_island_acc(i_island, i_b, constraint_state.qacc, dyn_state, island_state, rigid_info)
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
+    for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
+        i_d_tree = island_state.dofs_idx[i_d_start + i_d_, i_b]
+        i_l_tree = rigid_info.dofs_link_idx[i_d_tree]
+        i_t = rigid_info.links_tree_idx[i_l_tree]
+        if rigid_info.trees_dof_start[i_t] == i_d_tree:
+            for i_d in range(i_d_tree, i_d_tree + rigid_info.trees_n_dofs[i_t]):
+                tri_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+                link_momentum = tri_sqrt @ rigid_info.dofs_link_acc[i_d, i_b]
+                rigid_info.dofs_link_force[i_d, i_b] = tri_sqrt.transpose() @ link_momentum
+                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                diag = dyn_info.dofs.armature[I_d]
+                if qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast):
+                    diag = diag + dyn_state.dofs.damping_implicit[i_d, i_b] * rigid_info.substep_dt[None]
+                constraint_state.grad[i_d, i_b] = (
+                    diag * constraint_state.qacc[i_d, i_b]
+                    - dyn_state.dofs.qf_passive[i_d, i_b]
+                    - dyn_state.dofs.qf_applied[i_d, i_b]
+                )
+            func_add_tree_bias_force(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
+    func_add_island_rows_force(i_island, i_b, -1.0, constraint_state.grad, constraint_state, rigid_info)
+    func_fold_island_force(i_island, i_b, constraint_state.grad, dyn_state, island_state, rigid_info)
+
+
+@qd.func
 def func_add_cone_hessian_block_per_env(
     i_b: int,
     constraint_state: ConstraintState,
@@ -2156,7 +2486,8 @@ def func_add_cone_hessian_block_per_env(
             for i in qd.static(range(CONE_DIM)):
                 constraint_state.cone_Jaref_prev[i_cone * CONE_DIM + i, i_b] = cone.jaref[i]
         zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
-        if zone == 2:
+        i_island = constraint_state.island.rows_island_idx[i_row_start, i_b]
+        if zone == 2 and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
             _rows_force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
             n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
             for i_d1_ in range(n_dofs_row):
@@ -2213,7 +2544,8 @@ def func_add_cone_hessian_block_coop_per_env(
         i_row_start = nef + i_cone * CONE_DIM
         cone = _func_cone_head_load(i_row_start, i_b, constraint_state, rigid_config)
         zone, N, T = _func_cone_zone(cone.jaref, cone, rigid_config)
-        if zone == 2:
+        i_island = constraint_state.island.rows_island_idx[i_row_start, i_b]
+        if zone == 2 and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
             _rows_force, _cost, cone_H = _func_cone_middle(cone.jaref, N, T, cone, rigid_config)
             n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
             n_pairs = n_dofs_row**2
@@ -3251,9 +3583,9 @@ def func_island_hessian_assemble_all(
             if is_listed:
                 if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                     if constraint_state.island.is_improved[i_island, i_b]:
-                        is_within_cap = True
+                        is_within_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                         if qd.static(rigid_config.has_island_above_tile_cap):
-                            is_within_cap = island_state.dof_slices.n_items[i_island, i_b] <= LAST_CAP
+                            is_within_cap = is_within_cap and island_state.dof_slices.n_items[i_island, i_b] <= LAST_CAP
                         if is_within_cap:
                             if qd.static(patch):
                                 func_hessian_patch_block_per_island(
@@ -3308,7 +3640,8 @@ def func_island_hessian_assemble_all(
                     n_dofs_island = n_dofs_total
                     if qd.static(not rigid_config.is_single_island):
                         n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
-                    if n_dofs_island > LAST_CAP:
+                    is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+                    if n_dofs_island > LAST_CAP and not is_tree:
                         i_d_slot = i_d
                         i_d_start = 0
                         i_d_range_start = 0
@@ -3365,7 +3698,8 @@ def func_island_hessian_assemble_all(
                         n_dofs_island = n_dofs_total
                         if qd.static(not rigid_config.is_single_island):
                             n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
-                        if n_dofs_island > LAST_CAP:
+                        is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+                        if n_dofs_island > LAST_CAP and not is_tree:
                             scale_i = constraint_state.nt_jacobi[i_d, i_b]
                             i_d_slot = i_d
                             i_d_start = 0
@@ -3389,8 +3723,10 @@ def func_island_hessian_assemble_all(
 def func_island_tiled_factor_solve_all(
     rhs: qd.Tensor,
     out: qd.Tensor,
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     skip_above_cap: qd.template(),
@@ -3446,13 +3782,15 @@ def func_island_tiled_factor_solve_all(
                         # An island converged in the iterations keeps its factor and solve; a hibernated one is off the
                         # lists (see func_append_factor_worklist_per_island in constraint/island.py)
                         if constraint_state.island.is_improved[i_island, i_b]:
-                            is_within_cap = True
+                            is_within_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                             if qd.static(
                                 i_class == N_CLASSES - 1
                                 and rigid_config.has_island_above_tile_cap
                                 and not rigid_config.is_single_island
                             ):
-                                is_within_cap = island_state.dof_slices.n_items[i_island, i_b] <= MAX_DOFS
+                                is_within_cap = (
+                                    is_within_cap and island_state.dof_slices.n_items[i_island, i_b] <= MAX_DOFS
+                                )
                             if is_within_cap:
                                 func_assemble_factor_solve_tiled_per_island(
                                     i_b,
@@ -3490,9 +3828,9 @@ def func_island_tiled_factor_solve_all(
                     i_island = constraint_state.island.factor_worklist_island_idx[i_work]
                 if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                     if constraint_state.island.is_improved[i_island, i_b]:
-                        is_above_cap = True
+                        is_above_cap = not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                         if qd.static(not rigid_config.is_single_island):
-                            is_above_cap = island_state.dof_slices.n_items[i_island, i_b] > LAST_CAP
+                            is_above_cap = is_above_cap and island_state.dof_slices.n_items[i_island, i_b] > LAST_CAP
                         if is_above_cap:
                             func_factor_solve_above_cap_per_island(
                                 i_b,
@@ -3508,9 +3846,21 @@ def func_island_tiled_factor_solve_all(
                                 TILE_DIM,
                             )
 
+    B = constraint_state.n_rows.shape[0]
+    if qd.static(rigid_config.enable_tree_hessian):
+        # The islands factored along their kinematic tree, off the work-list, on one thread each
+        qd.loop_config(name="island_tree_factor_solve")
+        for i_island, i_b in qd.ndrange(island_state.dof_slices.start.shape[0], B):
+            if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
+                i_t = constraint_state.island.tree_idx[i_island, i_b]
+                if i_t >= 0 and constraint_state.island.is_improved[i_island, i_b]:
+                    func_factor_hessian_tree(
+                        i_t, i_b, i_island, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
+                    )
+                    func_solve_tree(i_t, i_b, rhs, out, dyn_state, rigid_info, has_link_force=False)
+
     # Cold fallback for islands whose unshifted tiled Cholesky hit pivot breakdown. Keeping the shifted retry in its
     # own launch isolates its register footprint from the hot tiled Cholesky kernels above.
-    B = constraint_state.n_rows.shape[0]
     qd.loop_config(name="island_tiled_factor_solve_retry")
     for i_b in range(B):
         if constraint_state.has_indefinite_island[None] != 0:
@@ -3524,7 +3874,15 @@ def func_island_tiled_factor_solve_all(
                         and constraint_state.island.is_factor_shifted[i_island, i_b]
                     ):
                         func_hessian_and_cholesky_factor_direct_per_island(
-                            i_b, i_island, island_state, constraint_state, rigid_info, rigid_config, start_shifted=True
+                            i_b,
+                            i_island,
+                            dyn_state,
+                            island_state,
+                            constraint_state,
+                            dyn_info,
+                            rigid_info,
+                            rigid_config,
+                            start_shifted=True,
                         )
                         func_cholesky_solve_per_island(
                             i_b,
@@ -3620,8 +3978,10 @@ def func_cholesky_factor_direct_per_island(
 def func_hessian_and_cholesky_factor_direct_per_island(
     i_b: int,
     i_island: int,
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     reuse_cone_free: qd.template() = False,
@@ -3629,17 +3989,27 @@ def func_hessian_and_cholesky_factor_direct_per_island(
     start_shifted: qd.template() = False,
 ):
     """Assemble and factor one island's Hessian block, retrying with a growing relative diagonal shift on pivot
-    cancellation (see func_assemble_factor_solve_tiled_per_island)."""
+    cancellation (see func_assemble_factor_solve_tiled_per_island), or factor it along its kinematic tree (see tree_idx
+    in constraint/data.py)."""
     EPS = rigid_info.EPS[None]
     MAX_RETRIES = qd.static(11 if start_shifted else 12)
     n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
         n_dofs = constraint_state.nt_H.shape[1]
 
+    n_retries = MAX_RETRIES
+    if qd.static(rigid_config.enable_tree_hessian and not start_shifted):
+        i_t = constraint_state.island.tree_idx[i_island, i_b]
+        if i_t >= 0:
+            func_factor_hessian_tree(
+                i_t, i_b, i_island, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
+            )
+            n_retries = 0
+
     diag_shift = gs.qd_float(0.0)
     if qd.static(start_shifted):
         diag_shift = func_next_cholesky_shift(diag_shift, n_dofs, EPS)
-    for i_retry in range(MAX_RETRIES):
+    for i_retry in range(n_retries):
         is_assemble_needed = True
         if qd.static(is_hessian_assembled):
             is_assemble_needed = i_retry > 0
@@ -3668,8 +4038,10 @@ def func_hessian_and_cholesky_factor_direct_per_island(
 @qd.func
 def func_hessian_and_cholesky_factor_direct_per_env(
     i_b: int,
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     compute_envelope: qd.template() = False,
@@ -3680,18 +4052,21 @@ def func_hessian_and_cholesky_factor_direct_per_env(
     for i_island in range(island_state.n_islands[i_b]):
         if constraint_state.island.is_improved[i_island, i_b]:
             if qd.static(compute_envelope):
-                func_compute_envelope_per_island(
-                    i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
-                )
+                if not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+                    func_compute_envelope_per_island(
+                        i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                    )
             func_hessian_and_cholesky_factor_direct_per_island(
-                i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                i_b, i_island, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
             )
 
 
 @qd.func
 def func_hessian_and_cholesky_factor_direct(
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     compute_envelope: qd.template() = False,
@@ -3716,11 +4091,12 @@ def func_hessian_and_cholesky_factor_direct(
         if i_island < island_state.n_islands[i_b]:
             if constraint_state.island.is_improved[i_island, i_b]:
                 if qd.static(compute_envelope):
-                    func_compute_envelope_per_island(
-                        i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
-                    )
+                    if not func_is_tree_island(i_island, i_b, constraint_state, rigid_config):
+                        func_compute_envelope_per_island(
+                            i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                        )
                 func_hessian_and_cholesky_factor_direct_per_island(
-                    i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, i_island, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
 
 
@@ -4177,8 +4553,10 @@ def func_cone_rank_update_per_env(
 def func_factor_incremental_or_direct_per_island(
     i_b: int,
     i_island: int,
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -4196,6 +4574,10 @@ def func_factor_incremental_or_direct_per_island(
     """
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
+    # A factor along the kinematic tree is always computed anew, at about the cost of one rank-1 update
+    is_tree = func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
+    if is_tree:
+        n_rows = 0
 
     # Count active-set flips and, for the elliptic cone, the middle-zone cone contacts whose coupled block must be
     # refreshed this iteration (each fires one downdate + update below). A cone whose current AND previous
@@ -4225,7 +4607,7 @@ def func_factor_incremental_or_direct_per_island(
             if constraint_state.is_active[i_row, i_b] ^ constraint_state.was_active[i_row, i_b]:
                 n_changed = n_changed + 1
 
-    if n_changed > 0 or n_cone_passes > 0:
+    if n_changed > 0 or n_cone_passes > 0 or is_tree:
         i_d_start = island_state.dof_slices.start[i_island, i_b]
         n_dofs = island_state.dof_slices.n_items[i_island, i_b]
         # Estimate both costs from the skyline envelope, per envelope entry: a fused pass over the envelope pays the
@@ -4242,7 +4624,8 @@ def func_factor_incremental_or_direct_per_island(
             sum_span_sq = sum_span_sq + row_span**2
         n_passes = (n_changed + rigid_config.hessian_rank_update_k - 1) // rigid_config.hessian_rank_update_k
         is_rebuild_needed = (
-            constraint_state.island.is_factor_shifted[i_island, i_b] != 0
+            is_tree
+            or constraint_state.island.is_factor_shifted[i_island, i_b] != 0
             or gs.qd_float(n_changed + n_passes + qd.static(2 * rigid_config.rows_per_contact + 1) * n_cone_passes)
             * sum_span
             > 2.0 * sum_span_sq
@@ -4266,8 +4649,10 @@ def func_factor_incremental_or_direct_per_island(
             func_hessian_and_cholesky_factor_direct_per_island(
                 i_b,
                 i_island,
+                dyn_state,
                 island_state,
                 constraint_state,
+                dyn_info,
                 rigid_info,
                 rigid_config,
                 reuse_cone_free=rigid_config.enable_cone_free_hessian_reuse,
@@ -4277,8 +4662,10 @@ def func_factor_incremental_or_direct_per_island(
 @qd.func
 def func_hessian_and_cholesky_factor_incremental_per_env(
     i_b: int,
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -4286,7 +4673,9 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
         # The elliptic cone rides the incremental factor via a per-iteration block update backed by cone_Jaref_prev,
         # which only the CPU backend allocates; a GPU scalar factor here instead rebuilds with the cone baked in each
         # iteration.
-        func_hessian_and_cholesky_factor_direct_per_env(i_b, island_state, constraint_state, rigid_info, rigid_config)
+        func_hessian_and_cholesky_factor_direct_per_env(
+            i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+        )
     elif qd.static(rigid_config.is_single_island):
         # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
         # taking a dof count the compiler knows. A shifted factor rebuilds from the unshifted Hessian once anything
@@ -4304,9 +4693,11 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
                 if _func_cone_head_is_middle(nef + i_cone * CONE_DIM, i_b, nef, constraint_state, rigid_config):
                     n_cone_passes = n_cone_passes + 1
             n_rank1 = n_rank1 + 2 * CONE_DIM * n_cone_passes
-        if n_rank1 > 0:
+        # See func_factor_incremental_or_direct_per_island
+        is_tree = func_is_tree_island(0, i_b, constraint_state, rigid_config)
+        if n_rank1 > 0 or is_tree:
             n_dofs = constraint_state.nt_H.shape[1]
-            is_degenerated = constraint_state.island.is_factor_shifted[0, i_b] != 0
+            is_degenerated = is_tree or constraint_state.island.is_factor_shifted[0, i_b] != 0
             if qd.static(rigid_config.backend == gs.cpu):
                 # Without cone-free Hessian reuse, a direct refactor also reassembles J^T D J over the active rows
                 # (sum_active_tri), so compare n_rank1 * sum_span against 2 * sum_span_sq + sum_active_tri on the dense
@@ -4335,7 +4726,7 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
                         is_degenerated = True
             if is_degenerated:
                 func_hessian_and_cholesky_factor_direct_per_island(
-                    i_b, 0, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, 0, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
     else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
@@ -4344,7 +4735,9 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
         # its factor (see is_improved in IslandSolve).
         for i_island in range(island_state.n_islands[i_b]):
             if constraint_state.island.is_improved[i_island, i_b]:
-                is_island_degenerated = constraint_state.island.is_factor_shifted[i_island, i_b] != 0
+                is_island_degenerated = constraint_state.island.is_factor_shifted[
+                    i_island, i_b
+                ] != 0 or func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                 if not is_island_degenerated:
                     is_island_degenerated = func_factor_incremental_per_island(
                         i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
@@ -4356,7 +4749,7 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
                         )
                 if is_island_degenerated:
                     func_hessian_and_cholesky_factor_direct_per_island(
-                        i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                        i_b, i_island, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                     )
 
 
@@ -5159,9 +5552,12 @@ def func_update_constraint_per_env(
 
     # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
     # sizes. A scene holding one island per env gathers every dof over every row, whose loads carry no dependent index.
-    if qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve):
+    # The solve through the links goes without it (see func_update_gradient_per_island).
+    if qd.static(
+        rigid_config.is_single_island and not rigid_config.sparse_solve and not rigid_config.enable_tree_hessian
+    ):
         func_qfrc_gather_dense_per_env(i_b, constraint_state)
-    else:
+    elif qd.static(not rigid_config.enable_tree_hessian):
         func_qfrc_scatter_sparse_per_env(i_b, island_state, constraint_state, walk_islands)
 
     return cost_sum
@@ -5357,7 +5753,7 @@ def func_compute_initial_cost(
 ):
     """Evaluate one candidate acceleration for MuJoCo's choice of warm start, keeping its mass product."""
     func_initialize_Ma(Ma, qacc, rigid_info, rigid_config)
-    func_initialize_Jaref(qacc, constraint_state, rigid_config)
+    func_initialize_Jaref(qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         _func_update_efc_force(constraint_state, rigid_config)
         _func_update_cost_coop(qacc, Ma, cost, dyn_state, constraint_state, rigid_config)
@@ -5381,13 +5777,18 @@ def func_compute_initial_cost(
 
 @qd.func
 def func_initialize_constraint_forces(
-    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Compute the active set and forces at qacc, either the starting point or the acceleration saved for replay."""
-    func_initialize_Jaref(constraint_state.qacc, constraint_state, rigid_config)
+    func_initialize_Jaref(constraint_state.qacc, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         _func_update_efc_force(constraint_state, rigid_config)
-        _func_update_qfrc_constraint_coop(constraint_state)
+        if qd.static(not rigid_config.enable_tree_hessian):
+            _func_update_qfrc_constraint_coop(constraint_state)
     else:
         qd.loop_config(name="update_constraint", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
         for i_b in range(constraint_state.n_rows.shape[0]):
@@ -5400,6 +5801,7 @@ def func_update_gradient_per_env(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -5416,7 +5818,12 @@ def func_update_gradient_per_env(
             i_d_start = island_state.dof_slices.start[i_island, i_b]
             i_d_end = i_d_start + island_state.dof_slices.n_items[i_island, i_b]
             i_d_range_start = island_state.dof_range_start[i_island, i_b]
-        if constraint_state.island.is_improved[i_island, i_b]:
+        if qd.static(rigid_config.enable_tree_hessian):
+            if constraint_state.island.is_improved[i_island, i_b]:
+                func_update_gradient_per_island(
+                    i_island, i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                )
+        elif constraint_state.island.is_improved[i_island, i_b]:
             for i_d_ in range(i_d_end - i_d_start):
                 i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 # dofs.force holds the smooth force only where the forward dynamics ran this step: a link woken at the
@@ -5430,7 +5837,21 @@ def func_update_gradient_per_env(
         func_solve_mass_per_env(i_b, constraint_state.grad, constraint_state.Mgrad, dyn_state, rigid_info, rigid_config)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
         for i_island in range(island_state.n_islands[i_b]):
-            if constraint_state.island.is_improved[i_island, i_b]:
+            is_solved = constraint_state.island.is_improved[i_island, i_b]
+            if qd.static(rigid_config.enable_tree_hessian):
+                i_t = constraint_state.island.tree_idx[i_island, i_b]
+                if is_solved and i_t >= 0:
+                    func_solve_tree(
+                        i_t,
+                        i_b,
+                        constraint_state.grad,
+                        constraint_state.Mgrad,
+                        dyn_state,
+                        rigid_info,
+                        has_link_force=False,
+                    )
+                    is_solved = False
+            if is_solved:
                 func_cholesky_solve_per_island(
                     i_b,
                     i_island,
@@ -5444,27 +5865,41 @@ def func_update_gradient_per_env(
 
 @qd.func
 def func_update_gradient_no_solve(
-    dyn_state: DynState, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Compute the gradient only (no Cholesky solve), used with a fused factor+solve that consumes grad directly.
 
     Under enable_cooperative_constraint_kernels the ndrange is swapped so adjacent lanes vary i_d - 3 of 4 in-loop
     accesses (grad, Ma, qfrc_constraint) are DOF-vec flipped, dyn_state.dofs.qf_smooth staying canonical.
     """
-    qd.loop_config(name="update_gradient_no_solve", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_d, i_b in qd.ndrange(
-        *constraint_state.grad.shape,
-        axes=qd.static((1, 0) if rigid_config.enable_cooperative_constraint_kernels else None),
-    ):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-            # The gradient of an island standing still is kept (see is_improved in IslandSolve)
-            i_island = island_state.dofs_island_idx[i_d, i_b]
-            if constraint_state.island.is_improved[i_island, i_b]:
-                constraint_state.grad[i_d, i_b] = (
-                    constraint_state.Ma[i_d, i_b]
-                    - dyn_state.dofs.qf_smooth[i_d, i_b]
-                    - constraint_state.qfrc_constraint[i_d, i_b]
-                )
+    if qd.static(rigid_config.enable_tree_hessian):
+        qd.loop_config(name="update_gradient_islands")
+        for i_island, i_b in qd.ndrange(*constraint_state.island.tree_idx.shape):
+            if i_island < island_state.n_islands[i_b] and constraint_state.is_improved[i_b]:
+                if constraint_state.n_rows[i_b] > 0 and constraint_state.island.is_improved[i_island, i_b]:
+                    func_update_gradient_per_island(
+                        i_island, i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                    )
+    else:
+        qd.loop_config(name="update_gradient_no_solve", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        for i_d, i_b in qd.ndrange(
+            *constraint_state.grad.shape,
+            axes=qd.static((1, 0) if rigid_config.enable_cooperative_constraint_kernels else None),
+        ):
+            if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
+                # The gradient of an island standing still is kept (see is_improved in IslandSolve)
+                i_island = island_state.dofs_island_idx[i_d, i_b]
+                if constraint_state.island.is_improved[i_island, i_b]:
+                    constraint_state.grad[i_d, i_b] = (
+                        constraint_state.Ma[i_d, i_b]
+                        - dyn_state.dofs.qf_smooth[i_d, i_b]
+                        - constraint_state.qfrc_constraint[i_d, i_b]
+                    )
 
 
 @qd.func
@@ -5472,6 +5907,7 @@ def func_update_gradient(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -5481,39 +5917,47 @@ def func_update_gradient(
 
     qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(B):
-        func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+        func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
-def func_initialize_Jaref(qacc: qd.Tensor, constraint_state: ConstraintState, rigid_config: qd.template()):
+def func_initialize_Jaref(
+    qacc: qd.Tensor,
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    if qd.static(rigid_config.enable_tree_hessian):
+        qd.loop_config(name="init_tree_acc", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        for i_island, i_b in qd.ndrange(*constraint_state.island.tree_idx.shape):
+            if i_island < island_state.n_islands[i_b]:
+                func_update_island_acc(i_island, i_b, qacc, dyn_state, island_state, rigid_info)
     if qd.static(rigid_config.enable_parallel_init):
-        _func_initialize_Jaref_parallel(qacc, constraint_state, rigid_config)
+        _func_initialize_Jaref_parallel(qacc, constraint_state, rigid_info, rigid_config)
     else:
-        _func_initialize_Jaref_serial(qacc, constraint_state, rigid_config)
+        _func_initialize_Jaref_serial(qacc, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
-def _func_initialize_Jaref_per_row(i_row: int, i_b: int, qacc: qd.template(), constraint_state: ConstraintState):
-    Jaref = -constraint_state.aref[i_row, i_b]
-    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-        Jaref = Jaref + constraint_state.jac[i_row, i_d, i_b] * qacc[i_d, i_b]
-    constraint_state.Jaref[i_row, i_b] = Jaref
-
-
-@qd.func
-def _func_initialize_Jaref_serial(qacc: qd.template(), constraint_state: ConstraintState, rigid_config: qd.template()):
+def _func_initialize_Jaref_serial(
+    qacc: qd.template(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+):
     B = constraint_state.jac.shape[2]
 
     qd.loop_config(name="init_jaref", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
         for i_row in range(constraint_state.n_rows[i_b]):
-            _func_initialize_Jaref_per_row(i_row, i_b, qacc, constraint_state)
+            aref = constraint_state.aref[i_row, i_b]
+            constraint_state.Jaref[i_row, i_b] = func_row_dot(
+                i_row, i_b, -aref, qacc, constraint_state, rigid_info, rigid_config
+            )
 
 
 @qd.func
 def _func_initialize_Jaref_parallel(
-    qacc: qd.template(), constraint_state: ConstraintState, rigid_config: qd.template()
+    qacc: qd.template(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Initialize Jaref = J @ qacc, parallelised over (row, env)."""
     B = constraint_state.jac.shape[2]
@@ -5529,7 +5973,10 @@ def _func_initialize_Jaref_parallel(
             for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_row = i_chunk_ * BLOCK_DIM + tid
                 if i_row < n_rows:
-                    _func_initialize_Jaref_per_row(i_row, i_b, qacc, constraint_state)
+                    aref = constraint_state.aref[i_row, i_b]
+                    constraint_state.Jaref[i_row, i_b] = func_row_dot(
+                        i_row, i_b, -aref, qacc, constraint_state, rigid_info, rigid_config
+                    )
     else:
         qd.loop_config(name="init_jaref_parallel", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_row, i_b in qd.ndrange(
@@ -5537,7 +5984,10 @@ def _func_initialize_Jaref_parallel(
             axes=qd.static((1, 0) if rigid_config.enable_constraint_env_first else None),
         ):
             if i_row < constraint_state.n_rows[i_b]:
-                _func_initialize_Jaref_per_row(i_row, i_b, qacc, constraint_state)
+                aref = constraint_state.aref[i_row, i_b]
+                constraint_state.Jaref[i_row, i_b] = func_row_dot(
+                    i_row, i_b, -aref, qacc, constraint_state, rigid_info, rigid_config
+                )
 
 
 @qd.func
@@ -5561,7 +6011,7 @@ def func_initialize_Ma(Ma: qd.Tensor, qacc: qd.Tensor, rigid_info: RigidInfo, ri
 
 @qd.func
 def func_group_rows_by_island(
-    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    island_state: IslandState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     B = constraint_state.n_rows.shape[0]
     if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
@@ -5587,7 +6037,7 @@ def func_group_rows_by_island(
     for i_b, tid in qd.ndrange(B, N_LANES):
         if tid == 0:
             constraint_state.is_improved[i_b] = constraint_state.n_rows[i_b] > 0
-        func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_config)
+        func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -5595,6 +6045,7 @@ def func_solve_init_pre(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     skip_above_cap: qd.template(),
@@ -5614,7 +6065,7 @@ def func_solve_init_pre(
         ):
             constraint_state.cone_latch[i_cone, i_b] = -1.0
 
-    func_group_rows_by_island(island_state, constraint_state, rigid_config)
+    func_group_rows_by_island(island_state, constraint_state, rigid_info, rigid_config)
 
     if qd.static(rigid_config.enable_mujoco_compatibility):
         func_compute_initial_cost(
@@ -5671,9 +6122,10 @@ def func_solve_init_pre(
             else:
                 constraint_state.qacc[i_d, i_b] = dyn_state.dofs.acc_smooth[i_d, i_b]
 
-        func_initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
+        if qd.static(not rigid_config.enable_tree_hessian):
+            func_initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
 
-    func_initialize_constraint_forces(island_state, constraint_state, rigid_config)
+    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
     constraint_state.n_solver_iters[()] = 0
     # The decomposed graph iterates while its counter is positive (see _kernel_solve_graph in solver_breakdown.py)
@@ -5688,12 +6140,14 @@ def func_solve_init_pre(
         func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config)
         func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
         if qd.static(not rigid_config.has_scalar_seed_factor):
-            func_update_gradient_no_solve(dyn_state, island_state, constraint_state, rigid_config)
+            func_update_gradient_no_solve(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
             func_island_tiled_factor_solve_all(
                 constraint_state.grad,
                 constraint_state.Mgrad,
+                dyn_state,
                 island_state,
                 constraint_state,
+                dyn_info,
                 rigid_info,
                 rigid_config,
                 skip_above_cap,
@@ -5710,12 +6164,12 @@ def func_solve_init_pre(
             # each subsequent direction at the end of an iteration).
             # compute_envelope=True computes each island's structural skyline envelope once, reused per iteration.
             func_hessian_and_cholesky_factor_direct(
-                island_state, constraint_state, rigid_info, rigid_config, compute_envelope=True
+                dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, compute_envelope=True
             )
 
         if qd.static(not rigid_config.has_per_env_solve_seed):
             # Initial gradient (Mgrad = H^-1 grad for Newton, grad for CG), the decomposed arm's first search direction
-            func_update_gradient(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+            func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
@@ -5723,6 +6177,7 @@ def func_solve_init_post(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     write_L: bool,
@@ -5788,7 +6243,9 @@ def func_solve_init_post(
             if qd.static(rigid_config.use_hibernation):
                 has_awake_work = has_awake_work and rigid_info.n_awake_dofs[i_b] > 0
             if has_awake_work:
-                func_solve_seed_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+                func_solve_seed_per_env(
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                )
             else:
                 constraint_state.is_improved[i_b] = False
 
@@ -5810,14 +6267,22 @@ def kernel_solve_init(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     write_L: bool,
 ):
     func_solve_init_pre(
-        dyn_state, island_state, constraint_state, rigid_info, rigid_config, skip_above_cap=False, write_L=write_L
+        dyn_state,
+        island_state,
+        constraint_state,
+        dyn_info,
+        rigid_info,
+        rigid_config,
+        skip_above_cap=False,
+        write_L=write_L,
     )
-    func_solve_init_post(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L)
+    func_solve_init_post(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L)
 
 
 @qd.func
@@ -5826,6 +6291,7 @@ def func_solve_iter_per_env(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -5837,7 +6303,7 @@ def func_solve_iter_per_env(
     island holding its own direction, step and convergence state.
     """
     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
-        i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
     )
 
     if constraint_state.is_improved[i_b]:
@@ -5854,20 +6320,20 @@ def func_solve_iter_per_env(
                 # A damped update leaves the latch off the normal force of the residuals the incremental update
                 # reconstructs the previous disc block from, so the factor is rebuilt.
                 func_hessian_and_cholesky_factor_direct_per_env(
-                    i_b, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
             elif qd.static(rigid_config.sparse_solve):
                 for i_island in range(island_state.n_islands[i_b]):
                     if constraint_state.island.is_improved[i_island, i_b]:
                         func_factor_incremental_or_direct_per_island(
-                            i_b, i_island, island_state, constraint_state, rigid_info, rigid_config
+                            i_b, i_island, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                         )
             else:
                 func_hessian_and_cholesky_factor_incremental_per_env(
-                    i_b, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
 
-        func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+        func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
         constraint_state.is_improved[i_b] = linesearch.func_exit_islands_serial_per_env(
             i_b, island_state, constraint_state, rigid_info, rigid_config, certify=False
@@ -5880,6 +6346,7 @@ def func_solve_seed_per_env(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -5894,13 +6361,21 @@ def func_solve_seed_per_env(
 
     if qd.static(rigid_config.enable_tiled_island_seed):
         func_hessian_and_cholesky_factor_direct_per_island(
-            i_b, 0, island_state, constraint_state, rigid_info, rigid_config, is_hessian_assembled=True
+            i_b,
+            0,
+            dyn_state,
+            island_state,
+            constraint_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
+            is_hessian_assembled=True,
         )
     else:
         func_hessian_and_cholesky_factor_direct_per_env(
-            i_b, island_state, constraint_state, rigid_info, rigid_config, compute_envelope=True
+            i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, compute_envelope=True
         )
-    func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    func_update_gradient_per_env(i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
     for i_d in range(n_dofs):
         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
     if qd.static(not rigid_config.requires_grad and not rigid_config.enable_mujoco_compatibility):
@@ -5923,14 +6398,18 @@ def _get_geometry_hash(dyn_state, island_state, constraint_state, dyn_info, rigi
 
 @qd.kernel(fastcache=True)
 def kernel_replay_constraint_forces(
-    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
-    func_initialize_constraint_forces(island_state, constraint_state, rigid_config)
+    func_initialize_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
 
 def solve_body_replay(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
     """Replay the recorded acceleration without another iteration, even if the solve reached its iteration limit."""
-    kernel_replay_constraint_forces(island_state, constraint_state, rigid_config)
+    kernel_replay_constraint_forces(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
 
 
 # The replay of a step restores the solution of the solve rather than searching for it again (see replayed_by)
@@ -5959,6 +6438,7 @@ def _kernel_solve_monolith(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -5978,7 +6458,9 @@ def _kernel_solve_monolith(
                 # Checked at the top so a solve certified converged on its seed runs zero iterations.
                 if not constraint_state.is_improved[i_b]:
                     break
-                func_solve_iter_per_env(i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+                func_solve_iter_per_env(
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+                )
         else:
             constraint_state.is_improved[i_b] = False
 
@@ -5991,8 +6473,8 @@ def solve_body_monolith(dyn_state, island_state, constraint_state, dyn_info, rig
     # The arm owns its init, which groups the rows by island, factors (persisting L in nt_H for the incremental
     # iterations) and seeds the gradient the packed-env body consumes: the dispatcher may run the other arm on the next
     # step while autotuning.
-    kernel_solve_init(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L=True)
-    _kernel_solve_monolith(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    kernel_solve_init(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=True)
+    _kernel_solve_monolith(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 # =====================================================================================================================
@@ -6120,6 +6602,23 @@ def func_resolve_post(
 
     The noslip iterations run on the friction forces in between when run_noslip is set.
     """
+    if qd.static(rigid_config.enable_tree_hessian):
+        # The solve goes without qfrc_constraint = J^T @ efc_force
+        qd.loop_config(name="update_qfrc_islands", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        for i_island, i_b in qd.ndrange(*constraint_state.island.tree_idx.shape):
+            if i_island < island_state.n_islands[i_b]:
+                i_d_start = island_state.dof_slices.start[i_island, i_b]
+                for i_d_ in range(island_state.dof_slices.n_items[i_island, i_b]):
+                    i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
+                    constraint_state.qfrc_constraint[i_d, i_b] = 0.0
+                    rigid_info.dofs_link_force[i_d, i_b] = qd.Vector.zero(gs.qd_float, 6)
+                if constraint_state.n_rows[i_b] > 0:
+                    func_add_island_rows_force(
+                        i_island, i_b, 1.0, constraint_state.qfrc_constraint, constraint_state, rigid_info
+                    )
+                func_fold_island_force(
+                    i_island, i_b, constraint_state.qfrc_constraint, dyn_state, island_state, rigid_info
+                )
     func_update_qacc(dyn_state, constraint_state, rigid_config, errno)
     if qd.static(run_noslip):
         constraint_noslip.func_noslip(

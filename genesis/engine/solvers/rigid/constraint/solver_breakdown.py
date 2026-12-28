@@ -3,11 +3,12 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.misc import func_linear_to_lower_tri, func_list_item
-from genesis.engine.solvers.rigid.data import DynState, IslandState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from . import linesearch, solver
 from .data import ConstraintState
+from .island import func_is_tree_island
 
 # Shared-memory reduction block size for the _jv path.
 _JV_BLOCK = 32
@@ -182,6 +183,7 @@ def _func_update_gradient(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -196,10 +198,10 @@ def _func_update_gradient(
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.has_per_env_solve_seed):
                 solver.func_hessian_and_cholesky_factor_direct_per_env(
-                    i_b, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
             solver.func_update_gradient_per_env(
-                i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
             )
 
 
@@ -209,6 +211,7 @@ def _func_islands_linesearch_and_apply(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -235,7 +238,9 @@ def _func_islands_linesearch_and_apply(
             n_iters_left[()] = 0
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
+                linesearch.func_mv_jv_coop_per_env(
+                    i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                )
                 is_moved = linesearch.func_search_single_island_per_env(
                     i_b,
                     tid,
@@ -243,6 +248,7 @@ def _func_islands_linesearch_and_apply(
                     dyn_state,
                     island_state,
                     constraint_state,
+                    dyn_info,
                     rigid_info,
                     rigid_config,
                     is_coop=True,
@@ -253,7 +259,7 @@ def _func_islands_linesearch_and_apply(
                     _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
-                    i_b, tid, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                    i_b, tid, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
@@ -262,7 +268,7 @@ def _func_islands_linesearch_and_apply(
             else:
                 if tid == 0:
                     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
-                        i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+                        i_b, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
                     )
 
 
@@ -366,6 +372,7 @@ def _func_above_cap_select_next_wave(
             i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, island_state, constraint_state, rigid_config)
             if (
                 n_dofs > LAST_CAP
+                and not func_is_tree_island(i_island, i_b, constraint_state, rigid_config)
                 and constraint_state.n_rows[i_b] > 0
                 and constraint_state.is_improved[i_b]
                 and constraint_state.island.is_improved[i_island, i_b]
@@ -617,8 +624,10 @@ def _func_above_cap_syrk(
 
 @qd.func
 def _func_above_cap_trsv(
+    dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -646,7 +655,15 @@ def _func_above_cap_trsv(
             if constraint_state.island.is_factor_shifted[i_island, i_b]:
                 if tid == 0:
                     solver.func_hessian_and_cholesky_factor_direct_per_island(
-                        i_b, i_island, island_state, constraint_state, rigid_info, rigid_config, start_shifted=True
+                        i_b,
+                        i_island,
+                        dyn_state,
+                        island_state,
+                        constraint_state,
+                        dyn_info,
+                        rigid_info,
+                        rigid_config,
+                        start_shifted=True,
                     )
                     solver.func_cholesky_solve_per_island(
                         i_b,
@@ -796,6 +813,7 @@ def _func_solve_iter_pre(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
@@ -803,14 +821,19 @@ def _func_solve_iter_pre(
 ):
     # Every island's line search in lockstep, the step applied and the CG gradients saved per island
     _func_islands_linesearch_and_apply(
-        n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+        n_iters_left, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
     )
     if qd.static(not rigid_config.enable_cooperative_constraint_kernels):
         _func_update_constraint_forces(island_state, constraint_state, rigid_config)
     # The tiled Newton factor below reads the gradient alone, so the thread of a dof forms it with its force
-    _func_update_qfrc_constraint_per_dof(
-        dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
-    )
+    if qd.static(not rigid_config.enable_tree_hessian):
+        _func_update_qfrc_constraint_per_dof(
+            dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
+        )
+    elif qd.static(is_tiled_newton):
+        solver.func_update_gradient_no_solve(
+            dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
+        )
     if qd.static(is_tiled_newton):
         # Every island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
         # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,
@@ -820,8 +843,10 @@ def _func_solve_iter_pre(
         solver.func_island_tiled_factor_solve_all(
             constraint_state.grad,
             constraint_state.Mgrad,
+            dyn_state,
             island_state,
             constraint_state,
+            dyn_info,
             rigid_info,
             rigid_config,
             skip_above_cap,
@@ -835,6 +860,7 @@ def _func_solve_iter_post(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_tiled_newton: qd.template(),
@@ -842,7 +868,7 @@ def _func_solve_iter_post(
     if qd.static(is_tiled_newton):
         solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=True)
     else:
-        _func_update_gradient(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+        _func_update_gradient(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
     _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)
 
 
@@ -852,6 +878,7 @@ def _kernel_solve_init_above_cap_graph(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -859,6 +886,7 @@ def _kernel_solve_init_above_cap_graph(
         dyn_state,
         island_state,
         constraint_state,
+        dyn_info,
         rigid_info,
         rigid_config,
         skip_above_cap=True,
@@ -869,9 +897,11 @@ def _kernel_solve_init_above_cap_graph(
         _func_above_cap_potrf(island_state, constraint_state, rigid_info, rigid_config)
         _func_above_cap_trsm(island_state, constraint_state, rigid_config)
         _func_above_cap_syrk(island_state, constraint_state, rigid_config)
-        _func_above_cap_trsv(island_state, constraint_state, rigid_info, rigid_config)
+        _func_above_cap_trsv(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
         _func_above_cap_advance(above_cap_step_left, island_state, constraint_state, rigid_config)
-    solver.func_solve_init_post(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L=False)
+    solver.func_solve_init_post(
+        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=False
+    )
 
 
 @qd.kernel(graph=True, fastcache=True)
@@ -881,6 +911,7 @@ def _kernel_solve_above_cap_graph(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -890,6 +921,7 @@ def _kernel_solve_above_cap_graph(
             dyn_state,
             island_state,
             constraint_state,
+            dyn_info,
             rigid_info,
             rigid_config,
             is_tiled_newton=True,
@@ -900,10 +932,17 @@ def _kernel_solve_above_cap_graph(
             _func_above_cap_potrf(island_state, constraint_state, rigid_info, rigid_config)
             _func_above_cap_trsm(island_state, constraint_state, rigid_config)
             _func_above_cap_syrk(island_state, constraint_state, rigid_config)
-            _func_above_cap_trsv(island_state, constraint_state, rigid_info, rigid_config)
+            _func_above_cap_trsv(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config)
             _func_above_cap_advance(above_cap_step_left, island_state, constraint_state, rigid_config)
         _func_solve_iter_post(
-            n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config, is_tiled_newton=True
+            n_iters_left,
+            dyn_state,
+            island_state,
+            constraint_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
+            is_tiled_newton=True,
         )
 
 
@@ -916,6 +955,7 @@ def _kernel_solve_graph(
     dyn_state: DynState,
     island_state: IslandState,
     constraint_state: ConstraintState,
+    dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -928,6 +968,7 @@ def _kernel_solve_graph(
             dyn_state,
             island_state,
             constraint_state,
+            dyn_info,
             rigid_info,
             rigid_config,
             is_tiled_newton=is_tiled_newton,
@@ -938,6 +979,7 @@ def _kernel_solve_graph(
             dyn_state,
             island_state,
             constraint_state,
+            dyn_info,
             rigid_info,
             rigid_config,
             is_tiled_newton=is_tiled_newton,
@@ -963,7 +1005,13 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
     """
     if rigid_config.enable_multiblock_island_factor:
         _kernel_solve_init_above_cap_graph(
-            constraint_state.above_cap_step_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+            constraint_state.above_cap_step_left,
+            dyn_state,
+            island_state,
+            constraint_state,
+            dyn_info,
+            rigid_info,
+            rigid_config,
         )
         if _n_iterations <= 0:
             return
@@ -973,15 +1021,18 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
             dyn_state,
             island_state,
             constraint_state,
+            dyn_info,
             rigid_info,
             rigid_config,
         )
         return
 
     # The graph maintains the assembled Hessian in nt_H, so the seed leaves it there (write_L=False).
-    solver.kernel_solve_init(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L=False)
+    solver.kernel_solve_init(
+        dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, write_L=False
+    )
     if _n_iterations <= 0:
         return
     _kernel_solve_graph(
-        constraint_state.n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+        constraint_state.n_iters_left, dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config
     )

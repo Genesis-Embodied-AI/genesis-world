@@ -1086,7 +1086,7 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
 
 @pytest.mark.slow  # ~250s
 @pytest.mark.required
-@pytest.mark.parametrize("model_name", ["long_chain"])
+@pytest.mark.parametrize("model_name", ["long_branched_chain", "wide_tree"])
 def test_mass_mat(xml_path, show_viewer, tol):
     # Create and build the scene
     scene = gs.Scene(
@@ -1118,8 +1118,9 @@ def test_mass_mat(xml_path, show_viewer, tol):
         visualize_contact=True,
     )
     # High-DOF single tree: its mass submatrix exceeds GPU shared memory, exercising the cooperative >shared-cap
-    # assemble (the low-DOF frankas exercise the under-cap shared-memory factor instead).
-    long_chain = scene.add_entity(
+    # assemble (the low-DOF frankas exercise the under-cap shared-memory factor instead). Every tree of a scene holding
+    # a long chain is factored along its links.
+    tree = scene.add_entity(
         gs.morphs.MJCF(
             file=xml_path,
             pos=(5, 0, 2),
@@ -1141,16 +1142,16 @@ def test_mass_mat(xml_path, show_viewer, tol):
     # on GPUs whose sqrt undershoots perfect squares (Apple Metal: sqrt(15129) -> 122.999 instead of 123) a naive
     # inversion lands one row short on every j=0 boundary and silently drops the long-range coupling entries, leaving
     # the assembled mass matrix indefinite. A real joint-space mass matrix is always symmetric positive-definite.
-    mass_mat_chain = tensor_to_array(long_chain.get_mass_mat(decompose=False))
-    assert_allclose(mass_mat_chain, mass_mat_chain.T, tol=tol)
-    assert np.linalg.eigvalsh(0.5 * (mass_mat_chain + mass_mat_chain.T)).min() > 0.0
+    mass_mat_tree = tensor_to_array(tree.get_mass_mat(decompose=False))
+    assert_allclose(mass_mat_tree, mass_mat_tree.T, tol=tol)
+    assert np.linalg.eigvalsh(0.5 * (mass_mat_tree + mass_mat_tree.T)).min() > 0.0
 
-    # On GPU the high-DOF chain factors through the register-tiled path (auto-enabled above the shared-memory cap when
-    # RigidOptions.register_tiled_mass is left to its default); its LTDL factor must reconstruct the mass matrix to the
-    # same accuracy as the under-cap path.
-    mass_mat_chain_L, mass_mat_chain_D_inv = long_chain.get_mass_mat(decompose=True)
-    mass_mat_chain_rec = mass_mat_chain_L.T @ torch.diag(1.0 / mass_mat_chain_D_inv) @ mass_mat_chain_L
-    assert_allclose(mass_mat_chain_rec, mass_mat_chain, tol=tol)
+    # On GPU the high-DOF tree factors through the register-tiled path (auto-enabled above the shared-memory cap when
+    # RigidOptions.register_tiled_mass is left to its default), and along its links where its chains are long. Its LTDL
+    # factor must reconstruct the mass matrix to the same accuracy as the under-cap path.
+    mass_mat_tree_L, mass_mat_tree_D_inv = tree.get_mass_mat(decompose=True)
+    mass_mat_tree_rec = mass_mat_tree_L.T @ torch.diag(1.0 / mass_mat_tree_D_inv) @ mass_mat_tree_L
+    assert_allclose(mass_mat_tree_rec, mass_mat_tree, tol=tol)
 
 
 @pytest.mark.required

@@ -702,3 +702,141 @@ def test_set_sol_params(n_envs, batched, tol):
     equality_b.set_sol_params([0.04, 0.7, 0.0, 0.0, 0.0, 0.0, 0.0])
     assert_allclose(equality_a.get_sol_params(), [0.03, 0.6, 1e-4, 1e-4, 0.0, 1e-4, 1.0], tol=tol)
     assert_allclose(equality_b.get_sol_params(), [0.04, 0.7, 1e-4, 1e-4, 0.0, 1e-4, 1.0], tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    "backend, precision, model_name",
+    [
+        (gs.cpu, "32", "longer_chains_on_ground"),
+        (gs.cpu, "64", "longer_chains_on_ground"),
+        (gs.gpu, "32", "chains_on_ground"),
+    ],
+)
+@pytest.mark.parametrize(
+    "integrator, friction_cone, iterations",
+    [
+        # An inexact Hessian only slows the solver down, which a limit just above what it needs turns into an error
+        (gs.integrator.implicitfast, gs.friction_cone.pyramidal, 10),
+        # Rounding takes the elliptic cone past the default limit when every contact lands at once
+        (gs.integrator.Euler, gs.friction_cone.elliptic, 100),
+    ],
+)
+def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, show_viewer):
+    DT = 0.01
+    G = 9.81
+    LINK_LENGTH = 0.05
+    LINK_WEIGHT = 0.01 * G
+    LIMIT = 0.002
+    SPEED = 0.5
+    JOINT_SPEED = 0.1
+    # The velocity gain takes 100 times more momentum from a link over a step than its inertia holds
+    KV = 0.1
+    SPIN = 1.0
+    SPIN_INERTIA = 2e-12
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -G),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            integrator=integrator,
+            friction_cone=friction_cone,
+            iterations=iterations,
+            max_collision_pairs=500,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(7.5, -9.0, 5.0),
+            camera_lookat=(7.5, 0.2, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    chains = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # The last joint is pushed against its limit, and another one with half its dry friction
+    limited_dof, stuck_dof = (chains.get_joint(f"limited_joint_{i}").dofs_idx_local for i in (59, 30))
+    chains.control_dofs_force(0.01, limited_dof)
+    chains.control_dofs_force(0.0005, stuck_dof)
+    for _ in range(60):
+        scene.step()
+
+    # Every capsule rests on its two ends, the ground carrying the weight of each chain
+    assert_equal(chains.get_contacts()["valid_mask"].sum(dim=-1), 2 * (chains.n_links - 1))
+    links_force = chains.get_links_net_contact_force()
+    links_vel = chains.get_links_vel()
+    chains_links_idx, bases_dof_start = {}, []
+    for name in ("ball", "limited", "ring"):
+        links_idx_local = [link.idx_local for link in chains.links if link.name.startswith(name)]
+        chains_links_idx[name] = links_idx_local
+        bases_dof_start.append(chains.get_link(f"{name}_0").joints[0].dofs_idx_local[0])
+        chain_force = links_force[:, links_idx_local].sum(dim=1) / (len(links_idx_local) * LINK_WEIGHT)
+        assert_allclose(chain_force, [0.0, 0.0, 1.0], atol=1e-4)
+        if name != "limited":
+            assert_allclose(links_vel[:, links_idx_local], 0.0, atol=5e-5)
+    assert_allclose(chains.get_dofs_position(limited_dof), LIMIT, atol=1e-5)
+    assert_allclose(chains.get_dofs_position(stuck_dof), 0.0, atol=5e-6)
+    ring_end = chains.get_link("ring_59")
+    ring_end_offset = gu.transform_by_quat(ring_end.get_quat().new_tensor((LINK_LENGTH, 0.0, 0.0)), ring_end.get_quat())
+    assert_allclose(ring_end.get_pos() + ring_end_offset, chains.get_link("ring_0").get_pos(), atol=1e-6)
+
+    # Every chain slides as a whole, the ground slowing its center of mass down at mu * g. The edges of the pyramidal
+    # cone lift a sliding contact, which then pushes harder than the weight.
+    chains.set_dofs_velocity(SPEED, dofs_idx_local=bases_dof_start)
+    for i in range(3):
+        scene.step()
+        if friction_cone == gs.friction_cone.elliptic:
+            links_vel = chains.get_links_vel(ref=gs.link_ref_frame.link_COM)
+            for links_idx_local in chains_links_idx.values():
+                assert_allclose(links_vel[:, links_idx_local, 0].mean(dim=1), SPEED - (i + 1) * DT * G, atol=2e-4)
+    ring_end_offset = gu.transform_by_quat(ring_end.get_quat().new_tensor((LINK_LENGTH, 0.0, 0.0)), ring_end.get_quat())
+    assert_allclose(ring_end.get_pos() + ring_end_offset, chains.get_link("ring_0").get_pos(), atol=5e-5)
+
+    # Lifted at rest, every link of the longest chain falls at g, whatever is left of the shape it rested in
+    chains.control_dofs_force(0.0)
+    qpos = chains.get_qpos()
+    qpos[:, [chains.get_link(f"{name}_0").joints[0].qs_idx_local[2] for name in chains_links_idx]] += 1.0
+    chains.set_qpos(qpos)
+    chains.set_dofs_velocity(0.0)
+    scene.step()
+    ball_links_idx = chains_links_idx["ball"]
+    assert_allclose(chains.get_links_vel()[:, ball_links_idx], (0.0, 0.0, -DT * G), atol=5e-6)
+
+    # Zigzagging in free flight, the chain is stopped within a step by the damping of its joints, whose internal
+    # torques leave its momentum to gravity alone
+    joints_dofs_idx = [
+        joint.dofs_idx_local for joint in chains.joints if joint.name.startswith("ball") and joint.n_dofs == 3
+    ]
+    bending_dofs_idx = [dofs_idx_local[2] for dofs_idx_local in joints_dofs_idx]
+    joints_dofs_idx = [i_d for dofs_idx_local in joints_dofs_idx for i_d in dofs_idx_local]
+    if integrator == gs.integrator.Euler:
+        chains.set_dofs_damping(KV, joints_dofs_idx)
+    else:
+        chains.set_dofs_kv(KV, joints_dofs_idx)
+        chains.control_dofs_velocity(0.0, joints_dofs_idx)
+    chains.set_dofs_velocity([JOINT_SPEED * (-1) ** i for i in range(len(bending_dofs_idx))], bending_dofs_idx)
+    ball_vel = chains.get_links_vel(ball_links_idx, ref=gs.link_ref_frame.link_COM).mean(dim=1)
+    scene.step()
+    assert_allclose(chains.get_dofs_velocity(joints_dofs_idx), 0.0, atol=5e-4)
+    ball_vel_diff = chains.get_links_vel(ball_links_idx, ref=gs.link_ref_frame.link_COM).mean(dim=1) - ball_vel
+    assert_allclose(ball_vel_diff[:, 1:], (0.0, -DT * G), atol=1e-3)
+
+    # Whatever its orientation, the last link spins about its own axis under a torque as its smallest moment of inertia
+    # alone tells, a million times below the two others. Gravity would round to more than this torque.
+    last_joint, last_link_idx = chains.get_joint(f"ball_joint_{len(ball_links_idx) - 1}"), ball_links_idx[-1:]
+    # The inertial frame of a capsule has its axis along z
+    chains.set_links_inertia(np.diag([1e6 * SPIN_INERTIA, 1e6 * SPIN_INERTIA, SPIN_INERTIA]), last_link_idx)
+    chains.set_dofs_damping(0.0, last_joint.dofs_idx_local)
+    chains.set_dofs_kv(0.0, last_joint.dofs_idx_local)
+    chains.set_qpos(gu.random_quaternion(2), last_joint.qs_idx_local)
+    chains.set_dofs_velocity(0.0)
+    scene.sim.set_gravity((0.0, 0.0, 0.0))
+    chains.control_dofs_force([SPIN_INERTIA * SPIN / DT, 0.0, 0.0], last_joint.dofs_idx_local)
+    scene.step()
+    last_link_ang = gu.inv_transform_by_quat(chains.get_links_ang(last_link_idx), chains.get_links_quat(last_link_idx))
+    assert_allclose(last_link_ang[..., 0], SPIN, atol=5e-5)

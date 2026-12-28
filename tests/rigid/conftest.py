@@ -1061,21 +1061,76 @@ def double_ball_pendulum():
     return mjcf
 
 
-@pytest.fixture(scope="session")
-def long_chain():
-    # Single kinematic tree with enough DOFs that its mass submatrix exceeds GPU shared memory, so the cooperative
-    # >shared-cap mass assemble runs - the path whose lower-triangular linear-index inversion must stay exact on GPUs
-    # with an imprecise sqrt.
-    mjcf = ET.Element("mujoco", model="long_chain")
+def _build_hinge_tree(model_name, n_trunk_links, n_branches, n_branch_links):
+    mjcf = ET.Element("mujoco", model=model_name)
     ET.SubElement(mjcf, "compiler", angle="radian")
     worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name="root", pos="0 0 2")
-    ET.SubElement(body, "geom", type="sphere", size="0.03", density="500")
-    for i in range(128):
-        body = ET.SubElement(body, "body", name=f"l{i}", pos="0 0 0.1")
-        ET.SubElement(body, "joint", name=f"j{i}", type="hinge", axis=("1 0 0", "0 1 0", "0 0 1")[i % 3], damping="0.1")
-        ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0 0 0.1", size="0.02", density="500")
+    trunk = ET.SubElement(worldbody, "body", name="root", pos="0 0 2")
+    ET.SubElement(trunk, "geom", type="sphere", size="0.03", density="500")
+    for i_branch in range(-1, n_branches):
+        body = trunk
+        for i in range(n_trunk_links if i_branch < 0 else n_branch_links):
+            pos = f"{0.05 * i_branch} 0 0.1" if i == 0 and i_branch > 0 else "0 0 0.1"
+            body = ET.SubElement(body, "body", name=f"l{i_branch}_{i}", pos=pos)
+            axis = ("1 0 0", "0 1 0", "0 0 1")[i % 3]
+            ET.SubElement(body, "joint", name=f"j{i_branch}_{i}", type="hinge", axis=axis, damping="0.1")
+            ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0 0 0.1", size="0.02", density="500")
+        if i_branch < 0:
+            trunk = body
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def long_branched_chain():
+    # Chains of 96 dofs, along which the mass matrix is factored, the branches sharing their first 64 dofs
+    return _build_hinge_tree("long_branched_chain", n_trunk_links=64, n_branches=2, n_branch_links=32)
+
+
+@pytest.fixture(scope="session")
+def wide_tree():
+    # Single kinematic tree of short chains with enough DOFs that its mass submatrix exceeds GPU shared memory, so the
+    # cooperative >shared-cap mass assemble runs - the path whose lower-triangular linear-index inversion must stay
+    # exact on GPUs with an imprecise sqrt.
+    return _build_hinge_tree("wide_tree", n_trunk_links=8, n_branches=10, n_branch_links=12)
+
+
+def _build_chains_on_ground(model_name, n_ball_links):
+    """Generate an MJCF model of three chains lying on the ground: a long one of ball joints, one of hinges with limits
+    and dry friction, and one of hinges closed into a ring by a connect equality."""
+    LENGTH = 0.05
+    RADIUS = 0.005
+    mjcf = ET.Element("mujoco", model=model_name)
+    ET.SubElement(mjcf, "compiler", angle="radian")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(worldbody, "geom", type="plane", size="0 0 1")
+    for name, n_links, pos_y, turn, joint_kwargs in (
+        ("ball", n_ball_links, 0.0, 0.0, {"type": "ball"}),
+        ("limited", 60, 0.2, 0.0, {"type": "hinge", "axis": "0 0 1", "range": "-0.002 0.002", "frictionloss": "0.001"}),
+        ("ring", 60, 0.4, 2.0 * np.pi / 60, {"type": "hinge", "axis": "0 0 1"}),
+    ):
+        body = worldbody
+        for i in range(n_links):
+            pos = f"0 {pos_y} {RADIUS}" if i == 0 else f"{LENGTH} 0 0"
+            body = ET.SubElement(body, "body", name=f"{name}_{i}", pos=pos, euler=f"0 0 {turn if i > 0 else 0.0}")
+            if i == 0:
+                ET.SubElement(body, "freejoint")
+            else:
+                ET.SubElement(body, "joint", name=f"{name}_joint_{i}", damping="0.001", **joint_kwargs)
+            ET.SubElement(body, "geom", type="capsule", fromto=f"0 0 0 {LENGTH} 0 0", size=f"{RADIUS}", mass="0.01")
+    equality = ET.SubElement(mjcf, "equality")
+    ET.SubElement(equality, "connect", body1="ring_59", body2="ring_0", anchor=f"{LENGTH} 0 0")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def chains_on_ground():
+    return _build_chains_on_ground("chains_on_ground", n_ball_links=100)
+
+
+@pytest.fixture(scope="session")
+def longer_chains_on_ground():
+    # A chain of 903 dofs, whose joint-space products do not resolve the links in fp32
+    return _build_chains_on_ground("longer_chains_on_ground", n_ball_links=300)
 
 
 @pytest.fixture(scope="session")
