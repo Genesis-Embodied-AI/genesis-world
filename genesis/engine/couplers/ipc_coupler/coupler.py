@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity import RigidJoint, RigidLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.solvers import FEMSolver, RigidSolver
+    from uipc.gui import SceneGUI
 
 # Check if libuipc is available
 try:
@@ -44,7 +45,6 @@ except ImportError:
     UIPC_AVAILABLE = False
 
 if TYPE_CHECKING or UIPC_AVAILABLE:
-    import polyscope as ps
     from uipc.backend import SceneVisitor
     from uipc.constitution import (
         AffineBodyConstitution,
@@ -60,7 +60,6 @@ if TYPE_CHECKING or UIPC_AVAILABLE:
     )
     from uipc.core import Engine, World, Scene, AffineBodyStateAccessorFeature, ContactElement, SubsceneElement
     from uipc.geometry import GeometrySlot, SimplicialComplex, SimplicialComplexSlot
-    from uipc.gui import SceneGUI
 
     from .data import COUPLING_TYPE, ABDLinkEntry, ArticulatedEntityData, IPCCouplingData
     from .utils import (
@@ -877,6 +876,12 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
     def _init_ipc_gui(self):
         """Initialize polyscope-based IPC GUI viewer."""
+        # Polyscope and imgui-bundle register the same ImGui types in one registry shared by the whole process, which
+        # emits warnings and may break the bindings of whichever is imported last. Polyscope, which 'uipc.gui' imports
+        # too, is therefore only loaded once its viewer is requested.
+        import polyscope as ps
+        from uipc.gui import SceneGUI
+
         try:
             if not ps.is_initialized():
                 # Use EGL on Linux to match Genesis offscreen renderer and avoid context conflicts.
@@ -939,6 +944,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         # Step 6: Update GUI if enabled
         if self._ipc_gui is not None:
+            # See '_init_ipc_gui' for the reason of this local import.
+            import polyscope as ps
+
             ps.frame_tick()
             self._ipc_gui.update()
 
