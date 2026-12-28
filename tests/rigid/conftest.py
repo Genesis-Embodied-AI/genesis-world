@@ -1800,6 +1800,50 @@ def neutral_self_collision_cases(asset_tmp_path):
     return mjcf
 
 
+@pytest.fixture(scope="session")
+def urdf_reordered_sibling_joints():
+    """Return canonical and sibling-reordered URDF XML strings representing the same articulated robot."""
+
+    def _build(joints_spec):
+        robot = ET.Element("robot", name="reordered_siblings")
+        for name, mass, inertia, col_size, vis_size, vis_pos in (
+            ("base", "1.0", "0.01", "0.1 0.1 0.1", "0.1 0.1 0.1", "0 0 0"),
+            ("arm_a", "1.0", "0.01", "0.08 0.08 0.08", "0.2 0.04 0.04", "0.1 0 0"),
+            ("arm_b", "1.5", "0.02", "0.08 0.08 0.08", "0.04 0.24 0.04", "0 0.12 0"),
+        ):
+            link = ET.SubElement(robot, "link", name=name)
+            inertial = ET.SubElement(link, "inertial")
+            ET.SubElement(inertial, "mass", value=mass)
+            ET.SubElement(inertial, "inertia", ixx=inertia, iyy=inertia, izz=inertia, ixy="0", ixz="0", iyz="0")
+            collision = ET.SubElement(link, "collision")
+            ET.SubElement(ET.SubElement(collision, "geometry"), "box", size=col_size)
+            visual = ET.SubElement(link, "visual")
+            ET.SubElement(visual, "origin", xyz=vis_pos)
+            ET.SubElement(ET.SubElement(visual, "geometry"), "box", size=vis_size)
+        ET.SubElement(robot, "link", name="socket")
+        _add_sphere_link(robot, "tool", "0.05 0 0", mass=0.5, inertia=(0.005, 0.0, 0.0, 0.005, 0.0, 0.005))
+        ET.SubElement(robot, "link", name="camera")
+        for name, joint_type, parent, child, xyz, axis in joints_spec:
+            joint = ET.SubElement(robot, "joint", name=name, type=joint_type)
+            ET.SubElement(joint, "parent", link=parent)
+            ET.SubElement(joint, "child", link=child)
+            ET.SubElement(joint, "origin", xyz=xyz)
+            if axis is not None:
+                ET.SubElement(joint, "axis", xyz=axis)
+                ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="10")
+        return ET.tostring(robot, encoding="unicode")
+
+    j_arm_a = ("j_arm_a", "revolute", "base", "arm_a", "0 0 0.2", "0 0 1")
+    j_arm_b = ("j_arm_b", "revolute", "base", "arm_b", "0 0.3 0.2", "0 1 0")
+    j_socket = ("j_socket", "fixed", "arm_a", "socket", "0.2 0 0", None)
+    j_tool = ("j_tool", "fixed", "socket", "tool", "0.1 0 0", None)
+    j_camera = ("j_camera", "fixed", "arm_a", "camera", "0 0 0.1", None)
+    return (
+        _build((j_arm_a, j_arm_b, j_socket, j_tool, j_camera)),
+        _build((j_arm_b, j_arm_a, j_camera, j_socket, j_tool)),
+    )
+
+
 @pytest.fixture
 def max_true_penetration():
     """Return a helper measuring the deepest real contact penetration against obstacles over a waypoint sequence.

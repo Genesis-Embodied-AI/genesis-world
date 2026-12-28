@@ -219,6 +219,77 @@ def test_urdf_parsing(show_viewer, tol):
     _check_entity_positions(POS_OFFSET, tol=2e-3)
 
 
+@pytest.mark.required
+def test_urdf_sibling_joint_order_invariance(urdf_reordered_sibling_joints, caplog, tol):
+    canonical_xml, reordered_xml = urdf_reordered_sibling_joints
+
+    scene = gs.Scene()
+    pairs = []
+    with caplog.at_level("WARNING"):
+        for merge_fixed_links in (False, True):
+            canonical = scene.add_entity(
+                gs.morphs.URDF(
+                    file=canonical_xml,
+                    fixed=True,
+                    merge_fixed_links=merge_fixed_links,
+                ),
+            )
+            reordered = scene.add_entity(
+                gs.morphs.URDF(
+                    file=reordered_xml,
+                    fixed=True,
+                    merge_fixed_links=merge_fixed_links,
+                ),
+            )
+            pairs.append((canonical, reordered))
+        scene.build()
+
+    assert not any("legacy URDF parser" in record.getMessage() for record in caplog.records)
+
+    joint_names = ("j_arm_a", "j_arm_b")
+    qpos = (0.4, -0.3)
+    for canonical, reordered in pairs:
+        dofs_ref = [i for name in joint_names for i in canonical.get_joint(name).dofs_idx_local]
+        dofs_reord = [i for name in joint_names for i in reordered.get_joint(name).dofs_idx_local]
+        canonical.set_dofs_position(qpos, dofs_idx_local=dofs_ref)
+        reordered.set_dofs_position(qpos, dofs_idx_local=dofs_reord)
+
+        links_idx_ref = [link.idx_local for link in canonical.links]
+        links_idx_reord = [reordered.get_link(link.name).idx_local for link in canonical.links]
+        assert_allclose(
+            reordered.get_links_mass(links_idx_local=links_idx_reord),
+            canonical.get_links_mass(links_idx_local=links_idx_ref),
+            tol=tol,
+        )
+        assert_allclose(
+            reordered.get_links_COM(links_idx_local=links_idx_reord),
+            canonical.get_links_COM(links_idx_local=links_idx_ref),
+            tol=tol,
+        )
+        assert_allclose(
+            reordered.get_links_inertia(links_idx_local=links_idx_reord),
+            canonical.get_links_inertia(links_idx_local=links_idx_ref),
+            tol=tol,
+        )
+        assert_allclose(reordered.get_mass(), 3.0, tol=tol)
+
+        mass_mat_ref = canonical.get_mass_mat()[..., dofs_ref, :][..., :, dofs_ref]
+        mass_mat_reord = reordered.get_mass_mat()[..., dofs_reord, :][..., :, dofs_reord]
+        assert_allclose(mass_mat_reord, mass_mat_ref, tol=tol)
+
+        for link_ref in canonical.links:
+            link = reordered.get_link(link_ref.name)
+            assert_equal(len(link.vgeoms), len(link_ref.vgeoms))
+            for vgeom, vgeom_ref in zip(link.vgeoms, link_ref.vgeoms, strict=True):
+                assert_allclose(vgeom.get_vverts(), vgeom_ref.get_vverts(), tol=tol)
+            assert_equal(len(link.geoms), len(link_ref.geoms))
+            for geom, geom_ref in zip(link.geoms, link_ref.geoms, strict=True):
+                assert_allclose(geom.get_verts(), geom_ref.get_verts(), tol=tol)
+
+    assert_allclose(pairs[0][1].get_link("socket").get_mass(), 0.0, tol=tol)
+    assert_allclose(pairs[0][1].get_link("camera").get_mass(), 0.0, tol=tol)
+
+
 @pytest.mark.slow  # ~200s
 @pytest.mark.required
 def test_parsing_inertia_defaults(
