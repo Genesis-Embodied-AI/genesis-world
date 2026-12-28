@@ -732,6 +732,8 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
     JOINT_SPEED = 0.1
     # The velocity gain takes 100 times more momentum from a link over a step than its inertia holds
     KV = 0.1
+    SPIN = 1.0
+    SPIN_INERTIA = 2e-12
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -823,3 +825,18 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
     assert_allclose(chains.get_dofs_velocity(joints_dofs_idx), 0.0, atol=5e-4)
     ball_vel_diff = chains.get_links_vel(ball_links_idx, ref=gs.link_ref_frame.link_COM).mean(dim=1) - ball_vel
     assert_allclose(ball_vel_diff[:, 1:], (0.0, -DT * G), atol=1e-3)
+
+    # Whatever its orientation, the last link spins about its own axis under a torque as its smallest moment of inertia
+    # alone tells, a million times below the two others. Gravity would round to more than this torque.
+    last_joint, last_link_idx = chains.get_joint(f"ball_joint_{len(ball_links_idx) - 1}"), ball_links_idx[-1:]
+    # The inertial frame of a capsule has its axis along z
+    chains.set_links_inertia(np.diag([1e6 * SPIN_INERTIA, 1e6 * SPIN_INERTIA, SPIN_INERTIA]), last_link_idx)
+    chains.set_dofs_damping(0.0, last_joint.dofs_idx_local)
+    chains.set_dofs_kv(0.0, last_joint.dofs_idx_local)
+    chains.set_qpos(gu.random_quaternion(2), last_joint.qs_idx_local)
+    chains.set_dofs_velocity(0.0)
+    scene.sim.set_gravity((0.0, 0.0, 0.0))
+    chains.control_dofs_force([SPIN_INERTIA * SPIN / DT, 0.0, 0.0], last_joint.dofs_idx_local)
+    scene.step()
+    last_link_ang = gu.inv_transform_by_quat(chains.get_links_ang(last_link_idx), chains.get_links_quat(last_link_idx))
+    assert_allclose(last_link_ang[..., 0], SPIN, atol=5e-5)

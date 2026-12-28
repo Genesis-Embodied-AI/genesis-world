@@ -640,28 +640,36 @@ def func_update_tree_inertia(
             rot = gu.qd_quat_to_R(
                 gu.qd_transform_quat_by_quat(dyn_info.links.inertial_quat[I_l], quat), rigid_info.EPS[None]
             )
-            inertia = rot @ dyn_info.links.inertial_i[I_l] @ rot.transpose()
-            mass_sqrt = qd.sqrt(dyn_info.links.inertial_mass[I_l])
-            # The rows of the link: its mass moving at the velocity of its center of mass, then the Cholesky factor of
-            # its rotational inertia. The inertia is checked at parsing and may be singular, so a negative pivot is the
-            # rounding of a zero one, at the level at which the rotation rounds the inertia itself.
-            tri_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
-            tri_sqrt[0:3, 0:3] = mass_sqrt * qd.Matrix.identity(gs.qd_float, 3)
-            tri_sqrt[0:3, 3:6] = -mass_sqrt * gu.qd_vec_to_skew(offset)
+            # Rotating the Cholesky factor of the rotational inertia keeps the relative accuracy of its smallest moment,
+            # which rotating the inertia itself loses to the largest one. The inertia is stored rounded and may be
+            # singular, hence the lower bound on the pivots.
+            inertia = dyn_info.links.inertial_i[I_l]
+            rot_sqrt = qd.Matrix.zero(gs.qd_float, 3, 3)
             for i in qd.static(range(3)):
                 for j in qd.static(range(i, 3)):
                     entry = inertia[i, j]
                     for k in qd.static(range(i)):
-                        entry = entry - tri_sqrt[3 + k, 3 + i] * tri_sqrt[3 + k, 3 + j]
+                        entry = entry - rot_sqrt[k, i] * rot_sqrt[k, j]
                     if qd.static(j == i):
-                        tri_sqrt[3 + i, 3 + i] = qd.sqrt(qd.max(entry, 0.0))
-                    elif tri_sqrt[3 + i, 3 + i] > 0.0:
-                        tri_sqrt[3 + i, 3 + j] = entry / tri_sqrt[3 + i, 3 + i]
-            # The link holding the dof comes before those fixed to it
-            if i_l_dof != i_l:
-                dof_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
-                for i in range(6):
-                    tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, dof_sqrt[i, :])
+                        rot_sqrt[i, i] = qd.sqrt(qd.max(entry, 0.0))
+                    elif rot_sqrt[i, i] > 0.0:
+                        rot_sqrt[i, j] = entry / rot_sqrt[i, i]
+            rot_sqrt = rot_sqrt @ rot.transpose()
+
+            # The rows of the link: its mass moving at the velocity of its center of mass, then its rotational inertia.
+            # A link fixed to the one holding the dof, which comes first, adds the rows found so far for that dof.
+            mass_sqrt = qd.sqrt(dyn_info.links.inertial_mass[I_l])
+            tri_sqrt = qd.Matrix.zero(gs.qd_float, 6, 6)
+            tri_sqrt[0:3, 0:3] = mass_sqrt * qd.Matrix.identity(gs.qd_float, 3)
+            tri_sqrt[0:3, 3:6] = -mass_sqrt * gu.qd_vec_to_skew(offset)
+            dof_sqrt = rigid_info.dofs_inertia_sqrt[i_d, i_b]
+            for i in range(3 if i_l_dof == i_l else 9):
+                row = qd.Vector.zero(gs.qd_float, 6)
+                if i < 3:
+                    row[3:6] = rot_sqrt[i, :]
+                else:
+                    row = dof_sqrt[i - 3, :]
+                tri_sqrt = gu.qd_append_row_to_triangular(tri_sqrt, row)
             rigid_info.dofs_inertia_sqrt[i_d, i_b] = tri_sqrt
 
 
