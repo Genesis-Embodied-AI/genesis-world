@@ -3547,7 +3547,8 @@ def func_island_hessian_assemble_all(
     """
     N_CLASSES = qd.static(len(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last)))
     LAST_CAP = qd.static(rigid_config.island_tile_cap_last)
-    BLOCK_DIM = qd.static(128)
+    # A patch has too little work per lane to pay for a wide block, and narrow ones let more islands run at once
+    BLOCK_DIM = qd.static(64 if patch else 128)
     ROW_TILE = qd.static(32)
     # A single-island scene launches one block per env, for its island 0 (see func_island_tiled_factor_solve_all). The
     # tensor is picked at compile time, a kernel-scope variable assigned twice costing a serial launch.
