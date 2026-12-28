@@ -1,0 +1,31 @@
+genesis/engine/solvers/mpm_solver.py
+  s_d332af0a542b93::t_1a346610c93e20 608,616-618,1706-1742,1745,1754,1756-1759,1764-1783,1786-1802
+  s_c03af9ab6190de::t_f670d29f08d874 1785
+tests/grad/test_hybrid_push.py
+  s_d332af0a542b93::t_4762946de4e9fb 310-312,315-321
+  s_d332af0a542b93::t_a76fcd19beb5d1 313-314
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1a515f416f47e9204be743e7658ce54d3956f635",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_d332af0a542b93": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d95f0855-947d-4b87-a5a6-b510294bca26",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
