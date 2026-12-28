@@ -53,8 +53,14 @@ def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: C
         corners[i_corner, 2] = collider_info.terrain_heights[i_v_x, i_v_y]
     # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
     # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
-    slope_x = collider_info.terrain_heights[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_heights[i_hf_x, i_hf_y + i_sub]
-    slope_y = collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y + 1] - collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y]
+    slope_x = (
+        collider_info.terrain_heights[i_hf_x + 1, i_hf_y + i_sub]
+        - collider_info.terrain_heights[i_hf_x, i_hf_y + i_sub]
+    )
+    slope_y = (
+        collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y + 1]
+        - collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y]
+    )
     normal = qd.Vector([-slope_x, -slope_y, cell_size]).normalized()
     return corners, normal, normal.dot(corners[0, :])
 
@@ -1169,11 +1175,15 @@ def func_contact_mpr_terrain(
                     # The prism tops joining the patch lie off its plane by the pruning tolerance of their distance from
                     # the contact of the face, which their projection along the normal moves them by at most
                     footprint_tol = pruning_tol * (footprint_radius + 2.0 * cell_size) + depth_rounding
-                    i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_min - footprint_tol - x_origin) / cell_size)), i_hf_x_start)
+                    i_hf_x_lo = qd.max(
+                        gs.qd_int(qd.floor((x_min - footprint_tol - x_origin) / cell_size)), i_hf_x_start
+                    )
                     i_hf_x_hi = qd.min(
                         gs.qd_int(qd.floor((x_max + footprint_tol - x_origin) / cell_size)) + 1, i_hf_x_last
                     )
-                    i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_min - footprint_tol - y_origin) / cell_size)), i_hf_y_start)
+                    i_hf_y_lo = qd.max(
+                        gs.qd_int(qd.floor((y_min - footprint_tol - y_origin) / cell_size)), i_hf_y_start
+                    )
                     i_hf_y_hi = qd.min(
                         gs.qd_int(qd.floor((y_max + footprint_tol - y_origin) / cell_size)) + 1, i_hf_y_last
                     )
