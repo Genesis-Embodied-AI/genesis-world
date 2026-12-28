@@ -1,5 +1,6 @@
 """EGL surfaceless offscreen OpenGL context backend for Linux."""
 
+from collections.abc import Callable
 import ctypes
 import functools
 import os
@@ -63,9 +64,12 @@ _egl_get_platform_display = _load_egl_extension(
 )
 
 
-def _enumerate_egl_devices() -> list:
-    if _egl_query_devices is None:
-        gs.raise_exception("EGL device enumeration extension (eglQueryDevicesEXT) is unavailable.")
+_HAS_DEVICE_EXT = _egl_query_devices is not None and _egl_get_platform_display is not None
+
+
+def _enumerate_egl_devices() -> list[_EGLDeviceHandle]:
+    if not _HAS_DEVICE_EXT:
+        gs.raise_exception("EGL device enumeration extensions are unavailable.")
     count = egl.EGLint(0)
     if not _egl_query_devices(0, None, ctypes.byref(count)) or count.value <= 0:
         return []
@@ -75,7 +79,7 @@ def _enumerate_egl_devices() -> list:
     return [buf[i] for i in range(count.value)]
 
 
-def _open_display_for_device(device_handle):
+def _open_display_for_device(device_handle: _EGLDeviceHandle | None):
     if device_handle is None:
         return egl.eglGetDisplay(egl.EGL_DEFAULT_DISPLAY)
     return _egl_get_platform_display(_EGL_PLATFORM_DEVICE_EXT, device_handle, None)
@@ -126,8 +130,12 @@ def _create_surfaceless_context(display):
     if not egl.eglBindAPI(egl.EGL_OPENGL_API):
         raise egl.EGLError("Unable to bind OpenGL API in EGL.")
     context = egl.eglCreateContext(display, configs[0], egl.EGL_NO_CONTEXT, ctx_attrs)
-    if not egl.eglMakeCurrent(display, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, context):
-        raise egl.EGLError("Unable to make EGL context current.")
+    try:
+        if not egl.eglMakeCurrent(display, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, context):
+            raise egl.EGLError("Unable to make EGL context current.")
+    except egl.EGLError:
+        egl.eglDestroyContext(display, context)
+        raise
     return context
 
 
@@ -135,15 +143,15 @@ class EGLContext(GLContext):
     """Surfaceless headless OpenGL 4.1 Core context backed by EGL."""
 
     def __init__(self, device_id: int | None = None):
-        if _egl_query_devices is None and device_id not in (None, 0):
+        if not _HAS_DEVICE_EXT and device_id not in (None, 0):
             gs.raise_exception("EGL device enumeration is unavailable; selecting a specific device_id is unsupported.")
         self._device_id = device_id
         self._display = None
         self._context = None
 
     def create(self) -> None:
-        if _egl_query_devices is None:
-            candidates = (None,)
+        if not _HAS_DEVICE_EXT:
+            candidates: tuple[_EGLDeviceHandle | None, ...] = (None,)
         else:
             devices = _enumerate_egl_devices()
             if self._device_id is None:
@@ -187,7 +195,7 @@ class EGLContext(GLContext):
         if self._display is not None:
             egl.eglMakeCurrent(self._display, egl.EGL_NO_SURFACE, egl.EGL_NO_SURFACE, egl.EGL_NO_CONTEXT)
 
-    def capture_current(self):
+    def capture_current(self) -> Callable[[], None] | None:
         cur_display = egl.eglGetCurrentDisplay()
         cur_context = egl.eglGetCurrentContext()
         if not cur_context:

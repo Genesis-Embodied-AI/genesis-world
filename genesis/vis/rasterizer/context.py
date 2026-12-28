@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+import numba as nb
 import numpy as np
 import torch
 
@@ -52,6 +53,29 @@ AREA_SHAPES = {
     Sphere: (AreaShape.SPHERE, np.array((1.0, 1.0, 1.0))),
     Tube: (AreaShape.TUBE, np.array((0.5, 1.0, 1.0))),
 }
+
+
+@nb.jit(nopython=True, cache=True)
+def _rgb_to_idxc_3d(rgb):
+    h, w = rgb.shape[0], rgb.shape[1]
+    out = np.empty((h, w), dtype=np.int64)
+    for i in range(h):
+        for j in range(w):
+            out[i, j] = (np.int64(rgb[i, j, 0]) << 16) | (np.int64(rgb[i, j, 1]) << 8) | np.int64(rgb[i, j, 2])
+    return out
+
+
+@nb.jit(nopython=True, cache=True)
+def _rgb_to_idxc_4d(rgb):
+    b, h, w = rgb.shape[0], rgb.shape[1], rgb.shape[2]
+    out = np.empty((b, h, w), dtype=np.int64)
+    for k in range(b):
+        for i in range(h):
+            for j in range(w):
+                out[k, i, j] = (
+                    (np.int64(rgb[k, i, j, 0]) << 16) | (np.int64(rgb[k, i, j, 1]) << 8) | np.int64(rgb[k, i, j, 2])
+                )
+    return out
 
 
 class _MaterialFactors(NamedTuple):
@@ -1225,9 +1249,12 @@ class RasterizerContext(BuildableMixin):
         return seg_idxc_rgb
 
     def seg_idxc_rgb_arr_to_idxc_arr(self, seg_idxc_rgb_arr):
-        # Combine the RGB components into a single integer
+        if seg_idxc_rgb_arr.ndim == 3:
+            return _rgb_to_idxc_3d(seg_idxc_rgb_arr)
+        if seg_idxc_rgb_arr.ndim == 4:
+            return _rgb_to_idxc_4d(seg_idxc_rgb_arr)
         seg_idxc_rgb_arr = seg_idxc_rgb_arr.astype(np.int64, copy=False)
-        return seg_idxc_rgb_arr[..., 0] * 256**2 + seg_idxc_rgb_arr[..., 1] * 256 + seg_idxc_rgb_arr[..., 2]
+        return (seg_idxc_rgb_arr[..., 0] << 16) | (seg_idxc_rgb_arr[..., 1] << 8) | seg_idxc_rgb_arr[..., 2]
 
     def colorize_seg_idxc_arr(self, seg_idxc_arr):
         return self.seg_color_map.colorize_seg_idxc_arr(seg_idxc_arr)

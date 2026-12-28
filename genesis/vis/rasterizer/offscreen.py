@@ -1,11 +1,19 @@
 """Headless offscreen OpenGL renderer wrapper for cameras."""
 
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+import numpy as np
 from OpenGL.GL import GL_RENDERER, glGetString
 
 import genesis as gs
 
 from .constants import SOFTWARE_RENDERERS, RenderFlags
 from .contexts import create_offscreen_context
+
+if TYPE_CHECKING:
+    from .renderer import Renderer
+    from .scene import Node, Scene
 
 
 class OffscreenRenderer:
@@ -17,11 +25,12 @@ class OffscreenRenderer:
         Mapping from scene nodes to segmentation RGB colors. Defaults to None.
     """
 
-    def __init__(self, seg_node_map=None):
+    def __init__(self, seg_node_map: dict["Node", np.ndarray] | None = None):
         self._gl_context = create_offscreen_context()
         self._seg_node_map = seg_node_map
         self._is_current = False
 
+        prev_context = self._gl_context.capture_current()
         self._gl_context.make_current()
         try:
             gl_device = glGetString(GL_RENDERER).decode()
@@ -31,6 +40,8 @@ class OffscreenRenderer:
                 gs.logger.info("Software rendering context detected. Beware rendering will be slow.")
         finally:
             self._gl_context.release()
+            if prev_context is not None:
+                prev_context()
 
     @property
     def is_software(self) -> bool:
@@ -51,25 +62,25 @@ class OffscreenRenderer:
         self._gl_context.release()
         self._is_current = False
 
-    def save_current_context(self):
+    def save_current_context(self) -> Callable[[], None] | None:
         """Capture whichever GL context is currently bound as a zero-argument restore callable."""
         return self._gl_context.capture_current()
 
     def render(
         self,
-        scene,
-        renderer,
-        camera_node,
-        rgb=True,
-        depth=False,
-        seg=False,
-        normal=False,
-        shadow=False,
-        plane_reflection=False,
-        split_envs=False,
-        env_idx=None,
-        debug_view=False,
-    ):
+        scene: "Scene",
+        renderer: "Renderer",
+        camera_node: "Node",
+        rgb: bool = True,
+        depth: bool = False,
+        seg: bool = False,
+        normal: bool = False,
+        shadow: bool = False,
+        plane_reflection: bool = False,
+        split_envs: bool = False,
+        env_idx: int | None = None,
+        debug_view: bool = False,
+    ) -> tuple[np.ndarray, ...]:
         """Render requested modalities from a camera in the currently bound offscreen context."""
         if seg and rgb:
             gs.raise_exception("RGB and segmentation map cannot be rendered in the same forward pass.")

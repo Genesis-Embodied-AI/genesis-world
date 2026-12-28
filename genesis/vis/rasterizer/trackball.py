@@ -43,7 +43,7 @@ class TrackballMode(IntEnum):
 class Trackball:
     """Z-up orbit camera controller driven by pointer drags and scroll events."""
 
-    def __init__(self, pose, size, scale, target):
+    def __init__(self, pose: np.ndarray, size: tuple[int, int] | np.ndarray, scale: float, target: np.ndarray):
         self._viewport = np.array(size, dtype=np.float32)
         self._pan_scale = float(scale)
         self._drag_origin_pose = pose.copy()
@@ -64,15 +64,15 @@ class Trackball:
     def set_mode(self, mode: TrackballMode) -> None:
         self._mode = mode
 
-    def resize(self, size) -> None:
+    def resize(self, size: tuple[int, int] | np.ndarray) -> None:
         self._viewport = np.array(size, dtype=np.float32)
 
-    def down(self, point) -> None:
+    def down(self, point: np.ndarray | tuple[float, float]) -> None:
         self._press_xy = np.array(point, dtype=np.float32)
         self._drag_origin_pose = self._current_pose.copy()
         self._drag_origin_target = self._current_target.copy()
 
-    def drag(self, point) -> None:
+    def drag(self, point: np.ndarray | tuple[float, float]) -> None:
         dx, dy = np.array(point, dtype=np.float32) - self._press_xy
         span = 0.3 * float(np.min(self._viewport))
         pivot = self._drag_origin_target
@@ -97,7 +97,7 @@ class Trackball:
                 elev_axis = np.cross(up_axis, to_target / dist)
                 if np.linalg.norm(elev_axis) < _EPS:
                     elev_axis = yaw_pose[:3, 0]
-                d_elev = wanted_elev - cur_elev
+                d_elev = clamped_elev - cur_elev
 
             self._current_pose = _rotation_about_point(d_elev, elev_axis, pivot) @ yaw_pose
             # Absorb clamped pitch overshoot into press_xy so the camera never sticks at the pole.
@@ -134,12 +134,12 @@ class Trackball:
             updated.append(moved)
         self._current_pose, self._drag_origin_pose = updated
 
-    def rotate(self, azimuth: float, axis) -> None:
+    def rotate(self, azimuth: float, axis: np.ndarray | tuple[float, float, float]) -> None:
         rot = _rotation_about_point(float(azimuth), np.asarray(axis, dtype=np.float64), self._drag_origin_target)
         self._current_pose = rot @ self._current_pose
         self._drag_origin_pose = rot @ self._drag_origin_pose
 
-    def set_camera_pose(self, pose, target=None) -> None:
+    def set_camera_pose(self, pose: np.ndarray, target: np.ndarray | None = None) -> None:
         if target is None:
             radius = float(np.linalg.norm(self._current_pose[:3, 3] - self._current_target))
             new_target = pose[:3, 3] - radius * pose[:3, 2]

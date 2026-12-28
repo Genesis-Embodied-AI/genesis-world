@@ -46,7 +46,13 @@ def _preprocess_glsl(source_path: Path, macros: dict[str, int]) -> str:
 class ShaderProgram:
     """Compiled and linked OpenGL shader program with cached uniform locations."""
 
-    def __init__(self, vertex_shader: Path, fragment_shader: Path, geometry_shader: Path | None = None, defines=None):
+    def __init__(
+        self,
+        vertex_shader: Path | str,
+        fragment_shader: Path | str,
+        geometry_shader: Path | str | None = None,
+        defines: dict[str, int] | None = None,
+    ):
         self._stages: tuple[tuple[int, Path], ...] = tuple(
             stage
             for stage in (
@@ -99,7 +105,7 @@ class ShaderProgram:
         self._dummy_vao = None
         self.uniforms_loc = None
 
-    def set_uniform(self, name: str, value) -> None:
+    def set_uniform(self, name: str, value: int | np.ndarray | tuple[float, ...]) -> None:
         """Assign an integer, vec4, or mat4 uniform on the currently bound program."""
         loc = glGetUniformLocation(self._program_id, name)
         if isinstance(value, int):
@@ -116,10 +122,14 @@ class ShaderProgramCache:
     """Context-scoped cache of compiled ShaderProgram instances."""
 
     def __init__(self):
-        self._programs: dict[tuple, ShaderProgram] = {}
+        self._programs: dict[tuple[object, str, str, str | None, tuple[tuple[str, int], ...]], ShaderProgram] = {}
 
     def get_program(
-        self, vertex_shader: str, fragment_shader: str, geometry_shader: str | None = None, defines=None
+        self,
+        vertex_shader: str,
+        fragment_shader: str,
+        geometry_shader: str | None = None,
+        defines: dict[str, int] | None = None,
     ) -> ShaderProgram:
         """Fetch or create a ShaderProgram for the current GL context and macro set."""
         macro_items = tuple(sorted(defines.items())) if defines else ()

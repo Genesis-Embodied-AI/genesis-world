@@ -1,5 +1,8 @@
 """Hidden pyglet window OpenGL context backend."""
 
+from collections.abc import Callable
+import sys
+
 import OpenGL.contextdata
 import pyglet
 
@@ -49,15 +52,21 @@ class PygletContext(GLContext):
 
     def release(self) -> None:
         if self._window is not None:
-            try:
-                pyglet.gl.xlib.glx.glXMakeContextCurrent(self._window.context.x_display, 0, 0, None)
-            except Exception:
-                pass
+            if sys.platform == "win32":
+                try:
+                    pyglet.gl.wgl.wglMakeCurrent(None, None)
+                except Exception:
+                    pass
+            elif sys.platform == "linux":
+                try:
+                    pyglet.gl.xlib.glx.glXMakeContextCurrent(self._window.context.x_display, 0, 0, None)
+                except Exception:
+                    pass
         # Keep pyglet's current-context and gl_info state synchronized across all platforms (macOS Cocoa, Windows WGL).
         pyglet.gl.current_context = None
         pyglet.gl.gl_info.remove_active_context()
 
-    def capture_current(self):
+    def capture_current(self) -> Callable[[], None] | None:
         ctx = pyglet.gl.current_context
         return ctx.set_current if ctx is not None else None
 
@@ -68,6 +77,9 @@ class PygletContext(GLContext):
         ctx_id = OpenGL.contextdata.getContext()
         try:
             self._window.context.destroy()
+        except Exception:
+            pass
+        try:
             self._window.close()
         except Exception:
             pass

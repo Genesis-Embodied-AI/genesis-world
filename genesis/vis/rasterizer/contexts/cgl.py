@@ -1,5 +1,6 @@
 """macOS Core OpenGL (CGL) offscreen context backend."""
 
+from collections.abc import Callable
 import ctypes
 import functools
 
@@ -85,7 +86,8 @@ class CGLContext(GLContext):
         self._context = context
 
     def make_current(self) -> None:
-        _set_current_context(self._context)
+        if _set_current_context(self._context) != 0:
+            gs.raise_exception("Unable to make the CGL context current.")
         # Invalidate pyglet's cached current-context tracking so a subsequent viewer context switch never short-circuits.
         pyglet.gl.current_context = None
         pyglet.gl.gl_info.remove_active_context()
@@ -93,7 +95,7 @@ class CGLContext(GLContext):
     def release(self) -> None:
         _set_current_context(None)
 
-    def capture_current(self):
+    def capture_current(self) -> Callable[[], None] | None:
         current = _get_current_context()
         if not current:
             return None

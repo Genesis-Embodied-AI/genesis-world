@@ -273,8 +273,20 @@ class Renderer:
             envs_idx = (-1,)
             is_env_stacked = False
 
+        # Direct batched output buffers avoid stacking per-environment frames after the loop.
+        use_direct_stack = bool(flags & RenderFlags.OFFSCREEN and is_env_stacked and self.dpscale == 1)
+        out_color_batch = None
+        out_depth_batch = None
+        if use_direct_stack:
+            n_envs = len(envs_idx)
+            w, h = self.viewport_width, self.viewport_height
+            if not (flags & RenderFlags.DEPTH_ONLY):
+                out_color_batch = np.empty((n_envs, h, w, 3), np.uint8)
+            if flags & RenderFlags.RET_DEPTH:
+                out_depth_batch = np.empty((n_envs, h, w), np.float32)
+
         retval_list = None
-        for i_b in envs_idx:
+        for idx_env, i_b in enumerate(envs_idx):
             # The shadow texture lives on the light, so one map serves every renderer of the scene (the viewer window
             # and each camera): it is rendered again once the scene changed, or another environment or kind of view is
             # drawn. The pass draws the meshes of the kind of view drawn alone, in fill mode whatever the flags, so that
@@ -296,16 +308,26 @@ class Renderer:
                 self._forward_pass(scene, flags, seg_node_map=seg_node_map, env_idx=i_b)
 
             if flags & RenderFlags.OFFSCREEN:
-                retval = self._read_main_framebuffer(scene, flags)
-                if retval_list is None:
-                    retval_list = tuple([val] for val in retval)
-                else:
-                    for idx, val in enumerate(retval):
-                        retval_list[idx].append(val)
+                out_c = None if out_color_batch is None else out_color_batch[idx_env]
+                out_d = None if out_depth_batch is None else out_depth_batch[idx_env]
+                retval = self._read_main_framebuffer(scene, flags, out_color=out_c, out_depth=out_d)
+                if not use_direct_stack:
+                    if retval_list is None:
+                        retval_list = tuple([val] for val in retval)
+                    else:
+                        for idx, val in enumerate(retval):
+                            retval_list[idx].append(val)
 
             # The normals are drawn over the image after it is read, so they show on screen alone
             if normal_flags:
                 self._normal_pass(scene, (flags & ~RenderFlags.REFLECTIVE_FLOOR) | normal_flags, env_idx=i_b)
+
+        if use_direct_stack:
+            if flags & RenderFlags.DEPTH_ONLY:
+                return (out_depth_batch,)
+            if flags & RenderFlags.RET_DEPTH:
+                return out_color_batch, out_depth_batch
+            return (out_color_batch,)
 
         if retval_list is None:
             return
@@ -606,6 +628,11 @@ class Renderer:
         self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx)
         glDepthFunc(GL_LESS)
 
+        # Skip binding and clearing the transmittance map when the scene has no transparent shadow casters, since
+        # mesh.frag only samples it when HAS_TRANSPARENT_CASTER is defined.
+        if not (self.jit.is_transparent & ~self.jit.is_marker).any():
+            return
+
         # Render what transparent surfaces let through of the light into its transmittance map (see mesh_depth.frag)
         if self._transmittance_fb is None:
             self._transmittance_fb = glGenFramebuffers(1)
@@ -616,8 +643,6 @@ class Renderer:
         # positioned light encodes as 0 (see mesh_depth.frag)
         glClearColor(1.0, 1.0, 1.0, 0.0 if is_positioned else 1.0)
         glClear(GL_COLOR_BUFFER_BIT)
-        if not (self.jit.is_transparent & ~self.jit.is_marker).any():
-            return
 
         # The colors multiply over the transparent surfaces that a ray of the light crosses, whatever their order, and
         # the alpha keeps the depth of the nearest one
@@ -776,7 +801,7 @@ class Renderer:
         pose = self._get_camera_pose(scene, env_idx)
         # The view matrix maps the world frame to the camera frame, then to that of a face of the cube map of a fisheye
         # camera when one is drawn (see '_fisheye_pass')
-        V = np.linalg.inv(pose)
+        V = gu.inv_T(pose)
         if self._face_rot is not None:
             V[:3] = self._face_rot @ V[:3]
         return V, P
@@ -899,7 +924,12 @@ class Renderer:
             if tex_flags & TexFlags.OCCLUSION:
                 defines["HAS_OCCLUSION_TEX"] = 1
 
-        program = self._program_cache.get_program(vertex_shader, fragment_shader, geometry_shader, defines)
+        program = self._program_cache.get_program(
+            vertex_shader=vertex_shader,
+            fragment_shader=fragment_shader,
+            geometry_shader=geometry_shader,
+            defines=defines,
+        )
         if not program._in_context():
             program._add_to_context()
         return program
@@ -1002,37 +1032,45 @@ class Renderer:
 
         # Disable MSAA during pytest runs so driver-specific sample patterns do not cause cross-platform pixel drift.
         samples = 0 if "PYTEST_VERSION" in os.environ else min(glGetIntegerv(GL_MAX_SAMPLES), 4)
-        self._main_cb_ms, self._main_db_ms = glGenRenderbuffers(2)
-        glBindRenderbuffer(GL_RENDERBUFFER, self._main_cb_ms)
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA, w, h)
-        glBindRenderbuffer(GL_RENDERBUFFER, self._main_db_ms)
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h)
+        if samples > 0:
+            self._main_cb_ms, self._main_db_ms = glGenRenderbuffers(2)
+            glBindRenderbuffer(GL_RENDERBUFFER, self._main_cb_ms)
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA, w, h)
+            glBindRenderbuffer(GL_RENDERBUFFER, self._main_db_ms)
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, w, h)
 
-        self._main_fb_ms = glGenFramebuffers(1)
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb_ms)
-        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, self._main_cb_ms)
-        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self._main_db_ms)
+            self._main_fb_ms = glGenFramebuffers(1)
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb_ms)
+            glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, self._main_cb_ms)
+            glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self._main_db_ms)
+        else:
+            self._main_fb_ms = self._main_fb
+            self._main_cb_ms = self._main_db_ms = None
         self._main_fb_dims = dims
 
     def _delete_main_framebuffer(self):
         if self._main_fb is not None:
-            glDeleteFramebuffers(2, [self._main_fb, self._main_fb_ms])
-            glDeleteRenderbuffers(4, [self._main_cb, self._main_cb_ms, self._main_db, self._main_db_ms])
+            if self._main_fb_ms != self._main_fb:
+                glDeleteFramebuffers(2, [self._main_fb, self._main_fb_ms])
+                glDeleteRenderbuffers(4, [self._main_cb, self._main_cb_ms, self._main_db, self._main_db_ms])
+            else:
+                glDeleteFramebuffers(1, [self._main_fb])
+                glDeleteRenderbuffers(2, [self._main_cb, self._main_db])
         self._main_fb = self._main_cb = self._main_db = None
         self._main_fb_ms = self._main_cb_ms = self._main_db_ms = None
         self._main_fb_dims = (None, None)
 
     def _resolve_main_framebuffer(self, flags):
         """Resolve the multisampled image of a color pass into the main framebuffer, with its depth if the flags ask."""
-        if not (flags & RenderFlags.SEG or flags & RenderFlags.DEPTH_ONLY):
-            width, height = self._main_fb_dims
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, self._main_fb_ms)
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb)
-            glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR)
-            if flags & RenderFlags.RET_DEPTH:
-                glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST)
+        if self._main_fb_ms == self._main_fb or flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY):
+            return
+        width, height = self._main_fb_dims
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, self._main_fb_ms)
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self._main_fb)
+        mask = GL_COLOR_BUFFER_BIT | (GL_DEPTH_BUFFER_BIT if flags & RenderFlags.RET_DEPTH else 0)
+        glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, mask, GL_NEAREST)
 
-    def _read_main_framebuffer(self, scene, flags):
+    def _read_main_framebuffer(self, scene, flags, out_color=None, out_depth=None):
         width, height = self._main_fb_dims
         self._resolve_main_framebuffer(flags)
         glBindFramebuffer(GL_READ_FRAMEBUFFER, self._main_fb)
@@ -1043,18 +1081,14 @@ class Renderer:
             z_far = scene.main_camera_node.camera.zfar
             if z_far is None:
                 z_far = -1.0
-            depth_im = self.jit.read_depth_buf(width, height, z_near, z_far)
-
-            # Resize
+            depth_im = self.jit.read_depth_buf(width, height, z_near, z_far, out=out_depth)
             depth_im = self._resize_image(depth_im, antialias=False)
 
         if flags & RenderFlags.DEPTH_ONLY:
             return (depth_im,)
 
         # Read color
-        color_im = self.jit.read_color_buf(width, height)
-
-        # Resize
+        color_im = self.jit.read_color_buf(width, height, out=out_color)
         color_im = self._resize_image(color_im, antialias=not flags & RenderFlags.SEG)
 
         if flags & RenderFlags.RET_DEPTH:

@@ -1,5 +1,7 @@
 """OpenGL 2D, 2D-array, and cubemap texture objects."""
 
+from typing import Any
+
 import numpy as np
 import OpenGL
 from OpenGL.GL import (
@@ -79,13 +81,13 @@ class Texture:
 
     def __init__(
         self,
-        sampler=None,
-        source=None,
-        source_channels=None,
-        width=None,
-        height=None,
-        tex_type=GL_TEXTURE_2D,
-        data_format=GL_UNSIGNED_BYTE,
+        sampler: Sampler | None = None,
+        source: Any = None,
+        source_channels: TexChannels | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        tex_type: int = GL_TEXTURE_2D,
+        data_format: int = GL_UNSIGNED_BYTE,
     ):
         self.source_channels = source_channels
         self.sampler = Sampler() if sampler is None else sampler

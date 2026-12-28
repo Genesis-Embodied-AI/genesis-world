@@ -195,7 +195,7 @@ class FontCache:
     """Context-scoped cache of loaded Font atlases."""
 
     def __init__(self):
-        self._fonts: dict[tuple, Font] = {}
+        self._fonts: dict[tuple[object, str, int], Font] = {}
 
     def get_font(self, font_name: str, font_pt: int) -> Font:
         """Fetch or rasterize a font atlas for the current GL context."""

@@ -1,5 +1,6 @@
 """OSMesa software offscreen OpenGL context backend."""
 
+from collections.abc import Callable
 import ctypes
 import functools
 
@@ -66,7 +67,7 @@ class OSMesaContext(GLContext):
     def release(self) -> None:
         OSMesaMakeCurrent(None, None, gl.GL_UNSIGNED_BYTE, 0, 0)
 
-    def capture_current(self):
+    def capture_current(self) -> Callable[[], None] | None:
         cur_ctx = OSMesaGetCurrentContext()
         if not cur_ctx:
             return None

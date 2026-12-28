@@ -457,7 +457,10 @@ class JITRenderer:
         self._shadow_mapping_pass = None
         self._read_depth_buf = None
         self._read_color_buf = None
+        self._read_color_buf_into = None
         self._update_buffer_fn = None
+        self._depth_read_buf = None
+        self._color_read_buf = None
         self._buffer = dict()
         self._scene = scene
         # The kind of view the next passes draw, whose meshes alone they draw (see 'Mesh.views'), which the caller of a
@@ -503,6 +506,8 @@ class JITRenderer:
         self._lights_buffer = None
         self.lights_tex = 0
         self._is_lights_uploaded = False
+        self._depth_read_buf = None
+        self._color_read_buf = None
         # The lights revision the texels of the lights were gathered at (see 'set_light')
         self._lights_texels_revision = None
         # The number of tiles along the sides of the shadow maps of each light in the grid pass, as of that revision
@@ -634,9 +639,9 @@ class JITRenderer:
         """
         scene = self._scene
         shadow_flags = flags & RenderFlags.SHADOWS_ALL
-        if self._context_revision == (scene.nodes_revision, shadow_flags):
+        if self._context_revision == (scene.topology_revision, scene.lights_revision, shadow_flags):
             return
-        self._context_revision = (scene.nodes_revision, shadow_flags)
+        self._context_revision = (scene.topology_revision, scene.lights_revision, shadow_flags)
 
         # Get existing and new meshes
         scene_meshes_new = scene.meshes.copy()
@@ -733,6 +738,8 @@ class JITRenderer:
         self._lights_buffer = None
         self.lights_tex = 0
         self._is_lights_uploaded = False
+        self._depth_read_buf = None
+        self._color_read_buf = None
 
     def set_light(self, is_grid):
         """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
@@ -1795,16 +1802,33 @@ class JITRenderer:
             gl.glUseProgram(0)
             gl.glFlush()
 
-        @nb.jit(nb.float32[:, :](nb.int32, nb.int32, nb.float32, nb.float32, self.gl.wrapper_type), cache=True)
-        def read_depth_buf(width, height, z_near, z_far, gl):
-            buf = np.zeros((height, width), np.float32)
-            gl.glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, address_to_ptr(buf.ctypes.data))
-            depth_im = buf[::-1, :] * 2 - 1
-            if z_far < 0:
-                depth_im = z_near / (1 - depth_im) * 2
+        @nb.jit(
+            nb.none(
+                nb.int32,
+                nb.int32,
+                nb.float32,
+                nb.float32,
+                nb.float32[:, ::1],
+                nb.float32[:, ::1],
+                self.gl.wrapper_type,
+            ),
+            cache=True,
+            error_model="numpy",
+        )
+        def read_depth_buf(width, height, z_near, z_far, scratch, out, gl):
+            gl.glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, address_to_ptr(scratch.ctypes.data))
+            if z_far < 0.0:
+                for y in range(height):
+                    src_y = height - 1 - y
+                    for x in range(width):
+                        out[y, x] = z_near / (np.float32(1.0) - scratch[src_y, x])
             else:
-                depth_im = (z_near * z_far) / (z_far + z_near - depth_im * (z_far - z_near)) * 2
-            return depth_im
+                nf = z_near * z_far
+                diff = z_far - z_near
+                for y in range(height):
+                    src_y = height - 1 - y
+                    for x in range(width):
+                        out[y, x] = nf / (z_far - scratch[src_y, x] * diff)
 
         @nb.jit(nb.uint8[:, :, :](nb.int32, nb.int32, self.gl.wrapper_type), cache=True)
         def read_color_buf(width, height, gl):
@@ -1812,6 +1836,19 @@ class JITRenderer:
             buf = np.empty((height, width, 4), np.uint8)
             gl.glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, address_to_ptr(buf.ctypes.data))
             return buf[::-1, :, :3]
+
+        @nb.jit(
+            nb.none(nb.int32, nb.int32, nb.uint8[:, :, ::1], nb.uint8[:, :, ::1], self.gl.wrapper_type),
+            cache=True,
+        )
+        def read_color_buf_into(width, height, scratch, out, gl):
+            gl.glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, address_to_ptr(scratch.ctypes.data))
+            for y in range(height):
+                src_y = height - 1 - y
+                for x in range(width):
+                    out[y, x, 0] = scratch[src_y, x, 0]
+                    out[y, x, 1] = scratch[src_y, x, 1]
+                    out[y, x, 2] = scratch[src_y, x, 2]
 
         @nb.jit(nb.none(nb.int64[:, :], self.gl.wrapper_type), cache=True)
         def update_buffer(updates, gl):
@@ -1843,6 +1880,7 @@ class JITRenderer:
         self._shadow_mapping_pass = shadow_mapping_pass
         self._read_depth_buf = read_depth_buf
         self._read_color_buf = read_color_buf
+        self._read_color_buf_into = read_color_buf_into
         self._update_buffer_fn = update_buffer
 
     def forward_pass(
@@ -2177,7 +2215,7 @@ class JITRenderer:
         self._update_buffer_fn(np.array(updates, dtype=np.int64), self.gl.wrapper_instance)
         self._buffer.clear()
 
-    def read_depth_buf(self, width, height, z_near, z_far):
+    def read_depth_buf(self, width, height, z_near, z_far, out=None):
         """Read the depth buffer of the current framebuffer as the distance to the camera plane, rows from the top.
 
         Parameters
@@ -2190,11 +2228,18 @@ class JITRenderer:
             The near plane of the camera.
         z_far : float
             The far plane of the camera, negative for an infinite projection.
+        out : (height, width) float32, optional
+            Contiguous destination buffer to populate directly. Allocated if None.
         """
         self.gen_func_ptr()
-        return self._read_depth_buf(width, height, z_near, z_far, self.gl.wrapper_instance)
+        if self._depth_read_buf is None or self._depth_read_buf.shape != (height, width):
+            self._depth_read_buf = np.empty((height, width), np.float32)
+        if out is None:
+            out = np.empty((height, width), np.float32)
+        self._read_depth_buf(width, height, z_near, z_far, self._depth_read_buf, out, self.gl.wrapper_instance)
+        return out
 
-    def read_color_buf(self, width, height):
+    def read_color_buf(self, width, height, out=None):
         """Read the RGB color buffer of the current framebuffer, rows from the top.
 
         Parameters
@@ -2203,6 +2248,14 @@ class JITRenderer:
             The width of the buffer, in pixels.
         height : int
             The height of the buffer, in pixels.
+        out : (height, width, 3) uint8, optional
+            Contiguous destination buffer to populate directly. When None, returns a zero-copy RGB view into the
+            freshly read RGBA buffer.
         """
         self.gen_func_ptr()
-        return self._read_color_buf(width, height, self.gl.wrapper_instance)
+        if out is None:
+            return self._read_color_buf(width, height, self.gl.wrapper_instance)
+        if self._color_read_buf is None or self._color_read_buf.shape != (height, width, 4):
+            self._color_read_buf = np.empty((height, width, 4), np.uint8)
+        self._read_color_buf_into(width, height, self._color_read_buf, out, self.gl.wrapper_instance)
+        return out

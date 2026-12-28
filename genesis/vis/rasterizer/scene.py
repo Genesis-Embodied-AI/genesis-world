@@ -21,22 +21,29 @@ class Node:
     light : Light, optional
         Light attached to the node. Defaults to None.
     matrix : (4, 4) or (n_envs, 4, 4) float, optional
-        World-space homogeneous transform (one per environment for batched camera/mesh nodes). Defaults to identity.
+        World-space homogeneous transform: (4, 4) for mesh nodes, and (4, 4) or (n_envs, 4, 4) for camera nodes.
+        Defaults to identity.
     """
 
-    def __init__(self, camera=None, mesh=None, light=None, matrix=None):
+    def __init__(
+        self,
+        camera: Camera | None = None,
+        mesh: Mesh | None = None,
+        light: Light | None = None,
+        matrix: np.ndarray | None = None,
+    ):
         self.camera = camera
         self.mesh = mesh
         self.light = light
-        self._matrix = np.eye(4) if matrix is None else matrix
+        self._matrix: np.ndarray = np.eye(4) if matrix is None else matrix
 
     @property
-    def matrix(self):
+    def matrix(self) -> np.ndarray:
         """(4, 4) or (n_envs, 4, 4) float : Copy of the node's world-space transform."""
         return self._matrix.copy()
 
     @matrix.setter
-    def matrix(self, value):
+    def matrix(self, value: np.ndarray) -> None:
         # Poses update every simulation frame, so store the array directly without copying.
         self._matrix = value
 
@@ -54,7 +61,12 @@ class Scene:
         Number of rendered environments. Defaults to 1.
     """
 
-    def __init__(self, bg_color=None, ambient_light=None, n_envs=1):
+    def __init__(
+        self,
+        bg_color: np.ndarray | tuple[float, ...] | None = None,
+        ambient_light: np.ndarray | tuple[float, ...] | None = None,
+        n_envs: int = 1,
+    ):
         self.bg_color = np.ones(4) if bg_color is None else format_color_vector(bg_color, 4)
         self.ambient_light = np.zeros(3) if ambient_light is None else format_color_vector(ambient_light, 3)
         self.n_envs = n_envs
@@ -71,6 +83,7 @@ class Scene:
         self._bounds: np.ndarray | None = None
         self._revision = 0
         self._nodes_revision = 0
+        self._topology_revision = 0
         self._lights_revision = 0
 
         self.has_meshes_changed = False
@@ -92,6 +105,11 @@ class Scene:
     def nodes_revision(self) -> int:
         """int : Monotonic counter incremented when nodes are added, removed, or moved."""
         return self._nodes_revision
+
+    @property
+    def topology_revision(self) -> int:
+        """int : Monotonic counter incremented only when nodes are added or removed."""
+        return self._topology_revision
 
     @property
     def lights_revision(self) -> int:
@@ -168,7 +186,7 @@ class Scene:
         """Return whether a node is registered in the scene."""
         return node in self._node_order
 
-    def add(self, obj, pose=None) -> Node:
+    def add(self, obj: Mesh | Light | Camera | Node, pose: np.ndarray | None = None) -> Node:
         """Wrap a mesh, light, or camera in a node (or accept an existing node) and register it.
 
         Parameters
@@ -176,7 +194,8 @@ class Scene:
         obj : Mesh or Light or Camera or Node
             Item to insert into the scene.
         pose : (4, 4) or (n_envs, 4, 4) float, optional
-            Initial world-space transform when wrapping a non-Node object. Defaults to identity.
+            Initial world-space transform ((4, 4) for meshes, (4, 4) or (n_envs, 4, 4) for cameras). Defaults to
+            identity.
 
         Returns
         -------
@@ -216,6 +235,7 @@ class Scene:
         self._bounds = None
         self._revision += 1
         self._nodes_revision += 1
+        self._topology_revision += 1
 
     def remove_node(self, node: Node) -> None:
         """Unregister a node from the scene."""
@@ -235,6 +255,7 @@ class Scene:
         self._bounds = None
         self._revision += 1
         self._nodes_revision += 1
+        self._topology_revision += 1
 
     def get_pose(self, node: Node) -> np.ndarray:
         """Return a copy of a node's world-space transform."""
