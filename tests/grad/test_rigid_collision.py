@@ -25,6 +25,8 @@ from ..utils.assertions import assert_allclose, assert_equal
         pytest.param("sphere", gs.gpu, marks=pytest.mark.required),
         ("capsule", gs.cpu),
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
+        ("curved", gs.cpu),
+        pytest.param("curved", gs.gpu, marks=pytest.mark.required),
     ],
 )
 # Skip adjoint check on kernel_detection alone: broadphase AABB gating on links.pos, contact-slot swapping on flat
@@ -99,6 +101,33 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
                     ),
                 )
                 for y in (0.0, 0.5)
+            ),
+        )
+    elif shape == "curved":
+        # The point of a cylinder or an ellipsoid touching a plane slides over its surface as it rotates. The first
+        # cylinder stands on its cap and the second one lies on its side.
+        scene.add_entity(gs.morphs.Plane())
+        entities = (
+            scene.add_entity(
+                gs.morphs.Cylinder(
+                    pos=(0.0, 0.0, 0.2),
+                    height=0.4,
+                    radius=0.2,
+                ),
+            ),
+            scene.add_entity(
+                gs.morphs.Cylinder(
+                    pos=(0.0, 1.0, 0.2),
+                    euler=(0.0, 90.0, 0.0),
+                    height=0.4,
+                    radius=0.2,
+                ),
+            ),
+            scene.add_entity(
+                gs.morphs.Ellipsoid(
+                    pos=(0.0, 2.0, 0.15),
+                    radii=(0.25, 0.2, 0.15),
+                ),
             ),
         )
     else:
