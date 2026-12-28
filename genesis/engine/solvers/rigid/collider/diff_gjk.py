@@ -875,9 +875,12 @@ def func_differentiable_plane_contact(
     i_gb: int,
     i_b: int,
     i_c: int,
+    quat_rot: qd.types.vector(4),
     dyn_state: DynState,
     diff_contact_input: DiffContactInput,
     dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    is_perturbed: qd.template(),
 ):
     """Differentiable plane-convex contact reconstruction.
 
@@ -889,9 +892,11 @@ def func_differentiable_plane_contact(
 
     [i_ga] is the plane geom and [i_gb] the convex geom. [core_local] (box vertex / sphere center / capsule nearest
     endpoint, in the convex geom's local frame) is the pose-independent witness stored by func_convex_convex_contact or
-    func_plane_box_contact. [radius] and the plane direction come from the geoms info. Gradients flow to both geom poses
-    through the geoms state pos / quat. For a sphere, [core_local] is the local origin, so the orientation gradient is
-    zero, matching the rotation-invariant forward contact.
+    func_plane_box_contact. The witness of a cylinder or an ellipsoid follows the relative orientation of both geoms,
+    [quat_rot] being the rotation of the perturbed detection that found it (see func_perturb_geom_pair).
+    [radius] and the plane direction come from the geoms info. Gradients flow to both geom poses through the geoms state
+    pos / quat. For a sphere, [core_local] is the local origin, so the orientation gradient is zero, matching the
+    rotation-invariant forward contact.
 
     A contact whose penetration the detection clamped to zero keeps it, with zero derivative. A contact that the
     multi-contact search moved past the edge of the patch to where its depth vanishes comes out at the point of geom B
@@ -904,6 +909,24 @@ def func_differentiable_plane_contact(
     normal, radius = func_plane_contact_frame(i_b, i_ga, i_gb, dyn_state, dyn_info)
 
     core_local = diff_contact_input.core_local[i_c, i_b]
+    # The witness of a smooth geom slides over its surface as the geom rotates relative to the plane
+    geom_type = dyn_info.geoms.type[i_gb]
+    if geom_type == gs.GEOM_TYPE.ELLIPSOID:
+        radii = dyn_info.geoms.data[i_gb][:3]
+        core_local = radii * (radii * gu.qd_inv_transform_by_quat(normal, quat_b)).normalized()
+    elif geom_type == gs.GEOM_TYPE.CYLINDER:
+        # The witness keeps its axial coordinate and follows the radial direction of the normal. On a cap, it follows
+        # that of the perturbed detection that found it, which the smooth refinement leaves in place (see
+        # func_smooth_surface_point).
+        normal_local = gu.qd_inv_transform_by_quat(normal, quat_b)
+        if qd.static(is_perturbed):
+            if qd.abs(normal_local[2]) >= 0.5:
+                normal_perturbed = gu.qd_transform_by_quat(normal, gu.qd_transform_quat_by_quat(quat_rot, quat_rot))
+                normal_local = gu.qd_inv_transform_by_quat(normal_perturbed, quat_b)
+        radial_norm = normal_local[:2].norm()
+        if radial_norm > rigid_info.EPS[None]:
+            radial = dyn_info.geoms.data[i_gb][0] / radial_norm * normal_local[:2]
+            core_local = gs.qd_vec3(radial[0], radial[1], core_local[2])
     core_world = gu.qd_transform_by_trans_quat(core_local, pos_b, quat_b)
     v_world = core_world + radius * normal
 

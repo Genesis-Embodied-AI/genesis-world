@@ -86,14 +86,14 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     # Local positions of the vertices of the two geoms defining the support point of that face
     support_a_local: qd.Tensor = field((float, 3))
     support_b_local: qd.Tensor = field((float, 3))
-    # Support core of the convex geom of a plane-convex contact (box vertex, sphere center, nearest capsule endpoint),
-    # in its local frame
+    # Support core of the convex geom of a plane-convex contact (box vertex, sphere center, nearest capsule endpoint,
+    # surface point of a cylinder or an ellipsoid), in its local frame
     core_local: qd.Tensor = field((float, 3))
     # Plane-convex contacts only: whether the detection clamped the penetration to zero (see
     # func_differentiable_plane_contact)
     has_zero_penetration: qd.Tensor = field(bool)
     ref_idx: qd.Tensor = field(int)
-    # Analytic contacts only: the multi-contact detection that found the contact, 0 for the unperturbed one
+    # Analytic and plane-convex contacts only: multi-contact detection that found the contact, 0 for the unperturbed one
     detection_idx: qd.Tensor = field(int)
     # Whether the forward and backward passes compute the contact stably
     is_valid: qd.Tensor = field(int)
