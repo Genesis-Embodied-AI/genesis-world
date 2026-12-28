@@ -812,6 +812,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         trees_n_dofs = np.bincount(
             self._links_tree_root_idx[tree_links], np.array([link.n_dofs for link in self.links])[tree_links]
         )
+        self._min_tree_dofs = trees_n_dofs[trees_n_dofs > 0].min() if self.n_dofs else 0
         is_single_island = self._n_trees == 1 and not is_generic
         # Above the cooperative bound one thread per env saturates the GPU, where the scalar dense Cholesky of an env's
         # one block beats the tiled factor, so the seed kernel assembles the block and the monolith factors it.
@@ -953,9 +954,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 island_tile_cap_last = min(
                     (size for size in shared_tile_sizes if size >= self.n_dofs), default=shared_tile_sizes[-1]
                 )
-                min_tree_dofs = trees_n_dofs[trees_n_dofs > 0].min() if self.n_dofs else 0
                 island_tile_cap_first = cholesky_tile_size
-                while island_tile_cap_first < min(min_tree_dofs, island_tile_cap_last):
+                while island_tile_cap_first < min(self._min_tree_dofs, island_tile_cap_last):
                     island_tile_cap_first *= 2
                 island_tile_cap_first = min(island_tile_cap_first, island_tile_cap_last)
                 # An island holds at most every dof of the scene, so the first doubling that reaches the dof count is

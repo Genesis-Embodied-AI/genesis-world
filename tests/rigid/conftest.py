@@ -1126,8 +1126,8 @@ def _build_chains_on_ground(model_name, n_ball_links):
 
 @pytest.fixture(scope="session")
 def shorter_chains_on_ground():
-    # Few enough dofs for the islands of coupled trees to use the dense factor on GPU (see use_tree in IslandSolve)
-    return _build_chains_on_ground("shorter_chains_on_ground", n_ball_links=6)
+    # With the plate the scene exceeds both fp64 GPU cutoffs, while the chain with a joint equality fits either.
+    return _build_chains_on_ground("shorter_chains_on_ground", n_ball_links=35)
 
 
 @pytest.fixture(scope="session")

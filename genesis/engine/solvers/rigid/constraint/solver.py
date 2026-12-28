@@ -184,10 +184,13 @@ class ConstraintSolver:
             tile_classes=n_tile_classes,
             above_cap_wave=above_cap_wave,
         )
-        # The kernels compile the dense factor even where no island uses it, which leaves its arrays without content
-        if config.enable_tree_hessian and config.coupled_dense_dofs_max == 0:
-            sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
+        # Every island contains at least one whole tree. If even the smallest exceeds the dense cutoff, keep
+        # only the ranks of the dense arrays so the same kernels compile for every scene size.
+        tree_only = config.enable_tree_hessian and solver._min_tree_dofs > config.coupled_dense_dofs_max
+        if tree_only or not config.enable_jacobi_equilibration:
             sizes[ConstraintState.nt_jacobi] = dict(dofs=0, envs=0)
+        if tree_only:
+            sizes[ConstraintState.nt_H] = dict(dofs=0, envs=0)
             sizes[ConstraintState.nt_vec] = dict(dofs=0, nt_vec_slots=0, envs=0)
             sizes[ConstraintState.incr_changed_idx] = dict(rows=0, envs=0)
         self.constraint_state = ConstraintState(
@@ -2251,8 +2254,8 @@ def func_solve_island_trees(
 
     Without the coupling of the links that a row acts on, this Hessian has the structure of the mass matrix, so the
     articulated-body algorithm (ABA) factors it as well. This factor solves the system by itself where no active row
-    couples anything. It is the preconditioner of a conjugate gradient on H otherwise, whose solution stands within
-    pcg_tolerance of the exact one.
+    couples anything. Otherwise it preconditions conjugate gradient on H, which stops when the preconditioned
+    residual norm falls to pcg_tolerance times its initial value or after n_dofs iterations.
     """
     # The largest block of coupled rows, a pyramid having none
     CONE_DIM = qd.static(rigid_config.rows_per_contact if rigid_config.enable_elliptic_friction else 1)
