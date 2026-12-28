@@ -384,7 +384,7 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
     def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
         """Set the gain that scales the measurement of each probe of the selected sensors in the given envs."""
         self._check_envs_idx(envs_idx)
-        value = sanitize_sensor_value(value, "probe gain", lower_bound=0.0, is_bound_excluded=True)
+        value = sanitize_sensor_value(value, "probe_gain", lower_bound=0.0, is_bound_excluded=True)
         resolved = self._resolve_sensors_idx(sensors_idx)
         probe_sel, total_sel = self._resolve_probes_sel(resolved)
         if not resolved:

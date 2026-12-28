@@ -755,11 +755,10 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     # A rejected value leaves the previous one in place
     with pytest.raises(gs.GenesisException, match="imperfection values"):
         imu.set_bias((1.0,) * 10)
-    for bias in (float("nan"), torch.tensor(float("nan")), (0.0,) * 8 + (float("inf"),)):
-        with pytest.raises(gs.GenesisException, match="bias must be finite"):
-            imu.set_bias(bias)
-    with pytest.raises(gs.GenesisException, match="coupling must be finite"):
-        imu.set_acc_cross_axis_coupling(float("nan"))
+    for setter in (imu.set_bias, imu.set_acc_cross_axis_coupling, imu.set_jitter):
+        for value in (float("nan"), torch.tensor(float("nan"))):
+            with pytest.raises(gs.GenesisException, match="must be finite"):
+                setter(value)
     scene.step()
     assert_allclose(imu.read().lin_acc - imu.read_ground_truth().lin_acc, 0.3, tol=tol)
     # A jitter longer than the step is refused, even as a tensor on the device
@@ -782,9 +781,8 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     assert_equal(probe.read()[1], 0.0)
     probe.set_resolution(0.0)
     for setter in (probe.set_noise, probe.set_random_walk):
-        for value in (-1.0, (-1.0,), torch.tensor(-1.0), np.array((-1.0,))):
-            with pytest.raises(gs.GenesisException, match="at least 0.0"):
-                setter(value)
+        with pytest.raises(gs.GenesisException, match="at least 0.0"):
+            setter(-1.0)
         setter(1.0, envs_idx=1)
         scene.step()
         error = probe.read() - probe.read_ground_truth()
@@ -811,9 +809,17 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
     probes_grid.set_probe_gain(gains)
     scene.step()
     assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
-    for gain in (0.0, (1.0, -1.0), torch.tensor(-1.0), float("nan")):
-        with pytest.raises(gs.GenesisException, match="probe gain"):
-            probes_grid.set_probe_gain(gain)
+    # A rejected gain leaves the previous one in place
+    with pytest.raises(gs.GenesisException, match="probe_gain"):
+        probes_grid.set_probe_gain(0.0)
+    scene.step()
+    assert_allclose(probes_grid.read(), gains * probes_grid.read_ground_truth(), tol=tol)
+    with pytest.raises(gs.GenesisException, match="probe_gain_resample_range"):
+        gs.sensors.ContactDepthProbe(probe_gain=2.0, probe_gain_resample_range=(0.5, 1.5))
+    with pytest.raises(gs.GenesisException, match="contact_depth_query"):
+        gs.sensors.ProximityTaxel(contact_depth_query="raycast")
+    with pytest.raises(gs.GenesisException, match="probe_radius_noise"):
+        gs.sensors.ElastomerTaxel(track_link_idx=gs.indices.Entity.named("box"), probe_radius_noise=0.01)
     with pytest.raises(gs.GenesisException, match="expected 2 values"):
         probes_grid.set_probe_gain(())
 

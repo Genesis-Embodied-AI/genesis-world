@@ -121,11 +121,13 @@ class BatchRendererCameraWrapper(BaseCameraWrapper):
         self.n_envs = n_envs
         self.model = sensor.options.model
 
-        pos = torch.tensor(sensor.options.pos, dtype=gs.tc_float, device=gs.device)
-        lookat = torch.tensor(sensor.options.lookat, dtype=gs.tc_float, device=gs.device)
-        up = torch.tensor(sensor.options.up, dtype=gs.tc_float, device=gs.device)
-        self._pos = pos
-        self.transform = pos_lookat_up_to_T(pos, lookat, up)
+        if sensor.options.offset_T is not None:
+            self.set_transform(torch.as_tensor(sensor.options.offset_T, dtype=gs.tc_float, device=gs.device))
+        else:
+            pos = torch.tensor(sensor.options.pos, dtype=gs.tc_float, device=gs.device)
+            lookat = torch.tensor(sensor.options.lookat, dtype=gs.tc_float, device=gs.device)
+            up = torch.tensor(sensor.options.up, dtype=gs.tc_float, device=gs.device)
+            self.set_transform(pos_lookat_up_to_T(pos, lookat, up))
 
     def set_transform(self, camera_T: torch.Tensor) -> None:
         """Set the world pose of the camera, which the batch renderer reads at its next render."""

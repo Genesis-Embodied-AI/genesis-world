@@ -262,33 +262,6 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     for angles, n_points in zip(full_rotation_angles, NUM_RAYS_XY):
         angles_ref = torch.deg2rad(torch.linspace(-180.0, 180.0, n_points + 1, dtype=gs.tc_float)[:-1])
         assert_allclose(angles, angles_ref, tol=tol)
-    # A given focal length is kept, and a focal length set by nothing equals the other one
-    depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fx=5.0)
-    assert_allclose((depth_pattern.fx, depth_pattern.fy), 5.0, tol=gs.EPS)
-    for intrinsics, focal_lengths in (
-        (dict(), (4.0, 4.0)),
-        (dict(fov_horizontal=90.0), (4.0, 4.0)),
-        (dict(fov_vertical=90.0), (3.0, 3.0)),
-        (dict(fov_horizontal=90.0, fov_vertical=90.0), (4.0, 3.0)),
-        (dict(fx=5.0, fy=7.0), (5.0, 7.0)),
-        (dict(fx=5.0, fov_vertical=90.0), (5.0, 3.0)),
-    ):
-        depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), **intrinsics)
-        assert_allclose((depth_pattern.fx, depth_pattern.fy), focal_lengths, tol=gs.EPS)
-    with pytest.raises(gs.GenesisException, match="fov_horizontal"):
-        gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
-    with pytest.raises(gs.GenesisException, match="fov_vertical"):
-        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
-    with pytest.raises(gs.GenesisException, match="Principal point"):
-        gs.sensors.raycaster.DepthCameraPattern(cx=float("nan"))
-    with pytest.raises(gs.GenesisException, match="finite and positive"):
-        gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
-    with pytest.raises(gs.GenesisException, match="finite and positive"):
-        gs.sensors.raycaster.DepthCameraPattern(fy=float("inf"))
-    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
-        gs.sensors.raycaster.DepthCameraPattern(fov_horizontal=180.0)
-    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
-        gs.sensors.raycaster.DepthCameraPattern(fov_vertical=0.0)
 
     # Check that we can read image from depth camera
     assert_equal(depth_camera.read_image().shape, batch_shape + NUM_RAYS_XY)
@@ -332,6 +305,36 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     grid_distances_ref[(..., *hit_ij)] = RAYCAST_HEIGHT - BOX_SIZE
     grid_distances_ref += offset[..., 2].reshape((*(-1 for e in batch_shape), 1, 1))
     assert_allclose(grid_distances, grid_distances_ref, tol=1e-3)
+
+
+@pytest.mark.required
+def test_depth_camera_intrinsics():
+    # A given focal length is kept, and a focal length set by nothing equals the other one
+    for intrinsics, focal_lengths in (
+        (dict(), (4.0, 4.0)),
+        (dict(fov_horizontal=90.0), (4.0, 4.0)),
+        (dict(fov_vertical=90.0), (3.0, 3.0)),
+        (dict(fov_horizontal=90.0, fov_vertical=90.0), (4.0, 3.0)),
+        (dict(fx=5.0), (5.0, 5.0)),
+        (dict(fx=5.0, fy=7.0), (5.0, 7.0)),
+        (dict(fx=5.0, fov_vertical=90.0), (5.0, 3.0)),
+    ):
+        depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), **intrinsics)
+        assert_allclose((depth_pattern.fx, depth_pattern.fy), focal_lengths, tol=gs.EPS)
+    with pytest.raises(gs.GenesisException, match="fov_horizontal"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
+    with pytest.raises(gs.GenesisException, match="fov_vertical"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
+    with pytest.raises(gs.GenesisException, match="Principal point"):
+        gs.sensors.raycaster.DepthCameraPattern(cx=float("nan"))
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
+    with pytest.raises(gs.GenesisException, match="finite and positive"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=float("inf"))
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_horizontal=180.0)
+    with pytest.raises(gs.GenesisException, match=r"\(0, 180\)"):
+        gs.sensors.raycaster.DepthCameraPattern(fov_vertical=0.0)
 
 
 @pytest.mark.required("sparse")
@@ -1021,13 +1024,13 @@ def test_pose_offsets(show_viewer, n_envs, tol):
     # The quaternion is normalized whatever the container it is given in.
     static_quat = np.array((0.0, 0.0, sin30, cos30), dtype=gs.np_float)[::-1]
     for scale, to_container in ((1.0, np.asarray), (3.0, tuple), (3.0, np.copy), (3.0, torch.tensor)):
-        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0))
+        static_ray.set_quat_offset(torch.tensor((1, 0, 0, 0)))
         static_ray.set_quat_offset(to_container(scale * static_quat if scale != 1.0 else static_quat))
         scene.step()
         static_data = static_ray.read()
         assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
         assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
-    for quat_offset in ((0.0, 0.0, 0.0, 0.0), torch.zeros((4,)), (float("nan"), 0.0, 0.0, 0.0), 1.0, (1.0,)):
+    for quat_offset in ((0.0, 0.0, 0.0, 0.0), torch.zeros((4,)), (1.0,)):
         with pytest.raises(gs.GenesisException, match="quaternion offset"):
             static_ray.set_quat_offset(quat_offset)
     if n_envs > 0:

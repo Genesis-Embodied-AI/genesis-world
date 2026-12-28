@@ -169,11 +169,13 @@ class BatchRendererCameraOptions(BaseCameraOptions["BatchRendererCameraSensor"])
 
     Parameters
     ----------
+    model : str
+        Camera model: "pinhole" or "fisheye". Default is "pinhole".
     use_rasterizer : bool
         Whether to use rasterizer mode. Default is True.
     """
 
-    model: Literal["pinhole", "thinlens", "fisheye"] = "pinhole"
+    model: Literal["pinhole", "fisheye"] = "pinhole"
     near: PositiveFloat = 0.01
     far: PositiveFloat = 100.0
     use_rasterizer: StrictBool = True

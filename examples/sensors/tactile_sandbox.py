@@ -52,15 +52,19 @@ def _add_tactile_sensor(
     common = dict(
         draw_debug=True,
         probe_radius=PROBE_RADIUS,
-        contact_depth_query=contact_depth_query,
     )
+    # The proximity taxel senses the points sampled on the object, whatever the contact depth backend
+    if sensor_type != "proximity":
+        common.update(contact_depth_query=contact_depth_query)
     if noise:
         common.update(
             hysteresis_strength=0.5,
             hysteresis_tau=0.1,  # seconds
-            probe_radius_noise=0.001,  # meters
             probe_gain=1.5,
         )
+        # The reading of the elastomer does not depend on the probe radius
+        if sensor_type != "elastomer":
+            common.update(probe_radius_noise=0.001)  # meters
     if sensor_type == "elastomer":
         return link.add_sensor(
             gs.sensors.ElastomerTaxel(

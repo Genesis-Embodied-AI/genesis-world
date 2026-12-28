@@ -96,12 +96,13 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
     # The pose of a static camera given as a transform
     raster_cam_static_offset_T = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
-            res=(64, 64),
+            res=(256, 256),
             offset_T=pos_lookat_up_to_T(
                 np.array((0.0, 3.0, 2.0)),
                 np.array((0.0, 0.0, 1.0)),
                 np.array((0.0, 0.0, 1.0)),
             ),
+            fov=45.0,
         )
     )
     raster_cam1 = scene.add_sensor(
@@ -183,8 +184,7 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             pose = pose[0]
         return pose.copy()
 
-    raster_cam_static_offset_T.read()
-    assert_allclose(_get_camera_world_T(raster_cam_static_offset_T), _get_camera_world_T(raster_cam1), tol=1e-5)
+    assert_allclose(raster_cam_static_offset_T.read().rgb, data_cam1.rgb, atol=1.0)
 
     # Debug cameras of one array share one StaticMeshBatch, with a translucent view frustum per camera posed where
     # each renders from and rays between its clipping planes matching fov and aspect ratio.
@@ -478,6 +478,19 @@ def test_batch_renderer(n_envs, png_snapshot):
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
+    # The pose of the first camera given as a transform
+    camera_3 = scene.add_sensor(
+        gs.sensors.BatchRendererCameraOptions(
+            res=CAM_RES,
+            fov=70.0,
+            use_rasterizer=True,
+            offset_T=pos_lookat_up_to_T(
+                np.array((-2.0, 0.0, 1.5)),
+                np.array((0.0, 0.0, 1.0)),
+                np.array((0.0, 0.0, 1.5)),
+            ),
+        )
+    )
     scene.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
             res=CAM_RES,
@@ -498,6 +511,8 @@ def test_batch_renderer(n_envs, png_snapshot):
                 assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         else:
             assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
+    # The quaternion the transform goes through rounds the pose of the camera
+    assert_allclose(camera_3.read().rgb, camera_1.read().rgb, atol=1.0)
 
     # The view of a rasterized fisheye is the disk inscribed in its image: its rays reach half its field of view in
     # every direction, between its clipping planes

@@ -291,7 +291,7 @@ def sanitize_sensor_value(
     if isinstance(value, torch.Tensor):
         if value.device.type != "cpu":
             return value
-        value_np = tensor_to_array(value)
+        value_np = tensor_to_array(value, dtype=gs.np_float)
     else:
         value_np = np.array(data_to_array(value), dtype=gs.np_float)
         if not isinstance(value, NumericType):
@@ -1986,9 +1986,7 @@ class SensorArray(CheckpointMixin, TrackableMixin, BuildableMixin, BatchedMixin,
         if not self.has_ring_pipeline:
             gs.raise_exception(f"{type(self).__name__} does not support read jitter.")
         resolved = self._resolve_sensors_idx(sensors_idx)
-        jitter_np = tensor_to_array(jitter, dtype=gs.np_float)
-        if np.any(jitter_np < 0):
-            gs.raise_exception(f"Sensor jitter must be non-negative; got jitter={jitter_np.tolist()}.")
+        jitter_np = sanitize_sensor_value(tensor_to_array(jitter, dtype=gs.np_float), "jitter", lower_bound=0.0)
         if np.any(jitter_np >= self._dt + gs.EPS):
             gs.raise_exception(
                 f"Sensor jitter must not exceed the simulation step dt={self._dt}; got jitter={jitter_np.tolist()}."
@@ -2098,7 +2096,8 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
         if isinstance(quat_offset, NumericType) or quat_offset.shape[-1:] != (4,):
             gs.raise_exception(f"Sensor quaternion offset must hold 4 components (w, x, y, z). Got: {quat_offset}")
         if isinstance(quat_offset, torch.Tensor):
-            quat_norm = torch.linalg.norm(quat_offset, dim=-1, keepdim=True)
+            # The norm of torch refuses a tensor of integers
+            quat_norm = quat_offset.square().sum(dim=-1, keepdim=True).sqrt()
         else:
             quat_norm = np.linalg.norm(quat_offset, axis=-1, keepdims=True)
         # The norm of a tensor on another device stays unchecked (see 'sanitize_sensor_value')

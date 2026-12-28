@@ -177,8 +177,9 @@ class TactileProbeSensorOptionsMixin[SensorT: "Sensor"](ProbeSensorOptionsMixin[
         a scalar (applied to all probes) or an array matching the probe count. Force/torque scale as
         ``gain**normal_exponent`` because the spring-damper sees the gained depth.
     probe_gain_resample_range : (float, float), optional
-        If set, the per-probe gain is resampled uniformly in ``(low, high)`` on every ``scene.reset()``. Disables the
-        static ``probe_gain`` after the first reset. Default ``None`` (no resampling; gain stays at initial value).
+        If set, the per-probe gain is sampled uniformly in ``(low, high)`` when the scene is built and on every
+        ``scene.reset()``. It excludes ``probe_gain``. Default ``None`` (no resampling, the gain stays at
+        ``probe_gain``).
     dead_taxel_probability : float, optional
         Per-probe Bernoulli probability that the taxel becomes dead on each ``scene.reset()``. Default ``0.0``
         (no dead taxels). When set, the intermediate-cache value for dead probes is overwritten by a fresh
@@ -212,6 +213,8 @@ class TactileProbeSensorOptionsMixin[SensorT: "Sensor"](ProbeSensorOptionsMixin[
             low, high = float(self.probe_gain_resample_range[0]), float(self.probe_gain_resample_range[1])
             if low > high:
                 gs.raise_exception(f"probe_gain_resample_range must satisfy low <= high. Got ({low}, {high}).")
+            if not np.allclose(self.probe_gain, 1.0, atol=gs.EPS):
+                gs.raise_exception("probe_gain and probe_gain_resample_range both set the gain. Give only one of them.")
         if self.dead_taxel_probability > 1.0:
             gs.raise_exception(f"dead_taxel_probability must be in [0, 1]. Got {self.dead_taxel_probability}.")
         low, high = float(self.dead_taxel_value_range[0]), float(self.dead_taxel_value_range[1])
@@ -440,8 +443,9 @@ class ElastomerTaxel(
         Unit direction(s) in link-local frame: one normal for all probes, or one normal per probe matching
         ``probe_local_pos``.
     probe_radius : float | array-like[float]
-        Probe sensing radius in meters. A scalar is shared by every probe; an array must match the probe count.
-        Array entries of 0 mark inactive filler probes (see the grid note above); at least one must be positive.
+        Radius in meters of the debug sphere of each probe, the reading being the same for any positive value. A scalar
+        is shared by every probe; an array must match the probe count. Array entries of 0 mark inactive filler probes
+        (see the grid note above); at least one must be positive.
     track_link_idx : gs.indices.Entity | gs.indices.Link | sequence of them
         The links whose collision geometry is queried by SDF and whose mesh is sampled for shear, an entity selector
         standing for all the links of its entities.
@@ -517,6 +521,11 @@ class ElastomerTaxel(
         _validate_filler_probe_radius(self.probe_radius, "ElastomerTaxel")
         if len(self.track_link_idx) == 0:
             gs.raise_exception("ElastomerTaxel requires at least one tracked link in track_link_idx.")
+        if self.probe_radius_noise > gs.EPS:
+            gs.raise_exception(
+                "ElastomerTaxel does not support probe_radius_noise, since its reading is the same for any "
+                "positive probe_radius."
+            )
         if self.normal_exponent < 1.0:
             gs.raise_exception(f"normal_exponent must be greater than or equal to 1.0. Got {self.normal_exponent}.")
         if self.compressibility > 1.0:
@@ -569,3 +578,10 @@ class ProximityTaxel(
     shear_coupling: NonNegativeFloat = 0.0
     twist_scalar: NonNegativeFloat = 1.0
     density_scalar: PositiveInt = 100
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if self.contact_depth_query is not None:
+            gs.raise_exception(
+                "ProximityTaxel does not support contact_depth_query, as it senses points of the tracked links."
+            )
