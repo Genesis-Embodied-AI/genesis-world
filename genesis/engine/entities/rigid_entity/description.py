@@ -977,27 +977,40 @@ class KinematicEntityDescription(EntityDescription):
                 # Note that Mujoco URDF parser completely ignores equality constraints.
                 l_infos_mj, links_j_infos_mj, links_g_infos_mj, _ = mju.parse_xml(morph_, self.surface)
 
-                # Sibling order can differ between parsers. Match the URDF visuals to MuJoCo's link order
-                # before replacing any legacy data, so a mismatch still leaves a complete fallback.
-                visuals_by_name = {
-                    link["name"]: [g for g in geoms if not (g["contype"] or g["conaffinity"])]
-                    for link, geoms in zip(l_infos, links_g_infos, strict=True)
-                }
-                assert len(visuals_by_name) == len(l_infos)
-                assert len(l_infos_mj) == len(links_j_infos_mj) == len(links_g_infos_mj)
-                if len(l_infos_mj) == len(l_infos) + 1:
+                # The parsers can visit siblings in different orders. Only combine their results when every
+                # link has one counterpart, keeping the complete URDF parse available for the fallback.
+                geoms_by_name = {link["name"]: geoms for link, geoms in zip(l_infos, links_g_infos, strict=True)}
+                mj_names = {link["name"] for link in l_infos_mj}
+                fallback_reason = None
+                if not len(l_infos_mj) == len(links_j_infos_mj) == len(links_g_infos_mj):
+                    fallback_reason = "Inconsistent MuJoCo link, joint or geometry counts."
+                elif len(geoms_by_name) != len(l_infos) or len(mj_names) != len(l_infos_mj):
+                    fallback_reason = "Repeated link names in the URDF or MuJoCo model."
+                else:
                     # MuJoCo can prepend an empty world body.
-                    assert (
-                        l_infos_mj[0]["name"] == "world" and not links_g_infos_mj[0] and "world" not in visuals_by_name
-                    )
-                    visuals_by_name["world"] = []
+                    if (
+                        len(l_infos_mj) == len(l_infos) + 1
+                        and l_infos_mj[0]["name"] == "world"
+                        and not links_g_infos_mj[0]
+                    ):
+                        geoms_by_name.setdefault("world", [])
+                    if geoms_by_name.keys() != mj_names:
+                        fallback_reason = f"Unmatched URDF and MuJoCo links: {sorted(geoms_by_name.keys() ^ mj_names)}."
+            except (ValueError, AssertionError) as e:
+                fallback_reason = str(e).replace("\n", " - ")
+
+            if fallback_reason is not None:
+                gs.logger.warning(
+                    "Falling back to legacy URDF parser. Default values of physics properties may be off:\n"
+                    + fallback_reason
+                )
+            else:
+                # Keep the URDF visuals and use the collision shapes in MuJoCo's link order.
                 merged_geoms = []
                 for link, geoms in zip(l_infos_mj, links_g_infos_mj, strict=True):
-                    link_geoms = visuals_by_name.pop(link["name"], None)
-                    assert link_geoms is not None
+                    link_geoms = [g for g in geoms_by_name[link["name"]] if not (g["contype"] or g["conaffinity"])]
                     link_geoms.extend(g for g in geoms if g["contype"] or g["conaffinity"])
                     merged_geoms.append(link_geoms)
-                assert not visuals_by_name
 
                 # Unset link inertial properties that are actually undefined to force recomputation by genesis
                 if not resolution.is_mujoco_compatible:
@@ -1025,11 +1038,6 @@ class KinematicEntityDescription(EntityDescription):
                                     j_info_mj[name] = j_info_gs[name]
                             break
                 l_infos, links_j_infos, links_g_infos = l_infos_mj, links_j_infos_mj, merged_geoms
-            except (ValueError, AssertionError) as e:
-                gs.logger.warning(
-                    "Falling back to legacy URDF parser. Default values of physics properties may be off:\n"
-                    + str(e).replace("\n", " - ")
-                )
         elif isinstance(morph, gs.morphs.USD):
             # Imported here since USD support is optional and its bindings load with the package
             from genesis.utils.usd import parse_usd_rigid_entity
