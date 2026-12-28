@@ -24,13 +24,17 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
         The height (m) of every sample of the grid, one row per sample along x.
     """
     grid = morph.grid
+    # Checked here too, since the fields of a morph may be assigned after its creation
+    morph.height_field.check(grid)
     seed = morph.seed if morph.seed is not None else np.random.randint(2**31)
     heights = morph.height_field.sample(grid, np.random.default_rng(seed))
-    if heights.shape != grid.x.shape:
+    if np.shape(heights) != grid.x.shape:
         gs.raise_exception(
-            f"{type(morph.height_field).__name__} sampled heights of shape {heights.shape} on a grid of shape "
+            f"{type(morph.height_field).__name__} sampled heights of shape {np.shape(heights)} on a grid of shape "
             f"{grid.x.shape}."
         )
+    if not np.isfinite(heights).all():
+        gs.raise_exception(f"{type(morph.height_field).__name__} sampled heights that are not finite.")
     # A copy of its own, since the sampler may return a buffer the caller keeps writing, and torch takes no array of
     # negative strides, such as a flipped height map
     heights = np.array(heights, dtype=gs.np_float, order="C")
@@ -56,7 +60,7 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
 
 
 def convert_heightfield_to_watertight_trimesh(heights, cell_size, surface, uv_scale=None):
-    """Build the closed triangle mesh of a height field, with the mesh its signed distance field is computed from.
+    """Build the triangle mesh of a height field, with the closed mesh its signed distance field is computed from.
 
     Parameters
     ----------
@@ -72,9 +76,9 @@ def convert_heightfield_to_watertight_trimesh(heights, cell_size, surface, uv_sc
     Returns
     -------
     mesh : trimesh.Trimesh
-        The mesh of the terrain.
+        The mesh of the terrain, its top face alone unless the surface is double-sided.
     sdf_mesh : trimesh.Trimesh
-        The mesh its signed distance field is computed from.
+        The closed mesh its signed distance field is computed from.
     """
     num_rows, num_cols = heights.shape
 

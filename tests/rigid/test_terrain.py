@@ -144,13 +144,6 @@ def test_generation(geom_mode, show_viewer):
     assert (signed_distance > 0.0).all()
     assert (signed_distance < 2 * OBJ_SIZE).all()
 
-    # The seed decides every random number, so loading the morph again gives the same surface
-    scene = gs.Scene()
-    terrain_2 = scene.add_entity(
-        gs.morphs.Terrain(**terrain_kwargs),
-    )
-    assert_equal(terrain_2.heights, terrain_entity.heights)
-
 
 @pytest.mark.required
 def test_discrete_obstacles():
@@ -163,14 +156,15 @@ def test_discrete_obstacles():
                 max_height=1.0,
                 platform_size=1.0,
             ),
+            seed=1,
         )
     )
-    scene.build()
     heights = terrain_entity.heights
     platform = heights[5:7, 5:7]
 
     # The obstacles rise or sink by 'max_height' or half of it
-    assert (np.abs(heights) > gs.EPS).any()
+    assert_equal(heights.max(), 1.0)
+    assert_equal(heights.min(), -1.0)
     assert (np.abs(heights[..., None] - np.array((-1.0, -0.5, 0.0, 0.5, 1.0))) < gs.EPS).any(axis=-1).all()
     assert (np.abs(platform) < gs.EPS).all()
 
@@ -288,11 +282,15 @@ def test_get_terrain_height(n_envs, tol):
 @pytest.mark.required
 def test_height_fields(show_viewer):
     class Ridges(terrain.HeightField):
-        spacing: float = 0.5
+        spacing: float = 0.7
         height: float = 0.08
 
         def sample(self, grid, rng):
-            return self.height * (np.sin(2.0 * np.pi * grid.x / self.spacing) > 0.0)
+            return self.height * np.sin(2.0 * np.pi * grid.x / self.spacing)
+
+    class Row(terrain.HeightField):
+        def sample(self, grid, rng):
+            return np.zeros((1, grid.x.shape[1]))
 
     scene = gs.Scene(
         show_viewer=show_viewer,
@@ -323,6 +321,14 @@ def test_height_fields(show_viewer):
                 (terrain.Fractal(levels=0), (24.0, 12.0), 0),
                 (terrain.SteppingStones(platform_size=30.0), (24.0, 12.0), 0),
                 (terrain.SampledHeightField(heights=heights_slope), (12.0, 6.0), 0),
+                (terrain.TiledHeightField(((terrain.Flat(),), (terrain.RandomUniform(),))), (24.0, 12.0), 0),
+                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), (24.0, 12.0), 0),
+                (terrain.RandomUniform(), (12.0, 12.0), None),
+                (terrain.RandomUniform(), (12.0, 12.0), None),
+                (terrain.Sloped(slope=0.5), (12.0, 6.0), 0),
+                (terrain.PyramidSloped(slope=0.1, platform_size=0.0), (12.0, 12.0), 0),
+                (terrain.PyramidStairs(step_width=0.75, step_height=0.1, platform_size=4.0), (12.0, 12.0), 0),
+                (terrain.Stairs(step_width=0.6, step_height=0.1), (12.0, 6.0), 0),
             )
         )
     ]
@@ -339,30 +345,102 @@ def test_height_fields(show_viewer):
         heights_no_octaves,
         heights_stones_platform,
         heights_sampled,
+        heights_random_second_tile,
+        heights_random_repeat,
+        heights_unseeded_0,
+        heights_unseeded_1,
+        heights_sloped,
+        heights_pyramid,
+        heights_pyramid_stairs,
+        heights_stairs,
     ) = (terrain_entity.heights for terrain_entity in terrains)
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
-    assert_allclose(heights_wave_ridges[:48], 2.0 * heights_wave[:48], tol=gs.EPS)
+    assert_equal(heights_wave_ridges[:48], 2.0 * heights_wave[:48])
     x_ridges = 0.25 * np.arange(49)[:, None]
-    assert_allclose(heights_wave_ridges[49:], 0.08 * (np.sin(2.0 * np.pi * x_ridges[1:] / 0.5) > 0.0), tol=gs.EPS)
-    # Each tile draws from its own random stream, which the seed decides
-    assert (np.abs(heights_random_0[:48] - heights_random_0[49:]) > gs.EPS).any()
+    assert_allclose(heights_wave_ridges[49:], 0.08 * np.sin(2.0 * np.pi * x_ridges[1:] / 0.7), tol=1e-6)
+    # The border the tiles share takes the higher of the end of the wave and the start of the ridges, at zero height
+    heights_wave_end = 0.1 * (np.sin(4.0 * np.pi * 48 / 49) + np.cos(4.0 * np.pi * np.arange(49) / 49))
+    assert_allclose(heights_wave_ridges[48], np.maximum(heights_wave_end, 0.0), tol=1e-6)
+    # Each tile draws from its own random stream, which the seed decides and the other tiles leave unchanged
+    assert (np.abs(heights_random_0[1:48] - heights_random_0[49:96]) > gs.EPS).any()
     assert (np.abs(heights_random_0 - heights_random_1) > gs.EPS).any()
+    assert_equal(heights_random_repeat, heights_random_0)
+    assert_equal(heights_random_second_tile[49:], heights_random_0[49:])
+    assert (np.abs(heights_unseeded_0 - heights_unseeded_1) > gs.EPS).any()
+    # The slopes and the stairs climb along x, the pyramids from every border
+    x_samples = 0.25 * np.arange(49)
+    assert_allclose(heights_sloped, 0.5 * x_samples[:, None], tol=1e-6)
+    to_border = np.minimum(np.arange(49), 48 - np.arange(49))
+    assert_allclose(heights_pyramid, 0.1 * 0.25 * 24.5 * np.outer(to_border, to_border) / 24**2, tol=1e-6)
+    # The steps stop once the platform is at most 4 m wide, after 6 steps of 3 samples on each side
+    n_steps_border = np.minimum(np.minimum.outer(to_border, to_border) // 3, 6)
+    assert_allclose(heights_pyramid_stairs, 0.1 * n_steps_border, tol=1e-6)
+    # A step of 0.6 m holds 2 whole cells, and the last sample is past the last whole step
+    heights_steps = np.where(np.arange(49) < 48, 0.1 * (np.arange(49) // 2 + 1), 0.0)
+    assert_allclose(heights_stairs, np.broadcast_to(heights_steps[:, None], (49, 25)), tol=1e-6)
     # The stones rise or sink by up to 'max_height', and the gaps between them sit at the depth of the holes
     is_gap = np.abs(heights_stones + 10.0) < gs.EPS
     assert is_gap.any()
     assert (np.abs(heights_stones[~is_gap]) < 0.2 + gs.EPS).all()
     # A platform wider than the terrain flattens all of it
-    assert_allclose(heights_platform, 0.0, tol=gs.EPS)
+    assert_equal(heights_platform, 0.0)
     assert_allclose(heights_random_coarse, 0.5, tol=gs.EPS)
-    assert_allclose(heights_no_obstacles, 0.0, tol=gs.EPS)
-    assert_allclose(heights_obstacles_platform, 0.0, tol=gs.EPS)
-    assert_allclose(heights_no_octaves, 0.0, tol=gs.EPS)
-    assert_allclose(heights_stones_platform, 0.0, tol=gs.EPS)
+    assert_equal(heights_no_obstacles, 0.0)
+    assert_equal(heights_obstacles_platform, 0.0)
+    assert_equal(heights_no_octaves, 0.0)
+    assert_equal(heights_stones_platform, 0.0)
     assert_allclose(heights_sampled, heights_slope, tol=gs.EPS)
+
+    # A size of single precision is a multiple of the cell size up to its own rounding, whatever the number of cells
+    assert gs.morphs.Terrain(size=(float(np.float32(7.2)), 7.2), cell_size=0.1).grid.x.shape == (73, 73)
+    # Lengths that are exact multiples of the cell size lose no sample to rounding, 0.7 / 0.1 and 0.3 / 0.1 being just
+    # below 7 and 3
+    morph_fine = gs.morphs.Terrain(
+        size=(0.7, 0.7),
+        cell_size=0.1,
+        height_field=terrain.Stairs(step_width=0.3, step_height=0.1),
+    )
+    _, _, heights_fine = tu.parse_terrain(morph_fine, gs.surfaces.Default())
+    assert_allclose(heights_fine[:, 0], (0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.0, 0.0), tol=1e-6)
+    # The top height is drawable, 1.2 / 0.05 being just below 24
+    morph_top = gs.morphs.Terrain(
+        size=(60.0, 60.0),
+        height_field=terrain.RandomUniform(min_height=0.0, max_height=1.2, step=0.05, downsampled_scale=0.25),
+    )
+    _, _, heights_top = tu.parse_terrain(morph_top, gs.surfaces.Default())
+    assert_allclose(heights_top.max(), 1.2, tol=1e-5)
+
+    # The deprecated arguments give the surface of the options that replace them
+    for kwargs_deprecated, kwargs in (
+        (dict(horizontal_scale=0.5, height_field=np.full((5, 7), 3.0)), dict(cell_size=0.5, height=0.015)),
+        (dict(vertical_scale=0.1, height_field=np.full((5, 7), 3.0)), dict(cell_size=0.25, height=0.3)),
+    ):
+        morph = gs.morphs.Terrain(**kwargs_deprecated)
+        assert_allclose(morph.cell_size, kwargs["cell_size"], tol=gs.EPS)
+        _, _, heights = tu.parse_terrain(morph, gs.surfaces.Default())
+        assert_allclose(heights, np.full((5, 7), kwargs["height"]), tol=1e-6)
+    morph_subterrains = gs.morphs.Terrain(
+        n_subterrains=(1, 2),
+        subterrain_size=(6.0, 6.0),
+        subterrain_types=[["wave_terrain", "random_uniform_terrain"]],
+        subterrain_parameters={
+            "wave_terrain": {"amplitude": 0.2},
+            "random_uniform_terrain": {"downsampled_scale": None},
+        },
+    )
+    morph_tiles = gs.morphs.Terrain(
+        size=(6.0, 12.0),
+        height_field=terrain.TiledHeightField(
+            ((terrain.Wave(amplitude=0.2), terrain.RandomUniform(downsampled_scale=0.25)),)
+        ),
+    )
+    _, _, heights_subterrains = tu.parse_terrain(morph_subterrains, gs.surfaces.Default())
+    _, _, heights_tiles = tu.parse_terrain(morph_tiles, gs.surfaces.Default())
+    assert_equal(heights_subterrains, heights_tiles)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'cell_size'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
-    with pytest.raises(gs.GenesisException, match="differs from the extent of the samples"):
+    with pytest.raises(gs.GenesisException, match="differ in shape from the grid"):
         gs.morphs.Terrain(
             height_field=terrain.SampledHeightField(heights=np.zeros((5, 5))),
             size=(2.0, 2.0),
@@ -380,6 +458,19 @@ def test_height_fields(show_viewer):
         gs.morphs.Terrain(height_field=terrain.Stairs(step_width=0.1))
     with pytest.raises(gs.GenesisException, match="less than the cell size"):
         gs.morphs.Terrain(height_field=terrain.SteppingStones(stone_size=0.1))
+    with pytest.raises(gs.GenesisException, match="less than the cell size"):
+        gs.morphs.Terrain(height_field=terrain.DiscreteObstacles(min_size=0.1, max_size=0.2))
+    with pytest.raises(gs.GenesisException, match="less than the cell size"):
+        gs.morphs.Terrain(height_field=terrain.TiledHeightField(((terrain.Stairs(step_width=0.1),),)))
+    with pytest.raises(gs.GenesisException, match="at least two samples"):
+        terrain.SampledHeightField(heights=np.zeros((1, 5)))
+    with pytest.raises(gs.GenesisException, match="not finite"):
+        terrain.SampledHeightField(heights=np.full((5, 5), np.nan))
+    with pytest.raises(gs.GenesisException, match="positive and finite"):
+        gs.morphs.Terrain(height_field=np.zeros((5, 5)), vertical_scale=0.0)
+    for height_field in (Row(), terrain.TiledHeightField(((Row(),),))):
+        with pytest.raises(gs.GenesisException, match="sampled heights of shape"):
+            tu.parse_terrain(gs.morphs.Terrain(height_field=height_field), gs.surfaces.Default())
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
         gs.morphs.Terrain(
             height_field=terrain.TiledHeightField(((terrain.Wave(), terrain.Wave(), terrain.Wave()),)), size=(12.0, 4.0)

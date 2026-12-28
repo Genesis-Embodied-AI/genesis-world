@@ -9,7 +9,7 @@ import os
 import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import numpy as np
 
@@ -19,7 +19,6 @@ import genesis as gs
 import genesis.ext.urdfpy as urdfpy
 import genesis.utils.geom as gu
 import genesis.utils.mjcf as mju
-import genesis.utils.misc as mu
 import genesis.utils.urdf as uu
 from genesis.constants import (
     GLTF_FORMATS,
@@ -1444,11 +1443,13 @@ class Terrain(Morph):
     height field 'height_field' (see ``gs.options.terrain``) sampled every 'cell_size', and
     ``gs.options.terrain.TiledHeightField`` lays several of them out in tiles::
 
+        from genesis.options import terrain
+
         gs.morphs.Terrain(
             size=(12.0, 18.0),
-            height_field=gs.options.terrain.TiledHeightField((
-                (Flat(), Wave(amplitude=0.2), SteppingStones(stone_size=0.5)),
-                (Stairs(step_height=-0.05), PyramidStairs(), Fractal(levels=6)),
+            height_field=terrain.TiledHeightField((
+                (terrain.Flat(), terrain.Wave(amplitude=0.2), terrain.SteppingStones(stone_size=0.5)),
+                (terrain.Stairs(step_height=-0.05), terrain.PyramidStairs(), terrain.Fractal(levels=6)),
             )),
         )
 
@@ -1503,10 +1504,6 @@ class Terrain(Morph):
     )
     seed: NonNegativeInt | None = 0
 
-    _size_default: ClassVar[tuple[float, float]] = (36.0, 36.0)
-    # The unit of the heights of an array 'height_field' when 'vertical_scale' is not given
-    _vertical_scale_default: ClassVar[float] = 0.005
-
     @model_validator(mode="before")
     @classmethod
     def _migrate_subterrains(cls, data: Any) -> Any:
@@ -1516,14 +1513,15 @@ class Terrain(Morph):
         terrain_name, from_stored = data.pop("name", None), data.pop("from_stored", None)
         for name, value in (("name", terrain_name), ("from_stored", from_stored)):
             if value is not None:
-                gs.logger.warning(f"'{name}' is deprecated, the terrain being sampled from 'seed'.")
-        # 'from_stored' was a deprecated alias of 'name'
+                gs.logger.warning(f"'{name}' is deprecated and has no replacement. Use 'seed' to choose the surface.")
         if terrain_name is not None and from_stored is not None and terrain_name != from_stored:
             gs.raise_exception("'from_stored' and 'name' cannot both be set to different values.")
         terrain_name = terrain_name or from_stored
         if data.pop("randomize", False):
-            gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
-            # A named random terrain was cached under its name, so it kept one surface from run to run
+            gs.logger.warning(
+                "'randomize' is deprecated. Use 'seed=None' for a new surface each time, or a fixed 'seed' to keep one."
+            )
+            # The name of a random terrain stands for its surface, which stays the same from run to run
             data.setdefault("seed", None if terrain_name is None else zlib.crc32(terrain_name.encode()))
         if "height_field" in data and data["height_field"] is None:
             del data["height_field"]
@@ -1535,6 +1533,8 @@ class Terrain(Morph):
         vertical_scale = data.pop("vertical_scale", None)
         if vertical_scale is not None:
             gs.logger.warning("'vertical_scale' is deprecated. Give every height in meters instead.")
+            if not 0.0 < vertical_scale < float("inf"):
+                gs.raise_exception(f"'vertical_scale' ({vertical_scale}) should be positive and finite.")
         height_field = data.get("height_field")
         is_array_height_field = height_field is not None and not isinstance(height_field, terrain.HeightField)
         if is_array_height_field:
@@ -1544,27 +1544,25 @@ class Terrain(Morph):
             )
             heights = terrain.SampledHeightField(heights=height_field).heights
             data["height_field"] = terrain.SampledHeightField(
-                heights=(vertical_scale or cls._vertical_scale_default) * heights
+                heights=(0.005 if vertical_scale is None else vertical_scale) * heights
             )
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
-        if any(key in data for key in subterrain_keys):
+        subterrains = {key: data.pop(key) for key in subterrain_keys if key in data}
+        if subterrains:
             gs.logger.warning(
                 f"{list(subterrain_keys)} are deprecated. Use 'size' and "
                 "'height_field=gs.options.terrain.TiledHeightField(...)' instead."
             )
             if height_field is not None and not is_array_height_field:
                 gs.raise_exception("A 'HeightField' as 'height_field' replaces the deprecated subterrain arguments.")
-        # An array height field overrides the subterrains, as it always did
-        if is_array_height_field:
-            for key in subterrain_keys:
-                data.pop(key, None)
-        if any(key in data for key in subterrain_keys):
+        # An array height field takes precedence over the subterrains
+        if subterrains and not is_array_height_field:
             if "size" in data:
                 gs.raise_exception("'size' replaces the deprecated subterrain arguments, so give only one of them.")
-            n_subterrains = data.pop("n_subterrains", (3, 3))
-            subterrain_size = data.pop("subterrain_size", (12.0, 12.0))
-            subterrain_types = data.pop("subterrain_types", None)
-            subterrain_parameters = data.pop("subterrain_parameters", None) or {}
+            n_subterrains = subterrains.get("n_subterrains", (3, 3))
+            subterrain_size = subterrains.get("subterrain_size", (12.0, 12.0))
+            subterrain_types = subterrains.get("subterrain_types")
+            subterrain_parameters = subterrains.get("subterrain_parameters") or {}
             if subterrain_types is None:
                 subterrain_types = [
                     ["flat_terrain", "random_uniform_terrain", "stepping_stones_terrain"],
@@ -1590,14 +1588,15 @@ class Terrain(Morph):
                 "pyramid_stairs_terrain": terrain.PyramidStairs,
                 "stepping_stones_terrain": terrain.SteppingStones,
             }
-            unknown_types = {name for row in subterrain_types for name in row} - set(height_field_types)
+            subterrain_names = {name for row in subterrain_types for name in row}
+            unknown_types = subterrain_names - set(height_field_types)
             if unknown_types:
                 gs.raise_exception(f"Unsupported subterrain types {sorted(unknown_types)}.")
-            # The subterrains read the parameters they knew and ignored the others
+            # The parameters a subterrain does not take are ignored rather than refused
             height_fields_by_type = {}
-            for name in {name for row in subterrain_types for name in row}:
+            for name in subterrain_names:
                 parameters = subterrain_parameters.get(name, {})
-                # A random uniform subterrain sampled one height per cell when 'downsampled_scale' was None
+                # None as the 'downsampled_scale' of a random uniform subterrain stands for one height per cell
                 if name == "random_uniform_terrain" and parameters.get("downsampled_scale", 0.0) is None:
                     parameters = {
                         **parameters,
@@ -1605,13 +1604,14 @@ class Terrain(Morph):
                     }
                 height_field_cls = height_field_types[name]
                 parameters_known = set(height_field_cls.model_fields)
-                # Only the stepping stones took a platform size, the other subterrains keeping the default one
+                # Only the stepping stones take a platform size, the other subterrains keeping the default one
                 if name != "stepping_stones_terrain":
                     parameters_known.discard("platform_size")
                 unknown_parameters = sorted(set(parameters) - parameters_known)
                 if unknown_parameters:
                     gs.logger.warning(
-                        f"Ignoring the parameters {unknown_parameters} of '{name}', which the deprecated subterrains do not take."
+                        f"Ignoring the parameters {unknown_parameters} of '{name}', which the deprecated subterrains do "
+                        "not take."
                     )
                 height_fields_by_type[name] = height_field_cls(
                     **{key: value for key, value in parameters.items() if key in parameters_known}
@@ -1624,14 +1624,6 @@ class Terrain(Morph):
 
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
-        if isinstance(self.height_field, terrain.SampledHeightField):
-            size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.cell_size).tolist())
-            if self.size is not None and not np.allclose(self.size, size_samples, atol=gs.EPS):
-                gs.raise_exception(f"'size' ({self.size}) differs from the extent of the samples ({size_samples}).")
-        else:
-            size = self.size or self._size_default
-            if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in size):
-                gs.raise_exception(f"'size' ({size}) is no multiple of 'cell_size' ({self.cell_size}).")
         self.height_field.check(self.grid)
 
     @property
@@ -1645,7 +1637,12 @@ class Terrain(Morph):
         if self.size is None and isinstance(self.height_field, terrain.SampledHeightField):
             n_samples = self.height_field.heights.shape
         else:
-            n_samples = tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size or self._size_default)
+            size = self.size or (36.0, 36.0)
+            # The tolerance is relative to the number of cells, since the error of a single precision size grows with it
+            n_cells = np.array(size) / self.cell_size
+            if not np.allclose(n_cells, np.rint(n_cells), rtol=1e-6, atol=0.0):
+                gs.raise_exception(f"'size' ({size}) is no multiple of 'cell_size' ({self.cell_size}).")
+            n_samples = tuple(round(n_cells_axis) + 1 for n_cells_axis in n_cells)
         x, y = np.meshgrid(*(self.cell_size * np.arange(n) for n in n_samples), indexing="ij")
         return terrain.HeightFieldGrid(x, y, self.cell_size)
 

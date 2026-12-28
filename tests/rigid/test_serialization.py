@@ -464,7 +464,7 @@ def test_export_and_load(
     assert_allclose(anchored_pos[..., 2], 0.7, tol=gs.EPS)
     # A terrain is a height field, and no link describes it
     assert_equal(restored.entities[7].heights, terrain.heights)
-    assert_allclose(restored.entities[7].cell_size, terrain.cell_size, tol=gs.EPS)
+    assert_equal(restored.entities[7].cell_size, terrain.cell_size)
     # The thrust and torque coefficients are stated by the asset and read nowhere else
     assert_equal(restored.entities[8].KF, drone.KF)
     assert_equal(restored.entities[8].KM, drone.KM)
