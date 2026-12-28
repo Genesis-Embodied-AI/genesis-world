@@ -1184,8 +1184,6 @@ def func_factor_mass_tree_shared(
     memory, the lanes of the block sharing each row of the substitutions.
     """
     MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
-    WARP_SIZE = qd.static(32)
-    LOG2_BLOCK_DIM = qd.static(BLOCK_DIM.bit_length() - 1)
 
     # Under implicit damping only the trees carrying a damping term take a new factor, the others keep the smooth one.
     # One lane reads the dofs of the tree, the whole block takes its answer.
@@ -1199,6 +1197,8 @@ def func_factor_mass_tree_shared(
         is_factored = qd.simt.subgroup.broadcast(has_damping, qd.u32(0)) != 0
     if is_factored:
         sh_mass_mat = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, MAX_DOFS_PER_BLOCK + 1), gs.qd_float)
+        sh_chain = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK + 1,), gs.qd_int)
+        sh_acc = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK,), gs.qd_float)
 
         # Factor each mass block of the tree in shared memory, indexed block-relative so shared indices stay >= 0
         i_d_tree_start = rigid_info.trees_dof_start[i_t]
@@ -1227,9 +1227,40 @@ def func_factor_mass_tree_shared(
                             )
                     qd.simt.block.sync()
 
+                # A sleeping tree factored along keeps the acceleration it was put to sleep with (see func_compute_qacc).
+                is_acc_solved = False
+                if qd.static(solve_acc):
+                    is_acc_solved = is_awake
+                    if is_acc_solved:
+                        for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
+                            i_d_ = i_chunk_ * BLOCK_DIM + tid
+                            if i_d_ < n_dofs_block:
+                                sh_acc[i_d_] = dyn_state.dofs.qf_smooth[i_d_start + i_d_, i_b]
+                        qd.simt.block.sync()
+
+                # Eliminating a dof only updates the pairs of its ancestors, whose entries are the only ones the factor
+                # holds, so the lanes share these pairs alone. The ancestors of a dof are the end of the chain of the dof
+                # eliminated right before, unless that one belongs to another branch, which walks the new chain.
+                i_chain_start = 0
+                n_chain = 0
                 for i_d_rev_ in range(n_dofs_block):
                     i_d_ = n_dofs_block - i_d_rev_ - 1
-                    i_d = i_d_end - i_d_rev_ - 1
+                    i_d = i_d_start + i_d_
+                    if n_chain == 0 or sh_chain[i_chain_start] != i_d_:
+                        qd.simt.block.sync()
+                        i_chain_start = 0
+                        n_chain = 0
+                        j_d = i_d
+                        for _ in range(n_dofs_block):
+                            if j_d < i_d_start:
+                                break
+                            if tid == 0:
+                                sh_chain[n_chain] = j_d - i_d_start
+                            n_chain = n_chain + 1
+                            j_d = rigid_info.dofs_parent_idx[j_d]
+                        qd.simt.block.sync()
+                    i_chain_start = i_chain_start + 1
+                    n_chain = n_chain - 1
 
                     D_inv = 1.0 / sh_mass_mat[i_d_, i_d_]
                     if tid == 0:
@@ -1237,71 +1268,40 @@ def func_factor_mass_tree_shared(
                         # FIXME: Diagonal coeffs of L are ignored in computations, so no need to update them.
                         rigid_info.mass_mat_L[i_d, i_d, i_b] = 1.0
 
-                    for i_chunk_ in range((i_d_ + BLOCK_DIM - 1) // BLOCK_DIM):
-                        j_d_ = i_d_ - 1 - (i_chunk_ * BLOCK_DIM + tid)
-                        if j_d_ >= 0:
+                    n_pairs = n_chain * (n_chain + 1) // 2
+                    for i_chunk_ in range((n_pairs + BLOCK_DIM - 1) // BLOCK_DIM):
+                        i_flat = i_chunk_ * BLOCK_DIM + tid
+                        if i_flat < n_pairs:
+                            k_chain_, j_chain_ = func_linear_to_lower_tri(i_flat)
+                            j_d_ = sh_chain[i_chain_start + j_chain_]
+                            k_d_ = sh_chain[i_chain_start + k_chain_]
                             L_ij = sh_mass_mat[i_d_, j_d_] * D_inv
-                            for k_d_ in range(j_d_ + 1):
-                                sh_mass_mat[j_d_, k_d_] = sh_mass_mat[j_d_, k_d_] - L_ij * sh_mass_mat[i_d_, k_d_]
-                            sh_mass_mat[i_d_, j_d_] = L_ij
-                    if qd.static(rigid_config.backend == gs.cuda):
-                        if i_d_ <= WARP_SIZE:
-                            qd.simt.warp.sync(qd.u32(0xFFFFFFFF))
-                        else:
-                            qd.simt.block.sync()
-                    else:
-                        qd.simt.block.sync()
-
-                n_strict_lower_tri = n_dofs_block * (n_dofs_block - 1) // 2
-                for i_chunk_ in range((n_strict_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                    i_flat = i_chunk_ * BLOCK_DIM + tid
-                    if i_flat < n_strict_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
-                        rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = sh_mass_mat[i_d_, j_d_]
-                qd.simt.block.sync()
+                            sh_mass_mat[j_d_, k_d_] = sh_mass_mat[j_d_, k_d_] - L_ij * sh_mass_mat[i_d_, k_d_]
+                    for i_chunk_ in range((n_chain + BLOCK_DIM - 1) // BLOCK_DIM):
+                        j_chain_ = i_chunk_ * BLOCK_DIM + tid
+                        if j_chain_ < n_chain:
+                            j_d_ = sh_chain[i_chain_start + j_chain_]
+                            L_ij = sh_mass_mat[i_d_, j_d_] * D_inv
+                            rigid_info.mass_mat_L[i_d, i_d_start + j_d_, i_b] = L_ij
+                            # Same substitution as func_solve_mass_block: L^T w = force
+                            if qd.static(solve_acc):
+                                if is_acc_solved:
+                                    sh_acc[j_d_] = sh_acc[j_d_] - L_ij * sh_acc[i_d_]
+                    qd.simt.block.sync()
 
                 if qd.static(solve_acc):
-                    # A sleeping tree factored along keeps the acceleration it was put to sleep with (see
-                    # func_compute_qacc).
-                    if func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config):
-                        # Same substitutions as func_solve_mass_block: L^T w = force, then z = D^-1 w, then L acc = z.
-                        sh_acc = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK,), gs.qd_float)
-                        for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
-                            i_d_ = i_chunk_ * BLOCK_DIM + tid
-                            if i_d_ < n_dofs_block:
-                                sh_acc[i_d_] = dyn_state.dofs.qf_smooth[i_d_start + i_d_, i_b]
-                        qd.simt.block.sync()
-                        for i_d_rev_ in range(n_dofs_block):
-                            i_d_ = n_dofs_block - 1 - i_d_rev_
-                            dot = gs.qd_float(0.0)
-                            for i_chunk_ in range((i_d_rev_ + BLOCK_DIM - 1) // BLOCK_DIM):
+                    if is_acc_solved:
+                        # The rows in shared memory hold L D. With z = D^-1 w and L acc = z, each final acceleration is
+                        # subtracted from the rows of the descendants of its dof, still scaled by D.
+                        for i_d_ in range(n_dofs_block):
+                            acc = sh_acc[i_d_] / sh_mass_mat[i_d_, i_d_]
+                            if tid == 0:
+                                dyn_state.dofs.acc_smooth[i_d_start + i_d_, i_b] = acc
+                            for i_chunk_ in range((n_dofs_block - 1 - i_d_ + BLOCK_DIM - 1) // BLOCK_DIM):
                                 j_d_ = i_d_ + 1 + i_chunk_ * BLOCK_DIM + tid
                                 if j_d_ < n_dofs_block:
-                                    dot = dot + sh_mass_mat[j_d_, i_d_] * sh_acc[j_d_]
-                            dot = su.qd_block_sum(dot, LOG2_BLOCK_DIM)
-                            if tid == 0:
-                                sh_acc[i_d_] = sh_acc[i_d_] - dot
+                                    sh_acc[j_d_] = sh_acc[j_d_] - sh_mass_mat[j_d_, i_d_] * acc
                             qd.simt.block.sync()
-                        for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
-                            i_d_ = i_chunk_ * BLOCK_DIM + tid
-                            if i_d_ < n_dofs_block:
-                                sh_acc[i_d_] = sh_acc[i_d_] / sh_mass_mat[i_d_, i_d_]
-                        qd.simt.block.sync()
-                        for i_d_ in range(n_dofs_block):
-                            dot = gs.qd_float(0.0)
-                            for i_chunk_ in range((i_d_ + BLOCK_DIM - 1) // BLOCK_DIM):
-                                j_d_ = i_chunk_ * BLOCK_DIM + tid
-                                if j_d_ < i_d_:
-                                    dot = dot + sh_mass_mat[i_d_, j_d_] * sh_acc[j_d_]
-                            dot = su.qd_block_sum(dot, LOG2_BLOCK_DIM)
-                            if tid == 0:
-                                sh_acc[i_d_] = sh_acc[i_d_] - dot
-                            qd.simt.block.sync()
-                        for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
-                            i_d_ = i_chunk_ * BLOCK_DIM + tid
-                            if i_d_ < n_dofs_block:
-                                dyn_state.dofs.acc_smooth[i_d_start + i_d_, i_b] = sh_acc[i_d_]
-                        qd.simt.block.sync()
 
 
 @qd.func
