@@ -1,0 +1,34 @@
+genesis/engine/state_change.py
+  s_144bd290bfc74a::t_52ef1eabe570c5 210-211,254,273,975-976,981-982
+  s_144bd290bfc74a::t_fcbcee58f98ed8 263-272,274,761,969-974,977-980,983
+  s_144bd290bfc74a::t_3a56de74e3492f 984
+genesis/engine/solvers/rigid/data.py
+  s_144bd290bfc74a::t_52ef1eabe570c5 595-597
+tests/rigid/test_islands.py
+  s_144bd290bfc74a::t_b1a7e03100cd71 13,1288-1290,1292,1294-1298,1302-1320,1322-1323,1325-1327,1334-1336,1341-1357,1359-1367,1371-1372,1374
+  s_144bd290bfc74a::t_bf5784fd367293 1291,1293,1299-1301,1321,1324,1328-1333,1337-1340,1358,1368-1370,1373,1375-1376
+genesis/engine/solvers/rigid/abd/misc.py
+  s_144bd290bfc74a::t_52ef1eabe570c5 297,329
+genesis/engine/render_context.py
+  s_144bd290bfc74a::t_629f482df0edfa 1507-1512,1515-1516
+  s_144bd290bfc74a::t_bf5784fd367293 1455-1460,1513-1514,1666-1669
+genesis/engine/solvers/rigid/rigid_solver.py
+  s_144bd290bfc74a::t_fcbcee58f98ed8 647,705,708-710,712-715,1718
+  s_144bd290bfc74a::t_52ef1eabe570c5 706-707,711,1719,1721,3803,3831
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5feca68429bdddee2e0b6b47df96067fb63b5f46",
+  "prompts": {},
+  "sessions": {
+    "s_144bd290bfc74a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7426bae0-f49d-47ca-80a7-8eb9975ff7e3",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
