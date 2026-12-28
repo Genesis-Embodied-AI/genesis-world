@@ -4,6 +4,8 @@ Camera sensor options for Rasterizer, Raytracer, and Batch Renderer backends.
 
 from typing import TYPE_CHECKING, Any, Literal
 
+import numpy as np
+
 from pydantic import Field, StrictBool
 
 import genesis as gs
@@ -63,6 +65,13 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
                 "Camera sensors do not support `history_length`. The camera read path renders lazily on read() "
                 "and bypasses the shared sensor cache that backs the history buffer."
             )
+        if self.offset_T is not None:
+            offset_T = np.array(self.offset_T)
+            R = offset_T[:3, :3]
+            # The tolerance leaves room for a matrix written by hand with a few decimals
+            is_rotation = np.allclose(R @ R.T, np.eye(3), atol=1e-2) and np.linalg.det(R) > 0.0
+            if not is_rotation or not np.allclose(offset_T[3], (0.0, 0.0, 0.0, 1.0)):
+                gs.raise_exception(f"offset_T must be a rigid transform, without scale or reflection. Got: {offset_T}")
 
 
 class RasterizerCameraOptions(BaseCameraOptions["RasterizerCameraSensor"]):

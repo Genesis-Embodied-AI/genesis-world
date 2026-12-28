@@ -56,7 +56,7 @@ else:
         BeforeValidator(lambda v: v if is_sequence(v) else (v,) * 3),
         Field(strict=False),
     ]
-CrossCouplingAxisType = RotationMatrixType | UnitIntervalVec3Type | float
+CrossCouplingAxisType = RotationMatrixType | UnitIntervalVec3Type | ValidFloat
 
 
 def _coerce_link_idx(item: Any) -> Any:
@@ -145,13 +145,12 @@ class SensorOptions[SensorT: "Sensor"](Options):
     def model_post_init(self, context: Any) -> None:
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
-        for name in ("entity_idx", "link_idx_local"):
-            if name in self.model_fields_set:
-                msg = (
-                    f"'{name}' is deprecated. Add the sensor with 'entity.add_sensor(...)', or with "
-                    "'link.add_sensor(...)' if it attaches to a link, instead."
-                )
-                warn_once(type(self), msg)
+        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
+            msg = (
+                "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)', with "
+                "'link.add_sensor(...)' if it attaches to a link, or with 'scene.add_sensor(...)' if it is static."
+            )
+            warn_once(type(self), msg)
 
 
 class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):

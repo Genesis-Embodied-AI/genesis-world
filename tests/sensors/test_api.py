@@ -735,6 +735,7 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         gs.sensors.ContactDepthProbe(
             probe_local_pos=((0.0, 0.0, -0.05),),
             probe_radius=0.01,
+            bias=-0.01,
         )
     )
     # A grid of probes, one row of two
@@ -742,9 +743,21 @@ def test_imperfection_setter_input_forms(show_viewer, tol):
         gs.sensors.ContactDepthProbe(
             probe_local_pos=(((0.02, 0.0, -0.05), (-0.02, 0.0, -0.05)),),
             probe_radius=0.01,
+            probe_gain=(1.0, 2.0),
         )
     )
     scene.build(n_envs=2)
+
+    scene.step()
+    assert_allclose(probe.read() - probe.read_ground_truth(), -0.01, tol=tol)
+    assert (probes_grid.read_ground_truth() > 0.0).all()
+    assert_allclose(probes_grid.read(), torch.tensor((1.0, 2.0)) * probes_grid.read_ground_truth().cpu(), tol=tol)
+
+    # One value per element, in a list holding tensors on the device
+    imu.set_bias([torch.tensor(0.1 * (i + 1), dtype=gs.tc_float, device=gs.device) for i in range(9)])
+    scene.step()
+    for i, (measured, ground_truth) in enumerate(zip(imu.read(), imu.read_ground_truth())):
+        assert_allclose(measured - ground_truth, (0.3 * i + 0.1, 0.3 * i + 0.2, 0.3 * i + 0.3), tol=tol)
 
     # A scalar of any type sets every element of a sensor with several fields
     for bias in (0.1, np.float32(0.2), torch.tensor(0.3, dtype=gs.tc_float, device=gs.device)):

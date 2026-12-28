@@ -116,36 +116,18 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
 class BatchRendererCameraWrapper(BaseCameraWrapper):
     """Wrapper object used by the batch renderer backend."""
 
-    def __init__(self, sensor: "BatchRendererCameraSensor", n_envs: int):
+    def __init__(self, sensor: "BatchRendererCameraSensor"):
         super().__init__(sensor)
-        self.n_envs = n_envs
         self.model = sensor.options.model
-
-        if sensor.options.offset_T is not None:
-            self.set_transform(torch.as_tensor(sensor.options.offset_T, dtype=gs.tc_float, device=gs.device))
-        else:
-            pos = torch.tensor(sensor.options.pos, dtype=gs.tc_float, device=gs.device)
-            lookat = torch.tensor(sensor.options.lookat, dtype=gs.tc_float, device=gs.device)
-            up = torch.tensor(sensor.options.up, dtype=gs.tc_float, device=gs.device)
-            self.set_transform(pos_lookat_up_to_T(pos, lookat, up))
-
-    def set_transform(self, camera_T: torch.Tensor) -> None:
-        """Set the world pose of the camera, which the batch renderer reads at its next render."""
-        self.transform = camera_T
-        self._pos = T_to_trans(camera_T)
+        self.transform: torch.Tensor | None = None
 
     def get_pos(self) -> torch.Tensor:
         """Return the camera position the batch renderer reads, per environment."""
-        if self._pos.ndim > 1 or self.n_envs == 0:
-            return self._pos
-        return self._pos[None].expand((self.n_envs, -1))
+        return T_to_trans(self.transform)
 
     def get_quat(self) -> torch.Tensor:
         """Return the camera quaternion the batch renderer reads, per environment."""
-        quat = T_to_quat(self.transform)
-        if quat.ndim > 1 or self.n_envs == 0:
-            return quat
-        return quat[None].expand((self.n_envs, -1))
+        return T_to_quat(self.transform)
 
 
 # ========================== Base Camera Array and Handle ==========================
@@ -825,7 +807,8 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
         if len({sensor.options.use_rasterizer for sensor in self._sensors}) > 1:
             gs.raise_exception("All BatchRendererCameraSensor instances must have the same 'use_rasterizer'.")
 
-        self._camera_wrappers = [BatchRendererCameraWrapper(sensor, self.n_envs) for sensor in self._sensors]
+        self._camera_wrappers = [BatchRendererCameraWrapper(sensor) for sensor in self._sensors]
+        self._apply_world_poses(list(range(self.n_sensors)))
         br_options = BatchRendererOptions(use_rasterizer=self._sensors[0].options.use_rasterizer)
         vis_options = VisOptions(
             show_world_frame=False,
@@ -875,7 +858,7 @@ class BatchRendererCameraSensorArray(CameraSensorArray[BatchRendererCameraOption
             images.copy_(arr)
 
     def _apply_camera_transform(self, i_s: int, camera_T: torch.Tensor) -> None:
-        self._camera_wrappers[i_s].set_transform(camera_T)
+        self._camera_wrappers[i_s].transform = camera_T
 
 
 class BatchRendererCameraSensor(CameraSensor[BatchRendererCameraOptions, BatchRendererCameraSensorArray]):

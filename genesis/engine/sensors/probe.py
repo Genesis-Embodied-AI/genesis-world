@@ -308,14 +308,13 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
 
         n_envs_ = self.n_envs_
         options = [sensor.options for sensor in self._sensors]
-        n_probes = self._intermediate_layouts[0].sensor_counts
+        probe_layout = self._intermediate_layouts[0]
+        probes_sensor_idx = probe_layout.elem_sensor_idx
 
         gains = np.concatenate(
             [
-                np.broadcast_to(np.asarray(opts.probe_gain, dtype=gs.np_float), (n_p,))
-                if isinstance(opts.probe_gain, (int, float))
-                else np.asarray(opts.probe_gain, dtype=gs.np_float).reshape((n_p,))
-                for opts, n_p in zip(options, n_probes)
+                np.broadcast_to(opts.probe_gain, (n_probes,))
+                for opts, n_probes in zip(options, probe_layout.sensor_counts)
             ]
         )
         self.has_any_gain_resample = any(opts.probe_gain_resample_range is not None for opts in options)
@@ -327,22 +326,22 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
         qd_from_torch(self.probes_info.gains, gains[:, None].expand(-1, n_envs_).contiguous())
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
-        n_probes = torch.tensor(n_probes, device=gs.device)
         if self.has_any_gain_resample:
             ranges = [opts.probe_gain_resample_range or (0.0, 0.0) for opts in options]
-            ranges = torch.tensor(ranges, dtype=gs.tc_float, device=gs.device).repeat_interleave(n_probes, dim=0)
-            self.probe_gain_resample_low, self.probe_gain_resample_high = ranges.T.contiguous()
+            ranges = torch.tensor(ranges, dtype=gs.tc_float, device=gs.device)
+            self.probe_gain_resample_low, self.probe_gain_resample_high = ranges[probes_sensor_idx].T.contiguous()
             # Mask tensors live on the torch side only, as conditions for torch.where, which requires torch.bool.
             # gs.tc_bool maps to torch.int32 on Apple Metal for quadrants interop.
-            has_resample = [opts.probe_gain_resample_range is not None for opts in options]
-            has_resample = torch.tensor(has_resample, dtype=torch.bool, device=gs.device)
-            self.probe_has_gain_resample = has_resample.repeat_interleave(n_probes)
+            sensors_has_resample = torch.tensor(
+                [opts.probe_gain_resample_range is not None for opts in options], dtype=torch.bool, device=gs.device
+            )
+            self.probe_has_gain_resample = sensors_has_resample[probes_sensor_idx]
         if self.has_any_dead_taxel:
             dead_taxels = [(opts.dead_taxel_probability, *opts.dead_taxel_value_range) for opts in options]
             dead_taxels = torch.tensor(dead_taxels, dtype=gs.tc_float, device=gs.device)
-            self.dead_taxel_probability, self.dead_taxel_value_low, self.dead_taxel_value_high = (
-                dead_taxels.repeat_interleave(n_probes, dim=0).T.contiguous()
-            )
+            self.dead_taxel_probability, self.dead_taxel_value_low, self.dead_taxel_value_high = dead_taxels[
+                probes_sensor_idx
+            ].T.contiguous()
             self.dead_taxel_mask = torch.zeros((n_envs_, self.total_n_probes), dtype=torch.bool, device=gs.device)
             self.dead_taxel_values = torch.zeros((n_envs_, self.total_n_probes), dtype=gs.tc_float, device=gs.device)
 
@@ -382,7 +381,7 @@ class TactileProbeSensorArrayMixin(ProbeSensorArrayMixin):
             self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     def set_probe_gain(self, value, sensors_idx: IndexType | None = None, envs_idx: IndexType | None = None) -> None:
-        """Set the gain that scales the measurement of each probe of the selected sensors in the given envs."""
+        """Set the gain that scales the measured contact depth of each probe of the selected sensors in the given envs."""
         self._check_envs_idx(envs_idx)
         value = sanitize_sensor_value(value, "probe_gain", lower_bound=0.0, is_bound_excluded=True)
         resolved = self._resolve_sensors_idx(sensors_idx)
@@ -459,16 +458,17 @@ class TactileProbeSensorMixin(ProbeSensorMixin):
     @gs.assert_built
     def set_probe_gain(self, value, envs_idx: IndexType | None = None) -> None:
         """
-        Set the gain that scales the measurement of each probe, the ground truth being unaffected.
+        Set the gain that scales the measured contact depth of each probe, the ground truth being unaffected.
 
-        A gain that is not finite and positive raises, unless it is given as a tensor on a device other than the CPU,
-        which is not checked. Resetting an environment replaces the gains of a sensor that sets
-        ``probe_gain_resample_range``.
+        A force or a torque follows the gained depth as the option ``probe_gain`` describes. A gain that is not finite
+        and positive raises, unless it is given as a tensor on a device other than the CPU, which is not checked. A
+        sensor that sets ``probe_gain_resample_range`` draws new gains when its environment is reset.
 
         Parameters
         ----------
         value : array-like
-            One gain for all the probes, or one per probe, shared by the selected environments or given for each.
+            One gain for every probe and selected environment, or one per probe, shared by the selected environments or
+            given for each of them.
         envs_idx : array-like | None
             The environments to set. Defaults to None, for all of them.
         """

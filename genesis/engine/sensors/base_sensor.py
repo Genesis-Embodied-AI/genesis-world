@@ -285,7 +285,7 @@ def sanitize_sensor_value(
     """
     Return a value given to a setter in a form ready to be written, once checked to be finite and within its bound.
 
-    A scalar is returned as it is and a sequence as a new array. A tensor is returned as it is too, unchecked if it is
+    A Python scalar is returned as it is and a sequence as a new array. A tensor is returned as it is too, unchecked if it is
     not in host memory, since reading it back would wait on its device.
     """
     if isinstance(value, torch.Tensor):
@@ -314,7 +314,7 @@ def _may_be_nonzero(value: Any, *, use_abs: bool = False) -> bool:
     if isinstance(value, torch.Tensor):
         # Conservative zero-sync latch for device tensors so setters never stall on a GPU->CPU readback.
         return True
-    if isinstance(value, tuple) and any(v is None or isinstance(v, torch.Tensor) for v in value):
+    if isinstance(value, tuple):
         return any(_may_be_nonzero(v, use_abs=use_abs) for v in value)
     arr = np.asarray(value, dtype=gs.np_float)
     return bool(np.any((np.abs(arr) if use_abs else arr) > gs.EPS))
@@ -2097,14 +2097,15 @@ class OffsettableSensorArrayMixin(LinkAttachedSensorArrayMixin):
             gs.raise_exception(f"Sensor quaternion offset must hold 4 components (w, x, y, z). Got: {quat_offset}")
         if isinstance(quat_offset, torch.Tensor):
             # The norm of torch refuses a tensor of integers
-            quat_norm = quat_offset.square().sum(dim=-1, keepdim=True).sqrt()
+            quat_offset = quat_offset.to(dtype=gs.tc_float)
+            quat_norm = torch.linalg.vector_norm(quat_offset, dim=-1, keepdim=True)
         else:
             quat_norm = np.linalg.norm(quat_offset, axis=-1, keepdims=True)
-        # The norm of a tensor on another device stays unchecked (see 'sanitize_sensor_value')
-        if (isinstance(quat_norm, np.ndarray) or quat_norm.device.type == "cpu") and (quat_norm < gs.EPS).any():
-            gs.raise_exception(f"Sensor quaternion offset must be nonzero. Got: {quat_offset}")
-        quat_offset = quat_offset / quat_norm
-        self._set_field(quat_offset, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
+        # The norm of components too large for the precision overflows, which would write a zero quaternion
+        quat_norm = sanitize_sensor_value(
+            quat_norm, "quaternion offset norm", lower_bound=gs.EPS, is_bound_excluded=True
+        )
+        self._set_field(quat_offset / quat_norm, self.attachment_info.offsets_quat, sensors_idx, envs_idx)
 
 
 class SensorArrayScopedRenderContext(ScopedRenderContext[SensorArray]):
@@ -2231,6 +2232,13 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
     elementwise to every floating-point intermediate field, leaving integer/boolean fields untouched.
     """
 
+    def _sanitize_imperfection(self, value: Any, name: str, *, lower_bound: float | None = 0.0) -> Any:
+        if self._int_data_cls is not None and isinstance(value, self._int_data_cls):
+            return self._int_data_cls(
+                *(None if v is None else sanitize_sensor_value(v, name, lower_bound=lower_bound) for v in value)
+            )
+        return sanitize_sensor_value(value, name, lower_bound=lower_bound)
+
     def _set_imperfection(
         self,
         value: Any,
@@ -2238,18 +2246,10 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
         *,
-        name: str,
-        lower_bound: float | None = 0.0,
         record_change: bool = True,
     ) -> None:
         self._sync_metal_after_graph()
         self._check_envs_idx(envs_idx)
-        if self._int_data_cls is not None and isinstance(value, self._int_data_cls):
-            value = self._int_data_cls(
-                *(None if v is None else sanitize_sensor_value(v, name, lower_bound=lower_bound) for v in value)
-            )
-        else:
-            value = sanitize_sensor_value(value, name, lower_bound=lower_bound)
         resolved = self._resolve_sensors_idx(sensors_idx)
         for i_s in resolved:
             active = [
@@ -2259,9 +2259,7 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
             ]
             if not active:
                 continue
-            if isinstance(value, NumericType) or (
-                isinstance(value, (np.ndarray, np.generic, torch.Tensor)) and value.ndim == 0
-            ):
+            if isinstance(value, NumericType) or (isinstance(value, (np.ndarray, torch.Tensor)) and value.ndim == 0):
                 for _, leaf, layout in active:
                     _write_imperfection_leaf(leaf, layout, i_s, value, envs_idx)
             elif self._int_data_cls is not None and isinstance(value, self._int_data_cls):
@@ -2355,13 +2353,10 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         has_float_leaf = any(leaf is not None for leaf in self._noise)
         for i_s, sensor in enumerate(self._sensors):
             opts = sensor.options
-            for name, value, leaves, lower_bound in (
-                ("resolution", opts.resolution, self._resolution, 0.0),
-                ("bias", opts.bias, self._bias, None),
-                ("random walk", opts.random_walk, self._random_walk, 0.0),
-                ("noise", opts.noise, self._noise, 0.0),
-            ):
-                self._set_imperfection(value, leaves, i_s, name=name, lower_bound=lower_bound, record_change=False)
+            self._set_imperfection(opts.resolution, self._resolution, i_s, record_change=False)
+            self._set_imperfection(opts.bias, self._bias, i_s, record_change=False)
+            self._set_imperfection(opts.random_walk, self._random_walk, i_s, record_change=False)
+            self._set_imperfection(opts.noise, self._noise, i_s, record_change=False)
             if has_float_leaf:
                 self.has_any_resolution |= _may_be_nonzero(opts.resolution)
                 self.has_any_bias |= _may_be_nonzero(opts.bias, use_abs=True)
@@ -2403,7 +2398,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        self._set_imperfection(resolution, self._resolution, sensors_idx, envs_idx, name="resolution")
+        resolution = self._sanitize_imperfection(resolution, "resolution")
+        self._set_imperfection(resolution, self._resolution, sensors_idx, envs_idx)
         if _may_be_nonzero(resolution):
             self.has_any_resolution = True
 
@@ -2413,7 +2409,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        self._set_imperfection(bias, self._bias, sensors_idx, envs_idx, name="bias", lower_bound=None)
+        bias = self._sanitize_imperfection(bias, "bias", lower_bound=None)
+        self._set_imperfection(bias, self._bias, sensors_idx, envs_idx)
         if _may_be_nonzero(bias, use_abs=True):
             self.has_any_bias = True
 
@@ -2423,7 +2420,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        self._set_imperfection(random_walk, self._random_walk, sensors_idx, envs_idx, name="random walk")
+        random_walk = self._sanitize_imperfection(random_walk, "random walk")
+        self._set_imperfection(random_walk, self._random_walk, sensors_idx, envs_idx)
         if _may_be_nonzero(random_walk):
             self.has_any_random_walk = True
 
@@ -2433,7 +2431,8 @@ class SimpleSensorArray(SensorArray[OptionsT, DataT]):
         sensors_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        self._set_imperfection(noise, self._noise, sensors_idx, envs_idx, name="noise")
+        noise = self._sanitize_imperfection(noise, "noise")
+        self._set_imperfection(noise, self._noise, sensors_idx, envs_idx)
         if _may_be_nonzero(noise):
             self.has_any_noise = True
 

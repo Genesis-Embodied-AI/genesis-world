@@ -757,7 +757,9 @@ class Scene(BuildableMixin, RBC):
                     gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{anchor.name}'.")
                 anchor = anchor.links[options.link_idx_local]
         elif isinstance(options, KinematicSensorOptionsMixin) and options.link_idx_local != 0:
-            gs.raise_exception("'link_idx_local' designates a link of the entity 'entity_idx', which is unset.")
+            gs.raise_exception(
+                "'link_idx_local' needs an entity. Attach the sensor with 'link.add_sensor(...)' instead."
+            )
         with namespace(self._namespace):
             sensor = self._sim.add_sensor(options, anchor)
         if sensor.entity is not None:

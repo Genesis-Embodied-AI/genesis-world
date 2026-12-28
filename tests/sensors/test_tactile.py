@@ -588,7 +588,7 @@ def test_contact_depth_probe_hysteresis_gain_and_dead_resample(show_viewer, tol)
         ),
     )
     common = dict(
-        probe_local_pos=((0.0, 0.0, PROBE_LOCAL_Z),),
+        probe_local_pos=((0.02, 0.0, PROBE_LOCAL_Z), (-0.02, 0.0, PROBE_LOCAL_Z)),
         probe_radius=PROBE_RADIUS,
         draw_debug=show_viewer,
     )
