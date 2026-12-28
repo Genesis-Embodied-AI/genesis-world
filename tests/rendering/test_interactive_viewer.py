@@ -56,13 +56,13 @@ def test_disable_defaults():
         show_viewer=True,
     )
     scene.build()
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     # Verify the flag is set correctly
-    assert pyrender_viewer._enable_help_text is False
+    assert viewer_window._enable_help_text is False
     # Verify that no keybindings are registered
-    assert len(pyrender_viewer._keybindings) == 0
+    assert len(viewer_window._keybindings) == 0
 
 
 @pytest.mark.required
@@ -119,10 +119,10 @@ def test_default_plugin(n_envs, tmp_path):
     )
     scene.build(n_envs=n_envs)
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
-    assert len(pyrender_viewer._keybindings) > 0, "Expected default keybindings to be registered."
+    assert len(viewer_window._keybindings) > 0, "Expected default keybindings to be registered."
 
     # Add a custom keybind
     flags = [False, False, False]
@@ -148,25 +148,25 @@ def test_default_plugin(n_envs, tmp_path):
     )
 
     # Press key to toggle flag on
-    pyrender_viewer.dispatch_event("on_key_press", Key._0, 0)
+    viewer_window.dispatch_event("on_key_press", Key._0, 0)
     # Press key with modifiers to toggle flag off
-    pyrender_viewer.dispatch_event("on_key_press", Key._1, KeyMod.SHIFT | KeyMod.CTRL)
+    viewer_window.dispatch_event("on_key_press", Key._1, KeyMod.SHIFT | KeyMod.CTRL)
     # Wait for the last event. The viewer thread can still be building the frame mesh after both flags change.
-    pyrender_viewer.dispatch_event("on_key_release", Key.W, 0)
+    viewer_window.dispatch_event("on_key_release", Key.W, 0)
 
-    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer.gs_context.world_frame_shown)
+    wait_for_viewer_events(viewer_window, lambda: viewer_window.gs_context.world_frame_shown)
 
     assert flags[0], "Expected custom keybind callback to toggle flag on."
     assert flags[1], "Expected custom keybind with key modifiers to toggle flag on."
 
     # Remove the keybind and press key to verify it no longer works
     scene.viewer.remove_keybind("toggle_flag_0")
-    pyrender_viewer.dispatch_event("on_key_press", Key._0, 0)
+    viewer_window.dispatch_event("on_key_press", Key._0, 0)
     # Remap the keybind and check it works
     scene.viewer.remap_keybind("toggle_flag_1", new_key=Key._2, new_key_mods=None)
-    pyrender_viewer.dispatch_event("on_key_press", Key._2, 0)
+    viewer_window.dispatch_event("on_key_press", Key._2, 0)
 
-    wait_for_viewer_events(pyrender_viewer, lambda: not flags[1])
+    wait_for_viewer_events(viewer_window, lambda: not flags[1])
 
     assert flags[0], "Keybind was not removed properly."
     assert not flags[1], "Expected rebinded keybind to toggle flag off."
@@ -214,8 +214,8 @@ def test_default_plugin(n_envs, tmp_path):
         ),
         overwrite=True,
     )
-    assert pyrender_viewer._keybindings.get_by_name("key3_press") is None
-    assert pyrender_viewer._keybindings.get_by_name("key3_release") is None
+    assert viewer_window._keybindings.get_by_name("key3_press") is None
+    assert viewer_window._keybindings.get_by_name("key3_release") is None
 
     # Only the steps are paced to real time, so that a loop of setters runs at full speed, and a trajectory replays at
     # one step of wall time per simulated step, the steps between its frames included. A slow machine only makes a loop
@@ -275,7 +275,7 @@ def test_default_plugin(n_envs, tmp_path):
     key_presser = scene.viewer.add_plugin(KeyPressOnStep())
     scene.step()
     scene.viewer.remove_plugin(key_presser)
-    if not pyrender_viewer.run_in_thread:
+    if not viewer_window.run_in_thread:
         assert flags[2]
 
     # The cameras draw a restored frame at once
@@ -298,7 +298,7 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
     def get_save_filename(self, file_exts):
         return VIDEO_FILENAME if file_exts == ["mp4"] else IMAGE_FILENAME
 
-    monkeypatch.setattr("genesis.ext.pyrender.viewer.Viewer._get_save_filename", get_save_filename)
+    monkeypatch.setattr("genesis.vis.rasterizer.viewer.Viewer._get_save_filename", get_save_filename)
 
     # The encoding of a frame blocks until released, which must not hold up the simulation
     is_encoding, is_encoder_released = threading.Event(), threading.Event()
@@ -309,11 +309,11 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
             is_encoder_released.wait()
             super().write(frame)
 
-    monkeypatch.setattr("genesis.ext.pyrender.viewer.VideoEncoder", BlockingVideoEncoder)
+    monkeypatch.setattr("genesis.vis.rasterizer.viewer.VideoEncoder", BlockingVideoEncoder)
 
     # Mock 'on_key_release' to determine whether requests have been processed
     n_key_releases = 0
-    on_key_release_orig = gs.ext.pyrender.viewer.Viewer.on_key_release
+    on_key_release_orig = gs.vis.rasterizer.viewer.Viewer.on_key_release
 
     def on_key_release(self, symbol: int, modifiers: int):
         nonlocal n_key_releases
@@ -321,7 +321,7 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
         n_key_releases += 1
         return ret
 
-    monkeypatch.setattr("genesis.ext.pyrender.viewer.Viewer.on_key_release", on_key_release)
+    monkeypatch.setattr("genesis.vis.rasterizer.viewer.Viewer.on_key_release", on_key_release)
 
     # Create a scene
     scene = gs.Scene(
@@ -349,49 +349,49 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
         ),
     )
     scene.build()
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     # A viewer drawing from the main thread encodes there as well
-    if not pyrender_viewer.run_in_thread:
+    if not viewer_window.run_in_thread:
         is_encoder_released.set()
 
     # Try saving the current frame
-    pyrender_viewer.dispatch_event("on_key_release", Key.S, 0)
-    wait_for_viewer_events(pyrender_viewer, lambda: n_key_releases == 1)
+    viewer_window.dispatch_event("on_key_release", Key.S, 0)
+    wait_for_viewer_events(viewer_window, lambda: n_key_releases == 1)
 
     # Record a video of the pose the recording starts at and of another one, a frame each however many times the viewer
     # draws them. The viewer records a frame once the simulation advances, so a step follows the pose setter. Only the
     # watchdog releases the encoder if the simulation waits for it, or if the test fails before releasing it.
     watchdog = threading.Timer(30.0, is_encoder_released.set)
     watchdog.start()
-    pyrender_viewer.dispatch_event("on_key_release", Key.R, 0)
-    wait_for_viewer_events(pyrender_viewer, lambda: n_key_releases == 2)
+    viewer_window.dispatch_event("on_key_release", Key.R, 0)
+    wait_for_viewer_events(viewer_window, lambda: n_key_releases == 2)
     scene.visualizer.update(force=True)
-    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer._last_recorded_t == scene.sim.cur_step_global)
-    wait_for_viewer_events(pyrender_viewer, is_encoding.is_set)
+    wait_for_viewer_events(viewer_window, lambda: viewer_window._last_recorded_t == scene.sim.cur_step_global)
+    wait_for_viewer_events(viewer_window, is_encoding.is_set)
     box.set_pos((0.0, 0.4, 0.0))
     scene.step()
     scene.visualizer.update(force=True)
     watchdog.cancel()
-    assert not pyrender_viewer.run_in_thread or not is_encoder_released.is_set()
+    assert not viewer_window.run_in_thread or not is_encoder_released.is_set()
     is_encoder_released.set()
-    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer._last_recorded_t == scene.sim.cur_step_global)
-    pyrender_viewer.dispatch_event("on_key_release", Key.R, 0)
-    wait_for_viewer_events(pyrender_viewer, lambda: n_key_releases == 3)
+    wait_for_viewer_events(viewer_window, lambda: viewer_window._last_recorded_t == scene.sim.cur_step_global)
+    viewer_window.dispatch_event("on_key_release", Key.R, 0)
+    wait_for_viewer_events(viewer_window, lambda: n_key_releases == 3)
     with av.open(VIDEO_FILENAME) as container:
         frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
     assert len(frames) == 2
 
     # A resize of the window stops the recording and saves the frames recorded at the previous size
-    pyrender_viewer.dispatch_event("on_key_release", Key.R, 0)
-    wait_for_viewer_events(pyrender_viewer, lambda: n_key_releases == 4)
+    viewer_window.dispatch_event("on_key_release", Key.R, 0)
+    wait_for_viewer_events(viewer_window, lambda: n_key_releases == 4)
     scene.visualizer.update(force=True)
-    wait_for_viewer_events(pyrender_viewer, lambda: pyrender_viewer._last_recorded_t == scene.sim.cur_step_global)
-    width, height = pyrender_viewer.viewport_size
-    pyrender_viewer.dispatch_event("on_resize", width + 2, height)
-    wait_for_viewer_events(pyrender_viewer, lambda: not pyrender_viewer.is_recording)
-    pyrender_viewer.dispatch_event("on_resize", width, height)
+    wait_for_viewer_events(viewer_window, lambda: viewer_window._last_recorded_t == scene.sim.cur_step_global)
+    width, height = viewer_window.viewport_size
+    viewer_window.dispatch_event("on_resize", width + 2, height)
+    wait_for_viewer_events(viewer_window, lambda: not viewer_window.is_recording)
+    viewer_window.dispatch_event("on_resize", width, height)
     with av.open(VIDEO_FILENAME) as container:
         assert sum(1 for _ in container.decode(video=0)) == 1
 
@@ -399,10 +399,10 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
     rgbs = []
     for n_releases in (4, 5, 6):
         if n_releases > 4:
-            pyrender_viewer.dispatch_event("on_key_release", Key.L, 0)
-            wait_for_viewer_events(pyrender_viewer, lambda: n_key_releases == n_releases)
-        rgb, *_ = pyrender_viewer.render_offscreen(
-            pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+            viewer_window.dispatch_event("on_key_release", Key.L, 0)
+            wait_for_viewer_events(viewer_window, lambda: n_key_releases == n_releases)
+        rgb, *_ = viewer_window.render_offscreen(
+            viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )
         rgbs.append(rgb)
     rgb_frames_off, rgb_frames_on, rgb_frames_toggled_off = rgbs
@@ -413,7 +413,7 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
     # Similarly, 'glBlitFramebuffer(..., GL_DEPTH_BUFFER_BIT, GL_NEAREST)' involved in offscreen rendering of depth map
     # with interactive viewer enabled takes ages on old CPU-based Mesa rendering driver (~15000s).
     if sys.platform == "linux":
-        glinfo = pyrender_viewer.context.get_info()
+        glinfo = viewer_window.context.get_info()
         renderer = glinfo.get_renderer()
         if "llvmpipe" in renderer:
             llvm_version = re.search(r"LLVM\s+([\d.]+)", renderer).group(1)
@@ -616,14 +616,14 @@ def test_mouse_interaction_plugin(
         n_envs_per_row=n_envs_per_row,
     )
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     # Without a spring, the plugin moves the held box during the step, which syncs the viewer. A threaded viewer
     # starting to draw its plugins meanwhile would hold the render lock that this sync takes, while the mouse plugin
     # waits for the step to finish with the box: neither thread would ever return. Such a draw is counted instead.
     n_draws_while_moving = 0
-    if not use_force and pyrender_viewer.run_in_thread:
+    if not use_force and viewer_window.run_in_thread:
         set_pos = box.set_pos
 
         def set_pos_unless_drawing(*args, **kwargs):
@@ -659,15 +659,15 @@ def test_mouse_interaction_plugin(
     def wait_for_event_handled():
         nonlocal expected_count
         expected_count += 1
-        wait_for_viewer_events(pyrender_viewer, lambda: event_counter.count == expected_count)
+        wait_for_viewer_events(viewer_window, lambda: event_counter.count == expected_count)
         # The counter is pushed after the plugins, so a threaded viewer calls it first and counts an event that the
         # plugins may still be handling. That viewer handles every pending event before drawing its plugins, so the
         # next draw follows the handlers of the plugins.
-        if pyrender_viewer.run_in_thread:
+        if viewer_window.run_in_thread:
             is_drawing.clear()
-            wait_for_viewer_events(pyrender_viewer, is_drawing.is_set)
+            wait_for_viewer_events(viewer_window, is_drawing.is_set)
 
-    pyrender_viewer.push_handlers(event_counter)
+    viewer_window.push_handlers(event_counter)
 
     scene.step()
 
@@ -677,12 +677,12 @@ def test_mouse_interaction_plugin(
     # Position of the env the cursor will pick (target_env_idx for multi-env, the only env otherwise).
     initial_pos_target = initial_pos if target_env_idx is None else initial_pos[target_env_idx]
 
-    viewport_size = pyrender_viewer._viewport_size
+    viewport_size = viewer_window._viewport_size
     x, y = viewport_size[0] // 2, viewport_size[1] // 2
     plugin = next(p for p in scene.viewer.plugins if isinstance(p, gs.vis.viewer_plugins.MouseInteractionPlugin))
 
     # Press mouse to grab the box
-    pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
+    viewer_window.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
     wait_for_event_handled()
 
     # Confirm the raycaster picked the expected env
@@ -694,7 +694,7 @@ def test_mouse_interaction_plugin(
     rgb_arrs = []
     for i in range(STEPS):
         y += DRAG_DY
-        pyrender_viewer.dispatch_event("on_mouse_drag", x, y, 0, DRAG_DY, MouseButton.LEFT, 0)
+        viewer_window.dispatch_event("on_mouse_drag", x, y, 0, DRAG_DY, MouseButton.LEFT, 0)
         wait_for_event_handled()
         # A setter called during the drag, as a controller running alongside would, must not release the grab, since a
         # setter is not a step. The kinematic entity is set where it already stands, so the drag is all that moves.
@@ -702,8 +702,8 @@ def test_mouse_interaction_plugin(
         cursor_pos_prev = plugin._prev_mouse_scene_pos
         scene.step()
         if (i + 1) % (STEPS // 2) == 0:
-            rgb_arr, *_ = pyrender_viewer.render_offscreen(
-                pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+            rgb_arr, *_ = viewer_window.render_offscreen(
+                viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
             )
             rgb_arrs.append(rgb_arr)
 
@@ -747,11 +747,11 @@ def test_mouse_interaction_plugin(
                 err_msg=f"Env {i} box must not move when picking env {target_env_idx}.",
             )
 
-    pyrender_viewer.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
+    viewer_window.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
     scene.step()
     wait_for_event_handled()
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
     if use_force:
         assert not np.array_equal(rgb_arrs[-1], rgb_arr), "Expected visualization to change after releasing the object."
@@ -803,9 +803,9 @@ def test_mouse_interaction_plugin(
             for _ in range(2):
                 is_drawing.clear()
                 scene.viewer.update(force=True)
-                wait_for_viewer_events(pyrender_viewer, is_drawing.is_set)
+                wait_for_viewer_events(viewer_window, is_drawing.is_set)
             x, y = viewport_size[0] // 2, viewport_size[1] // 2
-            pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
+            viewer_window.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
             wait_for_event_handled()
             # The press grabs the aimed link, at a point on the ray through the center of the view
             assert plugin._held_link is link
@@ -816,7 +816,7 @@ def test_mouse_interaction_plugin(
             assert np.linalg.norm(point_offset - (point_offset @ aim_dir) * aim_dir) < 2e-3
             for _ in range(n_drag_steps):
                 x, y = x + drag_dx, y + drag_dy
-                pyrender_viewer.dispatch_event("on_mouse_drag", x, y, drag_dx, drag_dy, MouseButton.LEFT, 0)
+                viewer_window.dispatch_event("on_mouse_drag", x, y, drag_dx, drag_dy, MouseButton.LEFT, 0)
                 wait_for_event_handled()
                 cursor_pos_prev = plugin._prev_mouse_scene_pos
                 scene.step()
@@ -825,7 +825,7 @@ def test_mouse_interaction_plugin(
             link_vel = tensor_to_array(link.get_vel(envs_idx=target_env_idx, relative=False).squeeze(0))
             link_ang = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
             point_vel = link_vel + np.cross(link_ang, gu.transform_by_quat(point_local, link_quat))
-            pyrender_viewer.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
+            viewer_window.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
             wait_for_event_handled()
             point_vel_along = point_vel @ cursor_vel / (cursor_vel @ cursor_vel)
             if is_box_paced:
@@ -905,14 +905,14 @@ def test_mouse_interaction_plugin(
     kinematic.set_pos(parked_pos)
     scene.step()
     x, y = viewport_size[0] // 2, viewport_size[1] // 2
-    pyrender_viewer.dispatch_event("on_mouse_motion", x, y, 0, 0)
-    pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
+    viewer_window.dispatch_event("on_mouse_motion", x, y, 0, 0)
+    viewer_window.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
     wait_for_event_handled()
-    pyrender_viewer.dispatch_event("on_mouse_drag", x, y + DRAG_DY, 0, DRAG_DY, MouseButton.LEFT, 0)
+    viewer_window.dispatch_event("on_mouse_drag", x, y + DRAG_DY, 0, DRAG_DY, MouseButton.LEFT, 0)
     wait_for_event_handled()
     scene.step()
 
-    assert pyrender_viewer.is_active
+    assert viewer_window.is_active
     assert plugin._held_link is None
     assert_allclose(kinematic.get_pos(), parked_pos, tol=gs.EPS)
 
@@ -966,10 +966,10 @@ def test_add_camera_consistency(add_box, renderer, show_viewer):
     assert_equal(camera.transform, cam_pose.astype(np.float32))
 
     # Render from interactive viewer
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
-    viewer_rgb, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
+    viewer_rgb, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     # Render from add_camera
@@ -1014,8 +1014,8 @@ def test_rasterizer_camera_sensor(renderer):
     )
     scene.build()
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     scene.step()
 

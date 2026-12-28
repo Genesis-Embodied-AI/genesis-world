@@ -269,7 +269,7 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 - In-kernel printing uses the plain `print(...)` intrinsic (there is no `qd.print`). Be aware that kernel `print()` is a silent no-op on Metal. Use debug fields there instead.
 - **Never delete or wipe compile/JIT caches** (`~/.cache/quadrants/`, Numba caches), even as a diagnostic step. To bypass the quadrants offline cache for one run, set `QD_OFFLINE_CACHE=0`. Note that the offline cache does not pick up edits to library-side kernels, so use that variable when testing such edits.
 - Environment variables like `QD_PERFDISPATCH_FORCE` are read at `import genesis` time. Set them in the environment before the import, not after.
-- Numba-cached JIT functions (for example in pyrender's `jit_render.py`) do not reliably pick up new closure variables. Change the input data before the call (for example, zero out `n_indices` to skip primitives) instead of adding new flag checks inside the JIT body.
+- Numba-cached JIT functions (for example in the rasterizer's `jit_render.py`) do not reliably pick up new closure variables. Change the input data before the call (for example, zero out `n_indices` to skip primitives) instead of adding new flag checks inside the JIT body.
 
 ## 10. API design
 
@@ -347,7 +347,7 @@ Genesis strongly resists the accumulation of small wrappers. Helpers accrete, ge
 - **Pass scalars and lists directly.** Setters and inverse kinematics accept array-likes and broadcast scalars across DOFs. Never wrap values in `np.full`, `np.array`, or a single-element list. Inline one-shot target vectors instead of naming them.
 - **Custom MJCF/URDF models** are built with `xml.etree.ElementTree` inside a fixture that returns `ET.tostring(mjcf, encoding="unicode")`, passed straight to the morph's `file=` argument (the loaders parse inline XML). Never assemble XML from string literals, `textwrap.dedent`, or f-string concatenation. `tests/rigid/conftest.py` shows the pattern.
 - **Snapshot scenes must survive software rendering backends** (macOS CI has no OpenGL and falls back to the Apple Software Renderer). Every vertex stays within the camera frustum (a ground plane gets a finite `plane_size`), and every visible feature spans at least 2 pixels (particles, wireframes). And as for any scene option, only add a ground plane when the test actually needs one. See 'Reproducing Apple Software Renderer Failures Locally' in `AGENTS.md` for the failure modes and for validating a snapshot locally before publishing it.
-- Do not call `scene.viewer.stop()` (or `pyrender_viewer.close()`) in tests or examples. Viewer teardown runs automatically when the scene is destroyed, and the `try/finally` wrapper it usually comes with is noise.
+- Do not call `scene.viewer.stop()` (or `viewer_window.close()`) in tests or examples. Viewer teardown runs automatically when the scene is destroyed, and the `try/finally` wrapper it usually comes with is noise.
 
 ### 12.5 Test failures are signal
 

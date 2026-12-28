@@ -30,8 +30,7 @@ from genesis.utils.geom import (
 )
 from genesis.utils.misc import indices_to_mask, qd_from_torch, qd_to_torch, tensor_to_array
 from genesis.vis.batch_renderer import BatchRenderer
-from genesis.vis.rasterizer import Rasterizer
-from genesis.vis.rasterizer_context import RasterizerContext
+from genesis.vis.rasterizer import Rasterizer, RasterizerContext
 
 from .base_sensor import (
     ArrayT,

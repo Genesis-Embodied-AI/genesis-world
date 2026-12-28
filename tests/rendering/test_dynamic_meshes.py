@@ -141,12 +141,12 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     worm_pos[2, is_worm_upper, 2] += 0.5
     worm.set_particles_pos(worm_pos)
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     scene.visualizer.viewer.update(auto_refresh=True, force=True)
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot

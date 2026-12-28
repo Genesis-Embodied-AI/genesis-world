@@ -1,13 +1,13 @@
 from typing import TYPE_CHECKING
 
-from genesis.ext.pyrender.constants import WireframeMode
 from genesis.vis.keybindings import Key, Keybind
+from genesis.vis.rasterizer.constants import WireframeMode
 
 from ..base import ViewerPlugin
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
-    from genesis.ext.pyrender.node import Node
+    from genesis.vis.rasterizer.scene import Node
 
 
 class DefaultControlsPlugin(ViewerPlugin):

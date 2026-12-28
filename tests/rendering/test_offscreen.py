@@ -12,7 +12,7 @@ from OpenGL.GL import GL_ARRAY_BUFFER, glBindBuffer, glGenBuffers, glGetBufferSu
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.state_change import StateChange
-from genesis.ext.pyrender import OffscreenRenderer, Primitive
+from genesis.vis.rasterizer import OffscreenRenderer, Primitive
 from genesis.options.sensors import RasterizerCameraOptions
 from genesis.utils import set_random_seed
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
@@ -1624,11 +1624,11 @@ def test_render_oversized_resolution(renderer):
         show_FPS=False,
     )
     scene.build()
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
-    rgb, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node,
-        pyrender_viewer._renderer,
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
+    rgb, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node,
+        viewer_window._renderer,
         rgb=True,
         depth=False,
         seg=False,
@@ -1991,28 +1991,28 @@ def test_rasterizer_env_separate(renderer, png_snapshot, show_viewer, force_show
     # period, which the setter right before the step may just have used, so the frame of the step is synced explicitly.
     if force_show_viewer:
         scene.visualizer.update(force=True)
-        pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-        assert pyrender_viewer.is_active
-        pyrender_viewer.switch_to()
-        pyrender_viewer.on_draw()
-        viewer_rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window = scene.visualizer.viewer._window
+        assert viewer_window.is_active
+        viewer_window.switch_to()
+        viewer_window.on_draw()
+        viewer_rgb = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
 
         png_snapshot.extension._std_err_threshold = STD_ERR_THR
         assert rgb_array_to_png_bytes(viewer_rgb) == png_snapshot
 
         # The interactive viewer shows a setter right away, without stepping
         franka.set_dofs_position(np.roll(dofs_pos, 1, axis=0))
-        pyrender_viewer.on_draw()
-        viewer_rgb_set = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_set = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         scene.visualizer.update(force=True)
-        pyrender_viewer.on_draw()
-        viewer_rgb_forced = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_forced = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         assert_equal(viewer_rgb_set, viewer_rgb_forced)
         # The contacts of the last step no longer hold once a setter moved the arms, so their markers go away until the
         # next step, as after a reset to the same state
         scene.reset(scene.get_state())
-        pyrender_viewer.on_draw()
-        viewer_rgb_reset = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
+        viewer_window.on_draw()
+        viewer_rgb_reset = viewer_window._renderer.jit.read_color_buf(*viewer_window._viewport_size)
         assert_equal(viewer_rgb_set, viewer_rgb_reset)
         franka.set_dofs_position(dofs_pos)
         scene.step()
@@ -2237,12 +2237,12 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
         # each environment it shows the same frame, up to where the shadow map is sampled. The viewpoint faces across
         # the row of environments, so the neighbour stays out of frame.
         viewer = scene.visualizer.viewer
-        pyrender_viewer = viewer._pyrender_viewer
+        viewer_window = viewer._window
         frames = []
         for env_offset in scene.envs_offset:
             viewer.set_camera_pose(pos=(2.8, 0.0, 1.5) + env_offset, lookat=(0.0, 0.0, 0.3) + env_offset)
-            frame, *_ = pyrender_viewer.render_offscreen(
-                pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+            frame, *_ = viewer_window.render_offscreen(
+                viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
             )
             frames.append(frame)
         assert frames[0].std() > 10.0

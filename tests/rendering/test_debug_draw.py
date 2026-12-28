@@ -237,10 +237,10 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
     for _ in range(5):
         scene.step()
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot
@@ -260,21 +260,21 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
     pink_pixel_counts = []
     for hidden in (True, False):
         contact_sensor.render_context.set_hidden(contact_sphere, hidden)
-        rgb_shown, *_ = pyrender_viewer.render_offscreen(
-            pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+        rgb_shown, *_ = viewer_window.render_offscreen(
+            viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )
         pink_pixel_counts.append(((PINK_LOWER <= rgb_shown) & (rgb_shown <= PINK_UPPER)).all(axis=-1).sum())
     assert pink_pixel_counts[0] < pink_pixel_counts[1]
     assert_equal(rgb_shown, rgb_arr)
     kinematic_box.set_quat((0.0, 0.0, 0.0, 1.0))
-    rgb_arr_kept, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr_kept, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
     assert_equal(rgb_arr_kept, rgb_arr)
     ground_box.set_pos((-0.25, 0.0, 0.3))
     for _ in range(2):
-        rgb_arr, *_ = pyrender_viewer.render_offscreen(
-            pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+        rgb_arr, *_ = viewer_window.render_offscreen(
+            viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
         )
         assert not ((PINK_LOWER <= rgb_arr) & (rgb_arr <= PINK_UPPER)).all(axis=-1).any()
         scene.step()
@@ -431,12 +431,12 @@ def test_draw_debug_frustum_and_trajectory(n_envs, renderer_type, renderer, png_
     positions = np.column_stack([0.8 * np.cos(t), 0.8 * np.sin(t), np.full_like(t, 0.5)])
     scene.draw_debug_trajectory(positions, radius=0.02, color=(1.0, 0.5, 0.0, 1.0))
 
-    pyrender_viewer = scene.visualizer.viewer._pyrender_viewer
-    assert pyrender_viewer.is_active
+    viewer_window = scene.visualizer.viewer._window
+    assert viewer_window.is_active
 
     scene.visualizer.viewer.update(auto_refresh=True, force=True)
-    rgb_arr, *_ = pyrender_viewer.render_offscreen(
-        pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
+    rgb_arr, *_ = viewer_window.render_offscreen(
+        viewer_window._camera_node, viewer_window._renderer, rgb=True, depth=False, seg=False, normal=False
     )
 
     assert rgb_array_to_png_bytes(rgb_arr) == png_snapshot
