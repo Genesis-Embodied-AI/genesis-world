@@ -649,7 +649,7 @@ class Raycaster(KinematicSensorOptionsMixin["RaycasterSensor"], SimpleSensorOpti
         The rigid links whose collision and visual geometry the rays pass through, typically the links of the robot
         carrying the sensor for a terrain scan. An entity selector stands for all the links of its entities, and a link
         selector that names no entity selects among the links of the rigid entity carrying the sensor. Defaults to none.
-        Excluding any link slows the ray casts of every sensor of the same type.
+        Excluding a link whose geometry the rays can hit slows the ray casts of every sensor of the same type.
     debug_sphere_radius: float, optional
         The radius of each debug sphere drawn in the scene. Defaults to 0.02.
     debug_ray_start_color: array-like[float, float, float, float], optional

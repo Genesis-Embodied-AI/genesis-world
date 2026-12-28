@@ -11,7 +11,6 @@ import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.solvers.rigid.data import DynState
-from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Raycaster as RaycasterOptions
 from genesis.typing import IndexType
@@ -294,7 +293,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
         self.ray_starts = qd_to_torch(self.raycaster_info.rays_start, copy=None)
         self.ray_dirs = qd_to_torch(self.raycaster_info.rays_dir, copy=None)
 
-        # Sensor world-pose scratch buffers filled per step from solver_groups and pose offsets
+        # Sensor world-pose scratch buffers filled from solver_groups and pose offsets
         self.raycaster_scratch = RaycasterScratch(sizes={"raycast_sensors": self.n_sensors, "envs": self.n_envs_})
         self._sensors_pos_buf: torch.Tensor | None = (
             None
@@ -313,19 +312,19 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
 
         # The ray casts against each target, among the meshes of the links each sensor does not exclude. Only the meshes
         # of the rigid solver belong to the links that exclude_link_idx selects.
+        rigid_solver = self._sim.rigid_solver
+        sensors_excluded_links_idx = [
+            _resolve_link_selectors(
+                rigid_solver,
+                sensor.entity if isinstance(sensor.entity, RigidEntity) else None,
+                sensor.options.exclude_link_idx,
+            )
+            for sensor in self._sensors
+        ]
         self.ray_queries: list[RayQuery] = []
         for target in self._raycast_context.targets:
             rays = target.rays
-            solver = target.scoped_context.owner
-            if isinstance(solver, RigidSolver) and any(sensor.options.exclude_link_idx for sensor in self._sensors):
-                sensors_excluded_links_idx = [
-                    _resolve_link_selectors(
-                        solver,
-                        sensor.entity if isinstance(sensor.entity, RigidEntity) else None,
-                        sensor.options.exclude_link_idx,
-                    )
-                    for sensor in self._sensors
-                ]
+            if target.scoped_context.owner is rigid_solver:
                 meshes_link_idx = [-1 if keys is None else keys.link.link for keys in target.meshes_seg_keys]
                 is_candidate = np.stack(
                     [~np.isin(meshes_link_idx, links_idx) for links_idx in sensors_excluded_links_idx]
@@ -535,7 +534,7 @@ class RaycasterSensorArray(KinematicSensorArrayMixin, SimpleSensorArray[OptionsT
                 pt_off += n_rays
 
         env_sel = slice(None) if envs_idx is None else envs_idx
-        # The markers may be drawn before any cast, or after a checkpoint is restored, so the poses are composed anew
+        # A restored checkpoint moves the links and leaves the poses of the last cast, so the poses are composed anew
         self._update_sensor_poses_torch()
         sensors_pos = qd_to_torch(self.raycaster_scratch.sensors_pos, transpose=True)
         sensors_quat = qd_to_torch(self.raycaster_scratch.sensors_quat, transpose=True)

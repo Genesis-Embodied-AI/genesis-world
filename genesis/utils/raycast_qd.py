@@ -419,7 +419,7 @@ class RaycasterInfo(Data, kind=DataKind.CONSTANT):
 
 
 class RaycasterScratch(Data, kind=DataKind.SCRATCH, shape=(RAYCAST_SENSORS, ENVS)):
-    """Per-step composed sensor world poses gathered for a raycaster array."""
+    """World poses of the sensors of a raycaster array, composed from their links and pose offsets."""
 
     sensors_pos: qd.Tensor = field((float, 3))
     sensors_quat: qd.Tensor = field((float, 4))
@@ -697,7 +697,7 @@ class RayQuery:
         """Cast a ray against the meshes of an environment, and return the distance of its closest hit.
 
         The distance is `max_range` without hit, or for a direction too short to define a ray. `i_query` is the index
-        the visitor reads its own data at (see RayTriangles).
+        of the data that the visitor owns (see RayTriangles).
         """
         distance = max_range
         axes, shear, is_valid = ray_projection(ray_dir, self.EPS[None])
