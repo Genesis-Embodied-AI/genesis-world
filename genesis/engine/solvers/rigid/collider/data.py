@@ -93,8 +93,7 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     # func_differentiable_plane_contact)
     has_zero_penetration: qd.Tensor = field(bool)
     ref_idx: qd.Tensor = field(int)
-    # Analytic and plane-convex contacts only: the multi-contact detection that found the contact, 0 for the unperturbed
-    # one
+    # Analytic and plane-convex contacts only: multi-contact detection that found the contact, 0 for the unperturbed one
     detection_idx: qd.Tensor = field(int)
     # Whether the forward and backward passes compute the contact stably
     is_valid: qd.Tensor = field(int)
