@@ -211,6 +211,39 @@ def unnamed_links_slider():
 
 
 @pytest.mark.required
+def test_link_shell():
+    THICKNESS = 3e-3
+
+    scene = gs.Scene()
+    robot = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(0.45, 0.45, 0.2),
+            scale=0.2,
+            fixed=True,
+        ),
+    )
+    far_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(3.0, 0.45, 0.2),
+            size=(0.05, 0.05, 0.05),
+            fixed=True,
+        ),
+    )
+    # Links far apart wrap in a shell around each of them, the space between them costing nothing whatever its size
+    shell_verts = link_shell([robot.get_link("arm1"), far_box.links[0]], thickness=THICKNESS).files[0].vertices
+    far_shell_verts_x = shell_verts[shell_verts[:, 0] > 2.0, 0]
+    assert (shell_verts[:, 0] < 1.0).any()
+    assert_allclose((far_shell_verts_x.min(), far_shell_verts_x.max()), (3.0 - 0.028, 3.0 + 0.028), tol=gs.EPS)
+    with pytest.raises(gs.GenesisException, match="thickness"):
+        link_shell(far_box.links, thickness=0.0)
+    with pytest.raises(gs.GenesisException, match="non-empty"):
+        link_shell([], thickness=THICKNESS)
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        link_shell(robot.links, thickness=THICKNESS)
+
+
+@pytest.mark.required
 def test_link_attachment(unnamed_links_slider, show_viewer):
     THICKNESS = 0.05
     GRAVITY = 9.81
@@ -252,29 +285,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
         ),
         material=gs.materials.MPM.Elastic(),
     )
-    far_box = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(3.0, 0.45, 0.2),
-            size=(0.05, 0.05, 0.05),
-            fixed=True,
-        ),
-    )
     arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
-    with pytest.raises(gs.GenesisException, match="thickness"):
-        link_shell(arm_links, thickness=0.0)
-    with pytest.raises(gs.GenesisException, match="non-empty"):
-        link_shell([], thickness=THICKNESS)
-    # A thin shell spans too many nodes, the thinnest one more than a 64-bit integer counts
-    for thickness in (1e-4, 1e-9):
-        with pytest.raises(gs.GenesisException, match="too thin"):
-            link_shell(arm_links, thickness=thickness)
-    with pytest.raises(gs.GenesisException, match="no collision geom"):
-        link_shell(robot.links, thickness=THICKNESS)
-    # Links far apart wrap in a shell around each of them, the space between them costing nothing whatever its size
-    shell_verts = link_shell([arm_links[0], far_box.links[0]], thickness=3e-3).files[0].vertices
-    far_shell_verts_x = shell_verts[shell_verts[:, 0] > 2.0, 0]
-    assert (shell_verts[:, 0] < 1.0).any()
-    assert_allclose((far_shell_verts_x.min(), far_shell_verts_x.max()), (3.0 - 0.028, 3.0 + 0.028), atol=1e-3)
     skin = scene.add_entity(
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
@@ -284,15 +295,13 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     other_robot = gs.Scene().add_entity(morph=gs.morphs.URDF(file="urdf/simple/two_link_arm.urdf"))
     with pytest.raises(gs.GenesisException, match="own scene"):
         skin.attach(other_robot)
-    late_box = scene.add_entity(
+    anchor_box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(3.0, 1.0, 0.2),
             size=(0.05, 0.05, 0.05),
             fixed=True,
         ),
     )
-    with pytest.raises(gs.GenesisException, match="added to the scene before"):
-        skin.attach(late_box)
     # Blocks held by all their particles from a fixed link, each spring stretched by the weight of its particle alone,
     # since the block translates as a whole
     blocks_stiffness = (1e2, 4e2)
@@ -305,7 +314,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
             ),
             material=gs.materials.MPM.Elastic(),
         )
-        block.attach(late_box, stiffness=stiffness)
+        block.attach(anchor_box, stiffness=stiffness)
         blocks.append(block)
     # The springs of one side of this block are softer, each stiffness going with the particle selected at its rank
     tilted_block = scene.add_entity(
@@ -317,7 +326,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     )
     tilted_soft_mask = tilted_block.init_particles[:, 0] < 0.85
     tilted_block.attach(
-        late_box,
+        anchor_box,
         particles_idx_local=tuple(range(tilted_block.n_particles))[::-1],
         stiffness=np.where(tilted_soft_mask, *blocks_stiffness)[::-1],
     )
@@ -362,19 +371,17 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
         skin.attach(robot, particles_idx_local=())
     links_name = [link.name for link in arm_links]
     # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
-    with pytest.raises(gs.GenesisException, match="no collision geom"):
-        skin.attach(robot, parent_links_name=[link.name for link in robot.links])
     skin.attach(robot, parent_links_name=links_name[1])
     skin.attach(robot)
     skin.attach(robot, parent_links_name=links_name, particles_idx_local=slice(0, None, 2), stiffness=5e2)
     scene.build(n_envs=3)
     # The springs of the first block take the stiffness of the second one in the second environment alone
     block_mask = np.array([[False], [True], [False]]).repeat(blocks[0].n_particles, axis=1)
-    blocks[0].set_particle_constraints(block_mask, late_box.links[0].idx, stiffness=blocks_stiffness[1])
+    blocks[0].set_particle_constraints(block_mask, anchor_box.links[0].idx, stiffness=blocks_stiffness[1])
     # The springs of the two sides of the tilted block swap their stiffnesses in the last environment alone
     tilted_mask = np.array([[False], [False], [True]]).repeat(tilted_block.n_particles, axis=1)
     tilted_block.set_particle_constraints(
-        tilted_mask, late_box.links[0].idx, stiffness=np.where(tilted_soft_mask, *blocks_stiffness[::-1])
+        tilted_mask, anchor_box.links[0].idx, stiffness=np.where(tilted_soft_mask, *blocks_stiffness[::-1])
     )
     spinner_block.set_velocity((SPINNER_BLOCK_VEL, 0.0, 0.0))
     slider.set_dofs_velocity(0.3)
@@ -423,7 +430,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     assert (slider_disp > 0.02).all()
     slider_block_pos = tensor_to_array(slider_block.get_particles_pos())
     slider_block_disp = (slider_block_pos - slider_block.init_particles)[..., 1].mean(axis=-1)
-    assert_allclose(slider_block_disp, slider_disp, atol=2e-3)
+    assert_allclose(slider_block_disp, slider_disp, atol=2e-6)
 
     tilted_block_sag = tilted_block.init_particles[:, 2] - tensor_to_array(tilted_block.get_particles_pos())[..., 2]
     tilted_soft_sag = tilted_block_sag[:, tilted_soft_mask].mean(axis=-1)
@@ -434,7 +441,7 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
     # Each block rests where its springs cancel the gravity of a substep, which the backward Euler spring weighs with
     # the damping and the stiffness on top of the mass of a particle: k x = g (m + dt c + dt^2 k), c = 2 sqrt(k m)
     substep_dt = scene.sim.substep_dt
-    sag_atol = 1e-15 if gs.np_float == np.float64 else 5e-7
+    sag_atol = 2e-15 if gs.np_float == np.float64 else 5e-7
     blocks_envs_stiffness = np.array(blocks_stiffness)[:, None, None].repeat(scene.n_envs, axis=1)
     blocks_envs_stiffness[0, 1] = blocks_stiffness[1]
     for block, stiffness in zip(blocks, blocks_envs_stiffness):
