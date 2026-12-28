@@ -277,10 +277,9 @@ def _check_adjoint(
         for key, item in arrays_checked.items():
             value = values_start[key]
             direction = torch.randn(value.shape, dtype=value.dtype, generator=generator).to(value.device)
-            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions
-            # (excluding crb_quat, which sums child quaternions), sparse symmetric mass matrices, and non-empty MPM
-            # grid cells.
-            if item.name.endswith((".quat", ".quat_bw", ".cinr_quat", ".inertial_quat")):
+            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions,
+            # sparse symmetric mass matrices, and non-empty MPM grid cells.
+            if item.name.endswith((".quat", ".quat_bw", ".inertial_quat")):
                 direction = direction - (direction * value).sum(dim=-1, keepdim=True) * value
             elif item.name.endswith(".mass_mat"):
                 direction = 0.5 * (direction + direction.transpose(0, 1)) * (value.abs() > gs.EPS)

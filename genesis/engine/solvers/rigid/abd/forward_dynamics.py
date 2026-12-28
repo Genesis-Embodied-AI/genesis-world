@@ -27,6 +27,7 @@ from genesis.utils.data import eoa
 from .forward_kinematics import (
     LINK_SWEEP_PASS,
     func_forward_velocity_root,
+    func_link_force,
     func_sweep_links_by_level,
     func_update_acc_link,
     func_update_cartesian_space_root,
@@ -133,34 +134,7 @@ def func_crb_initialize(i_l: int, i_b: int, dyn_state: DynState, rigid_info: Rig
     if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
         dyn_state.links.crb_inertial[i_l, i_b] = dyn_state.links.cinr_inertial[i_l, i_b]
         dyn_state.links.crb_pos[i_l, i_b] = dyn_state.links.cinr_pos[i_l, i_b]
-        dyn_state.links.crb_quat[i_l, i_b] = dyn_state.links.cinr_quat[i_l, i_b]
         dyn_state.links.crb_mass[i_l, i_b] = dyn_state.links.cinr_mass[i_l, i_b]
-
-
-@qd.func
-def func_link_force(i_l: int, i_b: int, dyn_state: DynState):
-    """Return the angular and linear force of one link alone, from its inertia, velocity and bias acceleration plus the
-    forces applied, about the center of mass of its root."""
-    f1_ang, f1_vel = gu.inertial_mul(
-        dyn_state.links.cinr_pos[i_l, i_b],
-        dyn_state.links.cinr_inertial[i_l, i_b],
-        dyn_state.links.cinr_mass[i_l, i_b],
-        dyn_state.links.cdd_vel[i_l, i_b],
-        dyn_state.links.cdd_ang[i_l, i_b],
-    )
-    f2_ang, f2_vel = gu.inertial_mul(
-        dyn_state.links.cinr_pos[i_l, i_b],
-        dyn_state.links.cinr_inertial[i_l, i_b],
-        dyn_state.links.cinr_mass[i_l, i_b],
-        dyn_state.links.cd_vel[i_l, i_b],
-        dyn_state.links.cd_ang[i_l, i_b],
-    )
-    f3_ang, f3_vel = gu.motion_cross_force(
-        dyn_state.links.cd_ang[i_l, i_b], dyn_state.links.cd_vel[i_l, i_b], f2_ang, f2_vel
-    )
-    f_ang = f1_ang + f3_ang + dyn_state.links.cfrc_input_ang[i_l, i_b] + dyn_state.links.cfrc_external_ang[i_l, i_b]
-    f_vel = f1_vel + f3_vel + dyn_state.links.cfrc_input_vel[i_l, i_b] + dyn_state.links.cfrc_external_vel[i_l, i_b]
-    return f_ang, f_vel
 
 
 @qd.func
@@ -211,7 +185,6 @@ def func_crb_fold(
                 )
                 func_add_safe_backward(I_pl, dyn_state.links.crb_mass[i_l, i_b], dyn_state.links.crb_mass, is_backward)
                 func_add_safe_backward(I_pl, dyn_state.links.crb_pos[i_l, i_b], dyn_state.links.crb_pos, is_backward)
-                func_add_safe_backward(I_pl, dyn_state.links.crb_quat[i_l, i_b], dyn_state.links.crb_quat, is_backward)
                 if qd.static(fold_link_force):
                     func_add_safe_backward(
                         I_pl, dyn_state.links.cfrc_vel[i_l, i_b], dyn_state.links.cfrc_vel, is_backward
@@ -455,10 +428,12 @@ def func_compute_mass_matrix_and_link_force(
     per-index functions. The step advances every environment and takes this one: a selection reaches a kernel as an
     array argument, which has to be wrapped on every launch, and the step is launched twice per substep.
     """
-    qd.loop_config(name="crb_initialize", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
-        func_crb_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
-        func_link_force_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
+    # The level sweep starts each link from its own inertia and force itself
+    if qd.static(is_backward or not rigid_config.enable_level_sweep):
+        qd.loop_config(name="crb_initialize", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
+            func_crb_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
+            func_link_force_initialize(i_l, i_b, dyn_state, rigid_info, rigid_config)
 
     if qd.static(rigid_config.enable_tree_factor):
         qd.loop_config(name="tree_inertia", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)

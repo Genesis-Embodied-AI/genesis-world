@@ -309,11 +309,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # A *_bw array keeps what the backward pass reads and the forward pass overwrites
     cinr_inertial: qd.Tensor = field((float, (3, 3)), grad=True)
     cinr_pos: qd.Tensor = field((float, 3), grad=True)
-    cinr_quat: qd.Tensor = field((float, 4), grad=True)
     cinr_mass: qd.Tensor = field(float, grad=True)
     crb_inertial: qd.Tensor = field((float, (3, 3)), grad=True, labels=DYNAMICS)
     crb_pos: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    crb_quat: qd.Tensor = field((float, 4), grad=True, labels=DYNAMICS)
     crb_mass: qd.Tensor = field(float, grad=True, labels=DYNAMICS)
     cdd_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cdd_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
