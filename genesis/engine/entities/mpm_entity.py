@@ -115,7 +115,8 @@ class MPMEntity(ParticleEntity):
         method, 'RigidEntity.attach' included, since the nearest link is the one at the time of the call.
 
         The scene must use the legacy coupler. After the scene is built, 'set_particle_constraints' and
-        'remove_particle_constraints' change the attachment of some particles until the scene is reset.
+        'remove_particle_constraints' change the attachment of some particles until the scene is reset. The link no longer
+        carries the weight of the particles that 'set_particle_constraints' selects.
 
         Parameters
         ----------
@@ -128,8 +129,8 @@ class MPMEntity(ParticleEntity):
             The indices of the particles to attach, relative to this entity. Defaults to every particle.
         stiffness : float | array_like, optional
             The stiffness (N/m) of the spring holding each particle to its link, one value for all of them or one per
-            selected particle. A stiffer spring keeps the skin closer
-            to the link, a softer one lets it sway. Lower it if a heavy skin makes the robot unstable. Defaults to 2e2.
+            selected particle. A stiffer spring keeps the skin closer to the link, a softer one lets it sway. Lower it
+            if a heavy skin makes the robot unstable. Defaults to 2e2.
         """
         if not isinstance(parent_entity, gs.engine.entities.RigidEntity):
             gs.raise_exception(f"Particles attach to the links of a rigid entity, got {type(parent_entity).__name__}.")
