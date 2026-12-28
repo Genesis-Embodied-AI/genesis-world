@@ -27,6 +27,8 @@ tests/rigid/test_terrain.py
   s_171be664603271::t_59ab88152fca23 158,317
 examples/rigid/terrain_from_mesh.py
   s_171be664603271::t_7a1dbdcd724f01 40-42
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_cc6327894a525b::t_b6abea45eb07a6 46
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -39,6 +41,14 @@ examples/rigid/terrain_from_mesh.py
         "tool": "claude",
         "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
         "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_cc6327894a525b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0186bbe9-00e7-4d33-99cd-a14cc77007a5",
+        "model": "claude-opus-5-6"
       },
       "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
     }
