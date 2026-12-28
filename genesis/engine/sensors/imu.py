@@ -31,6 +31,7 @@ from .base_sensor import (
     SimpleSensorArray,
     Vec3FieldPipelineState,
     Vec3ImperfectionData,
+    sanitize_sensor_value,
     _StructuredTimeline,
     _uniform_or_tensor,
     _view_3d_contiguous,
@@ -349,6 +350,7 @@ class IMUSensorArray(OffsettableSensorArrayMixin, RigidSensorArrayMixin, SimpleS
         *,
         instrument: _INSTRUMENT,
     ) -> None:
+        cross_axis_coupling = sanitize_sensor_value(cross_axis_coupling, "cross-axis coupling")
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         alignment_fields = (self.imu_info.alignment_acc, self.imu_info.alignment_gyro, self.imu_info.alignment_mag)
         self._set_field(rot_matrix, alignment_fields[instrument], sensors_idx, envs_idx)

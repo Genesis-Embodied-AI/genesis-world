@@ -288,9 +288,9 @@ class DepthCameraPattern(RaycastPattern):
         Focal length in y direction in pixels, finite and positive. Computed from fov_vertical if None, or else equal
         to fx.
     cx : float | None
-        Principal point x coordinate in pixels. Defaults to image center if None.
+        Principal point x coordinate in pixels, finite. Defaults to image center if None.
     cy : float | None
-        Principal point y coordinate in pixels. Defaults to image center if None.
+        Principal point y coordinate in pixels, finite. Defaults to image center if None.
     fov_horizontal : float | None
         Horizontal field of view in degrees, in (0, 180). Sets fx, which must then be None. Defaults to 90.0 if no
         other intrinsic sets a focal length.
@@ -333,6 +333,12 @@ class DepthCameraPattern(RaycastPattern):
             if fov is not None and not 0.0 < fov < 180.0:
                 gs.raise_exception(
                     f"[{type(self).__name__}] Field of view must lie in (0, 180) degrees. Got: {fov_name}={fov}"
+                )
+
+        for center_name, center in (("cx", cx), ("cy", cy)):
+            if center is not None and not math.isfinite(center):
+                gs.raise_exception(
+                    f"[{type(self).__name__}] Principal point must be finite. Got: {center_name}={center}"
                 )
 
         if fx is None and fy is None and fov_horizontal is None and fov_vertical is None:

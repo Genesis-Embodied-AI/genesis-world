@@ -93,6 +93,17 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             far=100.0,
         )
     )
+    # The pose of a static camera given as a transform
+    raster_cam_static_offset_T = scene.add_sensor(
+        gs.sensors.RasterizerCameraOptions(
+            res=(64, 64),
+            offset_T=pos_lookat_up_to_T(
+                np.array((0.0, 3.0, 2.0)),
+                np.array((0.0, 0.0, 1.0)),
+                np.array((0.0, 0.0, 1.0)),
+            ),
+        )
+    )
     raster_cam1 = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(256, 256),
@@ -171,6 +182,9 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         if pose.ndim == 3:
             pose = pose[0]
         return pose.copy()
+
+    raster_cam_static_offset_T.read()
+    assert_allclose(_get_camera_world_T(raster_cam_static_offset_T), _get_camera_world_T(raster_cam1), tol=1e-5)
 
     # Debug cameras of one array share one StaticMeshBatch, with a translucent view frustum per camera posed where
     # each renders from and rays between its clipping planes matching fov and aspect ratio.

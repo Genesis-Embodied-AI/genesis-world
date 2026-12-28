@@ -265,10 +265,22 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     # A given focal length is kept, and a focal length set by nothing equals the other one
     depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fx=5.0)
     assert_allclose((depth_pattern.fx, depth_pattern.fy), 5.0, tol=gs.EPS)
-    depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), fov_vertical=90.0)
-    assert_allclose((depth_pattern.fx, depth_pattern.fy), 3.0, tol=gs.EPS)
+    for intrinsics, focal_lengths in (
+        (dict(), (4.0, 4.0)),
+        (dict(fov_horizontal=90.0), (4.0, 4.0)),
+        (dict(fov_vertical=90.0), (3.0, 3.0)),
+        (dict(fov_horizontal=90.0, fov_vertical=90.0), (4.0, 3.0)),
+        (dict(fx=5.0, fy=7.0), (5.0, 7.0)),
+        (dict(fx=5.0, fov_vertical=90.0), (5.0, 3.0)),
+    ):
+        depth_pattern = gs.sensors.raycaster.DepthCameraPattern(res=(8, 6), **intrinsics)
+        assert_allclose((depth_pattern.fx, depth_pattern.fy), focal_lengths, tol=gs.EPS)
     with pytest.raises(gs.GenesisException, match="fov_horizontal"):
         gs.sensors.raycaster.DepthCameraPattern(fx=5.0, fov_horizontal=90.0)
+    with pytest.raises(gs.GenesisException, match="fov_vertical"):
+        gs.sensors.raycaster.DepthCameraPattern(fy=5.0, fov_vertical=90.0)
+    with pytest.raises(gs.GenesisException, match="Principal point"):
+        gs.sensors.raycaster.DepthCameraPattern(cx=float("nan"))
     with pytest.raises(gs.GenesisException, match="finite and positive"):
         gs.sensors.raycaster.DepthCameraPattern(fx=0.0)
     with pytest.raises(gs.GenesisException, match="finite and positive"):
@@ -1006,13 +1018,22 @@ def test_pose_offsets(show_viewer, n_envs, tol):
 
     # Rotating by 60 degrees around X tilts the downward ray (hit distance doubles) while local points stay along -Z.
     cos30, sin30 = np.cos(np.deg2rad(30.0)), np.sin(np.deg2rad(30.0))
-    static_ray.set_quat_offset((cos30, sin30, 0.0, 0.0))
-    with pytest.raises(gs.GenesisException, match="quaternion offset"):
-        static_ray.set_quat_offset((0.0, 0.0, 0.0, 0.0))
-    scene.step()
-    static_data = static_ray.read()
-    assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
-    assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+    # The quaternion is normalized whatever the container it is given in.
+    static_quat = np.array((0.0, 0.0, sin30, cos30), dtype=gs.np_float)[::-1]
+    for scale, to_container in ((1.0, np.asarray), (3.0, tuple), (3.0, np.copy), (3.0, torch.tensor)):
+        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0))
+        static_ray.set_quat_offset(to_container(scale * static_quat if scale != 1.0 else static_quat))
+        scene.step()
+        static_data = static_ray.read()
+        assert_allclose(static_data.distances, 2.0 * expected_z, tol=tol)
+        assert_allclose(static_data.points, 2.0 * expected_pts, tol=tol)
+    for quat_offset in ((0.0, 0.0, 0.0, 0.0), torch.zeros((4,)), (float("nan"), 0.0, 0.0, 0.0), 1.0, (1.0,)):
+        with pytest.raises(gs.GenesisException, match="quaternion offset"):
+            static_ray.set_quat_offset(quat_offset)
+    if n_envs > 0:
+        static_ray.set_quat_offset((1.0, 0.0, 0.0, 0.0), envs_idx=1)
+        scene.step()
+        assert_allclose(static_ray.read().distances, np.array([[[2.0]], [[1.0]]]) * expected_z, tol=tol)
 
     # Compose the mount offset in the link frame (link * offset): rotating the link +90 deg around Z and the sensor +60
     # deg around the link's X tilts the downward ray along world -X (not +Y as offset * link would).

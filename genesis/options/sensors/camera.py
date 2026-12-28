@@ -38,14 +38,14 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         Camera position offset. If attached to a link, this is relative to the link frame.
         If not attached, this is relative to the world origin. Default is (3.5, 0.0, 1.5).
     lookat : array-like[float, float, float]
-        Point the camera looks at in world frame.
+        Point the camera looks at, in the same frame as pos. Default is (0, 0, 0).
     up : array-like[float, float, float]
         Up vector for camera orientation. Default is (0, 0, 1).
     fov : float
         Vertical field of view in degrees. Default is 60.0.
     offset_T : array-like, shape (4, 4), optional
-        4x4 transformation matrix specifying the camera's pose relative to the link it is attached to. On a camera
-        attached to a link, it takes priority over pos, lookat and up. A static camera ignores it. Default is None.
+        4x4 transformation matrix specifying the camera's pose relative to the link it is attached to, or to the world
+        origin for a static camera. It takes priority over pos, lookat and up. Default is None.
     """
 
     res: PositiveVec2IType = (512, 512)

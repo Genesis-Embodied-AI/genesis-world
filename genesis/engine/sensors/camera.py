@@ -193,13 +193,14 @@ class CameraSensorArray(
         self._sim.render_context.subscribe(self._visual_subscriber)
 
     def _init_pose_offsets(self) -> tuple[torch.Tensor, torch.Tensor]:
-        # A camera states its pose relative to its link with offset_T, or else with (pos, lookat, up), so that get_pos,
-        # get_quat, move_to_attach, and set_pos_offset / set_quat_offset share the offsets of the attachment info.
+        # A camera states its pose relative to its link (or the world if static) with offset_T, or else with (pos,
+        # lookat, up), so that get_pos, get_quat, move_to_attach, and set_pos_offset / set_quat_offset share the offsets
+        # of the attachment info.
         offsets_pos_list: list[torch.Tensor] = []
         offsets_quat_list: list[torch.Tensor] = []
         for sensor in self._sensors:
             options = sensor.options
-            if sensor.link is not None and options.offset_T is not None:
+            if options.offset_T is not None:
                 offset_T = torch.as_tensor(options.offset_T, dtype=gs.tc_float, device=gs.device)
                 offset_pos = offset_T[:3, 3]
                 offset_quat = T_to_quat(offset_T)

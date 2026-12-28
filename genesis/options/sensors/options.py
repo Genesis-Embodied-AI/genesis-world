@@ -9,10 +9,11 @@ import genesis as gs
 from genesis.typing import (
     FArrayType,
     Grid3DFloatType,
+    LaxNonNegativeVec3FType,
     LaxVec3FType,
+    NonNegativeFArrayType,
     NonNegativeFloat,
     NonNegativeInt,
-    OptionalIArrayType,
     PositiveFArrayType,
     PositiveFGridType,
     PositiveFloat,
@@ -24,6 +25,7 @@ from genesis.typing import (
     UnitVec3FArrayType,
     UnitVec3FGridType,
     UnitVec3FType,
+    ValidFloat,
     Vec2FType,
     Vec3FArrayType,
     Vec3FGridType,
@@ -143,15 +145,13 @@ class SensorOptions[SensorT: "Sensor"](Options):
     def model_post_init(self, context: Any) -> None:
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
-        if self.model_fields_set.intersection(("entity_idx", "link_idx_local")):
-            if isinstance(self, KinematicSensorOptionsMixin):
+        for name in ("entity_idx", "link_idx_local"):
+            if name in self.model_fields_set:
                 msg = (
-                    "'entity_idx' and 'link_idx_local' are deprecated. Add the sensor with 'entity.add_sensor(...)' "
-                    "or 'link.add_sensor(...)' instead."
+                    f"'{name}' is deprecated. Add the sensor with 'entity.add_sensor(...)', or with "
+                    "'link.add_sensor(...)' if it attaches to a link, instead."
                 )
-            else:
-                msg = "'entity_idx' is deprecated. Add the sensor with 'entity.add_sensor(...)' instead."
-            warn_once(type(self), msg)
+                warn_once(type(self), msg)
 
 
 class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -189,8 +189,7 @@ class OffsettableSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMix
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
     """
-    Options for sensors attached to one link of a RigidEntity, or static where the sensor allows it (e.g. contact,
-    contact force, IMU, tactile).
+    Options for sensors attached to one link of a RigidEntity, or static where the sensor allows it (e.g. IMU).
 
     Any sensor whose output depends on physics quantities (contact pairs, friction, inertial dynamics) belongs
     here.
@@ -247,10 +246,10 @@ class SimpleSensorOptions[SensorT: "Sensor"](SensorOptions[SensorT]):
         The standard deviation of the random walk, which acts as accumulated bias drift.
     """
 
-    resolution: FArrayType | float = 0.0
-    bias: FArrayType | float = 0.0
-    noise: FArrayType | float = 0.0
-    random_walk: FArrayType | float = 0.0
+    resolution: NonNegativeFArrayType | NonNegativeFloat = 0.0
+    bias: FArrayType | ValidFloat = 0.0
+    noise: NonNegativeFArrayType | NonNegativeFloat = 0.0
+    random_walk: NonNegativeFArrayType | NonNegativeFloat = 0.0
 
 
 class ProbeSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -392,7 +391,7 @@ class ContactForce(
         The scale factor for the debug force arrow. Defaults to 0.01.
     """
 
-    resolution: LaxVec3FType = 0.0
+    resolution: LaxNonNegativeVec3FType = 0.0
 
     min_force: LaxNonNegativeUnboundedVec3FType = 0.0
     max_force: LaxNonNegativeUnboundedVec3FType = np.inf
@@ -553,25 +552,25 @@ class IMU(OffsettableSensorOptionsMixin["IMUSensor"], RigidSensorOptionsMixin["I
     """
 
     # Accelerometer
-    acc_resolution: LaxVec3FType = 0.0
+    acc_resolution: LaxNonNegativeVec3FType = 0.0
     acc_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    acc_noise: LaxVec3FType = 0.0
+    acc_noise: LaxNonNegativeVec3FType = 0.0
     acc_bias: LaxVec3FType = 0.0
-    acc_random_walk: LaxVec3FType = 0.0
+    acc_random_walk: LaxNonNegativeVec3FType = 0.0
 
     # Gyroscope
-    gyro_resolution: LaxVec3FType = 0.0
+    gyro_resolution: LaxNonNegativeVec3FType = 0.0
     gyro_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    gyro_noise: LaxVec3FType = 0.0
+    gyro_noise: LaxNonNegativeVec3FType = 0.0
     gyro_bias: LaxVec3FType = 0.0
-    gyro_random_walk: LaxVec3FType = 0.0
+    gyro_random_walk: LaxNonNegativeVec3FType = 0.0
 
     # Magnetometer
-    mag_resolution: LaxVec3FType = 0.0
+    mag_resolution: LaxNonNegativeVec3FType = 0.0
     mag_cross_axis_coupling: CrossCouplingAxisType = 0.0
-    mag_noise: LaxVec3FType = 0.0
+    mag_noise: LaxNonNegativeVec3FType = 0.0
     mag_bias: LaxVec3FType = 0.0
-    mag_random_walk: LaxVec3FType = 0.0
+    mag_random_walk: LaxNonNegativeVec3FType = 0.0
     magnetic_field: LaxVec3FType = (0.0, 0.0, 0.5)
 
     debug_acc_color: UnitIntervalVec4Type = (1.0, 0.0, 0.0, 0.6)

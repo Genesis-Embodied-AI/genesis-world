@@ -447,6 +447,13 @@ def func_cast_rays(
         distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
+        # The slot of the ray among the points, -1 for a sensor returning none
+        i_pt = -1
+        if qd.static(has_any_points):
+            i_pt_start = raycaster_info.sensors_point_start[i_s]
+            if i_pt_start >= 0:
+                i_pt = i_pt_start + (i_ray - raycaster_info.sensors_ray_start[i_s])
+
         # A launch merging into the output of an earlier one keeps a hit only where it is closer. The first launch seeds
         # a missed slot with the range, which every hit lies strictly below, so that a miss never replaces a hit of
         # another launch whatever the `no_hit_value` of the sensor (it may lie below the range, e.g. 0 or -1).
@@ -456,9 +463,7 @@ def func_cast_rays(
         if is_written:
             raycaster_state.distances[i_ray, i_b] = distance
             if qd.static(has_any_points):
-                i_pt_start = raycaster_info.sensors_point_start[i_s]
-                if i_pt_start >= 0:
-                    i_pt = i_pt_start + (i_ray - raycaster_info.sensors_ray_start[i_s])
+                if i_pt >= 0:
                     hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
                     if raycaster_info.sensors_return_world_frame[i_s]:
                         hit_point = ray_start + distance * ray_dir
@@ -472,9 +477,7 @@ def func_cast_rays(
             if distance_best >= max_range or distance_best < raycaster_info.sensors_min_range[i_s]:
                 raycaster_state.distances[i_ray, i_b] = raycaster_info.sensors_no_hit_value[i_s]
                 if qd.static(has_any_points):
-                    i_pt_start = raycaster_info.sensors_point_start[i_s]
-                    if i_pt_start >= 0:
-                        i_pt = i_pt_start + (i_ray - raycaster_info.sensors_ray_start[i_s])
+                    if i_pt >= 0:
                         raycaster_state.points[i_pt, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
