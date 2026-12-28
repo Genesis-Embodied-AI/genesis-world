@@ -58,8 +58,8 @@ _N_CHANGES = len(_STATE_CHANGES)
 _ALL_CHANGES = tuple(range(_N_CHANGES))
 # The categories modifying the state, a command leaving what was derived from it as it is
 _MODIFIED_CHANGES = tuple(change for change in _ALL_CHANGES if change != StateChange.INPUT)
-# The categories a commit changes in every environment, every array of the state being written (see 'ChangeLog.commit')
-_COMMIT_CHANGES = frozenset((StateChange.GEOMETRY, StateChange.DYNAMICS))
+# The categories a commit may change, which hold the state a substep integrates (see 'ChangeLog.commit')
+_COMMIT_CHANGES = (StateChange.GEOMETRY, StateChange.DYNAMICS)
 
 # Only masks retained across steps need a limit. A commit drops the geometry and dynamics masks.
 _MAX_MASKS = 32
@@ -412,11 +412,7 @@ class _LogMark:
         masks: list[ItemsMask | IndexType] = []
         for change in changes:
             counters = log._counters[change]
-            if (
-                counters is None
-                or counters.all_clock > self.clock
-                or (change in _COMMIT_CHANGES and log._commit_clock > self.clock)
-            ):
+            if counters is None or counters.all_clock > self.clock or log._commit_versions[change] > self.clock:
                 return None
             masks += counters.masks[self.n_masks_by_change[change] :]
         return masks
@@ -736,7 +732,7 @@ class ChangeLog:
         self._versions = [0] * _N_CHANGES
         self._clock = 0
         self._commit_clock = 0
-        # The clock of the latest commit reported as a change of each category
+        # The clock of the latest commit that wrote the arrays of each category
         self._commit_versions = [0] * _N_CHANGES
         self._n_commits = 0
         # For a derived array only writes to its own sources count. A full write replaces earlier masks of
@@ -1437,17 +1433,16 @@ class ChangeLog:
         clock, versions = self._commit_mark.clock, self._versions
         return any([versions[change] > clock for change in changes or _MODIFIED_CHANGES])
 
-    def commit(self, is_geometry_modified: bool = True) -> None:
-        """Record that every array of the state was written and every derived one computed, in every environment.
+    def commit(self, changes: Collection[StateChange] = _COMMIT_CHANGES) -> None:
+        """Record what a substep wrote to the state, with every derived array computed, in every environment.
 
         The derived arrays are fresh from then on, until an array they are computed from is written. The trackers of
-        the geometry and of the dynamics report the commit as a change of every environment.
+        the categories written report the commit as a change of every environment.
 
         Parameters
         ----------
-        is_geometry_modified : bool, optional
-            Whether the geometry may differ from that of the previous commit. The trackers of the geometry leave the
-            commit out otherwise. Defaults to True.
+        changes : Collection[StateChange], optional
+            The categories of the state the substep wrote. Defaults to the geometry and the dynamics.
         """
         # One clock stands for all committed writes. No source or derived array needs to be visited at a substep.
         clock = self._clock
@@ -1455,9 +1450,8 @@ class ChangeLog:
         self._n_commits += 1
         self._source_writes.clear()
         self._commit_clock = self._clock
-        self._commit_versions[StateChange.DYNAMICS] = self._clock
-        if is_geometry_modified:
-            self._commit_versions[StateChange.GEOMETRY] = self._clock
+        for change in changes:
+            self._commit_versions[change] = self._clock
         # A commit preserves the result of the last invalidation pass (see 'refresh_states').
         if self._invalidations_applied_at == clock:
             self._invalidations_applied_at = self._clock

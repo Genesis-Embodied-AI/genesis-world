@@ -347,13 +347,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._planner: Planner | None = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
-        # Whether every link sleeps in every environment, as last known on the host (see 'substep')
-        self._is_at_rest = False
+        # How long the links have been left alone, and how many checks in a row found them all asleep (see 'substep')
         self._rest_tracker = None
-        self._n_awake_dofs_host = None
-        self._n_awake_dofs_event = None
         self._n_substeps_since_write = 0
-        self._awake_check_substep = 0
+        self._n_rest_checks_passed = 0
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
@@ -719,9 +716,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_state.links.is_hibernated,
                 follow_commits=False,
             )
-            is_cuda = gs.device.type == "cuda"
-            self._n_awake_dofs_host = torch.zeros((2, self.n_envs_), dtype=gs.tc_int, pin_memory=is_cuda)
-            self._n_awake_dofs_event = torch.cuda.Event() if is_cuda else None
         self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
         self._dynamic_constraints_tracker.pull()
 
@@ -1737,34 +1731,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._errno,
             )
 
-        # Nothing moves once every link sleeps, until a write from outside a substep or a coupling force wakes one. The
-        # count of awake dofs is copied to the host without waiting for the device on CUDA, since a wait costs more than
-        # the updates that the consumers of the geometry are spared. The number of substeps since the last write doubles
-        # from one check to the next, which leaves a scene that keeps moving with next to no check.
-        is_geometry_modified = True
+        # A substep writes no state once every link sleeps, until a write outside the substeps or a coupling force wakes
+        # one. Checking it waits for the device, so the number of substeps since the last write doubles from one check
+        # to the next. This leaves a scene that keeps moving with next to no check. A second check confirms the first at
+        # the next substep, which can still wake a link that its actuator pushes, or bring the pose of a link to the
+        # last integrated configuration under MuJoCo compatibility.
+        is_state_written = True
         if self._rest_tracker is not None and not is_coupled:
             if self._rest_tracker.is_modified():
                 self._rest_tracker.pull()
-                self._is_at_rest = False
                 self._n_substeps_since_write = 0
-                self._awake_check_substep = self.rigid_config.hibernation_min_steps
-            is_geometry_modified = not self._is_at_rest
-            if not self._is_at_rest:
-                # The links are at rest once they sleep at the end of two substeps in a row. After a single one, the
-                # next substep can still wake a link that its actuator pushes, which then stays awake for several ones,
-                # or bring the pose of a link to the last integrated configuration under MuJoCo compatibility.
-                i_copy = self._n_substeps_since_write - self._awake_check_substep
-                if 0 <= i_copy < 2:
-                    n_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None)
-                    is_async = self._n_awake_dofs_event is not None
-                    self._n_awake_dofs_host[i_copy].copy_(n_awake_dofs, non_blocking=is_async)
-                    if is_async:
-                        self._n_awake_dofs_event.record()
-                elif i_copy >= 2 and (self._n_awake_dofs_event is None or self._n_awake_dofs_event.query()):
-                    self._is_at_rest = not self._n_awake_dofs_host.any()
-                    self._awake_check_substep = 2 * self._n_substeps_since_write
-                self._n_substeps_since_write += 1
-        self.changelog.commit(is_geometry_modified)
+                self._n_rest_checks_passed = 0
+            is_state_written = self._n_rest_checks_passed < 2
+            if is_state_written:
+                n_substeps = self._n_substeps_since_write = self._n_substeps_since_write + 1
+                is_check_due = n_substeps > self.rigid_config.hibernation_min_steps and n_substeps.bit_count() == 1
+                if is_check_due or self._n_rest_checks_passed == 1:
+                    has_awake_dofs = qd_to_torch(self.rigid_info.n_awake_dofs, copy=None).any()
+                    self._n_rest_checks_passed = 0 if has_awake_dofs else self._n_rest_checks_passed + 1
+        self.changelog.commit((StateChange.GEOMETRY, StateChange.DYNAMICS) if is_state_written else ())
 
     def flush_external_wrenches(self, i_b_start: int = 0, n_envs: int | None = None):
         # The wrenches the other solvers summed exactly over this substep join the external wrench of the links

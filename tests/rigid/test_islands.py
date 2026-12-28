@@ -1287,7 +1287,7 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
     assert_equal(solver.island_state.n_islands, 2)
 
 
-def test_hibernation_geometry_change_tracking(show_viewer):
+def test_hibernation_state_change_tracking(show_viewer):
     BOX_SIZE = 0.1
     CAMERA_HEIGHT = 1.0
 
@@ -1324,16 +1324,17 @@ def test_hibernation_geometry_change_tracking(show_viewer):
     )
     scene.build(n_envs=2)
     solver = scene.rigid_solver
-    tracker = solver.changelog.track(StateChange.GEOMETRY)
+    changes = (StateChange.GEOMETRY, StateChange.DYNAMICS)
+    tracker = solver.changelog.track(*changes)
 
-    # A single awake environment counts as a change of the geometry, and the drawn poses never lag behind
+    # A step writes the state while a single environment is awake, and the drawn poses never lag behind
     for vel in (0.0, 0.5):
         box.set_dofs_velocity(vel, dofs_idx_local=0, envs_idx=1)
         for _ in range(70):
             tracker.pull()
             links_is_awake = qd_to_numpy(solver.dyn_state.links.is_hibernated, box.base_link.idx) == 0
             scene.step()
-            assert tracker.is_modified() or not links_is_awake.any()
+            assert all(tracker.is_modified(change) for change in changes) or not links_is_awake.any()
             camera.render()
             assert_equal(box.vgeoms[0].get_pos(), box.get_pos())
         assert not tracker.is_modified()
