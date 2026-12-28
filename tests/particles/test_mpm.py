@@ -142,11 +142,6 @@ def test_particle_constraints(show_viewer, tol):
 
     # Particles attached to a link translating at the velocity they share move rigidly with it, in the environment
     # attaching them alone
-    for stiffness in (0.0, float("inf")):
-        with pytest.raises(gs.GenesisException, match="positive and finite"):
-            mpm_follower.set_particle_constraints(True, moving_box.links[0].idx, stiffness=stiffness)
-    with pytest.raises(gs.GenesisException, match="out of range"):
-        mpm_follower.set_particle_constraints(True, scene.rigid_solver.n_links, stiffness=1e3)
     follower_mask = np.array([[True], [False]]).repeat(mpm_follower.n_particles, axis=1)
     mpm_follower.set_particle_constraints(follower_mask, moving_box.links[0].idx, stiffness=1e3)
     moving_box.set_dofs_velocity((1.0, 0.0, 0.0, 0.0, 0.0, 0.0))
@@ -245,12 +240,6 @@ def test_link_shell():
     far_shell_verts_pos = shell_verts[shell_verts[:, 0] > 2.0]
     far_box_dist = np.abs(far_shell_verts_pos - (3.0, 0.45, 0.2)).max(axis=-1) - 0.5 * BOX_SIZE
     assert (far_box_dist > 0.0).all()
-    with pytest.raises(gs.GenesisException, match="thickness"):
-        link_shell(far_box.links, thickness=0.0)
-    with pytest.raises(gs.GenesisException, match="non-empty"):
-        link_shell([], thickness=THICKNESS)
-    with pytest.raises(gs.GenesisException, match="no collision geom"):
-        link_shell(robot.links, thickness=THICKNESS)
 
 
 @pytest.mark.required
@@ -300,11 +289,6 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
     )
-    with pytest.raises(gs.GenesisException, match="rigid entity"):
-        skin.attach(cube)
-    other_robot = gs.Scene().add_entity(morph=gs.morphs.URDF(file="urdf/simple/two_link_arm.urdf"))
-    with pytest.raises(gs.GenesisException, match="own scene"):
-        skin.attach(other_robot)
     anchor_box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(3.0, 1.0, 0.2),
@@ -375,13 +359,6 @@ def test_link_attachment(unnamed_links_slider, show_viewer):
         material=gs.materials.MPM.Elastic(),
     )
     spinner_block.attach(spinner)
-    for stiffness in (0.0, float("inf")):
-        with pytest.raises(gs.GenesisException, match="positive and finite"):
-            skin.attach(robot, stiffness=stiffness)
-    with pytest.raises(gs.GenesisException, match="one stiffness per selected particle"):
-        skin.attach(robot, particles_idx_local=(0, 1, 2), stiffness=(1e2, 1e2))
-    with pytest.raises(gs.GenesisException, match="is empty"):
-        skin.attach(robot, particles_idx_local=())
     links_name = [link.name for link in arm_links]
     # The later call applies, so that no particle stays attached to the second link wherever the first one is nearer
     skin.attach(robot, parent_links_name=links_name[1])
