@@ -1803,8 +1803,16 @@ def neutral_self_collision_cases(asset_tmp_path):
 @pytest.fixture(scope="session")
 def urdf_reordered_sibling_joints():
     """Return canonical and sibling-reordered URDF XML strings representing the same articulated robot."""
-
-    def _build(joints_spec):
+    j_arm_a = ("j_arm_a", "revolute", "base", "arm_a", "0 -0.1 0.2", "0 1 0")
+    j_arm_b = ("j_arm_b", "revolute", "base", "arm_b", "0 0.1 0.2", "0 1 0")
+    j_socket = ("j_socket", "fixed", "arm_a", "socket", "0.2 0 0", None)
+    j_tool = ("j_tool", "fixed", "socket", "tool", "0.1 0 0", None)
+    j_camera = ("j_camera", "fixed", "arm_a", "camera", "0 0 0.15", None)
+    xmls = []
+    for joints_spec in (
+        (j_arm_a, j_arm_b, j_socket, j_tool, j_camera),
+        (j_arm_b, j_arm_a, j_camera, j_socket, j_tool),
+    ):
         robot = ET.Element("robot", name="reordered_siblings")
         for name, mass, inertia, col_size, vis_size, vis_pos in (
             ("base", "1.0", "0.01", "0.1 0.1 0.1", "0.1 0.1 0.1", "0 0 0"),
@@ -1831,17 +1839,8 @@ def urdf_reordered_sibling_joints():
             if axis is not None:
                 ET.SubElement(joint, "axis", xyz=axis)
                 ET.SubElement(joint, "limit", lower="-1", upper="1", effort="10", velocity="10")
-        return ET.tostring(robot, encoding="unicode")
-
-    j_arm_a = ("j_arm_a", "revolute", "base", "arm_a", "0 0 0.2", "0 0 1")
-    j_arm_b = ("j_arm_b", "revolute", "base", "arm_b", "0 0.3 0.2", "0 1 0")
-    j_socket = ("j_socket", "fixed", "arm_a", "socket", "0.2 0 0", None)
-    j_tool = ("j_tool", "fixed", "socket", "tool", "0.1 0 0", None)
-    j_camera = ("j_camera", "fixed", "arm_a", "camera", "0 0 0.1", None)
-    return (
-        _build((j_arm_a, j_arm_b, j_socket, j_tool, j_camera)),
-        _build((j_arm_b, j_arm_a, j_camera, j_socket, j_tool)),
-    )
+        xmls.append(ET.tostring(robot, encoding="unicode"))
+    return tuple(xmls)
 
 
 @pytest.fixture
