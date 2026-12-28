@@ -186,7 +186,7 @@ Genesis's development has been made possible thanks to these open-source project
 - [Ten Minute Physics](https://matthias-research.github.io/pages/tenMinutePhysics/index.html) and [PBF3D](https://github.com/WASD4959/PBF3D): Reference PBD solver implementations.
 - [MuJoCo](https://github.com/google-deepmind/mujoco): Reference for rigid body dynamics.
 - [libccd](https://github.com/danfis/libccd): Reference for collision detection.
-- [PyRender](https://github.com/mmatl/pyrender): Rasterization-based renderer.
+- [PyRender](https://github.com/mmatl/pyrender): Original OpenGL rasterizer that Genesis's rasterizer originally forked from before being rewritten in-house.
 - [LuisaCompute](https://github.com/LuisaGroup/LuisaCompute) and [LuisaRender](https://github.com/LuisaGroup/LuisaRender): Ray-tracing DSL.
 - [Madrona](https://github.com/shacklettbp/madrona) and [Madrona-mjx](https://github.com/shacklettbp/madrona_mjx): Batch renderer backend
 
