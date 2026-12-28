@@ -5,6 +5,7 @@ import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.misc import func_linear_to_lower_tri, func_list_item
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
+from genesis.utils.misc import get_gpu_block_shared_memory_bytes
 
 from . import linesearch, solver
 from .data import ConstraintState
@@ -946,6 +947,842 @@ def _kernel_solve_above_cap_graph(
         )
 
 
+# ======================================== Fused SMEM-resident Newton ================================================
+
+# Static ladder of DOF capacities served by the single-block SMEM-resident forward Newton kernel (see
+# _smem_fused_dofs_cap). Capping the per-block shared memory footprint at 32 KiB (or the active GPU's block limit,
+# whichever is smaller) keeps >= 3 resident warps/SM on 100 KiB SMs and fits 32 KiB Metal blocks uniformly across
+# precisions: up to 112 DOFs in fp32 (~28.6 KiB) and 80 DOFs in fp64 (~30.7 KiB). Above 32 KiB (128 DOFs fp32 /
+# 96 DOFs fp64), residency drops to 2 warps/SM and solve_decomposed overtakes the single-warp kernel.
+_SMEM_FUSED_DOFS_CAPS = (16, 32, 40, 48, 64, 80, 96, 112)
+_SMEM_FUSED_MAX_DOFS = _SMEM_FUSED_DOFS_CAPS[-1]
+_SMEM_FUSED_MAX_BYTES = 32 * 1024
+
+
+def _smem_fused_bytes(cap: int, enable_jacobi_equilibration: bool) -> int:
+    """Shared memory footprint (bytes) of kernel_solve_smem_fused for a given static DOF capacity."""
+    itemsize = 4 if gs.qd_float == qd.f32 else 8
+    n_vec = 8 if enable_jacobi_equilibration else 7
+    n_floats = cap * (cap + 1) // 2 + n_vec * cap + (0 if enable_jacobi_equilibration else 1)
+    # 6 flip indices + 32 active-row compaction slots (int32), plus 256 B alignment/driver margin.
+    return n_floats * itemsize + 38 * 4 + 256
+
+
+def _smem_fused_dofs_cap(constraint_state: ConstraintState, rigid_config) -> int | None:
+    """Return the static DOF capacity for kernel_solve_smem_fused if the scene qualifies, or None."""
+    if not (
+        rigid_config.backend != gs.cpu
+        and not rigid_config.requires_grad
+        and rigid_config.enable_cooperative_constraint_kernels
+        and rigid_config.solver_type == gs.constraint_solver.Newton
+        and rigid_config.is_single_island
+        and not rigid_config.enable_elliptic_friction
+        and not rigid_config.use_hibernation
+        and not rigid_config.sparse_solve
+        and not rigid_config.enable_tree_factor
+        and not rigid_config.has_per_env_solve_seed
+        and not rigid_config.enable_multiblock_island_factor
+    ):
+        return None
+    n_dofs = constraint_state.qacc.shape[0]
+    if not (0 < n_dofs <= _SMEM_FUSED_MAX_DOFS):
+        return None
+    smem_limit = min(get_gpu_block_shared_memory_bytes(), _SMEM_FUSED_MAX_BYTES)
+    for cap in _SMEM_FUSED_DOFS_CAPS:
+        if n_dofs <= cap:
+            if _smem_fused_bytes(cap, rigid_config.enable_jacobi_equilibration) <= smem_limit:
+                return cap
+            return None
+    return None
+
+
+@qd.func
+def _func_smem_col_base(j: int, n_dofs: int):
+    """Starting offset of column j in a column-major packed lower triangle of an n_dofs x n_dofs matrix."""
+    return j * n_dofs - (j * (j - 1)) // 2
+
+
+@qd.func
+def _func_smem_matvec_M(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    vec_in: qd.template(),
+    vec_out: qd.template(),
+    rigid_info: RigidInfo,
+):
+    """Compute vec_out = M @ vec_in in shared memory with coalesced mass_mat loads across the 32 lanes."""
+    BLOCK_DIM = qd.static(32)
+    i_d = tid
+    while i_d < n_dofs:
+        acc = gs.qd_float(0.0)
+        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+            acc = acc + rigid_info.mass_mat[i_d, j_d, i_b] * vec_in[j_d]
+        vec_out[i_d] = acc
+        i_d = i_d + BLOCK_DIM
+    qd.simt.block.sync()
+
+
+@qd.func
+def _func_smem_jaref_and_init_forces(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    ne: int,
+    nef: int,
+    n_rows: int,
+    vec: qd.template(),
+    constraint_state: ConstraintState,
+    compute_cost: qd.template(),
+):
+    """Compute Jaref = J @ vec - aref (1-lane-per-row sparse), update is_active and efc_force, and optionally cost."""
+    BLOCK_DIM = qd.static(32)
+    cost_rows = gs.qd_float(0.0)
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row = i_chunk_ * BLOCK_DIM + tid
+        if i_row < n_rows:
+            dot = gs.qd_float(0.0)
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                dot = dot + constraint_state.jac[i_row, i_d, i_b] * vec[i_d]
+            Jaref = dot - constraint_state.aref[i_row, i_b]
+            constraint_state.Jaref[i_row, i_b] = Jaref
+            is_active = gs.qd_bool(True)
+            floss_force = gs.qd_float(0.0)
+            if ne <= i_row and i_row < nef:
+                floss = constraint_state.efc_frictionloss[i_row, i_b]
+                bound = constraint_state.diag[i_row, i_b] * floss
+                is_neg = Jaref <= -bound
+                is_pos = Jaref >= bound
+                is_active = not (is_neg or is_pos)
+                floss_force = is_neg * floss + is_pos * -floss
+                if qd.static(compute_cost):
+                    cost_rows = (
+                        cost_rows
+                        + is_neg * floss * (-gs.qd_float(0.5) * bound - Jaref)
+                        + is_pos * floss * (-gs.qd_float(0.5) * bound + Jaref)
+                    )
+            elif nef <= i_row:
+                is_active = Jaref < 0.0
+            constraint_state.is_active[i_row, i_b] = is_active
+            constraint_state.efc_force[i_row, i_b] = floss_force + qd.select(
+                is_active, -Jaref * constraint_state.efc_D[i_row, i_b], gs.qd_float(0.0)
+            )
+            if qd.static(compute_cost):
+                cost_rows = cost_rows + qd.select(
+                    is_active,
+                    gs.qd_float(0.5) * Jaref * Jaref * constraint_state.efc_D[i_row, i_b],
+                    gs.qd_float(0.0),
+                )
+    qd.simt.block.sync()
+    if qd.static(compute_cost):
+        cost_rows = su.qd_block_sum(cost_rows)
+    return cost_rows
+
+
+@qd.func
+def _func_smem_qfrc_and_grad(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    n_rows: int,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+):
+    """Compute sh.qfrc = J^T @ efc_force (compacting non-zero rows) and sh.grad = sh.Ma - sh.qf_smooth - sh.qfrc."""
+    BLOCK_DIM = qd.static(32)
+    i_d = tid
+    while i_d < n_dofs:
+        sh.qfrc[i_d] = gs.qd_float(0.0)
+        i_d = i_d + BLOCK_DIM
+    qd.simt.block.sync()
+
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row_cand = i_chunk_ * BLOCK_DIM + tid
+        has_f = gs.qd_int(0)
+        if i_row_cand < n_rows and constraint_state.efc_force[i_row_cand, i_b] != 0.0:
+            has_f = gs.qd_int(1)
+        n_incl, n_nz = su.qd_block_scan(has_f)
+        if has_f != 0:
+            sh.act_rows[n_incl - 1] = i_row_cand
+        qd.simt.block.sync()
+        for i_nz in range(n_nz):
+            i_row = sh.act_rows[i_nz]
+            f = constraint_state.efc_force[i_row, i_b]
+            i_d = tid
+            while i_d < n_dofs:
+                sh.qfrc[i_d] = sh.qfrc[i_d] + constraint_state.jac[i_row, i_d, i_b] * f
+                i_d = i_d + BLOCK_DIM
+        qd.simt.block.sync()
+
+    i_d = tid
+    while i_d < n_dofs:
+        sh.grad[i_d] = sh.Ma[i_d] - sh.qf_smooth[i_d] - sh.qfrc[i_d]
+        i_d = i_d + BLOCK_DIM
+    qd.simt.block.sync()
+
+
+@qd.func
+def _func_smem_assemble_hessian(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    n_rows: int,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Assemble H = M + J_act^T D J_act into column-major packed sh.L, compacting active rows via qd_block_scan."""
+    BLOCK_DIM = qd.static(32)
+    for j in range(n_dofs):
+        col_base = _func_smem_col_base(j, n_dofs)
+        i = j + tid
+        while i < n_dofs:
+            sh.L[col_base + (i - j)] = rigid_info.mass_mat[i, j, i_b]
+            i = i + BLOCK_DIM
+    qd.simt.block.sync()
+
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row_cand = i_chunk_ * BLOCK_DIM + tid
+        is_act = gs.qd_int(0)
+        if i_row_cand < n_rows and constraint_state.is_active[i_row_cand, i_b] != 0:
+            is_act = gs.qd_int(1)
+        n_incl, n_act = su.qd_block_scan(is_act)
+        if is_act != 0:
+            sh.act_rows[n_incl - 1] = i_row_cand
+        qd.simt.block.sync()
+
+        for i_act in range(n_act):
+            i_row = sh.act_rows[i_act]
+            efc_D = constraint_state.efc_D[i_row, i_b]
+            i_d = tid
+            while i_d < n_dofs:
+                sh.tmp[i_d] = constraint_state.jac[i_row, i_d, i_b]
+                i_d = i_d + BLOCK_DIM
+            qd.simt.block.sync()
+            for j in range(n_dofs):
+                vj = sh.tmp[j] * efc_D
+                if vj != 0.0:
+                    col_base = _func_smem_col_base(j, n_dofs)
+                    i = j + tid
+                    while i < n_dofs:
+                        sh.L[col_base + (i - j)] = sh.L[col_base + (i - j)] + sh.tmp[i] * vj
+                        i = i + BLOCK_DIM
+            qd.simt.block.sync()
+
+    if qd.static(rigid_config.enable_jacobi_equilibration):
+        i_d = tid
+        while i_d < n_dofs:
+            col_base = _func_smem_col_base(i_d, n_dofs)
+            hess_diag = sh.L[col_base]
+            scale = gs.qd_float(1.0)
+            if hess_diag > 0.0:
+                scale = gs.qd_float(1.0) / qd.sqrt(hess_diag)
+            sh.jacobi[i_d] = scale
+            i_d = i_d + BLOCK_DIM
+        qd.simt.block.sync()
+        for j in range(n_dofs):
+            col_base = _func_smem_col_base(j, n_dofs)
+            scale_j = sh.jacobi[j]
+            i = j + tid
+            while i < n_dofs:
+                sh.L[col_base + (i - j)] = sh.L[col_base + (i - j)] * sh.jacobi[i] * scale_j
+                i = i + BLOCK_DIM
+        qd.simt.block.sync()
+
+
+@qd.func
+def _func_smem_cholesky_factor(
+    tid: int,
+    n_dofs: int,
+    diag_shift: float,
+    EPS: float,
+    sh: qd.template(),
+):
+    """Warp-parallel right-looking in-place Cholesky in column-major packed sh.L.
+
+    Returns whether any pivot cancelled below EPS * max(H_ii, EPS).
+    """
+    BLOCK_DIM = qd.static(32)
+    i_d = tid
+    while i_d < n_dofs:
+        col_base = _func_smem_col_base(i_d, n_dofs)
+        h_ii = sh.L[col_base]
+        if diag_shift > 0.0:
+            h_ii = h_ii * (gs.qd_float(1.0) + diag_shift)
+            sh.L[col_base] = h_ii
+        sh.tmp[i_d] = h_ii
+        i_d = i_d + BLOCK_DIM
+    qd.simt.block.sync()
+
+    is_indefinite = False
+    for k in range(n_dofs):
+        col_k = _func_smem_col_base(k, n_dofs)
+        pivot_sq = sh.L[col_k]
+        pivot_tol = EPS * qd.max(sh.tmp[k], EPS)
+        if not (pivot_sq > pivot_tol):
+            is_indefinite = True
+            if tid == 0:
+                sh.L[col_k] = gs.qd_float(0.0)
+            break
+        L_kk = qd.sqrt(pivot_sq)
+        inv_L_kk = gs.qd_float(1.0) / L_kk
+        if tid == 0:
+            sh.L[col_k] = L_kk
+        i = k + 1 + tid
+        while i < n_dofs:
+            sh.L[col_k + (i - k)] = sh.L[col_k + (i - k)] * inv_L_kk
+            i = i + BLOCK_DIM
+        qd.simt.block.sync()
+
+        for c in range(k + 1, n_dofs):
+            L_ck = sh.L[col_k + (c - k)]
+            if L_ck != 0.0:
+                col_c = _func_smem_col_base(c, n_dofs)
+                i = c + tid
+                while i < n_dofs:
+                    sh.L[col_c + (i - c)] = sh.L[col_c + (i - c)] - sh.L[col_k + (i - k)] * L_ck
+                    i = i + BLOCK_DIM
+        qd.simt.block.sync()
+    qd.simt.block.sync()
+    return is_indefinite
+
+
+@qd.func
+def _func_smem_assemble_and_factor(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    n_rows: int,
+    EPS: float,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Assemble and factor H in sh.L, retrying with a growing relative diagonal shift on pivot cancellation."""
+    MAX_RETRIES = qd.static(12)
+    diag_shift = gs.qd_float(0.0)
+    for _ in range(MAX_RETRIES):
+        _func_smem_assemble_hessian(i_b, tid, n_dofs, n_rows, sh, constraint_state, rigid_info, rigid_config)
+        if not _func_smem_cholesky_factor(tid, n_dofs, diag_shift, EPS, sh):
+            break
+        diag_shift = solver.func_next_cholesky_shift(diag_shift, n_dofs, EPS)
+    return diag_shift > 0.0
+
+
+@qd.func
+def _func_smem_rank1_update(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    i_row: int,
+    sign: float,
+    EPS: float,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_config: qd.template(),
+):
+    """Apply one warp-parallel rank-1 Cholesky update (sign=+1) or downdate (sign=-1) for row i_row in sh.L."""
+    BLOCK_DIM = qd.static(32)
+    efc_D_sqrt = qd.sqrt(constraint_state.efc_D[i_row, i_b])
+    i_d = tid
+    while i_d < n_dofs:
+        v = constraint_state.jac[i_row, i_d, i_b] * efc_D_sqrt
+        if qd.static(rigid_config.enable_jacobi_equilibration):
+            v = v * sh.jacobi[i_d]
+        sh.tmp[i_d] = v
+        i_d = i_d + BLOCK_DIM
+    qd.simt.block.sync()
+
+    is_degenerated = False
+    for k in range(n_dofs):
+        col_k = _func_smem_col_base(k, n_dofs)
+        L_kk = sh.L[col_k]
+        v_k = sh.tmp[k]
+        if qd.abs(v_k) > EPS * L_kk:
+            L_kk_sq = L_kk * L_kk
+            L_kk_new_sq = L_kk_sq + sign * v_k * v_k
+            if L_kk_new_sq < EPS * L_kk_sq:
+                is_degenerated = True
+                break
+            L_kk_new = qd.sqrt(L_kk_new_sq)
+            cos = L_kk_new / L_kk
+            cos_inv = gs.qd_float(1.0) / cos
+            sin = v_k / L_kk
+            if tid == 0:
+                sh.L[col_k] = L_kk_new
+            j = k + 1 + tid
+            while j < n_dofs:
+                idx = col_k + (j - k)
+                v_j = sh.tmp[j]
+                L_jk = (sh.L[idx] + sign * sin * v_j) * cos_inv
+                sh.L[idx] = L_jk
+                sh.tmp[j] = v_j * cos - sin * L_jk
+                j = j + BLOCK_DIM
+            qd.simt.block.sync()
+    qd.simt.block.sync()
+    return is_degenerated
+
+
+@qd.func
+def _func_smem_cholesky_solve(
+    tid: int,
+    n_dofs: int,
+    sh: qd.template(),
+    rigid_config: qd.template(),
+    n_dofs_per_lane: qd.template(),
+):
+    """Solve L @ L^T @ x = sh.grad in registers from column-major packed sh.L, writing Mgrad into sh.tmp."""
+    BLOCK_DIM = qd.static(32)
+    N_DOFS_PER_LANE = qd.static(n_dofs_per_lane)
+    x = qd.Vector.zero(gs.qd_float, N_DOFS_PER_LANE)
+    for c in qd.static(range(N_DOFS_PER_LANE)):
+        j = c * BLOCK_DIM + tid
+        if j < n_dofs:
+            val = sh.grad[j]
+            if qd.static(rigid_config.enable_jacobi_equilibration):
+                val = val * sh.jacobi[j]
+            x[c] = val
+
+    # Forward substitution L y = b (column-oriented, stride-1 along column k of sh.L)
+    for k in range(n_dofs):
+        col_k = _func_smem_col_base(k, n_dofs)
+        k_owner = k // BLOCK_DIM
+        x_owner = x[0]
+        for c in qd.static(range(1, N_DOFS_PER_LANE)):
+            if c == k_owner:
+                x_owner = x[c]
+        y_k = su.qd_block_shuffle(x_owner, k - k_owner * BLOCK_DIM) / sh.L[col_k]
+        for c in qd.static(range(N_DOFS_PER_LANE)):
+            j = c * BLOCK_DIM + tid
+            if j == k:
+                x[c] = y_k
+            elif j > k and j < n_dofs:
+                x[c] = x[c] - sh.L[col_k + (j - k)] * y_k
+
+    # Backward substitution L^T x = y (row-oriented along column k of sh.L)
+    for k_rev in range(n_dofs):
+        k = n_dofs - 1 - k_rev
+        col_k = _func_smem_col_base(k, n_dofs)
+        dot = gs.qd_float(0.0)
+        for c in qd.static(range(N_DOFS_PER_LANE)):
+            j = c * BLOCK_DIM + tid
+            if j > k and j < n_dofs:
+                dot = dot + sh.L[col_k + (j - k)] * x[c]
+        dot = su.qd_block_sum(dot)
+        k_owner = k // BLOCK_DIM
+        y_owner = x[0]
+        for c in qd.static(range(1, N_DOFS_PER_LANE)):
+            if c == k_owner:
+                y_owner = x[c]
+        x_k = (su.qd_block_shuffle(y_owner, k - k_owner * BLOCK_DIM) - dot) / sh.L[col_k]
+        for c in qd.static(range(N_DOFS_PER_LANE)):
+            if c * BLOCK_DIM + tid == k:
+                x[c] = x_k
+
+    for c in qd.static(range(N_DOFS_PER_LANE)):
+        j = c * BLOCK_DIM + tid
+        if j < n_dofs:
+            val = x[c]
+            if qd.static(rigid_config.enable_jacobi_equilibration):
+                val = val * sh.jacobi[j]
+            sh.tmp[j] = val
+    qd.simt.block.sync()
+
+
+@qd.func
+def _func_smem_mv_jv(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    n_rows: int,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+):
+    """Compute sh.tmp = M @ sh.search and constraint_state.jv = J @ sh.search."""
+    BLOCK_DIM = qd.static(32)
+    i_d = tid
+    while i_d < n_dofs:
+        mv = gs.qd_float(0.0)
+        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+            mv = mv + rigid_info.mass_mat[i_d, j_d, i_b] * sh.search[j_d]
+        sh.tmp[i_d] = mv
+        i_d = i_d + BLOCK_DIM
+
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row = i_chunk_ * BLOCK_DIM + tid
+        if i_row < n_rows:
+            dot = gs.qd_float(0.0)
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                dot = dot + constraint_state.jac[i_row, i_d, i_b] * sh.search[i_d]
+            constraint_state.jv[i_row, i_b] = dot
+    qd.simt.block.sync()
+
+
+@qd.func
+def _func_smem_linesearch(
+    i_b: int,
+    tid: int,
+    n_dofs: int,
+    ne: int,
+    nef: int,
+    n_rows: int,
+    inertia: float,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Single-island cooperative linesearch reading DOF vectors from SMEM (sh.tmp holds mv = M @ search)."""
+    BLOCK_DIM = qd.static(32)
+    sums_dofs = linesearch.func_dof_pt0_terms_zero()
+    i_d = tid
+    while i_d < n_dofs:
+        p = sh.search[i_d]
+        sums_dofs.search_sq = sums_dofs.search_sq + p * p
+        sums_dofs.grad_sq = sums_dofs.grad_sq + sh.grad[i_d] * sh.grad[i_d]
+        sums_dofs.linear = sums_dofs.linear + p * sh.Ma[i_d] - p * sh.qf_smooth[i_d]
+        sums_dofs.quad = sums_dofs.quad + gs.qd_float(0.5) * p * sh.tmp[i_d]
+        i_d = i_d + BLOCK_DIM
+    sums_rows, kink0 = linesearch.func_row_pt0_sums_by_class_per_env(
+        i_b, tid, BLOCK_DIM, ne, nef, nef, n_rows, constraint_state, rigid_config
+    )
+    for k in qd.static(("search_sq", "grad_sq", "linear", "quad")):
+        sums_dofs[k] = su.qd_block_sum(sums_dofs[k])
+    for k in qd.static(("eq_linear", "eq_quad", "linear", "quad")):
+        sums_rows[k] = su.qd_block_sum(sums_rows[k])
+
+    ls = linesearch.func_ls_state_empty()
+    linesearch.func_ls_state_init(ls, sums_dofs, sums_rows, inertia, kink0, rigid_info, rigid_config)
+    while ls.phase < 3:
+        sums_alphas, kinks = linesearch.func_row_alpha_sums_by_class_per_env(
+            i_b, tid, BLOCK_DIM, ls.n_alphas, ne, nef, nef, n_rows, ls.alphas, constraint_state, rigid_config
+        )
+        for k in qd.static(sums_alphas.keys):
+            for i in qd.static(range(3)):
+                if i < ls.n_alphas:
+                    sums_alphas[k][i] = su.qd_block_sum(sums_alphas[k][i])
+        linesearch.func_ls_state_advance(ls, sums_alphas, kinks, rigid_info)
+    return ls.alpha_accepted, ls.improvement
+
+
+@qd.func
+def _func_smem_update_forces_and_flips(
+    i_b: int,
+    tid: int,
+    ne: int,
+    nef: int,
+    n_rows: int,
+    sh: qd.template(),
+    constraint_state: ConstraintState,
+    max_rank1: qd.template(),
+):
+    """Update is_active and efc_force across all rows, compacting flipped row indices into sh.flips."""
+    BLOCK_DIM = qd.static(32)
+    n_flipped = 0
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row = i_chunk_ * BLOCK_DIM + tid
+        is_flipped = 0
+        if i_row < n_rows:
+            was_active = constraint_state.is_active[i_row, i_b] != 0
+            Jaref = constraint_state.Jaref[i_row, i_b]
+            new_active = gs.qd_bool(True)
+            floss_force = gs.qd_float(0.0)
+            if ne <= i_row and i_row < nef:
+                floss = constraint_state.efc_frictionloss[i_row, i_b]
+                bound = constraint_state.diag[i_row, i_b] * floss
+                is_neg = Jaref <= -bound
+                is_pos = Jaref >= bound
+                new_active = not (is_neg or is_pos)
+                floss_force = is_neg * floss + is_pos * -floss
+            elif nef <= i_row:
+                new_active = Jaref < 0.0
+            constraint_state.is_active[i_row, i_b] = new_active
+            constraint_state.efc_force[i_row, i_b] = floss_force + qd.select(
+                new_active, -Jaref * constraint_state.efc_D[i_row, i_b], gs.qd_float(0.0)
+            )
+            if qd.cast(new_active, gs.qd_int) != qd.cast(was_active, gs.qd_int):
+                is_flipped = 1
+        n_incl, n_chunk = su.qd_block_scan(is_flipped)
+        if is_flipped != 0:
+            slot = n_flipped + n_incl - 1
+            if slot < qd.static(max_rank1):
+                sh.flips[slot] = i_row
+        n_flipped = n_flipped + n_chunk
+    qd.simt.block.sync()
+    return n_flipped
+
+
+@qd.kernel(fastcache=True)
+def kernel_solve_smem_fused(
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+    max_dofs: qd.template(),
+):
+    """Single-launch SMEM-resident forward Newton solver for single-island scenes with n_dofs <= 112.
+
+    One 32-lane warp block owns one environment end-to-end (init, linesearch, active-set update, incremental rank-1 or
+    direct Cholesky factorization, triangular solve, and per-environment early exit), keeping the packed lower triangle
+    of L and all DOF vectors resident in shared memory and eliminating global nt_H round-trips and cross-iteration
+    kernel launch synchronization.
+    """
+    BLOCK_DIM = qd.static(32)
+    N_CAP = qd.static(int(max_dofs))
+    N_TRI = qd.static(int(max_dofs * (max_dofs + 1) // 2))
+    N_DOFS_PER_LANE = qd.static((N_CAP + BLOCK_DIM - 1) // BLOCK_DIM)
+    MAX_RANK1 = qd.static(6)
+
+    B = constraint_state.grad.shape[1]
+    n_dofs = constraint_state.qacc.shape[0]
+
+    qd.loop_config(name="solve_smem_fused", block_dim=BLOCK_DIM)
+    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
+        sh = qd.Struct(
+            L=qd.simt.block.SharedArray((N_TRI,), gs.qd_float),
+            qacc=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            Ma=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            grad=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            search=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            qf_smooth=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            qfrc=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            tmp=qd.simt.block.SharedArray((N_CAP,), gs.qd_float),
+            jacobi=qd.simt.block.SharedArray(
+                (qd.static(N_CAP if rigid_config.enable_jacobi_equilibration else 1),), gs.qd_float
+            ),
+            flips=qd.simt.block.SharedArray((MAX_RANK1,), gs.qd_int),
+            act_rows=qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int),
+        )
+
+        n_rows = constraint_state.n_rows[i_b]
+        if n_rows == 0:
+            if tid == 0:
+                constraint_state.is_improved[i_b] = False
+                constraint_state.island.is_improved[0, i_b] = False
+                constraint_state.island.row_slices.start[0, i_b] = 0
+                constraint_state.island.row_slices.n_items[0, i_b] = 0
+                constraint_state.island.row_slices.next_idx[0, i_b] = 0
+                constraint_state.island.is_factor_shifted[0, i_b] = False
+                if i_b == 0:
+                    constraint_state.n_solver_iters[()] = 0
+            i_d = tid
+            while i_d < n_dofs:
+                constraint_state.qacc[i_d, i_b] = dyn_state.dofs.acc_smooth[i_d, i_b]
+                constraint_state.qfrc_constraint[i_d, i_b] = gs.qd_float(0.0)
+                i_d = i_d + BLOCK_DIM
+        else:
+            EPS = rigid_info.EPS[None]
+            ne = constraint_state.n_rows_equality[i_b]
+            nef = ne + constraint_state.n_rows_frictionloss[i_b]
+            inertia = island_state.inertia[0, i_b]
+
+            # --- Phase 1: Init (replaces kernel_solve_init) ---
+            if tid == 0:
+                constraint_state.island.row_slices.start[0, i_b] = 0
+                constraint_state.island.row_slices.n_items[0, i_b] = n_rows
+                constraint_state.island.row_slices.next_idx[0, i_b] = n_rows
+            i_row = tid
+            while i_row < n_rows:
+                constraint_state.island.rows_idx[i_row, i_b] = i_row
+                constraint_state.island.rows_island_idx[i_row, i_b] = 0
+                i_row = i_row + BLOCK_DIM
+
+            i_d = tid
+            while i_d < n_dofs:
+                sh.qf_smooth[i_d] = dyn_state.dofs.qf_smooth[i_d, i_b]
+                i_d = i_d + BLOCK_DIM
+
+            if qd.static(rigid_config.enable_mujoco_compatibility):
+                # Evaluate acc_smooth, then qacc_ws, keeping whichever has lower initial cost.
+                i_d = tid
+                while i_d < n_dofs:
+                    sh.qacc[i_d] = dyn_state.dofs.acc_smooth[i_d, i_b]
+                    i_d = i_d + BLOCK_DIM
+                qd.simt.block.sync()
+                _func_smem_matvec_M(i_b, tid, n_dofs, sh.qacc, sh.Ma, rigid_info)
+                cost_smooth = _func_smem_jaref_and_init_forces(
+                    i_b, tid, n_dofs, ne, nef, n_rows, sh.qacc, constraint_state, compute_cost=True
+                )
+
+                i_d = tid
+                while i_d < n_dofs:
+                    sh.search[i_d] = constraint_state.qacc_ws[i_d, i_b]
+                    i_d = i_d + BLOCK_DIM
+                qd.simt.block.sync()
+                _func_smem_matvec_M(i_b, tid, n_dofs, sh.search, sh.tmp, rigid_info)
+                cost_ws_rows = _func_smem_jaref_and_init_forces(
+                    i_b, tid, n_dofs, ne, nef, n_rows, sh.search, constraint_state, compute_cost=True
+                )
+                cost_ws_gauss = gs.qd_float(0.0)
+                i_d = tid
+                while i_d < n_dofs:
+                    cost_ws_gauss = cost_ws_gauss + gs.qd_float(0.5) * (sh.tmp[i_d] - sh.qf_smooth[i_d]) * (
+                        sh.search[i_d] - sh.qacc[i_d]
+                    )
+                    i_d = i_d + BLOCK_DIM
+                cost_ws = su.qd_block_sum(cost_ws_gauss) + cost_ws_rows
+                if tid == 0:
+                    constraint_state.cost[i_b] = cost_smooth
+                    constraint_state.cost_ws[i_b] = cost_ws
+                if cost_ws < cost_smooth:
+                    i_d = tid
+                    while i_d < n_dofs:
+                        sh.qacc[i_d] = sh.search[i_d]
+                        sh.Ma[i_d] = sh.tmp[i_d]
+                        i_d = i_d + BLOCK_DIM
+                    qd.simt.block.sync()
+                else:
+                    _ = _func_smem_jaref_and_init_forces(
+                        i_b, tid, n_dofs, ne, nef, n_rows, sh.qacc, constraint_state, compute_cost=False
+                    )
+            else:
+                use_ws = constraint_state.is_warmstart[i_b] != 0
+                i_d = tid
+                while i_d < n_dofs:
+                    sh.qacc[i_d] = constraint_state.qacc_ws[i_d, i_b] if use_ws else dyn_state.dofs.acc_smooth[i_d, i_b]
+                    i_d = i_d + BLOCK_DIM
+                qd.simt.block.sync()
+                _func_smem_matvec_M(i_b, tid, n_dofs, sh.qacc, sh.Ma, rigid_info)
+                _ = _func_smem_jaref_and_init_forces(
+                    i_b, tid, n_dofs, ne, nef, n_rows, sh.qacc, constraint_state, compute_cost=False
+                )
+
+            _func_smem_qfrc_and_grad(i_b, tid, n_dofs, n_rows, sh, constraint_state)
+            is_factor_shifted = _func_smem_assemble_and_factor(
+                i_b, tid, n_dofs, n_rows, EPS, sh, constraint_state, rigid_info, rigid_config
+            )
+            _func_smem_cholesky_solve(tid, n_dofs, sh, rigid_config, N_DOFS_PER_LANE)
+
+            i_d = tid
+            while i_d < n_dofs:
+                sh.search[i_d] = -sh.tmp[i_d]
+                i_d = i_d + BLOCK_DIM
+            qd.simt.block.sync()
+
+            is_improved = True
+            if qd.static(not rigid_config.enable_mujoco_compatibility):
+                cert_terms = linesearch.func_dof_exit_terms_zero()
+                i_d = tid
+                while i_d < n_dofs:
+                    g_i = sh.grad[i_d]
+                    cert_terms.grad_sq = cert_terms.grad_sq + g_i * g_i
+                    cert_terms.descent = cert_terms.descent + g_i * sh.tmp[i_d]
+                    i_d = i_d + BLOCK_DIM
+                cert_terms.grad_sq = su.qd_block_sum(cert_terms.grad_sq)
+                cert_terms.descent = su.qd_block_sum(cert_terms.descent)
+                is_improved = not linesearch.func_certify_decision(cert_terms, inertia, rigid_info, rigid_config)
+
+            # --- Phase 2: Newton Iteration Loop (per-environment early exit) ---
+            iters_run = 0
+            ls_improvement_last = gs.qd_float(0.0)
+            has_ls_improvement = False
+            for i_iter in range(rigid_info.iterations[None]):
+                if not is_improved:
+                    break
+                iters_run = i_iter + 1
+
+                _func_smem_mv_jv(i_b, tid, n_dofs, n_rows, sh, constraint_state, rigid_info)
+                alpha, improvement = _func_smem_linesearch(
+                    i_b, tid, n_dofs, ne, nef, n_rows, inertia, sh, constraint_state, rigid_info, rigid_config
+                )
+                ls_improvement_last = improvement
+                has_ls_improvement = True
+
+                if qd.abs(alpha) < EPS:
+                    # Restore Mgrad = -search in sh.tmp before exiting (sh.tmp currently holds mv).
+                    i_d = tid
+                    while i_d < n_dofs:
+                        sh.tmp[i_d] = -sh.search[i_d]
+                        i_d = i_d + BLOCK_DIM
+                    qd.simt.block.sync()
+                    is_improved = False
+                    break
+
+                i_d = tid
+                while i_d < n_dofs:
+                    sh.qacc[i_d] = sh.qacc[i_d] + sh.search[i_d] * alpha
+                    sh.Ma[i_d] = sh.Ma[i_d] + sh.tmp[i_d] * alpha
+                    i_d = i_d + BLOCK_DIM
+                i_row = tid
+                while i_row < n_rows:
+                    constraint_state.Jaref[i_row, i_b] = (
+                        constraint_state.Jaref[i_row, i_b] + constraint_state.jv[i_row, i_b] * alpha
+                    )
+                    i_row = i_row + BLOCK_DIM
+                qd.simt.block.sync()
+
+                n_flipped = _func_smem_update_forces_and_flips(
+                    i_b, tid, ne, nef, n_rows, sh, constraint_state, MAX_RANK1
+                )
+                _func_smem_qfrc_and_grad(i_b, tid, n_dofs, n_rows, sh, constraint_state)
+
+                if n_flipped > 0:
+                    need_rebuild = (n_flipped > MAX_RANK1) or is_factor_shifted
+                    if not need_rebuild:
+                        for i_f in range(n_flipped):
+                            i_row_f = sh.flips[i_f]
+                            sign_f = (
+                                gs.qd_float(1.0) if constraint_state.is_active[i_row_f, i_b] != 0 else gs.qd_float(-1.0)
+                            )
+                            if _func_smem_rank1_update(
+                                i_b, tid, n_dofs, i_row_f, sign_f, EPS, sh, constraint_state, rigid_config
+                            ):
+                                need_rebuild = True
+                                break
+                    if need_rebuild:
+                        is_factor_shifted = _func_smem_assemble_and_factor(
+                            i_b, tid, n_dofs, n_rows, EPS, sh, constraint_state, rigid_info, rigid_config
+                        )
+
+                _func_smem_cholesky_solve(tid, n_dofs, sh, rigid_config, N_DOFS_PER_LANE)
+
+                exit_terms = linesearch.func_dof_exit_terms_zero()
+                i_d = tid
+                while i_d < n_dofs:
+                    g_i = sh.grad[i_d]
+                    exit_terms.grad_sq = exit_terms.grad_sq + g_i * g_i
+                    exit_terms.descent = exit_terms.descent + g_i * sh.tmp[i_d]
+                    i_d = i_d + BLOCK_DIM
+                exit_terms.grad_sq = su.qd_block_sum(exit_terms.grad_sq)
+                exit_terms.descent = su.qd_block_sum(exit_terms.descent)
+                is_improved, _cg_beta = linesearch.func_exit_decision(
+                    exit_terms, improvement, inertia, rigid_info, rigid_config
+                )
+                if is_improved:
+                    i_d = tid
+                    while i_d < n_dofs:
+                        sh.search[i_d] = -sh.tmp[i_d]
+                        i_d = i_d + BLOCK_DIM
+                    qd.simt.block.sync()
+
+            # --- Phase 3: Writeback (once at convergence) ---
+            i_d = tid
+            while i_d < n_dofs:
+                constraint_state.qacc[i_d, i_b] = sh.qacc[i_d]
+                constraint_state.Ma[i_d, i_b] = sh.Ma[i_d]
+                constraint_state.grad[i_d, i_b] = sh.grad[i_d]
+                constraint_state.Mgrad[i_d, i_b] = sh.tmp[i_d]
+                constraint_state.search[i_d, i_b] = sh.search[i_d]
+                constraint_state.qfrc_constraint[i_d, i_b] = sh.qfrc[i_d]
+                if qd.static(rigid_config.enable_jacobi_equilibration):
+                    constraint_state.nt_jacobi[i_d, i_b] = sh.jacobi[i_d]
+                i_d = i_d + BLOCK_DIM
+            if tid == 0:
+                constraint_state.is_improved[i_b] = is_improved
+                constraint_state.island.is_improved[0, i_b] = is_improved
+                constraint_state.island.is_factor_shifted[0, i_b] = is_factor_shifted
+                if has_ls_improvement:
+                    constraint_state.island.ls_improvement[0, i_b] = ls_improvement_last
+                if i_b == 0:
+                    constraint_state.n_solver_iters[()] = iters_run
+
+
 # ============================================== Solve body dispatch ================================================
 
 
@@ -1003,6 +1840,18 @@ def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_
     single island spanning every dof, except where the solve is seeded one env per thread (see has_per_env_solve_seed
     in rigid/data.py): the seed and every factor then run one env per thread.
     """
+    smem_cap = _smem_fused_dofs_cap(constraint_state, rigid_config)
+    if smem_cap is not None:
+        kernel_solve_smem_fused(
+            dyn_state,
+            island_state,
+            constraint_state,
+            rigid_info,
+            rigid_config,
+            smem_cap,
+        )
+        return
+
     if rigid_config.enable_multiblock_island_factor:
         _kernel_solve_init_above_cap_graph(
             constraint_state.above_cap_step_left,
