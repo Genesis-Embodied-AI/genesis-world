@@ -36,18 +36,17 @@ def func_copy_next_to_state(dyn_state: DynState, rigid_info: RigidInfo, rigid_co
         if not is_valid:
             errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_ACC_NAN
 
-    # The sizes are read in the loop ranges, since autodiff takes a top level made of loops alone
+    # FIXME: quadrants#1292 - qd.ndrange prevents demote_atomics from removing reverse-mode atomic_add; split into 2D
+    # struct-for loops over each target tensor so direct (i, b) accesses demote (~0.6 ms saved at B=4096).
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_dq, i_b in qd.ndrange(
-        qd.max(dyn_state.dofs.vel.shape[0], rigid_info.qpos.shape[0]),
-        errno.shape[0],
-        axes=qd.static(eoa(dyn_state.dofs.vel)),
-    ):
+    for i_d, i_b in dyn_state.dofs.vel:
         if (errno[i_b] & RIGID_ERROR_CODE.INVALID_ACC_NAN) == 0:
-            if i_dq < dyn_state.dofs.vel.shape[0]:
-                dyn_state.dofs.vel[i_dq, i_b] = dyn_state.dofs.vel_next[i_dq, i_b]
-            if i_dq < rigid_info.qpos.shape[0]:
-                rigid_info.qpos[i_dq, i_b] = rigid_info.qpos_next[i_dq, i_b]
+            dyn_state.dofs.vel[i_d, i_b] = dyn_state.dofs.vel_next[i_d, i_b]
+
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    for i_q, i_b in rigid_info.qpos:
+        if (errno[i_b] & RIGID_ERROR_CODE.INVALID_ACC_NAN) == 0:
+            rigid_info.qpos[i_q, i_b] = rigid_info.qpos_next[i_q, i_b]
 
 
 @qd.kernel(fastcache=True)

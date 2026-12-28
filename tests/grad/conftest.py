@@ -544,6 +544,14 @@ def grad_spherical():
 
 
 @pytest.fixture(scope="session")
+def grad_slide_ball(grad_spherical):
+    mjcf = ET.fromstring(grad_spherical)
+    body = mjcf.find("worldbody/body")
+    body.insert(0, ET.Element("joint", type="slide", axis="0 0 1"))
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
 def grad_free_with_revolute():
     mjcf = ET.Element("mujoco", model="free_with_child")
     worldbody = ET.SubElement(mjcf, "worldbody")

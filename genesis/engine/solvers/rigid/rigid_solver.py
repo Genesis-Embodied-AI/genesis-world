@@ -132,6 +132,7 @@ from .abd.forward_dynamics import (
     kernel_forward_dynamics_without_qacc,
     kernel_integrate,
     kernel_refresh_invweight_and_meaninertia,
+    kernel_torque_and_passive_force,
     kernel_update_acc,
     kernel_update_mass_mat,
     kernel_update_qacc_from_qvel_delta,
@@ -1367,6 +1368,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # A link comes after its parent
         dofs_link_idx = np.zeros(self.n_dofs_, dtype=gs.np_int)
+        dofs_joint_idx = np.zeros(self.n_dofs_, dtype=gs.np_int)
         links_last_dof_idx = np.full(self.n_links_, -1, dtype=gs.np_int)
         dofs_parent_idx = np.arange(-1, self.n_dofs_ - 1, dtype=gs.np_int)
         for link in self.links:
@@ -1376,7 +1378,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 dofs_link_idx[link.dof_start : link.dof_end] = link.idx
                 dofs_parent_idx[link.dof_start] = i_d_parent
                 links_last_dof_idx[link.idx] = link.dof_end - 1
+        for joint in self.joints:
+            if joint.n_dofs > 0:
+                dofs_joint_idx[joint.dof_start : joint.dof_end] = joint.idx
         self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
+        self.rigid_info.dofs_joint_idx.from_numpy(dofs_joint_idx)
         self.rigid_info.dofs_parent_idx.from_numpy(dofs_parent_idx)
 
     def _dispatch_heterogeneous_vgeoms(self):
@@ -1638,8 +1644,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_forward_kinematics_links_geoms(
                 envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-            kernel_forward_dynamics_without_qacc(
+            kernel_torque_and_passive_force(
                 self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False
+            )
+            kernel_forward_dynamics_without_qacc(
+                self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False
             )
             # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
             # its contacts (see reverse_detection in collider/collider.py).

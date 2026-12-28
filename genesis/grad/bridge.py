@@ -233,9 +233,20 @@ class RolloutGraph:
             self._is_running_operation = False
 
 
+class _CustomBackward(NamedTuple):
+    """A custom backward registered for a Quadrants kernel (see 'register_custom_backward')."""
+
+    call: Callable[..., None]
+    """Invoker forwarding the forward launch arguments to the backward by parameter name."""
+    kernel: QuadrantsCallable | None
+    """Underlying backward kernel when registered directly, whose compiled paths narrow liveness and snapshots."""
+    positions: tuple[int, ...]
+    """Forward argument positions matching the backward kernel's parameters, in order."""
+
+
 # The backward reversing the launches of a kernel, None for a kernel whose launches carry no gradient, by the Python
 # function of the kernel (see 'no_grad' and 'register_custom_backward')
-_KERNELS_BACKWARD: dict[Callable, Callable[..., None] | None] = {}
+_KERNELS_BACKWARD: dict[Callable, _CustomBackward | None] = {}
 # Argument overrides still use autodiff, including its collection of gradients for torch inputs.
 _REVERSE_ARGUMENTS: dict[Callable, dict[int, bool | int | float]] = {}
 
@@ -270,7 +281,11 @@ def register_custom_backward(backward: Callable[..., None]) -> Callable[[Callabl
             def backward_by_name(*args):
                 backward(**{name: args[i] for name, i in positions.items()})
 
-            _KERNELS_BACKWARD[target.fn] = backward_by_name
+            _KERNELS_BACKWARD[target.fn] = _CustomBackward(
+                call=backward_by_name,
+                kernel=backward if isinstance(backward, QuadrantsCallable) else None,
+                positions=tuple(positions.values()),
+            )
             return target
 
         signature = inspect.signature(target)
@@ -405,7 +420,10 @@ class LaunchRecorder:
             self._arrays_used_by_entry.clear()
             # An explicit None skips reversal. Only an unregistered kernel defaults to autodiff.
             if kernel.func in _KERNELS_BACKWARD:
-                entry = RecordedEntry(is_autodiff=False, backward=_KERNELS_BACKWARD[kernel.func], backward_args=args)
+                custom_bw = _KERNELS_BACKWARD[kernel.func]
+                entry = RecordedEntry(
+                    is_autodiff=False, backward=None if custom_bw is None else custom_bw.call, backward_args=args
+                )
             else:
                 entry = RecordedEntry(is_autodiff=True)
             self.entries.append(entry)
@@ -424,13 +442,19 @@ class LaunchRecorder:
             # Only save values the reversal can read. Restoring forward-only scratch can undo a kernel's
             # final clear and carry its partial sums into the next replay.
             reverse_paths = used_argument_paths
+            custom_bw = _KERNELS_BACKWARD.get(kernel.func)
             if entry.is_autodiff and kernel.func in _REVERSE_ARGUMENTS:
                 reverse_key = kernel.grad.ensure_compiled(*_get_reverse_args(kernel.func, args))
                 reverse_paths = kernel.grad.used_py_dataclass_parameters_by_key_enforcing.get(reverse_key)
+            elif custom_bw is not None and custom_bw.kernel is not None:
+                bw_kernel = custom_bw.kernel._primal
+                bw_args = tuple(args[i] for i in custom_bw.positions)
+                bw_key = bw_kernel.ensure_compiled(*bw_args)
+                reverse_paths = bw_kernel.used_py_dataclass_parameters_by_key_enforcing.get(bw_key)
             access = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None)
             paths_used, paths_written = access.paths_used, access.paths_written
-            # A custom backward may access differentiable arrays omitted from the forward compilation.
-            is_custom = kernel.func in _KERNELS_BACKWARD
+            # A Python-function custom backward has no single compiled kernel, so fall back to the forward AST paths.
+            is_custom_python = custom_bw is not None and custom_bw.kernel is None
             arrays_used, arrays_written, grad_arrays_used, grad_arrays_written = set(), [], set(), set()
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
@@ -447,7 +471,7 @@ class LaunchRecorder:
                             arrays_written.append(_WriteTarget(array_id, storage=array if view is None else view))
                         if array.has_grad() and (
                             used_in_reverse
-                            or (is_custom and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
+                            or (is_custom_python and any(path[:k] in paths_used for k in range(1, len(path) + 1)))
                         ):
                             grad_arrays_used.add(array_id)
                             if path in paths_written:

@@ -57,6 +57,7 @@ def test_external_wrench_application_point_grad(show_viewer, tol):
         "grad_revolute",
         "grad_prismatic",
         pytest.param("grad_spherical", marks=pytest.mark.required),
+        pytest.param("grad_slide_ball", marks=pytest.mark.required),
         pytest.param("grad_free_with_revolute", marks=pytest.mark.required),
         "grad_chain3",
         "grad_cartpole",
@@ -78,7 +79,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
     n_links = pair.entity_ana.n_links
 
     # Single-link joints read the entity pose; multi-link topologies read the per-link poses.
-    is_single_link = model_name in ("grad_free", "grad_revolute", "grad_prismatic", "grad_spherical")
+    is_single_link = model_name in ("grad_free", "grad_revolute", "grad_prismatic", "grad_spherical", "grad_slide_ball")
     # (setter, output, input_seed) per joint, plus the position and quaternion target seeds. Single-step
     # force->position is only checked on cartpole, where its sensitivity clears the finite-difference floor.
     checks_by_joint = {
@@ -91,6 +92,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
         "grad_revolute": ((("vel", "quat", 31), ("force", "quat", 32)), 21, 22),
         "grad_prismatic": ((("vel", "pos", 50),), 41, 0),
         "grad_spherical": ((("vel", "quat", 71), ("force", "quat", 72)), 61, 62),
+        "grad_slide_ball": ((("vel", "quat", 71), ("vel", "pos", 72)), 61, 62),
         "grad_free_with_revolute": (
             (("pos", "pos", 70), ("quat", "quat", 71), ("vel", "pos", 72), ("vel", "quat", 73)),
             61,
@@ -109,6 +111,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
         "grad_revolute": (1e-10, 5e-7),
         "grad_prismatic": (1e-10, 5e-6),
         "grad_spherical": (1e-10, 1e-6),
+        "grad_slide_ball": (1e-10, 5e-6),
         "grad_free_with_revolute": (2e-10, 5e-5),
         "grad_chain3": (1e-10, 1e-4),
         "grad_cartpole": (1e-10, 5e-5),

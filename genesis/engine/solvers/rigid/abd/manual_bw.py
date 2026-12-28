@@ -592,7 +592,7 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
     mass_mat is stored lower-triangular with the upper half implicit by symmetry, so each off-diagonal parameter
     combines the chain terms of both its (i, j) and (j, i) occurrences. The forward factored the dense mass_mat into
     mass_mat_L / mass_mat_D_inv already, so only mass_mat.grad is touched here; this kernel is the single place the
-    backward path populates it, and kernel_forward_dynamics_without_qacc.grad then reverses it into link poses.
+    backward path populates it, and kernel_manual_forward_dynamics_without_qacc_bw then reverses it into link poses.
 
     Like func_solve_mass_block, the triangular solves and the IFT outer product are restricted to the mass blocks of
     each kinematic tree (see dofs_mass_block_start in rigid/data.py): elimination never crosses a block, and
@@ -662,3 +662,241 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
                 rigid_info.mass_mat.grad[i_d, j_d, i_b] = rigid_info.mass_mat.grad[i_d, j_d, i_b] - (
                     force_contrib_i * acc_smooth_j + force_contrib_j * acc_smooth_i
                 )
+
+
+@qd.kernel(fastcache=True)
+def kernel_manual_forward_dynamics_without_qacc_bw(
+    dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+):
+    """Reverse the mass-matrix assembly and Newton-Euler force sweeps without atomics.
+
+    Reverses func_bias_force, func_mass_mat_add_diag, func_mass_mat_assemble_dof, func_mass_mat_force, func_crb_fold,
+    func_crb_initialize, func_link_force_initialize, and func_update_acc(update_cacc=False) in reverse order, consuming
+    and zeroing the gradients of each forward stage's outputs. No link sleeps in a differentiable scene.
+    """
+    # 1. Reverse func_bias_force
+    qd.loop_config(name="manual_fd_bw_bias", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.dofs.qf_bias))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        cfrc_ang = dyn_state.links.cfrc_ang[i_l, i_b]
+        cfrc_vel = dyn_state.links.cfrc_vel[i_l, i_b]
+        cfrc_ang_grad = qd.Vector.zero(gs.qd_float, 3)
+        cfrc_vel_grad = qd.Vector.zero(gs.qd_float, 3)
+        for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
+            force_grad = dyn_state.dofs.force.grad[i_d, i_b] + dyn_state.dofs.qf_smooth.grad[i_d, i_b]
+            dyn_state.dofs.qf_smooth.grad[i_d, i_b] = 0.0
+            dyn_state.dofs.force.grad[i_d, i_b] = 0.0
+            dyn_state.dofs.qf_passive.grad[i_d, i_b] = dyn_state.dofs.qf_passive.grad[i_d, i_b] + force_grad
+            dyn_state.dofs.qf_applied.grad[i_d, i_b] = dyn_state.dofs.qf_applied.grad[i_d, i_b] + force_grad
+            bias_grad = dyn_state.dofs.qf_bias.grad[i_d, i_b] - force_grad
+            dyn_state.dofs.qf_bias.grad[i_d, i_b] = 0.0
+            dyn_state.dofs.cdof_ang.grad[i_d, i_b] = dyn_state.dofs.cdof_ang.grad[i_d, i_b] + bias_grad * cfrc_ang
+            dyn_state.dofs.cdof_vel.grad[i_d, i_b] = dyn_state.dofs.cdof_vel.grad[i_d, i_b] + bias_grad * cfrc_vel
+            cfrc_ang_grad = cfrc_ang_grad + bias_grad * dyn_state.dofs.cdof_ang[i_d, i_b]
+            cfrc_vel_grad = cfrc_vel_grad + bias_grad * dyn_state.dofs.cdof_vel[i_d, i_b]
+        dyn_state.links.cfrc_ang.grad[i_l, i_b] = dyn_state.links.cfrc_ang.grad[i_l, i_b] + cfrc_ang_grad
+        dyn_state.links.cfrc_vel.grad[i_l, i_b] = dyn_state.links.cfrc_vel.grad[i_l, i_b] + cfrc_vel_grad
+
+    # 2a. Reverse func_mass_mat_assemble_dof into f_{ang,vel}.grad[i_d]
+    qd.loop_config(name="manual_fd_bw_mm_f", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_d, i_b in qd.ndrange(*dyn_state.dofs.f_ang.shape, axes=qd.static(eoa(dyn_state.dofs.f_ang))):
+        f_ang_grad = qd.Vector.zero(gs.qd_float, 3)
+        f_vel_grad = qd.Vector.zero(gs.qd_float, 3)
+        j_d_start = rigid_info.dofs_mass_block_start[i_d]
+        j_d_end = qd.min(i_d + 1, rigid_info.dofs_mass_block_end[i_d])
+        for j_d in range(j_d_start, j_d_end):
+            mask = rigid_info.mass_parent_mask[i_d, j_d]
+            if mask > 0.5:
+                mass_mat_grad = rigid_info.mass_mat.grad[i_d, j_d, i_b]
+                if j_d != i_d:
+                    mass_mat_grad = mass_mat_grad + rigid_info.mass_mat.grad[j_d, i_d, i_b]
+                mass_mat_grad = mass_mat_grad * mask
+                f_ang_grad = f_ang_grad + mass_mat_grad * dyn_state.dofs.cdof_ang[j_d, i_b]
+                f_vel_grad = f_vel_grad + mass_mat_grad * dyn_state.dofs.cdof_vel[j_d, i_b]
+        dyn_state.dofs.f_ang.grad[i_d, i_b] = dyn_state.dofs.f_ang.grad[i_d, i_b] + f_ang_grad
+        dyn_state.dofs.f_vel.grad[i_d, i_b] = dyn_state.dofs.f_vel.grad[i_d, i_b] + f_vel_grad
+
+    # 2b. Reverse mass_mat diagonal and assembly into cdof_{ang,vel}.grad[j_d] and clear mass_mat.grad
+    qd.loop_config(name="manual_fd_bw_mm_cdof", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for j_d, i_b in qd.ndrange(*dyn_state.dofs.f_ang.shape, axes=qd.static(eoa(dyn_state.dofs.f_ang))):
+        if qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast):
+            dyn_state.dofs.damping_implicit.grad[j_d, i_b] = (
+                dyn_state.dofs.damping_implicit.grad[j_d, i_b]
+                + rigid_info.mass_mat.grad[j_d, j_d, i_b] * rigid_info.substep_dt[None]
+            )
+        cdof_ang_grad = qd.Vector.zero(gs.qd_float, 3)
+        cdof_vel_grad = qd.Vector.zero(gs.qd_float, 3)
+        i_d_end = rigid_info.dofs_mass_block_end[j_d]
+        for i_d in range(j_d, i_d_end):
+            mask = rigid_info.mass_parent_mask[i_d, j_d]
+            if mask > 0.5:
+                mass_mat_grad = rigid_info.mass_mat.grad[i_d, j_d, i_b]
+                if i_d != j_d:
+                    mass_mat_grad = mass_mat_grad + rigid_info.mass_mat.grad[j_d, i_d, i_b]
+                mass_mat_grad = mass_mat_grad * mask
+                cdof_ang_grad = cdof_ang_grad + mass_mat_grad * dyn_state.dofs.f_ang[i_d, i_b]
+                cdof_vel_grad = cdof_vel_grad + mass_mat_grad * dyn_state.dofs.f_vel[i_d, i_b]
+            rigid_info.mass_mat.grad[i_d, j_d, i_b] = 0.0
+            if i_d != j_d:
+                rigid_info.mass_mat.grad[j_d, i_d, i_b] = 0.0
+        dyn_state.dofs.cdof_ang.grad[j_d, i_b] = dyn_state.dofs.cdof_ang.grad[j_d, i_b] + cdof_ang_grad
+        dyn_state.dofs.cdof_vel.grad[j_d, i_b] = dyn_state.dofs.cdof_vel.grad[j_d, i_b] + cdof_vel_grad
+
+    # 3. Reverse func_mass_mat_force
+    qd.loop_config(name="manual_fd_bw_mm_force", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        crb_pos = dyn_state.links.crb_pos[i_l, i_b]
+        crb_inertial = dyn_state.links.crb_inertial[i_l, i_b]
+        crb_mass = dyn_state.links.crb_mass[i_l, i_b]
+        crb_pos_grad = qd.Vector.zero(gs.qd_float, 3)
+        crb_inertial_grad = qd.Matrix.zero(gs.qd_float, 3, 3)
+        crb_mass_grad = gs.qd_float(0.0)
+        for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
+            f_ang_grad = dyn_state.dofs.f_ang.grad[i_d, i_b]
+            f_vel_grad = dyn_state.dofs.f_vel.grad[i_d, i_b]
+            dyn_state.dofs.f_ang.grad[i_d, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            dyn_state.dofs.f_vel.grad[i_d, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            pos_grad, inertial_grad, mass_grad, cdof_vel_grad, cdof_ang_grad = gu.inertial_mul_grad(
+                crb_pos,
+                crb_inertial,
+                crb_mass,
+                dyn_state.dofs.cdof_vel[i_d, i_b],
+                dyn_state.dofs.cdof_ang[i_d, i_b],
+                f_ang_grad,
+                f_vel_grad,
+            )
+            crb_pos_grad = crb_pos_grad + pos_grad
+            crb_inertial_grad = crb_inertial_grad + inertial_grad
+            crb_mass_grad = crb_mass_grad + mass_grad
+            dyn_state.dofs.cdof_vel.grad[i_d, i_b] = dyn_state.dofs.cdof_vel.grad[i_d, i_b] + cdof_vel_grad
+            dyn_state.dofs.cdof_ang.grad[i_d, i_b] = dyn_state.dofs.cdof_ang.grad[i_d, i_b] + cdof_ang_grad
+        dyn_state.links.crb_pos.grad[i_l, i_b] = dyn_state.links.crb_pos.grad[i_l, i_b] + crb_pos_grad
+        dyn_state.links.crb_inertial.grad[i_l, i_b] = dyn_state.links.crb_inertial.grad[i_l, i_b] + crb_inertial_grad
+        dyn_state.links.crb_mass.grad[i_l, i_b] = dyn_state.links.crb_mass.grad[i_l, i_b] + crb_mass_grad
+
+    # 4. Reverse func_crb_fold root-to-leaf per root. A root attached to a fixed link of another root skips the
+    # cross-root parent whose static link carries no dofs, avoiding concurrent reads across roots.
+    qd.loop_config(name="manual_fd_bw_crb_fold", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_r, i_b in qd.ndrange(
+        rigid_info.roots_link_idx.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.links.pos))
+    ):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l in range(i_rl, i_l_end):
+            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+            i_pl = dyn_info.links.parent_idx[I_l]
+            if dyn_info.links.root_idx[I_l] == i_rl and i_pl != -1 and i_l != i_rl:
+                dyn_state.links.crb_inertial.grad[i_l, i_b] = (
+                    dyn_state.links.crb_inertial.grad[i_l, i_b] + dyn_state.links.crb_inertial.grad[i_pl, i_b]
+                )
+                dyn_state.links.crb_mass.grad[i_l, i_b] = (
+                    dyn_state.links.crb_mass.grad[i_l, i_b] + dyn_state.links.crb_mass.grad[i_pl, i_b]
+                )
+                dyn_state.links.crb_pos.grad[i_l, i_b] = (
+                    dyn_state.links.crb_pos.grad[i_l, i_b] + dyn_state.links.crb_pos.grad[i_pl, i_b]
+                )
+                dyn_state.links.crb_quat.grad[i_l, i_b] = (
+                    dyn_state.links.crb_quat.grad[i_l, i_b] + dyn_state.links.crb_quat.grad[i_pl, i_b]
+                )
+                dyn_state.links.cfrc_vel.grad[i_l, i_b] = (
+                    dyn_state.links.cfrc_vel.grad[i_l, i_b] + dyn_state.links.cfrc_vel.grad[i_pl, i_b]
+                )
+                dyn_state.links.cfrc_ang.grad[i_l, i_b] = (
+                    dyn_state.links.cfrc_ang.grad[i_l, i_b] + dyn_state.links.cfrc_ang.grad[i_pl, i_b]
+                )
+
+    # 5. Reverse func_crb_initialize and func_link_force_initialize
+    qd.loop_config(name="manual_fd_bw_crb_init", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.pos))):
+        cinr_inertial_grad = dyn_state.links.crb_inertial.grad[i_l, i_b]
+        cinr_pos_grad = dyn_state.links.crb_pos.grad[i_l, i_b]
+        cinr_quat_grad = dyn_state.links.crb_quat.grad[i_l, i_b]
+        cinr_mass_grad = dyn_state.links.crb_mass.grad[i_l, i_b]
+        dyn_state.links.crb_inertial.grad[i_l, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+        dyn_state.links.crb_pos.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        dyn_state.links.crb_quat.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 4)
+        dyn_state.links.crb_mass.grad[i_l, i_b] = 0.0
+
+        cfrc_vel_grad = dyn_state.links.cfrc_vel.grad[i_l, i_b]
+        cfrc_ang_grad = dyn_state.links.cfrc_ang.grad[i_l, i_b]
+        dyn_state.links.cfrc_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        dyn_state.links.cfrc_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        dyn_state.links.cfrc_input_vel.grad[i_l, i_b] = dyn_state.links.cfrc_input_vel.grad[i_l, i_b] + cfrc_vel_grad
+        dyn_state.links.cfrc_input_ang.grad[i_l, i_b] = dyn_state.links.cfrc_input_ang.grad[i_l, i_b] + cfrc_ang_grad
+        dyn_state.links.cfrc_external_vel.grad[i_l, i_b] = (
+            dyn_state.links.cfrc_external_vel.grad[i_l, i_b] + cfrc_vel_grad
+        )
+        dyn_state.links.cfrc_external_ang.grad[i_l, i_b] = (
+            dyn_state.links.cfrc_external_ang.grad[i_l, i_b] + cfrc_ang_grad
+        )
+
+        cinr_pos = dyn_state.links.cinr_pos[i_l, i_b]
+        cinr_inertial = dyn_state.links.cinr_inertial[i_l, i_b]
+        cinr_mass = dyn_state.links.cinr_mass[i_l, i_b]
+        cd_vel = dyn_state.links.cd_vel[i_l, i_b]
+        cd_ang = dyn_state.links.cd_ang[i_l, i_b]
+        cdd_vel = dyn_state.links.cdd_vel[i_l, i_b]
+        cdd_ang = dyn_state.links.cdd_ang[i_l, i_b]
+
+        f2_ang, f2_vel = gu.inertial_mul(cinr_pos, cinr_inertial, cinr_mass, cd_vel, cd_ang)
+        cd_ang_grad, cd_vel_grad, f2_ang_grad, f2_vel_grad = gu.motion_cross_force_grad(
+            cd_ang, cd_vel, f2_ang, f2_vel, cfrc_ang_grad, cfrc_vel_grad
+        )
+
+        pos_grad2, inertial_grad2, mass_grad2, vel_grad2, ang_grad2 = gu.inertial_mul_grad(
+            cinr_pos, cinr_inertial, cinr_mass, cd_vel, cd_ang, f2_ang_grad, f2_vel_grad
+        )
+        pos_grad1, inertial_grad1, mass_grad1, cdd_vel_grad, cdd_ang_grad = gu.inertial_mul_grad(
+            cinr_pos, cinr_inertial, cinr_mass, cdd_vel, cdd_ang, cfrc_ang_grad, cfrc_vel_grad
+        )
+
+        dyn_state.links.cinr_inertial.grad[i_l, i_b] = (
+            dyn_state.links.cinr_inertial.grad[i_l, i_b] + cinr_inertial_grad + inertial_grad1 + inertial_grad2
+        )
+        dyn_state.links.cinr_pos.grad[i_l, i_b] = (
+            dyn_state.links.cinr_pos.grad[i_l, i_b] + cinr_pos_grad + pos_grad1 + pos_grad2
+        )
+        dyn_state.links.cinr_quat.grad[i_l, i_b] = dyn_state.links.cinr_quat.grad[i_l, i_b] + cinr_quat_grad
+        dyn_state.links.cinr_mass.grad[i_l, i_b] = (
+            dyn_state.links.cinr_mass.grad[i_l, i_b] + cinr_mass_grad + mass_grad1 + mass_grad2
+        )
+        dyn_state.links.cd_vel.grad[i_l, i_b] = dyn_state.links.cd_vel.grad[i_l, i_b] + cd_vel_grad + vel_grad2
+        dyn_state.links.cd_ang.grad[i_l, i_b] = dyn_state.links.cd_ang.grad[i_l, i_b] + cd_ang_grad + ang_grad2
+        dyn_state.links.cdd_vel.grad[i_l, i_b] = dyn_state.links.cdd_vel.grad[i_l, i_b] + cdd_vel_grad
+        dyn_state.links.cdd_ang.grad[i_l, i_b] = dyn_state.links.cdd_ang.grad[i_l, i_b] + cdd_ang_grad
+
+    # 6. Reverse func_update_acc(update_cacc=False) leaf-to-root per root
+    qd.loop_config(name="manual_fd_bw_acc", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
+    for i_r, i_b in qd.ndrange(
+        rigid_info.roots_link_idx.shape[0],
+        dyn_state.dofs.ctrl_mode.shape[1],
+        axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
+    ):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l_ in range(i_l_end - i_rl):
+            i_l = i_l_end - 1 - i_l_
+            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+            if dyn_info.links.root_idx[I_l] == i_rl:
+                cdd_vel_grad = dyn_state.links.cdd_vel.grad[i_l, i_b]
+                cdd_ang_grad = dyn_state.links.cdd_ang.grad[i_l, i_b]
+                dyn_state.links.cdd_vel.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                dyn_state.links.cdd_ang.grad[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
+                    dof_vel = dyn_state.dofs.vel[i_d, i_b]
+                    dyn_state.dofs.cdofd_vel.grad[i_d, i_b] = (
+                        dyn_state.dofs.cdofd_vel.grad[i_d, i_b] + cdd_vel_grad * dof_vel
+                    )
+                    dyn_state.dofs.cdofd_ang.grad[i_d, i_b] = (
+                        dyn_state.dofs.cdofd_ang.grad[i_d, i_b] + cdd_ang_grad * dof_vel
+                    )
+                    dyn_state.dofs.vel.grad[i_d, i_b] = (
+                        dyn_state.dofs.vel.grad[i_d, i_b]
+                        + dyn_state.dofs.cdofd_vel[i_d, i_b].dot(cdd_vel_grad)
+                        + dyn_state.dofs.cdofd_ang[i_d, i_b].dot(cdd_ang_grad)
+                    )
+                i_pl = dyn_info.links.parent_idx[I_l]
+                if i_pl != -1 and dyn_info.links.root_idx[I_l] != i_l:
+                    dyn_state.links.cdd_vel.grad[i_pl, i_b] = dyn_state.links.cdd_vel.grad[i_pl, i_b] + cdd_vel_grad
+                    dyn_state.links.cdd_ang.grad[i_pl, i_b] = dyn_state.links.cdd_ang.grad[i_pl, i_b] + cdd_ang_grad
