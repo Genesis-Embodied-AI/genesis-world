@@ -1,11 +1,9 @@
 #version 330 core
 
-// A point light stores in its cube map the distance of each fragment to it, scaled to the depth range
-#ifdef POINT_SHADOW
-in vec3 frag_pos;
-uniform vec3 light_pos;
-#endif
-
+// A positioned light stores the distance d of each fragment along the axis of the map, whose inverse is
+// 'gl_FragCoord.w', in encodings that hold any distance: 1 / (1 + d) in its shadow map, whose depth lies in [0, 1], and
+// -1 / d in the alpha of its transmittance map, in half precision. The first one decreases with the distance, since the
+// floats next to 0 keep the relative precision that those next to 1 lose (see 'encoded_depth' in mesh.frag).
 #ifdef TRANSPARENT_SHADOW
 #ifdef TEXCOORD_0_LOC
 in vec2 uv_0;
@@ -75,8 +73,8 @@ void main()
     float ior_ratio = (ior - 1.0) / (ior + 1.0);
     vec3 passed = (1.0 - base_color.a) * mix(vec3(1.0), tint_linear, base_color.a);
     vec3 transmitted = base_color.a * transmission_factor * (1.0 - ior_ratio * ior_ratio) * tint_linear;
-#ifdef POINT_SHADOW
-    float depth = length(frag_pos - light_pos) / 25.0;
+#ifdef POSITIONED_SHADOW
+    float depth = -gl_FragCoord.w;
 #else
     float depth = gl_FragCoord.z;
 #endif
@@ -88,8 +86,8 @@ void main()
     }
 #endif
 #endif
-#ifdef POINT_SHADOW
-    gl_FragDepth = length(frag_pos - light_pos) / 25.0;
+#ifdef POSITIONED_SHADOW
+    gl_FragDepth = gl_FragCoord.w / (1.0 + gl_FragCoord.w);
 #endif
     frag_color = vec4(1.0);
 }

@@ -64,6 +64,7 @@ from OpenGL.GL import (
     glBlitFramebuffer,
     glClear,
     glClearColor,
+    glClearDepth,
     glDeleteFramebuffers,
     glDeleteRenderbuffers,
     glDeleteVertexArrays,
@@ -94,17 +95,20 @@ import genesis.utils.geom as gu
 
 from .camera import FisheyeCamera
 from .constants import (
+    LIGHT_KIND_AREA,
+    N_SPOT_WIDE_MAPS,
     BufFlags,
     LightType,
     ProgramFlags,
     RenderFlags,
+    TexChannels,
     TexFlags,
     TextAlign,
     ViewFlags,
-    TexChannels,
 )
 from .font import FontCache
 from .jit_render import CUBE_MAP_FACES_ROT, LIGHTS_SHADOW_FLAG, is_env_pass
+from .light import DirectionalLight
 from .sampler import Sampler
 from .shader_program import ShaderProgramCache
 from .texture import CubeMapTexture, Texture
@@ -598,15 +602,19 @@ class Renderer:
         light.shadow_texture._bind_as_depth_attachment()
         glDrawBuffer(GL_NONE)
         glReadBuffer(GL_NONE)
+        # The depth that a positioned light encodes decreases with the distance (see mesh_depth.frag)
+        is_positioned = not isinstance(light, DirectionalLight)
+        glClearDepth(0.0 if is_positioned else 1.0)
         glClear(GL_DEPTH_BUFFER_BIT)
-        glViewport(0, 0, light.shadow_texture.width, light.shadow_texture.height)
+        glClearDepth(1.0)
         glEnable(GL_DEPTH_TEST)
         glDepthMask(GL_TRUE)
-        glDepthFunc(GL_LESS)
+        glDepthFunc(GL_GREATER if is_positioned else GL_LESS)
         glDepthRange(0.0, 1.0)
         glDisable(GL_CULL_FACE)
         glDisable(GL_BLEND)
         self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx)
+        glDepthFunc(GL_LESS)
 
         # Render what transparent surfaces let through of the light into its transmittance map (see mesh_depth.frag)
         if self._transmittance_fb is None:
@@ -614,11 +622,11 @@ class Renderer:
         glBindFramebuffer(GL_FRAMEBUFFER, self._transmittance_fb)
         light.transmittance_texture._bind_as_color_attachment()
         glDrawBuffer(GL_COLOR_ATTACHMENT0)
-        glViewport(0, 0, light.transmittance_texture.width, light.transmittance_texture.height)
-        # White lets the light through untinted, behind a transparent surface at the far end of the depth range
-        glClearColor(1.0, 1.0, 1.0, 1.0)
+        # White lets the light through untinted, behind a transparent surface at the far end of the depth range, which a
+        # positioned light encodes as 0 (see mesh_depth.frag)
+        glClearColor(1.0, 1.0, 1.0, 0.0 if is_positioned else 1.0)
         glClear(GL_COLOR_BUFFER_BIT)
-        if not self.jit.is_transparent.any():
+        if not (self.jit.is_transparent & ~self.jit.is_marker).any():
             return
 
         # The colors multiply over the transparent surfaces that a ray of the light crosses, whatever their order, and
@@ -803,18 +811,13 @@ class Renderer:
 
         return program
 
-    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots):
+    def _get_primitive_program(self, primitive, flags, program_flags, n_shadow_slots, has_transparent_caster):
         vertex_shader = None
         fragment_shader = None
         geometry_shader = None
         defines = {}
 
-        if program_flags & ProgramFlags.POINT_SHADOW:
-            vertex_shader = "point_shadow.vert"
-            fragment_shader = "mesh_depth.frag"
-            geometry_shader = "point_shadow.geom"
-            defines["POINT_SHADOW"] = 1
-        elif (
+        if (
             program_flags & ProgramFlags.USE_MATERIAL
             and not flags & RenderFlags.DEPTH_ONLY
             and not flags & RenderFlags.NORMAL
@@ -845,8 +848,13 @@ class Renderer:
         else:
             vertex_shader = "mesh_depth.vert"
             fragment_shader = "mesh_depth.frag"
-            if program_flags & ProgramFlags.SHADOW:
+            if program_flags & (ProgramFlags.SHADOW | ProgramFlags.POINT_SHADOW):
                 defines["SHADOW"] = 1
+            if program_flags & (ProgramFlags.SPOT_SHADOW | ProgramFlags.POINT_SHADOW):
+                defines["POSITIONED_SHADOW"] = 1
+            if program_flags & ProgramFlags.POINT_SHADOW:
+                geometry_shader = "point_shadow.geom"
+                defines["POINT_SHADOW"] = 1
 
         # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
         # The layer that a texture array shows may change after the program is built, so a texture array always
@@ -891,8 +899,16 @@ class Renderer:
             defines["DIRECTIONAL_LIGHT_SHADOWS"] = 1
         if flags & RenderFlags.SHADOWS_SPOT:
             defines["SPOT_LIGHT_SHADOWS"] = 1
+            defines["N_SPOT_WIDE_MAPS"] = N_SPOT_WIDE_MAPS
         if flags & RenderFlags.SHADOWS_POINT:
             defines["POINT_LIGHT_SHADOWS"] = 1
+            if n_shadow_slots[LIGHT_KIND_AREA] > 0:
+                defines["AREA_LIGHT_SHADOWS"] = 1
+        if flags & (RenderFlags.SHADOWS_SPOT | RenderFlags.SHADOWS_POINT):
+            defines["POSITIONED_LIGHT_SHADOWS"] = 1
+        # The transmittance maps are blank without a transparent caster, so opaque scenes skip sampling them
+        if flags & RenderFlags.SHADOWS_ALL and has_transparent_caster:
+            defines["HAS_TRANSPARENT_CASTER"] = 1
         # The arrays of shadow maps hold the shadow slots of the lights (see 'set_light' in jit_render.py)
         for name, light_type in (
             ("MAX_DIRECTIONAL_LIGHTS", LightType.DIRECTIONAL),

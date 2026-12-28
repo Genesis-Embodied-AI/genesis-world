@@ -174,9 +174,9 @@ class DirectionalLight(LightOptions):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows. For each rendered environment, a light casting shadows costs one more render
-        of the scene, or six for a point or an area light. The rasterizer draws the shadows of the first 4 such lights.
-        Defaults to True.
+        Whether the light casts shadows. For each rendered environment, they cost one more render of the scene, up
+        to three for a spot light whose 'outer_angle' exceeds 60 degrees, or six for a point or an area light, and as
+        many of its transparent surfaces. The rasterizer draws the shadows of the first 4 such lights. Defaults to True.
     """
 
     default_unit: ClassVar[type[_LightUnit]] = Lux
@@ -220,6 +220,9 @@ class PointLight(PositionedLight):
     """
     Light shining in every direction from one point, like a bulb.
 
+    The rasterizer keeps its shadows sharp from afar when it stands outside the scene. Among the objects, its shadows
+    spread over all directions, and an object loses its own at a distance of a few hundred times its size.
+
     Parameters
     ----------
     intensity : float | Candela | Lumen | EV100, optional
@@ -241,8 +244,7 @@ class PointLight(PositionedLight):
     dimmer : float, optional
         The factor scaling the intensity, 0 to turn the light off. Defaults to 1.
     enable_shadows : bool, optional
-        Whether the light casts shadows (see DirectionalLight). The rasterizer draws the shadows of the surfaces
-        between 0.1 m and 25 m away from the light. Defaults to True.
+        Whether the light casts shadows (see DirectionalLight). Defaults to True.
     """
 
     intensity: NonNegativeFloat | Candela | Lumen | EV100 = 1.0
@@ -476,7 +478,9 @@ class AreaLight(PositionedLight):
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
     The rasterizer approximates the light of the shape, exactly on the axis of a disc and too bright close to a sphere,
-    and draws hard shadows cast from the center of the shape. It ignores the beam and draws no emitter.
+    and gives its shadows a grain where they soften. The shadows only account for the sides of the objects that the
+    center of the light sees, so a wide light leaves the foot of an object and the shadow of a small one too bright. The
+    rasterizer ignores the beam and draws no emitter.
 
     Parameters
     ----------

@@ -27,12 +27,26 @@ DIRECTIONAL_SHADOW_TEX_SZ = 4096
 POINT_SHADOW_TEX_SZ = 2048
 """The width and height of each face of the shadow cube map of a point light, in texels."""
 SPOT_SHADOW_TEX_SZ = 2048
-"""The width and height of the shadow map of a spot light, in texels."""
+"""The width and height of each shadow map of a spot light, in texels. The single map of a cone opening past 45 degrees
+is larger, so that its texels stay as fine (see 'SpotLight' in light.py)."""
+SPOT_SINGLE_MAP_MAX_ANGLE = 60.0
+"""The angle between the axis and the edge of the widest cone that a single shadow map covers, in degrees. A map of fine
+texels grows without bound as its cone opens to half a turn. At this angle it is as large as the maps of a wider cone
+together, which take one draw each."""
+N_SPOT_WIDE_MAPS = 3
+"""The number of shadow maps covering a wider cone, side by side in one texture (see 'SPOT_WIDE_EDGES')."""
+SHADOW_NEAR = 0.001
+"""The distance from a positioned light at which its shadow maps start, in meters. It costs no precision, since the
+fragments write their own depth (see mesh_depth.frag)."""
+MIN_SHADOW_EXTENT = 1e-4
+"""The tangent of the smallest half-angle that the shadow map of a positioned light spans. The positions of the objects,
+in single precision, resolve no finer texels."""
 TRANSMITTANCE_TEX_SZ = 1024
-"""The width and height of the map of the light that transparent surfaces let through, for a directional or a spot
-light, in texels."""
+"""The width and height of the map of the light that transparent surfaces let through, for a directional light or a spot
+light with a single map, in texels."""
 POINT_TRANSMITTANCE_TEX_SZ = 512
-"""The width and height of each face of the same cube map for a point light, in texels."""
+"""The width and height of each face of the same cube map for a point light, and of each of the maps covering a wide
+spot light, in texels."""
 TEXT_PADDING = 20
 """The margin between the text and the edges of the window, in pixels."""
 FONT_SIZE = 26
@@ -138,6 +152,7 @@ LIGHTS_UNIFORM = ("directional_lights", "point_lights", "spot_lights")
 LIGHT_FIELDS = (
     "shadow_map",
     "transmittance_map",
+    "center",
     "light_matrix",
 )
 """The fields of the uniform of the shadow maps of a light that the compiled passes set."""
@@ -169,8 +184,9 @@ UNIFORMS_NAME = (
     "material.base_color_texture",
     "material.metallic_roughness_texture",
     "material.occlusion_texture",
+    "light_idx",
+    "light_center",
     "light_matrix",
-    "light_pos",
     "base_color_factor",
     "transmission_factor",
     "ior",
@@ -245,5 +261,6 @@ class ProgramFlags:
     VERTEX_NORMALS = 2
     FACE_NORMALS = 4
     POINT_SHADOW = 8
+    SPOT_SHADOW = 16
     SHADOW = 32
     TRANSMITTANCE = 64
