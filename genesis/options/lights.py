@@ -221,6 +221,9 @@ class PointLight(PositionedLight):
     """
     Light shining in every direction from one point, like a bulb.
 
+    The rasterizer spreads the texels of its shadows over all these directions, so an object loses its shadow at a
+    distance of a few hundred times its size. A spot light whose cone fits the scene keeps the shadows sharp from afar.
+
     Parameters
     ----------
     intensity : float | Candela | Lumen | EV100, optional
@@ -476,8 +479,8 @@ class AreaLight(PositionedLight):
     Light emitted by a surface, like a panel, a window or a tube, whose shadows soften with its size.
 
     The rasterizer approximates the light of the shape, exactly on the axis of a disc and too bright close to a sphere,
-    and gives its shadows a grain where they soften. They only account for the sides of the objects that the center of
-    the light sees, so a wide light leaves the foot of an object and the shadow of a small one too bright. The
+    and gives its shadows a grain where they soften. The shadows only account for the sides of the objects that the
+    center of the light sees, so a wide light leaves the foot of an object and the shadow of a small one too bright. The
     rasterizer ignores the beam and draws no emitter.
 
     Parameters

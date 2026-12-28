@@ -648,10 +648,9 @@ class Scene(BuildableMixin, RBC):
         ``link.attach_light(light)`` makes it follow a link, before or after the scene builds.
 
         The rasterizer draws the lights in the interactive viewer, the cameras of the scene and the rasterizer camera
-        sensors. The shadows of a light whose pose varies across the environments get coarser with their number in the
-        interactive viewer and in the cameras showing the environments side by side (see ``VisOptions.split_envs``). A
-        scene declaring no light is lit by one white directional light. The batch renderer requires each light to stay
-        as its options state it, and to be attached to no link.
+        sensors. Their shadows get coarser with the number of environments in the views showing them side by side (see
+        ``VisOptions.split_envs``). A scene declaring no light is lit by one white directional light. The batch renderer
+        requires each light to stay as its options state it, and to be attached to no link.
 
         Parameters
         ----------
