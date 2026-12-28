@@ -64,6 +64,7 @@ from OpenGL.GL import (
     glBlitFramebuffer,
     glClear,
     glClearColor,
+    glClearDepth,
     glDeleteFramebuffers,
     glDeleteRenderbuffers,
     glDeleteVertexArrays,
@@ -601,14 +602,19 @@ class Renderer:
         light.shadow_texture._bind_as_depth_attachment()
         glDrawBuffer(GL_NONE)
         glReadBuffer(GL_NONE)
+        # The depth that a positioned light encodes decreases with the distance (see mesh_depth.frag)
+        is_positioned = not isinstance(light, DirectionalLight)
+        glClearDepth(0.0 if is_positioned else 1.0)
         glClear(GL_DEPTH_BUFFER_BIT)
+        glClearDepth(1.0)
         glEnable(GL_DEPTH_TEST)
         glDepthMask(GL_TRUE)
-        glDepthFunc(GL_LESS)
+        glDepthFunc(GL_GREATER if is_positioned else GL_LESS)
         glDepthRange(0.0, 1.0)
         glDisable(GL_CULL_FACE)
         glDisable(GL_BLEND)
         self.jit.shadow_mapping_pass(self, light_node, flags, env_idx=env_idx)
+        glDepthFunc(GL_LESS)
 
         # Render what transparent surfaces let through of the light into its transmittance map (see mesh_depth.frag)
         if self._transmittance_fb is None:
@@ -618,9 +624,9 @@ class Renderer:
         glDrawBuffer(GL_COLOR_ATTACHMENT0)
         # White lets the light through untinted, behind a transparent surface at the far end of the depth range, which a
         # positioned light encodes as 0 (see mesh_depth.frag)
-        glClearColor(1.0, 1.0, 1.0, 1.0 if isinstance(light, DirectionalLight) else 0.0)
+        glClearColor(1.0, 1.0, 1.0, 0.0 if is_positioned else 1.0)
         glClear(GL_COLOR_BUFFER_BIT)
-        if not self.jit.is_transparent.any():
+        if not (self.jit.is_transparent & ~self.jit.is_marker).any():
             return
 
         # The colors multiply over the transparent surfaces that a ray of the light crosses, whatever their order, and
@@ -811,14 +817,7 @@ class Renderer:
         geometry_shader = None
         defines = {}
 
-        if program_flags & ProgramFlags.POINT_SHADOW:
-            vertex_shader = "mesh_depth.vert"
-            fragment_shader = "mesh_depth.frag"
-            geometry_shader = "point_shadow.geom"
-            defines["SHADOW"] = 1
-            defines["POINT_SHADOW"] = 1
-            defines["POSITIONED_SHADOW"] = 1
-        elif (
+        if (
             program_flags & ProgramFlags.USE_MATERIAL
             and not flags & RenderFlags.DEPTH_ONLY
             and not flags & RenderFlags.NORMAL
@@ -849,10 +848,13 @@ class Renderer:
         else:
             vertex_shader = "mesh_depth.vert"
             fragment_shader = "mesh_depth.frag"
-            if program_flags & ProgramFlags.SHADOW:
+            if program_flags & (ProgramFlags.SHADOW | ProgramFlags.POINT_SHADOW):
                 defines["SHADOW"] = 1
-            if program_flags & ProgramFlags.SPOT_SHADOW:
+            if program_flags & (ProgramFlags.SPOT_SHADOW | ProgramFlags.POINT_SHADOW):
                 defines["POSITIONED_SHADOW"] = 1
+            if program_flags & ProgramFlags.POINT_SHADOW:
+                geometry_shader = "point_shadow.geom"
+                defines["POINT_SHADOW"] = 1
 
         # A transparent surface casts a shadow as dark as it is opaque, for every kind of light (see mesh_depth.frag).
         # The layer that a texture array shows may change after the program is built, so a texture array always

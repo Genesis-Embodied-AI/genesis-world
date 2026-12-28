@@ -1,9 +1,9 @@
 #version 330 core
 
 // A positioned light stores the distance d of each fragment along the axis of the map, whose inverse is
-// 'gl_FragCoord.w', in encodings that hold any distance: d / (1 + d) in its shadow map, whose depth lies in [0, 1], and
-// -1 / d in the alpha of its transmittance map, in half precision. Both lose precision with the distance (see
-// 'shadow_plane' and 'encoded_depth' in mesh.frag).
+// 'gl_FragCoord.w', in encodings that hold any distance: 1 / (1 + d) in its shadow map, whose depth lies in [0, 1], and
+// -1 / d in the alpha of its transmittance map, in half precision. The first one decreases with the distance, since the
+// floats next to 0 keep the relative precision that those next to 1 lose (see 'encoded_depth' in mesh.frag).
 #ifdef TRANSPARENT_SHADOW
 #ifdef TEXCOORD_0_LOC
 in vec2 uv_0;
@@ -87,7 +87,7 @@ void main()
 #endif
 #endif
 #ifdef POSITIONED_SHADOW
-    gl_FragDepth = 1.0 / (1.0 + gl_FragCoord.w);
+    gl_FragDepth = gl_FragCoord.w / (1.0 + gl_FragCoord.w);
 #endif
     frag_color = vec4(1.0);
 }

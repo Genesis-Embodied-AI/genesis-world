@@ -2905,11 +2905,11 @@ def test_light_types_units_and_shadows(renderer, show_viewer, tol):
             outer_angle=89.0,
         ),
         gs.lights.AreaLight(
-            intensity=320.0,
+            intensity=20.0,
             pos=SHADOW_POS,
             quat=SHADOW_QUAT,
             shape=gs.lights.Disc(
-                radii=0.05,
+                radii=0.2,
             ),
         ),
         gs.lights.PointLight(
@@ -3084,14 +3084,24 @@ def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
             color=(0.2, 0.9, 0.2, 0.5),
         ),
     )
-    # A bulb a few centimeters away from the wall, a wide spot light, a light dozens of meters away and a panel
-    scene.add_light(
+    scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=0.1,
+            pos=(-0.35, -0.45, 0.1),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.8, 0.8, 0.3),
+        ),
+    )
+    # A bulb, a spot light too wide for a single map, one that a larger map holds, and a panel turned about its axis
+    bulb = scene.add_light(
         gs.lights.PointLight(
             intensity=0.1,
             pos=(-0.08, -0.1, 0.1),
         ),
     )
-    scene.add_light(
+    wide_spot = scene.add_light(
         gs.lights.SpotLight(
             intensity=2.0,
             pos=(-0.5, 0.0, 0.8),
@@ -3099,37 +3109,49 @@ def test_light_shadows(split_envs, renderer, show_viewer, png_snapshot):
             outer_angle=88.0,
         ),
     )
-    scene.add_light(
-        gs.lights.PointLight(
-            intensity=3e3,
-            pos=(-25.0, 0.0, 30.0),
+    spot = scene.add_light(
+        gs.lights.SpotLight(
+            intensity=2.0,
+            pos=(-0.4, 0.0, 0.7),
+            inner_angle=50.0,
+            outer_angle=58.0,
         ),
     )
-    scene.add_light(
+    panel = scene.add_light(
         gs.lights.AreaLight(
             intensity=12.0,
             pos=(-0.5, 0.0, 0.9),
+            quat=(0.94, 0.0, 0.0, 0.342),
             shape=gs.lights.Rectangle(
-                width=0.4,
-                height=0.4,
+                width=0.8,
+                height=0.2,
             ),
         ),
     )
     cam = scene.add_camera(
-        res=(256, 256),
-        pos=(0.0, -1.6, 2.6) if split_envs else (0.9, -2.0, 5.2),
-        lookat=(0.0, 0.0, 0.0) if split_envs else (0.9, 0.9, 0.0),
+        res=(256, 256) if split_envs else (384, 256),
+        pos=(0.0, -1.6, 2.6) if split_envs else (1.8, -2.0, 5.2),
+        lookat=(0.0, 0.0, 0.0) if split_envs else (1.8, 0.9, 0.0),
         fov=40.0,
     )
-    # Each light shines in one environment alone
-    n_envs = len(scene.lights)
+    # Each light shines in one environment alone, besides the bulb and the panel that a second one moves
+    envs_light = (bulb, wide_spot, spot, panel, bulb, panel)
+    n_envs = len(envs_light)
     scene.build(n_envs=n_envs, env_spacing=(1.8, 1.8), n_envs_per_row=2)
-    for i_light, light in enumerate(scene.lights):
-        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
+    for light in scene.lights:
+        light.set_dimmer([float(env_light is light) for env_light in envs_light])
+    # Many meters away, and low on the other side
+    bulb.set_pos((-15.0, 0.0, 17.0), envs_idx=4)
+    bulb.set_dimmer(1e4, envs_idx=4)
+    panel.set_pos((0.6, 0.3, 0.5), envs_idx=5)
 
     rgb = cam.render()[0]
     for image in rgb if split_envs else (rgb,):
         assert rgb_array_to_png_bytes(image) == png_snapshot
+    # The far bulb lights the floor evenly up to the foot of the wall that faces it. A snapshot tolerates a dark line as
+    # thin as the texels of a shadow map.
+    if split_envs:
+        assert np.ptp(rgb[4, 115:145, 100:126], axis=(0, 1)).max() < 5
 
 
 @pytest.mark.required
@@ -3139,7 +3161,7 @@ def test_area_light_penumbra(renderer, show_viewer):
     CAM_HEIGHT = 0.45
     CAM_FOV = 70.0
     LIGHT_HEIGHT = 1.0
-    LIGHT_RADIUS = 0.2
+    LIGHT_HALF_WIDTH = 0.2
     BLADE_HEIGHT = 0.5
 
     scene = gs.Scene(
@@ -3168,18 +3190,32 @@ def test_area_light_penumbra(renderer, show_viewer):
             fixed=True,
         ),
     )
-    # The same light with shadows in one environment, and without them in the other one
+    # Each light with shadows in one environment, and without them in another one
     for enable_shadows in (True, False):
-        scene.add_light(
-            gs.lights.AreaLight(
-                intensity=gs.lights.Lumen(10.0),
-                enable_shadows=enable_shadows,
-                pos=(0.0, 0.0, LIGHT_HEIGHT),
-                shape=gs.lights.Disc(
-                    radii=LIGHT_RADIUS,
-                ),
+        for shape in (
+            gs.lights.Disc(
+                radii=LIGHT_HALF_WIDTH,
+            ),
+            gs.lights.Sphere(
+                radii=LIGHT_HALF_WIDTH,
+            ),
+            gs.lights.Rectangle(
+                width=2.0 * LIGHT_HALF_WIDTH,
+                height=0.1,
+            ),
+            gs.lights.Tube(
+                length=2.0 * LIGHT_HALF_WIDTH,
+                radii=0.02,
+            ),
+        ):
+            scene.add_light(
+                gs.lights.AreaLight(
+                    intensity=gs.lights.Lumen(10.0),
+                    enable_shadows=enable_shadows,
+                    pos=(0.0, 0.0, LIGHT_HEIGHT),
+                    shape=shape,
+                )
             )
-        )
     cam = scene.add_camera(
         res=(RES, RES),
         pos=(0.0, 0.0, CAM_HEIGHT),
@@ -3187,20 +3223,23 @@ def test_area_light_penumbra(renderer, show_viewer):
         up=(0.0, 1.0, 0.0),
         fov=CAM_FOV,
     )
-    scene.build(n_envs=2)
+    n_envs = len(scene.lights)
+    scene.build(n_envs=n_envs)
     for i_light, light in enumerate(scene.lights):
-        light.set_dimmer(0.0, envs_idx=1 - i_light)
+        light.set_dimmer(0.0, envs_idx=[i_b for i_b in range(n_envs) if i_b != i_light])
 
     # The camera hangs below the blade and looks down -z, with x to the right of the image
     srgb = cam.render()[0][..., 0] / 255.0
     luminance = np.where(srgb <= 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
-    visibility = (luminance[0] / luminance[1]).mean(axis=0)
+    visibility = (luminance[: n_envs // 2] / luminance[n_envs // 2 :]).mean(axis=1)
     x = (np.arange(RES) - 0.5 * (RES - 1)) * 2.0 * CAM_HEIGHT * np.tan(np.deg2rad(0.5 * CAM_FOV)) / RES
 
-    # Seen from the floor, the edge of the blade draws a line on the disc, which hides the part of it on one side
-    line = np.clip(x * (LIGHT_HEIGHT - BLADE_HEIGHT) / (BLADE_HEIGHT * LIGHT_RADIUS), -1.0, 1.0)
-    visibility_ref = 1.0 - (np.arccos(line) - line * np.sqrt(1.0 - line**2)) / np.pi
-    assert_allclose(visibility, visibility_ref, atol=0.05)
+    # Seen from the floor, the edge of the blade draws a line on the light, which hides the part of it on one side. The
+    # width of a round shape changes along its way, unlike that of the others.
+    line = np.clip(x * (LIGHT_HEIGHT - BLADE_HEIGHT) / (BLADE_HEIGHT * LIGHT_HALF_WIDTH), -1.0, 1.0)
+    visibility_round_ref = 1.0 - (np.arccos(line) - line * np.sqrt(1.0 - line**2)) / np.pi
+    assert_allclose(visibility[:2], visibility_round_ref, atol=0.05)
+    assert_allclose(visibility[2:], 0.5 * (1.0 + line), atol=0.05)
 
 
 @pytest.mark.required

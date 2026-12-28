@@ -51,6 +51,7 @@ void main()
     vec4 world_position = M * inst_m * vec4(position, 1.0);
     world_position.xyz += env_offset_scale * inst_env_offset_row.xyz;
 #ifdef SHADOW
+    // The layout of the texels is that of 'set_light' in jit_render.py, which mesh.frag reads too
     ivec4 header = ivec4(texelFetch(lights, 0));
     int n_lights = header.x;
     float n_tiles = env_offset_scale > 0.5 ? texelFetch(lights, 2 + 3 * light_idx).w : 1.0;

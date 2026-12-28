@@ -695,7 +695,7 @@ class JITRenderer:
             # A map split into tiles holds the shadows of each environment at a fraction of its resolution. A light
             # shining the same way on the whole grid keeps its maps whole instead, and the environments cast shadows on
             # each other, as they do under the sun. Neither the rotation of a light about its axis nor that of a light
-            # shining all around moves its shadows.
+            # whose maps look all around moves its maps.
             self._lights_grid_n_tiles = np.ones(len(shadowed_nodes), np.int32)
             for i, node in enumerate(shadowed_nodes):
                 poses = node.light.poses
@@ -1065,7 +1065,7 @@ class JITRenderer:
         """Return the programs of a pass, resolved once per set of flags and per set of shadows to draw."""
         # The arrays of shadow maps that a program declares follow the shadow slots of the lights (see 'set_light')
         n_shadow_slots = tuple(self.n_shadow_slots.tolist())
-        has_transparent_caster = bool(self.is_transparent.any())
+        has_transparent_caster = bool((self.is_transparent & ~self.is_marker).any())
         programs_key = (flags, program_flags, n_shadow_slots, has_transparent_caster)
         if programs_key not in self.programs:
             program_ids = np.zeros_like(self.vao_id)
@@ -1658,8 +1658,9 @@ class JITRenderer:
                         is_env_instanced[i_p],
                         gl,
                     )
+                    # Every instance reads the same environment, those that the primitive gains later included
                     for j in range(5):
-                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, 1 if j < 4 else max(n_instances[i_p], 1))
+                        gl.glVertexAttribDivisor(inst_attr_start[i_p] + j, 1 if j < 4 else np.iinfo(np.int32).max)
                 elif (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:
                     # Combined draw-all of a heterogeneous variant: shadow only the environments it is active in,
                     # otherwise the variant would cast a shadow in every environment's instance. A primitive sampling a
