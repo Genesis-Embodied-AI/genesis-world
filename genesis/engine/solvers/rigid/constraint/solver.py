@@ -185,13 +185,14 @@ class ConstraintSolver:
             above_cap_wave=above_cap_wave,
         )
         if config.enable_tree_hessian:
-            # The dense solve pays for itself on short coupled chains. Its slowest steps dominate a batch sooner
-            # in fp32, especially with the elliptic cone. Bound its quadratic storage by the whole scene since
-            # nt_H uses global dof indices. Keep the tensor ranks for the same kernels at every scene size.
-            if gs.qd_float == qd.f64:
-                dense_dofs_max = 160 if config.enable_elliptic_friction else 240
-            elif config.enable_elliptic_friction:
+            # The dense solve pays for itself on short coupled chains on GPU alone, where the lanes of a block share it
+            # while a tree takes one thread. Its slowest steps dominate a batch sooner in fp32, especially with the
+            # elliptic cone. Bound its quadratic storage by the whole scene since nt_H uses global dof indices. Keep
+            # the tensor ranks for the same kernels at every scene size.
+            if config.backend == gs.cpu or (gs.qd_float == qd.f32 and config.enable_elliptic_friction):
                 dense_dofs_max = 0
+            elif gs.qd_float == qd.f64:
+                dense_dofs_max = 160 if config.enable_elliptic_friction else 240
             else:
                 dense_dofs_max = 160 if solver.n_envs_ == 1 else 96
             if solver.n_dofs > dense_dofs_max or not config.enable_jacobi_equilibration:

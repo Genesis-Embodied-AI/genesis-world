@@ -708,6 +708,7 @@ def test_set_sol_params(n_envs, batched, tol):
 @pytest.mark.parametrize(
     "backend, precision, model_name",
     [
+        (gs.gpu, "64", "shorter_chains_on_ground"),
         (gs.cpu, "32", "longer_chains_on_ground"),
         (gs.cpu, "64", "longer_chains_on_ground"),
         (gs.gpu, "32", "chains_on_ground"),
@@ -803,9 +804,11 @@ def test_long_chain_dynamics(xml_path, integrator, friction_cone, iterations, sh
     ring_end_offset = gu.transform_by_quat(ring_end.get_quat().new_tensor((LINK_LENGTH, 0.0, 0.0)), ring_end.get_quat())
     assert_allclose(ring_end.get_pos() + ring_end_offset, chains.get_link("ring_0").get_pos(), atol=1e-6)
 
-    # Rid of the plate, every chain slides as a whole, the ground slowing its center of mass down at mu * g. The edges
-    # of the pyramidal cone lift a sliding contact, which then pushes harder than the weight.
+    # Rid of the plate and settled again, every chain slides as a whole, the ground slowing its center of mass down at
+    # mu * g. The edges of the pyramidal cone lift a sliding contact, which then pushes harder than the weight.
     plate.set_pos((0.0, 0.0, 3.0))
+    for _ in range(20):
+        scene.step()
     chains.set_dofs_velocity(SPEED, dofs_idx_local=bases_dof_start)
     for i in range(3):
         scene.step()

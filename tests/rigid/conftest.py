@@ -1125,6 +1125,12 @@ def _build_chains_on_ground(model_name, n_ball_links):
 
 
 @pytest.fixture(scope="session")
+def shorter_chains_on_ground():
+    # Few enough dofs for the islands whose trees are coupled to use the dense factor (see use_tree in IslandSolve)
+    return _build_chains_on_ground("shorter_chains_on_ground", n_ball_links=6)
+
+
+@pytest.fixture(scope="session")
 def chains_on_ground():
     return _build_chains_on_ground("chains_on_ground", n_ball_links=100)
 
