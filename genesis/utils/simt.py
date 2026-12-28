@@ -119,6 +119,19 @@ def qd_block_any(predicate, log2_size: qd.template() = 5):
 
 
 @qd.func
+def qd_warp_sync():
+    """Synchronize the lanes of a warp, each lane then reading what the others wrote before, in global memory included.
+
+    Every lane of the warp must call it.
+    """
+    # The sync of a subgroup orders the memory accesses on CUDA alone. Elsewhere it takes a fence on both sides, the
+    # first for the writes that precede it and the second for the reads that follow.
+    qd.simt.subgroup.mem_fence()
+    qd.simt.subgroup.sync()
+    qd.simt.subgroup.mem_fence()
+
+
+@qd.func
 def qd_warps_sync(n_warps: int):
     """Synchronize the warps running one job of a thread block, with a barrier of the whole block if there are several.
 

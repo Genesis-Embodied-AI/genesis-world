@@ -1268,7 +1268,7 @@ def func_mv_jv_coop_per_env(
                     constraint_solver.func_update_island_acc(
                         i_island, i_b, constraint_state.search, dyn_state, island_state, rigid_info
                     )
-        qd.simt.block.sync()
+        su.qd_warp_sync()
     else:
         i_d = tid
         while i_d < n_dofs:
@@ -1283,7 +1283,7 @@ def func_mv_jv_coop_per_env(
             i_row, i_b, 0.0, constraint_state.search, constraint_state, rigid_info, rigid_config
         )
         i_row = i_row + BLOCK_DIM
-    qd.simt.block.sync()
+    su.qd_warp_sync()
 
 
 @qd.func
