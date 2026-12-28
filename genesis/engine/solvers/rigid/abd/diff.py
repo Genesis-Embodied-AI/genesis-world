@@ -9,12 +9,10 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidInfo
-from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import eoa
 from genesis.utils.misc import qd_isfinite
 
 from .forward_dynamics import func_clear_external_wrench
-from .manual_bw import kernel_manual_copy_next_to_state_clear_coupling_bw
 
 
 @qd.func
@@ -52,7 +50,6 @@ def func_copy_next_to_state(dyn_state: DynState, rigid_info: RigidInfo, rigid_co
                 rigid_info.qpos[i_dq, i_b] = rigid_info.qpos_next[i_dq, i_b]
 
 
-@register_custom_backward(kernel_manual_copy_next_to_state_clear_coupling_bw)
 @qd.kernel(fastcache=True)
 def kernel_copy_next_to_state_clear_coupling(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template(), errno: qd.Tensor

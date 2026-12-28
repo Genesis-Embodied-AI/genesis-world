@@ -799,10 +799,48 @@ def inertial_mul(pos, inertia, mass, vel, ang):
 
 
 @qd.func
+def inertial_mul_grad(
+    pos: qd.types.vector(3),
+    inertia: qd.types.matrix(3, 3),
+    mass: float,
+    vel: qd.types.vector(3),
+    ang: qd.types.vector(3),
+    f_ang_grad: qd.types.vector(3),
+    f_vel_grad: qd.types.vector(3),
+):
+    """Compute the adjoint of inertial_mul with respect to all five inputs."""
+    return (
+        vel.cross(f_ang_grad) + f_vel_grad.cross(ang),
+        f_ang_grad.outer_product(ang),
+        f_vel_grad.dot(vel),
+        mass * f_vel_grad + f_ang_grad.cross(pos),
+        inertia.transpose() @ f_ang_grad + pos.cross(f_vel_grad),
+    )
+
+
+@qd.func
 def motion_cross_force(m_ang, m_vel, f_ang, f_vel):
     vel = m_ang.cross(f_vel)
     ang = m_ang.cross(f_ang) + m_vel.cross(f_vel)
     return ang, vel
+
+
+@qd.func
+def motion_cross_force_grad(
+    m_ang: qd.types.vector(3),
+    m_vel: qd.types.vector(3),
+    f_ang: qd.types.vector(3),
+    f_vel: qd.types.vector(3),
+    ang_grad: qd.types.vector(3),
+    vel_grad: qd.types.vector(3),
+):
+    """Compute the adjoint of motion_cross_force with respect to the motion and force vectors."""
+    return (
+        f_vel.cross(vel_grad) + f_ang.cross(ang_grad),
+        f_vel.cross(ang_grad),
+        ang_grad.cross(m_ang),
+        vel_grad.cross(m_ang) + ang_grad.cross(m_vel),
+    )
 
 
 @qd.func
