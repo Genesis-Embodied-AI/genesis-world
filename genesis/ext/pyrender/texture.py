@@ -167,7 +167,7 @@ class Texture:
         # A 16-bit depth texture halves what sampling a shadow map reads, which is what bounds the cost of the shadow
         # comparisons at the default map size, and its quantization stays below the depth bias of those comparisons
         # wherever the depth is linear. A float depth texture serves the shadow maps of the positioned lights, which
-        # pack the distances of whatever lies far from the light close to 1 (see mesh_depth.frag). A 24-bit depth
+        # pack the distances of whatever lies far from the light close to 0 (see mesh_depth.frag). A 24-bit depth
         # texture receives the depth buffer of a framebuffer, whose format a copy must match.
         if fmt == GL_DEPTH_COMPONENT:
             return {GL_UNSIGNED_SHORT: GL_DEPTH_COMPONENT16, GL_UNSIGNED_INT: GL_DEPTH_COMPONENT24}.get(

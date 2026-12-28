@@ -3,6 +3,7 @@
 from abc import ABC, abstractmethod
 
 import numpy as np
+
 from OpenGL.GL import GL_CLAMP_TO_BORDER, GL_FLOAT, GL_HALF_FLOAT, GL_LINEAR, GL_NEAREST, GL_UNSIGNED_SHORT
 
 from .constants import (

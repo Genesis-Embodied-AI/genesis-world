@@ -1672,8 +1672,8 @@ class JITRenderer:
             gl.glBindTexture(GL_TEXTURE_BUFFER, lights_tex)
             last_pid = -1
             for i_p in range(len(vao_id)):
-                # Markers cast no shadow
-                if is_marker[i_p]:
+                # Markers cast no shadow, and culled or empty primitives skip state setup
+                if is_marker[i_p] or n_indices[i_p] == 0 or n_instances[i_p] == 0:
                     continue
                 # The transmittance map holds the transparent surfaces alone (see '_shadow_mapping_pass' in renderer.py)
                 if is_transmittance and not is_transparent[i_p]:
@@ -1999,62 +1999,64 @@ class JITRenderer:
         if is_tiled:
             for i in range(4):
                 GL.glEnable(GL.GL_CLIP_DISTANCE0 + i)
-        # The transform from the scene to the frame of a spot light, whose maps each see a part of the objects. The
-        # tiles of a map see them from several poses.
-        view = None
-        if light.light_type == LightType.SPOT and not is_tiled:
-            is_pose_shared = self._lights_grid_n_tiles[i_shadowed] == 1
-            pose = light.poses[0 if is_pose_shared else max(env_idx, 0)].copy()
-            pose[:3, 3] = light.poses[max(env_idx, 0), :3, 3]
-            if is_grid:
-                pose[:3, 3] += self.envs_offset[0]
-            view = gu.inv_T(pose)
-        for i_map in range(light.n_shadow_maps):
-            matrices = self.lights_matrix[max(env_idx, 0), i_shadowed, i_map : i_map + n_matrices]
-            # A single map may stand for all of them (see 'set_light')
-            if not matrices.any():
-                continue
-            view_proj = matrices[0] @ view if view is not None else None
-            with self._culled(env_idx, view_proj, is_grid):
-                GL.glViewport(i_map * size, 0, size, size)
-                self._shadow_mapping_pass(
-                    self.vao_id,
-                    *programs,
-                    self.pose,
-                    self.mode,
-                    self.n_instances,
-                    self.n_indices,
-                    self.lights_idx[i_shadowed],
-                    self.lights_center[i_shadowed],
-                    matrices,
-                    is_transmittance,
-                    self.is_marker,
-                    self.is_transparent,
-                    self.is_env_filtered,
-                    env_idx,
-                    self.instances_start,
-                    self.inst_attr_start,
-                    self.inst_tint_buffer_id,
-                    self.env_active,
-                    1.0 if is_grid else 0.0,
-                    self.is_env_instanced,
-                    self.instances_buffer if self.instances_buffer is not None else 0,
-                    self.env_offset_buffer if self.env_offset_buffer is not None else 0,
-                    self.lights_tex,
-                    (self.env_row < 0) & ~self.is_env_instanced,
-                    len(self.envs_offset) if is_tiled else 0,
-                    self.tex_flags,
-                    self.textures,
-                    self.base_color_factor,
-                    self.transmission_factor,
-                    self.ior,
-                    self.texture_layers,
-                    self.texture_layers_idx,
-                    self.gl.wrapper_instance,
-                )
-        if is_tiled:
-            for i in range(4):
-                GL.glDisable(GL.GL_CLIP_DISTANCE0 + i)
+        try:
+            # The transform from the scene to the frame of a spot light, whose maps each see a part of the objects. The
+            # tiles of a map see them from several poses.
+            view = None
+            if light.light_type == LightType.SPOT and not is_tiled:
+                is_pose_shared = self._lights_grid_n_tiles[i_shadowed] == 1
+                pose = light.poses[0 if is_pose_shared else max(env_idx, 0)].copy()
+                pose[:3, 3] = light.poses[max(env_idx, 0), :3, 3]
+                if is_grid:
+                    pose[:3, 3] += self.envs_offset[0]
+                view = gu.inv_T(pose)
+            for i_map in range(light.n_shadow_maps):
+                matrices = self.lights_matrix[max(env_idx, 0), i_shadowed, i_map : i_map + n_matrices]
+                # A single map may stand for all of them (see 'set_light')
+                if not matrices.any():
+                    continue
+                view_proj = matrices[0] @ view if view is not None else None
+                with self._culled(env_idx, view_proj, is_grid):
+                    GL.glViewport(i_map * size, 0, size, size)
+                    self._shadow_mapping_pass(
+                        self.vao_id,
+                        *programs,
+                        self.pose,
+                        self.mode,
+                        self.n_instances,
+                        self.n_indices,
+                        self.lights_idx[i_shadowed],
+                        self.lights_center[i_shadowed],
+                        matrices,
+                        is_transmittance,
+                        self.is_marker,
+                        self.is_transparent,
+                        self.is_env_filtered,
+                        env_idx,
+                        self.instances_start,
+                        self.inst_attr_start,
+                        self.inst_tint_buffer_id,
+                        self.env_active,
+                        1.0 if is_grid else 0.0,
+                        self.is_env_instanced,
+                        self.instances_buffer if self.instances_buffer is not None else 0,
+                        self.env_offset_buffer if self.env_offset_buffer is not None else 0,
+                        self.lights_tex,
+                        (self.env_row < 0) & ~self.is_env_instanced,
+                        len(self.envs_offset) if is_tiled else 0,
+                        self.tex_flags,
+                        self.textures,
+                        self.base_color_factor,
+                        self.transmission_factor,
+                        self.ior,
+                        self.texture_layers,
+                        self.texture_layers_idx,
+                        self.gl.wrapper_instance,
+                    )
+        finally:
+            if is_tiled:
+                for i in range(4):
+                    GL.glDisable(GL.GL_CLIP_DISTANCE0 + i)
 
     def update_texture_layers(self, primitives) -> None:
         """Copy the texture array layers each rendered environment of some primitives samples, for the next render pass.
