@@ -95,8 +95,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     trees_dof_start: qd.Tensor = field(int, shape=(TREES,))
     trees_n_dofs: qd.Tensor = field(int, shape=(TREES,))
     links_tree_idx: qd.Tensor = field(int, shape=(LINKS,))
-    # The link holding each dof and each configuration entry, that of its joint
+    # The link and joint holding each dof, and the link holding each configuration entry
     dofs_link_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
+    dofs_joint_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     qs_link_idx: qd.Tensor = field(int, shape=(QS,), labels=HIBERNATION)
     # The links of every tree level by level, for the level sweep (see func_sweep_links_by_level). The levels of tree
     # i_t start at entry trees_level_start[i_t] and number trees_n_levels[i_t], and the level of entry i_l_ ends before

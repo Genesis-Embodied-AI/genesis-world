@@ -2039,66 +2039,46 @@ def func_torque_and_passive_force(
 ):
     BW = qd.static(is_backward)
 
-    # Actuation forces per dof from its ctrl mode, one thread per joint so reverse-mode autodiff needs no dynamic inner
-    # loop over joints or dofs. Every moving joint is visited, asleep or awake: an actuated sleeping link wakes below.
+    # Actuation forces per dof from its ctrl mode, one thread per dof. Every moving dof is visited, asleep or awake:
+    # an actuated sleeping link wakes below. The last three dofs of a free or ball joint in position mode take a
+    # rotation to the target instead of an Euler angle difference, handled in the per-joint pass below.
+    # FIXME: quadrants#1292 - 2D struct-for demotes reverse-mode atomic_add on direct (i_d, i_b) accesses.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_j, i_b in qd.ndrange(
-        dyn_info.joints.type.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.dofs.qf_applied))
-    ):
+    for i_d, i_b in dyn_state.dofs.qf_applied:
+        i_j = rigid_info.dofs_joint_idx[i_d]
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         joint_type = dyn_info.joints.type[I_j]
         if joint_type != gs.JOINT_TYPE.FIXED:
-            EPS = rigid_info.EPS[None]
-            i_d_start = dyn_info.joints.dof_start[I_j]
-            i_d_end = dyn_info.joints.dof_end[I_j]
-            # The last three dofs of a free or ball joint hold the Euler angles of its orientation, whose position
-            # control takes the rotation to the target instead of the difference of the angles (handled in the loop
-            # below). The target of a dof in another control mode is its current angle, and its force is that of its
-            # own mode.
             has_rotation = joint_type == gs.JOINT_TYPE.FREE or joint_type == gs.JOINT_TYPE.SPHERICAL
-            i_d_rot_start = i_d_end - 3
-            n_dofs_group = 3 if has_rotation else 1
-            is_actuated = False
+            mode = dyn_state.dofs.ctrl_mode[i_d, i_b]
+            if not (has_rotation and i_d >= dyn_info.joints.dof_end[I_j] - 3 and mode == gs.CTRL_MODE.POSITION):
+                I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
+                n_dofs_group = 3 if has_rotation else 1
+                force = gs.qd_float(0.0)
+                kv = -dyn_info.dofs.act_bias[I_d][2]
+                if mode == gs.CTRL_MODE.FORCE:
+                    force = dyn_state.dofs.ctrl_force[i_d, i_b]
+                    kv = 0.0
+                elif mode == gs.CTRL_MODE.VELOCITY:
+                    force = kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
+                elif mode == gs.CTRL_MODE.POSITION:
+                    # Unified formula for GENERAL and POSITION modes, factored for float32 stability.
+                    # For PD (act_gain == -act_bias[1], act_bias[0] == 0), the residual terms vanish.
+                    force = (
+                        dyn_info.dofs.act_gain[I_d] * (dyn_state.dofs.ctrl_pos[i_d, i_b] - dyn_state.dofs.pos[i_d, i_b])
+                        + dyn_info.dofs.act_bias[I_d][0]
+                        + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1]) * dyn_state.dofs.pos[i_d, i_b]
+                        + kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
+                    )
 
-            # A joint carries at most 6 dofs (FREE), so a static bound avoids a dynamic inner loop and its AD stack.
-            for i_d_ in qd.static(range(6)):
-                i_d = i_d_start + i_d_
-                if i_d < i_d_end:
-                    mode = dyn_state.dofs.ctrl_mode[i_d, i_b]
-                    if not (has_rotation and i_d >= i_d_rot_start and mode == gs.CTRL_MODE.POSITION):
-                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-                        force = gs.qd_float(0.0)
-                        kv = -dyn_info.dofs.act_bias[I_d][2]
-                        if mode == gs.CTRL_MODE.FORCE:
-                            force = dyn_state.dofs.ctrl_force[i_d, i_b]
-                            kv = 0.0
-                        elif mode == gs.CTRL_MODE.VELOCITY:
-                            force = kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
-                        elif mode == gs.CTRL_MODE.POSITION:
-                            # Unified formula for GENERAL and POSITION modes, factored for float32 stability.
-                            # For PD (act_gain == -act_bias[1], act_bias[0] == 0), the residual terms vanish.
-                            force = (
-                                dyn_info.dofs.act_gain[I_d]
-                                * (dyn_state.dofs.ctrl_pos[i_d, i_b] - dyn_state.dofs.pos[i_d, i_b])
-                                + dyn_info.dofs.act_bias[I_d][0]
-                                + (dyn_info.dofs.act_gain[I_d] + dyn_info.dofs.act_bias[I_d][1])
-                                * dyn_state.dofs.pos[i_d, i_b]
-                                + kv * (dyn_state.dofs.ctrl_vel[i_d, i_b] - dyn_state.dofs.vel[i_d, i_b])
-                            )
+                func_apply_drive(i_d, i_b, n_dofs_group, force, kv, dyn_state, dyn_info, rigid_info, rigid_config)
 
-                        func_apply_drive(
-                            i_d, i_b, n_dofs_group, force, kv, dyn_state, dyn_info, rigid_info, rigid_config
-                        )
-
-                        if qd.abs(force) > EPS:
-                            is_actuated = True
-
-            if qd.static(rigid_config.use_hibernation):
-                # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
-                # func_wake_up_island, whose atomic claim serves the links of one island waking it at once)
-                if is_actuated:
-                    i_l = dyn_info.joints.link_idx[I_j]
-                    func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+                if qd.static(rigid_config.use_hibernation):
+                    # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
+                    # func_wake_up_island, whose atomic claim serves the links of one island waking it at once)
+                    if qd.abs(force) > rigid_info.EPS[None]:
+                        i_l = rigid_info.dofs_link_idx[i_d]
+                        func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Rotational position control of free and spherical joints, split into its own flat per-joint sweep so quaternion
     # math stays out of the scalar drive loop above.
@@ -2150,29 +2130,35 @@ def func_torque_and_passive_force(
                         i_l = dyn_info.joints.link_idx[I_j]
                         func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
+    # FIXME: quadrants#1292 - 2D struct-for demotes reverse-mode atomic_add on direct (i_d, i_b) accesses.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.qf_passive))):
+    for i_d, i_b in dyn_state.dofs.qf_passive:
         is_awake = True
         if qd.static(rigid_config.use_hibernation):
             is_awake = not dyn_state.dofs.is_hibernated[i_d, i_b]
         if is_awake:
             I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-            dyn_state.dofs.qf_passive[i_d, i_b] = -dyn_info.dofs.damping[I_d] * dyn_state.dofs.vel[i_d, i_b]
+            qf = -dyn_info.dofs.damping[I_d] * dyn_state.dofs.vel[i_d, i_b]
+            i_j = rigid_info.dofs_joint_idx[i_d]
+            I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
+            joint_type = dyn_info.joints.type[I_j]
+            if joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
+                # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
+                qf = qf - dyn_state.dofs.pos[i_d, i_b] * dyn_info.dofs.stiffness[I_d]
+            dyn_state.dofs.qf_passive[i_d, i_b] = qf
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_j, i_b in qd.ndrange(
         dyn_info.joints.type.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.links.is_hibernated))
     ):
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-        joint_type = dyn_info.joints.type[I_j]
-        is_awake = joint_type != gs.JOINT_TYPE.FIXED
-        if qd.static(rigid_config.use_hibernation):
-            i_l = dyn_info.joints.link_idx[I_j]
-            is_awake = is_awake and not dyn_state.links.is_hibernated[i_l, i_b]
-        if is_awake:
-            i_d_start = dyn_info.joints.dof_start[I_j]
-
-            if joint_type == gs.JOINT_TYPE.SPHERICAL:
+        if dyn_info.joints.type[I_j] == gs.JOINT_TYPE.SPHERICAL:
+            is_awake = True
+            if qd.static(rigid_config.use_hibernation):
+                i_l = dyn_info.joints.link_idx[I_j]
+                is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
+            if is_awake:
+                i_d_start = dyn_info.joints.dof_start[I_j]
                 # The spring stores 0.5 * r^T K r, with r the rotation vector of the joint orientation relative to its
                 # neutral one and K the diagonal of the stiffnesses of its dofs (see get_potential_energy). The Euler
                 # angles of 'dofs.pos' derive from no potential.
@@ -2197,15 +2183,6 @@ def func_torque_and_passive_force(
                     torque = torque + 0.5 * rotvec_cross + (sinc_half_deriv / sinc_half) * rotvec.cross(rotvec_cross)
                 for i in qd.static(range(3)):
                     func_add_safe_backward([i_d_start + i, i_b], torque[i], dyn_state.dofs.qf_passive, BW)
-            elif joint_type == gs.JOINT_TYPE.REVOLUTE or joint_type == gs.JOINT_TYPE.PRISMATIC:
-                I_d = [i_d_start, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start
-                # dofs.pos = qpos - qpos0 pulls the joint toward qpos0, where qpos would pull it toward 0
-                func_add_safe_backward(
-                    [i_d_start, i_b],
-                    -dyn_state.dofs.pos[i_d_start, i_b] * dyn_info.dofs.stiffness[I_d],
-                    dyn_state.dofs.qf_passive,
-                    BW,
-                )
 
 
 @qd.func
@@ -2713,8 +2690,9 @@ def func_integrate(
     if qd.static(rigid_config.integrator != gs.integrator.Euler):
         func_midpoint_free_links(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
+    # FIXME: quadrants#1292 - 2D struct-for demotes reverse-mode atomic_add on direct (i_d, i_b) accesses.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.vel_next))):
+    for i_d, i_b in dyn_state.dofs.vel_next:
         is_awake = True
         if qd.static(rigid_config.use_hibernation):
             is_awake = not dyn_state.dofs.is_hibernated[i_d, i_b]
